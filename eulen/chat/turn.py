@@ -73,7 +73,9 @@ from typing import Any, Final, cast
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts import catalogue
 from eulen.accounts.capabilities import usage_snapshot
+from eulen.accounts.catalogue import CourseContext
 from eulen.accounts.credits import CallClearance, CreditService
 from eulen.accounts.entitlements import DeepResearchAccess, entitlements_for, permitted_level
 from eulen.accounts.errors import ErrorCode
@@ -245,6 +247,9 @@ class Prepared:
     embedding: tuple[float, ...] | None
     silo: Silo
     scope: Scope | None
+    course_terms: str | None
+    """The names and code of the course the turn is about, or `None` (`CourseContext.terms`)."""
+
     user_id: uuid.UUID
     dial: str
     """The reasoning level the student's turn is held for and sent at — their stored
@@ -403,12 +408,25 @@ def language_of(user: User) -> Language:
     return user.preferred_language
 
 
-def profile_of(user: User, university: str | None, major: str | None) -> assembly.Profile:
+async def course_of(
+    session: AsyncSession, scope: Scope | None, thread: Thread, *, arabic: bool
+) -> CourseContext | None:
+    """The catalogue course a turn is about — the course its scope names, or else the one its
+    conversation is filed under — or `None`."""
+    course_id = (scope.course_id if scope is not None else None) or thread.course_id
+    if course_id is None:
+        return None
+    return await catalogue.context_of(session, course_id, arabic=arabic)
+
+
+def profile_of(
+    user: User, university: str | None, major: str | None, course: CourseContext | None = None
+) -> assembly.Profile:
     """§8.3's user-specific prompt inputs, assembled from the account (§32.30).
 
     Deterministic and absence-tolerant: every profile field is independently optional
     (§5.4), and a student who entered nothing produces no region B rather than an empty
-    one.
+    one. `course` is what the conversation is about, where it is about one.
     """
     return assembly.Profile(
         display_name=user.display_name,
@@ -416,6 +434,7 @@ def profile_of(user: User, university: str | None, major: str | None) -> assembl
         university=university,
         major=major,
         residence=user.residence,
+        course=course.label if course is not None else None,
     )
 
 
@@ -777,6 +796,7 @@ class TurnRunner:
         situation: assembly.Situation | None = None,
         label: Callable[[MessageRow], str] | None = None,
         reservation_id: uuid.UUID | None = None,
+        course: CourseContext | None = None,
     ) -> Prepared:
         """Everything the turn reads, gathered once its rows exist, after §8.4's floor check.
 
@@ -866,15 +886,25 @@ class TurnRunner:
             assistant_message_id=opened.assistant_message_id,
             generation_id=opened.generation_id,
             language=language,
-            profile=profile_of(user, university, major),
+            profile=profile_of(user, university, major, course),
             history=wire_history(history, label=label, attachments=carried),
             attachments=carried.get(written.id, ()),
             content=effective_content,
             memories=tuple(entry.content for entry in selected),
             memory_selection=selected,
             embedding=embedding,
-            silo=Silo(university_id=user.university_id, major_id=user.major_id),
+            # A turn about a course ranks the books of the course's university, whichever
+            # university the student is at: any course can be studied (`Scope.course_id`).
+            silo=Silo(
+                university_id=(
+                    course.university_id
+                    if course is not None and scope is not None and scope.course_id is not None
+                    else user.university_id
+                ),
+                major_id=user.major_id,
+            ),
             scope=scope,
+            course_terms=course.terms if course is not None else None,
             user_id=user.id,
             dial=dial,
             depth=depth,
@@ -1067,7 +1097,7 @@ class TurnRunner:
 
         Degrades, never fails: a turn that cannot read its old evidence answers without it.
         """
-        if not prepared.answers or prepared.scope is not None:
+        if not prepared.answers or (prepared.scope is not None and prepared.scope.names_sources):
             return ()
         try:
             async with self._database.session() as session:
@@ -1126,7 +1156,7 @@ class TurnRunner:
         """
         if (
             prepared.shared
-            or prepared.scope is not None
+            or (prepared.scope is not None and prepared.scope.names_sources)
             or len(prepared.history) >= recall.ACROSS_OPENING
         ):
             return None
@@ -1166,7 +1196,8 @@ class TurnRunner:
         """One walk down the sources this turn's classification allows (§10.1.1)."""
         request = SourceRequest(
             query=prepared.content,
-            hint=decision.scope_hint,
+            hint=" ".join(part for part in (decision.scope_hint, prepared.course_terms) if part)
+            or None,
             language=decision.detected_language or prepared.language.value,
             translated_terms=(
                 *decision.retrieval_phrases,

@@ -2754,6 +2754,39 @@ every one of these columns strictly, as before.
 
 ---
 
+## 8a. Loading the academic catalogue
+
+The universities, majors and courses students pick from (§5.4, §32.127) are the founders' data,
+loaded by one command against the environment's database. Nothing is ever typed into the
+tables by hand, and nothing the file does not say is filled in.
+
+```
+uv run python -m eulen.accounts.catalogue import catalogue.json --check   # validate; write nothing
+uv run python -m eulen.accounts.catalogue import catalogue.json           # import
+```
+
+**The file** is JSON: `universities`, each with `name_en`, `name_ar`, optional `aliases` (other names
+students use) and two-letter `country`, and `programmes`; each programme with
+`major_en`, `major_ar`, optional `major_aliases`, `faculty_en` and `faculty_ar`, and `courses`;
+each course with `name_en`, `name_ar`, and where the source has them `code`, `year` (1–7) and
+`semester` (1–3). The universities, each university's programmes and each programme's courses
+hold at least one entry.
+
+**Run `--check` first.** It applies the file inside a transaction it then rolls back, so it
+reports exactly what the import would change. A file that contradicts itself (one code for two
+courses, one name for two universities) or what is already curated is refused, with every
+reason printed and nothing written; fix the file and run it again.
+
+**Each university in the file is replaced as a whole**, and a university the file does not
+mention is left alone. A programme it no longer lists is removed; a course it no longer lists is
+withdrawn, never deleted, so what students filed under it stays and it can be listed again.
+Every import then moves each account that typed a university or major before the catalogue
+existed onto the curated row that claims that name; the report's `references_moved` counts the
+references moved. Running the same file twice changes nothing the second time.
+
+**Rollback** is importing the previous file. A withdrawn course comes back when it is listed
+again; a removed programme comes back with its study plan.
+
 ## 9. What this backend deliberately does not do
 
 Stated so nobody looks for it during an incident.

@@ -126,6 +126,7 @@ async def create_set(
     cards: Sequence[tuple[CardKind, str, str, list[str] | None]] = (),
     idempotency_key: str | None = None,
     source: Source | None = None,
+    course_id: uuid.UUID | None = None,
 ) -> CardSet:
     """Write one set and its cards, in one transaction (§16.3).
 
@@ -160,6 +161,7 @@ async def create_set(
         source_kind=source.kind if source is not None else None,
         source_id=source.id if source is not None else None,
         source_thread_id=source.thread_id if source is not None else None,
+        course_id=course_id,
     )
     try:
         async with session.begin_nested():
@@ -232,12 +234,13 @@ async def list_sets(
     limit: int = pagination.DEFAULT_PAGE_SIZE,
     cursor: pagination.Cursor | None = None,
     source: tuple[CardSetSourceKind, uuid.UUID] | None = None,
+    course_id: uuid.UUID | None = None,
 ) -> pagination.Page[CardSet]:
     """A newest-first page of this student's card sets, and where the next starts — every set,
-    or only those generated from one source."""
+    or only those generated from one source, or filed under one course."""
     narrowed = (
         () if source is None else (CardSet.source_kind == source[0], CardSet.source_id == source[1])
-    )
+    ) + (() if course_id is None else (CardSet.course_id == course_id,))
     found = await session.execute(
         select(CardSet)
         .where(
@@ -735,6 +738,25 @@ def _due_now(owner_user_id: uuid.UUID, now: datetime) -> tuple[ColumnElement[boo
     return (CardSchedule.user_id == owner_user_id, CardSchedule.due_at <= now)
 
 
+def _in_course(course_id: uuid.UUID | None) -> tuple[ColumnElement[bool], ...]:
+    """Sets filed under `course_id`, or no narrowing for `None`."""
+    return () if course_id is None else (CardSet.course_id == course_id,)
+
+
+async def update_set(
+    session: AsyncSession,
+    owner_user_id: uuid.UUID,
+    card_set_id: uuid.UUID,
+    *,
+    course_id: uuid.UUID | None,
+) -> CardSet:
+    """File one of the student's sets under a course (checked by the caller), or under none."""
+    card_set = await get_set(session, owner_user_id, card_set_id)
+    card_set.course_id = course_id
+    await session.flush()
+    return card_set
+
+
 async def due_total(session: AsyncSession, owner_user_id: uuid.UUID, *, now: datetime) -> int:
     """How many cards are due now across every one of the student's sets — `due_queue`'s total,
     without reading the queue. One indexed count over `(user_id, due_at)`."""
@@ -755,9 +777,15 @@ class DueCards:
 
 
 async def due_queue(
-    session: AsyncSession, owner_user_id: uuid.UUID, *, limit: int, now: datetime
+    session: AsyncSession,
+    owner_user_id: uuid.UUID,
+    *,
+    limit: int,
+    now: datetime,
+    course_id: uuid.UUID | None = None,
 ) -> tuple[tuple[DueCard, ...], int]:
-    """The first `limit` due cards across every set, interleaved, and how many are due in all.
+    """The first `limit` due cards across every set — or every set filed under `course_id` —
+    interleaved, and how many are due in all among them.
 
     **Interleaved so consecutive cards come from different sets where there is a choice.** Each
     set's due cards are taken soonest-due first; the sets are ordered by their soonest card; and
@@ -772,7 +800,8 @@ async def due_queue(
             await session.execute(
                 select(Card.card_set_id, func.count(Card.id))
                 .join(CardSchedule, CardSchedule.card_id == Card.id)
-                .where(*_due_now(owner_user_id, now))
+                .join(CardSet, CardSet.id == Card.card_set_id)
+                .where(*_due_now(owner_user_id, now), *_in_course(course_id))
                 .group_by(Card.card_set_id)
                 .order_by(func.min(CardSchedule.due_at), Card.card_set_id)
             )

@@ -249,6 +249,7 @@ async def generate(
     idempotency_key: str | None = None,
     skills: Sequence[Skill] = (),
     request_text: str | None = None,
+    course_id: uuid.UUID | None = None,
     origin: cards.Source | None = None,
 ) -> CardSet:
     """One structured call, and the set it produced (§16.3, §18.5).
@@ -331,6 +332,7 @@ async def generate(
                 cards=rows,
                 idempotency_key=idempotency_key,
                 source=origin,
+                course_id=course_id,
             )
     except cards.DuplicateSetError as lost:
         # **The lease lapsed and someone else wrote the set under this key.** The write raised
@@ -390,8 +392,10 @@ async def store_task_set(
     title: str,
     generated: GeneratedSet,
     skills: Sequence[str] = (),
+    course_id: uuid.UUID | None = None,
 ) -> CardSet | None:
-    """Write the set an agent task produced, tagged with the task it came from (§16.3, §14).
+    """Write the set an agent task produced, tagged with the task it came from (§16.3, §14),
+    and filed under the task's catalogue course, where it names one.
 
     **Keyed on the run, so a redelivered run cannot produce it twice.** At-least-once delivery
     (§24.3) means the same run can execute again — a worker that died between the model call and
@@ -414,6 +418,7 @@ async def store_task_set(
             skills=skills,
             cards=rows,
             idempotency_key=task_set_key(task_id, run_id),
+            course_id=course_id,
         )
     except cards.DuplicateSetError as lost:
         # **The other side of `generate`'s decision, and it is the opposite one on purpose.** A
@@ -498,6 +503,7 @@ class TaskCards:
         run_id: uuid.UUID,
         generated: GeneratedSet,
         skills: Sequence[str] = (),
+        course_id: uuid.UUID | None = None,
     ) -> None:
         await store_task_set(
             session,
@@ -507,6 +513,7 @@ class TaskCards:
             title=generated.title,
             generated=generated,
             skills=skills,
+            course_id=course_id,
         )
 
 

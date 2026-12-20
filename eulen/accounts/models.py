@@ -35,8 +35,12 @@ from typing import Final
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
+    PrimaryKeyConstraint,
+    SmallInteger,
     Text,
     UniqueConstraint,
     text,
@@ -194,6 +198,123 @@ class Major(Base, ReferenceEntityMixin):
     """§4.2's `majors`."""
 
     __tablename__ = "majors"
+
+
+COURSE_LINKED: Final = "course_id IS NOT NULL"
+"""The predicate of every `ix_<table>_user_id_course_id` index: only rows that belong to a course
+are listed by one, so the index stays the size of what course pages read."""
+
+
+class Programme(Base):
+    """`programmes`: one major as one university offers it — the pair a student picks in
+    onboarding, and what decides which courses are theirs (`ProgrammeCourse`).
+
+    Catalogue data, written only by the importer (`accounts.catalogue`). A major is named once
+    across universities (`Major`), so two universities' Computer Science programmes share a major
+    and keep their own faculties and courses here.
+    """
+
+    __tablename__ = "programmes"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["university_id"], ["universities.id"], name="fk_programmes_university_id_universities"
+        ),
+        ForeignKeyConstraint(["major_id"], ["majors.id"], name="fk_programmes_major_id_majors"),
+        UniqueConstraint("university_id", "major_id", name="uq_programmes_university_id_major_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    university_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    major_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    faculty_en: Mapped[str | None] = mapped_column(default=None)
+    faculty_ar: Mapped[str | None] = mapped_column(default=None)
+    """The faculty that teaches the programme, where the catalogue names it."""
+
+
+class Course(Base):
+    """`courses`: one course of one university, as its catalogue names it.
+
+    **Both names, always.** The importer refuses a course without its English and its Arabic
+    name, so a course reads the same way in either interface and never shows a blank.
+
+    **Never deleted.** A student's files, card sets and conversations name a course
+    (`course_id` on each), so a course a later import no longer lists is marked `withdrawn_at`:
+    it leaves the catalogue's listings and stays readable wherever a student's own work names it.
+    """
+
+    __tablename__ = "courses"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["university_id"], ["universities.id"], name="fk_courses_university_id_universities"
+        ),
+        Index(
+            "uq_courses_university_id_match_key",
+            "university_id",
+            "match_key",
+            unique=True,
+            postgresql_where=text("code IS NULL"),
+        ),
+        Index(
+            "uq_courses_university_id_code",
+            "university_id",
+            "code",
+            unique=True,
+            postgresql_where=text("code IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    university_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    code: Mapped[str | None] = mapped_column(default=None)
+    """The university's own code for the course (`CS 101`), where it has one."""
+
+    name_en: Mapped[str] = mapped_column(nullable=False)
+    name_ar: Mapped[str] = mapped_column(nullable=False)
+    match_key: Mapped[str] = mapped_column(nullable=False)
+    """`reference.normalise(name_en)`: how an import finds a course with no code again. Unique
+    within a university among courses without a code only: two departments may each teach a
+    "Field Training" under codes of their own."""
+
+    search_key: Mapped[str] = mapped_column(nullable=False)
+    """Both names and the code, each `reference.normalise`d, joined by a space: what a search
+    matches, so a student finds a course typing either name in either keyboard's spelling."""
+
+    withdrawn_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When an import stopped listing the course, or null while it is listed."""
+
+    def name(self, arabic: bool) -> str:
+        """The course's name in the interface's language."""
+        return self.name_ar if arabic else self.name_en
+
+
+class ProgrammeCourse(Base):
+    """`programme_courses`: a course of a programme's study plan, with the year and semester it
+    is taken in where the catalogue gives them."""
+
+    __tablename__ = "programme_courses"
+    __table_args__ = (
+        PrimaryKeyConstraint("programme_id", "course_id", name="pk_programme_courses"),
+        ForeignKeyConstraint(
+            ["programme_id"],
+            ["programmes.id"],
+            name="fk_programme_courses_programme_id_programmes",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["course_id"],
+            ["courses.id"],
+            name="fk_programme_courses_course_id_courses",
+            ondelete="CASCADE",
+        ),
+        CheckConstraint("year BETWEEN 1 AND 7", name="year_in_range"),
+        CheckConstraint("semester BETWEEN 1 AND 3", name="semester_in_range"),
+        Index("ix_programme_courses_course_id", "course_id"),
+    )
+
+    programme_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    course_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    year: Mapped[int | None] = mapped_column(SmallInteger, default=None)
+    semester: Mapped[int | None] = mapped_column(SmallInteger, default=None)
 
 
 class User(Base):

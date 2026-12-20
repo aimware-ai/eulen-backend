@@ -52,6 +52,7 @@ from eulen.accounts.schemas import (
 )
 from eulen.accounts.service import (
     UNSET,
+    NotInCatalogueError,
     ProfileEdit,
     apply_preference_edit,
     apply_profile_edit,
@@ -163,8 +164,8 @@ def _edit_from(patch: ProfilePatch) -> ProfileEdit:
         role=patch.role if "role" in present else UNSET,
         display_name=patch.display_name if "display_name" in present else UNSET,
         residence=patch.residence if "residence" in present else UNSET,
-        university=patch.university if "university" in present else UNSET,
-        major=patch.major if "major" in present else UNSET,
+        university_id=patch.university_id if "university_id" in present else UNSET,
+        major_id=patch.major_id if "major_id" in present else UNSET,
     )
 
 
@@ -200,7 +201,10 @@ async def update_profile(
     database = runtime_of(request).database
     async with database.session() as session:
         merged = await session.merge(principal.user)
-        update = await apply_profile_edit(session, merged, _edit_from(patch))
+        try:
+            update = await apply_profile_edit(session, merged, _edit_from(patch))
+        except NotInCatalogueError as error:
+            raise errors.invalid_scope(str(error)) from error
         signal = update.context_signal
         session.expunge(merged)
 

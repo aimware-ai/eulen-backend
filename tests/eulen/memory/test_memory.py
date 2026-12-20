@@ -756,6 +756,13 @@ async def test_a_change_of_university_or_major_writes_nothing_to_memory(
     await _studies(database, student, university=just)
     await _add(database, student, "the library closes at ten", anchored_to=StudentContext(just))
     await _add(database, student, "lives in Irbid")
+    async with database.session() as session:
+        yarmouk = University(
+            match_key="yarmouk university", canonical_name_en="Yarmouk University", curated=True
+        )
+        session.add(yarmouk)
+        await session.flush()
+        yarmouk_id = yarmouk.id
 
     async def snapshot() -> list[tuple[Any, ...]]:
         async with database.session() as session:
@@ -776,9 +783,7 @@ async def test_a_change_of_university_or_major_writes_nothing_to_memory(
     async with database.session() as session:
         user = await session.get(User, student)
         assert user is not None
-        update = await apply_profile_edit(
-            session, user, ProfileEdit(university="Yarmouk University")
-        )
+        update = await apply_profile_edit(session, user, ProfileEdit(university_id=yarmouk_id))
         assert update.context_signal is not None
 
     assert await snapshot() == before

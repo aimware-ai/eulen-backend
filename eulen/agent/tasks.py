@@ -30,7 +30,8 @@ changed page's digest: `MONITORING_DIGEST_TEMPLATE`, with the page's address and
 (at most `monitoring.EXCERPT_CHARACTERS`, 600 characters) between the grounding delimiters. A
 deadline-prep run: the passage block retrieval returned (`knowledge/passages.py`), then
 `DEADLINE_PREP_INSTRUCTION_TEMPLATE` around the student's instruction, then the run's clock line
-and, for a deadline-scheduled task, the deadline between `DEADLINE_OPEN` and `DEADLINE_CLOSE`
+and, for a deadline-scheduled task, the deadline between `DEADLINE_OPEN` and `DEADLINE_CLOSE`,
+and for a task about a catalogue course, the course between `COURSE_OPEN` and `COURSE_CLOSE`
 (`_prep_framing`), then — where the task's thread keeps one — the thread's work record
 (`chat.work.render` with `AGENT_GUIDANCE`, at most `chat.work.WORK_RECORD_TOKENS`), held for with
 the rest of the prompt. Either is prefaced by the instructions of the skills the run follows
@@ -40,7 +41,8 @@ deadline-prep run's flashcards follow the same skills.
 
 **Token effect:** measured with the request path's own tokenizer (`inference/tokens.py`). The
 digest's fixed text is 88 tokens around an excerpt of at most about 150. The prep run's fixed
-instruction is 45 tokens and its framing 37 without a deadline or 73 with one, beside the
+instruction is 45 tokens and its framing 37 without a deadline or 73 with one, and about 35
+more for a course, beside the
 student's instruction and the passages, which dominate. One call per run that reaches the model,
 charged to the task (§18.9), plus the selection call where it is made — region A, the instruction
 and 276 tokens of menu, at the internal level — and each followed skill's body (468 to 550
@@ -68,7 +70,8 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.base import AppSettings
-from eulen.accounts import errors
+from eulen.accounts import catalogue, errors
+from eulen.accounts.catalogue import CourseContext
 from eulen.accounts.credits import Admission, CreditService, Refusal, VendorUse
 from eulen.accounts.entitlements import entitlements_for, permits
 from eulen.accounts.ledger import ComputePurpose, Purpose, Reservation, Settlement
@@ -118,6 +121,7 @@ from eulen.knowledge import citations as citation_rules
 from eulen.knowledge import corpus, passages, retrieval
 from eulen.knowledge.external.guard import SSRFRejectedError, admissible_url
 from eulen.knowledge.runtime import KnowledgeRuntime
+from eulen.knowledge.scope import Scope, ScopeKind
 from eulen.knowledge.sources import SourceRequest
 from eulen.services import skills as skill_library
 from eulen.services.labels import label
@@ -189,7 +193,19 @@ def now() -> datetime:
     return datetime.now(UTC)
 
 
-def _prep_framing(*, at: datetime, deadline_at: datetime | None, timezone_name: str) -> str:
+COURSE_OPEN: Final = "[the course this is preparing for]"
+COURSE_CLOSE: Final = "[end of the course this is preparing for]"
+"""Delimiters around the catalogue course a deadline-prep task is for: Eulen's own fact, framed
+as the deadline is, so the model never takes it for the student's words (§21.3)."""
+
+
+def _prep_framing(
+    *,
+    at: datetime,
+    deadline_at: datetime | None,
+    timezone_name: str,
+    course: CourseContext | None = None,
+) -> str:
     """The two facts a prep call needs: the run's own instant, and the task's deadline (§14.2).
 
     **The defect this closes.** §14.2's product requirement is `[DECIDED]` — "the student sets
@@ -208,11 +224,14 @@ def _prep_framing(*, at: datetime, deadline_at: datetime | None, timezone_name: 
     second offset renderer to keep in step with the one above.
 
     `deadline_at` is `None` for a recurring task that is not deadline-scheduled, and then no
-    deadline line is emitted at all — never an invented one.
+    deadline line is emitted at all — never an invented one. `course` is the catalogue course the
+    task is for, where it names one.
     """
     blocks = [clock_message(Moment(at=at, timezone_name=timezone_name)).content]
     if deadline_at is not None:
         blocks.append(_deadline_block(deadline_at, at=at, timezone_name=timezone_name))
+    if course is not None:
+        blocks.append("\n".join((COURSE_OPEN, f"{course.label}.", COURSE_CLOSE)))
     return "\n\n".join(blocks)
 
 
@@ -322,6 +341,10 @@ class TaskRefusal(StrEnum):
     RUN_NOW_NOT_ALLOWED = "run_now_not_allowed"
     """`run_now` on a task that is not a one-shot deadline-prep or parallel-research task with
     neither a deadline nor a rule."""
+
+    COURSE_NOT_ALLOWED = "course_not_allowed"
+    """A course on a task that is not deadline preparation: only preparing for an exam or a
+    deadline is about one course."""
 
     TASK_NOT_EDITABLE = "task_not_editable"
     """An edit of a task that is completed or cancelled: only an active or paused task can be
@@ -526,6 +549,7 @@ async def create(
     run_now: bool = False,
     idempotency_key: str | None = None,
     now: datetime | None = None,
+    course_id: uuid.UUID | None = None,
 ) -> ScheduledTask:
     """Create one standing task and schedule its first occurrence (§14.1, §14.2).
 
@@ -542,6 +566,11 @@ async def create(
     **`idempotency_key`, where the client sent one, makes a resend find this task** rather than
     create — and open a thread for — a second (§26.3). Looked up under the account lock below,
     so two resends arriving at once serialise and the second finds the first's task.
+
+    **`course_id` is a catalogue course the caller has checked**, allowed only on deadline
+    preparation. Every run is about it: it is named to the model, the student's own files filed
+    under it are what their own material is read from, and the books are ranked for its
+    university. A thread opened for the task is filed under it too.
     """
     if not permits(entitlements_for(subscription), Action.AGENT_TASK):
         raise errors.not_entitled()
@@ -575,6 +604,10 @@ async def create(
             "This account already has as many standing tasks as it can have.",
         )
 
+    if course_id is not None and kind is not TaskKind.DEADLINE_PREP:
+        raise TaskValidationError(
+            TaskRefusal.COURSE_NOT_ALLOWED, "Only a deadline-prep task can name a course."
+        )
     moment = now if now is not None else datetime.now(UTC)
     schedule = await _validated(
         kind=kind,
@@ -589,9 +622,9 @@ async def create(
         anchor=moment,
     )
     if thread_id is None:
-        thread_id = (
-            await chat_service.create_named_thread(session, user.id, label(instruction))
-        ).id
+        opened = await chat_service.create_named_thread(session, user.id, label(instruction))
+        opened.course_id = course_id
+        thread_id = opened.id
 
     task = ScheduledTask(
         user_id=user.id,
@@ -608,6 +641,7 @@ async def create(
         status=TaskStatus.ACTIVE,
         monitoring_target_url=schedule.monitoring_target_url,
         idempotency_key=idempotency_key,
+        course_id=course_id,
         # The recurrence's fixed anchor (`scheduling._anchor`), so it is set to the instant
         # the first occurrence was computed from rather than left to the database's clock:
         # every later lookup must walk the same series this one did.
@@ -932,9 +966,10 @@ class TaskCardSets[Draft](Protocol):
         run_id: uuid.UUID,
         generated: Draft,
         skills: Sequence[str] = (),
+        course_id: uuid.UUID | None = None,
     ) -> None:
-        """Write `generated`, tagged with the task, keyed on the run, and recording the skills
-        it followed."""
+        """Write `generated`, tagged with the task, keyed on the run, recording the skills it
+        followed, and filed under the task's catalogue course, where it names one."""
         ...
 
 
@@ -1063,6 +1098,13 @@ async def run_scheduled_task(
         language = user.preferred_language
         university_id = user.university_id
         major_id = user.major_id
+        course = (
+            await catalogue.context_of(
+                session, task.course_id, arabic=user.preferred_language is Language.AR
+            )
+            if task.course_id is not None
+            else None
+        )
         # Read as the run executes, so a thread shared since the task was created suppresses
         # the owner's private uploads from a deadline-prep retrieval exactly as a turn's own
         # shared-thread rule does (§16.5.1).
@@ -1162,6 +1204,7 @@ async def run_scheduled_task(
                     university_id=university_id,
                     major_id=major_id,
                     shared=shared,
+                    course=course,
                 )
             else:
                 outcome = await _run_parallel_research(
@@ -1750,6 +1793,7 @@ async def _run_deadline_prep(
     university_id: uuid.UUID | None,
     major_id: uuid.UUID | None,
     shared: bool,
+    course: CourseContext | None = None,
 ) -> _RunOutcome:
     """One increment toward the task's deadline, delivered to the thread and charged once.
 
@@ -1759,6 +1803,11 @@ async def _run_deadline_prep(
     sentence this feature can write, and both are rendered between Eulen's own delimiters
     rather than interpolated into the instruction the student's words are embedded in
     (§21.3, `_prep_framing`).
+
+    **A task about a course is retrieved for it** (`course`), as a chat turn about one is
+    (`chat.turn`): the student's own rung reads what they filed under it, the books are ranked
+    for its university, and its names and code sharpen the search. The cards it makes are filed
+    under it.
     """
     knowledge = collaborators.knowledge
     # The thread's work record, where it keeps one (§8.6.1): each occurrence builds on what the
@@ -1772,7 +1821,9 @@ async def _run_deadline_prep(
     framed = "\n\n".join(
         (
             DEADLINE_PREP_INSTRUCTION_TEMPLATE.format(instruction=instruction),
-            _prep_framing(at=now(), deadline_at=deadline_at, timezone_name=timezone_name),
+            _prep_framing(
+                at=now(), deadline_at=deadline_at, timezone_name=timezone_name, course=course
+            ),
             *((record,) if record is not None else ()),
         )
     )
@@ -1869,12 +1920,14 @@ async def _run_deadline_prep(
             embedding=vector,
             wanted=knowledge.top_k,
             deadline_seconds=knowledge.descent_seconds,
-            university_id=university_id,
+            university_id=course.university_id if course is not None else university_id,
             major_id=major_id,
             user_id=author,
             shared=shared,
             reservation_id=reservation.id,
             background=True,
+            hint=course.terms if course is not None else None,
+            scope=Scope(kind=ScopeKind.COURSE, ids=(course.id,)) if course is not None else None,
         )
         grounding = await retrieval.descend(
             knowledge.registry,
@@ -1943,6 +1996,7 @@ async def _run_deadline_prep(
                 source=_uncited(body),
                 language=language,
                 skills=applied,
+                course_id=course.id if course is not None else None,
             )
     except BaseException:
         await _close(collaborators, subscription, reservation, turn=turn, vendor=(), failed=True)
@@ -1996,6 +2050,7 @@ async def _store_cards(
     source: str,
     language: Language,
     skills: Sequence[Skill] = (),
+    course_id: uuid.UUID | None = None,
 ) -> None:
     """Store the flashcards a deadline-prep run also produced (§16.3, §14), following the skills
     the run follows (§15.6).
@@ -2047,6 +2102,7 @@ async def _store_cards(
             run_id=run_id,
             generated=generated,
             skills=skill_library.identifiers(skills),
+            course_id=course_id,
         )
 
 

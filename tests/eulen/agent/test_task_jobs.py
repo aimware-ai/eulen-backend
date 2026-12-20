@@ -30,6 +30,7 @@ from fastapi import FastAPI, status
 from sqlalchemy import select, update
 
 from eulen.accounts.buckets import BucketEngine
+from eulen.accounts.catalogue import CourseContext
 from eulen.accounts.credits import Admission, CreditService, Refusal
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import (
@@ -40,7 +41,7 @@ from eulen.accounts.metering import (
     LedgerLine,
     LedgerStatus,
 )
-from eulen.accounts.models import Language, User
+from eulen.accounts.models import Course, Language, User
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.agent import deep_research, monitoring, recovery, runs, tasks
@@ -82,7 +83,13 @@ from eulen.services.models import Notification, NotificationCategory
 from eulen.worker import queue_of
 from eulen.workspace.card_generation import TaskCards
 from eulen.workspace.models import CardSet, CardSetCreator, CardSetKind
-from tests.conftest import StubIdentityProvider, bearer, catalog_pricing, unreachable_broker
+from tests.conftest import (
+    StubIdentityProvider,
+    bearer,
+    catalog_pricing,
+    catalogue_course,
+    unreachable_broker,
+)
 from tests.eulen.agent.conftest import (
     Provider,
     RecordingQueue,
@@ -1136,6 +1143,30 @@ def test_a_prep_framing_without_a_deadline_is_the_clock_alone() -> None:
     assert tasks.DEADLINE_CLOSE not in framing
 
 
+def test_a_prep_framing_for_a_course_names_it_between_eulens_delimiters() -> None:
+    """The course is the catalogue's fact, not the student's words, so it is framed as the
+    deadline is, after it; a task for no course has no such block."""
+    course = CourseContext(
+        id=uuid.uuid4(),
+        university_id=uuid.uuid4(),
+        label="Physics 1 (PHY 101), JUST",
+        terms="Physics 1 فيزياء 1 PHY 101",
+    )
+    framing = tasks._prep_framing(
+        at=datetime(2027, 3, 27, 12, 0, tzinfo=UTC),
+        deadline_at=None,
+        timezone_name="Asia/Amman",
+        course=course,
+    )
+
+    assert framing.splitlines()[-4:] == [
+        "",
+        tasks.COURSE_OPEN,
+        "Physics 1 (PHY 101), JUST.",
+        tasks.COURSE_CLOSE,
+    ]
+
+
 def test_a_task_zone_that_does_not_resolve_states_utc_in_both_lines() -> None:
     """§14.2: `scheduling.resolve_zone` refuses such a name, a prompt must not.
 
@@ -1468,6 +1499,50 @@ async def test_a_deadline_preps_search_asks_for_the_subject_not_the_skills_instr
     writing, cards = provider.bodies(AGENT_TASK)
     assert f"{APA}\n\n" in writing["messages"][-1]["content"]
     assert f"{APA}\n\n" in cards["messages"][-2]["content"]
+
+
+async def test_exam_preparation_for_a_course_is_told_retrieved_and_filed_for_it(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The run names the course between Eulen's delimiters, searches the student's files filed
+    under it and the books of its university with its names added to the search, and files the
+    cards it makes under it."""
+    user_id = await _student(api, identity, subscribe)
+    course = await catalogue_course(agent.database)
+    task_id, _ = await _task(api, **_deadline_prep(course_id=str(course)))
+    provider.say(AGENT_TASK, answer("A revision sheet."), CARDS)
+    asked: list[Any] = []
+
+    async def descend(registry: object, *, request: Any, **_: object) -> retrieval.Grounding:
+        asked.append(request)
+        return retrieval.Grounding(passages=())
+
+    monkeypatch.setattr(retrieval, "descend", descend)
+
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+
+    writing = provider.bodies(AGENT_TASK)[0]["messages"][-1]["content"]
+    assert (
+        f"{tasks.COURSE_OPEN}\nWave Mechanics (WAV 210), Northfield University.\n"
+        f"{tasks.COURSE_CLOSE}"
+    ) in writing
+    [request] = asked
+    assert request.scope.course_id == course
+    assert request.hint == "Wave Mechanics ميكانيكا الموجات WAV 210"
+    async with agent.database.session() as session:
+        university = await session.scalar(select(Course.university_id).where(Course.id == course))
+        [card_set] = (
+            (await session.execute(select(CardSet).where(CardSet.user_id == user_id)))
+            .scalars()
+            .all()
+        )
+    assert request.university_id == university
+    assert card_set.course_id == course
 
 
 async def test_a_run_picks_a_skill_for_a_free_category_and_its_result_records_it(

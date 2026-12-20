@@ -619,6 +619,28 @@ def test_region_b_is_byte_identical_when_its_inputs_are() -> None:
     assert changed.context_hash != first.context_hash
 
 
+def test_a_teachers_university_and_major_are_what_they_teach() -> None:
+    """A teacher does not study the subject they teach; telling the model they do misleads every
+    answer written for them."""
+    teacher = Profile(role="teacher", university="JUST", major="Physics")
+    student = Profile(role="student", university="JUST", major="Physics")
+
+    assert teacher.lines() == ("They are a teacher.", "Teaching Physics at JUST.")
+    assert student.lines() == ("They are a student.", "Studying Physics at JUST.")
+
+
+def test_a_conversation_about_a_course_names_it_last() -> None:
+    """The course changes per conversation and the rest of the profile does not, so it comes
+    after the rest, and a conversation about no course has no line for it."""
+    about = Profile(university="JUST", course="Physics 1 (PHY 101), JUST")
+
+    assert about.lines() == (
+        "At JUST.",
+        "This conversation is about the course Physics 1 (PHY 101), JUST.",
+    )
+    assert Profile(university="JUST").lines() == ("At JUST.",)
+
+
 def test_the_profile_renders_in_a_fixed_order() -> None:
     """A stable order is what makes an unchanged profile produce unchanged bytes."""
     profile = Profile(display_name="Layla", role="student", university="JUST", major="Engineering")

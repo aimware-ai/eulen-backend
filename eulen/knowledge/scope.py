@@ -5,7 +5,8 @@ A student can narrow a single turn to a specific source through an @-mention or 
 attach-scoped picker. Two constraints bind the API shape, both stated as decisions:
 
 1. **It never exposes the silo mechanism.** The parameter accepts a Library item id, an
-   attachment id, or the token `course_context` — things the student can see and name —
+   attachment id, a catalogue course's id, or the token `course_context` — things the student
+   can see and name —
    and never a retrieval tier. §26.3 makes that a cross-cutting rule rather than a
    preference: no endpoint discloses internal mechanics, and a `kind` of `book_library`
    or `global_silo` would be exactly that, arriving through a request body instead of a
@@ -14,16 +15,21 @@ attach-scoped picker. Two constraints bind the API shape, both stated as decisio
    turn. An absent `scope` is automatic, and that is the whole of the difference.
 
 **The refusal is by construction rather than by validation, and the distinction matters.**
-`ScopeKind` below holds three members and no fourth, so a request naming a retrieval tier
+`ScopeKind` below holds four visible kinds and nothing else, so a request naming a retrieval tier
 does not reach a check that rejects it — it fails to parse. That is what
 `tests/eulen/knowledge/test_scope.py` asserts against the enum rather than against a
 handler, because a validation branch is something a later phase can widen by accident and
-an enum with three members is not.
+an enum of visible kinds is not.
 
-**`course_context` carries no ids, and the two other kinds cannot be empty.** The token
-means "what this student is studying", which the account already knows; a Library item or
-an attachment named without an id is a narrowing that narrows to nothing, and a turn
-scoped to nothing would retrieve nothing while looking like it had been scoped.
+**`course_context` carries no ids, a course exactly one, and the two other kinds cannot be
+empty.** The token means "what this student is studying", which the account already knows; a
+Library item or an attachment named without an id is a narrowing that narrows to nothing, and a
+turn scoped to nothing would retrieve nothing while looking like it had been scoped.
+
+**A course is context, not a list of sources.** It says what the conversation is about: the
+student's own files filed under it are what their own rung reads, the books are ranked for its
+university, the course's names sharpen the search, and the model is told which course it is.
+Everything else a turn may draw on stays available (`Scope.names_sources`).
 
 **A scope the student cannot use is refused at submission, from here** (`unavailable_scope_ids`).
 The conductor asks before a turn is queued; the Library rungs (`library.resolve_scope`) resolve
@@ -42,6 +48,7 @@ from enum import StrEnum
 from sqlalchemy import column, or_, select, table
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts.models import Course
 from eulen.knowledge.models import CorpusDocument
 
 COURSE_CONTEXT: str = "course_context"
@@ -55,9 +62,9 @@ site that compares against it.
 
 
 class ScopeKind(StrEnum):
-    """§10.6's three visible kinds, and deliberately no others.
+    """§10.6's visible kinds, and deliberately no others.
 
-    **Three members is the enforcement.** The wire shape §10.6 fixes is
+    **A closed set of visible kinds is the enforcement.** The wire shape §10.6 fixes is
     `scope: {kind, ids}` accepting *visible object identifiers only*, and the failure this
     guards is not a malicious client — it is a future phase adding `kind: "book_library"`
     because it would be convenient for a debugging surface, and thereby publishing the
@@ -73,6 +80,10 @@ class ScopeKind(StrEnum):
 
     COURSE_CONTEXT = "course_context"
     """The declared course context — university and major, as far as onboarding got."""
+
+    COURSE = "course"
+    """One catalogue course (`accounts.models.Course`), picked in the composer or set by the
+    conversation it belongs to — any course, not only the student's own programme's."""
 
 
 class EmptyScopeError(ValueError):
@@ -90,6 +101,13 @@ class EmptyScopeError(ValueError):
             f"A scope of kind {kind.value!r} addresses objects and named none. Send at "
             "least one id, or omit `scope` entirely for automatic scoping."
         )
+
+
+class OneCourseError(ValueError):
+    """A course scope named no course, or more than one. A turn is about one course."""
+
+    def __init__(self) -> None:
+        super().__init__("A scope of kind 'course' names exactly one course.")
 
 
 class UnscopedIdsError(ValueError):
@@ -123,6 +141,18 @@ class Scope:
     def is_course_context(self) -> bool:
         return self.kind is ScopeKind.COURSE_CONTEXT
 
+    @property
+    def course_id(self) -> uuid.UUID | None:
+        """The course a `course` scope names, or `None` for every other kind."""
+        return self.ids[0] if self.kind is ScopeKind.COURSE else None
+
+    @property
+    def names_sources(self) -> bool:
+        """Whether the student named what the turn answers from, which leaves out what earlier
+        answers cited and earlier conversations (`chat.turn`). A course does not: it is what the
+        conversation is about, and those are part of it."""
+        return self.kind is not ScopeKind.COURSE
+
 
 def of(kind: str | None, ids: Sequence[uuid.UUID] | None) -> Scope | None:
     """Build a scope from what a request carried, or `None` for automatic (§10.6).
@@ -139,6 +169,8 @@ def of(kind: str | None, ids: Sequence[uuid.UUID] | None) -> Scope | None:
         if identifiers:
             raise UnscopedIdsError
         return Scope(kind=resolved)
+    if resolved is ScopeKind.COURSE and len(identifiers) != 1:
+        raise OneCourseError
     if not identifiers:
         raise EmptyScopeError(resolved)
     return Scope(kind=resolved, ids=identifiers)
@@ -190,6 +222,9 @@ async def unavailable_scope_ids(
     """
     if scope is None:
         return ()
+    if scope.kind is ScopeKind.COURSE:
+        known = await session.scalar(select(Course.id).where(Course.id == scope.ids[0]))
+        return () if known is not None else scope.ids
     if scope.kind is ScopeKind.ATTACHMENT:
         own = set(
             await session.scalars(
@@ -222,6 +257,7 @@ async def unavailable_scope_ids(
 __all__ = [
     "COURSE_CONTEXT",
     "EmptyScopeError",
+    "OneCourseError",
     "Scope",
     "ScopeKind",
     "UnscopedIdsError",

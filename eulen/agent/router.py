@@ -23,10 +23,10 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Header, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy import or_, select, update
+from sqlalchemy import ColumnElement, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts import content_language, errors
+from eulen.accounts import catalogue, content_language, errors
 from eulen.accounts import pictures as account_pictures
 from eulen.accounts.dependencies import ConsumingPrincipalDep, Principal, PrincipalDep
 from eulen.accounts.entitlements import entitlements_for
@@ -712,6 +712,7 @@ async def create_task(
             if thread is None:
                 raise errors.not_found()
             thread_id = thread.id
+        await catalogue.known_course(session, body.course_id)
         try:
             task = await tasks.create(
                 session,
@@ -730,6 +731,7 @@ async def create_task(
                 max_active=runtime.settings.agent_tasks_max_per_user,
                 run_now=body.run_now,
                 idempotency_key=idempotency_key,
+                course_id=body.course_id,
             )
         except tasks.TaskValidationError as error:
             raise _refused(error) from error
@@ -750,19 +752,23 @@ async def list_tasks(
     limit: pagination.Limit = pagination.DEFAULT_PAGE_SIZE,
     cursor: pagination.CursorParameter = None,
     statuses: Annotated[list[TaskStatus] | None, Query(alias="status")] = None,
+    course_id: uuid.UUID | None = None,
 ) -> list[TaskResponse]:
     """The caller's own tasks, newest first, cursor-paginated (§14.1, §26.3; frontend-driven
     enhancement, 2026-12-09).
 
     `status`, repeatable, keeps only tasks in those statuses — `status=active&status=paused` is
-    what counts against the account's limit. Ordered by `(created_at, id)` descending over
+    what counts against the account's limit. `course_id` keeps the tasks preparing for that
+    course, which is a course page's list. Ordered by `(created_at, id)` descending over
     `ix_scheduled_tasks_user_id_created_at`, with the next page announced on the `Link` and
     `X-Next-Cursor` headers (`services/pagination.py`). Not gated on the entitlement: a downgraded
     student's tasks are dormant, never hidden from them (§14.5, §19.5).
     """
     position = pagination.parse(cursor)
     runtime = runtime_of(request)
-    filters = [ScheduledTask.status.in_(statuses)] if statuses else []
+    filters: list[ColumnElement[bool]] = [ScheduledTask.status.in_(statuses)] if statuses else []
+    if course_id is not None:
+        filters.append(ScheduledTask.course_id == course_id)
     async with runtime.database.session() as session:
         found = await session.execute(
             select(ScheduledTask)
@@ -981,6 +987,7 @@ def _task_response(runtime: AgentRuntime, task: ScheduledTask) -> TaskResponse:
         instruction=task.instruction,
         status=task.status,
         thread_id=task.thread_id,
+        course_id=task.course_id,
         schedule_kind=task.schedule_kind,
         timezone=task.timezone,
         rrule=task.rrule,

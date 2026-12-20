@@ -353,6 +353,11 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "user_identities",
         "universities",
         "majors",
+        # The academic catalogue (0089): which university offers which major, its courses,
+        # and each programme's study plan.
+        "programmes",
+        "courses",
+        "programme_courses",
         "device_signals",
         "disposable_domains",
         "outbound_events",

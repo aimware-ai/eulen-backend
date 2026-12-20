@@ -6,7 +6,7 @@ value is rejected.*
 
 **The rejection is asserted against the enum rather than against a handler**, because that is
 where the enforcement actually is. A validation branch is something a later phase can widen
-by accident — three members and no fourth is not. The route-level assertion sits beside it so
+by accident — a closed set of visible kinds is not. The route-level assertion sits beside it so
 both halves are covered: the type refuses the value, and the API refuses the request.
 """
 
@@ -21,14 +21,41 @@ from eulen.knowledge.scope import COURSE_CONTEXT, Scope, ScopeKind
 from eulen.knowledge.sources import SourceKind
 
 
-def test_the_kinds_are_the_three_visible_ones() -> None:
+def test_the_kinds_are_the_visible_ones() -> None:
     """§10.6 fixes the wire shape as `scope: {kind, ids}` accepting a Library item id, an
-    attachment id, or `course_context`. A fourth member is an architecture change."""
+    attachment id, a catalogue course's id, or `course_context`. Another member is an
+    architecture change."""
     assert {kind.value for kind in ScopeKind} == {
         "library_item",
         "attachment",
+        "course",
         COURSE_CONTEXT,
     }
+
+
+def test_a_course_scope_names_exactly_one_course() -> None:
+    """A turn is about one course: none narrows to nothing, and two would leave the model told
+    one course while retrieval read another."""
+    course = uuid.uuid4()
+    resolved = scoping.of(ScopeKind.COURSE.value, [course])
+
+    assert resolved == Scope(kind=ScopeKind.COURSE, ids=(course,))
+    assert resolved.course_id == course
+    for wrong in ([], [course, uuid.uuid4()]):
+        with pytest.raises(scoping.OneCourseError):
+            scoping.of(ScopeKind.COURSE.value, wrong)
+
+
+def test_only_a_course_leaves_the_rest_of_the_conversation_in_reach() -> None:
+    """Naming files or attachments is naming what the turn answers from; a course says what the
+    conversation is about, so what earlier answers cited and earlier conversations still count."""
+    course = Scope(kind=ScopeKind.COURSE, ids=(uuid.uuid4(),))
+    item = Scope(kind=ScopeKind.LIBRARY_ITEM, ids=(uuid.uuid4(),))
+
+    assert not course.names_sources
+    assert item.names_sources
+    assert Scope(kind=ScopeKind.COURSE_CONTEXT).names_sources
+    assert item.course_id is None
 
 
 @pytest.mark.parametrize("tier", [kind.value for kind in SourceKind])

@@ -1467,6 +1467,11 @@ allowed_importers = [
 ignore_imports = [
     "eulen.knowledge.** -> eulen.observability",
     "eulen.memory.** -> eulen.observability",
+    # Operator entry points (`python -m ...`) configure the process's own logging, as the
+    # ingestion and re-embedding commands above do, so every field they report is printed.
+    "eulen.accounts.catalogue -> eulen.observability",
+    "eulen.workspace.erase -> eulen.observability",
+    "eulen.workspace.reference_manager.rotate -> eulen.observability",
     "eulen.data -> eulen.observability.health",
     "eulen.inference.** -> eulen.observability.health",
     # §23.2's `system.health_snapshot` reports the same dependency states readiness does.
@@ -1528,6 +1533,11 @@ ignore_imports = [
     # §18.8's budget, returned on every generation response in the one shape `GET /v1/usage`
     # serves (`usage_snapshot`), so the stream and the route cannot answer it differently.
     "eulen.chat.** -> eulen.accounts.capabilities",
+    # The academic catalogue (`accounts.catalogue`): a course named on a file, a card set, a
+    # conversation or a task is checked against it, and a turn about a course reads its names.
+    "eulen.agent.** -> eulen.accounts.catalogue",
+    "eulen.chat.** -> eulen.accounts.catalogue",
+    "eulen.workspace.** -> eulen.accounts.catalogue",
     # `Content-Language`, set by each route on the text it resolved into a language.
     "eulen.agent.** -> eulen.accounts.content_language",
     "eulen.billing.** -> eulen.accounts.content_language",
@@ -1841,6 +1851,7 @@ ignore_imports = [
     "eulen.chat.** -> eulen.knowledge.routing",
     "eulen.agent.** -> eulen.knowledge.runtime",
     "eulen.chat.** -> eulen.knowledge.runtime",
+    "eulen.agent.** -> eulen.knowledge.scope",
     "eulen.chat.** -> eulen.knowledge.scope",
     "eulen.chat.** -> eulen.knowledge.silos",
     "eulen.agent.** -> eulen.knowledge.sources",

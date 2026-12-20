@@ -40,19 +40,15 @@ thing — the empty string is neither, and silently storing it would produce a d
 name that renders as nothing.
 """
 
-ReferenceName = Annotated[FreeText, StringConstraints(max_length=MAX_NAME_LENGTH)]
-"""A university or major name, bounded (see `reference.MAX_NAME_LENGTH`)."""
-
 ProfileName = Annotated[FreeText, StringConstraints(max_length=MAX_NAME_LENGTH)]
-"""A display name or residence, bounded like `ReferenceName` — one ceiling for every free-text
-field in the profile body.
+"""A display name or residence, bounded — one ceiling for every free-text field in the profile
+body.
 
 `MAX_NAME_LENGTH` is the profile's own number (`reference.MAX_NAME_LENGTH`): a student's name
-and where they live are the same kind of text a university or major is — typed by the student
-about themselves, rendered back, and summarised into region B (§4.6) — and one ceiling for all
-four is what keeps a five-field `PATCH` uniformly bounded. Two hundred characters is longer
-than any real name of either kind, so a bound this size refuses what is not a name without
-ever refusing one."""
+and where they live are the same kind of text a catalogue name is — rendered back and summarised
+into region B (§4.6) — and one ceiling for both is what keeps the `PATCH` uniformly bounded.
+Two hundred characters is longer than any real name of either kind, so a bound this size refuses
+what is not a name without ever refusing one."""
 
 
 class ReferenceEntityResponse(BaseModel):
@@ -266,11 +262,11 @@ class ProfilePatch(BaseModel):
     role: Role | None = Field(default=None)
     display_name: ProfileName | None = Field(default=None)
     residence: ProfileName | None = Field(default=None)
-    university: ReferenceName | None = Field(default=None)
-    major: ReferenceName | None = Field(default=None)
-    """Free text, resolved onto a reference entity by alias, or stored as an uncurated
-    entity when nothing matches (§4.2). A client sends what the student typed; it does
-    not send an id, because the client has no way to know one."""
+    university_id: uuid.UUID | None = Field(default=None)
+    major_id: uuid.UUID | None = Field(default=None)
+    """Picked from the catalogue's lists (`GET /v1/catalogue/universities` and a university's
+    `majors`), never typed: the profile only names what the catalogue holds. A major must be one
+    the university offers."""
 
 
 class PreferencesPatch(BaseModel):

@@ -43,7 +43,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts import errors
+from eulen.accounts import catalogue, errors
 from eulen.accounts.dependencies import ConsumingPrincipalDep, Principal, PrincipalDep
 from eulen.chat import conductor, feedback, search, service, streaming
 from eulen.chat.agent_reads import ReportKind, ReportSource, agent_reads
@@ -76,6 +76,7 @@ from eulen.chat.schemas import (
     RegenerateRequest,
     ScopeRequest,
     TextSpan,
+    ThreadCreate,
     ThreadDetail,
     ThreadPage,
     ThreadPatch,
@@ -253,10 +254,15 @@ def _scope_of(requested: ScopeRequest | None) -> Scope | None:
 
 
 @router.post("/threads", summary="Open a thread", status_code=status.HTTP_201_CREATED)
-async def create_thread(request: Request, principal: PrincipalDep) -> ThreadResponse:
-    """Open an empty thread (§7.1). Untitled until its first turn names it."""
+async def create_thread(
+    request: Request, principal: PrincipalDep, body: ThreadCreate | None = None
+) -> ThreadResponse:
+    """Open an empty thread (§7.1). Untitled until its first turn names it; filed under the
+    catalogue course the body names, if it names one."""
+    course_id = body.course_id if body is not None else None
     async with runtime_of(request).database.session() as session:
-        thread = await service.create_thread(session, principal.user_id)
+        await catalogue.known_course(session, course_id)
+        thread = await service.create_thread(session, principal.user_id, course_id=course_id)
         session.expunge_all()
     return ThreadResponse.of(thread)
 
@@ -268,6 +274,7 @@ async def list_threads(
     limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = THREAD_PAGE_SIZE,
     cursor: pagination.CursorParameter = None,
     archived: bool = False,
+    course_id: uuid.UUID | None = None,
 ) -> ThreadPage:
     """A cursor-paginated page, ordered by each thread's last activity (§26.2, §26.3; founder
     decision, 2026-12-05).
@@ -278,11 +285,17 @@ async def list_threads(
 
     `archived=true` lists the threads the student archived instead, in the same order and on
     the same cursor, for finding one and restoring it (`POST /v1/threads/{id}/restore`).
+    `course_id` keeps the threads filed under that course, which is a course page's list.
     """
     after = pagination.parse(cursor)
     async with runtime_of(request).database.session() as session:
         threads = await service.threads_for(
-            session, principal.user_id, limit=limit + 1, after=after, archived=archived
+            session,
+            principal.user_id,
+            limit=limit + 1,
+            after=after,
+            archived=archived,
+            course_id=course_id,
         )
         session.expunge_all()
     page = pagination.paged(
@@ -496,20 +509,27 @@ async def read_cited_page(
     )
 
 
-@router.patch("/threads/{thread_id}", summary="Rename a thread")
+@router.patch("/threads/{thread_id}", summary="Rename a thread or file it under a course")
 async def rename_thread(
     request: Request, principal: PrincipalDep, thread_id: uuid.UUID, patch: ThreadPatch
 ) -> ThreadResponse:
-    """Set a title the student chose.
+    """Set a title the student chose, or the course the conversation is about.
 
-    Marks the thread as titled, so the automatic pass never overwrites a name a student
+    A title marks the thread as titled, so the automatic pass never overwrites a name a student
     typed (§18.3's title call runs once per thread and asks exactly that question).
     """
+    present = patch.model_fields_set
+    if not present & {"title", "course_id"} or ("title" in present and patch.title is None):
+        raise errors.invalid_scope("Send a `title`, a `course_id`, or both.")
     async with runtime_of(request).database.session() as session:
         thread = await service.thread_for(session, thread_id, principal.user_id)
         if thread is None:
             raise errors.not_found()
-        await service.rename(session, thread, patch.title)
+        if patch.title is not None:
+            await service.rename(session, thread, patch.title)
+        if "course_id" in present:
+            await catalogue.known_course(session, patch.course_id)
+            await service.file_under(session, thread, patch.course_id)
         session.expunge_all()
     return ThreadResponse.of(thread)
 

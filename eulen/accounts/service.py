@@ -40,6 +40,7 @@ from typing import Final, NamedTuple
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts import catalogue
 from eulen.accounts.copy import context_changed
 from eulen.accounts.events.outbox import EventType, Outbox
 from eulen.accounts.models import (
@@ -50,7 +51,7 @@ from eulen.accounts.models import (
     User,
     UserIdentity,
 )
-from eulen.accounts.reference import ReferenceResolver, display_language, display_name
+from eulen.accounts.reference import ReferenceResolver, display_language, display_name, fold
 from eulen.security.abuse import (
     DISPOSABLE_DOMAIN,
     AbuseSignal,
@@ -104,8 +105,21 @@ class ProfileEdit:
     role: Role | UnsetType | None = UNSET
     display_name: str | UnsetType | None = UNSET
     residence: str | UnsetType | None = UNSET
-    university: str | UnsetType | None = UNSET
-    major: str | UnsetType | None = UNSET
+    university_id: uuid.UUID | UnsetType | None = UNSET
+    major_id: uuid.UUID | UnsetType | None = UNSET
+
+
+class NotInCatalogueError(ValueError):
+    """A profile edit named a university or major the catalogue does not offer: an id that is not
+    a curated row the student could have picked, or a major the university does not teach.
+
+    Only a client that did not pick from the catalogue's own lists can send one, so it is refused
+    rather than stored: the profile only ever names what the catalogue holds (`accounts.catalogue`).
+    """
+
+    def __init__(self, field: str) -> None:
+        self.field = field
+        super().__init__(f"`{field}` is not one the catalogue offers.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -163,8 +177,9 @@ async def create_account(
 ) -> User:
     """Create the account, its identity, its device signal and its Track A event.
 
-    `signed_up_in` is the interface language the student signed up in, from the verified
-    token's `user_metadata.locale` (`identity.sign_up_language`). When present it becomes the
+    `signed_up_in` is the interface language the student signed up in: the verified token's
+    `user_metadata.locale` for an email sign-up (`identity.sign_up_language`), and the first
+    request's `Accept-Language` otherwise (`dependencies._provision`). When present it becomes the
     account's saved preference, so every string this backend emits — the account emails among
     them (§32.115) — keeps the language the student chose before they had an account. Absent, the
     column's default (`DEFAULT_LANGUAGE`) stands.
@@ -269,10 +284,13 @@ async def record_blocked_signup(
 async def apply_profile_edit(session: AsyncSession, user: User, edit: ProfileEdit) -> ProfileUpdate:
     """Apply §5.4's independently-optional fields and resolve §5.6's acknowledgement.
 
-    No field validates against another, and no field is required by another. That is the
-    concrete meaning of "optional and non-blocking": a student who sets only a residence
-    is in exactly as valid a state as one who set everything, and the absence of a step
-    order here is what §32.24 means by there being no state machine.
+    No field is required by another. That is the concrete meaning of "optional and
+    non-blocking": a student who sets only a name is in exactly as valid a state as one who set
+    everything, and the absence of a step order here is what §32.24 means by there being no state
+    machine. **One field is checked against another:** a major is one the university offers
+    (`catalogue.offers`). Naming a university that does not offer the major held clears the major,
+    because the student could not have picked it there; naming such a major is refused
+    (`NotInCatalogueError`).
 
     **A change of university or major writes nothing to memory** (§11.7). What a fact
     depends on is recorded when it is learned and compared with the profile when it is read,
@@ -287,6 +305,18 @@ async def apply_profile_edit(session: AsyncSession, user: User, edit: ProfileEdi
     changed_university: str | None = None
     changed_major: str | None = None
     named: set[Language] = set()
+    university = await _picked(
+        session, University, edit.university_id, user.university_id, "university_id"
+    )
+    major = await _picked(session, Major, edit.major_id, user.major_id, "major_id")
+    # Before anything is compared or written: a student still on a row that curation has since
+    # folded into the one they just picked moves with everything tied to it, and has not changed
+    # context. Importing the catalogue folds too (`reference.fold`); this is the edit that raced it.
+    if await resolver.superseded(University, user.university_id, university) or (
+        await resolver.superseded(Major, user.major_id, major)
+    ):
+        await fold(session)
+        await session.refresh(user, ["university_id", "major_id"])
     held_university, held_major = user.university_id, user.major_id
 
     if edit.role is not UNSET:
@@ -296,24 +326,31 @@ async def apply_profile_edit(session: AsyncSession, user: User, edit: ProfileEdi
     if edit.residence is not UNSET:
         user.residence = edit.residence if isinstance(edit.residence, str) else None
 
-    if edit.university is not UNSET:
-        if isinstance(edit.university, str):
-            resolved = await resolver.resolve(University, edit.university)
-            if not await resolver.same(University, held_university, resolved):
-                user.university_id = resolved.id
-                changed_university = display_name(resolved, arabic)
-                named.add(display_language(resolved, arabic))
-        else:
+    if edit.university_id is not UNSET:
+        if university is None:
             user.university_id = None
+        elif not await resolver.same(University, held_university, university):
+            user.university_id = university.id
+            changed_university = display_name(university, arabic)
+            named.add(display_language(university, arabic))
 
-    if edit.major is not UNSET:
-        if isinstance(edit.major, str):
-            resolved_major = await resolver.resolve(Major, edit.major)
-            if not await resolver.same(Major, held_major, resolved_major):
-                user.major_id = resolved_major.id
-                changed_major = display_name(resolved_major, arabic)
-                named.add(display_language(resolved_major, arabic))
-        else:
+    if edit.major_id is not UNSET:
+        if major is None:
+            user.major_id = None
+        elif not await resolver.same(Major, held_major, major):
+            user.major_id = major.id
+            changed_major = display_name(major, arabic)
+            named.add(display_language(major, arabic))
+
+    if user.major_id is not None and (
+        user.major_id != held_major or user.university_id != held_university
+    ):
+        offered = user.university_id is not None and await catalogue.offers(
+            session, user.university_id, user.major_id
+        )
+        if not offered:
+            if edit.major_id is not UNSET:
+                raise NotInCatalogueError("major_id")
             user.major_id = None
 
     await session.flush()
@@ -341,6 +378,26 @@ async def apply_profile_edit(session: AsyncSession, user: User, edit: ProfileEdi
             frozenset({user.preferred_language, *named}) if signal is not None else frozenset()
         ),
     )
+
+
+async def _picked[Picked: (University, Major)](
+    session: AsyncSession,
+    entity: type[Picked],
+    picked: uuid.UUID | UnsetType | None,
+    held: uuid.UUID | None,
+    field: str,
+) -> Picked | None:
+    """The university or major an edit picked, or `None` for absent or cleared.
+
+    A curated row, which is what the catalogue's lists offer, or the one the student already
+    holds — re-saving a profile must never refuse what it already says.
+    """
+    if not isinstance(picked, uuid.UUID):
+        return None
+    row = await session.get(entity, picked)
+    if row is None or not (row.curated or row.id == held):
+        raise NotInCatalogueError(field)
+    return row
 
 
 async def apply_preference_edit(

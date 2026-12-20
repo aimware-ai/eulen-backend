@@ -46,9 +46,12 @@ from eulen.accounts.metering import (
     WebSearchQuota,
 )
 from eulen.accounts.models import (
+    Course,
     Major,
     PictureModeration,
     ProfilePicture,
+    Programme,
+    ProgrammeCourse,
     University,
     User,
     UserIdentity,
@@ -209,6 +212,9 @@ MAPPED_MODELS = (
     TaskRun,
     Thread,
     TurnRequest,
+    Course,
+    Programme,
+    ProgrammeCourse,
     University,
     User,
     UserIdentity,

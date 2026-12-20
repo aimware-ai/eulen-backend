@@ -12,8 +12,10 @@ ids for one university is two half-populated silos.
 **The unresolved path creates a real row, flagged uncurated.** `users.university_id` is
 therefore always a real foreign key and no downstream consumer has two places to look
 for the same fact. Curation later folds an uncurated row into a canonical one by adding
-its `match_key` to that row's aliases; nothing about the student's account changes when
-it does, because what they hold is an id.
+its `match_key` to that row's aliases, and `fold` then moves everything that named the
+uncurated row — students, their remembered facts, books — onto the canonical id. Every
+comparison downstream is of ids (`knowledge.silos`, `memory.service.holds`), so a student left
+on the old id would lose their own university's books the day it was curated.
 
 **Normalisation is deliberately shallow, and Arabic is why.** Case folding, whitespace
 collapsing, punctuation stripping, Arabic tatweel and diacritic removal, and the
@@ -32,7 +34,7 @@ import unicodedata
 import uuid
 from typing import Final, TypeVar
 
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -137,8 +139,8 @@ class ReferenceResolver:
         """Whether `resolved` is the entity a student already holds, however it is spelled.
 
         Two rows can be one institution: curation folds an uncurated row into a canonical
-        one by adding its `match_key` to the canonical row's aliases, and a student keeps
-        the id they had (module docstring). So an edit that resolves to a different id is
+        one by adding its `match_key` to the canonical row's aliases, and a student holds the
+        uncurated id until `fold` has run. So an edit that resolves to a different id is
         not always a change — re-saving the spelling they typed a year ago now reaches the
         curated row, and reading that as a move to a new university would announce a
         change that did not happen and set aside everything tied to the old one (§11.7).
@@ -154,6 +156,14 @@ class ReferenceResolver:
         if previous is None:  # pragma: no cover — a held id is a real foreign key
             return False
         return previous.match_key in resolved.aliases or resolved.match_key in previous.aliases
+
+    async def superseded(
+        self, entity: type[Entity], held_id: uuid.UUID | None, resolved: Entity | None
+    ) -> bool:
+        """Whether a student holds an uncurated row that `resolved`, a curated one, has taken in."""
+        if held_id is None or resolved is None or held_id == resolved.id or not resolved.curated:
+            return False
+        return await self.same(entity, held_id, resolved)
 
     async def resolve(self, entity: type[Entity], value: str) -> Entity:
         """Return the entity `value` names, creating an uncurated row if none matches.
@@ -187,6 +197,73 @@ class ReferenceResolver:
             extra={"reference_table": entity.__tablename__, "reference_id": str(created.id)},
         )
         return created
+
+
+_REFERENCES: Final = text(
+    """
+    SELECT quote_ident(namespace.nspname) || '.' || quote_ident(source.relname),
+           quote_ident(attribute.attname)
+      FROM pg_constraint AS reference
+      JOIN pg_class AS source ON source.oid = reference.conrelid
+      JOIN pg_namespace AS namespace ON namespace.oid = source.relnamespace
+      JOIN pg_attribute AS attribute
+        ON attribute.attrelid = reference.conrelid AND attribute.attnum = reference.conkey[1]
+     WHERE reference.contype = 'f'
+       AND reference.confrelid = to_regclass(:target)
+       AND cardinality(reference.conkey) = 1
+     ORDER BY 1, 2
+    """
+)
+"""Every column that names a row of `:target`, as the database itself declares them.
+
+Read from the catalogue rather than listed here: the tables belong to packages above this one
+(`user_memories`, `corpus_documents`), and a table added later is moved without anyone
+remembering to add it."""
+
+_FOLDED: Final = """
+    SELECT uncurated.id AS held, (array_agg(canonical.id))[1] AS canonical
+      FROM {table} AS uncurated
+      JOIN {table} AS canonical
+        ON canonical.curated AND uncurated.match_key = ANY (canonical.aliases)
+     WHERE NOT uncurated.curated
+     GROUP BY uncurated.id
+    HAVING count(*) = 1
+"""
+"""Each uncurated row and the one curated row that claims its name. A name two curated rows claim
+is a curation mistake and is left where it is: moving it would be a guess."""
+
+
+async def fold(session: AsyncSession) -> int:
+    """Move everything that names a folded-in uncurated row onto its canonical one, and return
+    how many references moved.
+
+    **One transaction, and every reference in it.** A student's profile, the facts tied to that
+    university or major (§11.7) and the books scanned for it move together, so no read can see a
+    student at one id and their memory at another. It is not a change of context: nothing is
+    announced and `context_changed_at` is not touched, because the student is where they were.
+
+    Idempotent, and safe beside live traffic. The uncurated row stays, so a write that resolved
+    it a moment earlier still satisfies its foreign key, and the next run moves that one too.
+    """
+    moved = 0
+    for entity in (University, Major):
+        table = entity.__tablename__
+        folded = _FOLDED.format(table=table)
+        references = await session.execute(_REFERENCES, {"target": table})
+        for source, column in references.all():
+            # `source` and `column` are quoted identifiers from the database's own catalogue, and
+            # `table` is a constant of this module: no value here comes from a caller.
+            result = await session.execute(
+                text(
+                    f"UPDATE {source} AS source SET {column} = folded.canonical "
+                    f"FROM ({folded}) AS folded WHERE source.{column} = folded.held "
+                    "RETURNING 1"
+                )
+            )
+            moved += len(result.all())
+    if moved:
+        logger.info("References moved onto curated entities", extra={"moved": moved})
+    return moved
 
 
 def display_name(entity: ReferenceEntityMixin, arabic: bool) -> str:

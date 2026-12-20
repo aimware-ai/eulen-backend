@@ -50,6 +50,7 @@ from sqlalchemy.exc import IntegrityError
 
 from config.base import AppSettings
 from eulen.accounts import errors, pictures
+from eulen.accounts.copy import language_from_accept
 from eulen.accounts.credits import CreditService
 from eulen.accounts.entitlements import TierEntitlements, entitlements_for, is_dormant
 from eulen.accounts.identity import (
@@ -380,7 +381,11 @@ async def _provision(
                 email_verified=identity.email_verified,
                 fingerprint=fingerprint,
                 now=now,
-                signed_up_in=identity.signed_up_in,
+                # An OAuth sign-up carries no language of its own (`identity.signed_up_with_email`),
+                # so the account starts in the one this request was sent in: the client names its
+                # interface language in `Accept-Language` on every request.
+                signed_up_in=identity.signed_up_in
+                or language_from_accept(request.headers.get("accept-language")),
                 name=identity.name,
             )
             # Detached deliberately: the object outlives the session that made it, and a

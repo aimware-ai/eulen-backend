@@ -92,6 +92,7 @@ async def list_items(
     query: str | None = None,
     tag: str | None = None,
     kinds: Collection[LibraryItemKind] = (),
+    course_id: uuid.UUID | None = None,
     limit: int = pagination.DEFAULT_PAGE_SIZE,
     cursor: pagination.Cursor | None = None,
 ) -> pagination.Page[LibraryItem]:
@@ -131,6 +132,8 @@ async def list_items(
         statement = statement.where(LibraryItem.tags.contains([tag]))
     if kinds:
         statement = statement.where(LibraryItem.kind.in_(tuple(kinds)))
+    if course_id is not None:
+        statement = statement.where(LibraryItem.course_id == course_id)
     statement = statement.order_by(LibraryItem.created_at.desc(), LibraryItem.id.desc()).limit(
         limit + 1
     )
@@ -172,12 +175,14 @@ async def update(
     tags: tuple[str, ...] | None = None,
     title: str | None = None,
     note: str | Literal[_Unchanged.UNCHANGED] | None = UNCHANGED,
+    course_id: uuid.UUID | Literal[_Unchanged.UNCHANGED] | None = UNCHANGED,
 ) -> LibraryItem:
     """Edit a Library item's own metadata — never the document behind it.
 
     `tags` and `title` change where given. `note` changes where it is anything but
     `UNCHANGED`: a note, or `None` (or an empty one) to clear it, stored as `None` either way so a
-    cleared note reads one way.
+    cleared note reads one way. `course_id` the same way: a course the item moves to (checked by
+    the caller), or `None` to take it out of any.
 
     **The title is the item's, not its document's.** Retrieval, a citation and a pinned passage's
     `source_title` keep naming the document by its own title; this is what the student's Library
@@ -189,6 +194,8 @@ async def update(
         item.title = title
     if note is not UNCHANGED:
         item.note = note or None
+    if course_id is not UNCHANGED:
+        item.course_id = course_id
     await session.flush()
     return item
 

@@ -44,6 +44,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
+from eulen.accounts.models import COURSE_LINKED
 from eulen.chat.agent_reads import CouncilStatus, DeepResearchStatus, DeepResearchStopReason
 from eulen.data.base import Base, UnknownEnumValue, UserScopedMixin, native_enum, read_tolerant_enum
 
@@ -475,6 +476,16 @@ class ScheduledTask(Base, UserScopedMixin):
     __tablename__ = "scheduled_tasks"
     __table_args__ = (
         ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_scheduled_tasks_user_id_users"),
+        ForeignKeyConstraint(
+            ["course_id"], ["courses.id"], name="fk_scheduled_tasks_course_id_courses"
+        ),
+        # A course page's listing of one student's scheduled tasks (`course_id`).
+        Index(
+            "ix_scheduled_tasks_user_id_course_id",
+            "user_id",
+            "course_id",
+            postgresql_where=text(COURSE_LINKED),
+        ),
         UniqueConstraint(
             "user_id", "idempotency_key", name="uq_scheduled_tasks_user_id_idempotency_key"
         ),
@@ -498,6 +509,11 @@ class ScheduledTask(Base, UserScopedMixin):
     task created outside any conversation, never having had one at all."""
 
     kind: Mapped[TaskKind] = mapped_column(native_enum(TaskKind, "task_kind"), nullable=False)
+
+    course_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The catalogue course this belongs to (`accounts.models.Course`), or null. Set by the
+    student, from a course's page or a picker; it changes what a course page lists and, for a
+    conversation, what its turns are about. Never anyone else's to read."""
 
     instruction: Mapped[str] = mapped_column(nullable=False)
     """The standing instruction, in the student's own words."""

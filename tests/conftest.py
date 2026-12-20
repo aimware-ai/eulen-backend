@@ -52,10 +52,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from config import ENVIRONMENT_VARIABLE, Environment, load_settings
 from config.base import AppSettings
+from eulen.accounts import catalogue
 from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
 from eulen.accounts.identity import IdentityVerificationError, VerifiedIdentity
+from eulen.accounts.models import Course, University
 from eulen.accounts.pricing.catalog import CATALOG_PATH, PriceCatalog, parse
 from eulen.accounts.pricing.vendors import Vendor
+from eulen.accounts.reference import normalise
 from eulen.accounts.subscriptions import (
     BillingInterval,
     Subscription,
@@ -487,6 +490,37 @@ class StubIdentityProvider:
 def bearer(token: str) -> dict[str, str]:
     """The `Authorization` header for `token`."""
     return {"Authorization": f"Bearer {token}"}
+
+
+async def catalogue_course(
+    database: Database,
+    *,
+    name_en: str = "Wave Mechanics",
+    name_ar: str = "ميكانيكا الموجات",
+    code: str | None = "WAV 210",
+) -> uuid.UUID:
+    """One course of a made-up curated university, as `accounts.catalogue.apply` leaves it —
+    never the real catalogue, which only the founders supply. A new university per call."""
+    async with database.session() as session:
+        university = University(
+            match_key=f"northfield {uuid.uuid4().hex}",
+            canonical_name_en="Northfield University",
+            canonical_name_ar="جامعة نورثفيلد",
+            curated=True,
+        )
+        session.add(university)
+        await session.flush()
+        course = Course(
+            university_id=university.id,
+            code=code,
+            name_en=name_en,
+            name_ar=name_ar,
+            match_key=normalise(name_en),
+            search_key=catalogue.search_key(name_en, name_ar, code),
+        )
+        session.add(course)
+        await session.flush()
+        return course.id
 
 
 @pytest.fixture

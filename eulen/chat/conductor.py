@@ -52,6 +52,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from eulen.accounts import errors
+from eulen.accounts.catalogue import CourseContext
 from eulen.accounts.credits import Refusal as AdmissionRefusal
 from eulen.accounts.credits import refusal_error
 from eulen.accounts.entitlements import entitlements_for
@@ -83,13 +84,13 @@ from eulen.chat.streaming import (
     GenerationStream,
     ThreadActivity,
 )
-from eulen.chat.turn import Interrupt, Opened, remaining_budget
+from eulen.chat.turn import Interrupt, Opened, course_of, remaining_budget
 from eulen.data.engine import Database
 from eulen.data.redis import BROKER_UNAVAILABLE, KeyRole, RedisConnection, namespaced_key
 from eulen.data.scheduling import DueWorkRepository, ensure_system_schedule
 from eulen.inference import context as assembly
 from eulen.knowledge import scope as scoping
-from eulen.knowledge.scope import Scope
+from eulen.knowledge.scope import Scope, ScopeKind
 from eulen.services import skills as skill_library
 from eulen.services.skills import Skill
 
@@ -468,6 +469,17 @@ async def submit(
             raise errors.not_found()
         if unavailable := await scoping.unavailable_scope_ids(session, scope, user_id=user.id):
             raise errors.scope_unavailable(unavailable)
+        if (
+            scope is not None
+            and scope.course_id is not None
+            and thread.course_id is None
+            and thread.user_id == user.id
+            and thread.shared_thread_id is None
+        ):
+            # The student's own conversation, about the course they picked: it is filed under it,
+            # so it is on the course's page and later turns are about it too. A shared thread is
+            # the group's, and stays where its owner filed it.
+            thread.course_id = scope.course_id
         running = await _running(session, thread.id)
         if mode is TurnRequestMode.STEER and running is not None:
             if running.author_user_id != user.id:
@@ -960,6 +972,7 @@ class _Loaded:
     university: str | None
     major: str | None
     scope: Scope | None
+    course: CourseContext | None
     skills: tuple[Skill, ...]
     situation: assembly.Situation | None
     label: Callable[[Message], str] | None
@@ -1075,6 +1088,7 @@ async def _run_within(
                 situation=loaded.situation,
                 label=loaded.label,
                 reservation_id=reservation.id,
+                course=loaded.course,
             )
             async for _ in runtime.runner.run(
                 prepared,
@@ -1151,6 +1165,11 @@ async def _load(runtime: ChatRuntime, session: AsyncSession, generation_id: uuid
         session, author, arabic=author.preferred_language.value == "ar"
     )
     scope = _stored_scope(request.scope)
+    if scope is None and thread.course_id is not None:
+        # A conversation filed under a course is about it: a turn that named nothing else is
+        # scoped to it, as if the student had picked it in the composer.
+        scope = Scope(kind=ScopeKind.COURSE, ids=(thread.course_id,))
+    course = await course_of(session, scope, thread, arabic=author.preferred_language.value == "ar")
     # Read back leniently: a skill Eulen retired after this message was sent is skipped rather
     # than failing a turn the student already asked for (§15.6).
     requested = skill_library.recall(request.skills)
@@ -1171,6 +1190,7 @@ async def _load(runtime: ChatRuntime, session: AsyncSession, generation_id: uuid
         university=university[1] if university is not None else None,
         major=major[1] if major is not None else None,
         scope=scope,
+        course=course,
         skills=requested,
         situation=situation,
         label=label,

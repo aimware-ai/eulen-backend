@@ -82,6 +82,7 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
 
+from eulen.accounts.models import COURSE_LINKED
 from eulen.data.base import Base, UnknownEnumValue, UserScopedMixin, native_enum, read_tolerant_enum
 
 # --------------------------------------------------------------------------- Library ---
@@ -149,6 +150,16 @@ class LibraryItem(Base, UserScopedMixin):
     __table_args__ = (
         ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_library_items_user_id_users"),
         ForeignKeyConstraint(
+            ["course_id"], ["courses.id"], name="fk_library_items_course_id_courses"
+        ),
+        # A course page's listing of one student's library items (`course_id`).
+        Index(
+            "ix_library_items_user_id_course_id",
+            "user_id",
+            "course_id",
+            postgresql_where=sql_text(COURSE_LINKED),
+        ),
+        ForeignKeyConstraint(
             ["bookmarked_document_id"],
             ["corpus_documents.id"],
             name="fk_library_items_bookmarked_document_id_corpus_documents",
@@ -208,6 +219,11 @@ class LibraryItem(Base, UserScopedMixin):
     )
     note: Mapped[str | None] = mapped_column(default=None)
     """A student's own annotation on why they saved this. Never model-visible."""
+
+    course_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The catalogue course this belongs to (`accounts.models.Course`), or null. Set by the
+    student, from a course's page or a picker; it changes what a course page lists and, for a
+    conversation, what its turns are about. Never anyone else's to read."""
 
     source_document_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     source_chunk_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
@@ -801,6 +817,14 @@ class CardSet(Base, UserScopedMixin):
     __tablename__ = "card_sets"
     __table_args__ = (
         ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_card_sets_user_id_users"),
+        ForeignKeyConstraint(["course_id"], ["courses.id"], name="fk_card_sets_course_id_courses"),
+        # A course page's listing of one student's card sets (`course_id`).
+        Index(
+            "ix_card_sets_user_id_course_id",
+            "user_id",
+            "course_id",
+            postgresql_where=sql_text(COURSE_LINKED),
+        ),
         Index("ix_card_sets_user_id_created_at", "user_id", "created_at"),
         # Governing the idempotency key, and Postgres ignores nulls in a unique constraint, so
         # a set a student made by hand (no key) does not collide with another.
@@ -815,6 +839,10 @@ class CardSet(Base, UserScopedMixin):
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     title: Mapped[str] = mapped_column(nullable=False)
+    course_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The catalogue course this belongs to (`accounts.models.Course`), or null. Set by the
+    student, from a course's page or a picker; it changes what a course page lists and, for a
+    conversation, what its turns are about. Never anyone else's to read."""
     kind: Mapped[CardSetKind] = mapped_column(
         native_enum(CardSetKind, "card_set_kind"), nullable=False
     )

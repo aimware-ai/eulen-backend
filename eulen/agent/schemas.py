@@ -209,6 +209,11 @@ class TaskRequest(_TaskSchedule):
     moment it is created, and the task completes after it. Anything else is refused with
     `run_now_not_allowed`."""
 
+    course_id: uuid.UUID | None = None
+    """The catalogue course a `deadline_prep` task prepares for — preparation for that course's
+    exam. Every run is about it, and the cards it makes are filed under it. Fixed once created;
+    on any other kind it is refused with `course_not_allowed`."""
+
 
 class TaskUpdate(_TaskSchedule):
     """`PUT /v1/tasks/{id}`: the whole of what a student may change on an active or paused task,
@@ -227,6 +232,9 @@ class TaskResponse(BaseModel):
     thread_id: uuid.UUID | None
     """The thread this task's results are delivered to — the caller's own, or the one opened for
     the task when none was given. Null only for a task created before every task had one."""
+
+    course_id: uuid.UUID | None = None
+    """The catalogue course a deadline-prep task prepares for, or null."""
 
     schedule_kind: ScheduleKind
     timezone: str

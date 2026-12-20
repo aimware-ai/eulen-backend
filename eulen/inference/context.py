@@ -17,7 +17,8 @@ block by `knowledge/passages.py`, which this module positions but does not write
 **Token effect:** about 30 tokens of framing per turn, plus whatever region B's contents
 cost — a bounded profile line, up to `memory.service.STANDING_LIMIT` standing facts and up
 to `MEMORY_TOP_K` ranked ones, about 14 tokens each, so on the order of 400 tokens for a
-student whose store has grown toward its ceiling, and near zero for a new one. A
+student whose store has grown toward its ceiling, and near zero for a new one. A conversation
+about a catalogue course adds one profile line naming it, about 20 tokens. A
 grounded turn adds the passage block on top of that, which is the largest single item in
 an assembled context and is bounded by `retrieval_top_k` and by priority-4 truncation
 below. A shared thread adds about 90 tokens of framing and privacy instruction, one line
@@ -445,26 +446,33 @@ class Profile:
     university: str | None = None
     major: str | None = None
     residence: str | None = None
+    course: str | None = None
+    """The catalogue course this conversation is about — its name, its code where it has one,
+    and its university, in the student's language — or `None`."""
 
     def lines(self) -> tuple[str, ...]:
         """The profile as sentences, in a fixed order.
 
         Fixed rather than natural, because the order is part of the bytes and a stable
-        order is what lets an unchanged profile produce an unchanged region B.
+        order is what lets an unchanged profile produce an unchanged region B. A teacher's
+        university and major are where and what they teach, not what they study.
         """
         stated: list[str] = []
         if self.display_name:
             stated.append(f"Name: {self.display_name}.")
         if self.role:
             stated.append(f"They are a {self.role}.")
+        verb = "Teaching" if self.role == "teacher" else "Studying"
         if self.major and self.university:
-            stated.append(f"Studying {self.major} at {self.university}.")
+            stated.append(f"{verb} {self.major} at {self.university}.")
         elif self.major:
-            stated.append(f"Studying {self.major}.")
+            stated.append(f"{verb} {self.major}.")
         elif self.university:
             stated.append(f"At {self.university}.")
         if self.residence:
             stated.append(f"Based in {self.residence}.")
+        if self.course:
+            stated.append(f"This conversation is about the course {self.course}.")
         return tuple(stated)
 
 
