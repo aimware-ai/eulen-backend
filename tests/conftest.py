@@ -47,7 +47,7 @@ from arq import ArqRedis
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from redis.asyncio import ConnectionPool
-from sqlalchemy import Connection, text
+from sqlalchemy import Connection, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from config import ENVIRONMENT_VARIABLE, Environment, load_settings
@@ -55,7 +55,7 @@ from config.base import AppSettings
 from eulen.accounts import catalogue
 from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
 from eulen.accounts.identity import IdentityVerificationError, VerifiedIdentity
-from eulen.accounts.models import Course, University
+from eulen.accounts.models import Course, Major, Programme, University
 from eulen.accounts.pricing.catalog import CATALOG_PATH, PriceCatalog, parse
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.reference import normalise
@@ -521,6 +521,47 @@ async def catalogue_course(
         session.add(course)
         await session.flush()
         return course.id
+
+
+async def picked_studies(app: FastAPI, university: str, major: str | None = None) -> dict[str, str]:
+    """A `PATCH /v1/me/profile` body picking `university` (and `major`, offered there) from the
+    catalogue, as a student picks them. Made-up curated rows, named as given and made on first use,
+    so a test that names the same university twice picks the same one."""
+    database = getattr(app.state, STATE_ATTRIBUTE).database
+    async with database.session() as session:
+        chosen = await session.scalar(
+            select(University).where(University.match_key == normalise(university))
+        )
+        if chosen is None:
+            chosen = University(
+                match_key=normalise(university),
+                canonical_name_en=university,
+                canonical_name_ar=university,
+                curated=True,
+            )
+            session.add(chosen)
+            await session.flush()
+        body = {"university_id": str(chosen.id)}
+        if major is not None:
+            offered = await session.scalar(select(Major).where(Major.match_key == normalise(major)))
+            if offered is None:
+                offered = Major(
+                    match_key=normalise(major),
+                    canonical_name_en=major,
+                    canonical_name_ar=major,
+                    curated=True,
+                )
+                session.add(offered)
+                await session.flush()
+            programme = await session.scalar(
+                select(Programme).where(
+                    Programme.university_id == chosen.id, Programme.major_id == offered.id
+                )
+            )
+            if programme is None:
+                session.add(Programme(university_id=chosen.id, major_id=offered.id))
+            body["major_id"] = str(offered.id)
+        return body
 
 
 @pytest.fixture

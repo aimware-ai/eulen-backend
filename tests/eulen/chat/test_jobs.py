@@ -64,7 +64,7 @@ from eulen.memory.models import (
 )
 from eulen.memory.runtime import STATE_ATTRIBUTE as MEMORY_STATE_ATTRIBUTE
 from eulen.memory.runtime import MemoryRuntime
-from tests.conftest import StubIdentityProvider, bearer
+from tests.conftest import StubIdentityProvider, bearer, picked_studies
 from tests.eulen.chat.conftest import install
 from tests.eulen.inference.conftest import (
     chunk_payload,
@@ -429,8 +429,12 @@ def test_a_student_who_never_changed_context_has_no_stale_turns() -> None:
 # ------------------------------------------ the context a fact is learned in (§11.7) ---
 
 
-async def _set_profile(api: httpx2.AsyncClient, **fields: str) -> None:
-    response = await api.patch("/v1/me/profile", json=fields, headers=bearer(TOKEN))
+async def _set_profile(
+    api: httpx2.AsyncClient, app: FastAPI, university: str, major: str | None = None
+) -> None:
+    """Picks the student's university (and major) from the catalogue, as they would."""
+    body = await picked_studies(app, university, major)
+    response = await api.patch("/v1/me/profile", json=body, headers=bearer(TOKEN))
     assert response.status_code == status.HTTP_200_OK, response.text
 
 
@@ -606,7 +610,7 @@ async def test_a_fact_that_depends_on_the_university_is_filed_under_the_students
         ),
     )
     await _sign_in(api, identity)
-    await _set_profile(api, university="JUST", major="Mechanical Engineering")
+    await _set_profile(api, api_app, "JUST", "Mechanical Engineering")
     _, message_id = await _turn(api, identity, "the library here closes at ten")
 
     assert await jobs.extract_memory(_ctx(runtime), str(message_id)) == MemoryAction.ADD.value
@@ -631,7 +635,7 @@ async def test_the_judge_is_shown_the_profile_and_only_the_facts_that_apply(
     seen: list[str] = []
     runtime = install(api_app, _capturing(_judgement(MemoryAction.NOOP), seen))
     await _sign_in(api, identity)
-    await _set_profile(api, university="JUST")
+    await _set_profile(api, api_app, "JUST")
     account = await _account(runtime)
     async with runtime.database.session() as session:
         elsewhere = University(match_key="yarmouk", canonical_name_en="Yarmouk University")
@@ -670,7 +674,7 @@ async def test_a_turn_written_before_a_change_of_context_teaches_nothing(
     before anything is spent, and the claim keeps it declined."""
     runtime = install(api_app, _transport(_judgement(MemoryAction.ADD, content="Takes statics")))
     _, message_id = await _turn(api, identity, "I take statics with Dr Ahmad")
-    await _set_profile(api, university="Yarmouk University")
+    await _set_profile(api, api_app, "Yarmouk University")
 
     assert await jobs.extract_memory(_ctx(runtime), str(message_id)) == "context_changed"
     assert await jobs.extract_memory(_ctx(runtime), str(message_id)) == "already_extracted"
@@ -691,7 +695,7 @@ async def test_a_turn_written_after_a_change_of_context_is_learned_from(
     """The guard is about ordering, not about students who have ever moved."""
     runtime = install(api_app, _transport(_judgement(MemoryAction.ADD, content="Takes statics")))
     await _sign_in(api, identity)
-    await _set_profile(api, university="Yarmouk University")
+    await _set_profile(api, api_app, "Yarmouk University")
     _, message_id = await _turn(api, identity, "I take statics with Dr Ahmad")
 
     assert await jobs.extract_memory(_ctx(runtime), str(message_id)) == MemoryAction.ADD.value
@@ -708,7 +712,7 @@ async def test_an_answer_the_judge_gave_while_the_student_changed_context_is_dro
     is applied — but the call happened, and is charged like any other work the turn caused."""
     runtime = install(api_app, _transport(_judgement(MemoryAction.ADD, content="Takes statics")))
     await _sign_in(api, identity)
-    await _set_profile(api, university="JUST")
+    await _set_profile(api, api_app, "JUST")
     _, message_id = await _turn(api, identity, "I take statics with Dr Ahmad")
 
     real = memory_service.context_of

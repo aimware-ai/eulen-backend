@@ -334,7 +334,10 @@ async def test_a_rule_with_no_near_occurrence_is_refused_promptly_and_off_the_lo
     assert reason in json.dumps(response.json())
     if code is not None:
         assert response.json()["error"]["details"]["code"] == code
-    assert elapsed < 2.0, f"refused after {elapsed:.2f}s"
+    # The walk this guards against took over 45 s. The bound is that regression's scale, not a race
+    # with a shared runner's load, which once held even the schema's own refusal here to 2.1 s
+    # (run 50692334453); that the walk stays off the event loop is checked exactly, below.
+    assert elapsed < 10.0, f"refused after {elapsed:.2f}s"
     assert loop_thread not in walked_on
 
 

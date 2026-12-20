@@ -56,6 +56,9 @@ def upgrade() -> None:
         sa.Column("major_id", postgresql.UUID(as_uuid=True), nullable=False),
         sa.Column("faculty_en", sa.Text(), nullable=True),
         sa.Column("faculty_ar", sa.Text(), nullable=True),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
         sa.PrimaryKeyConstraint("id", name="pk_programmes"),
         sa.ForeignKeyConstraint(
             ["university_id"], ["universities.id"], name="fk_programmes_university_id_universities"
@@ -75,6 +78,9 @@ def upgrade() -> None:
         sa.Column("match_key", sa.Text(), nullable=False),
         sa.Column("search_key", sa.Text(), nullable=False),
         sa.Column("withdrawn_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
         sa.PrimaryKeyConstraint("id", name="pk_courses"),
         sa.ForeignKeyConstraint(
             ["university_id"], ["universities.id"], name="fk_courses_university_id_universities"
@@ -100,6 +106,9 @@ def upgrade() -> None:
         sa.Column("course_id", postgresql.UUID(as_uuid=True), nullable=False),
         sa.Column("year", sa.SmallInteger(), nullable=True),
         sa.Column("semester", sa.SmallInteger(), nullable=True),
+        sa.Column(
+            "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+        ),
         sa.PrimaryKeyConstraint("programme_id", "course_id", name="pk_programme_courses"),
         sa.ForeignKeyConstraint(
             ["programme_id"],

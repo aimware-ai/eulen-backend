@@ -64,6 +64,8 @@ from tests.conftest import (
 
 _CORPUS_DOCUMENTS = cast("Table", CorpusDocument.__table__)
 """The table, for the Core inserts that stage an old schema without asking for today's columns."""
+_LIBRARY_ITEMS = cast("Table", LibraryItem.__table__)
+"""The same for `library_items`, which gained `course_id` (0089) after the revisions staged here."""
 
 
 def _old_schema_user(connection: Connection) -> SimpleNamespace:
@@ -1124,46 +1126,46 @@ async def test_duplicate_uploads_are_reconciled_before_the_constraint_lands(
             user = await connection.run_sync(_old_schema_user)
             user_id = user.id
 
-            session.add_all(
-                [
-                    LibraryItem(
-                        id=survivor_id,
-                        user_id=user_id,
-                        kind=LibraryItemKind.UPLOAD,
-                        title="Notes",
-                        tags=["biology"],
-                        mime="text/markdown",
-                        bytes=2048,
-                        sha256=digest,
-                        storage_key=f"att/{digest}",
-                        ingest_status=LibraryIngestStatus.READY,
-                        created_at=newer,
-                    ),
-                    LibraryItem(
-                        id=duplicate_id,
-                        user_id=user_id,
-                        kind=LibraryItemKind.UPLOAD,
-                        title="Notes",
-                        tags=["exam"],
-                        note="Revise this.",
-                        mime="text/markdown",
-                        bytes=2048,
-                        sha256=digest,
-                        storage_key=f"att/{digest}",
-                        ingest_status=LibraryIngestStatus.FAILED,
-                        created_at=older,
-                    ),
-                    # A bookmark and a finished export, both naming the *duplicate's* identity.
-                    LibraryItem(
-                        id=bookmark_id,
-                        user_id=user_id,
-                        kind=LibraryItemKind.BOOKMARK,
-                        title="Notes",
-                        bookmarked_document_id=duplicate_id,
-                        created_at=newer,
-                    ),
-                ]
-            )
+            # Core, naming only these columns: `LibraryItem` describes head's.
+            for row in (
+                {
+                    "id": survivor_id,
+                    "user_id": user_id,
+                    "kind": LibraryItemKind.UPLOAD,
+                    "title": "Notes",
+                    "tags": ["biology"],
+                    "mime": "text/markdown",
+                    "bytes": 2048,
+                    "sha256": digest,
+                    "storage_key": f"att/{digest}",
+                    "ingest_status": LibraryIngestStatus.READY,
+                    "created_at": newer,
+                },
+                {
+                    "id": duplicate_id,
+                    "user_id": user_id,
+                    "kind": LibraryItemKind.UPLOAD,
+                    "title": "Notes",
+                    "tags": ["exam"],
+                    "note": "Revise this.",
+                    "mime": "text/markdown",
+                    "bytes": 2048,
+                    "sha256": digest,
+                    "storage_key": f"att/{digest}",
+                    "ingest_status": LibraryIngestStatus.FAILED,
+                    "created_at": older,
+                },
+                # A bookmark and a finished export, both naming the *duplicate's* identity.
+                {
+                    "id": bookmark_id,
+                    "user_id": user_id,
+                    "kind": LibraryItemKind.BOOKMARK,
+                    "title": "Notes",
+                    "bookmarked_document_id": duplicate_id,
+                    "created_at": newer,
+                },
+            ):
+                await session.execute(insert(_LIBRARY_ITEMS).values(**row))
             # Core, naming only these columns: `Export` describes head's, and `subject_ids` does
             # not exist at this revision.
             await session.execute(
@@ -1420,8 +1422,8 @@ async def test_existing_preprints_are_flagged_by_the_migration_and_nothing_else_
                 session.add(record)
                 await session.flush()
                 item_id = uuid.uuid4()
-                session.add(
-                    LibraryItem(
+                await session.execute(
+                    insert(_LIBRARY_ITEMS).values(
                         id=item_id,
                         user_id=user.id,
                         kind=LibraryItemKind.REFERENCE_IMPORT,
@@ -1429,7 +1431,6 @@ async def test_existing_preprints_are_flagged_by_the_migration_and_nothing_else_
                         source_record_id=record.id,
                     )
                 )
-                await session.flush()
                 rows.append(paper(label, item_id, preprint=preprint))
 
             # Papers an academic rung materialised, whose identity `source_records` still holds.
