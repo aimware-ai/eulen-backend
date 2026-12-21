@@ -16,11 +16,11 @@ same token can arrive at once — a client that fires several calls on load does
 this. `user_identities` is unique on `(provider, provider_subject)`, so one insert wins
 and the loser re-reads rather than erroring.
 
-**The profile edit is the whole of onboarding** (§5.4, §32.24). Every field is
-independently optional, there is no completion flag, no step order, and no server-side
-state machine. The one thing the edit does beyond writing columns is emit §5.6's
-acknowledgement when university or major moved — a fixed, voice-reviewed string, never a
-model call (§32.25).
+**The profile edit is the whole of setup** (§5.4, §32.24). What each role needs is one table
+(`REQUIRED`), what is still to be asked is read off the profile (`missing_from`), and no
+completion flag or step is stored. Beyond writing columns the edit keeps the studies consistent
+with the role and with one another, and emits §5.6's acknowledgement when university or major
+moved — a fixed, voice-reviewed string, never a model call (§32.25).
 
 **Deletion is soft** (§4.6), mirroring message deletion: hidden immediately from the
 student's own view and from Eulen's future responses, with the underlying data staying on
@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Final, NamedTuple
@@ -40,12 +40,13 @@ from typing import Final, NamedTuple
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts import catalogue
+from eulen.accounts import catalogue, countries
 from eulen.accounts.copy import context_changed
 from eulen.accounts.events.outbox import EventType, Outbox
 from eulen.accounts.models import (
     Language,
     Major,
+    ProfileField,
     Role,
     University,
     User,
@@ -102,16 +103,69 @@ class ProfileEdit:
     `if "role" in body` checks.
     """
 
+    country: str | UnsetType | None = UNSET
     role: Role | UnsetType | None = UNSET
     display_name: str | UnsetType | None = UNSET
     residence: str | UnsetType | None = UNSET
     university_id: uuid.UUID | UnsetType | None = UNSET
     major_id: uuid.UUID | UnsetType | None = UNSET
+    academic_year: int | UnsetType | None = UNSET
+
+    @property
+    def touches_studies(self) -> bool:
+        """Whether the edit names anything setup asks for."""
+        studies = (self.country, self.role, self.university_id, self.major_id, self.academic_year)
+        return any(value is not UNSET for value in studies)
+
+
+REQUIRED: Final[Mapping[Role, tuple[ProfileField, ...]]] = {
+    Role.STUDENT: (
+        ProfileField.COUNTRY,
+        ProfileField.UNIVERSITY,
+        ProfileField.MAJOR,
+        ProfileField.ACADEMIC_YEAR,
+    ),
+    Role.LECTURER: (ProfileField.COUNTRY, ProfileField.UNIVERSITY),
+    Role.RESEARCHER: (ProfileField.COUNTRY,),
+}
+"""What each role's profile must hold (§5.4, founder decision of 2026-12-21). A researcher may
+name a university and a major, and needs neither."""
+
+
+def missing_from(user: User) -> tuple[ProfileField, ...]:
+    """What setup still has to ask this person, in order."""
+    if not isinstance(user.role, Role):
+        # The role decides what follows it, so nothing past it can be asked for yet.
+        return tuple(
+            field
+            for field, held in ((ProfileField.COUNTRY, user.country), (ProfileField.ROLE, None))
+            if held is None
+        )
+    held: dict[ProfileField, object] = {
+        ProfileField.COUNTRY: user.country,
+        ProfileField.UNIVERSITY: user.university_id,
+        ProfileField.MAJOR: user.major_id,
+        ProfileField.ACADEMIC_YEAR: user.academic_year,
+    }
+    return tuple(field for field in REQUIRED[user.role] if held[field] is None)
+
+
+PROFILE_INCOMPLETE: Final = "profile_incomplete"
+"""The `details.code` of an edit refused for leaving out what the role needs."""
+
+
+class IncompleteProfileError(ValueError):
+    """An edit of the studies left out something the role needs (`REQUIRED`)."""
+
+    def __init__(self, missing: Sequence[ProfileField]) -> None:
+        self.missing = tuple(missing)
+        super().__init__(f"The profile still needs: {', '.join(self.missing)}.")
 
 
 class NotInCatalogueError(ValueError):
-    """A profile edit named a university or major the catalogue does not offer: an id that is not
-    a curated row the student could have picked, or a major the university does not teach.
+    """A profile edit named something the person could not have been offered: a country Eulen is
+    not in, an id that is not a curated row, a major the university does not teach or with no
+    university at all, or a field their role does not have.
 
     Only a client that did not pick from the catalogue's own lists can send one, so it is refused
     rather than stored: the profile only ever names what the catalogue holds (`accounts.catalogue`).
@@ -119,7 +173,7 @@ class NotInCatalogueError(ValueError):
 
     def __init__(self, field: str) -> None:
         self.field = field
-        super().__init__(f"`{field}` is not one the catalogue offers.")
+        super().__init__(f"`{field}` is not one this profile can hold.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -282,16 +336,18 @@ async def record_blocked_signup(
 
 
 async def apply_profile_edit(session: AsyncSession, user: User, edit: ProfileEdit) -> ProfileUpdate:
-    """Apply §5.4's independently-optional fields and resolve §5.6's acknowledgement.
+    """Apply an edit of the profile (§5.4) and resolve §5.6's acknowledgement.
 
-    No field is required by another. That is the concrete meaning of "optional and
-    non-blocking": a student who sets only a name is in exactly as valid a state as one who set
-    everything, and the absence of a step order here is what §32.24 means by there being no state
-    machine. **One field is checked against another, only when both are held:** a major is one the
-    university offers (`catalogue.offers`). A major on its own, with no university, is any the
-    catalogue holds. Naming a university that does not offer the major held clears the major,
-    because the student could not have picked it there; naming such a major beside a university
-    is refused (`NotInCatalogueError`).
+    **The studies fit the role** (§32.24, founder decision of 2026-12-21). An edit that touches
+    any of them must leave everything the role needs (`REQUIRED`), or it is refused with what is
+    missing (`IncompleteProfileError`); one that touches none — a name, a residence — is never
+    refused for it, so an account from before a field existed keeps working until setup asks.
+
+    **What no longer fits is cleared, and what cannot fit is refused.** Becoming a lecturer clears
+    the major and the year, becoming a researcher the year; another country clears the university,
+    and another university a major it does not offer. An edit that itself names such a value is
+    refused (`NotInCatalogueError`): a major with no university, a major the university does not
+    offer, a lecturer's major, a year for anyone but a student.
 
     **A change of university or major writes nothing to memory** (§11.7). What a fact
     depends on is recorded when it is learned and compared with the profile when it is read,
@@ -320,40 +376,66 @@ async def apply_profile_edit(session: AsyncSession, user: User, edit: ProfileEdi
         await session.refresh(user, ["university_id", "major_id"])
     held_university, held_major = user.university_id, user.major_id
 
-    if edit.role is not UNSET:
-        user.role = edit.role if isinstance(edit.role, Role) else None
-    if edit.display_name is not UNSET:
-        user.display_name = edit.display_name if isinstance(edit.display_name, str) else None
-    if edit.residence is not UNSET:
-        user.residence = edit.residence if isinstance(edit.residence, str) else None
+    # Nothing is written until every field agrees: a query part-way through would otherwise flush
+    # a profile the database's own checks refuse, such as a lecturer still holding a major.
+    with session.no_autoflush:
+        if edit.country is not UNSET:
+            if isinstance(edit.country, str) and edit.country not in countries.BY_CODE:
+                raise NotInCatalogueError("country")
+            user.country = edit.country if isinstance(edit.country, str) else None
+        if edit.role is not UNSET:
+            user.role = edit.role if isinstance(edit.role, Role) else None
+        if edit.academic_year is not UNSET:
+            user.academic_year = edit.academic_year if isinstance(edit.academic_year, int) else None
+        if user.academic_year is not None and user.role is not Role.STUDENT:
+            if isinstance(edit.academic_year, int):
+                raise NotInCatalogueError("academic_year")
+            user.academic_year = None
+        if edit.display_name is not UNSET:
+            user.display_name = edit.display_name if isinstance(edit.display_name, str) else None
+        if edit.residence is not UNSET:
+            user.residence = edit.residence if isinstance(edit.residence, str) else None
 
-    if edit.university_id is not UNSET:
-        if university is None:
-            user.university_id = None
-        elif not await resolver.same(University, held_university, university):
-            user.university_id = university.id
-            changed_university = display_name(university, arabic)
-            named.add(display_language(university, arabic))
+        if edit.university_id is not UNSET:
+            if university is None:
+                user.university_id = None
+            elif not await resolver.same(University, held_university, university):
+                user.university_id = university.id
+                changed_university = display_name(university, arabic)
+                named.add(display_language(university, arabic))
 
-    if edit.major_id is not UNSET:
-        if major is None:
-            user.major_id = None
-        elif not await resolver.same(Major, held_major, major):
-            user.major_id = major.id
-            changed_major = display_name(major, arabic)
-            named.add(display_language(major, arabic))
+        if edit.major_id is not UNSET:
+            if major is None:
+                user.major_id = None
+            elif not await resolver.same(Major, held_major, major):
+                user.major_id = major.id
+                changed_major = display_name(major, arabic)
+                named.add(display_language(major, arabic))
 
-    if (
-        user.major_id is not None
-        and user.university_id is not None
-        and (user.major_id != held_major or user.university_id != held_university)
-    ):
-        offered = await catalogue.offers(session, user.university_id, user.major_id)
-        if not offered:
-            if edit.major_id is not UNSET:
+        if edit.country is not UNSET and user.university_id is not None:
+            at = university or await session.get(University, user.university_id)
+            # A row with no country is one curation has not placed, so nothing says it moved.
+            if at is not None and at.country is not None and at.country != user.country:
+                if university is not None:
+                    raise NotInCatalogueError("university_id")
+                user.university_id = None
+        if user.major_id is not None and (user.university_id is None or user.role is Role.LECTURER):
+            if major is not None:
                 raise NotInCatalogueError("major_id")
             user.major_id = None
+        if (
+            user.major_id is not None
+            and user.university_id is not None
+            and (user.major_id != held_major or user.university_id != held_university)
+        ):
+            offered = await catalogue.offers(session, user.university_id, user.major_id)
+            if not offered:
+                if edit.major_id is not UNSET:
+                    raise NotInCatalogueError("major_id")
+                user.major_id = None
 
+    if edit.touches_studies and (missing := missing_from(user)):
+        raise IncompleteProfileError(missing)
     await session.flush()
     if user.university_id != held_university or user.major_id != held_major:
         # The database's own clock, because the instant is compared with

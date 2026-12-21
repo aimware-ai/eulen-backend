@@ -181,44 +181,11 @@ def test_every_field_has_a_default() -> None:
     decision = RoutingDecision.model_validate({})
 
     assert decision.needs_retrieval
-    assert not decision.is_course_specific
 
 
 def test_a_score_outside_the_range_is_refused() -> None:
     with pytest.raises(ValueError):
         RoutingDecision.model_validate({"deep_research_score": 1.4})
-
-
-# ------------------------------------------------------------- the onboarding nudge ---
-
-
-@pytest.mark.parametrize(
-    ("course_specific", "university", "major", "expected"),
-    [
-        (True, None, None, True),
-        (True, "University of Jordan", None, True),
-        (True, None, "Biology", True),
-        (True, "University of Jordan", "Biology", False),
-        (False, None, None, False),
-    ],
-)
-def test_the_nudge_fires_only_where_it_is_actionable(
-    course_specific: bool, university: str | None, major: str | None, expected: bool
-) -> None:
-    """§10.2 names `is_course_specific` the single fact that lets a client decide whether to
-    resurface §5.4's onboarding nudge — and both halves are required.
-
-    A student asking a general question is not who the nudge is for; a student who already
-    said where they study has nothing to be asked. Emitting it without either condition
-    would turn an optional, non-blocking profile (§4.6.2) into a recurring prompt.
-    """
-    from eulen.chat.turn import nudge_applies
-    from eulen.inference.context import Profile
-
-    decision = RoutingDecision(is_course_specific=course_specific)
-    profile = Profile(university=university, major=major)
-
-    assert nudge_applies(decision, profile) is expected
 
 
 # --------------------------------------------------------------------- the cache ---

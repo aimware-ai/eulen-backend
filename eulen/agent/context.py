@@ -7,9 +7,12 @@ loses what the last ten minutes established (founder, 2026-10-13).
 
 **What this carries, and — more importantly — what it does not.** It is the thread's own
 active path (`chat.service.active_path`), recent-first and bounded: the words already visible
-to everyone who can read the thread. It is region C and nothing else. It is **not** region B —
-no profile, no memory — because a report is written into the thread and read by whoever can
-read it, and a student's remembered facts or university are private to them (§16.5.1). Nor does
+to everyone who can read the thread. It is region C, and it carries no memory, name or residence.
+**In a private thread it ends with who the work is for** (`inference.audience.brief`): what the
+person does, and where. A report on the same question should differ for a student sitting the exam,
+the lecturer writing it and a researcher, and without this only the chat could tell them apart. In
+a shared thread that is left out, because the answer is read by the whole group and one member's
+role and university are private to them (§16.5.1). Nor does
 it widen retrieval: the run's searches enforce the shared-thread rule themselves
 (`SearchContext.shared`), and no personal upload is read that an ordinary shared turn would
 not have read.
@@ -47,6 +50,7 @@ from eulen.accounts.models import User
 from eulen.chat import work
 from eulen.chat.models import Message, Thread
 from eulen.chat.service import active_path, author_of, wire_history
+from eulen.inference.audience import audience_of, brief
 from eulen.inference.wire import Message as WireMessage
 
 UNNAMED_PARTICIPANT: Final = "a participant"
@@ -59,10 +63,11 @@ async def conversation(
     session: AsyncSession,
     thread_id: uuid.UUID,
     *,
+    user: User,
     limit: int,
 ) -> tuple[WireMessage, ...]:
     """The thread's most recent `limit` messages as region C, and its work record behind them where
-    it keeps one — or empty for a bare request.
+    it keeps one, then who `user` is where the thread is private.
 
     Reads the thread's current active path (its present, not a fork's past) and returns the
     tail of it, already rendered as wire messages: user turns (labelled by author in a shared
@@ -74,12 +79,13 @@ async def conversation(
     if thread is None:
         return ()
     path = await active_path(session, thread_id)
-    if not path:
-        return ()
     window = path[-limit:]
-    record = await work.for_agents(session, thread_id, path)
+    record = await work.for_agents(session, thread_id, path) if path else None
     trailing = (WireMessage.user(record),) if record is not None else ()
     if thread.shared_thread_id is None:
+        told = brief(await audience_of(session, user))
+        if told is not None:
+            trailing = (*trailing, WireMessage.user(told))
         # A private thread: one author's own words, no attribution to add (`wire_history`'s
         # own rule for a thread with one writer).
         return (*wire_history(window), *trailing)

@@ -300,6 +300,7 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
             WireMessage.user(
                 lifecycle.instruction_message(
                     existing,
+                    role=student.role,
                     university=university[1] if university is not None else None,
                     major=major[1] if major is not None else None,
                 )
@@ -736,9 +737,13 @@ async def generate_follow_ups(ctx: dict[str, Any], message_id: str) -> str:
         asked = question.content
         written = answer.content
         student = generation.user_id
+        thread = await session.get(Thread, answer.thread_id)
+        private = thread is not None and thread.shared_thread_id is None
+        asker = await session.get(User, student) if private else None
+        role = asker.role if asker is not None else None
         session.expunge_all()
 
-    request = follow_ups.build_request(asked, written, runtime.metered.client.levels)
+    request = follow_ups.build_request(asked, written, runtime.metered.client.levels, role)
     try:
         async with runtime.metered.platform(on_behalf_of=student) as platform:
             result = await platform.parse(request, follow_ups.Suggested)

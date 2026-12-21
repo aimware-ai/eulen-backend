@@ -360,6 +360,7 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "programmes",
         "courses",
         "programme_courses",
+        "catalogue_imports",
         "device_signals",
         "disposable_domains",
         "outbound_events",
@@ -2237,3 +2238,68 @@ async def test_the_typed_task_results_migration_backfills_only_what_is_unambiguo
     assert kept == len(rows)
     assert not {"failure_code", "result_message_id", "research_run_id", "result_excerpt"} & columns
     assert not {"idempotency_key", "rescheduled_at"} & task_columns
+
+
+async def test_teachers_become_lecturers_and_no_major_is_left_without_a_university(
+    unmigrated_url: str,
+) -> None:
+    """0090: a profile that said it teaches reads as a lecturer and holds no major, a major typed
+    with no university is cleared, and one with a university stays. A cleared major is a change of
+    context (§11.7), so it is stamped as one. The label goes back on the way down."""
+    engine = create_async_engine(unmigrated_url)
+    university, major = uuid.uuid4(), uuid.uuid4()
+    accounts = {
+        "teaches": ("teacher", university),
+        "studies": ("student", university),
+        "adrift": ("student", None),
+        "nameless": (None, university),
+    }
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(_run, "0089")
+            for table, identifier in (("universities", university), ("majors", major)):
+                await connection.execute(
+                    text(
+                        f"INSERT INTO {table} (id, match_key, canonical_name_en) "
+                        "VALUES (:id, 'northfield', 'Northfield')"
+                    ),
+                    {"id": identifier},
+                )
+            for name, (role, at) in accounts.items():
+                await connection.execute(
+                    text(
+                        "INSERT INTO users (id, email, role, university_id, major_id) VALUES "
+                        "(:id, :email, CAST(:role AS user_role), :university, :major)"
+                    ),
+                    {
+                        "id": uuid.uuid4(),
+                        "email": f"{name}@example.edu",
+                        "role": role,
+                        "university": at,
+                        "major": major,
+                    },
+                )
+
+            await connection.run_sync(_run, "0090")
+            held = {
+                row.email.split("@")[0]: (row.role, row.major_id, row.context_changed_at is None)
+                for row in await connection.execute(
+                    text("SELECT email, role::text, major_id, context_changed_at FROM users")
+                )
+            }
+            await connection.run_sync(_run, "0089", downgrade=True)
+            back = await connection.scalar(
+                text("SELECT role::text FROM users WHERE email = 'teaches@example.edu'")
+            )
+            columns = await connection.run_sync(_columns, "users")
+    finally:
+        await engine.dispose()
+
+    assert held == {
+        "teaches": ("lecturer", None, False),
+        "studies": ("student", major, True),
+        "adrift": ("student", None, False),
+        "nameless": (None, major, True),
+    }
+    assert back == "teacher"
+    assert not {"country", "academic_year"} & columns

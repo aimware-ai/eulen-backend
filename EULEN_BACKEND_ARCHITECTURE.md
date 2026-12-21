@@ -218,12 +218,13 @@ Tables are grouped by the functional area that owns them. One package owns each 
 
 | Table | Purpose | Notable columns |
 |---|---|---|
-| `users` | One row per account. **`id` is an Eulen-owned UUID, never the identity provider's subject** (§32.67) | `id`, `email`, `email_verified_at`, `institutional_email_detected bool`, `role enum('student','teacher') null`, `display_name null`, `residence null`, `university_id null`, `major_id null`, `context_changed_at timestamptz null` (when `university_id` or `major_id` last changed to a different entity; read only by the memory extraction job, §11.7), `preferred_language enum('en','ar')`, `reasoning_default`, `council_reasoning_default`, `web_search_enabled bool`, `sounds_enabled bool default true` (whether the client plays interface sounds; stored, returned and never acted on by the server, D4), `reduce_motion bool default false` (whether the client reduces motion even when the device does not ask it to; stored, returned and never acted on by the server, D10), `timezone null`, `deleted_at null` |
+| `users` | One row per account. **`id` is an Eulen-owned UUID, never the identity provider's subject** (§32.67) | `id`, `email`, `email_verified_at`, `institutional_email_detected bool`, `role enum('student','lecturer','researcher') null` (§5.5), `display_name null`, `residence null`, `country null` (ISO 3166-1 alpha-2, one the catalogue covers), `university_id null`, `major_id null` (never without a university), `academic_year null` (1–6, a student's only), `context_changed_at timestamptz null` (when `university_id` or `major_id` last changed to a different entity; read only by the memory extraction job, §11.7), `preferred_language enum('en','ar')`, `reasoning_default`, `council_reasoning_default`, `web_search_enabled bool`, `sounds_enabled bool default true` (whether the client plays interface sounds; stored, returned and never acted on by the server, D4), `reduce_motion bool default false` (whether the client reduces motion even when the device does not ask it to; stored, returned and never acted on by the server, D10), `timezone null`, `deleted_at null` |
 | `user_identities` | Maps an external identity onto a Eulen account; one account may hold several | `user_id`, `provider`, `provider_subject`, `linked_at` — unique on `(provider, provider_subject)` |
-| `universities`, `majors` | Normalised reference entities. The curated rows are the academic catalogue's, written only by its import (§32.127); the uncurated ones are free text typed before the catalogue existed, folded onto the curated row that claims their name when it arrives | `id`, `canonical_name_en`, `canonical_name_ar`, `country`, `aliases text[]`, `curated bool` |
+| `universities`, `majors` | Normalised reference entities. The curated rows are the academic catalogue's, written only by its import (§32.127); the uncurated ones are free text typed before the catalogue existed, folded onto the curated row that claims their name when it arrives | `id`, `canonical_name_en null`, `canonical_name_ar null` (one of the two is always held; a name is never translated), `country`, `aliases text[]`, `curated bool`; a university also `logo null` and `grading jsonb null` (how it marks, from its own regulations) |
 | `programmes` | One major as one university teaches it — what a profile may pick (§5.4, §32.127) | `university_id`, `major_id` (unique together), `faculty_en null`, `faculty_ar null` |
-| `courses` | One university's course, any student's to open (§32.127). Never deleted: a course a later import leaves out is withdrawn, so what was filed under it stays | `university_id`, `code null` (unique per university where present), `name_en`, `name_ar`, `match_key` (unique per university among code-less courses), `search_key`, `withdrawn_at null` |
+| `courses` | One university's course, any student's to open (§32.127). Never deleted: a course a later import leaves out is withdrawn, so what was filed under it stays | `university_id`, `code null` (unique per university where present), `name_en null`, `name_ar null`, `credit_hours null`, `outline jsonb null` (what its university publishes of it: description, topics, outcomes, assessment, textbooks, source), `match_key` (unique per university among code-less courses), `search_key`, `withdrawn_at null` |
 | `programme_courses` | A programme's study plan: which courses, and where the plan puts them | `programme_id`, `course_id` (the key), `year null` (1–7), `semester null` (1–3) |
+| `catalogue_imports` | Which bundled catalogue is loaded, so a deploy loads it once (§32.128) | `source` (the key), `digest` |
 | `subscriptions` | Current plan state | `user_id`, `tier enum('idle','plus','pro','max')`, `billing_interval enum('month','year') null`, `status enum('active','past_due','paused','institutional')`, `stripe_customer_id null`, `stripe_subscription_id null`, `institution_seat_id null`, `current_period_end null` |
 | `entitlement_snapshots` | Append-only record of every tier transition, so §19.5's pause/resume is auditable | `user_id`, `from_tier`, `to_tier`, `reason`, `at` |
 | `institutions`, `institution_seats` | Institutional licensing (§19.6) | institution: `status enum('active','lapsed')` (set only by an operator, §32.101), `stripe_customer_id null` (unique); seat: `id`, `institution_id`, `activation_key_hash`, `redeemed_by_user_id null`, `redeemed_at null`, `status`, `paid_through` (the seat's own term end, which is when a redeemed seat stops — §32.101), `notice_raised_for null` |
@@ -376,17 +377,31 @@ Migrating to a different OIDC provider — or to a self-hosted one on Railway �
 
 ### 5.4 Onboarding
 
-**All fields optional and non-blocking**: role (teacher/student), first or full name, residence, university, major. **[DECIDED — §4.6.2]**
+**A person sets up once, in a fixed order: country, display language, theme, preferred name, role, university, major, academic year.** **[DECIDED — founder, 2026-12-21; §32.24, §32.128]** The name is always optional. What the rest require depends on the role, and `accounts.service.REQUIRED` is the one place that says so:
 
-The backend consequence of "optional" is that **every downstream consumer must handle absence** — not that absence is rare. Retrieval degrades through the silo fallback (§10.5); the user-specific prompt is assembled from whatever exists (§8.3); no endpoint returns an error because a profile field is null. **[DERIVED — §4.6.4]**
+| Role | Country | University | Major | Academic year |
+|---|---|---|---|---|
+| Student | required | required | required | required |
+| Lecturer | required | required | not held | not held |
+| Researcher | required | optional | optional | not held |
 
-Onboarding is **contextual, not a wizard** (`EULEN_UX_BLUEPRINT.md` §5.3). The backend exposes it as an ordinary `PATCH /v1/me/profile` with every field independently optional — there is no onboarding state machine, no "completed" flag, and no server-enforced step ordering. The nudge, and its single well-timed resurface, are client behaviour driven by two server-provided facts: which profile fields are absent, and whether the last turn was classified as course-specific (§10.2). Field ordering is retrieval-value ordering and lives in the client. **[DERIVED + ARCHITECTURE — §32.24]**
+`GET /v1/me` answers `profile_missing`: the fields this account still owes, in the order they are asked. The client opens setup while it is non-empty and asks only for those. There is no stored completion flag; the answer is computed from the profile, so an account from before a field existed is asked for that field and for nothing else.
 
-**University and major are picked from the academic catalogue, never typed** (founder, 2026-12-20; §32.127). `PATCH /v1/me/profile` takes `university_id` and `major_id`: a curated row, or the one the account already holds; a major the university does not teach is refused, and moving to a university that does not teach the held major clears it. The client asks for role first, then offers the searchable bilingual lists `GET /v1/catalogue/universities` and `GET /v1/catalogue/universities/{id}/majors` answer. Every field stays optional.
+**University and major are picked from the academic catalogue, never typed** (founder, 2026-12-20; §32.127). `PATCH /v1/me/profile` takes `country`, `role`, `university_id`, `major_id` and `academic_year`. University comes before major: **a major without a university is refused**, by the endpoint and by a check constraint; so is a major the university does not teach. An edit that touches any of these must leave everything the role requires, or it is refused whole with `profile_incomplete` and the missing fields. What the edit makes impossible is cleared, never kept: a new country clears a university elsewhere, a new university clears a major it does not teach, and a role that holds no major or year clears both. The lists are `GET /v1/catalogue/countries`, `GET /v1/catalogue/universities?country=` and `GET /v1/catalogue/universities/{id}/majors`.
+
+**Every downstream consumer still handles absence.** An account from before setup, one that has not finished it, and a researcher who skipped both hold nulls: retrieval degrades through the silo fallback (§10.5), the user-specific prompt is assembled from what exists (§8.3), and no endpoint fails because a profile field is null. The requirement is on the profile edit alone; no other route checks it. **[DERIVED — §4.6.4]**
 
 ### 5.5 Role behaviour
 
-`role` affects **tone and explanatory framing only** — no permission difference, no admin visibility, no quota difference. Implementation: a single field read by the user-specific prompt assembler (§8.3). It appears in no authorization check and nowhere in the metering path. **[DECIDED — §4.6.3, §4.8.2]**
+Three roles, and what a person does decides what help is. **[DECIDED — founder, 2026-12-21, replacing student/teacher; §32.128]**
+
+- **Student** (طالب): takes courses and sits exams other people set.
+- **Lecturer** (مُحاضر): teaches, and writes, sets and marks exams.
+- **Researcher** (باحث): works on research; no study plan, course, exam or students are assumed.
+
+The role reaches every model that works for the person (§8.3.1), and it changes what the product offers where a surface has no meaning for the role: Courses (§32.127) are for students and lecturers, and the course endpoints answer a researcher `404`; a lecturer's course page writes exams where a student's prepares for them.
+
+**It is still not an entitlement.** No quota, price, plan or admin visibility depends on it, and it appears nowhere in the metering path (§4.8.2). An account with no role is treated as before this decision: nothing is assumed, and nothing is hidden.
 
 ### 5.6 Changing university or major mid-use
 
@@ -677,7 +692,29 @@ This ordering does not change the **precedence** rule in §8.5 — precedence is
 
 **Auto-generated** from onboarding data, explicit preferences and accumulated interaction history — never manually authored by the student, never a static template. **[DECIDED — §4.5.2]**
 
-It is assembled deterministically from: `users.role`, university, major, residence, display name, preferred language, plus the top-ranked memory entries §11.5 returns. **It is not itself an LLM call** — a model call to write a prompt for a model call is pure cost with no accuracy benefit at this scale, and it would make the prompt non-reproducible. Every field is absence-tolerant (§5.4). **[ARCHITECTURE — §32.30]**
+It is assembled deterministically from: `users.role`, university, country, major, academic year, residence, display name, preferred language, the course the conversation is about (§8.3.1), plus the top-ranked memory entries §11.5 returns. **It is not itself an LLM call** — a model call to write a prompt for a model call is pure cost with no accuracy benefit at this scale, and it would make the prompt non-reproducible. Every field is absence-tolerant (§5.4). **[ARCHITECTURE — §32.30]**
+
+#### 8.3.1 Who the work is for: attention, not volume
+
+**[DECIDED — founder, 2026-12-21; §32.128]** `eulen/inference/audience.py` is the one place that says who a piece of work is for. Every model that writes for a person is told through it, so chat, Council, Deep Research, tasks, card sets, drafts and follow-up questions cannot disagree about what someone does.
+
+**The test for every line is whether it changes this answer.** A fact is placed on the turn it bears on, and nowhere else:
+
+| What | When it is there | Size |
+|---|---|---|
+| The stance: what the person does, what help is, what not to assume | Every turn of a person with a role | 55–75 tokens |
+| Their studies, teaching place or field, in one sentence | Every turn where known | about 20 |
+| Name, residence | Chat's own snapshot, never another surface | a line each |
+| The course: what it covers, what it builds on (student) or must teach (lecturer), how it is assessed | Only a conversation about that course | at most 1,400 characters |
+| Courses the message names from their own plan | Only when it names them, and the conversation is not already about one | a line each |
+| How their university marks, from its own regulations | Only a message about marks | about 40; 130 for a letter scale |
+| What makes a good answer for this role to this kind of message | Only a message about an exam or about marks | 50–95 |
+
+**Where it sits is part of what it says.** The stance and the studies are in the B1 snapshot. The message's own guidance is the last thing before the question, after the passages, because it is an instruction about this message and the end of a context is what a model uses most reliably (§8.2.1). None of it is in region A or in front of the history, so none of it costs the prefix cache.
+
+**Chosen by rules, not by a model** (§32.30): `purposes_of` matches plain words for exams and marks in English and Arabic. A miss leaves the stance, which still holds.
+
+**Never told, by construction.** The catalogue is never listed to a model: it sees the one course a conversation is about, or the few a message names. Reading lists stay on the course's page, because a title a model has not read invites claims about it. Work a study group will read is not shaped to one member's role, and does not disclose it (§16.5.1).
 
 ### 8.4 Priority and truncation
 
@@ -938,11 +975,10 @@ A **routing/classification step ahead of generation** determines whether a turn 
 
 Implementation:
 
-- One structured-output call (§9.6) at `purpose = router`, on the internal reasoning rung (§9.5), returning a Pydantic model: `needs_retrieval: bool`, `sources: list[SourceKind]`, `scope_hint`, `is_course_specific: bool`, `deep_research_score: float`, `detected_language`, `retrieval_terms`, `retrieval_phrases`, `skills`.
+- One structured-output call (§9.6) at `purpose = router`, on the internal reasoning rung (§9.5), returning a Pydantic model: `needs_retrieval: bool`, `sources: list[SourceKind]`, `scope_hint`, `deep_research_score: float`, `detected_language`, `retrieval_terms`, `retrieval_phrases`, `skills`.
 - **`deep_research_score` is the same classification's second threshold**, not a separate call: deep-research escalation extends the same classification rather than duplicating it. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §6.3]**
 - Results are cached briefly per (thread, normalised turn) so a resend or a regenerate does not re-pay for classification.
 - **The router never fires the escalation prompt for a tier that cannot act on it.** For an Idle student, the second threshold is moot regardless of what the turn needs (§12.4).
-- `is_course_specific` is the single fact that lets the client decide whether to resurface the onboarding nudge (§5.4).
 
 **The router narrows only the external rungs. [DECIDED — founder, 2026-10-21]** `sources` decides which of the academic stack, the paper index and the web a turn may consult; the book library and the student's own material are consulted on every turn that needs retrieval, whatever it names (`sources.ALWAYS_CONSULTED`). It used to narrow those two as well, and on the 2026-10-20 gold generation it left the book library unread on 179 of 211 turns before anything was searched — not the "fall back when the material is not found" of §10.1.1. Both are Postgres reads with no vendor behind them; naming only them still tells the descent that the external rungs are not worth their cost for this turn. The menu the classifier reads names each source by the value the response schema accepts (`book_library`, `academic`, `web_search`, …): it used to spell four of five differently, and an answer in the menu's spelling failed validation and was retrieved unclassified.
 
@@ -2158,7 +2194,7 @@ Idle earns no revenue, so it has one free session per account instead: one chat 
 
 **What this replaced, stated plainly because it reduces paid-tier generosity.** Until 2026-09-27 a credit was pegged to one Low-reasoning message and every other action carried a weight in those units; the windows above in the last column were re-derived on 2026-09-22 against a peg-inclusive cost of $0.00088 per credit. A peg to a message is a peg to a model and a price: every provider price change silently re-denominated every balance, and a window's worst case was a probabilistic estimate over a turn distribution. Measured, the old paid windows let an exhausting student cost more than the tier's own budget. The fixed-dollar credit removes the peg, the weights, the computed safety margin and `CREDIT_COST_USD` together (§18.3), and sizes the windows directly against the bound above. **In real terms Plus's and Pro's windows (the plans then named Mach and Escape; Escape is now Max) are smaller than they were** — that is the decision, not a side effect of it. **[DECIDED — founder, 2026-09-27]**
 
-**Usage limits do not differ between student and teacher roles.** **[DECIDED — §4.8.2]**
+**Usage limits do not differ between roles.** **[DECIDED — §4.8.2]**
 
 **These values are configuration, read from a single source (`config/base.py`), never scattered as literals.** They are environment-settable so an operator can move one without a release, and the worst-case test is what keeps such a move honest. `economics/run.py` simulates exactly these windows (`DECIDED_CAPACITIES`, asserted equal to the configuration by `tests/economics/test_canonical_capacities_match.py`) rather than deriving them. **[DECIDED — founder, 2026-09-27; DERIVED for the single-source requirement]**
 
@@ -3360,10 +3396,11 @@ Each record states the decision, the constraint that determines it, the alternat
 **Constraint.** Tinybird is committed and suited to append, not to frequent single-row update. A stale *usage* number would defeat §18.8's whole purpose — disclosing limits before they are hit — so that one widget cannot tolerate rollup latency.
 **Governs.** §4.5, §17.1.
 
-### 32.24 Onboarding has no server-side state machine
-**Decision.** Profile fields are independently optional on one PATCH; no completion flag, no step order, no server-driven wizard.
-**Constraint.** Every field is optional and non-blocking by decision, and the UX is a contextual nudge rather than a wizard. A server-side completion state would create a concept the product does not have, and would invite a future gate.
-**Governs.** §5.4.
+### 32.24 Setup is required, ordered, and still has no server-side state machine
+**Decision** (founder, 2026-12-21, replacing "every field is independently optional, and a contextual nudge asks for them"). A new account sets up before it starts: country, display language, theme, preferred name, role, university, major, academic year, in that order. A student's university, major and year are required; a lecturer's university is, and a lecturer holds no major or year; a researcher's university and major can both be skipped. University comes before major, both are picked and never typed, and the backend refuses a major without a university.
+**What stays.** No completion flag and no step counter is stored: `profile_missing` on `GET /v1/me` is computed from the profile and the role, so a change to what a role requires asks existing accounts for exactly the difference. The order belongs to the client; the requirement belongs to the profile edit, and no other endpoint checks it, so an account that has not finished is asked, not broken.
+**Constraint.** `AIMWARE_CONCEPT.md` §4.6.2 made every field optional and non-blocking. The founder reopened it because an assistant that does not know whether someone sits exams or sets them gives half of them the wrong help, and a question that changes every later answer is worth asking once. The concept document is the founders' own and is pinned verbatim, so it still reads as it did; this entry governs.
+**Governs.** §5.4, §5.5, `eulen/accounts/service.py` (`REQUIRED`, `apply_profile_edit`, `missing_from`).
 
 ### 32.25 Context-change acknowledgement is not a generated turn
 **Decision.** A university/major change emits a fixed, voice-reviewed `profile.context_changed` signal, not a model call.
@@ -4538,11 +4575,28 @@ And Deep Research wrote its report from passages alone, without its plan or its 
 ### 32.127 The academic catalogue: universities, majors and courses are picked, and work is filed by course
 **Decision** (founder, 2026-12-20). A student picks their university and major from bilingual lists rather than typing them, and opens any course of any catalogue university — not only their own programme's — in a Courses section separate from the Library. The catalogue is the founders' to supply and is never invented: the backend holds whatever an import loads, and nothing else.
 
-**What was built.** `eulen/accounts/catalogue.py` validates and applies an import file (`python -m eulen.accounts.catalogue import <file.json> [--check]`, `OPERATIONS.md` §8a): universities, each university's majors with their faculty, and each major's courses with their code, plan year and semester where the source has them. A file that contradicts itself or what is curated is refused with every reason, and no gap is filled. A re-import is idempotent: a programme it leaves out is removed, a course it leaves out is withdrawn — kept, so what students filed under it stays — and every free-text university or major an account typed before the catalogue existed is folded onto the curated row that claims its name (`reference.fold`), moving every reference (accounts, memories, corpus documents) in one statement per column, without a context-change stamp, so neither the book ranking nor memory loses the student. A name two curated rows claim is left where it is. The profile takes ids (§5.4), each still independently optional (§32.24): a major on its own is any the catalogue holds, and beside a university it must be one that university offers — a university picked later that does not teach it clears it.
+**What was built.** `eulen/accounts/catalogue.py` validates and applies an import file (`python -m eulen.accounts.catalogue import <file.json> [--check]`, `OPERATIONS.md` §8a): universities, each university's majors with their faculty, and each major's courses with their code, plan year and semester where the source has them. A file that contradicts itself or what is curated is refused with every reason, and no gap is filled. A re-import is idempotent: a programme it leaves out is removed, a course it leaves out is withdrawn — kept, so what students filed under it stays — and every free-text university or major an account typed before the catalogue existed is folded onto the curated row that claims its name (`reference.fold`), moving every reference (accounts, memories, corpus documents) in one statement per column, without a context-change stamp, so neither the book ranking nor memory loses the student. A name two curated rows claim is left where it is. The profile takes ids (§5.4), and §32.24 says which a role requires: a major is never held without a university and must be one it offers — a university picked later that does not teach it clears it.
 
 **Filing by course.** Library items, card sets, conversations and deadline-prep tasks carry `course_id`; each list filters by it, which is a course page. A course page offers uploads, the course's card sets and their review queue, its conversations and its exam preparation. A turn about a course is §10.6's `course` scope. Exam preparation is a `deadline_prep` task with a `course_id`, and stays Max-only (§14.1).
 
 **Governs.** §4.2, §5.4, §10.6, §26.2, `eulen/accounts/catalogue.py`, `eulen/accounts/catalogue_router.py`, `eulen/accounts/reference.py`, `eulen/accounts/service.py`, `eulen/knowledge/scope.py`, `eulen/knowledge/library.py`, `eulen/chat/turn.py`, `eulen/chat/conductor.py`, `eulen/inference/context.py`, `eulen/agent/tasks.py`, migration 0089.
+
+**Superseded in part by §32.128** (2026-12-21): the catalogue now ships with the backend, and Courses are for students and lecturers.
+
+### 32.128 Three roles, a bundled catalogue, and context chosen for the person and the message
+**Decision** (founder, 2026-12-21). Student, Lecturer and Researcher replace Student and Teacher; setup is §32.24's; the academic data the founder collected is the catalogue; and what someone does must change what Eulen does, not only how it sounds.
+
+**Roles.** §5.5. `teacher` became `lecturer` in place (migration 0090). A lecturer's stored major was cleared, since a lecturer holds none, as was any major held without a university; each clearing is stamped as a change of context (§11.7).
+
+**The catalogue ships with the release.** `eulen/accounts/assets/catalogue/jo/` holds one file per Jordanian university (31 universities, 1,302 programmes, 43,554 courses), built by `tools/jordan_catalogue.py` from the collected datasets, which stay out of the repository. `python -m eulen.accounts.catalogue sync` runs after the migrations of every deploy and loads a release's catalogue once, by its digest. Another country is one entry in `eulen/accounts/countries.py`, a folder beside `jo/`, and its flag in the client.
+
+**What was used, and what was not.** Used: names in the language each was published in, faculties, study plans, prerequisites, credit hours, alternative codes, official descriptions, topics, outcomes, assessment weights, textbooks, and each university's marking regulations. Left out: text the collecting directory wrote itself (summaries, career advice, question sets), because it is not the university's; and admissions, fees, housing, guides and secondary schools, because nothing in Eulen needs them. No name is translated and no gap is filled: a course published in one language has one name.
+
+**Context.** §8.3.1. The routing classification lost `is_course_specific`, whose only reader was the nudge §32.24 removed.
+
+**Follow-through on work.** Exam preparation's scheduled steps are written for the role: revision and practice for a student, building and checking the paper for a lecturer; its card sets are made for a student only.
+
+**Governs.** §4.2, §5.4, §5.5, §8.3, §8.3.1, §14.1, `eulen/accounts/countries.py`, `eulen/accounts/catalogue.py`, `eulen/accounts/service.py`, `eulen/inference/audience.py`, `eulen/agent/tasks.py`, `tools/jordan_catalogue.py`, `railway.json`, migration 0090.
 
 ---
 

@@ -1029,6 +1029,7 @@ paths = [
     "eulen/inference/structured.py",
     "eulen/inference/prompt.py",
     "eulen/inference/context.py",
+    "eulen/inference/audience.py",
     "eulen/memory/lifecycle.py",
     # The store's occasional review (founder decision, 2026-12-12): one call that reads every
     # fact that applies and may retire some, charged to the turn that made it due.
@@ -1537,6 +1538,11 @@ ignore_imports = [
     # conversation or a task is checked against it, and a turn about a course reads its names.
     "eulen.agent.** -> eulen.accounts.catalogue",
     "eulen.chat.** -> eulen.accounts.catalogue",
+    # What the model is told of the person and of their course (§8.3.1, `inference.audience`).
+    "eulen.inference.audience -> eulen.accounts.catalogue",
+    "eulen.inference.audience -> eulen.accounts.countries",
+    "eulen.inference.audience -> eulen.accounts.reference",
+    "eulen.inference.audience -> eulen.accounts.service",
     "eulen.workspace.** -> eulen.accounts.catalogue",
     # `Content-Language`, set by each route on the text it resolved into a language.
     "eulen.agent.** -> eulen.accounts.content_language",
@@ -1691,6 +1697,10 @@ allowed_importers = [
 ]
 ignore_imports = [
     "eulen.agent.** -> eulen.inference.admission",
+    # §8.3.1: every surface that writes for a person is told who they are by the one module.
+    "eulen.agent.** -> eulen.inference.audience",
+    "eulen.chat.** -> eulen.inference.audience",
+    "eulen.workspace.** -> eulen.inference.audience",
     "eulen.analytics.** -> eulen.inference.admission",
     "eulen.knowledge.** -> eulen.inference.admission",
     "eulen.agent.** -> eulen.inference.client",

@@ -419,7 +419,7 @@ async def create_upload(
     digest = body.sha256.casefold()
     retrying: uuid.UUID | None = None
     async with runtime.database.session() as session:
-        await catalogue.known_course(session, body.course_id)
+        await catalogue.known_course(session, body.course_id, principal.user)
         # Serialised here as well as at the insert, so two simultaneous requests for one file
         # cannot both find a removed item and both restore it, and so the answer a client gets is
         # decided by the order the locks were taken rather than by the order the reads ran.
@@ -728,7 +728,7 @@ async def update_library_item(
     async with runtime.database.session() as session:
         moving = "course_id" in body.model_fields_set
         if moving:
-            await catalogue.known_course(session, body.course_id)
+            await catalogue.known_course(session, body.course_id, principal.user)
         item = await library.update(
             session,
             principal.user_id,

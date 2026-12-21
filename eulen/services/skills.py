@@ -134,10 +134,10 @@ _SOURCE_RULES: Final = (
     "straight after the words quoted from it, because that is how each quotation is checked, "
     "and nowhere else, except that in a style whose reference list is numbered, the passage's "
     "own entry starts with it and gives the title the material shows for it. Those passages "
-    "are listed for the student already, so list them yourself only if the student asks. And "
+    "are listed for the person already, so list them yourself only if the person asks. And "
     "never invent a bibliographic detail: use only the "
     "authors, dates, titles, publishers, volumes, issues, pages, URLs and DOIs that appear in "
-    "the material or that the student gave you, and where one is missing, follow the style's "
+    "the material or that the person gave you, and where one is missing, follow the style's "
     "own rule for a missing element instead of guessing. Apply the style to how you name "
     "sources in your own sentences and to every citation, reference list or bibliography the "
     "student gives you or asks for."
@@ -289,7 +289,7 @@ LIBRARY: Final[tuple[Skill, ...]] = (
         intents=("turabian", "تورابيان"),
         body=(
             "Write every citation in Turabian style — A Manual for Writers of Research Papers, "
-            "Theses, and Dissertations — using its notes-bibliography system unless the student "
+            "Theses, and Dissertations — using its notes-bibliography system unless the person "
             "asks for its author-date system. Cite with a note number after the clause or "
             "sentence it supports, outside its punctuation, numbered consecutively. Write note "
             "numbers as superscript characters (¹ ² ³), never in square brackets, and give the "
@@ -374,7 +374,7 @@ LIBRARY: Final[tuple[Skill, ...]] = (
             "Title*, 12(3), pp. 45–67. doi: 10.xxxx.\n"
             "- Web page: Organization (2020) *Title of the page*. Available at: "
             "https://example.org (Accessed: 4 May 2020).\n"
-            "Harvard varies between institutions: where the student names their institution's "
+            "Harvard varies between institutions: where the person names their institution's "
             "version or gives an example of it, follow that.\n\n" + _SOURCE_RULES
         ),
     ),
@@ -745,7 +745,7 @@ MENU_DIGEST: Final = hashlib.sha256(MENU.encode("utf-8")).hexdigest()[:16]
 """A short fingerprint of `MENU`, for a cache key that must not outlive a library change."""
 
 _SELECTION_RULE: Final = (
-    "Name a skill only when the student asks for what it does: for a citation style, when they "
+    "Name a skill only when the person asks for what it does: for a citation style, when they "
     "name that style, or ask for citations, references or a bibliography in a style they have "
     "named. Never guess a style they have not asked for, and name none for a greeting, thanks or "
     "small talk. Name at most one skill from each category, by its identifier, and leave the "

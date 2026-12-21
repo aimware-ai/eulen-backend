@@ -15,10 +15,11 @@ import httpx2
 import pytest
 from fastapi import status
 
+from eulen.accounts.models import Role
 from eulen.data.objects import StoragePrefix, content_addressed_key
 from eulen.workspace.models import LibraryIngestStatus, LibraryItem, LibraryItemKind
 from eulen.workspace.runtime import WorkspaceRuntime
-from tests.conftest import StubIdentityProvider, bearer, catalogue_course
+from tests.conftest import StubIdentityProvider, bearer, become, catalogue_course
 from tests.eulen.agent.conftest import signed_in_fresh
 from tests.eulen.workspace.test_card_reviews_routes import _flashcards, _review, _set_due
 
@@ -97,6 +98,21 @@ async def test_a_course_the_catalogue_does_not_hold_files_nothing(
     assert refused.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
     thread = await api.post("/v1/threads", json={"course_id": unknown}, headers=bearer(TOKEN))
     assert thread.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+async def test_a_researcher_files_nothing_under_a_course(
+    api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime
+) -> None:
+    course = str(await catalogue_course(workspace.database))
+    await become(workspace.database, student, Role.RESEARCHER)
+    cards = {"title": "Waves", "kind": "flashcards", "cards": _flashcards(1)}
+
+    for path, body in (
+        ("card-sets", {**cards, "course_id": course}),
+        ("threads", {"course_id": course}),
+    ):
+        response = await api.post(f"/v1/{path}", json=body, headers=bearer(TOKEN))
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, path
 
 
 async def test_another_students_set_cannot_be_filed(

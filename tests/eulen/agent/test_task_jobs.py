@@ -41,7 +41,7 @@ from eulen.accounts.metering import (
     LedgerLine,
     LedgerStatus,
 )
-from eulen.accounts.models import Course, Language, User
+from eulen.accounts.models import Course, Language, Role, User
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.agent import deep_research, monitoring, recovery, runs, tasks
@@ -63,6 +63,7 @@ from eulen.chat import service as chat_service
 from eulen.chat.models import Message, MessageCitation, MessageRole
 from eulen.data.redis import RedisConnection
 from eulen.data.scheduling import DueWork
+from eulen.inference import audience
 from eulen.inference.client import (
     CostCeilingReachedError,
     FreeAllowanceSpentError,
@@ -86,6 +87,7 @@ from eulen.workspace.models import CardSet, CardSetCreator, CardSetKind
 from tests.conftest import (
     StubIdentityProvider,
     bearer,
+    become,
     catalog_pricing,
     catalogue_course,
     unreachable_broker,
@@ -1543,6 +1545,31 @@ async def test_exam_preparation_for_a_course_is_told_retrieved_and_filed_for_it(
         )
     assert request.university_id == university
     assert card_set.course_id == course
+
+
+async def test_a_lecturers_preparation_writes_for_the_class_and_makes_no_cards(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """A lecturer's run is asked for a paper or a plan they can use, and never for cards to
+    revise from (§5.5, §14.1): one writing call, and nothing in their sets."""
+    user_id = await _student(api, identity, subscribe)
+    await become(agent.database, user_id, Role.LECTURER)
+    task_id, _ = await _task(api, **_deadline_prep())
+    provider.say(AGENT_TASK, answer("Section A, 20 marks."))
+
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+
+    [writing] = provider.bodies(AGENT_TASK)
+    asked = json.dumps(writing["messages"], ensure_ascii=False)
+    assert "They are preparing to teach, set or mark:" in asked
+    assert audience.STANCES[Role.LECTURER] in asked
+    async with agent.database.session() as session:
+        made = await session.execute(select(CardSet.id).where(CardSet.user_id == user_id))
+    assert made.first() is None
 
 
 async def test_a_run_picks_a_skill_for_a_free_category_and_its_result_records_it(

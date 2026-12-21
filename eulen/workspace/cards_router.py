@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.accounts import catalogue, errors
 from eulen.accounts.dependencies import ConsumingPrincipalDep, PrincipalDep
 from eulen.data.base import shown, unknown_label
+from eulen.inference.audience import audience_of
 from eulen.services import pagination
 from eulen.services import skills as skill_library
 from eulen.services.skills import SkillChoice
@@ -209,7 +210,7 @@ async def create_card_set(
     runtime = runtime_of(request)
     try:
         async with runtime.database.session() as session:
-            await catalogue.known_course(session, body.course_id)
+            await catalogue.known_course(session, body.course_id, principal.user)
             card_set = await cards.by_idempotency_key(session, principal.user_id, idempotency_key)
             if card_set is None:
                 try:
@@ -344,7 +345,7 @@ async def generate_card_set(
                 )
                 if existing is not None:
                     return await _set_response(session, existing)
-                await catalogue.known_course(session, body.course_id)
+                await catalogue.known_course(session, body.course_id, principal.user)
                 title = body.title
                 if body.source == "document":
                     document = await writer.get_document(session, principal.user_id, body.source_id)
@@ -384,6 +385,7 @@ async def generate_card_set(
                     kind=body.kind,
                     count=body.count,
                     language=principal.user.preferred_language,
+                    audience=await audience_of(session, principal.user),
                     idempotency_key=idempotency_key,
                     skills=chosen,
                     request_text=body.title,
@@ -820,7 +822,7 @@ async def update_card_set(
 ) -> CardSetResponse:
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        await catalogue.known_course(session, body.course_id)
+        await catalogue.known_course(session, body.course_id, principal.user)
         card_set = await cards.update_set(
             session, principal.user_id, card_set_id, course_id=body.course_id
         )

@@ -712,7 +712,7 @@ async def create_task(
             if thread is None:
                 raise errors.not_found()
             thread_id = thread.id
-        await catalogue.known_course(session, body.course_id)
+        await catalogue.known_course(session, body.course_id, principal.user)
         try:
             task = await tasks.create(
                 session,

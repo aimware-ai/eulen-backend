@@ -78,7 +78,7 @@ from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
 from eulen.accounts.events.tinybird import build_cost_ledger_stream
 from eulen.accounts.ledger import POST_TURN_PURPOSES
-from eulen.accounts.models import Language, User
+from eulen.accounts.models import Language, Role, User
 from eulen.accounts.pricing.catalog import ModelKey, UnpricedModelError, default_catalog
 from eulen.accounts.pricing.holds import (
     CALIBRATION_SCHEMA,
@@ -102,6 +102,7 @@ from eulen.chat.streaming import EventKind
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
 from eulen.inference import wire
+from eulen.inference.audience import Audience
 from eulen.inference.runtime import build_inference_runtime
 from eulen.knowledge.external import sanitize as boundary_sanitize
 from eulen.knowledge.geometry import Rect
@@ -777,22 +778,28 @@ def _chunking_sends(module: Any) -> dict[str, Any]:
     }
 
 
-_PROFILES: Final[tuple[dict[str, str], ...]] = (
+_PROFILES: Final[tuple[dict[str, Any], ...]] = (
     {
         "display_name": "Rana",
-        "role": "pharmacy student",
-        "university": "Jordan University",
-        "major": "Pharmacy",
+        "audience": Audience(
+            role=Role.STUDENT,
+            university="Jordan University",
+            major="Pharmacy",
+            academic_year=2,
+            country="Jordan",
+        ),
         "residence": "Irbid",
+        "course": ("This conversation is about the course Pharmacology (PHA 201).",),
+        "mentioned": ("Biochemistry (PHA 110)",),
+        "grading": "At Jordan University, a course is passed at 50 out of 100.",
     },
-    {"major": "Pharmacy"},
-    {"university": "Jordan University"},
-    {"major": "Pharmacy", "university": "Jordan University"},
+    {"audience": Audience(major="Pharmacy")},
+    {"audience": Audience(university="Jordan University")},
+    {"audience": Audience(major="Pharmacy", university="Jordan University")},
     {},
 )
-"""Every shape `Profile.lines()` phrases: all five fields at once, the major and the
-university each alone and together (the three sentences that pair can produce), and the
-empty profile that yields no region B at all."""
+"""Every shape `Profile.lines()` phrases: all of its fields at once, the major and the
+university each alone and together, and the empty profile that yields no region B at all."""
 
 _PARTICIPANTS: Final = (
     {"label": "Rana", "role": "owner", "started_thread": True, "asking": True},

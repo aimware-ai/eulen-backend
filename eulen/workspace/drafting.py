@@ -87,6 +87,7 @@ from eulen.accounts.models import Language
 from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
 from eulen.data.engine import Database
+from eulen.inference.audience import Audience, briefed
 from eulen.inference.client import InferenceRequest
 from eulen.inference.metered import MeteredInference, request_prediction
 from eulen.inference.prompt import region_a
@@ -202,6 +203,7 @@ async def draft_document(
     language: Language,
     diagram_max_characters: int,
     max_content_bytes: int,
+    audience: Audience | None = None,
     target: writer_content.EditTarget | None = None,
     idempotency_key: str | None = None,
     skills: Sequence[Skill] = (),
@@ -288,6 +290,7 @@ async def draft_document(
         target=target,
         instruction=instruction,
         language=language,
+        audience=audience,
         skills=skills,
         request_id=request_row.id,
         store=write,
@@ -306,6 +309,7 @@ async def propose_document(
     language: Language,
     diagram_max_characters: int,
     max_content_bytes: int,
+    audience: Audience | None = None,
     target: writer_content.EditTarget | None = None,
     idempotency_key: str | None = None,
     skills: Sequence[Skill] = (),
@@ -376,6 +380,7 @@ async def propose_document(
         target=target,
         instruction=instruction,
         language=language,
+        audience=audience,
         skills=skills,
         request_id=request_row.id,
         store=keep,
@@ -607,6 +612,7 @@ async def _answered[T](
     target: writer_content.EditTarget | None,
     instruction: str,
     language: Language,
+    audience: Audience | None,
     skills: Sequence[Skill],
     request_id: uuid.UUID,
     store: Callable[[dict[str, Any], Sequence[Skill]], Awaitable[T]],
@@ -634,6 +640,7 @@ async def _answered[T](
         instruction=instruction,
         language=language,
         levels=levels,
+        audience=audience,
         skills=selection.held,
     )
     now = datetime.now(UTC)
@@ -671,6 +678,7 @@ async def _answered[T](
                 instruction=instruction,
                 language=language,
                 levels=levels,
+                audience=audience,
                 skills=applied,
             )
             result = await turn.parse(request, parser)
@@ -885,6 +893,7 @@ def _request(
     instruction: str,
     language: Language,
     levels: ReasoningLevels,
+    audience: Audience | None,
     skills: Sequence[Skill] = (),
 ) -> InferenceRequest:
     """One structured call asking for the revised document — or for the named region (§16.2),
@@ -901,7 +910,8 @@ def _request(
             region_a(language),
             WireMessage.user(
                 skill_library.fold(
-                    skills, _instruction_message(document, current, target, instruction)
+                    skills,
+                    briefed(audience, _instruction_message(document, current, target, instruction)),
                 )
             ),
         ),
@@ -926,7 +936,7 @@ def _instruction_message(
     """
     if target is None:
         return (
-            f"The student is editing a Writer {document.kind.value} document titled "
+            f"The person is editing a Writer {document.kind.value} document titled "
             f"{document.title!r}. Its current content is below, as JSON.\n\n"
             f"```json\n{current.model_dump_json(indent=2)}\n```\n\n"
             f"Rewrite the document with this change made: {instruction}\n\n"
@@ -938,7 +948,7 @@ def _instruction_message(
     lines = "\n".join(writer_content.outline(current))
     region = writer_content.region_source(current, target)
     return (
-        f"The student is editing a Writer {document.kind.value} document titled "
+        f"The person is editing a Writer {document.kind.value} document titled "
         f"{document.title!r}, and has asked for a change to one part of it.\n\n"
         f"The document's structure, one addressed unit per line:\n\n{lines}\n\n"
         f"The part they are changing is addressed as {target.model_dump_json()} and its current "

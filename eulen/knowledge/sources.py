@@ -98,7 +98,7 @@ class SourceKind(StrEnum):
 
 _DISCLOSURE: Final[dict[SourceKind, str]] = {
     SourceKind.BOOK_LIBRARY: "course material",
-    SourceKind.PERSONAL_MATERIAL: "the student's own material",
+    SourceKind.PERSONAL_MATERIAL: "the person's own material",
     SourceKind.ACADEMIC: "peer-reviewed or preprint literature",
     SourceKind.PAPER_PASSAGES: "a passage from an academic paper",
     SourceKind.WEB_SEARCH: "a general web page, not an academic source",

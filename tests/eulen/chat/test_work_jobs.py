@@ -21,6 +21,7 @@ from sqlalchemy import func, select
 
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import CreditLedgerEntry, LedgerLine
+from eulen.accounts.models import User
 from eulen.agent import context as agent_context
 from eulen.chat import jobs, work
 from eulen.chat import service as chat_service
@@ -270,7 +271,8 @@ async def test_the_record_reaches_the_next_turn_and_every_run_started_from_the_t
     assert contents.index(block) < contents.index("carry on with the body")
 
     async with runtime.database.session() as session:
-        carried = await agent_context.conversation(session, thread_id, limit=20)
+        owner = (await session.execute(select(User))).scalars().one()
+        carried = await agent_context.conversation(session, thread_id, user=owner, limit=20)
     assert carried[-1].content is not None
     assert carried[-1].content.startswith(work.RECORD_OPEN)
     assert work.AGENT_GUIDANCE in carried[-1].content
@@ -287,7 +289,8 @@ async def test_a_conversation_with_no_work_records_nothing_and_shows_nothing(
     async with runtime.database.session() as session:
         path = await chat_service.active_path(session, thread_id)
         assert await work.for_turn(session, thread_id, path) is None
-        carried = await agent_context.conversation(session, thread_id, limit=20)
+        owner = (await session.execute(select(User))).scalars().one()
+        carried = await agent_context.conversation(session, thread_id, user=owner, limit=20)
     assert all(not (message.content or "").startswith(work.RECORD_OPEN) for message in carried)
 
 

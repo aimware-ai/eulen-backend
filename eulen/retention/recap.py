@@ -290,7 +290,7 @@ def _window(week_start: date, week_end: date) -> tuple[datetime, datetime]:
 
 
 INSTRUCTION_EN: Final = (
-    "Write one short paragraph summarising this student's week, in English. "
+    "Write one short paragraph summarising this person's week, in English. "
     "Use only the facts listed below. Do not add, estimate, or embellish anything, "
     "and do not congratulate or encourage. Second person, plain, no exclamation marks."
 )

@@ -2756,21 +2756,43 @@ every one of these columns strictly, as before.
 
 ## 8a. Loading the academic catalogue
 
-The universities, majors and courses students pick from (§5.4, §32.127) are the founders' data,
-loaded by one command against the environment's database. Nothing is ever typed into the
-tables by hand, and nothing the file does not say is filled in.
+The universities, majors and courses people pick from (§5.4, §32.127, §32.128) ship with the
+backend, one file per university under `eulen/accounts/assets/catalogue/<country>/`. Nothing is
+ever typed into the tables by hand, and nothing a file does not say is filled in.
+
+**A deploy loads it by itself.** The pre-deploy command runs the migrations, then:
+
+```
+python -m eulen.accounts.catalogue sync
+```
+
+It loads the bundled catalogue where the database holds a different one, and does nothing where it
+already holds this one (`catalogue_imports` keeps the digest of what was loaded). The first load
+writes about 45,000 courses. A refused catalogue fails the pre-deploy step, so the running release
+stays up; the log line `Catalogue refused` lists every reason.
+
+**To change it**, rebuild the files from the collected datasets, review the diff, and deploy:
+
+```
+uv run --frozen python -m tools.jordan_catalogue datasets --logos <folder of logos>
+```
+
+`datasets/` is not in the repository. A university's own file can also be edited by hand; the tests
+validate every bundled file.
+
+**To load a file without a release:**
 
 ```
 uv run python -m eulen.accounts.catalogue import catalogue.json --check   # validate; write nothing
 uv run python -m eulen.accounts.catalogue import catalogue.json           # import
 ```
 
-**The file** is JSON: `universities`, each with `name_en`, `name_ar`, optional `aliases` (other names
-students use) and two-letter `country`, and `programmes`; each programme with
-`major_en`, `major_ar`, optional `major_aliases`, `faculty_en` and `faculty_ar`, and `courses`;
-each course with `name_en`, `name_ar`, and where the source has them `code`, `year` (1–7) and
-`semester` (1–3). The universities, each university's programmes and each programme's courses
-hold at least one entry.
+**The file** is JSON: `universities`, each with `name_en` or `name_ar` or both, a two-letter
+`country`, optional `aliases`, `logo` (the client's file under `public/universities/`) and
+`grading`; its `courses`, each with a name, and where the source has them `code`, `other_codes`,
+`credit_hours`, `prerequisites` and `outline`; and its `programmes`, each with `major_en` or
+`major_ar`, optional `major_aliases`, `faculty_en` and `faculty_ar`, and a `plan` of the courses in
+it, by code or by name, with `year` (1–7), `semester` (1–3) and `elective` where known.
 
 **Run `--check` first.** It applies the file inside a transaction it then rolls back, so it
 reports exactly what the import would change. A file that contradicts itself (one code for two

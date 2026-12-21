@@ -22,37 +22,30 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import catalogue
 from eulen.accounts.catalogue import Catalogue, CatalogueError
-from eulen.accounts.models import Course, Major, Programme, ProgrammeCourse, University, User
+from eulen.accounts.countries import BY_CODE
+from eulen.accounts.errors import ApiError
+from eulen.accounts.models import (
+    Course,
+    Major,
+    Programme,
+    ProgrammeCourse,
+    Role,
+    University,
+    User,
+)
 from eulen.accounts.reference import normalise
 
 NOW = datetime(2026, 12, 20, 9, 0, tzinfo=UTC)
 
 
-def _course(code: str | None, name_en: str, name_ar: str, **plan: int) -> dict[str, Any]:
-    return {"code": code, "name_en": name_en, "name_ar": name_ar, **plan}
+def _course(
+    code: str | None, name_en: str | None, name_ar: str | None, **published: Any
+) -> dict[str, Any]:
+    return {"code": code, "name_en": name_en, "name_ar": name_ar, **published}
 
 
 def _file(**overrides: Any) -> dict[str, Any]:
     """A two-university catalogue: Northfield teaches Physics and Law, Southvale Physics."""
-    physics = {
-        "major_en": "Physics",
-        "major_ar": "الفيزياء",
-        "faculty_en": "Faculty of Science",
-        "faculty_ar": "كلية العلوم",
-        "courses": [
-            _course("PHY 101", "General Physics I", "فيزياء عامة 1", year=1, semester=1),
-            _course("MTH 101", "Calculus I", "تفاضل وتكامل 1", year=1, semester=1),
-            _course(None, "Field Training", "تدريب ميداني", year=4),
-        ],
-    }
-    law = {
-        "major_en": "Law",
-        "major_ar": "القانون",
-        "courses": [
-            _course("LAW 101", "Introduction to Law", "المدخل إلى القانون", year=1, semester=1),
-            _course("MTH 101", "Calculus I", "تفاضل وتكامل 1"),
-        ],
-    }
     document: dict[str, Any] = {
         "universities": [
             {
@@ -60,16 +53,56 @@ def _file(**overrides: Any) -> dict[str, Any]:
                 "name_ar": "جامعة نورثفيلد",
                 "aliases": ["NFU"],
                 "country": "JO",
-                "programmes": [physics, law],
-            },
-            {
-                "name_en": "Southvale University",
-                "name_ar": "جامعة ساوثفيل",
+                "logo": "northfield",
+                "grading": {"scale": "percentage", "out_of": 100, "pass_mark": 50},
+                "courses": [
+                    _course(
+                        "PHY 101",
+                        "General Physics I",
+                        "فيزياء عامة 1",
+                        other_codes=["PH1"],
+                        credit_hours=3,
+                        prerequisites=["MTH 101", "SCI 099"],
+                        outline={
+                            "topics": ["Motion", "Energy"],
+                            "assessment": [{"name": "Final exam", "percent": 50}],
+                        },
+                    ),
+                    _course("MTH 101", "Calculus I", "تفاضل وتكامل 1"),
+                    _course(None, "Field Training", "تدريب ميداني"),
+                    _course("LAW 101", "Introduction to Law", "المدخل إلى القانون"),
+                ],
                 "programmes": [
                     {
                         "major_en": "Physics",
                         "major_ar": "الفيزياء",
-                        "courses": [_course("P101", "Physics One", "فيزياء 1")],
+                        "faculty_en": "Faculty of Science",
+                        "faculty_ar": "كلية العلوم",
+                        "plan": [
+                            {"course": "PHY 101", "year": 1, "semester": 1},
+                            {"course": "MTH 101", "year": 1, "semester": 1},
+                            {"course": "Field Training", "year": 4, "elective": True},
+                        ],
+                    },
+                    {
+                        "major_en": "Law",
+                        "major_ar": "القانون",
+                        "plan": [
+                            {"course": "LAW 101", "year": 1, "semester": 1},
+                            {"course": "MTH 101"},
+                        ],
+                    },
+                ],
+            },
+            {
+                "name_en": "Southvale University",
+                "name_ar": "جامعة ساوثفيل",
+                "courses": [_course("P101", "Physics One", "فيزياء 1")],
+                "programmes": [
+                    {
+                        "major_en": "Physics",
+                        "major_ar": "الفيزياء",
+                        "plan": [{"course": "P101"}],
                     }
                 ],
             },
@@ -106,16 +139,18 @@ def test_a_consistent_catalogue_has_no_problems() -> None:
             "differs from",
         ),
         (
-            lambda d: d["universities"][0]["programmes"][1]["courses"][1].update(
-                name_en="Calculus One"
-            ),
-            "has two different names",
+            lambda d: d["universities"][0]["programmes"][1]["plan"].append({"course": "LAW 999"}),
+            "which the university does not list",
         ),
         (
-            lambda d: d["universities"][0]["programmes"][0]["courses"].append(
+            lambda d: d["universities"][0]["courses"].append(
                 _course("phy  101", "General Physics I", "فيزياء عامة 1")
             ),
             "is listed twice",
+        ),
+        (
+            lambda d: d["universities"][0]["programmes"][0]["plan"].append({"course": "phy 101"}),
+            "the course 'phy 101' is listed twice",
         ),
         (
             lambda d: d["universities"][0]["programmes"].append(
@@ -144,7 +179,7 @@ def test_a_contradiction_inside_the_file_is_named(change: Any, expected: str) ->
                 {
                     "name_en": "A",
                     "name_ar": "ا",
-                    "programmes": [{"major_en": "M", "major_ar": "م", "courses": []}],
+                    "programmes": [{"faculty_en": "Nothing else"}],
                 }
             ]
         ),
@@ -153,13 +188,8 @@ def test_a_contradiction_inside_the_file_is_named(change: Any, expected: str) ->
                 {
                     "name_en": "A",
                     "name_ar": "ا",
-                    "programmes": [
-                        {
-                            "major_en": "M",
-                            "major_ar": "م",
-                            "courses": [_course("C1", "Course", "مساق", year=9)],
-                        }
-                    ],
+                    "courses": [_course("C1", "Course", "مساق")],
+                    "programmes": [{"major_en": "M", "plan": [{"course": "C1", "year": 9}]}],
                 }
             ]
         ),
@@ -169,7 +199,7 @@ def test_a_contradiction_inside_the_file_is_named(change: Any, expected: str) ->
 def test_an_incomplete_file_is_refused_with_every_reason(
     tmp_path: Path, document: dict[str, Any]
 ) -> None:
-    """A missing Arabic name, a programme or university with nothing in it, a year outside any
+    """A university with no Arabic name or no programme, a major with no name, a year outside any
     plan and an unknown field: nothing is filled in or ignored."""
     path = tmp_path / "catalogue.json"
     path.write_text(json.dumps(document), encoding="utf-8")
@@ -252,7 +282,8 @@ async def test_what_a_later_import_drops_is_withdrawn_or_removed_never_deleted(
     document = _file()
     northfield = document["universities"][0]
     northfield["programmes"] = northfield["programmes"][:1]
-    northfield["programmes"][0]["courses"] = northfield["programmes"][0]["courses"][:1]
+    northfield["courses"] = northfield["courses"][:1]
+    northfield["programmes"][0]["plan"] = northfield["programmes"][0]["plan"][:1]
 
     report = await catalogue.apply(session, _parsed(document), now=NOW)
 
@@ -355,3 +386,136 @@ async def test_a_search_matches_either_name_in_either_spelling_or_the_code(
     found = await catalogue.search(session, query, university_id=None)
 
     assert [course.name_en for course in found] == expected
+
+
+async def test_a_course_keeps_what_its_university_publishes(session: AsyncSession) -> None:
+    """Its credit hours, its outline and what it builds on, in the plan's order: the course the
+    catalogue holds, and the bare code of one it does not."""
+    await catalogue.apply(session, _parsed(_file()), now=NOW)
+    course = await session.scalar(select(Course).where(Course.code == "PHY 101"))
+    assert course is not None
+
+    assert course.credit_hours == 3
+    needed = await catalogue.prerequisites_of(session, course)
+    assert [each.code if isinstance(each, Course) else each for each in needed] == [
+        "MTH 101",
+        "SCI 099",
+    ]
+    context = await catalogue.context_of(session, course.id, arabic=False)
+    assert context is not None and context.outline is not None
+    assert context.label == "General Physics I (PHY 101), Northfield University"
+    assert context.outline.topics == ("Motion", "Energy")
+    assert context.prerequisites == ("Calculus I", "SCI 099")
+    grading = await catalogue.grading_of(session, course.university_id)
+    assert grading is not None and grading.pass_mark == 50
+
+
+async def test_a_course_named_in_one_language_is_kept_and_found(session: AsyncSession) -> None:
+    """A plan its university published only in Arabic is still that university's plan."""
+    document = _file()
+    document["universities"][1]["courses"].append(_course("P102", None, "فيزياء حديثة"))
+
+    await catalogue.apply(session, _parsed(document), now=NOW)
+
+    found = await catalogue.search(session, "حديثة", university_id=None)
+    assert [(course.name(arabic=False), course.name(arabic=True)) for course in found] == [
+        ("فيزياء حديثة", "فيزياء حديثة")
+    ]
+
+
+async def test_a_course_is_found_by_another_code_its_university_uses(session: AsyncSession) -> None:
+    await catalogue.apply(session, _parsed(_file()), now=NOW)
+
+    found = await catalogue.search(session, "PH1", university_id=None)
+
+    assert [course.code for course in found] == ["PHY 101"]
+
+
+async def _member(session: AsyncSession, role: Role | None, *, major: str | None = None) -> User:
+    """Someone at Northfield, on the imported catalogue."""
+    northfield = await session.scalar(
+        select(University).where(University.match_key == normalise("Northfield University"))
+    )
+    picked = await session.scalar(select(Major).where(Major.canonical_name_en == major))
+    assert northfield is not None
+    user = User(
+        email=f"{role}-{major}@example.edu",
+        role=role,
+        university_id=northfield.id,
+        major_id=picked.id if picked is not None else None,
+    )
+    session.add(user)
+    await session.flush()
+    return user
+
+
+@pytest.mark.parametrize(
+    ("role", "major", "message", "expected"),
+    [
+        (Role.STUDENT, "Physics", "I am behind in general physics i", ("General Physics I",)),
+        (Role.STUDENT, "Physics", "what do I need for PHY 101?", ("General Physics I",)),
+        (Role.STUDENT, "Physics", "وين وصلنا في فيزياء عامة ١", ("General Physics I",)),
+        # A course of another programme of the same university is not one of theirs.
+        (Role.STUDENT, "Physics", "tell me about LAW 101", ()),
+        (Role.STUDENT, "Physics", "what is energy?", ()),
+        (Role.LECTURER, None, "write a quiz for law 101", ("Introduction to Law",)),
+        (Role.LECTURER, None, "introduction to law", ()),
+        (Role.RESEARCHER, "Physics", "PHY 101", ()),
+        (None, None, "PHY 101", ()),
+    ],
+)
+async def test_a_message_is_read_for_the_persons_own_courses(
+    session: AsyncSession,
+    role: Role | None,
+    major: str | None,
+    message: str,
+    expected: tuple[str, ...],
+) -> None:
+    await catalogue.apply(session, _parsed(_file()), now=NOW)
+    user = await _member(session, role, major=major)
+
+    named = await catalogue.mentioned(session, user, message, arabic=False)
+
+    assert tuple(label.rsplit(" (", 1)[0] for label in named) == expected
+
+
+async def test_a_researcher_files_nothing_under_a_course(session: AsyncSession) -> None:
+    """§5.5: Courses are for the people who take and teach them. The refusal is a `422`, as an id
+    the catalogue does not hold is."""
+    await catalogue.apply(session, _parsed(_file()), now=NOW)
+    course = await session.scalar(select(Course.id))
+
+    with pytest.raises(ApiError):
+        await catalogue.known_course(session, course, await _member(session, Role.RESEARCHER))
+    await catalogue.known_course(session, course, await _member(session, Role.LECTURER))
+
+
+async def test_a_release_loads_its_catalogue_once(session: AsyncSession, tmp_path: Path) -> None:
+    """A second service of the same release finds the work done, and a changed file is loaded."""
+    file = tmp_path / "northfield.json"
+    file.write_text(json.dumps(_file()), encoding="utf-8")
+
+    first = await catalogue.sync(session, tmp_path, now=NOW)
+    second = await catalogue.sync(session, tmp_path, now=NOW)
+    document = _file()
+    document["universities"][0]["courses"][0]["name_en"] = "Physics for Engineers"
+    file.write_text(json.dumps(document), encoding="utf-8")
+    third = await catalogue.sync(session, tmp_path, now=NOW)
+
+    assert first is not None and first.universities_created == 2
+    assert second is None
+    assert third is not None and third.courses_updated == 1
+
+
+# ---------------------------------------------------------- the catalogue Eulen carries ---
+
+
+def test_the_catalogue_eulen_carries_is_consistent() -> None:
+    """The files a release loads: none contradicts itself or another, every university is in a
+    country Eulen is offered in and has a logo."""
+    carried = catalogue.load(catalogue.BUNDLED)
+
+    assert catalogue.validate(carried) == []
+    assert {each.country for each in carried.universities} <= set(BY_CODE)
+    assert all(each.logo for each in carried.universities)
+    assert all(each.programmes for each in carried.universities)

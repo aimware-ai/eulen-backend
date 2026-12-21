@@ -412,6 +412,7 @@ def _prepared(
         silo=Silo(university_id=None, major_id=None),
         scope=None,
         course_terms=None,
+        guidance=None,
         user_id=uuid.uuid4(),
         dial="max",
         depth=1,

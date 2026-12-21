@@ -51,7 +51,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from eulen.accounts import errors
+from eulen.accounts import catalogue, errors
 from eulen.accounts.catalogue import CourseContext
 from eulen.accounts.credits import Refusal as AdmissionRefusal
 from eulen.accounts.credits import refusal_error
@@ -1165,11 +1165,15 @@ async def _load(runtime: ChatRuntime, session: AsyncSession, generation_id: uuid
         session, author, arabic=author.preferred_language.value == "ar"
     )
     scope = _stored_scope(request.scope)
-    if scope is None and thread.course_id is not None:
+    if scope is not None and scope.course_id is not None and not catalogue.open_to(author):
+        # Asked with before the person became someone Courses are not for (§5.5): the question is
+        # still theirs to ask again, and is no longer about a course.
+        scope = None
+    if scope is None and thread.course_id is not None and catalogue.open_to(author):
         # A conversation filed under a course is about it: a turn that named nothing else is
         # scoped to it, as if the student had picked it in the composer.
         scope = Scope(kind=ScopeKind.COURSE, ids=(thread.course_id,))
-    course = await course_of(session, scope, thread, arabic=author.preferred_language.value == "ar")
+    course = await course_of(session, scope, thread, author)
     # Read back leniently: a skill Eulen retired after this message was sent is skipped rather
     # than failing a turn the student already asked for (§15.6).
     requested = skill_library.recall(request.skills)

@@ -46,6 +46,7 @@ from eulen.accounts.metering import (
     WebSearchQuota,
 )
 from eulen.accounts.models import (
+    CatalogueImport,
     Course,
     Major,
     PictureModeration,
@@ -146,6 +147,7 @@ MAPPED_MODELS = (
     CardSchedule,
     CardSet,
     CardSetAttempt,
+    CatalogueImport,
     CorpusChunk,
     CorpusChunkEmbedding,
     CorpusDocument,

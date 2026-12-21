@@ -334,6 +334,7 @@ OUT_OF_SCOPE: Final[dict[str, str]] = {
         "`course_id`."
     ),
     "programme_courses": "Reference data: each programme's study plan, with no account in it.",
+    "catalogue_imports": "Which release of the course catalogue is loaded, with no account in it.",
     "institutions": (
         "Reference data: the institutional customer, which is not the subject. A seat the "
         "account *holds* is exported (`institution_seats`)."

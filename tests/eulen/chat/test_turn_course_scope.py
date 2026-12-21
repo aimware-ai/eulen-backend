@@ -17,8 +17,9 @@ from fastapi import FastAPI, status
 from sqlalchemy import select
 
 from eulen.accounts.errors import ErrorCode
+from eulen.accounts.models import Role
 from eulen.chat.models import Thread, TurnRequest
-from tests.conftest import bearer, catalogue_course
+from tests.conftest import bearer, become, catalogue_course
 from tests.eulen.chat.conftest import install
 from tests.eulen.chat.test_turn_attachments import _escaped, _Recorder
 from tests.eulen.chat.test_turn_queue import TOKEN, _thread, student
@@ -134,3 +135,47 @@ async def test_a_course_scope_names_exactly_one_course(
     for ids in ([], [str(course_id), str(uuid.uuid4())]):
         response = await _post(api, thread_id, {"kind": "course", "ids": ids})
         assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, ids
+
+
+async def test_a_researcher_cannot_ask_about_a_course(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str
+) -> None:
+    """Courses are not for a researcher (§5.5), so no client of theirs can have offered one."""
+    runtime = install(api_app, _Recorder())
+    course_id = await catalogue_course(runtime.database)
+    await become(runtime.database, student, Role.RESEARCHER)
+    thread_id = await _thread(api)
+
+    response = await _post(api, thread_id, _course(course_id))
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, response.text
+    assert response.json()["error"]["code"] == ErrorCode.INVALID_SCOPE.value
+    async with runtime.database.session() as session:
+        assert (await session.execute(select(TurnRequest.id))).first() is None
+
+
+async def test_a_conversation_filed_before_its_owner_became_a_researcher_goes_on_without_it(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str
+) -> None:
+    """The conversation is theirs and stays open; it is no longer about a course, whether the
+    course came from where it is filed or from the message being asked again."""
+    recorder = _Recorder()
+    runtime = install(api_app, recorder)
+    course_id = await catalogue_course(runtime.database)
+    thread_id = await _thread(api)
+    asked = await _post(api, thread_id, _course(course_id))
+    assert asked.status_code == status.HTTP_200_OK, asked.text
+    await become(runtime.database, student, Role.RESEARCHER)
+
+    later = await _post(api, thread_id)
+    read = await api.get(f"/v1/threads/{thread_id}", headers=bearer(TOKEN))
+    first = read.json()["messages"][0]["id"]
+    again = await api.patch(
+        f"/v1/messages/{first}", json={"content": "And a travelling one?"}, headers=bearer(TOKEN)
+    )
+
+    assert later.status_code == again.status_code == status.HTTP_200_OK, again.text
+    before, after, edited = recorder.streamed()
+    assert _escaped(ABOUT) in before
+    assert _escaped(ABOUT) not in after
+    assert _escaped(ABOUT) not in edited

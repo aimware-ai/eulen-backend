@@ -151,7 +151,7 @@ PANELIST_ROLES: Final[tuple[str, ...]] = (
     "skip.",
     "You are one of several independent thinkers asked this question separately, with "
     "no knowledge of what the others will say. Answer practically, oriented toward "
-    "what the student can actually do or conclude from this.",
+    "what the person can actually do or conclude from this.",
     "You are one of several independent thinkers asked this question separately, with "
     "no knowledge of what the others will say. Answer by stress-testing the obvious "
     "response — where would it break, what would a skeptic say.",
@@ -173,7 +173,7 @@ REVIEW_INSTRUCTION_TEMPLATE: Final = (
 
 CONCLUSION_INSTRUCTION: Final = (
     "End with a last line of its own that starts with Summary: and gives your conclusion as one "
-    "plain sentence for the student, in the language of their question. In that sentence say "
+    "plain sentence for the person, in the language of their question. In that sentence say "
     "nothing about yourself, about any other answer, or about how you reached it."
 )
 """What a take writes for the student's trail (`council_trail.TakeStep.conclusion`): read and cut
@@ -182,7 +182,7 @@ the take never see it, and shown only where `council_trail.shown_sentence` passe
 
 REVIEW_NOTE_INSTRUCTION: Final = (
     "End with a last line of its own that starts with Summary: and says in one plain sentence "
-    "for the student, in the language of their question, where the question stands once the "
+    "for the person, in the language of their question, where the question stands once the "
     "other answers are weighed. In that sentence name no answer and say nothing about yourself "
     "or about reviewing."
 )
@@ -190,9 +190,9 @@ REVIEW_NOTE_INSTRUCTION: Final = (
 `CONCLUSION_INSTRUCTION`'s rules."""
 
 SYNTHESIS_INSTRUCTION: Final = (
-    "Several independent takes on the student's question were produced and each was "
+    "Several independent takes on the person's question were produced and each was "
     "reviewed by the others. Here is the full deliberation:\n\n{deliberation}\n\n"
-    "Write the final answer to the student's question in your own voice, as yourself "
+    "Write the final answer to the person's question in your own voice, as yourself "
     "— not as a summary of a discussion and not naming any participant. Combine what "
     "was strong across the takes, resolve what they disagreed on where you can, and "
     "be honest about what remains genuinely uncertain."
@@ -429,7 +429,7 @@ async def start(
     dial = client.levels.resolve(user.council_reasoning_default)
     effort = effort_for(Purpose.COUNCIL_TAKE, dial, client.levels)
     context = await agent_context.conversation(
-        session, thread_id, limit=credit_service.settings.agent_context_max_messages
+        session, thread_id, user=user, limit=credit_service.settings.agent_context_max_messages
     )
 
     admission = await credit_service.reserve(

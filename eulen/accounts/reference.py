@@ -282,8 +282,19 @@ def display_name(entity: ReferenceEntityMixin, arabic: bool) -> str:
 def display_language(entity: ReferenceEntityMixin, arabic: bool) -> Language:
     """The language `display_name` returns for the same arguments.
 
-    Arabic only where the reader's language is Arabic and the row has an Arabic name; the
-    English name otherwise, including as the fallback for an Arabic reader. What a response's
+    Arabic where the reader's language is Arabic and the row has an Arabic name, or where Arabic
+    is the only name it has; the English name otherwise, including as the fallback for an Arabic
+    reader. What a response's
     `Content-Language` names, so it says what the body holds rather than what was asked for.
     """
-    return Language.AR if arabic and entity.canonical_name_ar else Language.EN
+    if entity.canonical_name_ar and (arabic or english_name(entity) is None):
+        return Language.AR
+    return Language.EN
+
+
+def english_name(entity: ReferenceEntityMixin) -> str | None:
+    """The entity's English name, or `None` for one its university names in Arabic only, whose
+    `canonical_name_en` repeats the Arabic (`models.ReferenceEntityMixin`)."""
+    if entity.canonical_name_en == entity.canonical_name_ar:
+        return None
+    return entity.canonical_name_en

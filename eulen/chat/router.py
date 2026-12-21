@@ -261,7 +261,7 @@ async def create_thread(
     catalogue course the body names, if it names one."""
     course_id = body.course_id if body is not None else None
     async with runtime_of(request).database.session() as session:
-        await catalogue.known_course(session, course_id)
+        await catalogue.known_course(session, course_id, principal.user)
         thread = await service.create_thread(session, principal.user_id, course_id=course_id)
         session.expunge_all()
     return ThreadResponse.of(thread)
@@ -528,7 +528,7 @@ async def rename_thread(
         if patch.title is not None:
             await service.rename(session, thread, patch.title)
         if "course_id" in present:
-            await catalogue.known_course(session, patch.course_id)
+            await catalogue.known_course(session, patch.course_id, principal.user)
             await service.file_under(session, thread, patch.course_id)
         session.expunge_all()
     return ThreadResponse.of(thread)
@@ -653,6 +653,9 @@ async def send_message(
     metered against their own windows, with no pooling (§16.5). `through_message_id` continues
     the branch the student is viewing rather than the active path (§7.3).
     """
+    scope = _scope_of(body.scope)
+    if scope is not None and scope.course_id is not None and not catalogue.open_to(principal.user):
+        raise errors.invalid_scope("Courses are not part of this account's role.")
     return await _submitted(
         request,
         principal,
@@ -660,7 +663,7 @@ async def send_message(
         kind=TurnRequestKind.SEND,
         mode=body.mode,
         content=body.content,
-        scope=_scope_of(body.scope),
+        scope=scope,
         skills=skill_library.checked(body.skills),
         attachment_ids=body.attachment_ids,
         through=body.through_message_id,

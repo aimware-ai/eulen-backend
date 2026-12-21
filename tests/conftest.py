@@ -55,7 +55,7 @@ from config.base import AppSettings
 from eulen.accounts import catalogue
 from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
 from eulen.accounts.identity import IdentityVerificationError, VerifiedIdentity
-from eulen.accounts.models import Course, Major, Programme, University
+from eulen.accounts.models import Course, Major, Programme, Role, University, User
 from eulen.accounts.pricing.catalog import CATALOG_PATH, PriceCatalog, parse
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.reference import normalise
@@ -523,6 +523,16 @@ async def catalogue_course(
         return course.id
 
 
+async def become(database: Database, user_id: uuid.UUID | str, role: Role) -> None:
+    """Make an existing account a `role`, as a finished setup leaves it but for the studies, which
+    a test that needs them picks (`picked_studies`)."""
+    async with database.session() as session:
+        user = await session.get(User, uuid.UUID(str(user_id)))
+        assert user is not None
+        user.role = role
+        user.country = "JO"
+
+
 async def picked_studies(app: FastAPI, university: str, major: str | None = None) -> dict[str, str]:
     """A `PATCH /v1/me/profile` body picking `university` (and `major`, offered there) from the
     catalogue, as a student picks them. Made-up curated rows, named as given and made on first use,
@@ -541,7 +551,8 @@ async def picked_studies(app: FastAPI, university: str, major: str | None = None
             )
             session.add(chosen)
             await session.flush()
-        body = {"university_id": str(chosen.id)}
+        # The one role that needs neither, so a body may name a university without a major (§5.4).
+        body = {"country": "JO", "role": "researcher", "university_id": str(chosen.id)}
         if major is not None:
             offered = await session.scalar(select(Major).where(Major.match_key == normalise(major)))
             if offered is None:
