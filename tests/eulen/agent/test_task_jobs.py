@@ -1324,8 +1324,8 @@ async def test_a_deadline_prep_without_a_deadline_sends_the_clock_and_no_deadlin
 ) -> None:
     """A recurring deadline-prep task has no date to count to, and none is invented.
 
-    The prompt is otherwise the one it always was — the instruction's own opening text
-    intact — with the run's instant added after it and no deadline line at all.
+    The prompt is otherwise the one any prep run sends — the instruction's own opening text
+    intact, assuming no role of someone who has named none — with the run's instant added after it and no deadline line at all.
     """
     await _student(api, identity, subscribe)
     task_id, _ = await _task(
@@ -1345,7 +1345,7 @@ async def test_a_deadline_prep_without_a_deadline_sends_the_clock_and_no_deadlin
     assert tasks.DEADLINE_CLOSE not in content
     assert CLOCK_OPEN in content
     assert (
-        "The student is preparing for: my statistics final. Build the next increment of study "
+        "This is being prepared for: my statistics final. Build the next increment of material "
         in content
     )
 
@@ -1466,7 +1466,7 @@ async def test_a_tasks_skill_prefaces_its_writing_exactly_as_a_turns_does(
     # After the retrieved material, which is data, and ahead of the task's own words.
     assert content.startswith("[material retrieved for this turn")
     assert f"\n\n{APA}\n\n" in content
-    assert content.index(APA) < content.index("The student is preparing for")
+    assert content.index(APA) < content.index("This is being prepared for")
     assert len(writing["messages"]) == 2
     assert "tools" not in writing
     assert cards["messages"][-2]["content"].startswith(f"{APA}\n\n")
@@ -2473,7 +2473,7 @@ async def test_a_redelivered_deadline_prep_run_does_not_store_a_second_set(
     set_requests = [
         body
         for body in provider.bodies(AGENT_TASK)
-        if "Build a set of study material" in json.dumps(body["messages"])
+        if "Build a set of cards from the passages below." in json.dumps(body["messages"])
     ]
     assert len(set_requests) == 1
 

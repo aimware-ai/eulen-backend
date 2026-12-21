@@ -198,9 +198,9 @@ async def test_each_role_needs_what_it_needs_and_no_more(
     ):
         refused = await api.patch("/v1/me/profile", headers=bearer("token"), json=body)
         assert refused.status_code == 422, body
-        assert refused.json()["error"]["details"]["code"] == "profile_incomplete"
-        for field in missing:
-            assert field in refused.json()["error"]["message"], body
+        details = refused.json()["error"]["details"]
+        assert details["code"] == "profile_incomplete"
+        assert details["reason"] == f"The profile still needs: {', '.join(missing)}.", body
     assert (await api.get("/v1/me", headers=bearer("token"))).json()["role"] is None
 
     complete: tuple[dict[str, Any], ...] = (

@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.events import streams
 from eulen.accounts.events.memory_outbox import PendingMemoryEvent
-from eulen.accounts.models import Major, University, User
+from eulen.accounts.models import Major, Role, University, User
 from eulen.accounts.service import ProfileEdit, apply_profile_edit
 from eulen.data.engine import Database
 from eulen.memory import lifecycle, service
@@ -728,7 +728,8 @@ async def test_a_fact_from_another_context_does_not_take_a_selection_slot(
     top-k places to the old major's coursework, however well it matches the question."""
     mechanical = await _major(database, "Mechanical Engineering")
     physics = await _major(database, "Physics")
-    await _studies(database, student, major=physics)
+    just = await _university(database, "JUST")
+    await _studies(database, student, university=just, major=physics)
     for index in range(3):
         await _add(
             database,
@@ -757,6 +758,10 @@ async def test_a_change_of_university_or_major_writes_nothing_to_memory(
     await _add(database, student, "the library closes at ten", anchored_to=StudentContext(just))
     await _add(database, student, "lives in Irbid")
     async with database.session() as session:
+        # A profile that is whole but for the edit: a lecturer's needs a country and a university.
+        user = await session.get(User, student)
+        assert user is not None
+        user.country, user.role = "JO", Role.LECTURER
         yarmouk = University(
             match_key="yarmouk university", canonical_name_en="Yarmouk University", curated=True
         )
@@ -1104,7 +1109,8 @@ async def test_a_fact_from_another_context_makes_room_before_one_that_applies(
     monkeypatch.setattr(service, "PER_USER_CEILING", 3)
     mechanical = await _major(database, "Mechanical Engineering")
     physics = await _major(database, "Physics")
-    await _studies(database, student, major=physics)
+    just = await _university(database, "JUST")
+    await _studies(database, student, university=just, major=physics)
     await _add(database, student, "applies, oldest", learned_from=uuid.uuid4())
     await _add(database, student, "applies, newer", learned_from=uuid.uuid4())
     await _add(
