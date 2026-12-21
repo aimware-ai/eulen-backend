@@ -1325,7 +1325,8 @@ async def test_a_deadline_prep_without_a_deadline_sends_the_clock_and_no_deadlin
     """A recurring deadline-prep task has no date to count to, and none is invented.
 
     The prompt is otherwise the one any prep run sends — the instruction's own opening text
-    intact, assuming no role of someone who has named none — with the run's instant added after it and no deadline line at all.
+    intact, assuming no role of someone who has named none — with the run's instant added after
+    it and no deadline line at all.
     """
     await _student(api, identity, subscribe)
     task_id, _ = await _task(
