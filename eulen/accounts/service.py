@@ -287,10 +287,11 @@ async def apply_profile_edit(session: AsyncSession, user: User, edit: ProfileEdi
     No field is required by another. That is the concrete meaning of "optional and
     non-blocking": a student who sets only a name is in exactly as valid a state as one who set
     everything, and the absence of a step order here is what §32.24 means by there being no state
-    machine. **One field is checked against another:** a major is one the university offers
-    (`catalogue.offers`). Naming a university that does not offer the major held clears the major,
-    because the student could not have picked it there; naming such a major is refused
-    (`NotInCatalogueError`).
+    machine. **One field is checked against another, only when both are held:** a major is one the
+    university offers (`catalogue.offers`). A major on its own, with no university, is any the
+    catalogue holds. Naming a university that does not offer the major held clears the major,
+    because the student could not have picked it there; naming such a major beside a university
+    is refused (`NotInCatalogueError`).
 
     **A change of university or major writes nothing to memory** (§11.7). What a fact
     depends on is recorded when it is learned and compared with the profile when it is read,
@@ -342,12 +343,12 @@ async def apply_profile_edit(session: AsyncSession, user: User, edit: ProfileEdi
             changed_major = display_name(major, arabic)
             named.add(display_language(major, arabic))
 
-    if user.major_id is not None and (
-        user.major_id != held_major or user.university_id != held_university
+    if (
+        user.major_id is not None
+        and user.university_id is not None
+        and (user.major_id != held_major or user.university_id != held_university)
     ):
-        offered = user.university_id is not None and await catalogue.offers(
-            session, user.university_id, user.major_id
-        )
+        offered = await catalogue.offers(session, user.university_id, user.major_id)
         if not offered:
             if edit.major_id is not UNSET:
                 raise NotInCatalogueError("major_id")

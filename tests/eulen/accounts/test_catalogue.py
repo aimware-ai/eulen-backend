@@ -223,7 +223,8 @@ async def test_an_import_writes_the_catalogue_and_a_second_changes_nothing(
 ) -> None:
     first = await catalogue.apply(session, _parsed(_file()), now=NOW)
 
-    assert (first.universities_created, first.majors_created) == (2, 3)
+    # Physics is one major, offered by both universities: two majors, three programmes.
+    assert (first.universities_created, first.majors_created) == (2, 2)
     assert first.programmes_created == 3
     # Calculus I is one course of Northfield's, though two of its programmes list it.
     assert first.courses_created == 5
@@ -341,7 +342,8 @@ async def test_the_reads_offer_only_the_catalogue(session: AsyncSession) -> None
         ("calculus", ["Calculus I"]),
         ("تفاضل", ["Calculus I"]),
         ("فيزياء عامه", ["General Physics I"]),
-        ("PHY 101", ["General Physics I"]),
+        # The exact code first, then what holds both words: Southvale's P101 Physics One.
+        ("PHY 101", ["General Physics I", "Physics One"]),
         ("physics", ["General Physics I", "Physics One"]),
     ],
 )

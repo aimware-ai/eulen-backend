@@ -126,7 +126,13 @@ async def test_a_courses_review_queue_holds_only_its_own_sets_cards(
         card_set = await _card_set(api, title, filed, count=2)
         listed = await api.get(f"/v1/card-sets/{card_set['id']}/cards", headers=bearer(TOKEN))
         cards[title] = [card["id"] for card in listed.json()]
-        await _review(api, card_set["id"], [{"card_id": c, "correct": True} for c in cards[title]])
+        reviewed = await _review(
+            api,
+            card_set["id"],
+            [{"card_id": c, "correct": True} for c in cards[title]],
+            token=TOKEN,
+        )
+        assert reviewed.status_code == status.HTTP_201_CREATED, reviewed.text
     yesterday = datetime.now(UTC) - timedelta(days=1)
     await _set_due(workspace, {card: yesterday for ids in cards.values() for card in ids})
 

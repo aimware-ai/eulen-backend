@@ -157,27 +157,36 @@ async def test_the_response_carries_no_internal_mechanics(
         ("role", "teacher"),
         ("display_name", "Layla"),
         ("residence", "Amman"),
-        ("university", "Jordan University of Science and Technology"),
-        ("major", "Mechanical Engineering"),
+        ("university_id", "Jordan University of Science and Technology"),
+        ("major_id", "Mechanical Engineering"),
     ],
 )
 async def test_each_profile_field_can_be_set_on_its_own(
-    api: httpx2.AsyncClient, identity: StubIdentityProvider, field: str, value: str
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    session: AsyncSession,
+    field: str,
+    value: str,
 ) -> None:
     """The Phase 3 verification item: every field independently optional (§5.4).
 
     No step order, no required predecessor, no completion flag. A body with one key
     succeeds with every other key absent — which is what "optional and non-blocking"
-    means once it reaches the wire (§32.24).
+    means once it reaches the wire (§32.24). A major is picked from the catalogue on its own
+    too, with no university before it.
     """
+    picked = await _catalogue(session)
+    ids = {"university_id": picked.just, "major_id": picked.mechanical}
     await _signed_in(api, identity)
 
-    response = await api.patch("/v1/me/profile", headers=bearer("token"), json={field: value})
+    sent = str(ids[field]) if field in ids else value
+    response = await api.patch("/v1/me/profile", headers=bearer("token"), json={field: sent})
 
-    assert response.status_code == 200
+    assert response.status_code == 200, response.text
     me = response.json()["me"]
-    if field in {"university", "major"}:
-        assert me[field]["name"] == value
+    if field in ids:
+        held = me[field.removesuffix("_id")]
+        assert (held["id"], held["name"]) == (sent, value)
     else:
         assert me[field] == value
 
@@ -277,7 +286,7 @@ async def test_only_what_the_catalogue_offers_can_be_picked(
     for body in (
         {"university_id": str(uuid.uuid4())},
         {"university_id": str(stray.id)},
-        {"major_id": str(picked.law)},
+        {"major_id": str(uuid.uuid4())},
         {"university_id": str(picked.yarmouk), "major_id": str(picked.law)},
     ):
         response = await api.patch("/v1/me/profile", headers=bearer("token"), json=body)
@@ -306,6 +315,33 @@ async def test_moving_to_a_university_without_the_major_clears_it(
     me = response.json()["me"]
     assert me["university"]["id"] == str(picked.yarmouk)
     assert me["major"] is None
+
+
+async def test_a_major_picked_alone_stays_until_a_university_that_does_not_teach_it(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
+) -> None:
+    """A major needs no university before it (§32.24); a university picked later that does not
+    teach it clears it, as moving university does, and one that teaches it keeps it."""
+    picked = await _catalogue(session)
+    await _signed_in(api, identity)
+    alone = await api.patch(
+        "/v1/me/profile", headers=bearer("token"), json={"major_id": str(picked.law)}
+    )
+    assert alone.status_code == 200, alone.text
+    assert (alone.json()["me"]["university"], alone.json()["me"]["major"]["id"]) == (
+        None,
+        str(picked.law),
+    )
+
+    teaching = await api.patch(
+        "/v1/me/profile", headers=bearer("token"), json={"university_id": str(picked.just)}
+    )
+    assert teaching.json()["me"]["major"]["id"] == str(picked.law)
+
+    elsewhere = await api.patch(
+        "/v1/me/profile", headers=bearer("token"), json={"university_id": str(picked.yarmouk)}
+    )
+    assert elsewhere.json()["me"]["major"] is None
 
 
 async def test_an_overlong_display_name_or_residence_is_rejected(

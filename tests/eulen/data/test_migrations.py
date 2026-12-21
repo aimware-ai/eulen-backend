@@ -1126,46 +1126,6 @@ async def test_duplicate_uploads_are_reconciled_before_the_constraint_lands(
             user = await connection.run_sync(_old_schema_user)
             user_id = user.id
 
-            # Core, naming only these columns: `LibraryItem` describes head's.
-            for row in (
-                {
-                    "id": survivor_id,
-                    "user_id": user_id,
-                    "kind": LibraryItemKind.UPLOAD,
-                    "title": "Notes",
-                    "tags": ["biology"],
-                    "mime": "text/markdown",
-                    "bytes": 2048,
-                    "sha256": digest,
-                    "storage_key": f"att/{digest}",
-                    "ingest_status": LibraryIngestStatus.READY,
-                    "created_at": newer,
-                },
-                {
-                    "id": duplicate_id,
-                    "user_id": user_id,
-                    "kind": LibraryItemKind.UPLOAD,
-                    "title": "Notes",
-                    "tags": ["exam"],
-                    "note": "Revise this.",
-                    "mime": "text/markdown",
-                    "bytes": 2048,
-                    "sha256": digest,
-                    "storage_key": f"att/{digest}",
-                    "ingest_status": LibraryIngestStatus.FAILED,
-                    "created_at": older,
-                },
-                # A bookmark and a finished export, both naming the *duplicate's* identity.
-                {
-                    "id": bookmark_id,
-                    "user_id": user_id,
-                    "kind": LibraryItemKind.BOOKMARK,
-                    "title": "Notes",
-                    "bookmarked_document_id": duplicate_id,
-                    "created_at": newer,
-                },
-            ):
-                await session.execute(insert(_LIBRARY_ITEMS).values(**row))
             # Core, naming only these columns: `Export` describes head's, and `subject_ids` does
             # not exist at this revision.
             await session.execute(
@@ -1206,6 +1166,47 @@ async def test_duplicate_uploads_are_reconciled_before_the_constraint_lands(
                     )
                 ],
             )
+            # Core, naming only these columns: `LibraryItem` describes head's. After the documents,
+            # since the bookmark names one of them.
+            for row in (
+                {
+                    "id": survivor_id,
+                    "user_id": user_id,
+                    "kind": LibraryItemKind.UPLOAD,
+                    "title": "Notes",
+                    "tags": ["biology"],
+                    "mime": "text/markdown",
+                    "bytes": 2048,
+                    "sha256": digest,
+                    "storage_key": f"att/{digest}",
+                    "ingest_status": LibraryIngestStatus.READY,
+                    "created_at": newer,
+                },
+                {
+                    "id": duplicate_id,
+                    "user_id": user_id,
+                    "kind": LibraryItemKind.UPLOAD,
+                    "title": "Notes",
+                    "tags": ["exam"],
+                    "note": "Revise this.",
+                    "mime": "text/markdown",
+                    "bytes": 2048,
+                    "sha256": digest,
+                    "storage_key": f"att/{digest}",
+                    "ingest_status": LibraryIngestStatus.FAILED,
+                    "created_at": older,
+                },
+                # A bookmark and a finished export, both naming the *duplicate's* identity.
+                {
+                    "id": bookmark_id,
+                    "user_id": user_id,
+                    "kind": LibraryItemKind.BOOKMARK,
+                    "title": "Notes",
+                    "bookmarked_document_id": duplicate_id,
+                    "created_at": newer,
+                },
+            ):
+                await session.execute(insert(_LIBRARY_ITEMS).values(**row))
             # Written in dependency order rather than left to the unit of work. `corpus_chunks`'
             # foreign key is a table constraint that the flush does not order on, so without this
             # the chunk is inserted before the document it names and the whole test fails on a
