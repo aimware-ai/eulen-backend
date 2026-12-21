@@ -52,12 +52,14 @@ from eulen.accounts.dependencies import (
 )
 from eulen.accounts.entitlements import (
     MATRIX,
+    AllowanceKind,
     DashboardAccess,
     DeepResearchAccess,
     QueuePriority,
     ReasoningCeiling,
     TierEntitlements,
     WriterAccess,
+    allowance_kind,
     capacities_for,
     deep_research_run_cap,
     permits,
@@ -195,6 +197,14 @@ class PlanResponse(BaseModel):
     amount: Decimal
     currency: str
     daily_equivalent: Decimal
+    """`amount` restated per day, half-up to the cent (`Price.daily_equivalent_usd`) — a unit
+    conversion, never a discount (`EULEN_UX_BLUEPRINT.md` §10.1)."""
+
+    monthly_equivalent: Decimal
+    """`amount` restated per month — a yearly plan's over twelve months, a monthly plan's as
+    itself — half-up to the cent (`Price.monthly_equivalent_usd`). A unit conversion, never a
+    discount: what a client says a yearly plan costs a month is this figure, never one it
+    computed."""
 
 
 class Payer(StrEnum):
@@ -295,7 +305,18 @@ class PlansResponse(BaseModel):
     What separates the paid plans is mostly how much they hold, not what they may do (Plus and
     Pro share a matrix row), so a comparison that had only this account's `limits` could not
     say what a plan above or below it holds. Read with the same `capacities_for` the windows
-    are enforced with."""
+    are enforced with.
+
+    **Idle's windows are not its limit.** Idle has windows like every tier, but what it is held
+    to is one free session per account under a lifetime dollar cap (§32.110), used long before
+    either window is. Only a tier whose `allowances` entry is `windows` is limited by its row
+    here; a comparison never presents a `free_session` tier's row as its allowance."""
+
+    allowances: dict[Tier, AllowanceKind]
+    """What each tier's usage is limited by: `windows` (its row of `tier_limits`) or
+    `free_session` (one free session per account — Idle's; `free_allowance` on
+    `GET /v1/usage` says whether it is used). Read from `allowance_kind`, the function the tier
+    gate holds Idle to its session with."""
 
     deep_research_runs_per_5d: dict[Tier, int | None]
     """How many Deep Research runs each tier may start per rolling 5 days where its
@@ -462,6 +483,7 @@ async def _published(runtime: AccountsRuntime) -> PlansResponse:
                 amount=offer.amount_usd,
                 currency=offer.currency,
                 daily_equivalent=offer.daily_equivalent_usd,
+                monthly_equivalent=offer.monthly_equivalent_usd,
             )
             for offer in offers
         ),
@@ -470,6 +492,7 @@ async def _published(runtime: AccountsRuntime) -> PlansResponse:
         costs=_costs(runtime.credits, runtime.settings, datetime.now(UTC)),
         tiers={name: _matrix(row, levels) for name, row in MATRIX.items()},
         tier_limits={name: _limits(runtime.settings, name) for name in MATRIX},
+        allowances={name: allowance_kind(name) for name in MATRIX},
         deep_research_runs_per_5d={
             name: deep_research_run_cap(runtime.settings, name)
             if row.deep_research is DeepResearchAccess.LIMITED

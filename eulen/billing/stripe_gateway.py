@@ -68,6 +68,10 @@ discount framing** (`EULEN_UX_BLUEPRINT.md` §10.1), and it is computed rather t
 authored so it cannot drift from the price it describes.
 """
 
+MONTHS_PER_YEAR: Final = Decimal(12)
+"""The divisor for §19.3's monthly-equivalent figure of a yearly price: the twelve months a
+yearly plan pays for."""
+
 _CENTS: Final = Decimal(100)
 
 
@@ -110,7 +114,7 @@ class PriceRef:
 
 @dataclass(frozen=True, slots=True)
 class Price:
-    """A price as Stripe reports it, plus §19.3's computed daily equivalent."""
+    """A price as Stripe reports it, plus §19.3's computed daily and monthly equivalents."""
 
     price_id: str
     tier: Tier
@@ -132,6 +136,18 @@ class Price:
         """
         days = DAYS_PER_MONTH if self.interval is BillingInterval.MONTH else DAYS_PER_YEAR
         return (self.amount_usd / days).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+    @property
+    def monthly_equivalent_usd(self) -> Decimal:
+        """The sticker price restated per month: a yearly price over twelve months, a monthly
+        price as itself (§19.3).
+
+        Rounded to the cent and **half-up**, as `daily_equivalent_usd` is, so "about $X a month"
+        is never rounded down into a claim that the plan costs less than it does. A unit
+        conversion, not a discount.
+        """
+        months = Decimal(1) if self.interval is BillingInterval.MONTH else MONTHS_PER_YEAR
+        return (self.amount_usd / months).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 @dataclass(frozen=True, slots=True)

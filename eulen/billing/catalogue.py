@@ -85,6 +85,7 @@ class StripeCatalogue:
                     amount_usd=price.amount_usd,
                     currency=price.currency,
                     daily_equivalent_usd=price.daily_equivalent_usd,
+                    monthly_equivalent_usd=price.monthly_equivalent_usd,
                 )
             )
         return tuple(offers)

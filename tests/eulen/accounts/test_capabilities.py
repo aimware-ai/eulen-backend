@@ -39,7 +39,9 @@ from eulen.accounts.credits import Budget
 from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
 from eulen.accounts.entitlements import (
     MATRIX,
+    AllowanceKind,
     DeepResearchAccess,
+    allowance_kind,
     capacities_for,
     deep_research_run_cap,
     permits,
@@ -289,6 +291,28 @@ async def test_every_tiers_caps_are_published_as_enforced(
     assert body["tier_limits"][Tier.IDLE.value] == body["limits"]
 
 
+async def test_each_tiers_allowance_says_whether_its_windows_are_its_limit(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """Idle publishes windows like every tier, but its limit is one free session per account
+    (§32.110). A comparison told only `tier_limits` would show Idle holding more than Plus, so
+    each tier says what it is held to — read from the function the tier gate holds Idle to its
+    session with, and agreeing with that gate."""
+    body = await _capabilities(api)
+
+    assert body["allowances"] == {
+        Tier.IDLE.value: AllowanceKind.FREE_SESSION.value,
+        Tier.PLUS.value: AllowanceKind.WINDOWS.value,
+        Tier.PRO.value: AllowanceKind.WINDOWS.value,
+        Tier.MAX.value: AllowanceKind.WINDOWS.value,
+    }
+    for tier in Tier:
+        assert body["allowances"][tier.value] == allowance_kind(tier).value
+        # A free-session tier is the one held to the session's actions; a windows tier is not.
+        held_to_session = not permits(MATRIX[tier], Action.WRITER_DRAFT)
+        assert held_to_session is (allowance_kind(tier) is AllowanceKind.FREE_SESSION), tier
+
+
 async def test_limited_deep_research_publishes_its_run_cap(
     api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
 ) -> None:
@@ -513,6 +537,8 @@ async def test_a_configured_price_is_published_with_its_daily_equivalent(
     assert Decimal(plan["amount"]) == Decimal("89.00")
     assert plan["currency"] == "USD"
     assert Decimal(plan["daily_equivalent"]) == Decimal("0.24")
+    # $89.00 over twelve months is 7.4166…, published half-up.
+    assert Decimal(plan["monthly_equivalent"]) == Decimal("7.42")
 
 
 async def test_capabilities_needs_authentication(api: httpx2.AsyncClient) -> None:
@@ -533,6 +559,7 @@ PLAN_LEVEL_FIELDS: frozenset[str] = frozenset(
         "costs",
         "tiers",
         "tier_limits",
+        "allowances",
         "deep_research_runs_per_5d",
     }
 )
@@ -616,6 +643,61 @@ async def test_plans_say_exactly_what_capabilities_says_about_every_plan(
     assert len(public["plans"]) == 1
     assert set(signed_in) == PLAN_LEVEL_FIELDS | CALLER_FIELDS
     assert public == {name: signed_in[name] for name in PLAN_LEVEL_FIELDS}
+
+
+async def test_every_plan_is_published_with_its_daily_and_monthly_equivalents(
+    api: httpx2.AsyncClient, api_app: FastAPI
+) -> None:
+    """Every paid tier at both intervals, priced at its configured amount: the site says "about
+    $X a month" from `monthly_equivalent` and never computes it. A yearly price over twelve
+    months, half-up; a monthly price as itself."""
+    accounts = _accounts(api_app)
+    terms = {
+        (Tier.PLUS, BillingInterval.MONTH): ("9.00", "0.30", "9.00"),
+        (Tier.PLUS, BillingInterval.YEAR): ("89.00", "0.24", "7.42"),
+        (Tier.PRO, BillingInterval.MONTH): ("19.00", "0.63", "19.00"),
+        (Tier.PRO, BillingInterval.YEAR): ("179.00", "0.49", "14.92"),
+        (Tier.MAX, BillingInterval.MONTH): ("39.00", "1.30", "39.00"),
+        (Tier.MAX, BillingInterval.YEAR): ("359.00", "0.98", "29.92"),
+    }
+    price_ids = {plan: f"price_{plan[0]}_{plan[1]}_{uuid.uuid4().hex}" for plan in terms}
+    settings = accounts.settings.model_copy(
+        update={
+            "stripe_secret_key": "sk_test_unreachable",
+            **{
+                f"stripe_price_{tier}_{interval}": id_
+                for (tier, interval), id_ in price_ids.items()
+            },
+        }
+    )
+    gateway = build_stripe_gateway(settings, api_app.state.redis)
+    setattr(
+        api_app.state,
+        STATE_ATTRIBUTE,
+        replace(accounts, plans=StripeCatalogue(gateway)),
+    )
+    cache = Cache(api_app.state.redis)
+    for (tier, interval), price_id in price_ids.items():
+        amount = terms[(tier, interval)][0]
+        await cache.set(
+            PRICE_CACHE_SEGMENT,
+            price_id,
+            value=f"{amount}|USD|1|{interval}",
+            ttl=timedelta(minutes=5),
+        )
+
+    response = await api.get("/v1/plans", headers=_visitor())
+
+    assert response.status_code == 200
+    published = {
+        (Tier(plan["tier"]), BillingInterval(plan["interval"])): plan
+        for plan in response.json()["plans"]
+    }
+    assert set(published) == set(terms)
+    for plan, (amount, daily, monthly) in terms.items():
+        assert Decimal(published[plan]["amount"]) == Decimal(amount), plan
+        assert Decimal(published[plan]["daily_equivalent"]) == Decimal(daily), plan
+        assert Decimal(published[plan]["monthly_equivalent"]) == Decimal(monthly), plan
 
 
 async def test_each_address_is_limited_and_told_when_to_come_back(

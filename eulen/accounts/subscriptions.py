@@ -761,6 +761,11 @@ class PlanOffer:
     framing** (`EULEN_UX_BLUEPRINT.md` §10.1). Computed from the amount Stripe reports,
     so it cannot drift from the price it describes."""
 
+    monthly_equivalent_usd: Decimal
+    """The sticker price restated per month — a yearly price over twelve months, a monthly
+    price as itself. Like `daily_equivalent_usd`, a unit conversion, never a discount, and
+    computed from the amount Stripe reports."""
+
 
 PLANS_REUSE: Final = timedelta(seconds=60)
 """How long one process reuses a `PlanSource`'s answer before asking again (§19.3, §6.4).
