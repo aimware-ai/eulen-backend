@@ -1871,6 +1871,7 @@ ignore_imports = [
     "eulen.workspace.** -> eulen.knowledge.models",
     "eulen.agent.** -> eulen.knowledge.passages",
     "eulen.chat.** -> eulen.knowledge.passages",
+    "eulen.workspace.** -> eulen.knowledge.passages",
     "eulen.workspace.** -> eulen.knowledge.ranking",
     # B8: the corpus half of §32.14's re-embedding, which `memory.reembed`'s command runs beside
     # the facts' half — the command sits in `memory`, above both stores.

@@ -227,7 +227,7 @@ class TestDocumentsAndCardSets:
                 user.id,
                 title=f"Set {index}",
                 kind=CardSetKind.FLASHCARDS,
-                cards=[(CardKind.FLASHCARD, "q", "a", None)],
+                cards=[cards.NewCard(CardKind.FLASHCARD, "q", "a")],
             )
             for index in range(5)
         ]

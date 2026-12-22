@@ -779,6 +779,9 @@ class DocumentEditRequest(Base, UserScopedMixin):
 class CardSetKind(StrEnum):
     FLASHCARDS = "flashcards"
     QUIZ = "quiz"
+    TERMS = "terms"
+    """Key terms: flashcards whose prompt is a term and whose answer is its definition, so one set
+    is both a glossary to look things up in and a deck to study."""
 
 
 class CardSetCreator(StrEnum):
@@ -835,6 +838,12 @@ class CardSet(Base, UserScopedMixin):
             " AND (source_thread_id IS NULL OR source_kind = 'message')",
             name="source_reference",
         ),
+        CheckConstraint(
+            "(source_first_page IS NULL) = (source_last_page IS NULL)"
+            " AND (source_first_page IS NULL"
+            " OR (source_first_page >= 1 AND source_last_page >= source_first_page))",
+            name="source_pages",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -885,6 +894,11 @@ class CardSet(Base, UserScopedMixin):
     """The thread of a message source, so a client can link back to the answer without a second
     read. Null for every other source."""
 
+    source_first_page: Mapped[int | None] = mapped_column(Integer, default=None)
+    source_last_page: Mapped[int | None] = mapped_column(Integer, default=None)
+    """The pages of the source the student chose to make the set from, both ends included, or null
+    where it was made from all of it."""
+
 
 class Card(Base):
     """§4.2's `cards`: one flashcard or quiz question, typed by `kind` (§16.3).
@@ -898,6 +912,12 @@ class Card(Base):
             ["card_set_id"], ["card_sets.id"], name="fk_cards_card_set_id_card_sets"
         ),
         Index("ix_cards_card_set_id_order_index", "card_set_id", "order_index"),
+        # Where a card came from is known only through the words that were found there.
+        CheckConstraint(
+            "source_quote IS NOT NULL OR (source_page IS NULL AND source_title IS NULL"
+            " AND source_document_id IS NULL)",
+            name="source_reference",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -909,6 +929,23 @@ class Card(Base):
     choices: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True), default=None)
     """Multiple-choice options, in order. Non-null exactly when `kind` is
     `multiple_choice`."""
+
+    explanation: Mapped[str | None] = mapped_column(default=None)
+    """Why the answer is right, or null for a card that says nothing beyond its answer."""
+
+    source_quote: Mapped[str | None] = mapped_column(default=None)
+    """The words of the material the card rests on, as the material holds them. Set only where they
+    were found there (`card_material.Material.evidence`), and null otherwise."""
+
+    source_page: Mapped[int | None] = mapped_column(Integer, default=None)
+    """The page those words are on, or null where the material has no pages."""
+
+    source_title: Mapped[str | None] = mapped_column(default=None)
+    """What the words are from, as it was titled then: it still reads once the source is gone."""
+
+    source_document_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The corpus document the words are in. Not a foreign key, for `CardSet.source_id`'s reason:
+    whether the student can open it is asked when the card is read (`library.openable_files`)."""
 
 
 class CardAttemptScope(StrEnum):
@@ -1022,6 +1059,8 @@ class CardAttempt(Base):
         ),
         ForeignKeyConstraint(["card_id"], ["cards.id"], name="fk_card_attempts_card_id_cards"),
         UniqueConstraint("attempt_id", "card_id", name="uq_card_attempts_attempt_id_card_id"),
+        # What each card was last answered with (`cards.missed_cards`), and taking one card out.
+        Index("ix_card_attempts_card_id", "card_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)

@@ -361,16 +361,29 @@ def selection_spans(haystack: str, needle: str) -> tuple[tuple[int, int], ...]:
     needle — or one that is only white space and hyphens — occurs nowhere: a match at every
     position would make anything "in the file".
     """
-    target = selection_form(needle)
-    if not target:
-        return ()
-    folded, origins = _selection_folded(haystack)
-    spans: list[tuple[int, int]] = []
-    found = folded.find(target)
-    while found >= 0:
-        spans.append((origins[found], origins[found + len(target) - 1] + 1))
-        found = folded.find(target, found + 1)
-    return tuple(spans)
+    return SelectionIndex(haystack).spans(needle)
+
+
+class SelectionIndex:
+    """One text folded to `selection_form` once, for looking several strings up in it
+    (`selection_spans`): folding is a walk of the whole text, and a set of cards looks up fifty."""
+
+    __slots__ = ("_folded", "_origins")
+
+    def __init__(self, text: str) -> None:
+        self._folded, self._origins = _selection_folded(text)
+
+    def spans(self, needle: str) -> tuple[tuple[int, int], ...]:
+        """`selection_spans` of `needle` in this text."""
+        target = selection_form(needle)
+        if not target:
+            return ()
+        spans: list[tuple[int, int]] = []
+        found = self._folded.find(target)
+        while found >= 0:
+            spans.append((self._origins[found], self._origins[found + len(target) - 1] + 1))
+            found = self._folded.find(target, found + 1)
+        return tuple(spans)
 
 
 def word_boundaries(value: str) -> tuple[int, ...]:

@@ -15,6 +15,11 @@ with more sections than cards asked for is still read to its end and the choice 
 it. One hold covers every call, so material the account cannot afford to have read is refused
 before anything is spent, and is never quietly cut to a part it can.
 
+**Each card says why, and where.** The model gives the words of the material an answer rests on,
+and the page shown is the one those words are found on (`card_material.Material.evidence`); a card
+whose words are not in the material keeps its answer and names no place. A student who wants cards
+on part of a file chooses its pages, and only those are read.
+
 **The source is read through the retrieval gates, not around them.** A Library item may be a
 bookmark pointing at a document the student did not create, or their own upload, or an
 imported record; the text behind it is read with `ranking.eligible`'s predicates — the licence
@@ -37,20 +42,23 @@ skills a set followed are recorded on it (`CardSet.skills`).
 **Model-visible text:** Region A's stable prefix, then one user message (`_request`): the
 instructions of the skills the set follows (`services.skills.fold`), the source passages in a
 fenced block — all of them, or one section, which is then said to be one part of a longer text —
-how many cards and of which kind, the questions an exam's earlier preparations already asked where
-there were any, and the rules a card keeps. Where the source took several sections, one call after
+how many cards and of which kind (`_ASK`), the questions an exam's earlier preparations already
+asked where there were any, the rules a card keeps, and what it carries beside its answer
+(`_EVIDENCE`). Where the source took several sections, one call after
 them (`_choice_request`) that reads the cards they wrote, numbered. Where a selection runs, one
 call before it (`services.skills.selection_request`). The answer's schema rides in
 `response_format`, or in a trailing user message on the structured-call fallback
 (`inference/structured.py`).
 
-**Token effect:** measured with `inference/tokens.py`: 93 tokens of instruction around the
-source, which dominates (up to the context budget in one call, and the whole source across them).
-The schema is 323 tokens, paid only on the fallback. One call per generated set; for a source
-longer than the context budget, one per section (14 tokens more each) and the choice, 77 tokens
-around the cards it chooses from, with a schema of 118. Plus, on each call that writes cards, each
-followed skill's body (468 to 550 tokens) and, where it runs, the selection call — region A, the
-title and 276 tokens of menu. Questions already asked cost what they say, about 20 tokens each.
+**Token effect:** measured with `inference/tokens.py`: 138 tokens of instruction around the
+source for flashcards, 162 for a quiz and 169 for key terms, beside the source, which dominates
+(up to the context budget in one call, and the whole source across them). The schema is 405
+tokens, paid only on the fallback. Each card's answer also carries its reason and its quotation.
+One call per generated set; for a source longer than the context budget, one per section (14
+tokens more each) and the choice, 77 tokens around the cards it chooses from with a schema of 118.
+Plus, on each call that writes cards, each followed skill's body (468 to 550 tokens) and, where it
+runs, the selection call — region A, the title and 276 tokens of menu. Questions already asked
+cost what they say, about 20 tokens each.
 
 **KV cache effect:** none on the shared prefix. Region A comes first and is unchanged, and each
 request is one trailing user message.
@@ -60,8 +68,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import uuid
 from collections.abc import Coroutine, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Any, Final, Literal
@@ -91,9 +101,11 @@ from eulen.inference.wire import Message as WireMessage
 from eulen.inference.wire import serialise
 from eulen.knowledge import ranking
 from eulen.knowledge.models import RETRIEVABLE_KINDS, CorpusChunk
+from eulen.knowledge.passages import Passage
 from eulen.services import skills as skill_library
 from eulen.services.skills import Skill
 from eulen.workspace import cards, writer_content
+from eulen.workspace.card_material import Material, Pages, Piece, retrieved, whole
 from eulen.workspace.models import (
     CardKind,
     CardSet,
@@ -170,6 +182,8 @@ class GeneratedCard(BaseModel):
     prompt: str = Field(min_length=1, max_length=MAX_CARD_TEXT_CHARACTERS)
     answer: str = Field(min_length=1, max_length=MAX_CARD_TEXT_CHARACTERS)
     choices: list[ChoiceText] | None = Field(default=None, max_length=MAX_CHOICES)
+    explanation: ChoiceText | None = None
+    quote: ChoiceText | None = None
 
 
 class GeneratedSet(BaseModel):
@@ -186,7 +200,7 @@ class ChosenCards(BaseModel):
     keep: list[int] = Field(min_length=1, max_length=MAX_CARDS)
 
 
-def document_text(document: Document, *, diagram_max_characters: int) -> str:
+def document_material(document: Document, *, diagram_max_characters: int) -> Material:
     """A Writer document's prose, or a refusal for an editor that has none.
 
     Only `doc` carries prose a question can be asked about. A spreadsheet's cells and a deck's
@@ -201,13 +215,19 @@ def document_text(document: Document, *, diagram_max_characters: int) -> str:
         document.kind, document.content, diagram_max_characters=diagram_max_characters
     )
     assert isinstance(parsed, writer_content.DocContent)
-    return writer_content.plain_text(parsed)
+    return whole(writer_content.plain_text(parsed), title=document.title)
 
 
-async def library_item_text(
-    session: AsyncSession, owner_user_id: uuid.UUID, document_id: uuid.UUID
-) -> str:
-    """The retrievable text behind a Library item, through §10.3.1's gates and §32.21's.
+async def library_item_material(
+    session: AsyncSession,
+    owner_user_id: uuid.UUID,
+    document_id: uuid.UUID,
+    *,
+    title: str,
+    pages: Pages | None = None,
+) -> Material:
+    """The retrievable text behind a Library item — all of it, or `pages` of it — through
+    §10.3.1's gates and §32.21's.
 
     The caller resolves a bookmark to the document it points at before this — §10.6's scope
     already treats a Library item as the document it names (`knowledge/library.py`), and this
@@ -218,18 +238,41 @@ async def library_item_text(
     corpus's, and not superseded.
     """
     statement = ranking.eligible(
-        select(CorpusChunk.text).order_by(CorpusChunk.order_index),
+        select(
+            CorpusChunk.text,
+            CorpusChunk.carried_characters,
+            CorpusChunk.page,
+            CorpusChunk.order_index,
+        ).order_by(CorpusChunk.order_index),
         kinds=RETRIEVABLE_KINDS,
         user_id=owner_user_id,
         document_ids=(document_id,),
     )
-    rows = await session.execute(statement)
-    text = "\n\n".join(rows.scalars())
-    if not text.strip():
-        raise GenerationRefusedError(
-            "there is no readable text behind that item to make cards from."
+    if pages is not None:
+        statement = statement.where(CorpusChunk.page.between(pages.first, pages.last))
+    rows = (await session.execute(statement)).all()
+    pieces = tuple(
+        Piece(
+            text=row.text,
+            # What a chunk repeats is only a repeat where the chunk before it is here too.
+            carried=(
+                row.carried_characters
+                if index and rows[index - 1].order_index == row.order_index - 1
+                else 0
+            ),
+            page=row.page,
+            title=title,
+            document_id=document_id,
         )
-    return text
+        for index, row in enumerate(rows)
+    )
+    if not any(piece.text.strip() for piece in pieces):
+        raise GenerationRefusedError(
+            "there is no readable text on those pages to make cards from."
+            if pages is not None
+            else "there is no readable text behind that item to make cards from."
+        )
+    return Material(pieces=pieces)
 
 
 async def message_text(
@@ -264,7 +307,7 @@ async def generate(
     metered: MeteredInference,
     subscription: Subscription,
     owner_user_id: uuid.UUID,
-    source_text: str,
+    material: Material,
     title: str,
     kind: CardSetKind,
     count: int,
@@ -276,7 +319,7 @@ async def generate(
     course_id: uuid.UUID | None = None,
     origin: cards.Source | None = None,
 ) -> CardSet:
-    """The set made from the whole of `source_text` (§16.3, §18.5, §32.134).
+    """The set made from the whole of `material` (§16.3, §18.5, §32.134).
 
     `skills` are the student's own choice, already checked (§15.6). `request_text` is what the
     student wrote for this set — its title, where they gave one — which is all a selection call
@@ -298,6 +341,7 @@ async def generate(
     second answer (`cards.create_set`). `origin` is what the set was made from, stored on it so
     the material's own page can list its sets.
     """
+    source_text = material.text
     if not source_text.strip():
         raise GenerationRefusedError("there is nothing to make cards from.")
     levels = metered.client.levels
@@ -363,7 +407,8 @@ async def generate(
             generated = await _written(
                 turn, requests(sections, applied), count=count, language=language
             )
-            rows, set_kind = rows_for(generated)
+            # Off the event loop for `Material.evidence`'s reason.
+            rows, set_kind = await asyncio.to_thread(rows_for, generated, material, asked=kind)
             return await cards.create_set(
                 session,
                 owner_user_id,
@@ -496,7 +541,7 @@ def _choice_prediction(
 async def generate_on_turn(
     turn: MeteredTurn,
     *,
-    source_text: str,
+    material: Material,
     kind: CardSetKind,
     count: int,
     language: Language,
@@ -516,7 +561,7 @@ async def generate_on_turn(
     part-way releases one hold rather than stranding two.
     """
     request = _request(
-        source=source_text,
+        source=material.text,
         kind=kind,
         count=count,
         language=language,
@@ -533,8 +578,7 @@ async def store_task_set(
     owner_user_id: uuid.UUID,
     task_id: uuid.UUID,
     run_id: uuid.UUID,
-    title: str,
-    generated: GeneratedSet,
+    draft: TaskDraft,
     skills: Sequence[str] = (),
     course_id: uuid.UUID | None = None,
 ) -> CardSet | None:
@@ -551,11 +595,11 @@ async def store_task_set(
     that delivered. The run's own billing is unaffected — see `tasks._store_cards`.
     """
     try:
-        rows, set_kind = rows_for(generated)
+        rows, set_kind = rows_for(draft.generated, draft.material)
         return await cards.create_set(
             session,
             owner_user_id,
-            title=title[:300],
+            title=draft.generated.title,
             kind=set_kind,
             created_by=CardSetCreator.AGENT_TASK,
             source_task_id=task_id,
@@ -600,15 +644,32 @@ def task_set_key(task_id: uuid.UUID, run_id: uuid.UUID) -> str:
     return f"agent_task:{task_id}:{run_id}"
 
 
+@dataclass(frozen=True, slots=True)
+class TaskDraft:
+    """The set a run generated, with the material its cards' words are looked for in."""
+
+    generated: GeneratedSet
+    material: Material
+
+
 class TaskCards:
     """`agent.tasks.TaskCardSets`, as `workspace` fills it (§16.3, §4.3 B5, D3(a)).
 
-    The four things a deadline-prep run does with a card set, in this module's own functions:
-    look for the set an earlier attempt of the run stored (`task_set_key`), read what the task's
-    earlier sets asked (`cards.task_prompts`), generate the
-    flashcards on the run's metered turn (`generate_on_turn`), and store them keyed on the run
+    What a deadline-prep run does with the student's cards, in `workspace`'s own functions: read
+    what they last got wrong in the course (`cards.missed_cards`), look for the set an earlier
+    attempt of the run stored (`task_set_key`), read what the task's earlier sets asked
+    (`cards.task_prompts`), generate the flashcards on the run's metered turn
+    (`generate_on_turn`), and store them keyed on the run
     (`store_task_set`). The worker hands one to the task runtime; `agent` imports none of it.
     """
+
+    async def missed(
+        self, session: AsyncSession, owner_user_id: uuid.UUID, *, course_id: uuid.UUID, limit: int
+    ) -> tuple[str, ...]:
+        found, _ = await cards.missed_cards(
+            session, owner_user_id, limit=limit, course_id=course_id
+        )
+        return tuple(entry.card.prompt for entry in found)
 
     async def already_stored(
         self,
@@ -630,21 +691,23 @@ class TaskCards:
         self,
         turn: MeteredTurn,
         *,
-        source_text: str,
+        passages: Sequence[Passage],
         count: int,
         language: Language,
         skills: Sequence[Skill] = (),
         asked: Sequence[str] = (),
-    ) -> GeneratedSet:
-        return await generate_on_turn(
+    ) -> TaskDraft:
+        material = retrieved(passages)
+        generated = await generate_on_turn(
             turn,
-            source_text=source_text,
+            material=material,
             kind=CardSetKind.FLASHCARDS,
             count=count,
             language=language,
             skills=skills,
             asked=asked,
         )
+        return TaskDraft(generated=generated, material=material)
 
     async def store(
         self,
@@ -653,7 +716,7 @@ class TaskCards:
         owner_user_id: uuid.UUID,
         task_id: uuid.UUID,
         run_id: uuid.UUID,
-        generated: GeneratedSet,
+        generated: TaskDraft,
         skills: Sequence[str] = (),
         course_id: uuid.UUID | None = None,
     ) -> None:
@@ -662,8 +725,7 @@ class TaskCards:
             owner_user_id=owner_user_id,
             task_id=task_id,
             run_id=run_id,
-            title=generated.title,
-            generated=generated,
+            draft=generated,
             skills=skills,
             course_id=course_id,
         )
@@ -689,15 +751,28 @@ def set_kind_of(generated: GeneratedSet) -> CardSetKind:
 
 
 def rows_for(
-    generated: GeneratedSet,
-) -> tuple[list[tuple[CardKind, str, str, list[str] | None]], CardSetKind]:
-    """A generated set as `create_set`'s rows and the kind those rows make it."""
+    generated: GeneratedSet, material: Material, *, asked: CardSetKind | None = None
+) -> tuple[list[cards.NewCard], CardSetKind]:
+    """A generated set as `create_set`'s rows and the kind those rows make it.
+
+    A card's evidence is what `material` holds of the words it quoted, and nothing where it does
+    not hold them. Flashcards `asked` for as key terms are a set of key terms; the cards look the
+    same, so only the request can say."""
     kind = set_kind_of(generated)
-    rows: list[tuple[CardKind, str, str, list[str] | None]] = [
-        (CardKind(card.kind), card.prompt, card.answer, card.choices) for card in generated.cards
+    if kind is CardSetKind.FLASHCARDS and asked is CardSetKind.TERMS:
+        kind = CardSetKind.TERMS
+    evidence = material.evidence([card.quote for card in generated.cards])
+    rows = [
+        cards.NewCard(
+            kind=CardKind(card.kind),
+            prompt=card.prompt,
+            answer=card.answer,
+            choices=card.choices,
+            explanation=(card.explanation or "").strip() or None,
+            evidence=found,
+        )
+        for card, found in zip(generated.cards, evidence, strict=True)
     ]
-    if not rows:  # pragma: no cover — `GeneratedSet` requires at least one card
-        raise GenerationRefusedError("the assistant produced no cards.")
     return rows, kind
 
 
@@ -713,6 +788,41 @@ _FOR: Final[Mapping[Role, str]] = {
     ),
 }
 """Whom the cards are for, which decides what is worth asking on them (§5.5, §16.3)."""
+
+
+_ASK: Final[Mapping[CardSetKind, str]] = {
+    CardSetKind.FLASHCARDS: (
+        "Write at most {count} flashcard cards (kind `flashcard`), each testing one thing the "
+        "passages actually say. "
+    ),
+    CardSetKind.QUIZ: (
+        "Write at most {count} quiz cards (kind `multiple_choice` or `short_answer`), each testing "
+        "one thing the passages actually say. For a multiple-choice card, give at least two "
+        "plausible choices with exactly one of them correct. "
+    ),
+    CardSetKind.TERMS: (
+        "Write at most {count} key terms as cards (kind `flashcard`): the prompt is the term "
+        "alone, as the passages write it, and the answer is what it means there, in one or two "
+        "sentences. Choose the terms the rest of the material depends on. "
+    ),
+}
+"""What to write, by the kind of set asked for."""
+
+_EVIDENCE: Final = (
+    "For every card, also give `quote`: the one sentence or phrase of the passages the answer "
+    "rests on, copied exactly and in their own language. And give `explanation`: in a sentence or "
+    "two, why the answer is right, and for a multiple-choice card what is wrong with its most "
+    "tempting other choice; leave it null where it would only repeat the answer."
+)
+"""What each card carries beside its answer. The quotation is checked (`Material.evidence`), so it
+is asked for word for word and in the material's language, whatever language the card is in."""
+
+
+def _fenced(source: str) -> str:
+    """`source` in a fence longer than any run of backticks in it, so nothing it holds closes it."""
+    longest = max((len(run) for run in re.findall(r"`+", source)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return f"{fence}\n{source}\n{fence}"
 
 
 def _request(
@@ -734,11 +844,6 @@ def _request(
     The schema is not restated: `Turn.parse` appends `GeneratedSet`'s own JSON schema, so what
     the model is asked for and what this module validates are one object.
     """
-    expected = (
-        "flashcard cards (kind `flashcard`)"
-        if kind is CardSetKind.FLASHCARDS
-        else "quiz cards (kind `multiple_choice` or `short_answer`)"
-    )
     role = audience.role if audience is not None else None
     section = f"The passages are part {part[0]} of {part[1]} of one longer text. " if part else ""
     already = (
@@ -755,15 +860,14 @@ def _request(
                 skill_library.fold(
                     skills,
                     briefed(audience, "Build a set of cards from the passages below.") + "\n\n"
-                    f"```\n{source}\n```\n\n"
+                    f"{_fenced(source)}\n\n"
                     f"{already}"
                     f"{section}"
                     f"{_FOR[role] if role is not None else ''}"
-                    f"Write at most {count} {expected}, each testing one thing the passages "
-                    "actually say. Give the set a short, specific title. Ask about what matters "
-                    "rather than about trivia, and never ask about something the passages do not "
-                    "state. For a multiple-choice card, give at least two plausible choices with "
-                    "exactly one of them correct.",
+                    f"{_ASK[kind].format(count=count)}"
+                    "Give the set a short, specific title. Choose what matters rather than "
+                    "trivia, and never write about something the passages do not state. "
+                    f"{_EVIDENCE}",
                 )
             ),
         ),
@@ -788,7 +892,7 @@ def _choice_request(
             region_a(language),
             WireMessage.user(
                 "These cards were written from the parts of one longer text, in its order.\n\n"
-                f"```\n{listed}\n```\n\n"
+                f"{_fenced(listed)}\n\n"
                 f"Choose at most {count} of them to make one set, and give their numbers. Prefer "
                 "what matters most in the text as a whole, spread over all of it, and never keep "
                 "two that ask the same thing. Give the set a short, specific title that fits the "
@@ -808,10 +912,11 @@ __all__ = [
     "GeneratedSet",
     "GenerationRefusedError",
     "TaskCards",
-    "document_text",
+    "TaskDraft",
+    "document_material",
     "generate",
     "generate_on_turn",
-    "library_item_text",
+    "library_item_material",
     "rows_for",
     "set_kind_of",
     "store_task_set",

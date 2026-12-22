@@ -36,7 +36,9 @@ between `EARLIER_OPEN` and `EARLIER_CLOSE` (`_stage_block`; at most `EARLIER_PRE
 them, `EARLIER_CHARACTERS` each), and for a task about a catalogue course, the course between
 `COURSE_OPEN` and `COURSE_CLOSE` — its name and what `inference.audience.course_lines` says of it,
 followed by what to do with its topics and its assessment where each is there (`_course_block`) —
-then — where the task's thread keeps one — the thread's work record
+then, for a student's own task about a course, the questions of at most `MISSED_COUNT` cards they
+last answered wrong in it, between `MISSED_OPEN` and `MISSED_CLOSE` (`_missed_block`), then —
+where the task's thread keeps one — the thread's work record
 (`chat.work.render` with `AGENT_GUIDANCE`, at most `chat.work.WORK_RECORD_TOKENS`), held for with
 the rest of the prompt. Either is prefaced by the instructions of the skills the run follows
 (`services.skills.fold`, §15.2) — the task's own and any Eulen picks for a category left free, on
@@ -49,10 +51,10 @@ digest's fixed text is 88 tokens around an excerpt of at most about 150. The pre
 instruction is 45 tokens and its framing 37 without a deadline or 73 with one, about 35 more for a
 course's name, at most 1,400 characters and two sentences (29) for what its university publishes of
 it, 21 to 73 for a run's place among several with the earlier ones' text (at most 8,000
-characters), beside the student's instruction and the passages, which dominate. One call per run
-that reaches the model, charged to the task (§18.9), plus the selection call where it is made —
-region A, the instruction and 276 tokens of menu, at the internal level — and each followed skill's
-body (468 to 550 tokens).
+characters), and 45 around the missed cards with 10 to 75 for each, beside the student's
+instruction and the passages, which dominate. One call per run that reaches the model, charged to
+the task (§18.9), plus the selection call where it is made — region A, the instruction and 276
+tokens of menu, at the internal level — and each followed skill's body (468 to 550 tokens).
 
 **KV cache effect:** none on the shared prefix. Region A comes first and is unchanged, and
 everything here is one trailing user message, so the prefix is read from cache (§9.4, §32.32).
@@ -62,6 +64,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -237,6 +240,42 @@ the latest two where a full window made a run retry between them."""
 EARLIER_CHARACTERS: Final = 4_000
 """The most of one earlier increment a run is shown: enough to hold its questions, and bounded
 because every character is held for and charged on every later run."""
+
+
+MISSED_OPEN: Final = "[cards they last answered wrong]"
+MISSED_CLOSE: Final = "[end of cards they last answered wrong]"
+"""Delimiters around the questions a student last got wrong on this course's cards (§16.3): their
+own study record, which a card's text — written from fetched material — must not step out of."""
+
+MISSED_COUNT: Final = 10
+"""How many missed cards a run is told of: enough to show what is weak, few enough that the
+increment is still about the deadline."""
+
+MISSED_CHARACTERS: Final = 300
+"""How much of one card's question is shown: what it asks, not all of a long one."""
+
+_MISSED_LOOKALIKE: Final = re.compile(
+    r"\[(\s*(?:end\s+of\s+)?cards\s+they\s+last\s+answered\s+wrong\s*)\]", re.IGNORECASE
+)
+
+
+def _missed_block(prompts: Sequence[str]) -> str:
+    """The missed cards as the model reads them, and what follows from them."""
+    lines = (
+        _MISSED_LOOKALIKE.sub(r"(\1)", passages.defang(" ".join(prompt.split())))[
+            :MISSED_CHARACTERS
+        ]
+        for prompt in prompts
+    )
+    return "\n".join(
+        (
+            MISSED_OPEN,
+            *(f"- {line}" for line in lines),
+            MISSED_CLOSE,
+            "Where these bear on what they are preparing for, start with what they show is not yet "
+            "secure, and say that this is why you start there.",
+        )
+    )
 
 
 def _prep_framing(
@@ -1171,11 +1210,18 @@ async def _stage_of(
 class TaskCardSets[Draft](Protocol):
     """The card-set operations a deadline-prep run uses, in `workspace`'s words (§16.3, §4.3 B5).
 
-    `workspace` owns card sets, so this module states the four operations it needs rather than
+    `workspace` owns card sets, so this module states the operations it needs rather than
     importing the package (D3(a)): `workspace.card_generation.TaskCards` satisfies it
     structurally, and the worker hands one to `TaskCollaborators`. `Draft` is the generated set
     between the call that makes it and the write that stores it; only `workspace` reads it.
     """
+
+    async def missed(
+        self, session: AsyncSession, owner_user_id: uuid.UUID, *, course_id: uuid.UUID, limit: int
+    ) -> tuple[str, ...]:
+        """The questions of the cards the student last answered wrong in a course's sets, most
+        recent first."""
+        ...
 
     async def already_stored(
         self,
@@ -1198,13 +1244,13 @@ class TaskCardSets[Draft](Protocol):
         self,
         turn: MeteredTurn,
         *,
-        source_text: str,
+        passages: Sequence[passages.Passage],
         count: int,
         language: Language,
         skills: Sequence[Skill] = (),
         asked: Sequence[str] = (),
     ) -> Draft:
-        """`count` flashcards from `source_text`, on the run's own metered `turn`, following
+        """`count` flashcards from `passages`, on the run's own metered `turn`, following
         `skills` — the run's own, already chosen (§15.6) — and asking none of `asked`."""
         ...
 
@@ -2000,18 +2046,6 @@ async def _phrase(turn: MeteredTurn, request: InferenceRequest) -> str | None:
         return None
 
 
-def _uncited(body: str) -> str:
-    """The passage block a card set is made from: the same block without the `[n]` contract.
-
-    Nothing verifies a card's text, so asking the card call for markers would put references
-    no one checked in front of a student (§10.12). `passages.block` joins its parts with a
-    blank line, so the instruction and the blank line after it are the whole of what goes;
-    the delimiters, the disclosure rule and the passages stay exactly as the increment's
-    call received them.
-    """
-    return body.replace(f"{passages.CITATION_INSTRUCTION}\n\n", "", 1)
-
-
 async def _verified(
     database: Database, text: str, cited: Sequence[passages.Passage]
 ) -> tuple[str, tuple[citation_rules.Citation, ...]]:
@@ -2079,6 +2113,15 @@ async def _run_deadline_prep(
     # The thread's work record, where it keeps one (§8.6.1): each occurrence builds on what the
     # last ones delivered and toward the requirements still open, rather than starting over.
     record: str | None = None
+    # What they last got wrong on this course's cards, for their own eyes: a group reading the
+    # thread is told nothing about it. A task about no course has no way to tell which of their
+    # subjects' cards bear on it, so none are read.
+    missed: tuple[str, ...] = ()
+    if revises and not shared and course is not None:
+        async with collaborators.database.session() as session:
+            missed = await collaborators.cards.missed(
+                session, author, course_id=course.id, limit=MISSED_COUNT
+            )
     if thread_id is not None:
         async with collaborators.database.session() as session:
             record = await work.for_agents(
@@ -2101,6 +2144,7 @@ async def _run_deadline_prep(
                 role=audience.role if audience is not None else None,
                 language=language,
             ),
+            *((_missed_block(missed),) if missed else ()),
             *((record,) if record is not None else ()),
         )
     )
@@ -2263,14 +2307,16 @@ async def _run_deadline_prep(
                 message_id = message.id
                 result_ref = str(message.id)
 
-        if text and revises:
+        # Cards are made from what was found: with nothing found there is nothing for one to
+        # rest on, and a card nobody can check is worse than none.
+        if text and revises and grounding.passages:
             await _store_cards(
                 collaborators,
                 turn=turn,
                 task_id=task_id,
                 run_id=run_id,
                 author=author,
-                source=_uncited(body),
+                found=grounding.passages,
                 language=language,
                 skills=applied,
                 course_id=course.id if course is not None else None,
@@ -2325,7 +2371,7 @@ async def _store_cards(
     task_id: uuid.UUID,
     run_id: uuid.UUID,
     author: uuid.UUID,
-    source: str,
+    found: Sequence[passages.Passage],
     language: Language,
     skills: Sequence[Skill] = (),
     course_id: uuid.UUID | None = None,
@@ -2373,7 +2419,7 @@ async def _store_cards(
     try:
         generated = await sets.generate(
             turn,
-            source_text=source,
+            passages=found,
             count=CARD_COUNT,
             language=language,
             skills=skills,

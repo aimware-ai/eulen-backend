@@ -157,8 +157,8 @@ async def _practised(database: Database, owner: uuid.UUID, course_id: uuid.UUID)
             kind=CardSetKind.QUIZ,
             course_id=course_id,
             cards=[
-                (CardKind.SHORT_ANSWER, "What is a crest?", "The highest point", None),
-                (CardKind.SHORT_ANSWER, "What is a node?", "A still point", None),
+                cards.NewCard(CardKind.SHORT_ANSWER, "What is a crest?", "The highest point"),
+                cards.NewCard(CardKind.SHORT_ANSWER, "What is a node?", "A still point"),
             ],
         )
         set_id = made.id

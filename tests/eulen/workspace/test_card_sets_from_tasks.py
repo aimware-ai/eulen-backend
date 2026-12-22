@@ -10,13 +10,15 @@ rather than two (§24.3).
 from __future__ import annotations
 
 import uuid
+from typing import Any
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import User
 from eulen.workspace import card_generation, cards
-from eulen.workspace.card_generation import GeneratedCard, GeneratedSet
+from eulen.workspace.card_generation import GeneratedCard, GeneratedSet, TaskDraft
+from eulen.workspace.card_material import Material, Piece
 from eulen.workspace.models import CardKind, CardSetCreator, CardSetKind
 
 pytestmark = pytest.mark.usefixtures("database")
@@ -29,12 +31,33 @@ async def _user(session: AsyncSession) -> User:
     return user
 
 
-def _flashcards() -> GeneratedSet:
-    return GeneratedSet(
+MATERIAL = Material(
+    pieces=(
+        Piece(
+            text="Alpha is the threshold below which a p-value is called significant.",
+            page=12,
+            title="Statistics for Students",
+        ),
+    )
+)
+
+
+def _draft(**generated: Any) -> TaskDraft:
+    return TaskDraft(generated=GeneratedSet(**generated), material=MATERIAL)
+
+
+def _flashcards() -> TaskDraft:
+    return _draft(
         title="Hypothesis tests",
         cards=[
             GeneratedCard(kind="flashcard", prompt="What is a p-value?", answer="A tail area."),
-            GeneratedCard(kind="flashcard", prompt="What is alpha?", answer="A threshold."),
+            GeneratedCard(
+                kind="flashcard",
+                prompt="What is alpha?",
+                answer="A threshold.",
+                explanation="A smaller p-value is called significant.",
+                quote="Alpha is the threshold below which",
+            ),
         ],
     )
 
@@ -50,8 +73,7 @@ async def test_a_task_produced_set_is_stored_and_tagged_with_its_task(
         owner_user_id=user.id,
         task_id=task_id,
         run_id=uuid.uuid4(),
-        title="Hypothesis tests",
-        generated=_flashcards(),
+        draft=_flashcards(),
     )
 
     assert card_set is not None
@@ -61,6 +83,12 @@ async def test_a_task_produced_set_is_stored_and_tagged_with_its_task(
     rows = await cards.list_cards(session, user.id, card_set.id)
     assert [row.order_index for row in rows] == [0, 1]
     assert [row.kind for row in rows] == [CardKind.FLASHCARD, CardKind.FLASHCARD]
+    # Each says where its answer is written, where the passage it quoted holds the words.
+    assert [(row.source_title, row.source_page) for row in rows] == [
+        (None, None),
+        ("Statistics for Students", 12),
+    ]
+    assert rows[1].explanation == "A smaller p-value is called significant."
 
 
 async def test_a_redelivered_run_stores_one_set(session: AsyncSession) -> None:
@@ -76,16 +104,14 @@ async def test_a_redelivered_run_stores_one_set(session: AsyncSession) -> None:
         owner_user_id=user.id,
         task_id=task_id,
         run_id=run_id,
-        title="Hypothesis tests",
-        generated=_flashcards(),
+        draft=_flashcards(),
     )
     second = await card_generation.store_task_set(
         session,
         owner_user_id=user.id,
         task_id=task_id,
         run_id=run_id,
-        title="Hypothesis tests",
-        generated=_flashcards(),
+        draft=_flashcards(),
     )
 
     assert first is not None and second is not None
@@ -105,8 +131,7 @@ async def test_a_mixed_answer_is_not_stored(session: AsyncSession) -> None:
         owner_user_id=user.id,
         task_id=uuid.uuid4(),
         run_id=uuid.uuid4(),
-        title="Mismatched",
-        generated=GeneratedSet(
+        draft=_draft(
             title="Mismatched",
             cards=[
                 GeneratedCard(kind="flashcard", prompt="Which?", answer="a"),
@@ -129,8 +154,7 @@ async def test_one_students_task_set_is_not_another_students(session: AsyncSessi
         owner_user_id=mine.id,
         task_id=uuid.uuid4(),
         run_id=uuid.uuid4(),
-        title="Mine",
-        generated=_flashcards(),
+        draft=_flashcards(),
     )
 
     assert (await cards.list_sets(session, theirs.id)).items == ()
@@ -147,16 +171,14 @@ async def test_two_different_runs_under_one_task_are_two_sets(session: AsyncSess
         owner_user_id=user.id,
         task_id=task_id,
         run_id=uuid.uuid4(),
-        title="Day one",
-        generated=_flashcards(),
+        draft=_flashcards(),
     )
     second = await card_generation.store_task_set(
         session,
         owner_user_id=user.id,
         task_id=task_id,
         run_id=uuid.uuid4(),
-        title="Day two",
-        generated=_flashcards(),
+        draft=_flashcards(),
     )
 
     assert first is not None and second is not None

@@ -553,7 +553,8 @@ async def _scheduled(session: AsyncSession, user: User, due: list[datetime]) -> 
         title="Cells",
         kind=CardSetKind.FLASHCARDS,
         cards=[
-            (CardKind.FLASHCARD, f"Prompt {index}", "Answer", None) for index in range(len(due))
+            cards.NewCard(CardKind.FLASHCARD, f"Prompt {index}", "Answer")
+            for index in range(len(due))
         ],
     )
     stored = (

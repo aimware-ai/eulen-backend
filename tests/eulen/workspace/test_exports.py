@@ -633,9 +633,9 @@ async def test_a_card_set_exports_as_question_answer_pairs_and_neutralises_formu
     assert payload.startswith(b"\xef\xbb\xbf")
     rows = list(csv.reader(io.StringIO(payload.decode("utf-8-sig"))))
     assert rows == [
-        ["question", "answer", "choices"],
-        ["What divides?", "The cell", ""],
-        ['\'=HYPERLINK("https://evil.test")', "'+1", ""],
+        ["question", "answer", "choices", "explanation", "source", "page"],
+        ["What divides?", "The cell", "", "", "", ""],
+        ['\'=HYPERLINK("https://evil.test")', "'+1", "", "", "", ""],
     ]
 
 

@@ -30,6 +30,7 @@ from eulen.knowledge import corpus
 from eulen.knowledge.models import DocumentKind
 from eulen.services import skills as skill_library
 from eulen.workspace import card_generation
+from eulen.workspace.card_material import whole
 from eulen.workspace.models import (
     CardAttempt,
     CardSetAttempt,
@@ -979,7 +980,7 @@ async def test_a_second_winner_under_one_key_stores_nothing_and_is_charged_nothi
                 metered=workspace.metered,
                 subscription=subscription,
                 owner_user_id=user_id,
-                source_text="Cells divide.",
+                material=whole("Cells divide."),
                 title="Cells",
                 kind=CardSetKind.FLASHCARDS,
                 count=1,
@@ -1035,7 +1036,7 @@ async def _generate_long(api_app: FastAPI, user_id: uuid.UUID) -> None:
             metered=workspace.metered,
             subscription=await resolve_subscription(session, user_id),
             owner_user_id=user_id,
-            source_text=_long_document(),
+            material=whole(_long_document()),
             title="Cells",
             kind=CardSetKind.FLASHCARDS,
             count=5,
@@ -1071,9 +1072,9 @@ async def test_a_long_source_is_read_to_its_end_under_one_hold(
     async with workspace.database.session() as session:
         document = await session.get(Document, uuid.UUID(created.json()["id"]))
         assert document is not None
-        text = card_generation.document_text(
+        text = card_generation.document_material(
             document, diagram_max_characters=workspace.diagram_max_characters
-        )
+        ).text
     sections = card_generation._sections(text, 120)
     assert len(sections) > 2
     answering.say(
