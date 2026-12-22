@@ -4677,7 +4677,9 @@ And Deep Research wrote its report from passages alone, without its plan or its 
 
 **Rejected.** *Always in the profile*: 50 facts are 3,000 tokens on every turn, to answer one in fifty. *As passages in the library*: retrieval ranks them against the corpus and cites them as sources, and a deadline has to be read against today, which a passage cannot. *A tool the model calls*: chat calls none, and a model that does not know it lacks the rule does not ask for it. *A second model call to classify*: a cost and a delay on every turn.
 
-**[OPEN — founder] Letting the routing classification say it.** Rules reach four in five of unseen questions, and each round of widening them wins less and risks more. The classification already reads every message; one more field in its answer (about 40 tokens) would catch most of the rest. It changes the router's prompt, so it needs a small paid measurement, which has not been authorised.
+**[DECIDED — founder, 2026-12-22] The fixed rules stay.** They reach four in five of unseen questions. The alternative was one more field in the routing classification's answer (about 40 tokens), which would change the router's prompt and need a paid measurement.
+
+**[DECIDED — founder, 2026-12-22] Cost and upkeep.** The paid re-measurement this change calls for is postponed (`eval/economics/holds/deferred_remeasurement.json`). The developers update the universities' calendars every year (`OPERATIONS.md` §8a).
 
 **Governs.** §4.2, §8.2, §8.3.2, `eulen/accounts/handbook.py`, `eulen/accounts/catalogue.py`, `eulen/inference/campus.py`, `eulen/inference/context.py`, `eulen/chat/turn.py`, `eulen/knowledge/sources.py`, `tools/campus_eval.py`, `tools/jordan_catalogue.py`, `eval/campus/`, migration 0093.
 

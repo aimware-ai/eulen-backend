@@ -2803,7 +2803,7 @@ plain sentences, its `source`, the `quote` it rests on in the source's own words
 kinds and topics are in `eulen/accounts/handbook.py`. It is edited by hand in the bundled file, and
 rebuilding the files from the datasets keeps it.
 
-**It goes out of date, so refresh it every year**, when universities publish the next calendar
+**It goes out of date, so the developers refresh it every year** (founder, 2026-12-22), when universities publish the next calendar
 (usually July to September), and whenever one changes its regulations. For each university: open its
 `sources`; replace `dates` with the new calendar's; correct any fact the page no longer says, with
 its new `quote` and `opened_on`; request every link. Write down only what the page says, and leave
