@@ -78,6 +78,7 @@ KERNEL: Final = BlockManifest(
     ),
     prompts=(
         "eulen/inference/audience.py",
+        "eulen/inference/campus.py",
         "eulen/inference/context.py",
         "eulen/inference/prompt.py",
         "eulen/inference/structured.py",

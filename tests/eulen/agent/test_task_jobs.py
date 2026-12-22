@@ -1557,7 +1557,7 @@ async def test_exam_preparation_for_a_course_is_told_retrieved_and_filed_for_it(
     ) in writing
     [request] = asked
     assert request.scope.course_id == course
-    assert request.hint == "Wave Mechanics ميكانيكا الموجات WAV 210"
+    assert request.about == "Wave Mechanics ميكانيكا الموجات WAV 210"
     async with agent.database.session() as session:
         university = await session.scalar(select(Course.university_id).where(Course.id == course))
         [card_set] = (

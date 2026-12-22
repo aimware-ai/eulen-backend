@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from eulen.accounts import catalogue
+from tests.eulen.accounts.test_handbook import _book
 from tools import jordan_catalogue
 
 UNIVERSITY = "u-1"
@@ -188,3 +189,21 @@ def test_a_file_is_written_a_course_to_a_line_and_reads_back(datasets: Path) -> 
     assert sum(line.startswith("  {") for line in written.splitlines()) == len(
         entry["courses"]
     ) + len(entry["programmes"])
+
+
+def test_a_rebuild_keeps_what_was_read_by_hand(datasets: Path, tmp_path: Path) -> None:
+    """No dataset holds a handbook, nor the marking rules checked against the regulations with it,
+    so writing the files again must not lose either."""
+    entry = jordan_catalogue.build(datasets)["northfield"]
+    written = tmp_path / "written"
+    written.mkdir()
+    path = written / "northfield.json"
+    assert jordan_catalogue._read_by_hand(path) == {}
+
+    path.write_text(jordan_catalogue._written(entry), encoding="utf-8")
+    assert jordan_catalogue._read_by_hand(path) == {}
+
+    read = {"grading": {"scale": "points", "out_of": 4}, "handbook": _book()}
+    path.write_text(jordan_catalogue._written({**entry, **read}), encoding="utf-8")
+    assert jordan_catalogue._read_by_hand(path) == read
+    assert catalogue.validate(catalogue.load(written)) == []

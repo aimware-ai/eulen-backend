@@ -3,7 +3,7 @@
 **A page is held only beside the words found on it**, and a page range is both ends in order. The
 rollback keeps every set and card: a set of key terms becomes the flashcards it is made of.
 
-Against a database of its own, staged at 0092, for the reason `test_migrations.py` gives.
+Against a database of its own, staged at 0093, for the reason `test_migrations.py` gives.
 """
 
 from __future__ import annotations
@@ -46,7 +46,7 @@ async def test_evidence_is_held_whole_and_a_rollback_keeps_the_cards(unmigrated_
     set_id, card_id = uuid.uuid4(), uuid.uuid4()
     try:
         async with engine.begin() as connection:
-            await connection.run_sync(_run, "0092")
+            await connection.run_sync(_run, "0093")
             user = await connection.run_sync(_old_schema_user)
             await connection.execute(
                 text(
@@ -84,7 +84,7 @@ async def test_evidence_is_held_whole_and_a_rollback_keeps_the_cards(unmigrated_
             await connection.execute(text("UPDATE card_sets SET kind = 'terms'"))
 
         async with engine.begin() as connection:
-            await connection.run_sync(_run, "0092", downgrade=True)
+            await connection.run_sync(_run, "0093", downgrade=True)
             kind = (await connection.execute(text("SELECT kind::text FROM card_sets"))).scalar_one()
             kept = (await connection.execute(text("SELECT count(*) FROM cards"))).scalar_one()
             left = {
