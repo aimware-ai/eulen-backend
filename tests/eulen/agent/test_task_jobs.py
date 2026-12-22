@@ -444,6 +444,23 @@ async def _thread_messages(runtime: AgentRuntime, thread_id: uuid.UUID) -> list[
         return list(found.scalars().all())
 
 
+def _found() -> retrieval.Grounding:
+    """What a preparation's search found: one passage, which is what its cards are made from."""
+    return retrieval.Grounding(
+        passages=(
+            passages.Passage(
+                chunk_id=uuid.uuid4(),
+                document_id=uuid.uuid4(),
+                document_title="Statistics for Students",
+                text=PREP_PASSAGE,
+                disclosure="a book",
+                score=1.0,
+            ),
+        ),
+        needed=True,
+    )
+
+
 async def _run_next(
     runtime: AgentRuntime, task_id: uuid.UUID, collaborators: tasks.TaskCollaborators
 ) -> str:
@@ -1494,7 +1511,7 @@ async def test_a_deadline_preps_search_asks_for_the_subject_not_the_skills_instr
 
     async def descend(registry: object, *, request: Any, **_: object) -> retrieval.Grounding:
         asked.append(request.query)
-        return retrieval.Grounding(passages=())
+        return _found()
 
     monkeypatch.setattr(retrieval, "descend", descend)
 
@@ -1525,19 +1542,7 @@ async def test_exam_preparation_for_a_course_is_told_retrieved_and_filed_for_it(
 
     async def descend(registry: object, *, request: Any, **_: object) -> retrieval.Grounding:
         asked.append(request)
-        return retrieval.Grounding(
-            passages=(
-                passages.Passage(
-                    chunk_id=uuid.uuid4(),
-                    document_id=uuid.uuid4(),
-                    document_title="Waves",
-                    text=PREP_PASSAGE,
-                    disclosure="a book",
-                    score=1.0,
-                ),
-            ),
-            needed=True,
-        )
+        return _found()
 
     monkeypatch.setattr(retrieval, "descend", descend)
 
@@ -2366,11 +2371,13 @@ async def test_a_weeks_preparation_runs_three_times_each_building_on_the_last(
     subscribe: Subscribe,
     agent: AgentRuntime,
     provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """§32.134: three occurrences, each held and charged on its own; every one after the first is
     told which it is, given what the earlier ones wrote and what their cards ask; and the task
     completes after the last."""
     user_id = await _student(api, identity, subscribe)
+    await _grounded_on_one_chunk(agent, monkeypatch)
     deadline = datetime.now(UTC) + timedelta(days=10)
     task_id, thread_id = await _task(
         api,
@@ -2413,14 +2420,42 @@ async def test_a_weeks_preparation_runs_three_times_each_building_on_the_last(
     assert "already have cards asking these" in second_cards
 
 
+async def test_a_preparation_that_found_nothing_is_delivered_without_cards(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A card nobody can check is worse than none: with no passages found, none are asked for."""
+    await _student(api, identity, subscribe)
+
+    async def descend(*_: object, **__: object) -> retrieval.Grounding:
+        return retrieval.Grounding(passages=())
+
+    monkeypatch.setattr(retrieval, "descend", descend)
+    task_id, thread_id = await _task(api, **_deadline_prep())
+    provider.say(AGENT_TASK, answer("A revision sheet."), CARDS)
+
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+
+    assert len(await _thread_messages(agent, thread_id)) == 1
+    assert len(provider.bodies(AGENT_TASK)) == 1
+    sets = await api.get("/v1/card-sets", headers=bearer(TOKEN))
+    assert sets.json() == []
+
+
 async def test_a_deleted_increment_is_not_shown_to_the_next_preparation(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
     agent: AgentRuntime,
     provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     await _student(api, identity, subscribe)
+    await _grounded_on_one_chunk(agent, monkeypatch)
     task_id, thread_id = await _task(
         api,
         kind=TaskKind.DEADLINE_PREP.value,

@@ -57,7 +57,7 @@ from eulen.workspace.models import (
 )
 from eulen.workspace.runtime import WorkspaceRuntime
 from tests.conftest import StubIdentityProvider, bearer
-from tests.eulen.agent.conftest import RecordingQueue, signed_in, signed_in_fresh
+from tests.eulen.agent.conftest import RecordingQueue, signed_in_fresh
 from tests.eulen.workspace.conftest import ctx, jobs_for
 from tests.eulen.workspace.export.test_pdf import renders
 
@@ -851,10 +851,11 @@ async def test_a_ready_export_downloads_as_an_attachment_named_by_its_title(
 
 
 async def test_an_ordinary_answer_is_kept_as_a_document_with_its_citation(
-    api: httpx2.AsyncClient, workspace: WorkspaceRuntime, student: uuid.UUID
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, workspace: WorkspaceRuntime
 ) -> None:
     """§16.2: a chat answer is not exported, and it can be kept in Writer. Its heading titles the
     document and its verified quotation is a citation there."""
+    student = await signed_in_fresh(api, identity, TOKEN)
     message_id, chunk_id = await _message(workspace, student, report=False)
 
     saved = await api.post(
@@ -873,8 +874,9 @@ async def test_an_ordinary_answer_is_kept_as_a_document_with_its_citation(
 
 
 async def test_an_answer_whose_source_is_gone_keeps_its_words_and_drops_the_citation(
-    api: httpx2.AsyncClient, workspace: WorkspaceRuntime, student: uuid.UUID
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, workspace: WorkspaceRuntime
 ) -> None:
+    student = await signed_in_fresh(api, identity, TOKEN)
     message_id, chunk_id = await _message(workspace, student, report=False)
     async with workspace.database.session() as session:
         document_id = await session.scalar(
@@ -900,10 +902,10 @@ async def test_an_answer_someone_else_was_given_cannot_be_kept(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     workspace: WorkspaceRuntime,
-    student: uuid.UUID,
 ) -> None:
+    student = await signed_in_fresh(api, identity, TOKEN)
     message_id, _ = await _message(workspace, student, report=False)
-    await signed_in(api, identity, "keeps-nothing")
+    await signed_in_fresh(api, identity, "keeps-nothing")
 
     refused = await api.post(
         "/v1/documents/from-message",

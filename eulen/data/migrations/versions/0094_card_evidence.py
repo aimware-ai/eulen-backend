@@ -49,10 +49,10 @@ depends_on: str | Sequence[str] | None = None
 
 def upgrade() -> None:
     op.execute("ALTER TYPE card_set_kind ADD VALUE IF NOT EXISTS 'terms'")
-    op.add_column("cards", sa.Column("explanation", sa.String(), nullable=True))
-    op.add_column("cards", sa.Column("source_quote", sa.String(), nullable=True))
+    op.add_column("cards", sa.Column("explanation", sa.Text(), nullable=True))
+    op.add_column("cards", sa.Column("source_quote", sa.Text(), nullable=True))
     op.add_column("cards", sa.Column("source_page", sa.Integer(), nullable=True))
-    op.add_column("cards", sa.Column("source_title", sa.String(), nullable=True))
+    op.add_column("cards", sa.Column("source_title", sa.Text(), nullable=True))
     op.add_column(
         "cards", sa.Column("source_document_id", postgresql.UUID(as_uuid=True), nullable=True)
     )
