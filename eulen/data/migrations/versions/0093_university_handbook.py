@@ -1,10 +1,10 @@
 """Expand: what a university publishes about being there
 
-Revision ID: 0092
-Revises: 0091
+Revision ID: 0093
+Revises: 0092
 Created: 2026-12-22
 
-**The catalogue** (§8.3.2, §32.130). `universities.handbook` holds the rules, academic dates,
+**The catalogue** (§8.3.2, §32.133). `universities.handbook` holds the rules, academic dates,
 systems and services each university publishes, every one with its official source
 (`accounts.handbook.Handbook`). The release's catalogue sync fills it in the same deploy.
 
@@ -23,8 +23,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0092"
-down_revision: str | None = "0091"
+revision: str = "0093"
+down_revision: str | None = "0092"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

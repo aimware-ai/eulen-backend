@@ -660,7 +660,7 @@ The five layers above have different *eviction* and different *cache* properties
 | **A — Stable prefix** | System prompt (identity, safety, language/dialect steering) | **Never evictable** | Must be byte-identical across turns for the same user; changing it invalidates the provider's prefix cache |
 | **B1 — Student snapshot** | User-specific prompt (§8.3), memory output | Evictable by priority (§8.4) | **Changes whenever the memory it carries does, so it is emitted behind region C.** A durable **user-role message**, re-emitted only when its content changes — measured byte-identical between consecutive turns in **0 of 144** pairs (§8.2.1) |
 | **B1a — The turn's instant** | The weekday, date, wall clock and named zone of *this* turn (§14.2; `eulen/inference/context.py`). **[ARCHITECTURE — §32.93]** | Reserved beside the catalog, dropped only where it alone no longer fits | **Changes on every turn**, about **25 tokens**, so it is emitted behind the history and in front of the passages — which is what leaves B2 adjacent to the question (§8.2.1) |
-| **B1b — What the university publishes** | The rules, dates and pages that bear on *this* message (§8.3.2). **[ARCHITECTURE — §32.130]** | Bounded at about 2,000 tokens and reserved with the guidance | Present on a message about the university only, behind the passages |
+| **B1b — What the university publishes** | The rules, dates and pages that bear on *this* message (§8.3.2). **[ARCHITECTURE — §32.133]** | Bounded at about 2,000 tokens and reserved with the guidance | Present on a message about the university only, behind the passages |
 | **B2 — Retrieved passages** | The passages §10.5 returned for *this* turn | Evictable by priority (§8.4), trimmed lowest-rank first | **Changes on every grounded turn**, so it is emitted last of all — after region C and the turn's instant, immediately before the question (§8.2.1) |
 | **C — Message surface** | Conversation history along the active path | Evictable oldest-first, with a verbatim-retained tail | Grows monotonically within a turn |
 
@@ -723,7 +723,7 @@ It is assembled deterministically from: `users.role`, university, country, major
 
 #### 8.3.2 What their university publishes: the rule, on the message that asks for it
 
-**[ARCHITECTURE — §32.130, at the founder's direction of 2026-12-22]** Absence limits, withdrawal deadlines and repeat rules differ between universities a street apart, and a model asked without the rule gives the usual one, confidently. So each university's **handbook** (`eulen/accounts/handbook.py`) holds its rules, academic dates, systems and services, and `eulen/inference/campus.py` puts the few that bear on a message in front of the model. No screen shows it: it is context.
+**[ARCHITECTURE — §32.133, at the founder's direction of 2026-12-22]** Absence limits, withdrawal deadlines and repeat rules differ between universities a street apart, and a model asked without the rule gives the usual one, confidently. So each university's **handbook** (`eulen/accounts/handbook.py`) holds its rules, academic dates, systems and services, and `eulen/inference/campus.py` puts the few that bear on a message in front of the model. No screen shows it: it is context.
 
 **Every line has its evidence.** A fact or a date names an official source, the day it was read and the words it rests on (`quote`). The quote is never shown to the model. It is there so that a person can check the claim, and so that an Arabic question is matched against the Arabic of the regulation. Missing means absent: where a university does not publish a rule, or refuses automated reading, the handbook does not have it.
 
@@ -4619,7 +4619,7 @@ And Deep Research wrote its report from passages alone, without its plan or its 
 
 **The catalogue ships with the release.** `eulen/accounts/assets/catalogue/jo/` holds one file per Jordanian university (31 universities, 1,302 programmes, 43,554 courses), built by `tools/jordan_catalogue.py` from the collected datasets, which stay out of the repository. `python -m eulen.accounts.catalogue sync` runs after the migrations of every deploy and loads a release's catalogue once, by its digest. Another country is one entry in `eulen/accounts/countries.py`, a folder beside `jo/`, and its flag in the client.
 
-**What was used, and what was not.** Used: names in the language each was published in, faculties, study plans, prerequisites, credit hours, alternative codes, official descriptions, topics, outcomes, assessment weights, textbooks, and each university's marking regulations. Left out: text the collecting directory wrote itself (summaries, career advice, question sets), because it is not the university's; and admissions, fees, housing, guides and secondary schools, because nothing in Eulen needed them (what a university publishes about studying there came back as context in §32.130, read from its own pages and not from the collected directory). No name is translated and no gap is filled: a course published in one language has one name.
+**What was used, and what was not.** Used: names in the language each was published in, faculties, study plans, prerequisites, credit hours, alternative codes, official descriptions, topics, outcomes, assessment weights, textbooks, and each university's marking regulations. Left out: text the collecting directory wrote itself (summaries, career advice, question sets), because it is not the university's; and admissions, fees, housing, guides and secondary schools, because nothing in Eulen needed them (what a university publishes about studying there came back as context in §32.133, read from its own pages and not from the collected directory). No name is translated and no gap is filled: a course published in one language has one name.
 
 **Context.** §8.3.1. The routing classification lost `is_course_specific`, whose only reader was the nudge §32.24 removed.
 
@@ -4638,7 +4638,7 @@ And Deep Research wrote its report from passages alone, without its plan or its 
 
 *End of document.*
 
-### 32.130 What a university publishes is context, chosen for the message
+### 32.133 What a university publishes is context, chosen for the message
 **Direction** (founder, 2026-12-22): the value of this data is in feeding it to the model, not in another page for the person; make it complete, accurate and current, start from the broken links, and use it to raise context assembly and attention.
 
 **The data.** 1,375 rules and services, 1,127 dates and 312 official pages of the 31 bundled universities, from their own regulations, calendars, handbooks and service pages, read in December 2026 and stored as `handbook` in each file. Every claim was checked mechanically against its source's text (its quote is in the source, its numbers and days are in its quote), or, where the source is a scan, transcribed from the page image. Links that were dead, truncated or an archive's copy were replaced and every link was requested. Marking rules were re-read against the current regulations at the same time: Al-Balqa's letter points changed from 2025/2026, and Jadara marks in points for everyone admitted since 2020/2021. `OPERATIONS.md` §8a says how to refresh it.
@@ -4649,4 +4649,4 @@ And Deep Research wrote its report from passages alone, without its plan or its 
 
 **[OPEN — founder] Letting the routing classification say it.** Rules reach four in five of unseen questions, and each round of widening them wins less and risks more. The classification already reads every message; one more field in its answer (about 40 tokens) would catch most of the rest. It changes the router's prompt, so it needs a small paid measurement, which has not been authorised.
 
-**Governs.** §4.2, §8.2, §8.3.2, `eulen/accounts/handbook.py`, `eulen/accounts/catalogue.py`, `eulen/inference/campus.py`, `eulen/inference/context.py`, `eulen/chat/turn.py`, `eulen/knowledge/sources.py`, `tools/campus_eval.py`, `tools/jordan_catalogue.py`, `eval/campus/`, migration 0092.
+**Governs.** §4.2, §8.2, §8.3.2, `eulen/accounts/handbook.py`, `eulen/accounts/catalogue.py`, `eulen/inference/campus.py`, `eulen/inference/context.py`, `eulen/chat/turn.py`, `eulen/knowledge/sources.py`, `tools/campus_eval.py`, `tools/jordan_catalogue.py`, `eval/campus/`, migration 0093.
