@@ -70,10 +70,11 @@ from eulen.accounts.subscriptions import (
 from eulen.data.base import Base
 from eulen.data.engine import Database, normalise_database_url
 from eulen.data.objects import ObjectStorage
-from eulen.data.redis import RedisConnection
+from eulen.data.redis import KeyRole, RedisConnection, namespaced_key
 from eulen.data.scheduling import DueWork
 from eulen.main import create_app
 from eulen.observability.health import registry
+from eulen.security.ratelimit import SEGMENT as RATE_LIMIT_SEGMENT
 from eulen.security.turnstile import TurnstileVerifier
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
@@ -739,12 +740,23 @@ async def api_app(
     provider and Turnstile. The database, the rate limiter and the correlation
     thresholds are the ones `create_app` assembled from settings, which is what makes
     these tests exercise the wiring rather than a rebuilt copy of it.
+
+    The stub's request counts are emptied with the schema. Nearly every test signs in as the
+    same subject, so a fast worker otherwise spends one minute's limit across several tests, and
+    the next is refused with a `429`.
     """
     database = Database(api_settings)
     try:
         await truncate_all(database)
     finally:
         await database.dispose()
+    connection = RedisConnection(api_settings)
+    try:
+        counts = namespaced_key(KeyRole.CACHE, RATE_LIMIT_SEGMENT, "principal", "stub", "*")
+        async for key in connection.client.scan_iter(match=counts):
+            await connection.client.delete(key)
+    finally:
+        await connection.close()
 
     app = create_app(api_settings)
     async with app.router.lifespan_context(app):
