@@ -1,7 +1,7 @@
 """Contract: a Library item is filed under several courses; and a day's card reviews are counted
 
 Revision ID: 0095
-Revises: 0092
+Revises: 0094
 Created: 2026-12-22
 
 **`library_items.course_ids` replaces `course_id`** (founder decision, 2026-12-22, §32.135): an
@@ -34,7 +34,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "0095"
-down_revision: str | None = "0092"
+down_revision: str | None = "0094"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

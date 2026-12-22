@@ -5,7 +5,7 @@
 empty list. **Going down keeps the first course** and drops a day that held only reviews, which the
 older rule never counted.
 
-Against a database of its own, staged at 0092, for the reason `test_migrations.py` gives.
+Against a database of its own, staged at 0094, for the reason `test_migrations.py` gives.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ async def test_a_filing_survives_both_ways_and_past_days_are_unchanged(unmigrate
     first, second, filed, loose = (uuid.uuid4() for _ in range(4))
     try:
         async with engine.begin() as connection:
-            await connection.run_sync(_run, "0092")
+            await connection.run_sync(_run, "0094")
             user = await connection.run_sync(_old_schema_user)
             university = uuid.uuid4()
             await connection.execute(
@@ -86,7 +86,7 @@ async def test_a_filing_survives_both_ways_and_past_days_are_unchanged(unmigrate
                 {"user": user.id},
             )
 
-            await connection.run_sync(_run, "0092", downgrade=True)
+            await connection.run_sync(_run, "0094", downgrade=True)
             kept = set(
                 (await connection.execute(text("SELECT course_id FROM library_items"))).scalars()
             )

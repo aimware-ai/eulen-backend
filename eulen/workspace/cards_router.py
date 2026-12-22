@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Final, Literal
@@ -19,10 +19,12 @@ from eulen.accounts.dependencies import ConsumingPrincipalDep, PrincipalDep
 from eulen.data.base import shown, unknown_label
 from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.inference.audience import audience_of
+from eulen.knowledge.models import CorpusChunk, CorpusDocument
 from eulen.services import pagination
 from eulen.services import skills as skill_library
 from eulen.services.skills import SkillChoice
 from eulen.workspace import card_generation, cards, library, writer
+from eulen.workspace.card_material import Evidence, Pages, whole
 from eulen.workspace.models import (
     Card,
     CardAttempt,
@@ -34,6 +36,7 @@ from eulen.workspace.models import (
     CardSetCreator,
     CardSetKind,
     CardSetSourceKind,
+    LibraryItem,
 )
 from eulen.workspace.runtime import WorkspaceRuntime, runtime_of
 
@@ -43,6 +46,18 @@ router = APIRouter(prefix="/v1", tags=["cards"])
 
 RECORD_CARD_REVIEW_JOB: Final = "record_card_review"
 """`retention.jobs.record_card_review`, by name: `workspace` may not import the block beside it."""
+
+
+class CardPassageRequest(BaseModel):
+    """Words selected in one of the student's own files, looked for in it before they are kept
+    (`library.find_in_file`): `passage_not_in_file` where they are not on that page."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: library.FileKind
+    id: uuid.UUID
+    page: int = Field(ge=1)
+    text: str = Field(min_length=1, max_length=library.MAX_PASSAGE_CHARACTERS)
 
 
 class CardRequest(BaseModel):
@@ -59,6 +74,14 @@ class CardRequest(BaseModel):
     fewer than two, or an answer that is not among them, is `invalid_scope` from
     `cards.CardShapeError`, not a schema refusal."""
 
+    explanation: str | None = Field(
+        default=None, min_length=1, max_length=card_generation.MAX_CARD_TEXT_CHARACTERS
+    )
+    """Why the answer is right, shown once the card is answered."""
+
+    passage: CardPassageRequest | None = None
+    """The words of one of the student's own files the card was made from, or null."""
+
 
 class CardScheduleResponse(BaseModel):
     """Where one card stands in its schedule (§16.3): what is known, nothing predicted."""
@@ -73,6 +96,29 @@ class CardScheduleResponse(BaseModel):
     lapses: int = 0
 
 
+class CardFileResponse(BaseModel):
+    """One of the student's own files, by the door it came in through (`library.FileRef`)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: library.FileKind
+    id: uuid.UUID
+
+
+class CardEvidenceResponse(BaseModel):
+    """Where a card's answer is written."""
+
+    model_config = ConfigDict(frozen=True)
+
+    quote: str
+    """The material's own words, found in it when the card was made."""
+    page: int | None = None
+    title: str | None = None
+    """What the words are from, as it was titled then."""
+    file: CardFileResponse | None = None
+    """The file to open at `page`, where it is one of the student's own they can open now."""
+
+
 class CardResponse(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -81,19 +127,41 @@ class CardResponse(BaseModel):
     prompt: str
     answer: str
     choices: list[str] | None = None
+    explanation: str | None = None
+    """Why the answer is right, or null."""
+    evidence: CardEvidenceResponse | None = None
+    """Where the answer is written, or null where nothing showed it."""
     due: bool = False
     """Whether the schedule says the card is due now. A new card is not due: it has no
     schedule yet."""
     schedule: CardScheduleResponse = CardScheduleResponse(state="new")
 
 
-def _card_response(card: Card, schedule: CardSchedule | None, *, now: datetime) -> CardResponse:
+def _card_response(
+    card: Card,
+    schedule: CardSchedule | None,
+    files: Mapping[uuid.UUID, library.OwnFile],
+    *,
+    now: datetime,
+) -> CardResponse:
+    file = files.get(card.source_document_id) if card.source_document_id is not None else None
     return CardResponse(
         id=card.id,
         kind=card.kind,
         prompt=card.prompt,
         answer=card.answer,
         choices=card.choices,
+        explanation=card.explanation,
+        evidence=(
+            None
+            if card.source_quote is None
+            else CardEvidenceResponse(
+                quote=card.source_quote,
+                page=card.source_page,
+                title=card.source_title,
+                file=None if file is None else CardFileResponse(kind=file.kind, id=file.id),
+            )
+        ),
         due=schedule is not None and schedule.due_at <= now,
         schedule=(
             CardScheduleResponse(state="new")
@@ -109,6 +177,51 @@ def _card_response(card: Card, schedule: CardSchedule | None, *, now: datetime) 
     )
 
 
+async def _card_responses(
+    session: AsyncSession,
+    viewer_id: uuid.UUID,
+    rows: Sequence[tuple[Card, CardSchedule | None]],
+    *,
+    now: datetime,
+) -> list[CardResponse]:
+    """Each card with its schedule and the file its words are in, the files read once for all."""
+    files = await library.openable_files(
+        session,
+        viewer_id,
+        {card.source_document_id for card, _ in rows if card.source_document_id is not None},
+    )
+    return [_card_response(card, schedule, files, now=now) for card, schedule in rows]
+
+
+async def _new_card(
+    session: AsyncSession, viewer_id: uuid.UUID, entry: CardRequest
+) -> cards.NewCard:
+    """A card as the student sent it, with the words it was made from found in their file."""
+    evidence = None
+    if entry.passage is not None:
+        file = await library.own_file(session, viewer_id, entry.passage.kind, entry.passage.id)
+        library.require_page(file, entry.passage.page)
+        found = await library.find_in_file(session, file.id, entry.passage.page, entry.passage.text)
+        if found is None:
+            raise errors.passage_not_in_file()
+        document = await session.get(CorpusDocument, file.id)
+        chunk = await session.get(CorpusChunk, found.chunk_id)
+        evidence = Evidence(
+            quote=found.text,
+            page=chunk.page if chunk is not None else None,
+            title=document.title if document is not None else None,
+            document_id=file.id,
+        )
+    return cards.NewCard(
+        kind=entry.kind,
+        prompt=entry.prompt,
+        answer=entry.answer,
+        choices=entry.choices,
+        explanation=entry.explanation,
+        evidence=evidence,
+    )
+
+
 class CardSetSourceResponse(BaseModel):
     """What a generated set was made from."""
 
@@ -118,6 +231,10 @@ class CardSetSourceResponse(BaseModel):
     id: uuid.UUID
     thread_id: uuid.UUID | None = None
     """The answer's thread, for a `message` source; null otherwise."""
+    first_page: int | None = None
+    last_page: int | None = None
+    """The pages the student chose to make the set from, both ends included, or null for all of
+    the source."""
 
 
 class CardSetResponse(BaseModel):
@@ -176,6 +293,8 @@ async def _set_responses(
                         kind=card_set.source_kind,
                         id=card_set.source_id,
                         thread_id=card_set.source_thread_id,
+                        first_page=card_set.source_first_page,
+                        last_page=card_set.source_last_page,
                     )
                 ),
             )
@@ -187,6 +306,8 @@ async def _set_response(session: AsyncSession, card_set: CardSet) -> CardSetResp
     return (await _set_responses(session, [card_set]))[0]
 
 
+SourceKind = Literal["document", "library_item", "message"]
+
 IdempotencyKey = Annotated[str | None, Header(alias="Idempotency-Key")]
 """A client's key for one write, so a retry after an ambiguous failure is the same write."""
 
@@ -196,7 +317,7 @@ class CreateCardSetRequest(BaseModel):
 
     title: str = Field(min_length=1, max_length=300)
     kind: CardSetKind
-    cards: list[CardRequest] = Field(min_length=1, max_length=500)
+    cards: list[CardRequest] = Field(min_length=1, max_length=cards.MAX_SET_CARDS)
     course_id: uuid.UUID | None = None
     """The catalogue course to file the set under, or null."""
 
@@ -228,7 +349,7 @@ async def create_card_set(
                         kind=body.kind,
                         created_by=CardSetCreator.USER,
                         cards=[
-                            (entry.kind, entry.prompt, entry.answer, entry.choices)
+                            await _new_card(session, principal.user_id, entry)
                             for entry in body.cards
                         ],
                         idempotency_key=idempotency_key,
@@ -242,20 +363,40 @@ async def create_card_set(
     return response
 
 
+def _pages(source: str, first: int | None, last: int | None) -> Pages | None:
+    """The pages asked for, or a refusal where they are not a range of a file's."""
+    if first is None and last is None:
+        return None
+    if first is None or last is None or first > last:
+        raise errors.invalid_scope("`page_from` and `page_to` name a range together, in order.")
+    if source != "library_item":
+        raise errors.invalid_scope("only a Library item has pages to choose from.")
+    return Pages(first, last)
+
+
+def _require_pages(item: LibraryItem, pages: Pages | None) -> None:
+    """`pages` are pages of `item`, where how many it has is known."""
+    if pages is not None and item.page_count is not None and pages.last > item.page_count:
+        raise errors.invalid_scope(
+            f"page {pages.last} is beyond the item's {item.page_count} pages",
+            code="page_out_of_range",
+        )
+
+
 class GenerateCardsRequest(BaseModel):
     """What to generate cards from, and what sort of set to make (§16.3)."""
 
     model_config = ConfigDict(extra="forbid")
 
-    source: Literal["document", "library_item", "message"]
+    source: SourceKind
     """Where the material comes from.
 
     A Writer document or a Library item — the two things in the workspace that hold the
     student's own text — or one answer in a conversation they can read. A bookmarked item's
     source text is resolved to the document it points at and read through §10.3.1's licence gate
-    and §32.21's tenant filter (`card_generation.library_item_text`), so a generation cannot quote
-    what a turn could not ground on. An answer is read through the conversation's own read rule
-    (`card_generation.message_text`)."""
+    and §32.21's tenant filter (`card_generation.library_item_material`), so a generation cannot
+    quote what a turn could not ground on. An answer is read through the conversation's own read
+    rule (`card_generation.message_text`)."""
 
     source_id: uuid.UUID
     kind: CardSetKind
@@ -268,6 +409,11 @@ class GenerateCardsRequest(BaseModel):
 
     course_id: uuid.UUID | None = None
     """The catalogue course to file the set under, or null."""
+
+    page_from: int | None = Field(default=None, ge=1)
+    page_to: int | None = Field(default=None, ge=1)
+    """The pages of a Library item to make the set from, both ends included, or null for all of
+    it. Counted from the file's first page, as the reader counts them."""
 
 
 @asynccontextmanager
@@ -337,6 +483,7 @@ async def generate_card_set(
     """
     runtime = runtime_of(request)
     chosen = skill_library.checked(body.skills)
+    pages = _pages(body.source, body.page_from, body.page_to)
     try:
         async with _claimed(runtime, principal.user_id, idempotency_key) as held:
             if not held:
@@ -361,7 +508,7 @@ async def generate_card_set(
                 filed_under: uuid.UUID | None = None
                 if body.source == "document":
                     document = await writer.get_document(session, principal.user_id, body.source_id)
-                    text = card_generation.document_text(
+                    material = card_generation.document_material(
                         document, diagram_max_characters=runtime.diagram_max_characters
                     )
                     title = title or document.title
@@ -370,12 +517,19 @@ async def generate_card_set(
                     item = await library.get_item(session, principal.user_id, body.source_id)
                     # A bookmark names the document it points at; every other kind owns its own
                     # (§16.1). The same resolution §10.6's scope makes.
-                    text = await card_generation.library_item_text(
-                        session, principal.user_id, item.bookmarked_document_id or item.id
+                    _require_pages(item, pages)
+                    material = await card_generation.library_item_material(
+                        session,
+                        principal.user_id,
+                        item.bookmarked_document_id or item.id,
+                        title=item.title,
+                        pages=pages,
                     )
                     title = title or item.title
                     filed_under = library.sole_course(item)
-                    source = cards.Source(kind=CardSetSourceKind.LIBRARY_ITEM, id=item.id)
+                    source = cards.Source(
+                        kind=CardSetSourceKind.LIBRARY_ITEM, id=item.id, pages=pages
+                    )
                 else:
                     text, thread = await card_generation.message_text(
                         session,
@@ -383,6 +537,7 @@ async def generate_card_set(
                         body.source_id,
                         entitled=principal.entitlements.capabilities.study_group_membership,
                     )
+                    material = whole(text)
                     title = title or thread.title
                     if thread.user_id == principal.user_id and thread.shared_thread_id is None:
                         filed_under = thread.course_id
@@ -395,7 +550,7 @@ async def generate_card_set(
                     metered=runtime.metered,
                     subscription=principal.entitlements.subscription,
                     owner_user_id=principal.user_id,
-                    source_text=text,
+                    material=material,
                     title=title or "Study set",
                     kind=body.kind,
                     count=body.count,
@@ -715,8 +870,111 @@ async def list_cards_route(
         rows = await cards.scheduled_cards(
             session, principal.user_id, card_set_id, due_only=due, now=now
         )
-        session.expunge_all()
-    return [_card_response(card, schedule, now=now) for card, schedule in rows]
+        return await _card_responses(session, principal.user_id, rows, now=now)
+
+
+@router.post(
+    "/card-sets/{card_set_id}/cards",
+    status_code=status.HTTP_201_CREATED,
+    summary="Add a card to a set",
+)
+async def add_card(
+    request: Request,
+    principal: PrincipalDep,
+    card_set_id: uuid.UUID,
+    body: CardRequest,
+    idempotency_key: IdempotencyKey = None,
+) -> CardResponse:
+    """Add one card at the end of a set, up to `cards.MAX_SET_CARDS`. `Idempotency-Key` makes a
+    retry the same card."""
+    runtime = runtime_of(request)
+    try:
+        async with runtime.database.session() as session:
+            # Before the passage is looked for: its file may have been removed since.
+            if idempotency_key:
+                added = await cards.added_card(
+                    session, principal.user_id, card_set_id, idempotency_key
+                )
+                if added is not None:
+                    return await _one_card(session, principal.user_id, added)
+            card = await cards.add_card(
+                session,
+                principal.user_id,
+                card_set_id,
+                await _new_card(session, principal.user_id, body),
+                idempotency_key=idempotency_key,
+            )
+            return await _one_card(session, principal.user_id, card)
+    except cards.CardShapeError as error:
+        raise errors.invalid_scope(str(error)) from error
+
+
+async def _one_card(session: AsyncSession, viewer_id: uuid.UUID, card: Card) -> CardResponse:
+    schedule = await session.get(CardSchedule, card.id)
+    [response] = await _card_responses(
+        session, viewer_id, [(card, schedule)], now=datetime.now(UTC)
+    )
+    return response
+
+
+class CardEdit(BaseModel):
+    """What a card says, whole. Its kind, its schedule and where it came from are not edited."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    prompt: str = Field(min_length=1, max_length=card_generation.MAX_CARD_TEXT_CHARACTERS)
+    answer: str = Field(min_length=1, max_length=card_generation.MAX_CARD_TEXT_CHARACTERS)
+    choices: list[card_generation.ChoiceText] | None = Field(
+        default=None, max_length=card_generation.MAX_CHOICES
+    )
+    explanation: str | None = Field(
+        default=None, min_length=1, max_length=card_generation.MAX_CARD_TEXT_CHARACTERS
+    )
+
+
+@router.put("/card-sets/{card_set_id}/cards/{card_id}", summary="Edit a card")
+async def edit_card(
+    request: Request,
+    principal: PrincipalDep,
+    card_set_id: uuid.UUID,
+    card_id: uuid.UUID,
+    body: CardEdit,
+) -> CardResponse:
+    """Replace what one card says. Past reviews keep the verdicts they gave (`workspace/cards`)."""
+    runtime = runtime_of(request)
+    try:
+        async with runtime.database.session() as session:
+            card = await cards.edit_card(
+                session,
+                principal.user_id,
+                card_set_id,
+                card_id,
+                prompt=body.prompt,
+                answer=body.answer,
+                choices=body.choices,
+                explanation=body.explanation,
+            )
+            return await _one_card(session, principal.user_id, card)
+    except cards.CardShapeError as error:
+        raise errors.invalid_scope(str(error)) from error
+
+
+@router.delete(
+    "/card-sets/{card_set_id}/cards/{card_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Take a card out of a set",
+)
+async def remove_card(
+    request: Request, principal: PrincipalDep, card_set_id: uuid.UUID, card_id: uuid.UUID
+) -> None:
+    """Delete one card, its schedule and the answers given to it. The last card of a set is
+    refused: that is deleting the set."""
+    runtime = runtime_of(request)
+    try:
+        async with runtime.database.session() as session:
+            await cards.remove_card(session, principal.user_id, card_set_id, card_id)
+    except cards.CardShapeError as error:
+        raise errors.invalid_scope(str(error)) from error
 
 
 class CheckRequest(BaseModel):
@@ -756,11 +1014,13 @@ async def check_card_answer(
 
 
 MAX_DUE_QUEUE: Final = 200
-"""The most due cards one read returns. A session longer than this is saved and the queue read
-again; the total says how many remain."""
+"""The most cards one review queue returns, due or missed. A session longer than this is saved and
+the queue read again; the total says how many remain."""
 
 
 class DueCardResponse(BaseModel):
+    """One card of a review across sets, with the set it comes from."""
+
     model_config = ConfigDict(frozen=True)
 
     card_set_id: uuid.UUID
@@ -799,20 +1059,57 @@ async def due_cards(
             session, principal.user_id, limit=limit, now=now, course_id=course_id
         )
         new = await cards.new_total(session, principal.user_id, course_id=course_id)
-        session.expunge_all()
-    return DueQueueResponse(
-        cards=tuple(
-            DueCardResponse(
-                card_set_id=entry.card_set.id,
-                card_set_title=entry.card_set.title,
-                card_set_kind=entry.card_set.kind,
-                card=_card_response(entry.card, entry.schedule, now=now),
-            )
-            for entry in queue
-        ),
-        total_due=total,
-        total_new=new,
+        entries = await _queue_responses(session, principal.user_id, queue, now=now)
+    return DueQueueResponse(cards=entries, total_due=total, total_new=new)
+
+
+async def _queue_responses(
+    session: AsyncSession,
+    viewer_id: uuid.UUID,
+    queue: Sequence[cards.DueCard | cards.QueuedCard],
+    *,
+    now: datetime,
+) -> tuple[DueCardResponse, ...]:
+    responses = await _card_responses(
+        session, viewer_id, [(entry.card, entry.schedule) for entry in queue], now=now
     )
+    return tuple(
+        DueCardResponse(
+            card_set_id=entry.card_set.id,
+            card_set_title=entry.card_set.title,
+            card_set_kind=entry.card_set.kind,
+            card=response,
+        )
+        for entry, response in zip(queue, responses, strict=True)
+    )
+
+
+class MissedCardsResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    cards: tuple[DueCardResponse, ...]
+    total: int
+    """How many cards were last answered wrong, however many this page holds."""
+
+
+@router.get("/card-reviews/missed", summary="Cards last answered wrong, across every set")
+async def missed_cards(
+    request: Request,
+    principal: PrincipalDep,
+    limit: Annotated[int, Query(ge=1, le=MAX_DUE_QUEUE)] = 50,
+    course_id: uuid.UUID | None = None,
+) -> MissedCardsResponse:
+    """The cards the student got wrong the last time they answered them (`cards.missed_cards`),
+    most recent first, across every set or the sets filed under `course_id`. Saved like any
+    review across sets (`POST /v1/card-reviews`); a card answered right leaves the list."""
+    runtime = runtime_of(request)
+    now = datetime.now(UTC)
+    async with runtime.database.session() as session:
+        queue, total = await cards.missed_cards(
+            session, principal.user_id, limit=limit, course_id=course_id
+        )
+        entries = await _queue_responses(session, principal.user_id, queue, now=now)
+    return MissedCardsResponse(cards=entries, total=total)
 
 
 class ExamReviewResponse(BaseModel):
@@ -848,15 +1145,7 @@ async def exam_cards(
             limit=limit,
         )
         return ExamReviewResponse(
-            cards=tuple(
-                DueCardResponse(
-                    card_set_id=card_set.id,
-                    card_set_title=card_set.title,
-                    card_set_kind=card_set.kind,
-                    card=_card_response(card, schedule, now=now),
-                )
-                for card, card_set, schedule in queue.cards
-            ),
+            cards=await _queue_responses(session, principal.user_id, queue.cards, now=now),
             coming_due=queue.coming_due,
             not_started=queue.not_started,
         )
@@ -906,24 +1195,32 @@ async def review_due_cards(
 
 
 class CardSetUpdate(BaseModel):
-    """`PATCH /v1/card-sets/{id}`: which course the set is filed under."""
+    """`PATCH /v1/card-sets/{id}`: the set's title, and which course it is filed under. A field
+    left out is left as it is."""
 
     model_config = ConfigDict(extra="forbid")
 
-    course_id: uuid.UUID | None
+    title: str = Field(default="", min_length=1, max_length=300)
+    course_id: uuid.UUID | None = None
     """The catalogue course, or `null` to file it under none."""
 
 
-@router.patch("/card-sets/{card_set_id}", summary="File a card set under a course")
+@router.patch("/card-sets/{card_set_id}", summary="Rename a card set, or file it under a course")
 async def update_card_set(
     request: Request, principal: PrincipalDep, card_set_id: uuid.UUID, body: CardSetUpdate
 ) -> CardSetResponse:
+    if not body.model_fields_set:
+        raise errors.invalid_scope("send the `title` or the `course_id` to change.")
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        await catalogue.known_course(session, body.course_id, principal.user)
-        card_set = await cards.update_set(
-            session, principal.user_id, card_set_id, course_id=body.course_id
-        )
+        card_set = await cards.get_set(session, principal.user_id, card_set_id)
+        if "title" in body.model_fields_set:
+            card_set = await cards.rename_set(session, principal.user_id, card_set_id, body.title)
+        if "course_id" in body.model_fields_set:
+            await catalogue.known_course(session, body.course_id, principal.user)
+            card_set = await cards.update_set(
+                session, principal.user_id, card_set_id, course_id=body.course_id
+            )
         return await _set_response(session, card_set)
 
 

@@ -46,7 +46,7 @@ from eulen.retention.streak import MILESTONES, current, local_day, resolve_zone
 from eulen.services.models import DailyActivity, Notification, NotificationCategory, Recap
 from eulen.services.notifications import Notifier
 from eulen.workspace.cards import ReviewedCards
-from eulen.workspace.models import CardSet, CardSetAttempt, CardSetKind
+from eulen.workspace.models import CardSet, CardSetAttempt, CardSetCreator, CardSetKind
 from tests.conftest import until_waiting_on_a_lock
 from tests.eulen.services.written import CLIENT_ORIGIN, UNSUBSCRIBE, WritingMailer, written
 
@@ -285,7 +285,12 @@ async def test_a_retried_roll_does_not_inflate_the_turn_count(
 
 async def reviewed(session: AsyncSession, user: User, *, at: datetime, total: int) -> CardSet:
     """A saved review of `total` cards at `at`."""
-    card_set = CardSet(user_id=user.id, title="Waves", kind=CardSetKind.FLASHCARDS)
+    card_set = CardSet(
+        user_id=user.id,
+        title="Waves",
+        kind=CardSetKind.FLASHCARDS,
+        created_by=CardSetCreator.USER,
+    )
     session.add(card_set)
     await session.flush()
     session.add(
