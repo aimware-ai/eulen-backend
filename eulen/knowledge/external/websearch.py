@@ -986,7 +986,16 @@ class WebSearchSource:
         self, provider: WebSearch, request: SourceRequest, meter: SearchMeter, deadline: float
     ) -> tuple[SearchResult, ...]:
         """One provider's discovery call, recorded as its vendor bills it (§32.110)."""
-        query = request.hint.strip() if request.hint else request.query
+        # The names lead, because a provider's bound cuts a long question at its end.
+        query = " ".join(
+            part
+            for part in (
+                request.place,
+                request.about,
+                (request.hint or "").strip() or request.query,
+            )
+            if part
+        )
         vendor = billed_as(provider.name)
         remaining = max(0.0, deadline - time.monotonic())
         try:

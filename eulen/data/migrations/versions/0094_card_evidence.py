@@ -1,7 +1,7 @@
 """Expand: what each card rests on, the pages a set was made from, and key-term sets
 
 Revision ID: 0094
-Revises: 0092
+Revises: 0093
 Created: 2026-12-22
 
 **`cards.explanation`** — why a card's answer is right, in a sentence or two (§16.3).
@@ -42,7 +42,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "0094"
-down_revision: str | None = "0092"
+down_revision: str | None = "0093"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

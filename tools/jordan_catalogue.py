@@ -410,14 +410,35 @@ def build(datasets: Path, logos: Path | None = None) -> dict[str, dict[str, Any]
     return files
 
 
+def _read_by_hand(path: Path) -> dict[str, Any]:
+    """What a file already holds that no dataset does: its handbook, and the marking rules checked
+    against the regulations with it. A rebuild keeps both."""
+    if not path.is_file():
+        return {}
+    held = _load(path)["universities"][0]
+    if "handbook" not in held:
+        return {}
+    return {field: held[field] for field in ("grading", "handbook") if field in held}
+
+
 def _written(entry: Mapping[str, Any]) -> str:
-    """One university's file: a course and a programme to a line, so a change reads as one."""
+    """One university's file: a course, a programme and a handbook's fact to a line, so a change
+    reads as one."""
 
     def compact(value: object) -> str:
         return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
+    def book(value: Mapping[str, Any]) -> str:
+        parts = (
+            f"  {compact(name)}:[\n" + ",\n".join(f"   {compact(item)}" for item in part) + "\n  ]"
+            if isinstance(part, list)
+            else f"  {compact(name)}:{compact(part)}"
+            for name, part in value.items()
+        )
+        return "{\n" + ",\n".join(parts) + "\n }"
+
     head = ",\n".join(
-        f" {compact(field)}:{compact(value)}"
+        f" {compact(field)}:{book(value) if field == 'handbook' else compact(value)}"
         for field, value in entry.items()
         if field not in {"courses", "programmes"}
     )
@@ -442,6 +463,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         if stale.stem not in files:
             stale.unlink()
     for slug, entry in files.items():
+        entry.update(_read_by_hand(OUTPUT / f"{slug}.json"))
         (OUTPUT / f"{slug}.json").write_text(_written(entry), encoding="utf-8", newline="\n")
     problems = catalogue.validate(catalogue.load(OUTPUT))
     for problem in problems:

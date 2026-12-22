@@ -248,7 +248,9 @@ class PaperPassageSource:
         `read_paper` found inside the top few of them.
         """
         asked = _asked(request)
-        question = request.hint.strip() if request.hint else asked
+        question = " ".join(
+            part for part in ((request.hint or "").strip() or asked, request.about) if part
+        )
         async with self._pacer.reserve(
             FIRECRAWL, timeout_seconds=request.deadline_seconds, background=request.background
         ) as decision:
