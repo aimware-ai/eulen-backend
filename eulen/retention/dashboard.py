@@ -133,8 +133,8 @@ class ThreadCard:
 class StudyDays:
     """The days the student studied in the last `STUDY_DAYS` of their own days (§17.2).
 
-    Days, not volume: a day counts when it holds a qualifying turn — the streak's own rule,
-    read from the same roll — and how many turns it held is not carried, because the widget
+    Days, not volume: a day counts by the streak's own rule, read from the same roll — and how
+    many turns or cards it held is not carried, because the widget
     shows whether a student studied, not how much.
     """
 

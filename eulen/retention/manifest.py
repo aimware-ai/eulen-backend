@@ -14,7 +14,12 @@ from typing import Final
 
 from eulen.blocks import BlockManifest, JobQueue, QueuedJob
 from eulen.retention.admin import router as admin_router
-from eulen.retention.jobs import ensure_retention_schedules, generate_weekly_recaps, record_activity
+from eulen.retention.jobs import (
+    ensure_retention_schedules,
+    generate_weekly_recaps,
+    record_activity,
+    record_card_review,
+)
 from eulen.retention.router import router as retention_router
 
 MANIFEST: Final = BlockManifest(
@@ -24,6 +29,7 @@ MANIFEST: Final = BlockManifest(
     internal_routes=(admin_router,),
     jobs=(
         QueuedJob(record_activity, JobQueue.POST_TURN),
+        QueuedJob(record_card_review, JobQueue.POST_TURN),
         QueuedJob(generate_weekly_recaps, JobQueue.SCHEDULED),
     ),
     # §17.3's weekly recap sweep, due at the coming Monday rather than immediately: a fresh
@@ -31,7 +37,7 @@ MANIFEST: Final = BlockManifest(
     schedules=(ensure_retention_schedules,),
     prompts=("eulen/retention/recap.py",),
     # Imported: the conversation models the streak counts, and the agent query interface the
-    # Dashboard and the recap read tasks through. Handed in: workspace's count of cards due,
-    # which the Dashboard shows (D3).
+    # Dashboard and the recap read tasks through. Handed in: workspace's counts of cards due,
+    # which the Dashboard shows, and of cards reviewed, which the streak counts (D3).
     needs=frozenset({"chat", "workspace"}),
 )

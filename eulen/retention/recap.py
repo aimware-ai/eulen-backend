@@ -33,7 +33,8 @@ section for a Plus student would be a heading with nothing honest under it.
 ## Model Experience
 
 **Model-visible text:** One trailing user message per generated recap, carrying the
-already-measured facts as a compact list (days studied, streak length, up to
+already-measured facts as a compact list (days studied, messages exchanged and study cards
+reviewed where there were any, streak length, up to
 `MAX_COURSES` course names, up to `MAX_TOPICS` thread titles, up to `MAX_TASK_RESULTS`
 surfaced task results) plus a
 fixed instruction to phrase them in the student's language without adding anything. No
@@ -172,6 +173,10 @@ class Facts:
     so a course is named only where they studied in it. Defaulted, so a week before courses
     existed, or one spent outside them, carries none and is phrased exactly as before."""
 
+    cards_reviewed: int = 0
+    """Cards answered in the week's saved reviews (§16.3), from the same roll as `turns`. A week
+    can be studied on cards alone (§17.2), and then this is what there is to say of it."""
+
     def as_json(self) -> dict[str, Any]:
         """The stored `facts` column — what the summary must be checkable against."""
         return {
@@ -184,6 +189,7 @@ class Facts:
             "task_results": list(self.task_results),
             "milestones": list(self.milestones),
             "courses": list(self.courses),
+            "cards_reviewed": self.cards_reviewed,
         }
 
 
@@ -205,7 +211,7 @@ async def collect(
     Monday, or is retried on Tuesday, reports the same week.
 
     **`None` is the ordinary outcome for an inactive week and is not a failure.** The
-    threshold is one qualifying day: a student who studied at all has a week worth
+    threshold is one day that counted: a student who studied at all has a week worth
     describing, and a student who did not has nothing that could be said about it without
     inventing something (§17.3).
 
@@ -243,6 +249,7 @@ async def collect(
         task_results=results,
         milestones=await milestones_reached(session, user_id, since=week_start, until=week_end),
         courses=courses,
+        cards_reviewed=sum(day.cards_reviewed for day in days),
     )
 
 
@@ -384,9 +391,12 @@ def request_messages(facts: Facts, language: Language) -> tuple[WireMessage, ...
         instruction,
         "",
         f"Days studied: {facts.days_studied} of 7",
-        f"Messages exchanged: {facts.turns}",
-        f"Current streak: {facts.streak_days} days",
     ]
+    if facts.turns:
+        lines.append(f"Messages exchanged: {facts.turns}")
+    if facts.cards_reviewed:
+        lines.append(f"Study cards reviewed: {facts.cards_reviewed}")
+    lines.append(f"Current streak: {facts.streak_days} days")
     if facts.courses:
         lines.append("Courses: " + "; ".join(facts.courses))
     if facts.topics:

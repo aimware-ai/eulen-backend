@@ -28,11 +28,10 @@ async def latest_by_course(session: AsyncSession, user_id: uuid.UUID) -> dict[uu
     """The latest instant this student added a file to, made a set in or reviewed a set of each
     course they have filed work under. One statement: the three sources unioned, grouped once."""
     acts = union_all(
-        select(LibraryItem.course_id.label("course_id"), LibraryItem.created_at.label("at")).where(
-            LibraryItem.user_id == user_id,
-            LibraryItem.course_id.is_not(None),
-            LibraryItem.deleted_at.is_(None),
-        ),
+        select(
+            func.unnest(LibraryItem.course_ids).label("course_id"),
+            LibraryItem.created_at.label("at"),
+        ).where(LibraryItem.user_id == user_id, LibraryItem.deleted_at.is_(None)),
         select(CardSet.course_id, CardSet.created_at).where(
             CardSet.user_id == user_id,
             CardSet.course_id.is_not(None),

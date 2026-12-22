@@ -153,6 +153,7 @@ from eulen.services.mail import build_mailer
 from eulen.services.notifications import UnsubscribeLinks, build_notifier
 from eulen.workspace.account_rows import WorkspaceAccountRows
 from eulen.workspace.card_generation import TaskCards
+from eulen.workspace.cards import ReviewedCards
 from eulen.workspace.chat_reads import ChatReads
 from eulen.workspace.indexing import LibraryIndexer
 from eulen.workspace.ingestion import LibraryIngestor, LibraryStore
@@ -928,7 +929,7 @@ async def on_startup(
         diagram_max_characters=settings.diagram_max_characters,
     )
 
-    # §17's two jobs. The notifier is built from the same three collaborators the `api`
+    # §17's jobs. The notifier is built from the same three collaborators the `api`
     # process gives it — a notification that reached the stream from one process and the
     # mailer from another would be two half-deliveries (`services/notifications.py`).
     ctx[CONTEXT_RETENTION] = RetentionJobs(
@@ -938,6 +939,8 @@ async def on_startup(
         # triggering turn, so it goes through `MeteredInference.platform` on the same
         # metered layer everything else uses (§0.3).
         metered=inference.metered,
+        # `workspace`'s count, which `retention` may not import (D3(a)).
+        cards=ReviewedCards(),
         # Inside the ceiling `worker_functions` cuts the sweep off at, so a page hands its
         # unfinished students on before its job could be cancelled.
         page_budget=page_budget(admitted_work_ceiling(settings)),

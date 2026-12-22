@@ -27,7 +27,7 @@ from eulen.chat.models import MessageRole, Thread
 from eulen.workspace.models import CardAttempt, CardSchedule, CardSet, CardSetAttempt
 from eulen.workspace.runtime import WorkspaceRuntime
 from tests.conftest import StubIdentityProvider, bearer, catalogue_course
-from tests.eulen.agent.conftest import Provider, answer, signed_in_fresh
+from tests.eulen.agent.conftest import Provider, RecordingQueue, answer, signed_in_fresh
 
 Subscribe = Callable[..., Awaitable[Subscription]]
 
@@ -954,3 +954,28 @@ async def test_an_idle_student_is_told_generation_is_not_theirs_as_capabilities_
     assert refused.status_code == status.HTTP_403_FORBIDDEN, refused.text
     assert refused.json()["error"]["code"] == "not_entitled"
     assert answering.bodies("agent_task") == []
+
+
+async def test_every_saved_review_is_handed_to_the_streak_once_at_its_own_instant(
+    api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime, queue: RecordingQueue
+) -> None:
+    """§32.135: a review of one set and one across sets each queue one count; a refused one none."""
+    made = [await _set(api, _flashcards(1), title=title) for title in ("Waves", "Optics")]
+    first, cards = made[0][0], [card for _, [card] in made]
+
+    one = await _review(api, first, [{"card_id": cards[0], "correct": True}], scope="cards")
+    across = await api.post(
+        "/v1/card-reviews",
+        json={"results": [{"card_id": card, "correct": False} for card in cards]},
+        headers=bearer(TOKEN),
+    )
+    refused = await _review(api, first, [{"card_id": cards[1], "correct": True}], scope="cards")
+
+    assert one.status_code == across.status_code == status.HTTP_201_CREATED
+    assert refused.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    counted = [arguments for name, arguments in queue.jobs if name == "record_card_review"]
+    assert [user for user, _ in counted] == [str(student)] * 2
+    assert [datetime.fromisoformat(at) for _, at in counted] == [
+        datetime.fromisoformat(one.json()["created_at"]),
+        datetime.fromisoformat(across.json()["attempts"][0]["created_at"]),
+    ]

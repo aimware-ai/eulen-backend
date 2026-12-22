@@ -266,13 +266,13 @@ async def test_the_book_library_rung_is_still_excluded_by_an_object_scope(
 
 
 async def _filed(
-    session: AsyncSession, owner: uuid.UUID, course: uuid.UUID | None, title: str
+    session: AsyncSession, owner: uuid.UUID, courses: list[uuid.UUID], title: str
 ) -> None:
-    """An upload, and its Library item filed under `course` (the item has its document's id)."""
+    """An upload, and its Library item filed under `courses` (the item has its document's id)."""
     document = await _document(session, kind=DocumentKind.USER_UPLOAD, owner=owner, title=title)
     session.add(
         LibraryItem(
-            id=document, user_id=owner, kind=LibraryItemKind.UPLOAD, title=title, course_id=course
+            id=document, user_id=owner, kind=LibraryItemKind.UPLOAD, title=title, course_ids=courses
         )
     )
     await session.flush()
@@ -284,15 +284,19 @@ async def test_a_course_turn_reads_only_the_students_files_filed_under_it(
     course = await catalogue_course(database)
     async with database.session() as session:
         owner = await _user(session)
-        await _filed(session, owner, course, "Filed notes")
-        await _filed(session, owner, None, "Loose notes")
+        await _filed(session, owner, [course], "Filed notes")
+        await _filed(session, owner, [uuid.uuid4(), course], "Shared notes")
+        await _filed(session, owner, [], "Loose notes")
 
     outcome = await _rung(database, owned=True).search(
         _request(user_id=owner, scope=Scope(kind=ScopeKind.COURSE, ids=(course,)))
     )
 
     assert outcome.state is CapabilityState.OK
-    assert {passage.document_title for passage in outcome.passages} == {"Filed notes"}
+    assert {passage.document_title for passage in outcome.passages} == {
+        "Filed notes",
+        "Shared notes",
+    }
 
 
 async def test_a_course_with_nothing_filed_is_empty_for_the_students_own_rung(
@@ -301,7 +305,7 @@ async def test_a_course_with_nothing_filed_is_empty_for_the_students_own_rung(
     course = await catalogue_course(database)
     async with database.session() as session:
         owner = await _user(session)
-        await _filed(session, owner, None, "Loose notes")
+        await _filed(session, owner, [], "Loose notes")
 
     outcome = await _rung(database, owned=True).search(
         _request(user_id=owner, scope=Scope(kind=ScopeKind.COURSE, ids=(course,)))

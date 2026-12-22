@@ -331,7 +331,7 @@ OUT_OF_SCOPE: Final[dict[str, str]] = {
     "courses": (
         "Reference data: the course catalogue, with no account in it. Which course each of the "
         "account's files, card sets, conversations and tasks belongs to is in those rows' own "
-        "`course_id`."
+        "`course_id`, or `course_ids` for files."
     ),
     "programme_courses": "Reference data: each programme's study plan, with no account in it.",
     "catalogue_imports": "Which release of the course catalogue is loaded, with no account in it.",

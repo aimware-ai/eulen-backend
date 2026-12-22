@@ -38,7 +38,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Final
 
-from sqlalchemy import ColumnElement, column, or_, select, table
+from sqlalchemy import ARRAY, ColumnElement, Uuid, column, or_, select, table
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.credits import CreditService
@@ -541,7 +541,7 @@ _LIBRARY_ITEMS = table(
     "library_items",
     column("id"),
     column("user_id"),
-    column("course_id"),
+    column("course_ids", ARRAY(Uuid)),
     column("deleted_at"),
     column("bookmarked_document_id"),
 )
@@ -564,7 +564,7 @@ async def _filed_under(
     items = await session.execute(
         select(_LIBRARY_ITEMS.c.id, _LIBRARY_ITEMS.c.bookmarked_document_id).where(
             _LIBRARY_ITEMS.c.user_id == user_id,
-            _LIBRARY_ITEMS.c.course_id == course_id,
+            _LIBRARY_ITEMS.c.course_ids.any(course_id),
             _LIBRARY_ITEMS.c.deleted_at.is_(None),
         )
     )

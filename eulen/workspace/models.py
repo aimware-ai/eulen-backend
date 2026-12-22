@@ -150,16 +150,6 @@ class LibraryItem(Base, UserScopedMixin):
     __table_args__ = (
         ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_library_items_user_id_users"),
         ForeignKeyConstraint(
-            ["course_id"], ["courses.id"], name="fk_library_items_course_id_courses"
-        ),
-        # A course page's listing of one student's library items (`course_id`).
-        Index(
-            "ix_library_items_user_id_course_id",
-            "user_id",
-            "course_id",
-            postgresql_where=sql_text(COURSE_LINKED),
-        ),
-        ForeignKeyConstraint(
             ["bookmarked_document_id"],
             ["corpus_documents.id"],
             name="fk_library_items_bookmarked_document_id_corpus_documents",
@@ -220,10 +210,14 @@ class LibraryItem(Base, UserScopedMixin):
     note: Mapped[str | None] = mapped_column(default=None)
     """A student's own annotation on why they saved this. Never model-visible."""
 
-    course_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
-    """The catalogue course this belongs to (`accounts.models.Course`), or null. Set by the
-    student, from a course's page or a picker; it changes what a course page lists and, for a
-    conversation, what its turns are about. Never anyone else's to read."""
+    course_ids: Mapped[list[uuid.UUID]] = mapped_column(
+        ARRAY(PG_UUID(as_uuid=True)), server_default=sql_text("'{}'"), nullable=False
+    )
+    """The catalogue courses this is filed under (`accounts.models.Course`), each once, in the
+    order the student added them; empty for none (§32.135). A course page lists the item where its
+    course is among them. An array, as `tags` is, rather than a join table: it is only ever read
+    with its item, and a course is never deleted, only withdrawn, so no entry can come to name
+    nothing. Changed one course at a time (`library.add_course`, `library.take_out_of_course`)."""
 
     source_document_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     source_chunk_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
