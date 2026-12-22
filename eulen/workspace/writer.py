@@ -340,9 +340,7 @@ async def document_from_answer(
         user.id,
         kind=EditorKind.DOC,
         title=title[:TITLE_MAX_CHARACTERS],
-        content=writer_content.serialise(
-            editable(content, diagram_max_characters=diagram_max_characters)
-        ),
+        content=editable(content, diagram_max_characters=diagram_max_characters),
         diagram_max_characters=diagram_max_characters,
         max_content_bytes=max_content_bytes,
     )
