@@ -837,6 +837,23 @@ class DueCards:
         return await due_by_course(session, user_id, now=now)
 
 
+class ReviewedCards:
+    """`retention.streak.ReviewedCards`, as `workspace` fills it (§17.2, D3(a)): the cards a
+    student answered in reviews saved in a window, across every one of their sets."""
+
+    async def between(
+        self, session: AsyncSession, user_id: uuid.UUID, *, since: datetime, until: datetime
+    ) -> int:
+        answered = await session.scalar(
+            select(func.sum(CardSetAttempt.total)).where(
+                CardSetAttempt.user_id == user_id,
+                CardSetAttempt.created_at >= since,
+                CardSetAttempt.created_at < until,
+            )
+        )
+        return int(answered or 0)
+
+
 async def due_queue(
     session: AsyncSession,
     owner_user_id: uuid.UUID,
@@ -1064,6 +1081,7 @@ __all__ = [
     "DueCards",
     "DuplicateSetError",
     "ExamQueue",
+    "ReviewedCards",
     "SetStatus",
     "Source",
     "Submitted",

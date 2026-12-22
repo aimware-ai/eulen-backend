@@ -148,6 +148,8 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/library/items/upload",
         "/v1/library/items/{item_id}",
         "/v1/library/items/{item_id}/references",
+        # §32.135 — an item put in one more course, or taken out of one.
+        "/v1/library/items/{item_id}/courses/{course_id}",
         "/v1/library/items/bookmark",
         "/v1/library/items/pin",
         # §16.1 — a removed item's undo, and the tags the Library's items carry.

@@ -896,7 +896,8 @@ applied to the whole notification system, not just streak copy.
 
 Per the founder's decision: a real, usage-grounded streak. Definition,
 `[BEST-JUDGMENT]`: counts consecutive days with at least one substantive study
-interaction (a message sent and answered — not app opens, not idle sessions).
+interaction (a message sent and answered, or a card review saved — the founder's
+decision of 2026-12-22 — not app opens, not idle sessions).
 Surfaced on the Dashboard (§4.4) and in occasional, genuine notifications (§9.6),
 always in first-person, identity-affirming language per `EULEN_VOICE.md` §4.6's
 worked example ("12 days in a row. You've kept this up through two exams now.")

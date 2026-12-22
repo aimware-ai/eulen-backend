@@ -45,7 +45,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
-from sqlalchemy import column, or_, select, table
+from sqlalchemy import ARRAY, Uuid, column, or_, select, table
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import Course
@@ -184,12 +184,12 @@ _LIBRARY_ITEMS = table(
     "library_items",
     column("id"),
     column("user_id"),
-    column("course_id"),
+    column("course_ids", ARRAY(Uuid)),
     column("bookmarked_document_id"),
 )
 """`library_items`, referenced **by name rather than by import**, as `lifecycle.py` references
 `message_citations`: `workspace` depends on `knowledge`, and the retrieval path must not invert
-that. Only the columns that resolve a scope identifier to a document, and to its course."""
+that. Only the columns that resolve a scope identifier to a document, and to its courses."""
 
 _ATTACHMENTS = table("attachments", column("id"), column("owner_user_id"))
 """`attachments`, referenced by name for the same reason: `chat` depends on `knowledge`. Only the
@@ -217,19 +217,19 @@ async def course_filed_under(
 ) -> uuid.UUID | None:
     """The one course every Library item in `scope` is filed under, or `None`.
 
-    What a conversation opened from an item is about (`chat.conductor`). `None` where any item is
-    filed nowhere or two disagree: then the scope says nothing about a course.
+    What a conversation opened from an item is about (`chat.conductor`). `None` where they share no
+    course, or share several (§32.135): then the scope does not say which course is meant.
     """
     if scope is None or scope.kind is not ScopeKind.LIBRARY_ITEM:
         return None
     found = await session.execute(
-        select(_LIBRARY_ITEMS.c.id, _LIBRARY_ITEMS.c.course_id).where(
+        select(_LIBRARY_ITEMS.c.id, _LIBRARY_ITEMS.c.course_ids).where(
             _LIBRARY_ITEMS.c.id.in_(scope.ids), _LIBRARY_ITEMS.c.user_id == user_id
         )
     )
-    filed = {row.id: row.course_id for row in found}
-    courses = {filed.get(identifier) for identifier in scope.ids}
-    return courses.pop() if len(courses) == 1 else None
+    filed = {row.id: set(row.course_ids) for row in found}
+    shared = set.intersection(*(filed.get(identifier, set()) for identifier in scope.ids))
+    return shared.pop() if len(shared) == 1 else None
 
 
 async def unavailable_scope_ids(

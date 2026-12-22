@@ -1060,7 +1060,9 @@ async def _filed(
     item = await _upload(workspace, owner, page_count=page_count)
     async with workspace.database.session() as session:
         await session.execute(
-            update(LibraryItem).where(LibraryItem.id == item).values(course_id=course)
+            update(LibraryItem)
+            .where(LibraryItem.id == item)
+            .values(course_ids=[] if course is None else [course])
         )
     await _put(api, _position_path("library_item", item), page, read_at, token=token)
     return item

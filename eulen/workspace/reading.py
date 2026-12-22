@@ -106,7 +106,7 @@ async def in_course(
         .join(CorpusDocument, CorpusDocument.id == LibraryItem.id)
         .where(
             ReadingPosition.user_id == viewer_id,
-            LibraryItem.course_id == course_id,
+            LibraryItem.course_ids.contains([course_id]),
             or_(LibraryItem.page_count.is_(None), ReadingPosition.page < LibraryItem.page_count),
             *library.openable_upload(viewer_id),
         )

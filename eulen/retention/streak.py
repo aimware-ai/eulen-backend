@@ -1,9 +1,10 @@
 """§17.2's streak: consecutive days with a real study interaction, in the student's own day.
 
-**A message sent and answered. Not app opens, not idle sessions.** That is the whole
-definition, and it is why the roll is written from a *completed* generation rather than
-from a request arriving: a turn that was refused, failed or cancelled is not a study
-interaction, and counting it would inflate a number a student is shown.
+**A message sent and answered, or a card review saved** (founder decision, 2026-12-22, §32.135).
+**Not app opens, not idle sessions.** That is the whole definition, and it is why the roll is
+written from a *completed* generation or a *stored* review rather than from a request arriving: a
+turn that was refused, failed or cancelled is not a study interaction, and neither is opening a
+deck, and counting either would inflate a number a student is shown.
 
 **The day boundary is the student's, not UTC's.** §17.2 is explicit that "a day boundary
 computed in UTC would break a streak for a student studying at 1am local time, which
@@ -41,7 +42,7 @@ import logging
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
-from typing import Final
+from typing import Final, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import func, select
@@ -114,7 +115,7 @@ class Streak:
     broken."""
 
     last_active_day: date | None
-    """The most recent day with a qualifying turn, or `None` for an account that has
+    """The most recent day with a qualifying turn or review, or `None` for an account that has
     never had one. What lets a client say "you last studied on Thursday" instead of
     nothing."""
 
@@ -206,6 +207,62 @@ async def record_turn(
     return row
 
 
+class ReviewedCards(Protocol):
+    """How many cards a student answered in saved reviews, in `workspace`'s words (§16.3).
+
+    `workspace` owns the reviews and sits beside `retention` in the layer contract, so this module
+    states the read rather than importing the block, as `dashboard.DueCards` does:
+    `workspace.cards.ReviewedCards` satisfies it, and `eulen/worker.py` hands one to these jobs.
+    """
+
+    async def between(
+        self, session: AsyncSession, user_id: uuid.UUID, *, since: datetime, until: datetime
+    ) -> int:
+        """Cards answered in reviews saved at or after `since` and before `until`."""
+        ...
+
+
+async def record_reviews(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    cards: ReviewedCards,
+    *,
+    at: datetime,
+    timezone_name: str | None,
+) -> DailyActivity | None:
+    """Roll the student's local day forward to the cards they reviewed on it (§17.2).
+
+    `record_turn`'s counterpart, and idempotent the same way: it counts the day's reviews rather
+    than adding to them. It never lowers the count, because deleting a set deletes its reviews and
+    not the studying: a day that counted keeps counting what it held. Returns `None`, writing
+    nothing, where the day holds no review.
+
+    Does not commit; the caller owns the transaction.
+    """
+    zone = resolve_zone(timezone_name)
+    day = local_day(at, zone)
+    start = datetime.combine(day, time.min, tzinfo=zone)
+    reviewed = await cards.between(session, user_id, since=start, until=start + timedelta(days=1))
+    if reviewed == 0:
+        return None
+
+    statement = (
+        pg_insert(DailyActivity)
+        .values(user_id=user_id, local_day=day, cards_reviewed=reviewed, timezone=timezone_name)
+        .on_conflict_do_update(
+            index_elements=["user_id", "local_day"],
+            set_={
+                "cards_reviewed": func.greatest(DailyActivity.cards_reviewed, reviewed),
+                "timezone": timezone_name,
+            },
+        )
+        .returning(DailyActivity)
+    )
+    row = (await session.execute(statement)).scalars().one()
+    await session.flush()
+    return row
+
+
 async def current(
     session: AsyncSession, user_id: uuid.UUID, *, at: datetime, timezone_name: str | None
 ) -> Streak:
@@ -218,8 +275,8 @@ async def as_of(session: AsyncSession, user_id: uuid.UUID, *, day: date) -> Stre
     """The student's streak as it stood on their own calendar day `day` (§17.2).
 
     Counted backwards from `day`, which is already the student's own date — the roll stores
-    local days (`record_turn`), so no timezone is needed to read one. **`day` not yet having a
-    qualifying turn does not break the streak** — the day is not over — so a streak that
+    local days (`record_turn`), so no timezone is needed to read one. **`day` not yet having
+    counted does not break the streak** — the day is not over — so a streak that
     ended the day before is still live, and one that ended earlier is not. **Nothing after
     `day` is read**, so a past day's streak is what it was then, whatever the student has done
     since: the weekly recap describes its week as of the week's last day (`recap.collect`),
@@ -326,6 +383,7 @@ async def active_days(
 __all__ = [
     "MAX_STREAK_LOOKBACK",
     "MILESTONES",
+    "ReviewedCards",
     "Streak",
     "active_days",
     "as_of",
@@ -334,6 +392,7 @@ __all__ = [
     "milestone_reached",
     "milestones_reached",
     "qualifying_turns",
+    "record_reviews",
     "record_turn",
     "resolve_zone",
 ]

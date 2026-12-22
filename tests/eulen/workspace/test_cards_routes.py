@@ -1308,7 +1308,7 @@ async def test_a_set_made_from_a_filed_item_is_filed_with_it_unless_the_request_
                 user_id=owner,
                 kind=LibraryItemKind.UPLOAD,
                 title="Waves",
-                course_id=course_id,
+                course_ids=[course_id],
             )
         )
         item_id = document.id

@@ -165,8 +165,8 @@ class LibraryItemResponse(BaseModel):
     title: str
     tags: tuple[str, ...]
     note: str | None = None
-    course_id: uuid.UUID | None = None
-    """The catalogue course the student filed the item under, or null."""
+    course_ids: tuple[uuid.UUID, ...] = ()
+    """The catalogue courses the student filed the item under, in the order they were added."""
     created_at: datetime
     ingest_status: str | None = None
     error_reason: str | None = None
@@ -209,7 +209,7 @@ def _response(
         title=item.title,
         tags=tuple(item.tags),
         note=item.note,
-        course_id=item.course_id,
+        course_ids=tuple(item.course_ids),
         created_at=item.created_at,
         ingest_status=item.ingest_status.value if item.ingest_status is not None else None,
         error_reason=item.error_reason,
@@ -384,7 +384,8 @@ class UploadRequest(BaseModel):
     sha256: str = Field(pattern=_DIGEST_PATTERN)
     tags: tuple[Tag, ...] = Field(default=(), max_length=MAX_TAGS)
     course_id: uuid.UUID | None = None
-    """The catalogue course the file is uploaded into — a course page's upload — or null."""
+    """The catalogue course a new file is uploaded into — a course page's upload — or null. A file
+    already in the Library is answered as it is (`existing`), its courses unchanged."""
 
 
 @router.post(
@@ -480,7 +481,7 @@ async def create_upload(
                     kind=LibraryItemKind.UPLOAD,
                     title=body.filename.strip()[:MAX_TITLE_CHARACTERS] or "Untitled upload",
                     tags=list(body.tags),
-                    course_id=body.course_id,
+                    course_ids=[] if body.course_id is None else [body.course_id],
                     mime=entry.mime,
                     bytes=body.bytes,
                     sha256=digest,
@@ -716,9 +717,6 @@ class LibraryItemUpdate(BaseModel):
     tags: tuple[Tag, ...] | None = Field(default=None, max_length=MAX_TAGS)
     title: Title | None = None
     note: Note | None = None
-    course_id: uuid.UUID | None = None
-    """The catalogue course to file the item under; `null` takes it out of any, and an absent
-    field leaves it where it is."""
 
 
 @router.patch("/library/items/{item_id}", summary="Edit a Library item's title, tags or note")
@@ -727,9 +725,6 @@ async def update_library_item(
 ) -> LibraryItemResponse:
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        moving = "course_id" in body.model_fields_set
-        if moving:
-            await catalogue.known_course(session, body.course_id, principal.user)
         item = await library.update(
             session,
             principal.user_id,
@@ -737,8 +732,41 @@ async def update_library_item(
             tags=body.tags,
             title=body.title,
             note=body.note if "note" in body.model_fields_set else library.UNCHANGED,
-            course_id=body.course_id if moving else library.UNCHANGED,
         )
+        details = await _detailed(session, item)
+        session.expunge_all()
+    return _response(item, details)
+
+
+@router.put(
+    "/library/items/{item_id}/courses/{course_id}", summary="File a Library item under a course"
+)
+async def add_library_item_to_course(
+    request: Request, principal: PrincipalDep, item_id: uuid.UUID, course_id: uuid.UUID
+) -> LibraryItemResponse:
+    """Add the item to a course, beside any it is already in (§32.135). Repeating it changes
+    nothing. A course the catalogue does not hold is a `422`, as in every other filing."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        await catalogue.known_course(session, course_id, principal.user)
+        item = await library.add_course(session, principal.user_id, item_id, course_id)
+        details = await _detailed(session, item)
+        session.expunge_all()
+    return _response(item, details)
+
+
+@router.delete(
+    "/library/items/{item_id}/courses/{course_id}", summary="Take a Library item out of a course"
+)
+async def take_library_item_out_of_course(
+    request: Request, principal: PrincipalDep, item_id: uuid.UUID, course_id: uuid.UUID
+) -> LibraryItemResponse:
+    """Take the item out of one course. It stays in the Library and in its other courses, and
+    repeating it changes nothing. Any account may, whatever its role now: a role changed since must
+    not leave an item stuck where it was filed."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        item = await library.take_out_of_course(session, principal.user_id, item_id, course_id)
         details = await _detailed(session, item)
         session.expunge_all()
     return _response(item, details)

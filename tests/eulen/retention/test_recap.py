@@ -514,6 +514,50 @@ def test_the_request_names_the_weeks_courses_when_there_are_some() -> None:
     assert "Courses: Data Structures; Wave Mechanics" in message.content
 
 
+def test_a_week_studied_on_cards_alone_says_so_and_mentions_no_messages() -> None:
+    """§32.135: a week of card reviews is worth a recap, and "0 messages" is not what it was."""
+    facts = recaps.Facts(
+        week_start=WEEK_START,
+        week_end=WEEK_END,
+        days_studied=3,
+        turns=0,
+        streak_days=3,
+        topics=(),
+        task_results=(),
+        milestones=(3,),
+        cards_reviewed=48,
+    )
+
+    [message] = recaps.request_messages(facts, Language.EN)
+
+    assert "Study cards reviewed: 48" in message.content
+    assert "Messages exchanged" not in message.content
+    assert facts.as_json()["cards_reviewed"] == 48
+
+
+async def test_the_weeks_reviewed_cards_are_the_sum_of_its_days(session: AsyncSession) -> None:
+    user = await account(session)
+    for offset in (0, 2):
+        session.add(
+            DailyActivity(
+                user_id=user.id, local_day=WEEK_START + timedelta(days=offset), cards_reviewed=10
+            )
+        )
+    await session.flush()
+
+    facts = await recaps.collect(
+        session,
+        user.id,
+        week_start=WEEK_START,
+        week_end=WEEK_END,
+        include_tasks=False,
+        language=Language.EN,
+    )
+
+    assert facts is not None
+    assert (facts.days_studied, facts.turns, facts.cards_reviewed) == (2, 0, 20)
+
+
 def test_the_instruction_exists_in_both_languages() -> None:
     """§22.1: there is no way to declare a user-visible string here while writing only one
     language of it."""

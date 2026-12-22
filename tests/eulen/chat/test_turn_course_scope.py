@@ -194,7 +194,7 @@ async def test_a_conversation_opened_from_a_filed_item_is_about_its_course(
     item = await _upload(runtime.database, uuid.UUID(student))
     async with runtime.database.session() as session:
         await session.execute(
-            update(LibraryItem).where(LibraryItem.id == item).values(course_id=course_id)
+            update(LibraryItem).where(LibraryItem.id == item).values(course_ids=[course_id])
         )
     from_item = {"kind": "library_item", "ids": [str(item)]}
     opened, under_way = await _thread(api), await _thread(api)
@@ -212,3 +212,32 @@ async def test_a_conversation_opened_from_a_filed_item_is_about_its_course(
     assert filed == course_id
     assert left is None
     assert _escaped(ABOUT) in recorder.streamed()[0]
+
+
+async def test_a_conversation_opened_from_files_is_about_the_one_course_they_share(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str
+) -> None:
+    """§32.135: a file in two courses says neither; beside a file in one of them, it says that."""
+    runtime = install(api_app, _Recorder())
+    waves = await catalogue_course(runtime.database)
+    optics = await catalogue_course(runtime.database, name_en="Optics", code="OPT 1")
+    both = await _upload(runtime.database, uuid.UUID(student))
+    one = await _upload(runtime.database, uuid.UUID(student))
+    async with runtime.database.session() as session:
+        for item, courses in ((both, [waves, optics]), (one, [optics])):
+            await session.execute(
+                update(LibraryItem).where(LibraryItem.id == item).values(course_ids=courses)
+            )
+    unclear, shared = await _thread(api), await _thread(api)
+
+    await _post(api, unclear, {"kind": "library_item", "ids": [str(both)]})
+    await _post(api, shared, {"kind": "library_item", "ids": [str(both), str(one)]})
+
+    async with runtime.database.session() as session:
+        filed = {
+            thread.id: thread.course_id
+            for thread in await session.scalars(
+                select(Thread).where(Thread.id.in_([uuid.UUID(unclear), uuid.UUID(shared)]))
+            )
+        }
+    assert filed == {uuid.UUID(unclear): None, uuid.UUID(shared): optics}

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
@@ -16,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.accounts import catalogue, errors, exams
 from eulen.accounts.dependencies import ConsumingPrincipalDep, PrincipalDep
 from eulen.data.base import shown, unknown_label
+from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.inference.audience import audience_of
 from eulen.services import pagination
 from eulen.services import skills as skill_library
@@ -35,7 +37,12 @@ from eulen.workspace.models import (
 )
 from eulen.workspace.runtime import WorkspaceRuntime, runtime_of
 
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/v1", tags=["cards"])
+
+RECORD_CARD_REVIEW_JOB: Final = "record_card_review"
+"""`retention.jobs.record_card_review`, by name: `workspace` may not import the block beside it."""
 
 
 class CardRequest(BaseModel):
@@ -367,7 +374,7 @@ async def generate_card_set(
                         session, principal.user_id, item.bookmarked_document_id or item.id
                     )
                     title = title or item.title
-                    filed_under = item.course_id
+                    filed_under = library.sole_course(item)
                     source = cards.Source(kind=CardSetSourceKind.LIBRARY_ITEM, id=item.id)
                 else:
                     text, thread = await card_generation.message_text(
@@ -547,6 +554,28 @@ def _attempt_response(attempt: CardSetAttempt, results: Sequence[CardAttempt]) -
     )
 
 
+async def _count_towards_streak(
+    runtime: WorkspaceRuntime, user_id: uuid.UUID, attempt: CardSetAttempt
+) -> None:
+    """Have the saved review counted as study on its day (§17.2, §32.135), off the request.
+
+    By job name, because `retention` owns the streak and this block may not import it. The review
+    is already saved, so an unreachable queue is logged and not an error; the next review that
+    day counts the whole day, this one included."""
+    if runtime.queue is None or runtime.queue_of is None:
+        logger.warning("No job queue is reachable; the review is not counted towards the streak")
+        return
+    try:
+        await runtime.queue.enqueue_job(
+            RECORD_CARD_REVIEW_JOB,
+            str(user_id),
+            attempt.created_at.isoformat(),
+            _queue_name=runtime.queue_of(RECORD_CARD_REVIEW_JOB),
+        )
+    except BROKER_UNAVAILABLE:
+        logger.warning("The review could not be counted towards the streak", exc_info=True)
+
+
 @router.post(
     "/card-sets/{card_set_id}/attempts",
     status_code=status.HTTP_201_CREATED,
@@ -590,6 +619,7 @@ async def review_card_set(
             session.expunge_all()
     except cards.AttemptError as error:
         raise errors.invalid_scope(str(error)) from error
+    await _count_towards_streak(runtime, principal.user_id, attempt)
     return _attempt_response(attempt, results)
 
 
@@ -868,6 +898,8 @@ async def review_due_cards(
             session.expunge_all()
     except cards.AttemptError as error:
         raise errors.invalid_scope(str(error)) from error
+    # One saved review, so one instant: every attempt in it was written in one transaction.
+    await _count_towards_streak(runtime, principal.user_id, recorded[0][0])
     return CrossSetReviewResponse(
         attempts=tuple(_attempt_response(attempt, results) for attempt, results in recorded)
     )

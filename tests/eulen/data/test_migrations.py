@@ -65,7 +65,7 @@ from tests.conftest import (
 _CORPUS_DOCUMENTS = cast("Table", CorpusDocument.__table__)
 """The table, for the Core inserts that stage an old schema without asking for today's columns."""
 _LIBRARY_ITEMS = cast("Table", LibraryItem.__table__)
-"""The same for `library_items`, which gained `course_id` (0089) after the revisions staged here."""
+"""The same for `library_items`, which gained courses (0089, 0095) after those staged here."""
 
 
 def _old_schema_user(connection: Connection) -> SimpleNamespace:

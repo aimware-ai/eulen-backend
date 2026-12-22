@@ -7,6 +7,7 @@ catalogue does not hold; `null` takes the thing out of any course.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -17,6 +18,7 @@ from fastapi import status
 
 from eulen.accounts.models import Role
 from eulen.data.objects import StoragePrefix, content_addressed_key
+from eulen.workspace import library
 from eulen.workspace.models import LibraryIngestStatus, LibraryItem, LibraryItemKind
 from eulen.workspace.runtime import WorkspaceRuntime
 from tests.conftest import StubIdentityProvider, bearer, become, catalogue_course
@@ -163,14 +165,12 @@ async def test_a_courses_review_queue_holds_only_its_own_sets_cards(
     assert everything.json()["total_due"] == 4
 
 
-async def test_a_library_item_is_filed_under_a_course_and_listed_by_it(
-    api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime
-) -> None:
-    course = await catalogue_course(workspace.database)
+async def _file(workspace: WorkspaceRuntime, owner: uuid.UUID) -> str:
+    """A ready file in the student's Library, in no course."""
+    digest = uuid.uuid4().hex * 2
     async with workspace.database.session() as session:
-        digest = uuid.uuid4().hex * 2
         item = LibraryItem(
-            user_id=student,
+            user_id=owner,
             kind=LibraryItemKind.UPLOAD,
             title="lecture-03.pdf",
             tags=[],
@@ -182,26 +182,119 @@ async def test_a_library_item_is_filed_under_a_course_and_listed_by_it(
         )
         session.add(item)
         await session.flush()
-        item_id = item.id
+        return str(item.id)
 
-    filed = await api.patch(
-        f"/v1/library/items/{item_id}", json={"course_id": str(course)}, headers=bearer(TOKEN)
-    )
-    assert filed.status_code == status.HTTP_200_OK, filed.text
-    assert filed.json()["course_id"] == str(course)
+
+async def _files_in(api: httpx2.AsyncClient, course: uuid.UUID) -> list[str]:
     listed = await api.get(
         "/v1/library/items", params={"course_id": str(course)}, headers=bearer(TOKEN)
     )
-    assert [entry["id"] for entry in listed.json()] == [str(item_id)]
+    assert listed.status_code == status.HTTP_200_OK, listed.text
+    return [entry["id"] for entry in listed.json()]
 
-    cleared = await api.patch(
-        f"/v1/library/items/{item_id}", json={"course_id": None}, headers=bearer(TOKEN)
+
+async def test_a_file_is_in_several_courses_and_leaves_one_at_a_time(
+    api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime
+) -> None:
+    """§32.135: adding a course keeps the others, each course lists the file, repeating either
+    call changes nothing, and taking it out of one leaves the rest and the Library."""
+    waves = await catalogue_course(workspace.database)
+    optics = await catalogue_course(workspace.database, name_en="Optics", code="OPT 1")
+    item = await _file(workspace, student)
+    path = f"/v1/library/items/{item}/courses"
+
+    for course, held in ((waves, [waves]), (optics, [waves, optics]), (waves, [waves, optics])):
+        filed = await api.put(f"{path}/{course}", headers=bearer(TOKEN))
+        assert filed.status_code == status.HTTP_200_OK, filed.text
+        assert filed.json()["course_ids"] == [str(each) for each in held]
+    assert await _files_in(api, waves) == await _files_in(api, optics) == [item]
+
+    for _ in range(2):
+        left = await api.delete(f"{path}/{waves}", headers=bearer(TOKEN))
+        assert left.status_code == status.HTTP_200_OK, left.text
+        assert left.json()["course_ids"] == [str(optics)]
+    assert await _files_in(api, waves) == []
+    assert await _files_in(api, optics) == [item]
+    kept = await api.get(f"/v1/library/items/{item}", headers=bearer(TOKEN))
+    assert kept.json()["course_ids"] == [str(optics)]
+
+
+async def test_courses_added_at_once_are_all_kept(
+    api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime
+) -> None:
+    """Two windows filing one file under different courses: neither undoes the other."""
+    courses = [
+        await catalogue_course(workspace.database, name_en=f"Course {n}", code=f"C {n}")
+        for n in range(4)
+    ]
+    item = await _file(workspace, student)
+
+    answered = await asyncio.gather(
+        *(
+            api.put(f"/v1/library/items/{item}/courses/{course}", headers=bearer(TOKEN))
+            for course in courses
+        )
     )
-    assert cleared.json()["course_id"] is None
-    listed = await api.get(
-        "/v1/library/items", params={"course_id": str(course)}, headers=bearer(TOKEN)
-    )
-    assert listed.json() == []
+
+    assert {response.status_code for response in answered} == {status.HTTP_200_OK}
+    held = (await api.get(f"/v1/library/items/{item}", headers=bearer(TOKEN))).json()["course_ids"]
+    assert sorted(held) == sorted(str(course) for course in courses)
+
+
+async def test_a_file_is_filed_only_by_its_owner_in_a_known_course_and_up_to_the_limit(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    workspace: WorkspaceRuntime,
+    identity: StubIdentityProvider,
+) -> None:
+    course = await catalogue_course(workspace.database)
+    item = await _file(workspace, student)
+    path = f"/v1/library/items/{item}/courses"
+    unknown = await api.put(f"{path}/{uuid.uuid4()}", headers=bearer(TOKEN))
+    assert unknown.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+    async with workspace.database.session() as session:
+        held = await session.get(LibraryItem, uuid.UUID(item))
+        assert held is not None
+        held.course_ids = [uuid.uuid4() for _ in range(library.MAX_COURSES)]
+    full = await api.put(f"{path}/{course}", headers=bearer(TOKEN))
+    assert full.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+    await signed_in_fresh(api, identity, OTHER)
+    for send in (api.put, api.delete):
+        refused = await send(f"{path}/{course}", headers=bearer(OTHER))
+        assert refused.status_code == status.HTTP_404_NOT_FOUND
+
+
+async def test_a_removed_file_is_filed_nowhere_and_comes_back_to_its_courses(
+    api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime
+) -> None:
+    course = await catalogue_course(workspace.database)
+    item = await _file(workspace, student)
+    path = f"/v1/library/items/{item}"
+    await api.put(f"{path}/courses/{course}", headers=bearer(TOKEN))
+    await api.delete(path, headers=bearer(TOKEN))
+
+    assert await _files_in(api, course) == []
+    refused = await api.put(f"{path}/courses/{course}", headers=bearer(TOKEN))
+    assert refused.status_code == status.HTTP_404_NOT_FOUND
+
+    await api.post(f"{path}/restore", headers=bearer(TOKEN))
+    assert await _files_in(api, course) == [item]
+
+
+async def test_a_file_in_several_courses_counts_as_work_in_each(
+    api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime
+) -> None:
+    waves = await catalogue_course(workspace.database)
+    optics = await catalogue_course(workspace.database, name_en="Optics", code="OPT 1")
+    item = await _file(workspace, student)
+    for course in (waves, optics):
+        await api.put(f"/v1/library/items/{item}/courses/{course}", headers=bearer(TOKEN))
+
+    active = await api.get("/v1/course-activity", headers=bearer(TOKEN))
+
+    assert {row["course"]["id"] for row in active.json()} == {str(waves), str(optics)}
 
 
 async def test_a_conversation_is_opened_in_a_course_listed_by_it_and_refiled(

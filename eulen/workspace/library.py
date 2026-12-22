@@ -59,6 +59,10 @@ from eulen.workspace.models import (
     ReferenceImportRecord,
 )
 
+MAX_COURSES: Final = 20
+"""How many courses one item can be filed under: more than any student takes at once, and few
+enough that every response can carry the list."""
+
 MAX_LISTED_TAGS: Final = 200
 """The most tags `tag_counts` returns: enough for every tag a real Library carries (one item
 holds at most twenty), and a bound on a response whose size would otherwise be the student's to
@@ -133,7 +137,7 @@ async def list_items(
     if kinds:
         statement = statement.where(LibraryItem.kind.in_(tuple(kinds)))
     if course_id is not None:
-        statement = statement.where(LibraryItem.course_id == course_id)
+        statement = statement.where(LibraryItem.course_ids.contains([course_id]))
     statement = statement.order_by(LibraryItem.created_at.desc(), LibraryItem.id.desc()).limit(
         limit + 1
     )
@@ -175,14 +179,12 @@ async def update(
     tags: tuple[str, ...] | None = None,
     title: str | None = None,
     note: str | Literal[_Unchanged.UNCHANGED] | None = UNCHANGED,
-    course_id: uuid.UUID | Literal[_Unchanged.UNCHANGED] | None = UNCHANGED,
 ) -> LibraryItem:
     """Edit a Library item's own metadata — never the document behind it.
 
     `tags` and `title` change where given. `note` changes where it is anything but
     `UNCHANGED`: a note, or `None` (or an empty one) to clear it, stored as `None` either way so a
-    cleared note reads one way. `course_id` the same way: a course the item moves to (checked by
-    the caller), or `None` to take it out of any.
+    cleared note reads one way.
 
     **The title is the item's, not its document's.** Retrieval, a citation and a pinned passage's
     `source_title` keep naming the document by its own title; this is what the student's Library
@@ -194,10 +196,43 @@ async def update(
         item.title = title
     if note is not UNCHANGED:
         item.note = note or None
-    if course_id is not UNCHANGED:
-        item.course_id = course_id
     await session.flush()
     return item
+
+
+async def add_course(
+    session: AsyncSession, owner_user_id: uuid.UUID, item_id: uuid.UUID, course_id: uuid.UUID
+) -> LibraryItem:
+    """File a live item under one more course (checked by the caller), keeping it in every course
+    it is already in (§32.135). Adding one it is in changes nothing.
+
+    One course at a time under the row's lock, so two requests filing one item under different
+    courses both hold, which a whole list written from what each last read would not."""
+    item = await _locked_live_item(session, owner_user_id, item_id)
+    if course_id not in item.course_ids:
+        if len(item.course_ids) >= MAX_COURSES:
+            raise errors.invalid_scope(f"An item can be in at most {MAX_COURSES} courses.")
+        item.course_ids = [*item.course_ids, course_id]
+        await session.flush()
+    return item
+
+
+async def take_out_of_course(
+    session: AsyncSession, owner_user_id: uuid.UUID, item_id: uuid.UUID, course_id: uuid.UUID
+) -> LibraryItem:
+    """Take a live item out of one course, leaving it in the Library and in its other courses.
+    Taking it out of one it is not in changes nothing."""
+    item = await _locked_live_item(session, owner_user_id, item_id)
+    if course_id in item.course_ids:
+        item.course_ids = [each for each in item.course_ids if each != course_id]
+        await session.flush()
+    return item
+
+
+def sole_course(item: LibraryItem) -> uuid.UUID | None:
+    """The one course the item is filed under, or `None` where it is in none or in several: what
+    is made from it then has no one course to be filed under."""
+    return item.course_ids[0] if len(item.course_ids) == 1 else None
 
 
 async def tag_counts(session: AsyncSession, owner_user_id: uuid.UUID) -> list[tuple[str, int]]:
@@ -219,6 +254,16 @@ async def tag_counts(session: AsyncSession, owner_user_id: uuid.UUID) -> list[tu
         .limit(MAX_LISTED_TAGS)
     )
     return [(str(row.name), int(row.uses)) for row in found]
+
+
+async def _locked_live_item(
+    session: AsyncSession, owner_user_id: uuid.UUID, item_id: uuid.UUID
+) -> LibraryItem:
+    """`get_item`, taken with a write lock."""
+    item = await _locked_item(session, owner_user_id, item_id)
+    if item.deleted_at is not None:
+        raise errors.not_found()
+    return item
 
 
 async def _locked_item(
@@ -1194,6 +1239,7 @@ async def details(session: AsyncSession, items: Sequence[LibraryItem]) -> dict[u
 
 
 __all__ = [
+    "MAX_COURSES",
     "MAX_LISTED_TAGS",
     "MAX_PASSAGE_CHARACTERS",
     "UNCHANGED",
