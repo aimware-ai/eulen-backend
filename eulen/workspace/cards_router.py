@@ -303,6 +303,10 @@ async def generate_card_set(
     typing it or an agent task running. It follows the skills the request names, and any Eulen
     picks from the student's own title for a category they left free (§15.6).
 
+    **A set belongs to its source's course** unless the request says otherwise: made from a
+    Library item, or an answer in the student's own conversation, it is filed where that is.
+    `course_id` names another, and `null` files it under none.
+
     **`Idempotency-Key` makes a retry free, including the retry that overlaps.** Answering costs
     a model call, so a client that retried after a dropped connection would otherwise buy a
     second answer to the same request: with a key it is handed the set the first attempt wrote
@@ -347,6 +351,7 @@ async def generate_card_set(
                     return await _set_response(session, existing)
                 await catalogue.known_course(session, body.course_id, principal.user)
                 title = body.title
+                filed_under: uuid.UUID | None = None
                 if body.source == "document":
                     document = await writer.get_document(session, principal.user_id, body.source_id)
                     text = card_generation.document_text(
@@ -362,6 +367,7 @@ async def generate_card_set(
                         session, principal.user_id, item.bookmarked_document_id or item.id
                     )
                     title = title or item.title
+                    filed_under = item.course_id
                     source = cards.Source(kind=CardSetSourceKind.LIBRARY_ITEM, id=item.id)
                 else:
                     text, thread = await card_generation.message_text(
@@ -371,6 +377,8 @@ async def generate_card_set(
                         entitled=principal.entitlements.capabilities.study_group_membership,
                     )
                     title = title or thread.title
+                    if thread.user_id == principal.user_id and thread.shared_thread_id is None:
+                        filed_under = thread.course_id
                     source = cards.Source(
                         kind=CardSetSourceKind.MESSAGE, id=body.source_id, thread_id=thread.id
                     )
@@ -389,7 +397,11 @@ async def generate_card_set(
                     idempotency_key=idempotency_key,
                     skills=chosen,
                     request_text=body.title,
-                    course_id=body.course_id,
+                    course_id=body.course_id
+                    if "course_id" in body.model_fields_set
+                    else filed_under
+                    if catalogue.open_to(principal.user)
+                    else None,
                     origin=source,
                 )
                 response = await _set_response(session, card_set)

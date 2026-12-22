@@ -834,8 +834,8 @@ class ScopeRequest(BaseModel):
     ids: tuple[uuid.UUID, ...] = Field(default=(), max_length=MAX_SCOPE_IDS)
     """The objects this turn is narrowed to — at most `MAX_SCOPE_IDS`, `422` beyond.
 
-    Required for `library_item` and `attachment`, exactly one for `course`, and refused for
-    `course_context`, which names the student's own declared university and major rather than
+    Required for `library_item`, `attachment` and `document`, exactly one for `course`, and refused
+    for `course_context`, which names the student's own declared university and major rather than
     an object. The refusals are `eulen/knowledge/scope.py`'s, applied once at this boundary.
     """
 

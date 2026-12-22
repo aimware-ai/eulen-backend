@@ -434,11 +434,13 @@ async def test_a_task_naming_an_unknown_skill_or_two_of_one_category_is_refused(
     thread_id = await open_thread(api, TOKEN)
 
     unknown = await _create(api, _monitoring(thread_id, skills=["vancouver"]))
+    chat_only = await _create(api, _monitoring(thread_id, skills=["teach-back"]))
     conflict = await _create(api, _monitoring(thread_id, skills=["apa", "mla"]))
 
     assert unknown.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
     assert unknown.json()["error"]["code"] == "unknown_skill"
     assert unknown.json()["error"]["details"] == {"skills": ["vancouver"]}
+    assert chat_only.json()["error"]["code"] == "unknown_skill"
     assert conflict.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
     assert conflict.json()["error"]["code"] == "skill_conflict"
     assert conflict.json()["error"]["details"] == {

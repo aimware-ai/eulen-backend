@@ -159,6 +159,7 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         # queries, EndNote's file limits, and the storage allowance with what is used of it.
         "/v1/capabilities/library",
         "/v1/documents",
+        "/v1/documents/from-message",
         "/v1/documents/{document_id}",
         "/v1/documents/{document_id}/drafts",
         "/v1/documents/{document_id}/revisions",

@@ -270,6 +270,11 @@ class Admission:
     held_credits: Decimal | None = None
     """What the action would have held, on a refusal — what the student needs."""
 
+    @property
+    def waits_for_reset(self) -> bool:
+        """Whether the action can start by itself at `reset_at`: a full window, and nothing else."""
+        return self.refusal is Refusal.WINDOW_EXHAUSTED and self.reset_at is not None
+
 
 @dataclass(frozen=True, slots=True)
 class Recorded:
@@ -529,6 +534,45 @@ class CreditService:
             overage_credits=general.overage_remaining,
         )
 
+    async def message_refusal(
+        self, session: AsyncSession, subscription: Subscription, *, level: str, now: datetime
+    ) -> Admission | None:
+        """Why a chat message sent now would be refused, or `None` where it would start.
+
+        `reserve`'s own checks for a message at `level`, in its order and spending nothing, so a
+        student can be told before they write (§18.8). Another action already running is not a
+        reason here: it ends by itself, usually before the next message is written.
+        """
+        if self._settings.inference_model is None:
+            return None
+        hold = self.turn_hold(level, now)
+        refused = await self._refused_by_cost(
+            session, subscription, Action.REASONING_MESSAGE, hold, now
+        )
+        if refused is Refusal.TOO_MANY_ACTIONS:
+            return None
+        capacities = self._capacities(subscription, Pool.GENERAL)
+        read = await self._engine.read(
+            session, subscription.user_id, pool=Pool.GENERAL, capacities=capacities, now=now
+        )
+        if read.overage_remaining >= hold:
+            return None
+        if refused is not None:
+            return await self._cost_refusal(
+                session, subscription, refused, pool=Pool.GENERAL, hold=hold, now=now
+            )
+        if all(read.state.remaining[window] >= hold for window in Window):
+            return None
+        return await self._window_refusal(
+            session,
+            subscription,
+            read.state,
+            capacities,
+            pool=Pool.GENERAL,
+            hold=hold,
+            now=now,
+        )
+
     # --------------------------------------------------------------- admission ---
 
     async def reserve(
@@ -680,19 +724,33 @@ class CreditService:
                 return await self._cost_refusal(
                     session, subscription, refused, pool=pool, hold=hold, now=now
                 )
-            reset_at = state.reset_at(hold, capacities)
-            return Admission(
-                reservation=None,
-                refusal=Refusal.WINDOW_EXHAUSTED
-                if reset_at is not None
-                else Refusal.EXCEEDS_WINDOW,
-                usage=await self.usage(session, subscription, now),
-                pool=pool,
-                binding_window=state.binding_window,
-                reset_at=reset_at,
-                overage_available=await self._overage_offered(session, subscription.user_id),
-                held_credits=hold,
+            return await self._window_refusal(
+                session, subscription, state, capacities, pool=pool, hold=hold, now=now
             )
+
+    async def _window_refusal(
+        self,
+        session: AsyncSession,
+        subscription: Subscription,
+        state: PoolState,
+        capacities: Capacities,
+        *,
+        pool: Pool,
+        hold: Decimal,
+        now: datetime,
+    ) -> Admission:
+        """The answer to an action `pool`'s windows cannot hold now (§18.8)."""
+        reset_at = state.reset_at(hold, capacities)
+        return Admission(
+            reservation=None,
+            refusal=Refusal.WINDOW_EXHAUSTED if reset_at is not None else Refusal.EXCEEDS_WINDOW,
+            usage=await self.usage(session, subscription, now),
+            pool=pool,
+            binding_window=state.binding_window,
+            reset_at=reset_at,
+            overage_available=await self._overage_offered(session, subscription.user_id),
+            held_credits=hold,
+        )
 
     async def _cost_refusal(
         self,

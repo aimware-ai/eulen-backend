@@ -6,7 +6,8 @@
 studies (`Audience.studies`); for a turn about a catalogue course, what its university publishes
 of it (`course_lines`); how their university marks (`grading_line`); and, only where the message
 is about an exam or about marks, one `GUIDANCE` paragraph. `brief` is the short form the surfaces
-that have no profile block of their own carry: the stance and the studies, and nothing else.
+that have no profile block of their own carry: the stance and the studies, and, for a Deep
+Research run or a Council session asked in a conversation about a course, that course's lines.
 
 **Token effect:** a stance is 55 to 75 tokens and the studies about 20 (about 15 for a student or
 lecturer whose university the catalogue does not hold: the country, and a student's year), on
@@ -87,10 +88,10 @@ class Purpose(StrEnum):
 
 GUIDANCE: Final[Mapping[tuple[Role, Purpose], str]] = {
     (Role.STUDENT, Purpose.EXAM): (
-        "This is about an exam they will sit. If they want practice, ask it the way the exam "
-        "would and hold the answers back until they have tried or asked for them; then mark "
-        "what they wrote, say where the marks went, and return to what they missed. If they "
-        "want to revise, start from what the exam is likely to turn on."
+        "This is about an exam they will sit, or practice for one. If they want practice, ask "
+        "it the way the exam would and hold the answers back until they have tried or asked for "
+        "them; then mark what they wrote, say where the marks went, and return to what they "
+        "missed. If they want to revise, start from what the exam is likely to turn on."
     ),
     (Role.LECTURER, Purpose.EXAM): (
         "They are writing this exam, not taking it. Give questions ready to set: the marks for "
@@ -116,20 +117,42 @@ GUIDANCE: Final[Mapping[tuple[Role, Purpose], str]] = {
 }
 """What makes a good answer for this role to this kind of message, sent only with one."""
 
+_WORK_EN: Final = r"(?:answers?|solutions?|work|working|workings|steps|proofs?|attempt|homework)"
+_WORK_AR: Final = (
+    r"(?:هذا |هذه )?(?:حلي|حلنا|الحل|حلولي|اجابتي|اجاباتي|الاجابه|جوابي|الجواب|خطواتي|واجبي)"
+)
+"""What someone asks to have checked, as they name it."""
+
 _WORDS: Final[Mapping[Purpose, re.Pattern[str]]] = {
     # Matched against `normalise`d text: case folded, Arabic letters folded (أ to ا, ى to ي, ة to
     # ه), punctuation gone. An Arabic word may carry its article and one-letter prefixes.
     Purpose.EXAM: re.compile(
         r"\b(?:exams?|examinations?|midterms?|mid term|finals|final paper|quiz(?:zes)?"
         r"|past papers?|mock(?: paper| test)?|test paper|question bank)\b"
+        r"|\b(?:test|drill|examine) (?:me|us)\b"
+        r"|\bpracti[cs]e (?:\w+ )?(?:questions?|problems?|exercises?|tests?)\b"
+        r"|\b(?:ask|give) (?:me|us) (?:\w+ ){0,3}(?:questions|problems|exercises)\b"
         r"|\b(?:[وفبلك]{0,2}(?:ال)?)(?:امتحان\w*|اختبار\w*|كويز\w*|فاينل|ميد|ميدترم"
         r"|اسئله سنوات|بنك اسئله|نموذج اسئله)\b"
+        r"|\b(?:اختبرني|اختبرنا|امتحني|امتحنا|دربني)\b"
+        r"|\b(?:اسالني|اعطني|اعطيني|عطيني|هات|بدي) (?:\w+ ){0,2}(?:اسئله|مسائل|تمارين)\b"
+        r"|\b(?:ال)?(?:اسئله|مسائل|تمارين) (?:ال)?(?:تدريب\w*|للتدريب|للتدرب|للتمرن)\b"
     ),
     Purpose.MARKS: re.compile(
         r"\b(?:mark(?:s|ing)?|grad(?:e|es|ed|ing)|gpa|rubrics?|scor(?:e|es|ing)"
         r"|pass mark|passing)\b"
+        rf"|\b(?:check|correct|review) (?:my|our|this|the) (?:\w+ )?{_WORK_EN}\b"
+        rf"|\b(?:is|are) (?:my|our|this|these|the)(?: \w+)?(?: {_WORK_EN})? "
+        r"(?:right|correct|wrong)\b(?! (?:angle|triangle))"
+        r"|\b(?:did|have) (?:i|we) (?:get|got|do|done|solve|solved|answer|answered) (?:\w+ )?"
+        r"(?:right|correctly|wrong)\b"
+        r"|\b(?:where|what) (?:did|have) (?:i|we) (?:go|gone|do|done|get|got) (?:\w+ )?wrong\b"
+        r"|\bmy mistakes?\b"
         r"|\b(?:[وفبلك]{0,2}(?:ال)?)(?:علام(?:ه|ات|تي|تك)|درجات?|درجه|معدل\w*|تصحيح\w*|صحح\w*"
         r"|اصحح\w*|سلم التصحيح|روبرك)\b"
+        rf"|\b(?:راجع|شوف|افحص|دقق|شيك|تاكد|تحقق)(?: لي)?(?: من| علي)? {_WORK_AR}\b"
+        rf"|\b{_WORK_AR}(?: \w+)? (?:صح|صحيح|صحيحه|خطا|خاطئ|خاطئه|غلط)\b"
+        r"|\b(?:وين|اين) (?:ال)?(?:غلط\w*|خطا\w*|اخطات|غلطت)\b"
     ),
 }
 
@@ -253,13 +276,15 @@ BRIEF_OPEN: Final = "[who this is for]"
 BRIEF_CLOSE: Final = "[end of who this is for]"
 
 
-def brief(audience: Audience | None) -> str | None:
+def brief(audience: Audience | None, course: Sequence[str] = ()) -> str | None:
     """Who a Council answer, a research report, a card set, a task or a draft is for, or `None`.
 
-    `None` for `None`, which is what a caller passes for work a study group will read: a report
-    everyone reads is not shaped to one of them, and must not disclose what they do (§16.5.1).
+    `course` is `course_lines`, where the work is asked in a conversation about one: it follows
+    who the work is for, inside the same block. `None` for `None`, which is what a caller
+    passes for work a study group will read: a report everyone reads is not shaped to one of
+    them, and must not disclose what they do (§16.5.1).
     """
-    lines = audience.lines() if audience is not None else ()
+    lines = (*audience.lines(), *course) if audience is not None else ()
     return "\n".join((BRIEF_OPEN, *lines, BRIEF_CLOSE)) if lines else None
 
 

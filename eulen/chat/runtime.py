@@ -39,6 +39,7 @@ from eulen.chat.streaming import (
     ThreadActivity,
 )
 from eulen.chat.turn import EmbedFn, TurnRunner
+from eulen.chat.workspace_reads import WorkspaceReads
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
 from eulen.data.redis import Cache, RedisConnection
@@ -203,6 +204,8 @@ def build_chat_runtime(
     storage: ObjectStorage,
     queue: ArqRedis | None,
     queue_of: Callable[[str], str] | None,
+    *,
+    workspace: WorkspaceReads | None = None,
 ) -> ChatRuntime:
     """Assemble §7's conversation layer, §8's assembler and §11's memory reads.
 
@@ -240,6 +243,7 @@ def build_chat_runtime(
             attachment_byte_budget=settings.inference_attachment_byte_budget,
             summaries=summaries,
             storage=vision_storage(storage),
+            workspace=workspace,
         ),
         metered=inference.metered,
         stream=stream,

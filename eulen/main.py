@@ -113,6 +113,7 @@ from eulen.services.mail import build_mailer
 from eulen.services.notifications import UnsubscribeLinks, build_notifier
 from eulen.worker import MAX_TRIES, queue_of, redis_settings
 from eulen.workspace.cards import DueCards
+from eulen.workspace.chat_reads import ChatReads
 from eulen.workspace.reference_export import StoredReferences
 from eulen.workspace.reference_manager import connections as reference_connections
 from eulen.workspace.runtime import STATE_ATTRIBUTE as WORKSPACE_STATE_ATTRIBUTE
@@ -226,7 +227,16 @@ def _build_lifespan(
         # interactive worker from here (§7.9) and the registry is the one source of which
         # queue that is.
         chat = build_chat_runtime(
-            settings, database, redis, inference, knowledge, ingestion, storage, queue, queue_of
+            settings,
+            database,
+            redis,
+            inference,
+            knowledge,
+            ingestion,
+            storage,
+            queue,
+            queue_of,
+            workspace=ChatReads(),
         )
         setattr(app.state, CHAT_STATE_ATTRIBUTE, chat)
         # §11.4's embedding dispatch is `chat`'s job on `chat`'s queue, and `memory` may not

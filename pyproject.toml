@@ -1069,6 +1069,9 @@ paths = [
     # §8.6.1's work record: the block every turn and every agent run started from a thread with
     # a record reads, and the evaluator call that keeps it (§32.123).
     "eulen/chat/work.py",
+    # The student's own recent practice on a turn about an exam, and the Writer documents a turn
+    # names as its source (2026-12-22).
+    "eulen/chat/workspace_reads.py",
     # §7.11's follow-up questions: the instruction and the delimited exchange of the one call that
     # writes them beneath a finished answer (§32.124). §18.9 Group A, like the weekly recap below:
     # Eulen's own cost, so no student's balance would ever surface a regression in it.
@@ -1930,6 +1933,8 @@ ignore_imports = [
     # names is the thread's read rule, which `chat` owns (`service.openable_threads`).
     "eulen.retention.** -> eulen.chat.service",
     "eulen.workspace.** -> eulen.chat.service",
+    # The port `workspace.chat_reads` fills (D3(a)): a turn's Writer documents and recent practice.
+    "eulen.workspace.** -> eulen.chat.workspace_reads",
     "eulen.agent.** -> eulen.chat.streaming",
     # §8.6.1: a thread's work record, which a Deep Research run, a Council session and a
     # deadline-prep occurrence started from it read (`work.for_agents`). `chat` owns the record

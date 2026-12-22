@@ -23,12 +23,13 @@ from eulen.knowledge.sources import SourceKind
 
 def test_the_kinds_are_the_visible_ones() -> None:
     """§10.6 fixes the wire shape as `scope: {kind, ids}` accepting a Library item id, an
-    attachment id, a catalogue course's id, or `course_context`. Another member is an
-    architecture change."""
+    attachment id, a catalogue course's id, a Writer document's id, or `course_context`. Another
+    member is an architecture change."""
     assert {kind.value for kind in ScopeKind} == {
         "library_item",
         "attachment",
         "course",
+        "document",
         COURSE_CONTEXT,
     }
 
@@ -56,6 +57,7 @@ def test_only_a_course_leaves_the_rest_of_the_conversation_in_reach() -> None:
     assert item.names_sources
     assert Scope(kind=ScopeKind.COURSE_CONTEXT).names_sources
     assert item.course_id is None
+    assert Scope(kind=ScopeKind.DOCUMENT, ids=(uuid.uuid4(),)).names_sources
 
 
 @pytest.mark.parametrize("tier", [kind.value for kind in SourceKind])

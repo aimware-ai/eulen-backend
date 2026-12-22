@@ -43,7 +43,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.base import AppSettings
 from eulen.accounts import errors
-from eulen.accounts.credits import Budget, CreditService, FreeAllowance, Usage
+from eulen.accounts.credits import (
+    Admission,
+    Budget,
+    CreditService,
+    FreeAllowance,
+    Usage,
+    refusal_error,
+)
 from eulen.accounts.dependencies import (
     RATE_LIMIT_WINDOW,
     AccountsRuntime,
@@ -60,11 +67,14 @@ from eulen.accounts.entitlements import (
     WriterAccess,
     capacities_for,
     deep_research_run_cap,
+    entitlements_for,
     permits,
+    permitted_level,
     permitted_levels,
 )
 from eulen.accounts.institutions import InstitutionSeat, institution_of
 from eulen.accounts.metering import ACTION_POOL, Action, Pool
+from eulen.accounts.models import User
 from eulen.accounts.pricing.vendors import billed_as
 from eulen.accounts.reasoning import ReasoningLevels, reasoning_levels
 from eulen.accounts.subscriptions import (
@@ -363,6 +373,28 @@ class FreeAllowanceResponse(BaseModel):
     costs anything meets the paywall; a turn that failed leaves the session unused."""
 
 
+class MessageBlockResponse(BaseModel):
+    """Why the next chat message would not start now (§18.8), said before it is written."""
+
+    model_config = ConfigDict(frozen=True)
+
+    code: str
+    """The error code sending it would answer with: `window_exhausted`, `exceeds_window`,
+    `cost_ceiling_reached` or `free_allowance_exhausted`."""
+
+    message: str | None
+    """That answer's own words, in the language of the student's account."""
+
+    reset_at: datetime | None = None
+    """When a message can start again, where waiting helps."""
+
+    overage_available: bool = False
+    """Whether extra credits can be bought to go on now (§18.7)."""
+
+    waits: bool = False
+    """The message is accepted all the same and answered at `reset_at` (`users.auto_resume`)."""
+
+
 class UsageResponse(BaseModel):
     """`GET /v1/usage` (§26.2), and the shape §18.8 requires on every generation
     response."""
@@ -380,6 +412,9 @@ class UsageResponse(BaseModel):
     free_allowance: FreeAllowanceResponse | None = None
     """Idle's one free session (§32.110); absent on a paid plan. Idle's limit is this, not the
     windows above."""
+
+    message_block: MessageBlockResponse | None = None
+    """What stops a chat message sent now, or null where nothing does."""
 
 
 def _matrix(entitlements: TierEntitlements, levels: ReasoningLevels) -> CapabilityMatrix:
@@ -417,7 +452,23 @@ def _budget(budget: Budget, near_at: Decimal) -> BudgetResponse:
     )
 
 
-def _usage(usage: Usage, allowance: FreeAllowance | None, near_at: Decimal) -> UsageResponse:
+def _message_block(refused: Admission, user: User) -> MessageBlockResponse:
+    error = refusal_error(refused)
+    return MessageBlockResponse(
+        code=error.code.value,
+        message=error.copy.resolve(user.preferred_language) if error.copy is not None else None,
+        reset_at=refused.reset_at,
+        overage_available=refused.overage_available,
+        waits=refused.waits_for_reset and user.auto_resume,
+    )
+
+
+def _usage(
+    usage: Usage,
+    allowance: FreeAllowance | None,
+    near_at: Decimal,
+    message_block: MessageBlockResponse | None,
+) -> UsageResponse:
     return UsageResponse(
         general=_budget(usage.general, near_at),
         web_search=_budget(usage.web_search, near_at),
@@ -427,13 +478,15 @@ def _usage(usage: Usage, allowance: FreeAllowance | None, near_at: Decimal) -> U
         else FreeAllowanceResponse(
             session_used=allowance.session_used,
         ),
+        message_block=message_block,
     )
 
 
 async def usage_snapshot(
     metering: CreditService, session: AsyncSession, subscription: Subscription, now: datetime
 ) -> UsageResponse:
-    """§18.8's first obligation as one value: both pools, overage and Idle's free session.
+    """§18.8's first obligation as one value: both pools, overage, Idle's free session, and what
+    stops a message sent now.
 
     One builder for every place it is returned — `GET /v1/usage`, and the `budget` event that
     ends each generation's stream (`chat/streaming.py`) — so the two can never answer the same
@@ -442,7 +495,17 @@ async def usage_snapshot(
     usage = await metering.usage(session, subscription, now)
     allowance = await metering.free_allowance(session, subscription, now)
     near_at = Decimal(str(metering.settings.usage_near_fraction_remaining))
-    return _usage(usage, allowance, near_at)
+    user = await session.get(User, subscription.user_id)
+    block: MessageBlockResponse | None = None
+    if user is not None:
+        level = permitted_level(
+            entitlements_for(subscription),
+            user.reasoning_default,
+            reasoning_levels(metering.settings),
+        )
+        refused = await metering.message_refusal(session, subscription, level=level, now=now)
+        block = _message_block(refused, user) if refused is not None else None
+    return _usage(usage, allowance, near_at, block)
 
 
 async def _published(runtime: AccountsRuntime) -> PlansResponse:

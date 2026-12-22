@@ -347,6 +347,10 @@ class SkillCategoryResponse(BaseModel):
 
     id: SkillCategory
     name: str
+    chat_only: bool
+    """Whether these skills apply to a conversation and to nothing else: every other route
+    answers one of them with `unknown_skill`."""
+
     skills: list[SkillResponse]
 
 
