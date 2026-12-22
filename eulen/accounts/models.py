@@ -389,8 +389,9 @@ class User(Base):
             name="studies_fit_role",
         ),
         CheckConstraint(
-            "NOT university_unlisted "
-            "OR (university_id IS NULL AND role IN ('student', 'lecturer'))",
+            # `role IS NOT NULL` first: `IN` on a null role is null, which a check lets through.
+            "NOT university_unlisted OR (university_id IS NULL "
+            "AND role IS NOT NULL AND role IN ('student', 'lecturer'))",
             name="unlisted_university_alone",
         ),
     )

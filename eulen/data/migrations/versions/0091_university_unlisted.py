@@ -41,7 +41,9 @@ def upgrade() -> None:
     op.create_check_constraint(
         "unlisted_university_alone",
         "users",
-        "NOT university_unlisted OR (university_id IS NULL AND role IN ('student', 'lecturer'))",
+        # `role IS NOT NULL` first: `IN` on a null role is null, which a check lets through.
+        "NOT university_unlisted OR (university_id IS NULL "
+        "AND role IS NOT NULL AND role IN ('student', 'lecturer'))",
     )
 
 
