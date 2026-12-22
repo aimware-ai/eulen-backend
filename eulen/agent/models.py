@@ -579,8 +579,9 @@ class ScheduledTask(Base, UserScopedMixin):
     ephemeral container (§14.3, §32.48)."""
 
     rescheduled_at: Mapped[datetime | None] = mapped_column(default=None)
-    """When the student last changed this task's rule or timezone (`PUT /v1/tasks/{id}`), or
-    null for a task whose rule is the one it was created with.
+    """When the student last changed when this task runs (`PUT /v1/tasks/{id}`) — its rule or
+    timezone, or a one-shot task's deadline or lead — or null for a task whose schedule is the
+    one it was created with.
 
     The instant its recurrence is walked from (`anchor`). A rule's `DTSTART` fills in whatever
     the rule leaves unsaid and is where `COUNT` starts counting (`scheduling._anchor`), so an

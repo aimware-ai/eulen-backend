@@ -201,6 +201,12 @@ class AgentReads(Protocol):
     ) -> tuple[TaskDeadline, ...]:
         """Active tasks whose deadline is still ahead, soonest first (§14.1, §17.1)."""
 
+    async def last_scheduled_by_course(
+        self, session: AsyncSession, *, user_id: uuid.UUID
+    ) -> dict[uuid.UUID, datetime]:
+        """When this student last set or rescheduled a task for each course they have one for
+        (§32.132) — their own act, never a run of the task's. A cancelled task is left out."""
+
     async def monitored_results(
         self,
         session: AsyncSession,

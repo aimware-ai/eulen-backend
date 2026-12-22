@@ -21,7 +21,7 @@ import uuid
 from collections.abc import Collection
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.agent.deep_research import skills_of
@@ -132,6 +132,26 @@ class AgentQueries(AgentReads):
             for task in rows.scalars().all()
             if (deadline := task.deadline_at) is not None
         )
+
+    async def last_scheduled_by_course(
+        self, session: AsyncSession, *, user_id: uuid.UUID
+    ) -> dict[uuid.UUID, datetime]:
+        """The student's own tasks about a course, by the later of when each was made and when
+        its schedule was last changed (`rescheduled_at`). A paused or finished one still counts,
+        since they set it; one they cancelled is work they took back."""
+        rows = await session.execute(
+            select(
+                ScheduledTask.course_id,
+                func.max(func.coalesce(ScheduledTask.rescheduled_at, ScheduledTask.created_at)),
+            )
+            .where(
+                ScheduledTask.user_id == user_id,
+                ScheduledTask.course_id.is_not(None),
+                ScheduledTask.status != TaskStatus.CANCELLED,
+            )
+            .group_by(ScheduledTask.course_id)
+        )
+        return {course_id: at for course_id, at in rows.tuples().all() if course_id is not None}
 
     async def monitored_results(
         self,

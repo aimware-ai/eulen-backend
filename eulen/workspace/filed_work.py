@@ -4,11 +4,11 @@
 worked on first. Two of its sources are this block's tables — the Library items and the card sets
 filed under a course, and the reviews of those sets — and `retention` may not import the block
 beside it, so it states the read it needs (`retention.activity.FiledWork`) and the composition root
-hands it this. Conversations, the third source, are `chat`'s, beneath both, and `retention` reads
-them itself.
+hands it this. Its other sources, conversations and tasks, are not this block's.
 
 **What counts is the student's own act**: a file they added (`library_items.created_at`, removed
-ones left out), a set they made (`card_sets.created_at`) and a pass they took through one
+ones left out), a set they made or asked for (`card_sets.created_at`, one a standing task's run made
+on its own left out) and a pass they took through one
 (`card_set_attempts.created_at`). An item merely sitting there does not make a course recent; the
 moment the student put it there, or last studied from it, does.
 """
@@ -21,7 +21,7 @@ from datetime import datetime
 from sqlalchemy import func, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.workspace.models import CardSet, CardSetAttempt, LibraryItem
+from eulen.workspace.models import CardSet, CardSetAttempt, CardSetCreator, LibraryItem
 
 
 async def latest_by_course(session: AsyncSession, user_id: uuid.UUID) -> dict[uuid.UUID, datetime]:
@@ -34,7 +34,9 @@ async def latest_by_course(session: AsyncSession, user_id: uuid.UUID) -> dict[uu
             LibraryItem.deleted_at.is_(None),
         ),
         select(CardSet.course_id, CardSet.created_at).where(
-            CardSet.user_id == user_id, CardSet.course_id.is_not(None)
+            CardSet.user_id == user_id,
+            CardSet.course_id.is_not(None),
+            CardSet.created_by != CardSetCreator.AGENT_TASK,
         ),
         select(CardSet.course_id, CardSetAttempt.created_at)
         .join(CardSet, CardSet.id == CardSetAttempt.card_set_id)

@@ -353,7 +353,7 @@ class CourseActivityResponse(BaseModel):
     course: CourseRefResponse
     last_activity_at: datetime
     """The latest of: a conversation filed under it last active, a file added to it, a card set
-    made in it, a review of one of its sets."""
+    made in it, a review of one of its sets, a task set or rescheduled for it."""
 
 
 @router.get("/course-activity", summary="The courses the student has worked on, latest first")

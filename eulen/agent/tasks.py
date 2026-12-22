@@ -250,7 +250,7 @@ def _prep_framing(
     language: Language = Language.EN,
 ) -> str:
     """The facts a prep call needs: the run's own instant, the task's deadline (§14.2), its place
-    among the task's preparations, and the course it is for (§32.131).
+    among the task's preparations, and the course it is for (§32.132).
 
     **The defect this closes.** §14.2's product requirement is `[DECIDED]` — "the student sets
     a date; Eulen proactively assembles material, practice questions or a study plan building
@@ -284,7 +284,7 @@ def _prep_framing(
 
 @dataclass(frozen=True, slots=True)
 class _Stage:
-    """Where one run stands among a task's preparations for one deadline (§14.2, §32.131)."""
+    """Where one run stands among a task's preparations for one deadline (§14.2, §32.132)."""
 
     number: int
     total: int
@@ -642,7 +642,7 @@ async def _validated(
 
 PREPARATION_RUNGS: Final = (timedelta(days=7), timedelta(days=3), timedelta(days=1))
 """When a one-shot deadline-prep task prepares, before its deadline (§14.1, §14.2; founder
-instruction, 2026-12-22, §32.131): its lead says when preparation *starts*, and it then runs again
+instruction, 2026-12-22, §32.132): its lead says when preparation *starts*, and it then runs again
 at each of these the lead has not already reached. A week's lead runs three times, three days'
 twice, and a day's or less once."""
 
@@ -925,6 +925,11 @@ async def update(
     if schedule.monitoring_target_url != task.monitoring_target_url:
         task.monitoring_fingerprint = None
         task.consecutive_failures = 0
+    # A one-shot task has no rule to anchor, so for it the mark records the student's act alone.
+    replanned = rrule is None and (schedule.deadline_at, prepare_before_minutes) != (
+        task.deadline_at,
+        task.prepare_before_minutes,
+    )
     task.instruction = instruction
     task.skills = skill_library.identifiers(skills)
     task.schedule_kind = schedule_kind
@@ -933,7 +938,7 @@ async def update(
     task.deadline_at = schedule.deadline_at
     task.prepare_before_minutes = prepare_before_minutes
     task.monitoring_target_url = schedule.monitoring_target_url
-    if rescheduled:
+    if rescheduled or replanned:
         task.rescheduled_at = moment
     task.next_run_at = schedule.next_run_at
     await session.flush()
