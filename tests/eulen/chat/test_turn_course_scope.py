@@ -14,14 +14,16 @@ from typing import Any
 import httpx2
 import pytest
 from fastapi import FastAPI, status
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from eulen.accounts.errors import ErrorCode
 from eulen.accounts.models import Role
 from eulen.chat.models import Thread, TurnRequest
+from eulen.workspace.models import LibraryItem
 from tests.conftest import bearer, become, catalogue_course
 from tests.eulen.chat.conftest import install
 from tests.eulen.chat.test_turn_attachments import _escaped, _Recorder
+from tests.eulen.chat.test_turn_library_scope import _upload
 from tests.eulen.chat.test_turn_queue import TOKEN, _thread, student
 
 __all__ = ["student"]  # the fixture this module requests
@@ -179,3 +181,34 @@ async def test_a_conversation_filed_before_its_owner_became_a_researcher_goes_on
     assert _escaped(ABOUT) in before
     assert _escaped(ABOUT) not in after
     assert _escaped(ABOUT) not in edited
+
+
+async def test_a_conversation_opened_from_a_filed_item_is_about_its_course(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str
+) -> None:
+    """Asking about a course's file starts a conversation about the course. One already under way
+    is not moved by a file brought into it."""
+    recorder = _Recorder()
+    runtime = install(api_app, recorder)
+    course_id = await catalogue_course(runtime.database)
+    item = await _upload(runtime.database, uuid.UUID(student))
+    async with runtime.database.session() as session:
+        await session.execute(
+            update(LibraryItem).where(LibraryItem.id == item).values(course_id=course_id)
+        )
+    from_item = {"kind": "library_item", "ids": [str(item)]}
+    opened, under_way = await _thread(api), await _thread(api)
+
+    first = await _post(api, opened, from_item)
+    await _post(api, under_way)
+    second = await _post(api, under_way, from_item)
+
+    assert first.status_code == second.status_code == status.HTTP_200_OK
+    async with runtime.database.session() as session:
+        filed = await session.scalar(select(Thread.course_id).where(Thread.id == uuid.UUID(opened)))
+        left = await session.scalar(
+            select(Thread.course_id).where(Thread.id == uuid.UUID(under_way))
+        )
+    assert filed == course_id
+    assert left is None
+    assert _escaped(ABOUT) in recorder.streamed()[0]

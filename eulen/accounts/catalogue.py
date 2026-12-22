@@ -631,7 +631,7 @@ async def context_of(
     return CourseContext(
         id=course.id,
         university_id=course.university_id,
-        label=f"{_coded(course, arabic)}, {display_name(university, arabic)}",
+        label=f"{coded(course, arabic)}, {display_name(university, arabic)}",
         terms=" ".join(part for part in (course.name_en, course.name_ar, course.code) if part),
         credit_hours=course.credit_hours,
         prerequisites=tuple(
@@ -642,7 +642,8 @@ async def context_of(
     )
 
 
-def _coded(course: Course, arabic: bool) -> str:
+def coded(course: Course, arabic: bool) -> str:
+    """The course's name, with its code where it has one."""
     named = course.name(arabic)
     return f"{named} ({course.code})" if course.code else named
 
@@ -726,7 +727,7 @@ async def mentioned(
         return ()
     if len(found) > MAX_MENTIONED:
         return ()
-    return tuple(_coded(course, arabic) for course in found)
+    return tuple(coded(course, arabic) for course in found)
 
 
 def _spoken(course: Course) -> list[str]:

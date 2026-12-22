@@ -16,6 +16,7 @@ from eulen.workspace.export.message_content import (
     RUN_CHARACTERS,
     StoredCitation,
     document_from,
+    editable,
 )
 from eulen.workspace.export.references import collect
 from eulen.workspace.writer_content import (
@@ -521,3 +522,19 @@ def test_labels_survive_a_report_longer_than_the_document_holds() -> None:
     assert "\x00" not in text
     assert "[4]" not in text
     assert text.count('[1] A. Author, "Cell biology,"') == 200
+
+
+def test_a_document_keeps_a_diagram_that_does_not_parse_as_its_text() -> None:
+    """Writer refuses a write holding an invalid diagram, and an answer the student wants to keep
+    must not be refused for one: the conversation showed its text, and so does the document."""
+    text = "Before\n\n```mermaid\nnonsense\n```\n\n```mermaid\ngraph TD; A-->B\n```\n\nAfter"
+
+    content = editable(document_from(text, ()), diagram_max_characters=20_000)
+
+    assert [block.type for block in content.blocks] == [
+        "paragraph",
+        "paragraph",
+        "diagram",
+        "paragraph",
+    ]
+    assert _lines(content)[1] == "nonsense"

@@ -361,6 +361,8 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "courses",
         "programme_courses",
         "catalogue_imports",
+        # The exam dates a person saves (0092, §32.130).
+        "exams",
         "device_signals",
         "disposable_domains",
         "outbound_events",

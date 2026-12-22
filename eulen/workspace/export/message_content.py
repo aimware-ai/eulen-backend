@@ -257,6 +257,21 @@ def _list_items(
     return index, tuple(items), inside
 
 
+def editable(content: DocContent, *, diagram_max_characters: int) -> DocContent:
+    """`content` as Writer accepts it: a diagram whose specification is not valid becomes its own
+    text, as the conversation shows it, rather than refusing the whole document."""
+    blocks: list[Block] = []
+    for block in content.blocks:
+        if isinstance(block, DiagramBlock):
+            try:
+                diagrams.validate(block.format, block.spec, max_characters=diagram_max_characters)
+            except diagrams.DiagramValidationError:
+                blocks.extend(_paragraphs(_plain_runs(block.spec)))
+                continue
+        blocks.append(block)
+    return DocContent(blocks=tuple(_bounded(blocks)))
+
+
 def _code_blocks(token: Token, lines: Sequence[str]) -> list[Block]:
     """A fenced or indented block: the diagram it names, or its text as paragraphs."""
     content = token.content.rstrip("\n")

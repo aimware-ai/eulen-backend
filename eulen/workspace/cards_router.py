@@ -13,7 +13,7 @@ from fastapi import APIRouter, Header, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts import catalogue, errors
+from eulen.accounts import catalogue, errors, exams
 from eulen.accounts.dependencies import ConsumingPrincipalDep, PrincipalDep
 from eulen.data.base import shown, unknown_label
 from eulen.inference.audience import audience_of
@@ -303,6 +303,10 @@ async def generate_card_set(
     typing it or an agent task running. It follows the skills the request names, and any Eulen
     picks from the student's own title for a category they left free (§15.6).
 
+    **A set belongs to its source's course** unless the request says otherwise: made from a
+    Library item, or an answer in the student's own conversation, it is filed where that is.
+    `course_id` names another, and `null` files it under none.
+
     **`Idempotency-Key` makes a retry free, including the retry that overlaps.** Answering costs
     a model call, so a client that retried after a dropped connection would otherwise buy a
     second answer to the same request: with a key it is handed the set the first attempt wrote
@@ -347,6 +351,7 @@ async def generate_card_set(
                     return await _set_response(session, existing)
                 await catalogue.known_course(session, body.course_id, principal.user)
                 title = body.title
+                filed_under: uuid.UUID | None = None
                 if body.source == "document":
                     document = await writer.get_document(session, principal.user_id, body.source_id)
                     text = card_generation.document_text(
@@ -362,6 +367,7 @@ async def generate_card_set(
                         session, principal.user_id, item.bookmarked_document_id or item.id
                     )
                     title = title or item.title
+                    filed_under = item.course_id
                     source = cards.Source(kind=CardSetSourceKind.LIBRARY_ITEM, id=item.id)
                 else:
                     text, thread = await card_generation.message_text(
@@ -371,6 +377,8 @@ async def generate_card_set(
                         entitled=principal.entitlements.capabilities.study_group_membership,
                     )
                     title = title or thread.title
+                    if thread.user_id == principal.user_id and thread.shared_thread_id is None:
+                        filed_under = thread.course_id
                     source = cards.Source(
                         kind=CardSetSourceKind.MESSAGE, id=body.source_id, thread_id=thread.id
                     )
@@ -389,7 +397,11 @@ async def generate_card_set(
                     idempotency_key=idempotency_key,
                     skills=chosen,
                     request_text=body.title,
-                    course_id=body.course_id,
+                    course_id=body.course_id
+                    if "course_id" in body.model_fields_set
+                    else filed_under
+                    if catalogue.open_to(principal.user)
+                    else None,
                     origin=source,
                 )
                 response = await _set_response(session, card_set)
@@ -771,6 +783,53 @@ async def due_cards(
         total_due=total,
         total_new=new,
     )
+
+
+class ExamReviewResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    cards: tuple[DueCardResponse, ...]
+    coming_due: int
+    """Reviewed cards whose next review falls before the exam, however many this page holds."""
+
+    not_started: int
+    """Cards of the course's sets never reviewed."""
+
+
+@router.get("/card-reviews/exam/{exam_id}", summary="The cards to go through before an exam")
+async def exam_cards(
+    request: Request,
+    principal: PrincipalDep,
+    exam_id: uuid.UUID,
+    limit: Annotated[int, Query(ge=1, le=MAX_DUE_QUEUE)] = 50,
+) -> ExamReviewResponse:
+    """The cards of the exam's course that come due before it starts, then those never started
+    (`cards.exam_queue`), on every plan (§32.130). An exam of no course has no cards."""
+    now = datetime.now(UTC)
+    async with runtime_of(request).database.session() as session:
+        exam = (await exams.get(session, principal.user_id, exam_id)).exam
+        if exam.course_id is None:
+            return ExamReviewResponse(cards=(), coming_due=0, not_started=0)
+        queue = await cards.exam_queue(
+            session,
+            principal.user_id,
+            course_id=exam.course_id,
+            before=exams.starts_at(exam),
+            limit=limit,
+        )
+        return ExamReviewResponse(
+            cards=tuple(
+                DueCardResponse(
+                    card_set_id=card_set.id,
+                    card_set_title=card_set.title,
+                    card_set_kind=card_set.kind,
+                    card=_card_response(card, schedule, now=now),
+                )
+                for card, card_set, schedule in queue.cards
+            ),
+            coming_due=queue.coming_due,
+            not_started=queue.not_started,
+        )
 
 
 class CrossSetReviewRequest(BaseModel):

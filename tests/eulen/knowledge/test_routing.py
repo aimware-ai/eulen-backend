@@ -379,15 +379,15 @@ def test_the_instruction_offers_every_skill_after_what_retrieval_needs() -> None
     """The turn picks its skills on the call it already makes (§15.6, §32.112)."""
     asked = routing.instruction(REGISTERED, escalation=False)
 
-    assert asked.index(routing.ROUTING_INSTRUCTION) < asked.index(skills.MENU)
-    assert asked.endswith(skills.selection_clause())
+    assert asked.index(routing.ROUTING_INSTRUCTION) < asked.index(skills.CHAT_MENU)
+    assert asked.endswith(skills.selection_clause(chat=True))
     assert routing.SKILL_LEAD in asked
 
 
 def test_the_previous_answers_skills_are_named_in_the_instruction_and_the_key() -> None:
     apa = (skills.get("apa"),)
 
-    assert skills.selection_clause(apa) in routing.instruction(
+    assert skills.selection_clause(apa, chat=True) in routing.instruction(
         REGISTERED, escalation=False, previous=apa
     )
     assert routing.cache_key("t", "more", registered=frozenset(REGISTERED)) != routing.cache_key(
@@ -432,8 +432,8 @@ async def test_a_classifier_that_is_down_picks_no_skill() -> None:
 
 # ------------------------------------------- a turn whose student chose every category ---
 
-EVERY_CATEGORY = (skills.get("apa"),)
-"""A choice that leaves nothing to pick: the library has one category."""
+EVERY_CATEGORY = (skills.get("apa"), skills.get("teach-back"))
+"""A choice that leaves nothing to pick: one skill of each category."""
 
 
 async def _classified(
@@ -452,7 +452,7 @@ async def _classified(
 
 
 def test_the_choice_used_here_fills_every_category() -> None:
-    assert not skills.selectable(EVERY_CATEGORY)
+    assert not skills.selectable(EVERY_CATEGORY, chat=True)
 
 
 def test_the_skill_choice_is_left_out_of_an_instruction_that_does_not_ask_for_it() -> None:
@@ -488,7 +488,7 @@ async def test_a_turn_with_a_free_category_is_still_sent_the_menu() -> None:
     await _classified(_router(_Cache()), turn, chosen=())
 
     (request,) = turn.requests
-    assert skills.MENU in request.messages[-1].content
+    assert skills.CHAT_MENU in request.messages[-1].content
     assert "previous answer followed harvard" in request.messages[-1].content
 
 
@@ -528,7 +528,7 @@ async def test_a_resend_with_the_same_choice_is_still_a_cache_hit() -> None:
     await _classified(router, _Turn(RoutingDecision()), chosen=EVERY_CATEGORY)
     resent = _Turn(RoutingDecision())
 
-    await _classified(router, resent, chosen=(skills.get("mla"),))
+    await _classified(router, resent, chosen=(skills.get("mla"), skills.get("teach-back")))
 
     assert resent.calls == 0
 

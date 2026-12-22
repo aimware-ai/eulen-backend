@@ -7,7 +7,7 @@ import json
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 import httpx2
 import pytest
@@ -21,16 +21,25 @@ from eulen.accounts.metering import (
     LedgerLine,
     LedgerStatus,
 )
-from eulen.accounts.models import Language
+from eulen.accounts.models import Language, User
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.data.redis import Claims
 from eulen.inference.client import InferenceError
+from eulen.knowledge import corpus
+from eulen.knowledge.models import DocumentKind
 from eulen.services import skills as skill_library
 from eulen.workspace import card_generation
-from eulen.workspace.models import CardAttempt, CardSetAttempt, CardSetKind, Document
+from eulen.workspace.models import (
+    CardAttempt,
+    CardSetAttempt,
+    CardSetKind,
+    Document,
+    LibraryItem,
+    LibraryItemKind,
+)
 from eulen.workspace.runtime import WorkspaceRuntime
-from tests.conftest import StubIdentityProvider, bearer
+from tests.conftest import StubIdentityProvider, bearer, catalogue_course
 from tests.eulen.agent.conftest import (
     Provider,
     answer,
@@ -1261,6 +1270,61 @@ SET_BODY = json.dumps(
         "cards": [{"kind": "flashcard", "prompt": "What divides?", "answer": "The cell"}],
     }
 )
+
+
+@pytest.mark.parametrize("said", [False, True])
+async def test_a_set_made_from_a_filed_item_is_filed_with_it_unless_the_request_says_otherwise(
+    api: httpx2.AsyncClient,
+    generator: str,
+    workspace: WorkspaceRuntime,
+    answering: Provider,
+    said: bool,
+) -> None:
+    """`course_id: null` is the student filing it nowhere; an absent one is not."""
+    course_id = await catalogue_course(workspace.database)
+    async with workspace.database.session() as session:
+        owner = await session.scalar(select(User.id).order_by(User.created_at.desc()).limit(1))
+        assert owner is not None
+        document = await corpus.add_document(
+            session,
+            kind=DocumentKind.USER_UPLOAD,
+            title="Waves",
+            language="en",
+            licence_cleared_at=datetime.now(UTC),
+            owner_user_id=owner,
+        )
+        await corpus.add_chunk(
+            session,
+            document,
+            body="Cells divide.",
+            order_index=0,
+            english_configuration="english",
+            arabic_configuration="arabic",
+        )
+        session.add(
+            LibraryItem(
+                id=document.id,
+                user_id=owner,
+                kind=LibraryItemKind.UPLOAD,
+                title="Waves",
+                course_id=course_id,
+            )
+        )
+        item_id = document.id
+    answering.say("agent_task", answer(SET_BODY))
+    body: dict[str, object] = {
+        "source": "library_item",
+        "source_id": str(item_id),
+        "kind": "flashcards",
+        "count": 1,
+    }
+    if said:
+        body["course_id"] = None
+
+    generated = await api.post("/v1/card-sets/generate", json=body, headers=bearer(generator))
+
+    assert generated.status_code == status.HTTP_201_CREATED, generated.text
+    assert generated.json()["course_id"] == (None if said else str(course_id))
 
 
 async def test_a_generated_set_follows_the_students_skill_and_records_it(

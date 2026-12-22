@@ -58,6 +58,10 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/courses",
         "/v1/courses/mine",
         "/v1/courses/{course_id}",
+        # The person's own exam dates, on every plan (§32.130).
+        "/v1/exams",
+        "/v1/exams/calendar.ics",
+        "/v1/exams/{exam_id}",
         # Phase 4 — §26.2's Capabilities, Usage & billing, and Institutional admin areas
         # (§18.8, §19.2, §19.3, §19.6).
         "/v1/capabilities",
@@ -160,6 +164,7 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         # queries, EndNote's file limits, and the storage allowance with what is used of it.
         "/v1/capabilities/library",
         "/v1/documents",
+        "/v1/documents/from-message",
         "/v1/documents/{document_id}",
         "/v1/documents/{document_id}/drafts",
         "/v1/documents/{document_id}/revisions",
@@ -187,6 +192,7 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         # every set with the review that saves them.
         "/v1/card-sets/{card_set_id}/cards/{card_id}/check",
         "/v1/card-reviews/due",
+        "/v1/card-reviews/exam/{exam_id}",
         "/v1/card-reviews",
         "/v1/exports",
         "/v1/exports/{export_id}",

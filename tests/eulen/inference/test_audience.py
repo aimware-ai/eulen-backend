@@ -8,16 +8,18 @@ travels to another surface, and a course's outline never grows past its bound.
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, date, datetime, time
 from decimal import Decimal
 
 import pytest
 
 from eulen.accounts.catalogue import Assessed, CourseContext, Grading, Outline
-from eulen.accounts.models import Role, User
+from eulen.accounts.exams import SavedExam
+from eulen.accounts.models import Course, Exam, Role, User
 from eulen.agent import tasks
 from eulen.chat import follow_ups
 from eulen.inference import audience
-from eulen.inference.audience import Audience, Purpose
+from eulen.inference.audience import BRIEF_CLOSE, Audience, Purpose, brief
 from eulen.inference.tokens import count_text
 
 
@@ -84,6 +86,29 @@ def test_where_they_study_teach_or_research_is_said_in_their_roles_terms(
         ("كيف أحسب معدلي التراكمي", {Purpose.MARKS}),
         ("صحّح إجابتي", {Purpose.MARKS}),
         ("what is my GPA", {Purpose.MARKS}),
+        ("Is this solution right?", {Purpose.MARKS}),
+        ("is my answer correct", {Purpose.MARKS}),
+        ("Check my solution step by step", {Purpose.MARKS}),
+        ("Did I solve this correctly?", {Purpose.MARKS}),
+        ("Where did I go wrong here?", {Purpose.MARKS}),
+        ("هل حلي صحيح؟", {Purpose.MARKS}),
+        ("هل هذا الحل صح", {Purpose.MARKS}),
+        ("راجع حلي", {Purpose.MARKS}),
+        ("تأكد من الحل", {Purpose.MARKS}),
+        ("وين غلطي؟", {Purpose.MARKS}),
+        ("Test me on this chapter", {Purpose.EXAM}),
+        ("Give me some practice questions", {Purpose.EXAM}),
+        ("ask me five questions on this", {Purpose.EXAM}),
+        ("practise problems on integration", {Purpose.EXAM}),
+        ("اختبرني", {Purpose.EXAM}),
+        ("اسألني أسئلة على الفصل", {Purpose.EXAM}),
+        ("بدي تمارين على التكامل", {Purpose.EXAM}),
+        ("أسئلة تدريبية على الوحدة", {Purpose.EXAM}),
+        ("is this a right triangle?", set()),
+        ("check the weather data", set()),
+        ("what is the test statistic here", set()),
+        ("does this work for negative numbers", set()),
+        ("اشرح لي الحل خطوة خطوة", set()),
         ("explain mitosis", set()),
         ("اشرح لي الانقسام المتساوي", set()),
         ("for example, what examines the cell?", set()),
@@ -212,3 +237,75 @@ def test_a_scheduled_preparation_and_next_questions_follow_the_role() -> None:
     lecturer, _ = follow_ups.request_messages("Q", "A", Role.LECTURER)
     assert shared.content == follow_ups.FOLLOW_UPS_INSTRUCTION
     assert lecturer.content == f"{shared.content}\n\n{follow_ups.FOR_ROLE[Role.LECTURER]}"
+
+
+def test_work_asked_in_a_course_conversation_is_told_the_course_and_nobody_when_shared() -> None:
+    """A report or a Council answer asked there is about the course, as a chat turn there is; one
+    a group will read is told neither who asked nor what it is filed under."""
+    told = brief(Audience(role=Role.STUDENT), ("This conversation is about Wave Mechanics.",))
+
+    assert told is not None
+    assert told.splitlines()[-2:] == ["This conversation is about Wave Mechanics.", BRIEF_CLOSE]
+    assert brief(None, ("This conversation is about Wave Mechanics.",)) is None
+
+
+_ASKED = datetime(2027, 1, 5, 9, tzinfo=UTC)
+_WAVES = Course(name_en="Waves", name_ar="الأمواج", code="WAV 210")
+
+
+def _exam(day: int, *, at: time | None = None, course: Course | None = None) -> SavedExam:
+    return SavedExam(
+        Exam(title="Midterm", on_date=date(2027, 1, day), at_time=at, timezone="Asia/Amman"),
+        course,
+    )
+
+
+def test_an_exam_is_told_with_its_day_and_how_far_off_it_is() -> None:
+    entries = (_exam(5), _exam(6), _exam(14, at=time(9), course=_WAVES))
+
+    student = audience.exam_line(entries, Role.STUDENT, now=_ASKED, arabic=False)
+    lecturer = audience.exam_line(entries[2:], Role.LECTURER, now=_ASKED, arabic=True)
+
+    assert student == (
+        "Exams they have coming up, on the dates they saved: "
+        '"Midterm", Tuesday 5 January 2027 (today); '
+        '"Midterm", Wednesday 6 January 2027 (tomorrow); '
+        '"Midterm" in Waves (WAV 210), Thursday 14 January 2027 at 09:00 (in 9 days). '
+        "What an exam covers is not known unless they said so."
+    )
+    assert lecturer is not None and lecturer.startswith("Exams they are giving")
+    assert "الأمواج (WAV 210)" in lecturer
+
+
+def test_exams_cost_nothing_where_there_are_none_and_stay_bounded_where_there_are_many() -> None:
+    assert audience.exam_line((), Role.STUDENT, now=_ASKED, arabic=False) is None
+    many = audience.exam_line(
+        [_exam(14, at=time(9), course=_WAVES)] * 40, Role.STUDENT, now=_ASKED, arabic=False
+    )
+    assert many is not None
+    assert many.count("Midterm") == audience.MAX_EXAMS_TOLD
+    assert count_text(many) <= 200
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("Plan my week", True),
+        ("what should I study first?", True),
+        ("make me a study plan", True),
+        ("I'm falling behind, how do I catch up?", True),
+        ("help me with revision", True),
+        ("شو أدرس اليوم؟", True),
+        ("بدي خطة دراسة", True),
+        ("ساعدني أرتب وقتي", True),
+        ("كم يوم باقي؟", True),
+        ("explain mitosis", False),
+        ("this study found that sleep helps", False),
+        ("the revised edition of the book", False),
+        ("اشرح لي الانقسام المتساوي", False),
+    ],
+)
+def test_a_message_is_read_for_planning_study_in_both_languages(
+    message: str, expected: bool
+) -> None:
+    assert audience.plans_study(message) is expected

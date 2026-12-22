@@ -636,6 +636,7 @@ def test_what_the_conversation_is_about_comes_after_who_they_are() -> None:
         course=("This conversation is about the course Physics 1 (PHY 101), JUST.",),
         mentioned=("Calculus I (MTH 101)",),
         grading="At JUST, a course is passed at 50 out of 100.",
+        exams="Exams they have coming up.",
     )
 
     assert about.lines() == (
@@ -643,6 +644,7 @@ def test_what_the_conversation_is_about_comes_after_who_they_are() -> None:
         "This conversation is about the course Physics 1 (PHY 101), JUST.",
         "Their message names a course of theirs: Calculus I (MTH 101).",
         "At JUST, a course is passed at 50 out of 100.",
+        "Exams they have coming up.",
     )
     assert Profile(audience=audience).lines() == ("They are at JUST.",)
 

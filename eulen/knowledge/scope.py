@@ -5,8 +5,8 @@ A student can narrow a single turn to a specific source through an @-mention or 
 attach-scoped picker. Two constraints bind the API shape, both stated as decisions:
 
 1. **It never exposes the silo mechanism.** The parameter accepts a Library item id, an
-   attachment id, a catalogue course's id, or the token `course_context` — things the student
-   can see and name —
+   attachment id, a Writer document's id, a catalogue course's id, or the token
+   `course_context` — things the student can see and name —
    and never a retrieval tier. §26.3 makes that a cross-cutting rule rather than a
    preference: no endpoint discloses internal mechanics, and a `kind` of `book_library`
    or `global_silo` would be exactly that, arriving through a request body instead of a
@@ -15,13 +15,13 @@ attach-scoped picker. Two constraints bind the API shape, both stated as decisio
    turn. An absent `scope` is automatic, and that is the whole of the difference.
 
 **The refusal is by construction rather than by validation, and the distinction matters.**
-`ScopeKind` below holds four visible kinds and nothing else, so a request naming a retrieval tier
+`ScopeKind` below holds five visible kinds and nothing else, so a request naming a retrieval tier
 does not reach a check that rejects it — it fails to parse. That is what
 `tests/eulen/knowledge/test_scope.py` asserts against the enum rather than against a
 handler, because a validation branch is something a later phase can widen by accident and
 an enum of visible kinds is not.
 
-**`course_context` carries no ids, a course exactly one, and the two other kinds cannot be
+**`course_context` carries no ids, a course exactly one, and the other kinds cannot be
 empty.** The token means "what this student is studying", which the account already knows; a
 Library item or an attachment named without an id is a narrowing that narrows to nothing, and a
 turn scoped to nothing would retrieve nothing while looking like it had been scoped.
@@ -84,6 +84,10 @@ class ScopeKind(StrEnum):
     COURSE = "course"
     """One catalogue course (`accounts.models.Course`), picked in the composer or set by the
     conversation it belongs to — any course, not only the student's own programme's."""
+
+    DOCUMENT = "document"
+    """A Writer document of the student's own (§16.2). It is not in the corpus: the turn carries
+    its text (`chat.workspace_reads`), so no rung searches for it."""
 
 
 class EmptyScopeError(ValueError):
@@ -177,15 +181,22 @@ def of(kind: str | None, ids: Sequence[uuid.UUID] | None) -> Scope | None:
 
 
 _LIBRARY_ITEMS = table(
-    "library_items", column("id"), column("user_id"), column("bookmarked_document_id")
+    "library_items",
+    column("id"),
+    column("user_id"),
+    column("course_id"),
+    column("bookmarked_document_id"),
 )
 """`library_items`, referenced **by name rather than by import**, as `lifecycle.py` references
 `message_citations`: `workspace` depends on `knowledge`, and the retrieval path must not invert
-that. Only the three columns that resolve a scope identifier to a document."""
+that. Only the columns that resolve a scope identifier to a document, and to its course."""
 
 _ATTACHMENTS = table("attachments", column("id"), column("owner_user_id"))
 """`attachments`, referenced by name for the same reason: `chat` depends on `knowledge`. Only the
 two columns that say whose an attachment is."""
+
+_DOCUMENTS = table("documents", column("id"), column("user_id"), column("deleted_at"))
+"""Writer's `documents`, referenced by name for the same reason as `library_items`."""
 
 
 async def _standing_for(
@@ -199,6 +210,26 @@ async def _standing_for(
     )
     standing = {row.id: row.bookmarked_document_id or row.id for row in found}
     return {identifier: standing.get(identifier, identifier) for identifier in identifiers}
+
+
+async def course_filed_under(
+    session: AsyncSession, scope: Scope | None, *, user_id: uuid.UUID
+) -> uuid.UUID | None:
+    """The one course every Library item in `scope` is filed under, or `None`.
+
+    What a conversation opened from an item is about (`chat.conductor`). `None` where any item is
+    filed nowhere or two disagree: then the scope says nothing about a course.
+    """
+    if scope is None or scope.kind is not ScopeKind.LIBRARY_ITEM:
+        return None
+    found = await session.execute(
+        select(_LIBRARY_ITEMS.c.id, _LIBRARY_ITEMS.c.course_id).where(
+            _LIBRARY_ITEMS.c.id.in_(scope.ids), _LIBRARY_ITEMS.c.user_id == user_id
+        )
+    )
+    filed = {row.id: row.course_id for row in found}
+    courses = {filed.get(identifier) for identifier in scope.ids}
+    return courses.pop() if len(courses) == 1 else None
 
 
 async def unavailable_scope_ids(
@@ -234,6 +265,17 @@ async def unavailable_scope_ids(
             )
         )
         return tuple(identifier for identifier in scope.ids if identifier not in own)
+    if scope.kind is ScopeKind.DOCUMENT:
+        written = set(
+            await session.scalars(
+                select(_DOCUMENTS.c.id).where(
+                    _DOCUMENTS.c.id.in_(scope.ids),
+                    _DOCUMENTS.c.user_id == user_id,
+                    _DOCUMENTS.c.deleted_at.is_(None),
+                )
+            )
+        )
+        return tuple(identifier for identifier in scope.ids if identifier not in written)
     if scope.kind is not ScopeKind.LIBRARY_ITEM:
         return ()
     standing_for = await _standing_for(session, scope.ids, user_id)
@@ -261,6 +303,7 @@ __all__ = [
     "Scope",
     "ScopeKind",
     "UnscopedIdsError",
+    "course_filed_under",
     "of",
     "unavailable_scope_ids",
 ]

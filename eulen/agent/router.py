@@ -1025,6 +1025,7 @@ async def list_skills(response: Response, principal: PrincipalDep) -> SkillLibra
             SkillCategoryResponse(
                 id=category.id,
                 name=category.name.resolve(language),
+                chat_only=category.chat_only,
                 skills=[
                     SkillResponse(
                         id=skill.id,

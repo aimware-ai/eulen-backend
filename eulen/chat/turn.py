@@ -72,6 +72,7 @@ from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import catalogue
+from eulen.accounts import exams as exam_dates
 from eulen.accounts.capabilities import usage_snapshot
 from eulen.accounts.catalogue import CourseContext, Grading
 from eulen.accounts.credits import CallClearance, CreditService
@@ -82,7 +83,14 @@ from eulen.accounts.metering import AbsorbedCause, Action, FailureCause
 from eulen.accounts.models import Language, Role, User
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
-from eulen.chat import attachment_context, compaction, recall, service, streaming
+from eulen.chat import (
+    attachment_context,
+    compaction,
+    recall,
+    service,
+    streaming,
+    workspace_reads,
+)
 from eulen.chat import work as work_record
 from eulen.chat.models import Generation, GenerationStatus, MessageRole, Thread
 from eulen.chat.models import Message as MessageRow
@@ -117,7 +125,7 @@ from eulen.knowledge import citations as citation_rules
 from eulen.knowledge import corpus, events, passages, retrieval, routing
 from eulen.knowledge.corpus import Embedded
 from eulen.knowledge.runtime import KnowledgeRuntime
-from eulen.knowledge.scope import Scope
+from eulen.knowledge.scope import Scope, ScopeKind
 from eulen.knowledge.silos import Silo
 from eulen.knowledge.sources import SourceRequest
 from eulen.memory import service as memory_service
@@ -241,7 +249,8 @@ class Prepared:
     language: Language
     profile: assembly.Profile
     guidance: str | None
-    """What a good answer to this message is for this person (`audience.guidance`)."""
+    """What a good answer to this message is for this person (`audience.guidance`), and what they
+    recently got wrong where it is about an exam (`workspace_reads.practice_block`)."""
 
     history: tuple[WireMessage, ...]
     content: str
@@ -431,6 +440,8 @@ class About:
     mentioned: tuple[str, ...] = ()
     grading: Grading | None = None
     purposes: frozenset[audience.Purpose] = frozenset()
+    exams: tuple[exam_dates.SavedExam, ...] = ()
+    """The exam dates they saved that bear on it, soonest first (§32.130)."""
 
 
 def profile_of(
@@ -438,12 +449,15 @@ def profile_of(
     university: str | None,
     major: str | None,
     about: About,
+    *,
+    at: datetime,
 ) -> assembly.Profile:
     """§8.3's user-specific prompt inputs, assembled from the account (§32.30).
 
     Deterministic and absence-tolerant: a person who entered nothing produces no region B rather
     than an empty one. `about` is what this message adds: the course the conversation is about,
-    the courses it names, and how their university marks where it asks about marks.
+    the courses it names, how their university marks where it asks about marks, and the exam dates
+    they saved that bear on it, counted from `at`.
     """
     told = audience.audience_from(user, university, major)
     return assembly.Profile(
@@ -463,6 +477,9 @@ def profile_of(
             if about.grading is not None and university is not None
             else None
         ),
+        exams=audience.exam_line(
+            about.exams, told.role, now=at, arabic=user.preferred_language is Language.AR
+        ),
     )
 
 
@@ -473,6 +490,8 @@ async def about_of(
     *,
     previous: str | None,
     course: CourseContext | None,
+    shared: bool,
+    at: datetime,
 ) -> About:
     """What `message` is about: read by rules from its own words and the one before it.
 
@@ -480,13 +499,27 @@ async def about_of(
     the marking scale only where it is about marks: each is there on the turn it bears on.
     """
     purposes = audience.purposes_of(message, previous)
+    mentioned = (
+        await catalogue.mentioned(
+            session, user, message, arabic=user.preferred_language is Language.AR
+        )
+        if course is None
+        else ()
+    )
     return About(
         course=course,
-        mentioned=(
-            await catalogue.mentioned(
-                session, user, message, arabic=user.preferred_language is Language.AR
+        mentioned=mentioned,
+        exams=(
+            await exams_for(
+                session,
+                user,
+                course=course,
+                mentioned=mentioned,
+                every=audience.plans_study(message)
+                or (course is None and not mentioned and audience.Purpose.EXAM in purposes),
+                at=at,
             )
-            if course is None
+            if not shared
             else ()
         ),
         grading=(
@@ -495,6 +528,34 @@ async def about_of(
             else None
         ),
         purposes=purposes,
+    )
+
+
+async def exams_for(
+    session: AsyncSession,
+    user: User,
+    *,
+    course: CourseContext | None,
+    mentioned: Sequence[str],
+    every: bool,
+    at: datetime,
+) -> tuple[exam_dates.SavedExam, ...]:
+    """The exam dates a message bears on (§8.3.1, §32.130): `every` one ahead where it plans study
+    or asks about exams in general, else those of the course it is about or names, else none.
+
+    Never read for a thread a group shares: when someone sits an exam is theirs to tell (§16.5.1).
+    """
+    if not every and course is None and not mentioned:
+        return ()
+    ahead = await exam_dates.ahead(session, user.id, now=at)
+    if every:
+        return ahead
+    arabic = user.preferred_language is Language.AR
+    return tuple(
+        entry
+        for entry in ahead
+        if (course is not None and entry.exam.course_id == course.id)
+        or entry.course_label(arabic=arabic) in mentioned
     )
 
 
@@ -572,8 +633,12 @@ class TurnRunner:
         attachment_byte_budget: int = 262_144,
         summaries: compaction.SummaryCache | None = None,
         storage: ObjectStorage | None = None,
+        workspace: workspace_reads.WorkspaceReads | None = None,
     ) -> None:
         self._database = database
+        self._workspace = workspace
+        """The student's own documents and practice (`workspace_reads`). `None` for the evaluation
+        harnesses, whose accounts have neither."""
         self._metered = metered
         self._stream = stream
         self._knowledge = knowledge
@@ -900,7 +965,7 @@ class TurnRunner:
             effective_content = assembly.attributed(effective_content, situation.asker)
         language = language_of(user)
         await self.ensure_fits(
-            user, skill_library.fold(skill_library.worst_case(skills), effective_content)
+            user, skill_library.fold(skill_library.worst_case(skills, chat=True), effective_content)
         )
 
         summary, summarised, pending = await self._compaction_plan(
@@ -919,6 +984,7 @@ class TurnRunner:
         if not shared:
             async with self._database.session() as session:
                 selected = await self.memories(session, user.id, content, embedding)
+        at = now()
         async with self._database.session() as session:
             work_block = await work_record.for_turn(session, thread.id, path)
             asked = [row for row in history if row.role is MessageRole.USER]
@@ -928,7 +994,35 @@ class TurnRunner:
                 content,
                 previous=asked[-1].content if asked else None,
                 course=course,
+                shared=shared,
+                at=at,
             )
+            practice = None
+            documents: tuple[WireAttachment, ...] = ()
+            if self._workspace is not None:
+                # What they got wrong is theirs alone, so never in a shared thread (§16.5.1); a
+                # document they named themselves is one they chose to bring.
+                if (
+                    not shared
+                    and course is not None
+                    and user.role is Role.STUDENT
+                    and audience.Purpose.EXAM in about.purposes
+                ):
+                    practice = workspace_reads.practice_block(
+                        await self._workspace.recent_misses(
+                            session,
+                            user_id=user.id,
+                            course_id=course.id,
+                            limit=workspace_reads.MISSES,
+                        )
+                    )
+                if scope is not None and scope.kind is ScopeKind.DOCUMENT:
+                    documents = workspace_reads.attached(
+                        scope.ids,
+                        await self._workspace.documents(
+                            session, user_id=user.id, document_ids=scope.ids
+                        ),
+                    )
 
         return Prepared(
             thread=thread,
@@ -936,12 +1030,20 @@ class TurnRunner:
             assistant_message_id=opened.assistant_message_id,
             generation_id=opened.generation_id,
             language=language,
-            profile=profile_of(user, university, major, about),
-            guidance=audience.guidance(
-                user.role if isinstance(user.role, Role) else None, about.purposes
-            ),
+            profile=profile_of(user, university, major, about, at=at),
+            guidance="\n\n".join(
+                part
+                for part in (
+                    practice,
+                    audience.guidance(
+                        user.role if isinstance(user.role, Role) else None, about.purposes
+                    ),
+                )
+                if part is not None
+            )
+            or None,
             history=wire_history(history, label=label, attachments=carried),
-            attachments=carried.get(written.id, ()),
+            attachments=(*carried.get(written.id, ()), *documents),
             content=effective_content,
             memories=tuple(entry.content for entry in selected),
             memory_selection=selected,
@@ -966,7 +1068,7 @@ class TurnRunner:
             previous_skills=previous_skills,
             situation=situation,
             embedding_calls=embedding_calls,
-            moment=assembly.Moment(at=now(), timezone_name=user.timezone),
+            moment=assembly.Moment(at=at, timezone_name=user.timezone),
             summary=summary,
             summarised_prefix=summarised,
             compaction=pending,
@@ -1551,7 +1653,7 @@ class TurnRunner:
                     # The student's skills, then the router's for any category they left empty
                     # (§15.6) — applied to this answer's own call and to nothing else.
                     applied = skill_library.combine(
-                        prepared.skills, skill_library.automatic(decision.skills)
+                        prepared.skills, skill_library.automatic(decision.skills, chat=True)
                     )
                     record.skills = skill_library.identifiers(applied)
                     prepared = replace(prepared, recalled=await self._recalled(prepared, decision))
