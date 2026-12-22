@@ -23,8 +23,10 @@ from datetime import UTC, date, datetime, timedelta
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import Environment, load_settings
-from eulen.accounts.models import Language, User
+from eulen.accounts import catalogue
+from eulen.accounts.models import Course, Language, University, User
 from eulen.accounts.reasoning import reasoning_levels
+from eulen.accounts.reference import normalise
 from eulen.agent.models import (
     ScheduledTask,
     ScheduleKind,
@@ -101,6 +103,7 @@ async def test_a_week_with_nothing_in_it_produces_no_recap(session: AsyncSession
         week_start=WEEK_START,
         week_end=WEEK_END,
         include_tasks=False,
+        language=Language.EN,
     )
 
     assert facts is None
@@ -118,6 +121,7 @@ async def test_a_week_with_one_studied_day_is_worth_reporting(session: AsyncSess
         week_start=WEEK_START,
         week_end=WEEK_END,
         include_tasks=False,
+        language=Language.EN,
     )
 
     assert facts is not None
@@ -163,10 +167,110 @@ async def test_the_topics_are_threads_real_activity_touched(session: AsyncSessio
         week_start=WEEK_START,
         week_end=WEEK_END,
         include_tasks=False,
+        language=Language.EN,
     )
 
     assert facts is not None
     assert facts.topics == ("Thermodynamics week 3",)
+
+
+async def course(session: AsyncSession, name_en: str | None, name_ar: str | None) -> Course:
+    """One course of a made-up curated university, as `tests.conftest.catalogue_course` makes
+    one, over this module's bare session."""
+    university = University(
+        match_key=f"northfield {uuid.uuid4().hex}",
+        canonical_name_en="Northfield University",
+        canonical_name_ar="جامعة نورثفيلد",
+        curated=True,
+    )
+    session.add(university)
+    await session.flush()
+    made = Course(
+        university_id=university.id,
+        name_en=name_en,
+        name_ar=name_ar,
+        match_key=normalise(name_en or name_ar or ""),
+        search_key=catalogue.search_key(name_en, name_ar, None),
+    )
+    session.add(made)
+    await session.flush()
+    return made
+
+
+async def filed_thread(session: AsyncSession, user: User, filed: Course, *, at: datetime) -> None:
+    """A conversation filed under `filed`, with one of the student's messages at `at`."""
+    thread = Thread(user_id=user.id, title=f"About {filed.id}", course_id=filed.id)
+    session.add(thread)
+    await session.flush()
+    session.add(
+        Message(
+            thread_id=thread.id,
+            role=MessageRole.USER,
+            content="A question",
+            branch_root_id=uuid.uuid4(),
+            sequence=1,
+            created_at=at,
+        )
+    )
+    await session.flush()
+
+
+async def test_the_courses_are_the_catalogues_names_in_the_recaps_language(
+    session: AsyncSession,
+) -> None:
+    """Item 8: the courses the week's conversations were filed under, by the catalogue's own
+    names, in the language the recap is phrased in — a course published in one language named in
+    it — and not a course studied outside the week."""
+    user = await account(session)
+    await studied(session, user, days=2)
+    during = datetime(2026, 9, 2, 10, tzinfo=UTC)
+    data = await course(session, "Data Structures", "هياكل البيانات")
+    arabic_only = await course(session, None, "الفقه المقارن")
+    later = await course(session, "Thermodynamics", "الديناميكا الحرارية")
+    await filed_thread(session, user, data, at=during)
+    await filed_thread(session, user, arabic_only, at=during)
+    await filed_thread(session, user, later, at=datetime(2026, 9, 20, 10, tzinfo=UTC))
+
+    english = await recaps.collect(
+        session,
+        user.id,
+        week_start=WEEK_START,
+        week_end=WEEK_END,
+        include_tasks=False,
+        language=Language.EN,
+    )
+    arabic = await recaps.collect(
+        session,
+        user.id,
+        week_start=WEEK_START,
+        week_end=WEEK_END,
+        include_tasks=False,
+        language=Language.AR,
+    )
+
+    assert english is not None and arabic is not None
+    assert english.courses == ("Data Structures", "الفقه المقارن")
+    assert set(arabic.courses) == {"هياكل البيانات", "الفقه المقارن"}
+    assert english.as_json()["courses"] == ["Data Structures", "الفقه المقارن"]
+
+
+async def test_a_week_outside_any_course_names_none(session: AsyncSession) -> None:
+    user = await account(session)
+    await studied(session, user, days=1)
+    await titled_thread(session, user, "Unfiled", at=datetime(2026, 9, 1, 10, tzinfo=UTC))
+
+    facts = await recaps.collect(
+        session,
+        user.id,
+        week_start=WEEK_START,
+        week_end=WEEK_END,
+        include_tasks=False,
+        language=Language.EN,
+    )
+
+    assert facts is not None
+    assert facts.courses == ()
+    assert facts.as_json()["courses"] == []
 
 
 async def test_a_soft_deleted_turn_does_not_put_its_thread_in_the_recap(
@@ -200,6 +304,7 @@ async def test_a_soft_deleted_turn_does_not_put_its_thread_in_the_recap(
         week_start=WEEK_START,
         week_end=WEEK_END,
         include_tasks=False,
+        language=Language.EN,
     )
 
     assert facts is not None
@@ -245,6 +350,7 @@ async def test_the_topics_are_the_students_own_activity_wherever_it_happened(
         week_start=WEEK_START,
         week_end=WEEK_END,
         include_tasks=False,
+        language=Language.EN,
     )
 
     assert facts is not None
@@ -266,6 +372,7 @@ async def test_monitoring_results_are_max_only(session: AsyncSession) -> None:
         week_start=WEEK_START,
         week_end=WEEK_END,
         include_tasks=False,
+        language=Language.EN,
     )
 
     assert without is not None
@@ -285,7 +392,12 @@ async def test_the_week_is_measured_as_of_its_last_day_not_as_of_the_sweep(
     await session.flush()
 
     facts = await recaps.collect(
-        session, user.id, week_start=WEEK_START, week_end=WEEK_END, include_tasks=False
+        session,
+        user.id,
+        week_start=WEEK_START,
+        week_end=WEEK_END,
+        include_tasks=False,
+        language=Language.EN,
     )
 
     assert facts is not None
@@ -308,7 +420,12 @@ async def test_milestones_are_only_the_rungs_the_week_actually_reached(
     await studied(session, user, days=5)
 
     facts = await recaps.collect(
-        session, user.id, week_start=WEEK_START, week_end=WEEK_END, include_tasks=False
+        session,
+        user.id,
+        week_start=WEEK_START,
+        week_end=WEEK_END,
+        include_tasks=False,
+        language=Language.EN,
     )
 
     assert facts is not None
@@ -328,10 +445,20 @@ async def test_a_run_the_last_day_did_not_extend_is_broken_by_the_weeks_close(
     await studied(session, sunday_studier, days=7)
 
     ended_saturday = await recaps.collect(
-        session, user.id, week_start=WEEK_START, week_end=WEEK_END, include_tasks=False
+        session,
+        user.id,
+        week_start=WEEK_START,
+        week_end=WEEK_END,
+        include_tasks=False,
+        language=Language.EN,
     )
     ended_sunday = await recaps.collect(
-        session, sunday_studier.id, week_start=WEEK_START, week_end=WEEK_END, include_tasks=False
+        session,
+        sunday_studier.id,
+        week_start=WEEK_START,
+        week_end=WEEK_END,
+        include_tasks=False,
+        language=Language.EN,
     )
 
     assert ended_saturday is not None and ended_sunday is not None
@@ -365,6 +492,26 @@ def test_the_request_carries_the_facts_and_the_no_invention_instruction() -> Non
     # Nothing about tasks, because there were none — an empty section is a section about
     # nothing, and the model is given the absence rather than a placeholder.
     assert "Task findings" not in message.content
+    # Nor about courses: a week spent outside them is phrased exactly as before courses existed.
+    assert "Courses:" not in message.content
+
+
+def test_the_request_names_the_weeks_courses_when_there_are_some() -> None:
+    facts = recaps.Facts(
+        week_start=WEEK_START,
+        week_end=WEEK_END,
+        days_studied=3,
+        turns=9,
+        streak_days=3,
+        topics=("Heaps and priority queues",),
+        task_results=(),
+        milestones=(),
+        courses=("Data Structures", "Wave Mechanics"),
+    )
+
+    [message] = recaps.request_messages(facts, Language.EN)
+
+    assert "Courses: Data Structures; Wave Mechanics" in message.content
 
 
 def test_the_instruction_exists_in_both_languages() -> None:
@@ -579,6 +726,7 @@ async def test_max_is_told_only_what_its_monitoring_tasks_actually_surfaced(
         week_start=WEEK_START,
         week_end=WEEK_END,
         include_tasks=True,
+        language=Language.EN,
     )
 
     assert facts is not None
@@ -623,6 +771,7 @@ async def test_a_finding_is_named_by_a_bounded_run_of_the_tasks_own_words(
         week_start=WEEK_START,
         week_end=WEEK_END,
         include_tasks=True,
+        language=Language.EN,
     )
 
     assert facts is not None
@@ -644,6 +793,7 @@ async def test_idle_is_handed_no_task_findings_at_all(session: AsyncSession) -> 
         week_start=WEEK_START,
         week_end=WEEK_END,
         include_tasks=False,
+        language=Language.EN,
     )
 
     assert facts is not None

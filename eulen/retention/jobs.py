@@ -542,6 +542,9 @@ async def _generate_one(
         if not entitlements.weekly_recap:
             return False
 
+        # The summary is phrased in the account's language, and the week's courses are named in
+        # it too, so the paragraph and the facts it was phrased from read alike (§22.1).
+        language: Language = user.preferred_language
         facts = await recaps.collect(
             session,
             user_id,
@@ -550,8 +553,8 @@ async def _generate_one(
             # §17.3: task results are Max only, because Plus and Pro have no agent tasks
             # to report on. Read from the resolver, never re-derived here.
             include_tasks=entitlements.agent_tasks,
+            language=language,
         )
-        language: Language = user.preferred_language
         session.expunge_all()
 
     if facts is None:

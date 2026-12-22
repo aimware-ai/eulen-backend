@@ -123,7 +123,12 @@ class AgentQueries(AgentReads):
             .limit(limit)
         )
         return tuple(
-            TaskDeadline(task_id=task.id, instruction=task.instruction, due_at=deadline)
+            TaskDeadline(
+                task_id=task.id,
+                instruction=task.instruction,
+                due_at=deadline,
+                course_id=task.course_id,
+            )
             for task in rows.scalars().all()
             if (deadline := task.deadline_at) is not None
         )
