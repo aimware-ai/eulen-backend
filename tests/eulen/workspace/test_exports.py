@@ -867,7 +867,7 @@ async def test_an_ordinary_answer_is_kept_as_a_document_with_its_citation(
     assert (body["kind"], body["title"]) == ("doc", "Findings")
     heading, paragraph, points = body["content"]["blocks"]
     assert (heading["type"], points["type"]) == ("heading", "bullet_list")
-    [cited] = [run for run in paragraph["runs"] if run["citation"]]
+    [cited] = [run for run in paragraph["runs"] if run.get("citation")]
     assert cited["citation"]["chunk_id"] == str(chunk_id)
     listed = await api.get("/v1/documents", headers=bearer(TOKEN))
     assert [item["id"] for item in listed.json()] == [body["id"]]
@@ -895,7 +895,7 @@ async def test_an_answer_whose_source_is_gone_keeps_its_words_and_drops_the_cita
     assert saved.status_code == status.HTTP_201_CREATED, saved.text
     runs = saved.json()["content"]["blocks"][1]["runs"]
     assert "separates the chromosomes" in "".join(run["text"] for run in runs)
-    assert not any(run["citation"] for run in runs)
+    assert not any(run.get("citation") for run in runs)
 
 
 async def test_an_answer_someone_else_was_given_cannot_be_kept(
