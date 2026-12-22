@@ -403,6 +403,14 @@ class SourceRequest:
     the student actually asked.
     """
 
+    about: str | None = None
+    """The course a turn is about, by every name it has: added to whatever is asked, never asked
+    alone. A bare course name in place of the question finds pages about the course's title."""
+
+    place: str | None = None
+    """The university a message asks about, by name (`inference.campus`), for the web rung alone:
+    its own pages are on the web, and in no book or paper."""
+
     translated_terms: tuple[str, ...] = ()
     """§10.2's retrieval terms: the English representation of the question.
 

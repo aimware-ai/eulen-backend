@@ -221,6 +221,12 @@ class University(Base, ReferenceEntityMixin):
     grading: Mapped[dict[str, Any] | None] = mapped_column(JSONB, default=None)
     """How the university marks a course, as it publishes it (`accounts.catalogue.Grading`)."""
 
+    handbook: Mapped[dict[str, Any] | None] = mapped_column(JSONB, default=None, deferred=True)
+    """Its rules, dates, systems and services, each with its source (`accounts.handbook.Handbook`).
+
+    Deferred: a university is read on every turn for its name, and this is tens of kilobytes that
+    only a message about the university needs (`accounts.catalogue.handbook_of`)."""
+
 
 class Major(Base, ReferenceEntityMixin):
     """§4.2's `majors`."""

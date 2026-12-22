@@ -546,7 +546,7 @@ class AcademicSource:
             return _Harvest(candidates=(), outcomes=())
 
         plan = query.build(
-            request.query if not request.hint else f"{request.query} {request.hint}",
+            " ".join(part for part in (request.query, request.hint, request.about) if part),
             language=request.language,
             translated=request.translated_terms,
         )

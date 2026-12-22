@@ -90,7 +90,7 @@ from eulen.chat.service import wire_history
 from eulen.chat.streaming import Event, GenerationStream
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
-from eulen.inference import audience
+from eulen.inference import audience, campus
 from eulen.inference import context as assembly
 from eulen.inference.client import (
     ContentDelta,
@@ -249,6 +249,12 @@ class Prepared:
     embedding: tuple[float, ...] | None
     silo: Silo
     scope: Scope | None
+    campus: str | None
+    """What the university publishes that bears on this message (`campus.told`)."""
+
+    place: str | None
+    """The university the message asks about, for the web search (`SourceRequest.place`)."""
+
     course_terms: str | None
     """The names and code of the course the turn is about, or `None` (`CourseContext.terms`)."""
 
@@ -496,6 +502,52 @@ async def about_of(
         ),
         purposes=purposes,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class Published:
+    """What the universities a message asks about publish on it."""
+
+    place: str
+    """Which they are, by name."""
+
+    told: str | None
+
+
+MAX_UNIVERSITIES: Final = 2
+"""How many universities one answer is told of: enough to compare two."""
+
+
+async def campus_of(
+    session: AsyncSession, user: User, message: str, *, previous: str | None, at: assembly.Moment
+) -> Published | None:
+    """What a university publishes on what `message` asks of it, or `None` where it asks nothing.
+
+    The university it names, or the person's own. Nothing is read from the database for a message
+    that could not be about one, which is nearly every message.
+    """
+    if not campus.may_ask(message, previous):
+        return None
+    known = await catalogue.universities_known(
+        session, arabic=user.preferred_language is Language.AR
+    )
+    named = [one for one in known if campus.names_it(message, one.known_by)]
+    if not named and previous is not None and len(message) <= campus.FOLLOW_UP_CHARACTERS:
+        named = [one for one in known if campus.names_it(previous, one.known_by)]
+    ask = campus.asked(message, previous, named=bool(named))
+    if ask is None:
+        return None
+    today = at.local().date()
+    about = named[:MAX_UNIVERSITIES] or [one for one in known if one.id == user.university_id]
+    blocks = []
+    for one in about:
+        book = await catalogue.handbook_of(session, one.id)
+        block = campus.told(book, one.label, ask, today) if book is not None else None
+        if block is not None:
+            blocks.append(block)
+    if not about:
+        return None
+    return Published(place=" ".join(one.label for one in about), told="\n\n".join(blocks) or None)
 
 
 def research_suggestion_applies(
@@ -919,6 +971,7 @@ class TurnRunner:
         if not shared:
             async with self._database.session() as session:
                 selected = await self.memories(session, user.id, content, embedding)
+        moment = assembly.Moment(at=now(), timezone_name=user.timezone)
         async with self._database.session() as session:
             work_block = await work_record.for_turn(session, thread.id, path)
             asked = [row for row in history if row.role is MessageRole.USER]
@@ -928,6 +981,19 @@ class TurnRunner:
                 content,
                 previous=asked[-1].content if asked else None,
                 course=course,
+            )
+            # A group's conversation is told none of it: which university's rules an answer rests
+            # on says where the person asking studies (§16.5.1).
+            published = (
+                await campus_of(
+                    session,
+                    user,
+                    content,
+                    previous=asked[-1].content if asked else None,
+                    at=moment,
+                )
+                if not shared
+                else None
             )
 
         return Prepared(
@@ -957,6 +1023,8 @@ class TurnRunner:
                 major_id=user.major_id,
             ),
             scope=scope,
+            campus=published.told if published is not None else None,
+            place=published.place if published is not None else None,
             course_terms=course.terms if course is not None else None,
             user_id=user.id,
             dial=dial,
@@ -966,7 +1034,7 @@ class TurnRunner:
             previous_skills=previous_skills,
             situation=situation,
             embedding_calls=embedding_calls,
-            moment=assembly.Moment(at=now(), timezone_name=user.timezone),
+            moment=moment,
             summary=summary,
             summarised_prefix=summarised,
             compaction=pending,
@@ -1249,8 +1317,9 @@ class TurnRunner:
         """One walk down the sources this turn's classification allows (§10.1.1)."""
         request = SourceRequest(
             query=prepared.content,
-            hint=" ".join(part for part in (decision.scope_hint, prepared.course_terms) if part)
-            or None,
+            hint=decision.scope_hint,
+            about=prepared.course_terms,
+            place=prepared.place,
             language=decision.detected_language or prepared.language.value,
             translated_terms=(
                 *decision.retrieval_phrases,
@@ -1319,6 +1388,7 @@ class TurnRunner:
             recalled=prepared.recalled,
             work=prepared.work,
             guidance=prepared.guidance,
+            campus=prepared.campus,
         )
 
     # ------------------------------------------------------------------ compaction ---

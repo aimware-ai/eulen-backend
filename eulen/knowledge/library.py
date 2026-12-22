@@ -477,10 +477,7 @@ def _lexical_query(request: SourceRequest) -> str:
     The turn is cut to `LEXICAL_QUERY_CHARACTERS`, at a word boundary, and the hint kept
     whole: past that length a turn is carrying a document, not asking a question.
     """
-    query = _bounded(request.query)
-    if not request.hint:
-        return query
-    return f"{query} {request.hint}"
+    return " ".join(part for part in (_bounded(request.query), request.hint, request.about) if part)
 
 
 def _bounded(text: str) -> str:
@@ -724,6 +721,7 @@ class VisualPageSource:
             user_id=request.user_id,
             reservation_id=request.reservation_id,
             hint=request.hint,
+            about=request.about,
             scope=request.scope,
         )
         return await self._delegate.search(fallback_request)

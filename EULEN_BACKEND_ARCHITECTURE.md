@@ -220,7 +220,7 @@ Tables are grouped by the functional area that owns them. One package owns each 
 |---|---|---|
 | `users` | One row per account. **`id` is an Eulen-owned UUID, never the identity provider's subject** (§32.67) | `id`, `email`, `email_verified_at`, `institutional_email_detected bool`, `role enum('student','lecturer','researcher') null` (§5.5), `display_name null`, `residence null`, `country null` (ISO 3166-1 alpha-2, one the catalogue covers), `university_id null`, `major_id null` (never without a university), `academic_year null` (1–6, a student's only), `context_changed_at timestamptz null` (when `university_id` or `major_id` last changed to a different entity; read only by the memory extraction job, §11.7), `preferred_language enum('en','ar')`, `reasoning_default`, `council_reasoning_default`, `web_search_enabled bool`, `sounds_enabled bool default true` (whether the client plays interface sounds; stored, returned and never acted on by the server, D4), `reduce_motion bool default false` (whether the client reduces motion even when the device does not ask it to; stored, returned and never acted on by the server, D10), `timezone null`, `deleted_at null` |
 | `user_identities` | Maps an external identity onto a Eulen account; one account may hold several | `user_id`, `provider`, `provider_subject`, `linked_at` — unique on `(provider, provider_subject)` |
-| `universities`, `majors` | Normalised reference entities. The curated rows are the academic catalogue's, written only by its import (§32.127); the uncurated ones are free text typed before the catalogue existed, folded onto the curated row that claims their name when it arrives | `id`, `canonical_name_en null`, `canonical_name_ar null` (one of the two is always held; a name is never translated), `country`, `aliases text[]`, `curated bool`; a university also `logo null` and `grading jsonb null` (how it marks, from its own regulations) |
+| `universities`, `majors` | Normalised reference entities. The curated rows are the academic catalogue's, written only by its import (§32.127); the uncurated ones are free text typed before the catalogue existed, folded onto the curated row that claims their name when it arrives | `id`, `canonical_name_en null`, `canonical_name_ar null` (one of the two is always held; a name is never translated), `country`, `aliases text[]`, `curated bool`; a university also `logo null` `grading jsonb null` (how it marks, from its own regulations) and `handbook jsonb null` (what it publishes about studying there, each claim with its source, §8.3.2) |
 | `programmes` | One major as one university teaches it — what a profile may pick (§5.4, §32.127) | `university_id`, `major_id` (unique together), `faculty_en null`, `faculty_ar null` |
 | `courses` | One university's course, any student's to open (§32.127). Never deleted: a course a later import leaves out is withdrawn, so what was filed under it stays | `university_id`, `code null` (unique per university where present), `name_en null`, `name_ar null`, `credit_hours null`, `outline jsonb null` (what its university publishes of it: description, topics, outcomes, assessment, textbooks, source), `match_key` (unique per university among code-less courses), `search_key`, `withdrawn_at null` |
 | `programme_courses` | A programme's study plan: which courses, and where the plan puts them | `programme_id`, `course_id` (the key), `year null` (1–7), `semester null` (1–3) |
@@ -660,6 +660,7 @@ The five layers above have different *eviction* and different *cache* properties
 | **A — Stable prefix** | System prompt (identity, safety, language/dialect steering) | **Never evictable** | Must be byte-identical across turns for the same user; changing it invalidates the provider's prefix cache |
 | **B1 — Student snapshot** | User-specific prompt (§8.3), memory output | Evictable by priority (§8.4) | **Changes whenever the memory it carries does, so it is emitted behind region C.** A durable **user-role message**, re-emitted only when its content changes — measured byte-identical between consecutive turns in **0 of 144** pairs (§8.2.1) |
 | **B1a — The turn's instant** | The weekday, date, wall clock and named zone of *this* turn (§14.2; `eulen/inference/context.py`). **[ARCHITECTURE — §32.93]** | Reserved beside the catalog, dropped only where it alone no longer fits | **Changes on every turn**, about **25 tokens**, so it is emitted behind the history and in front of the passages — which is what leaves B2 adjacent to the question (§8.2.1) |
+| **B1b — What the university publishes** | The rules, dates and pages that bear on *this* message (§8.3.2). **[ARCHITECTURE — §32.130]** | Bounded at about 2,000 tokens and reserved with the guidance | Present on a message about the university only, behind the passages |
 | **B2 — Retrieved passages** | The passages §10.5 returned for *this* turn | Evictable by priority (§8.4), trimmed lowest-rank first | **Changes on every grounded turn**, so it is emitted last of all — after region C and the turn's instant, immediately before the question (§8.2.1) |
 | **C — Message surface** | Conversation history along the active path | Evictable oldest-first, with a verbatim-retained tail | Grows monotonically within a turn |
 
@@ -716,7 +717,32 @@ It is assembled deterministically from: `users.role`, university, country, major
 
 **Chosen by rules, not by a model** (§32.30): `purposes_of` matches plain words for exams and marks in English and Arabic. A miss leaves the stance, which still holds.
 
+**What their university publishes** is told on the messages it answers, by §8.3.2.
+
 **Never told, by construction.** The catalogue is never listed to a model: it sees the one course a conversation is about, or the few a message names. Reading lists stay on the course's page, because a title a model has not read invites claims about it. Work a study group will read is not shaped to one member's role, and does not disclose it (§16.5.1).
+
+#### 8.3.2 What their university publishes: the rule, on the message that asks for it
+
+**[ARCHITECTURE — §32.130, at the founder's direction of 2026-12-22]** Absence limits, withdrawal deadlines and repeat rules differ between universities a street apart, and a model asked without the rule gives the usual one, confidently. So each university's **handbook** (`eulen/accounts/handbook.py`) holds its rules, academic dates, systems and services, and `eulen/inference/campus.py` puts the few that bear on a message in front of the model. No screen shows it: it is context.
+
+**Every line has its evidence.** A fact or a date names an official source, the day it was read and the words it rests on (`quote`). The quote is never shown to the model. It is there so that a person can check the claim, and so that an Arabic question is matched against the Arabic of the regulation. Missing means absent: where a university does not publish a rule, or refuses automated reading, the handbook does not have it.
+
+**Attention is two choices, both by rules** (§32.30):
+
+1. **Is this message about the university?** Some words settle it alone; some are a campus's in a practical question and a subject's in an exercise ("where can i park", "which Python library"); the most ordinary need the university mentioned. Only the two ends of a long message are read, so a pasted document asks nothing.
+2. **Which facts?** Ranked by the words shared with the message, rarer words counting for more and the subject asked for more again. The best fact of each subject comes before a second of any. A rule for graduate studies is told only to a message about them. Dates are those that bear on it, with how far off each is from the person's own today.
+
+| | |
+|---|---|
+| Size | nothing on an ordinary message; about 400 tokens at the median and 900 at the 95th percentile where it is there |
+| Whose | the university the message names (up to two), or the person's own |
+| Where | after the passages, before the guidance and the question (§8.2.1) |
+| Not where | a shared thread, where it would say where one member studies (§16.5.1); Council, Deep Research, tasks and drafts, which are not asked these questions |
+| When nothing held answers | the official pages, and the instruction to say so rather than give the usual rule |
+
+A message the first choice misses is answered without the block, as before it existed. `eval/campus/README.md` measures how often: on questions written without sight of the rules, **four in five are read as what they are**.
+
+**The search follows the question.** The web search on such a message leads with the university's name (`SourceRequest.place`), and a turn in a course adds the course's names to the question (`SourceRequest.about`). Before this, a course turn whose classification gave no hint searched the web and the open papers for the course's name alone.
 
 ### 8.4 Priority and truncation
 
@@ -4593,7 +4619,7 @@ And Deep Research wrote its report from passages alone, without its plan or its 
 
 **The catalogue ships with the release.** `eulen/accounts/assets/catalogue/jo/` holds one file per Jordanian university (31 universities, 1,302 programmes, 43,554 courses), built by `tools/jordan_catalogue.py` from the collected datasets, which stay out of the repository. `python -m eulen.accounts.catalogue sync` runs after the migrations of every deploy and loads a release's catalogue once, by its digest. Another country is one entry in `eulen/accounts/countries.py`, a folder beside `jo/`, and its flag in the client.
 
-**What was used, and what was not.** Used: names in the language each was published in, faculties, study plans, prerequisites, credit hours, alternative codes, official descriptions, topics, outcomes, assessment weights, textbooks, and each university's marking regulations. Left out: text the collecting directory wrote itself (summaries, career advice, question sets), because it is not the university's; and admissions, fees, housing, guides and secondary schools, because nothing in Eulen needs them. No name is translated and no gap is filled: a course published in one language has one name.
+**What was used, and what was not.** Used: names in the language each was published in, faculties, study plans, prerequisites, credit hours, alternative codes, official descriptions, topics, outcomes, assessment weights, textbooks, and each university's marking regulations. Left out: text the collecting directory wrote itself (summaries, career advice, question sets), because it is not the university's; and admissions, fees, housing, guides and secondary schools, because nothing in Eulen needed them (what a university publishes about studying there came back as context in §32.130, read from its own pages and not from the collected directory). No name is translated and no gap is filled: a course published in one language has one name.
 
 **Context.** §8.3.1. The routing classification lost `is_course_specific`, whose only reader was the nudge §32.24 removed.
 
@@ -4611,3 +4637,16 @@ And Deep Research wrote its report from passages alone, without its plan or its 
 ---
 
 *End of document.*
+
+### 32.130 What a university publishes is context, chosen for the message
+**Direction** (founder, 2026-12-22): the value of this data is in feeding it to the model, not in another page for the person; make it complete, accurate and current, start from the broken links, and use it to raise context assembly and attention.
+
+**The data.** The 31 bundled universities' official regulations, calendars, handbooks and service pages, read in December 2026 and stored as `handbook` in each file. Every claim was checked mechanically against its source's text (its quote is in the source, its numbers and days are in its quote), or, where the source is a scan, transcribed from the page image. Links that were dead, truncated or an archive's copy were replaced and every link was requested. Marking rules were re-read against the current regulations at the same time: Al-Balqa's letter points changed from 2025/2026, and Jadara marks in points for everyone admitted since 2020/2021. `OPERATIONS.md` §8a says how to refresh it.
+
+**Known gaps.** The University of Jordan and Jordan University of Science and Technology refuse automated requests for their regulations; this was not worked around, so their rules are absent and the model is told so. Per-course final timetables sit behind each university's login.
+
+**Rejected.** *Always in the profile*: 50 facts are 3,000 tokens on every turn, to answer one in fifty. *As passages in the library*: retrieval ranks them against the corpus and cites them as sources, and a deadline has to be read against today, which a passage cannot. *A tool the model calls*: chat calls none, and a model that does not know it lacks the rule does not ask for it. *A second model call to classify*: a cost and a delay on every turn.
+
+**[OPEN — founder] Letting the routing classification say it.** Rules reach four in five of unseen questions, and each round of widening them wins less and risks more. The classification already reads every message; one more field in its answer (about 40 tokens) would catch most of the rest. It changes the router's prompt, so it needs a small paid measurement, which has not been authorised.
+
+**Governs.** §4.2, §8.2, §8.3.2, `eulen/accounts/handbook.py`, `eulen/accounts/catalogue.py`, `eulen/inference/campus.py`, `eulen/inference/context.py`, `eulen/chat/turn.py`, `eulen/knowledge/sources.py`, `tools/campus_eval.py`, `tools/jordan_catalogue.py`, `eval/campus/`, migration 0092.

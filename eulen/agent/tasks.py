@@ -1962,7 +1962,7 @@ async def _run_deadline_prep(
             shared=shared,
             reservation_id=reservation.id,
             background=True,
-            hint=course.terms if course is not None else None,
+            about=course.terms if course is not None else None,
             scope=Scope(kind=ScopeKind.COURSE, ids=(course.id,)) if course is not None else None,
         )
         grounding = await retrieval.descend(
