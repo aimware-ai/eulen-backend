@@ -2,7 +2,7 @@
 exactly like an attachment's; bookmarking a source without copying it; pinning a passage
 out of a chat answer, or saving one selected while reading the student's own file; putting back
 what was removed; the student's own file a citation quotes; where the student is in each of their
-files; and the limits all of these enforce.
+files, and in each course; and the limits all of these enforce.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ from eulen.accounts.dependencies import (
 )
 from eulen.accounts.dependencies import runtime_of as accounts_runtime_of
 from eulen.accounts.metering import Action
+from eulen.accounts.models import Course
 from eulen.accounts.storage import require_room, stored_bytes
 from eulen.accounts.subscriptions import Subscription
 from eulen.data.locks import lock_content_address
@@ -1156,6 +1157,54 @@ async def write_attachment_position(
     request: Request, principal: PrincipalDep, attachment_id: uuid.UUID, body: PositionRequest
 ) -> PositionResponse:
     return await _write_position(request, principal, "attachment", attachment_id, body)
+
+
+class CoursePlaceResponse(BaseModel):
+    """The file of a course to continue, and the page the student was on in it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    item_id: uuid.UUID
+    title: str
+    page: int
+    page_count: int | None
+    updated_at: datetime
+    """When the student was on `page`: the position's `read_at`."""
+
+
+class CoursePositionResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    position: CoursePlaceResponse | None
+    """Null where the student has no unfinished file open in the course."""
+
+
+@router.get(
+    "/courses/{course_id}/reading-position",
+    summary="Where the student was reading in a course",
+)
+async def read_course_position(
+    request: Request, principal: PrincipalDep, course_id: uuid.UUID
+) -> CoursePositionResponse:
+    """The student's own Library file, filed under the course, that they were reading most
+    recently and have not finished (`reading.in_course`, §32.131). `404` where
+    `GET /v1/courses/{id}` answers one: an id the catalogue does not hold, or someone Courses are
+    not for."""
+    async with runtime_of(request).database.session() as session:
+        if not catalogue.open_to(principal.user) or await session.get(Course, course_id) is None:
+            raise errors.not_found()
+        place = await reading.in_course(session, principal.user_id, course_id)
+    return CoursePositionResponse(
+        position=CoursePlaceResponse(
+            item_id=place.item_id,
+            title=place.title,
+            page=place.page,
+            page_count=place.page_count,
+            updated_at=place.read_at,
+        )
+        if place is not None
+        else None
+    )
 
 
 __all__ = ["INGEST_LIBRARY_ITEM_JOB", "router"]

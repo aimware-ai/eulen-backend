@@ -26,7 +26,7 @@ from datetime import UTC, datetime
 from enum import Enum
 from typing import Final, Literal
 
-from sqlalchemy import delete, func, literal, or_, select
+from sqlalchemy import ColumnElement, delete, func, literal, or_, select
 from sqlalchemy import update as sql_update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -874,6 +874,24 @@ class OwnFile:
     """How many pages it has, or null where that is not known or it has none."""
 
 
+def openable_upload(viewer_id: uuid.UUID) -> tuple[ColumnElement[bool], ...]:
+    """What makes a `LibraryItem` joined to its `CorpusDocument` a file the viewer can open now:
+    a live, ready upload of theirs whose document is theirs and not removed."""
+    return (
+        LibraryItem.user_id == viewer_id,
+        LibraryItem.kind == LibraryItemKind.UPLOAD,
+        LibraryItem.deleted_at.is_(None),
+        LibraryItem.ingest_status == LibraryIngestStatus.READY,
+        LibraryItem.storage_key.is_not(None),
+        LibraryItem.mime.is_not(None),
+        *_live_document(viewer_id),
+    )
+
+
+def _live_document(viewer_id: uuid.UUID) -> tuple[ColumnElement[bool], ...]:
+    return (CorpusDocument.owner_user_id == viewer_id, CorpusDocument.deleted_at.is_(None))
+
+
 async def _own_files(
     session: AsyncSession, viewer_id: uuid.UUID, document_ids: Collection[uuid.UUID]
 ) -> dict[uuid.UUID, OwnFile]:
@@ -889,24 +907,11 @@ async def _own_files(
     """
     if not document_ids:
         return {}
-    live = (
-        CorpusDocument.owner_user_id == viewer_id,
-        CorpusDocument.deleted_at.is_(None),
-    )
     files: dict[uuid.UUID, OwnFile] = {}
     uploads = await session.execute(
         select(LibraryItem.id, LibraryItem.mime, LibraryItem.page_count)
         .join(CorpusDocument, CorpusDocument.id == LibraryItem.id)
-        .where(
-            LibraryItem.id.in_(tuple(document_ids)),
-            LibraryItem.user_id == viewer_id,
-            LibraryItem.kind == LibraryItemKind.UPLOAD,
-            LibraryItem.deleted_at.is_(None),
-            LibraryItem.ingest_status == LibraryIngestStatus.READY,
-            LibraryItem.storage_key.is_not(None),
-            LibraryItem.mime.is_not(None),
-            *live,
-        )
+        .where(LibraryItem.id.in_(tuple(document_ids)), *openable_upload(viewer_id))
     )
     for upload in uploads:
         files[upload.id] = OwnFile(
@@ -921,7 +926,7 @@ async def _own_files(
                 Attachment.id.in_(remaining),
                 Attachment.owner_user_id == viewer_id,
                 Attachment.ingest_status == IngestStatus.READY,
-                *live,
+                *_live_document(viewer_id),
             )
         )
         for attachment in attachments:
