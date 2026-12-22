@@ -1,12 +1,12 @@
 # `docs/integration-eulen.md` — provenance
 
 The file beside this one is the v1 Track A↔Eulen webhook contract as Track A last
-published it in `aimware-ai/aimware-backend`, **verbatim but for one founder amendment**
+published it in `aimware-ai/aimware-backend`, **verbatim but for two founder amendments**
 (below). This repository cites it as the contract §23 implements against
 (`EULEN_BACKEND_ARCHITECTURE.md` §23.2; the signature scheme in
 `eulen/analytics/signing.py`), and — because Track A has since removed the file — this copy
 is where that published text remains readable. Nothing in it is this repository's to edit
-on its own initiative: the amendment was the founders' decision for both tracks.
+on its own initiative: each amendment was the founders' decision for both tracks.
 
 | | |
 |---|---|
@@ -15,9 +15,9 @@ on its own initiative: the amendment was the founders' decision for both tracks.
 | Git blob SHA, as published | `8e5df1b7d69a1a2d1eb77b76470be0476578ceb6` |
 | Content SHA-256, as published | `9aec17734dc4ed3702ddee93e1ce0abf2028a8499c5cd24ed358924969991e99` (LF) |
 | Size, as published | 11,425 bytes |
-| Git blob SHA, as amended | `60fb6ab7f712cfa6fa97458b62e4c265bedbc736` |
-| Content SHA-256, as amended | `5c7da026b40f32c276a865a6ad8588e374f861ba1909f0ee172ca76c1dd0290b` (LF) |
-| Size, as amended | 11,437 bytes |
+| Git blob SHA, as amended | `da80569483bc6f60ec012118fab2f973308157e4` |
+| Content SHA-256, as amended | `623bf6b06d4d6aa95f40fb53a8e097d72dfdbd0791940c1fc9fc609017bad1be` (LF) |
+| Size, as amended | 11,454 bytes |
 
 **Amended 2026-11-12 (founder; `EULEN_BACKEND_ARCHITECTURE.md` §32.111).** §4's
 `user.plan_changed` row names the plans Eulen actually has: `"idle" | "plus" | "pro" |
@@ -25,9 +25,17 @@ on its own initiative: the amendment was the founders' decision for both tracks.
 `"idle" | "mach" | "escape"`. Eulen renamed its paid plans (§32.107) and added one
 (§32.109), and sends the new names; the founders chose to standardise both tracks on them
 directly, with no mapping of the old names, since neither environment is in production.
-Track A's receiver and dashboard adopt the same vocabulary in the same change. No other
-byte differs from the published revision. Upstream has no file to republish into, so this
-amended copy is the contract of record for both tracks.
+Track A's receiver and dashboard adopt the same vocabulary in the same change. Upstream has
+no file to republish into, so this amended copy is the contract of record for both tracks.
+
+**Amended 2026-12-22 (founders; `EULEN_BACKEND_ARCHITECTURE.md` §5.5, §32.128).** §4's
+`user.registered` row names the roles Eulen actually has: `"student" | "lecturer" |
+"researcher" | null`, in place of the published `"student" | "teacher" | null`. Teacher
+became Lecturer (migration 0090 renamed the stored value) and Researcher was added. Eulen
+sends `role: null` at registration, as before, since setup comes after the account exists.
+Track A's receiver reads no role value (`aimware/reporting/eulen_aggregation.py`), so no
+code there changes; its own description of Eulen's onboarding is updated in the same change.
+No other byte differs from the published revision but these two rows.
 
 **Removed upstream.** `aimware-ai/aimware-backend` deleted the file at commit
 `5d53a702dff3de4dd97a0ed65c321c19930c9e19` (2026-09-25, "docs: delete the eight obsolete
@@ -66,11 +74,11 @@ this revision on 2026-10-16, not assumed:
 **Verify the copy** — it must hash to the amended blob above:
 
 ```
-git hash-object docs/integration-eulen.md   # 60fb6ab7f712cfa6fa97458b62e4c265bedbc736
+git hash-object docs/integration-eulen.md   # da80569483bc6f60ec012118fab2f973308157e4
 ```
 
-`tests/eulen/accounts/test_subscriptions.py` also checks that the amended row lists exactly
-the plans `Tier` can send.
+`tests/eulen/accounts/test_subscriptions.py` also checks that the amended rows list exactly
+the plans `Tier` can send and the roles `Role` holds.
 
 **Check whether upstream has republished or moved the file** — its commit history is the
 place a successor would appear:
@@ -80,7 +88,7 @@ gh api 'repos/aimware-ai/aimware-backend/commits?path=docs/integration-eulen.md'
 ```
 
 **Refresh** — `ref=` pins the revision, so this reproduces exactly the copy *as published*,
-which would undo the amendment: reapply it, and check the amended blob. A republished
+which would undo the amendments: reapply both, and check the amended blob. A republished
 successor replaces the SHA, the hashes and the citations in the same commit:
 
 ```
