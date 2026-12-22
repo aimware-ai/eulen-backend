@@ -4601,6 +4601,13 @@ And Deep Research wrote its report from passages alone, without its plan or its 
 
 **Governs.** §4.2, §5.4, §5.5, §8.3, §8.3.1, §14.1, `eulen/accounts/countries.py`, `eulen/accounts/catalogue.py`, `eulen/accounts/service.py`, `eulen/inference/audience.py`, `eulen/agent/tasks.py`, `tools/jordan_catalogue.py`, `railway.json`, migration 0090.
 
+### 32.129 Two advisories are accepted in the deployed-set audit until they can be removed
+**Decision.** `ci.yml`'s deployed-set audit, and the audit of every group, ignore exactly CVE-2026-137940 (Pillow 13.0.0) and CVE-2026-145808 (transformers 5.16.1), each with its reason beside it. This amends §32.95's "no exceptions at all" for these two alone. Review by **2027-01-22**. Remove Pillow's when a fixed release exists (move the lock to it), and transformers' when the lock moves to 5.25.0 or later. **[DECIDED — founders, 2026-12-22]**
+**Evidence.** OSV published both on 2026-12-22, turning the audit red on an unchanged `main`. CVE-2026-137940: integer division or modulo in Pillow's `ImageMath` can raise a hardware exception, with no fixed release; no installed package but Pillow itself imports `ImageMath`, and nothing under `eulen/` does. CVE-2026-145808: the `transformers serve` command can load a model its pin did not name, fixed in 5.25.0; Eulen never runs that server. The lock reaches 5.25.0 only by moving `huggingface-hub` from 1.33 to 2.8 and `docling-ibm-models` with it, and adding `kernels` and `tomlkit` (`uv lock --dry-run --upgrade-package transformers==5.25.0`), which touches ingestion and is its own change.
+**Implementation.** `tests/eulen/test_ci_audit.py` pins both ignores in each audit, their reasons and the review date.
+**Ruled out.** (a) Holding the academic-catalogue merge until both are fixed: other work depends on it and neither path is reachable. (b) Ignoring by package: a later advisory would pass unread.
+**Governs.** §32.95, `.github/workflows/ci.yml` (`audit`), `tests/eulen/test_ci_audit.py`.
+
 ---
 
 *End of document.*
