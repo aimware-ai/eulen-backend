@@ -8,7 +8,6 @@ import uuid
 from typing import Any
 
 import httpx2
-import pytest
 from fastapi import FastAPI, status
 from sqlalchemy import select
 
@@ -207,16 +206,20 @@ async def test_an_exam_turn_about_a_course_is_told_what_was_last_missed_there(
     assert workspace_reads.PRACTICE_OPEN not in elsewhere
 
 
-@pytest.mark.parametrize("role", [Role.LECTURER, Role.RESEARCHER])
-async def test_only_a_student_is_reminded_of_practice(
-    api: httpx2.AsyncClient, api_app: FastAPI, student: str, role: Role
+async def test_a_lecturer_is_not_told_of_practice(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str
 ) -> None:
+    """They examine others on the course. A researcher can't ask about one at all
+    (`test_turn_course_scope`)."""
     recorder = _Recorder()
     runtime = install(api_app, recorder)
-    await become(runtime.database, student, role)
+    await become(runtime.database, student, Role.LECTURER)
     course_id = await catalogue_course(runtime.database)
     await _practised(runtime.database, uuid.UUID(student), course_id)
 
-    await _send(api, await _thread(api), PRACTICE, {"kind": "course", "ids": [str(course_id)]})
+    scope = {"kind": "course", "ids": [str(course_id)]}
+    sent = await _send(api, await _thread(api), PRACTICE, scope)
+    assert sent.status_code == status.HTTP_200_OK, sent.text
 
-    assert workspace_reads.PRACTICE_OPEN not in recorder.streamed()[-1]
+    [asked] = recorder.streamed()
+    assert workspace_reads.PRACTICE_OPEN not in asked
