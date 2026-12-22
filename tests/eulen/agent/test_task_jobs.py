@@ -2289,7 +2289,7 @@ async def test_a_weeks_preparation_runs_three_times_each_building_on_the_last(
     agent: AgentRuntime,
     provider: Provider,
 ) -> None:
-    """§32.132: three occurrences, each held and charged on its own; every one after the first is
+    """§32.134: three occurrences, each held and charged on its own; every one after the first is
     told which it is, given what the earlier ones wrote and what their cards ask; and the task
     completes after the last."""
     user_id = await _student(api, identity, subscribe)

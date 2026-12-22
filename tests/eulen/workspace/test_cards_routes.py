@@ -1041,7 +1041,7 @@ async def test_a_long_source_is_read_to_its_end_under_one_hold(
     answering: Provider,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """§32.132: every section reaches a call, the last one's fact included; one action pays for
+    """§32.134: every section reaches a call, the last one's fact included; one action pays for
     all of them; and a retry under the same key is handed the same set and buys nothing."""
     monkeypatch.setattr(card_generation, "_window", lambda metered, frame: 120)
     workspace = workspace_of(api_app)

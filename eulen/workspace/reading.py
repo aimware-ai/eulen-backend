@@ -88,7 +88,7 @@ async def in_course(
     session: AsyncSession, viewer_id: uuid.UUID, course_id: uuid.UUID
 ) -> CoursePlace | None:
     """The file filed under the course that the student was reading most recently and has not
-    finished, with the page they were on, or `None` (§32.132). One statement.
+    finished, with the page they were on, or `None` (§32.134). One statement.
 
     Only a file they can open now (`library.openable_upload`). **A file last left on its last page
     is finished, so it is passed over** for the one read before it: "continue" there would open a

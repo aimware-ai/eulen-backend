@@ -6,7 +6,7 @@ validates that answer against `GeneratedSet` before anything is stored, and `car
 applies the same shape rules a student's own hand-written set passes. A generation that does
 not satisfy either is refused with a reason rather than stored half-valid.
 
-**The whole source is read, whatever its length** (§32.132; founder instruction, 2026-12-22).
+**The whole source is read, whatever its length** (§32.134; founder instruction, 2026-12-22).
 Material that fits the context budget is one call. Longer material is divided where its own
 paragraphs end (`_sections`), each section is asked for its share of the cards, side by side, and
 one last call chooses the set from everything they wrote: at most the number asked for, none asking
@@ -276,7 +276,7 @@ async def generate(
     course_id: uuid.UUID | None = None,
     origin: cards.Source | None = None,
 ) -> CardSet:
-    """The set made from the whole of `source_text` (§16.3, §18.5, §32.132).
+    """The set made from the whole of `source_text` (§16.3, §18.5, §32.134).
 
     `skills` are the student's own choice, already checked (§15.6). `request_text` is what the
     student wrote for this set — its title, where they gave one — which is all a selection call

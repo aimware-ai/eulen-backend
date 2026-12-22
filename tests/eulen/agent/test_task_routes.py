@@ -614,7 +614,7 @@ async def test_a_one_shot_deadline_starts_preparing_a_week_before_by_default(
     agent: AgentRuntime,
 ) -> None:
     """§14.1 (founder, 2026-10-13): a one-shot deadline prepares *before* the deadline, not at
-    it. A student who chooses nothing gets a week's preparation, in three runs (§32.132); the
+    it. A student who chooses nothing gets a week's preparation, in three runs (§32.134); the
     other work a deadline is set for still runs once, a day before."""
     await _escape(api, identity, subscribe)
     thread_id = await open_thread(api, TOKEN)

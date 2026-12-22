@@ -234,7 +234,7 @@ async def test_courses_worked_on_come_latest_first_and_untouched_ones_are_absent
 async def test_a_task_the_student_set_for_a_course_is_work_on_it(
     api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
 ) -> None:
-    """§32.132: a course known only from a task is listed, at when the student last set when the
+    """§32.134: a course known only from a task is listed, at when the student last set when the
     task runs. A cancelled task, another student's, and what a run made on its own are not work."""
     user_id = await signed_in(api, identity)
     other_id = await signed_in(api, identity, token="someone-else")

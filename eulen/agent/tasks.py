@@ -250,7 +250,7 @@ def _prep_framing(
     language: Language = Language.EN,
 ) -> str:
     """The facts a prep call needs: the run's own instant, the task's deadline (§14.2), its place
-    among the task's preparations, and the course it is for (§32.132).
+    among the task's preparations, and the course it is for (§32.134).
 
     **The defect this closes.** §14.2's product requirement is `[DECIDED]` — "the student sets
     a date; Eulen proactively assembles material, practice questions or a study plan building
@@ -284,7 +284,7 @@ def _prep_framing(
 
 @dataclass(frozen=True, slots=True)
 class _Stage:
-    """Where one run stands among a task's preparations for one deadline (§14.2, §32.132)."""
+    """Where one run stands among a task's preparations for one deadline (§14.2, §32.134)."""
 
     number: int
     total: int
@@ -642,7 +642,7 @@ async def _validated(
 
 PREPARATION_RUNGS: Final = (timedelta(days=7), timedelta(days=3), timedelta(days=1))
 """When a one-shot deadline-prep task prepares, before its deadline (§14.1, §14.2; founder
-instruction, 2026-12-22, §32.132): its lead says when preparation *starts*, and it then runs again
+instruction, 2026-12-22, §32.134): its lead says when preparation *starts*, and it then runs again
 at each of these the lead has not already reached. A week's lead runs three times, three days'
 twice, and a day's or less once."""
 

@@ -210,7 +210,7 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         # the Notifications area rather than as a surface of their own.
         "/v1/dashboard",
         # The courses a student has worked on (§32.131), and where they were reading in one
-        # (§32.132).
+        # (§32.134).
         "/v1/courses/{course_id}/reading-position",
         "/v1/course-activity",
         "/v1/notifications",

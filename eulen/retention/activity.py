@@ -9,7 +9,7 @@ below in its own order. Nothing is inferred: a course appears only because a row
 **What counts as work** is the student's own act in the course: a conversation filed under it
 (`threads.course_id`, by its `last_activity_at`, as the thread list orders conversations — an
 archived one left out, as the Dashboard leaves it out), a file added to it, a card set made in it,
-a review of one of those sets, and a task set or rescheduled for it (§32.132). The three about
+a review of one of those sets, and a task set or rescheduled for it (§32.134). The three about
 files and cards are `workspace`'s tables, read through the
 `FiledWork` port this module declares (D3(a)), because `retention` may not import the block beside
 it; the composition root hands it `workspace.filed_work.FiledWork`. The tasks are `agent`'s, read

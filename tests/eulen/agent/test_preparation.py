@@ -1,4 +1,4 @@
-"""When a deadline-prep task prepares, and what each of its runs is told (§14.2, §32.132).
+"""When a deadline-prep task prepares, and what each of its runs is told (§14.2, §32.134).
 
 Pure: the ladder is arithmetic on instants and the prompt is text, so both are proved without a
 database; `test_task_routes.py` and `test_task_jobs.py` prove the routes and the runs that use them.

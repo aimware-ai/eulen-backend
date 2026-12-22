@@ -205,7 +205,7 @@ class AgentReads(Protocol):
         self, session: AsyncSession, *, user_id: uuid.UUID
     ) -> dict[uuid.UUID, datetime]:
         """When this student last set or rescheduled a task for each course they have one for
-        (§32.132) — their own act, never a run of the task's. A cancelled task is left out."""
+        (§32.134) — their own act, never a run of the task's. A cancelled task is left out."""
 
     async def monitored_results(
         self,

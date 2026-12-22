@@ -9,7 +9,7 @@ surface from, so it has to be true of the cards it holds. Comparing a *requested
 the cards and refusing when they disagreed made an unusable set out of an otherwise good answer;
 the kind is derived, and the only answer that can be refused for its kinds is a mixed one.
 
-**And that the whole source is read** (§32.132): how it is divided, and how what its sections
+**And that the whole source is read** (§32.134): how it is divided, and how what its sections
 wrote becomes one set.
 """
 
