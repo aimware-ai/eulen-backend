@@ -143,6 +143,7 @@ async def _me(
         ),
         major=(ReferenceEntityResponse(id=major[0], name=major[1]) if major is not None else None),
         academic_year=user.academic_year,
+        university_unlisted=user.university_unlisted,
         profile_missing=missing_from(user),
         preferred_language=user.preferred_language,
         web_search_enabled=user.web_search_enabled,
@@ -174,6 +175,9 @@ def _edit_from(patch: ProfilePatch) -> ProfileEdit:
         university_id=patch.university_id if "university_id" in present else UNSET,
         major_id=patch.major_id if "major_id" in present else UNSET,
         academic_year=patch.academic_year if "academic_year" in present else UNSET,
+        university_unlisted=(
+            patch.university_unlisted is True if "university_unlisted" in present else UNSET
+        ),
     )
 
 

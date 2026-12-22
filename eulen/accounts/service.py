@@ -110,11 +110,19 @@ class ProfileEdit:
     university_id: uuid.UUID | UnsetType | None = UNSET
     major_id: uuid.UUID | UnsetType | None = UNSET
     academic_year: int | UnsetType | None = UNSET
+    university_unlisted: bool | UnsetType = UNSET
 
     @property
     def touches_studies(self) -> bool:
         """Whether the edit names anything setup asks for."""
-        studies = (self.country, self.role, self.university_id, self.major_id, self.academic_year)
+        studies = (
+            self.country,
+            self.role,
+            self.university_id,
+            self.major_id,
+            self.academic_year,
+            self.university_unlisted,
+        )
         return any(value is not UNSET for value in studies)
 
 
@@ -128,8 +136,10 @@ REQUIRED: Final[Mapping[Role, tuple[ProfileField, ...]]] = {
     Role.LECTURER: (ProfileField.COUNTRY, ProfileField.UNIVERSITY),
     Role.RESEARCHER: (ProfileField.COUNTRY,),
 }
-"""What each role's profile must hold (§5.4, founder decision of 2026-12-21). A researcher may
-name a university and a major, and needs neither."""
+"""What each role's profile must hold (§5.4, founder decisions of 2026-12-21 and 2026-12-22). A
+researcher may name a university and a major, and needs neither. A student or lecturer whose
+university the catalogue does not hold says so (`User.university_unlisted`), and then owes neither
+the university nor, having none, a major."""
 
 
 def missing_from(user: User) -> tuple[ProfileField, ...]:
@@ -141,10 +151,11 @@ def missing_from(user: User) -> tuple[ProfileField, ...]:
             for field, held in ((ProfileField.COUNTRY, user.country), (ProfileField.ROLE, None))
             if held is None
         )
+    unlisted = user.university_unlisted or None
     held: dict[ProfileField, object] = {
         ProfileField.COUNTRY: user.country,
-        ProfileField.UNIVERSITY: user.university_id,
-        ProfileField.MAJOR: user.major_id,
+        ProfileField.UNIVERSITY: user.university_id or unlisted,
+        ProfileField.MAJOR: user.major_id or unlisted,
         ProfileField.ACADEMIC_YEAR: user.academic_year,
     }
     return tuple(field for field in REQUIRED[user.role] if held[field] is None)
@@ -349,6 +360,11 @@ async def apply_profile_edit(session: AsyncSession, user: User, edit: ProfileEdi
     refused (`NotInCatalogueError`): a major with no university, a major the university does not
     offer, a lecturer's major, a year for anyone but a student.
 
+    **A university the catalogue does not hold** (founder decision of 2026-12-22). A student or
+    lecturer may say so (`university_unlisted`), which clears the university and the major they
+    held; picking a university, another country or another role takes it back. Saying it while
+    picking a university or a major, or as anyone else, is refused.
+
     **A change of university or major writes nothing to memory** (§11.7). What a fact
     depends on is recorded when it is learned and compared with the profile when it is read,
     so this edit only has to leave the profile true. It does two things for that design: it
@@ -375,6 +391,7 @@ async def apply_profile_edit(session: AsyncSession, user: User, edit: ProfileEdi
         await fold(session)
         await session.refresh(user, ["university_id", "major_id"])
     held_university, held_major = user.university_id, user.major_id
+    held_country = user.country
 
     # Nothing is written until every field agrees: a query part-way through would otherwise flush
     # a profile the database's own checks refuse, such as a lecturer still holding a major.
@@ -411,6 +428,27 @@ async def apply_profile_edit(session: AsyncSession, user: User, edit: ProfileEdi
                 user.major_id = major.id
                 changed_major = display_name(major, arabic)
                 named.add(display_language(major, arabic))
+
+        if edit.university_unlisted is True:
+            if university is not None or major is not None:
+                raise NotInCatalogueError("university_unlisted")
+            user.university_unlisted = True
+            user.university_id = None
+            user.major_id = None
+        elif edit.university_unlisted is False or university is not None:
+            user.university_unlisted = False
+        if user.university_unlisted and user.role not in (Role.STUDENT, Role.LECTURER):
+            # Only a role that owes a university has one to be missing from the list.
+            if edit.university_unlisted is True:
+                raise NotInCatalogueError("university_unlisted")
+            user.university_unlisted = False
+        if (
+            user.university_unlisted
+            and edit.university_unlisted is not True
+            and user.country != held_country
+        ):
+            # Unlisted in the country they were in: another country has its own list to look in.
+            user.university_unlisted = False
 
         if edit.country is not UNSET and user.university_id is not None:
             at = university or await session.get(University, user.university_id)

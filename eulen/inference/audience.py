@@ -8,10 +8,12 @@ of it (`course_lines`); how their university marks (`grading_line`); and, only w
 is about an exam or about marks, one `GUIDANCE` paragraph. `brief` is the short form the surfaces
 that have no profile block of their own carry: the stance and the studies, and nothing else.
 
-**Token effect:** a stance is 55 to 75 tokens and the studies about 20, on every chat turn of a
-person with a role. Guidance is 50 to 95 tokens on the turns it applies to. A course's outline is
-at most `COURSE_CHARACTERS` characters, about 350 tokens, on turns about that course alone. The
-marking scale is about 40 tokens (a letter scale about 130), on turns about marks alone.
+**Token effect:** a stance is 55 to 75 tokens and the studies about 20 (about 15 for a student or
+lecturer whose university the catalogue does not hold: the country, and a student's year), on
+every chat turn of a person with a role. Guidance is 50 to 95 tokens on the turns it applies to.
+A course's outline is at most `COURSE_CHARACTERS` characters, about 350 tokens, on turns about
+that course alone. The marking scale is about 40 tokens (a letter scale about 130), on turns
+about marks alone.
 
 **KV cache effect:** none of it is in region A or in front of the history. The stance and the
 studies change only when the profile does; the rest is chosen for the message.
@@ -185,12 +187,19 @@ class Audience:
     """The country's name, in English."""
 
     def studies(self) -> str | None:
-        """Where they study, teach or research, in one sentence, or `None` where unknown."""
+        """Where they study, teach or research, in one sentence, or `None` where unknown.
+
+        A student or lecturer with no university named (one the catalogue does not hold) is still
+        at a university: the country they gave, and a student's year, are what is said of it.
+        """
         at = self.university
         if at is not None and self.country is not None:
             at = f"{at}, {self.country}"
+        somewhere = f" in {self.country}" if self.country is not None else ""
         if self.role is Role.LECTURER:
-            return f"They teach at {at}." if at else None
+            if at:
+                return f"They teach at {at}."
+            return f"They teach at a university{somewhere}." if somewhere else None
         if self.role is Role.RESEARCHER:
             stated = [f"Their field is {self.major}."] if self.major else []
             if at:
@@ -201,7 +210,14 @@ class Audience:
             subject = f"the {_YEARS[self.academic_year - 1]} year of {subject}"
         if subject:
             return f"They are in {subject} at {at}." if at else f"They study {subject}."
-        return f"They are at {at}." if at else None
+        if at:
+            return f"They are at {at}."
+        if self.role is Role.STUDENT and self.academic_year is not None:
+            year = _YEARS[self.academic_year - 1]
+            return f"They are in the {year} year of a degree at a university{somewhere}."
+        if self.role is Role.STUDENT and somewhere:
+            return f"They study at a university{somewhere}."
+        return None
 
     def lines(self) -> tuple[str, ...]:
         """The stance and the studies: what every surface may be told."""

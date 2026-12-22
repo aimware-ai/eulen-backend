@@ -25,7 +25,7 @@ import uuid
 from datetime import datetime
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
 
 from eulen.accounts.models import Language, PictureSource, PresenceMode, ProfileField, Role
 from eulen.accounts.reference import MAX_NAME_LENGTH
@@ -142,6 +142,10 @@ class MeResponse(BaseModel):
     university: ReferenceEntityResponse | None
     major: ReferenceEntityResponse | None
     academic_year: int | None
+    university_unlisted: bool
+    """Whether this student or lecturer said their university is not in the catalogue (§32.24):
+    then `university` and `major` are null and not owed."""
+
     profile_missing: tuple[ProfileField, ...]
     """What setup still has to ask, in the order it asks it (§5.4): empty once the profile holds
     everything this person's role needs. Worked out from the profile as it stands, never stored."""
@@ -278,6 +282,11 @@ class ProfilePatch(BaseModel):
 
     academic_year: int | None = Field(default=None, ge=1, le=6)
     """The year of study a student is in."""
+
+    university_unlisted: StrictBool | None = Field(default=None)
+    """`true` when a student or lecturer's university is not in the catalogue: the university and
+    major are cleared and no longer owed. Picking a university takes it back. `null` reads as
+    `false`."""
 
 
 class PreferencesPatch(BaseModel):

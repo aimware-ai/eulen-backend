@@ -53,6 +53,14 @@ def test_each_role_is_told_apart_by_what_the_person_does() -> None:
         (Audience(Role.RESEARCHER, major="Physics"), "Their field is Physics."),
         (Audience(Role.RESEARCHER, country="Jordan"), None),
         (Audience(Role.LECTURER), None),
+        # A university the catalogue does not hold: still at one, in the country they gave.
+        (
+            Audience(Role.STUDENT, academic_year=3, country="Jordan"),
+            "They are in the third year of a degree at a university in Jordan.",
+        ),
+        (Audience(Role.STUDENT, country="Jordan"), "They study at a university in Jordan."),
+        (Audience(Role.LECTURER, country="Jordan"), "They teach at a university in Jordan."),
+        (Audience(Role.STUDENT), None),
         (Audience(university="Northfield University"), "They are at Northfield University."),
         (Audience(), None),
     ],

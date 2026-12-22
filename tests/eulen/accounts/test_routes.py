@@ -30,6 +30,7 @@ from fastapi import FastAPI
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts import countries
 from eulen.accounts.copy import (
     CONTEXT_CHANGED_BOTH,
     CONTEXT_CHANGED_SIGNAL,
@@ -272,6 +273,141 @@ async def test_what_a_role_cannot_hold_is_refused(
     assert response.status_code == 422, response.text
     me = (await api.get("/v1/me", headers=bearer("token"))).json()
     assert (me["role"], me["university"], me["major"]) == (None, None, None)
+
+
+async def test_a_university_the_catalogue_does_not_hold_still_finishes_setup(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """A student or lecturer whose university is not listed says so, and then owes neither the
+    university nor a major (founder decision of 2026-12-22); a student still owes the year."""
+    await _signed_in(api, identity)
+    unlisted = {"country": "JO", "role": "student", "university_unlisted": True}
+
+    refused = await api.patch("/v1/me/profile", headers=bearer("token"), json=unlisted)
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["error"]["details"]["reason"] == "The profile still needs: academic_year."
+
+    student = await api.patch(
+        "/v1/me/profile", headers=bearer("token"), json={**unlisted, "academic_year": 2}
+    )
+    assert student.status_code == 200, student.text
+    me = student.json()["me"]
+    assert (me["university"], me["major"], me["academic_year"]) == (None, None, 2)
+    assert (me["university_unlisted"], me["profile_missing"]) == (True, [])
+
+    lecturer = await api.patch("/v1/me/profile", headers=bearer("token"), json={"role": "lecturer"})
+    assert lecturer.status_code == 200, lecturer.text
+    me = lecturer.json()["me"]
+    assert (me["university_unlisted"], me["academic_year"], me["profile_missing"]) == (
+        True,
+        None,
+        [],
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"role": "student", "academic_year": 2, "university": True},
+        {"role": "lecturer", "university": True},
+        {"role": "student", "academic_year": 2, "university": True, "major": True},
+        {"role": "researcher"},
+    ],
+)
+async def test_an_unlisted_university_beside_a_pick_or_for_a_researcher_is_refused(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    session: AsyncSession,
+    body: dict[str, Any],
+) -> None:
+    """Not listed and picked from the list at once says two opposite things, and a researcher owes
+    no university to be missing from it."""
+    picked = await _catalogue(session)
+    await _signed_in(api, identity)
+    sent = {"country": "JO", "university_unlisted": True, **body}
+    if sent.pop("university", False):
+        sent["university_id"] = str(picked.just)
+    if sent.pop("major", False):
+        sent["major_id"] = str(picked.physics)
+
+    response = await api.patch("/v1/me/profile", headers=bearer("token"), json=sent)
+
+    assert response.status_code == 422, response.text
+    me = (await api.get("/v1/me", headers=bearer("token"))).json()
+    assert (me["role"], me["university"], me["university_unlisted"]) == (None, None, False)
+
+
+async def test_saying_the_university_is_unlisted_clears_the_one_held(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
+) -> None:
+    """The university and the major go with it, and that is a change of context (§11.7)."""
+    picked = await _catalogue(session)
+    await _signed_in(api, identity)
+    await api.patch(
+        "/v1/me/profile",
+        headers=bearer("token"),
+        json={
+            "country": "JO",
+            "role": "student",
+            "university_id": str(picked.just),
+            "major_id": str(picked.physics),
+            "academic_year": 3,
+        },
+    )
+
+    response = await api.patch(
+        "/v1/me/profile", headers=bearer("token"), json={"university_unlisted": True}
+    )
+
+    assert response.status_code == 200, response.text
+    me = response.json()["me"]
+    assert (me["university"], me["major"], me["academic_year"]) == (None, None, 3)
+    assert (me["university_unlisted"], me["profile_missing"]) == (True, [])
+    stored = (await session.execute(select(User))).scalars().one()
+    await session.refresh(stored)
+    assert stored.context_changed_at is not None
+
+
+async def test_a_pick_a_new_role_or_a_new_country_takes_an_unlisted_university_back(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Picking the university, becoming a researcher (who owes none) or moving to a country with its
+    own list each end "not listed": in that country, the list is asked again."""
+    picked = await _catalogue(session)
+    await _signed_in(api, identity)
+    unlisted = {"country": "JO", "role": "student", "university_unlisted": True, "academic_year": 1}
+
+    await api.patch("/v1/me/profile", headers=bearer("token"), json=unlisted)
+    chosen = await api.patch(
+        "/v1/me/profile",
+        headers=bearer("token"),
+        json={"university_id": str(picked.just), "major_id": str(picked.physics)},
+    )
+    assert chosen.status_code == 200, chosen.text
+    assert chosen.json()["me"]["university_unlisted"] is False
+
+    await api.patch("/v1/me/profile", headers=bearer("token"), json=unlisted)
+    researcher = await api.patch(
+        "/v1/me/profile", headers=bearer("token"), json={"role": "researcher"}
+    )
+    assert researcher.status_code == 200, researcher.text
+    me = researcher.json()["me"]
+    assert (me["university_unlisted"], me["profile_missing"]) == (False, [])
+
+    monkeypatch.setitem(
+        countries.BY_CODE,
+        "XN",
+        countries.Country(code="XN", name_en="Northland", name_ar="نورثلاند"),
+    )
+    await api.patch("/v1/me/profile", headers=bearer("token"), json=unlisted)
+    moved = await api.patch("/v1/me/profile", headers=bearer("token"), json={"country": "XN"})
+    assert moved.status_code == 422, moved.text
+    assert moved.json()["error"]["details"]["reason"] == (
+        "The profile still needs: university, major."
+    )
 
 
 async def test_an_empty_patch_succeeds_and_changes_nothing(

@@ -388,6 +388,11 @@ class User(Base):
             "AND (academic_year IS NULL OR role IS NOT DISTINCT FROM 'student')",
             name="studies_fit_role",
         ),
+        CheckConstraint(
+            "NOT university_unlisted "
+            "OR (university_id IS NULL AND role IN ('student', 'lecturer'))",
+            name="unlisted_university_alone",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -443,6 +448,12 @@ class User(Base):
         ForeignKey("majors.id", name="fk_users_major_id_majors"),
         default=None,
     )
+    university_unlisted: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false"), default=False, nullable=False
+    )
+    """A student or lecturer whose university is not in the catalogue said so in setup (§32.24,
+    founder decision of 2026-12-22): they owe no university, and so no major, until they pick one.
+    Never held beside a university, and only by those two roles."""
 
     context_changed_at: Mapped[datetime | None] = mapped_column(default=None)
     """When `university_id` or `major_id` last changed to a different entity, or null if it
