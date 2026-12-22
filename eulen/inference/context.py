@@ -20,7 +20,8 @@ cost — the profile (`audience`, about 100 tokens for a person who finished set
 `memory.service.STANDING_LIMIT` standing facts and up to `MEMORY_TOP_K` ranked ones, about 14
 tokens each, so on the order of 400 tokens for a student whose store has grown toward its ceiling,
 and near zero for a new one. A conversation about a catalogue course adds what is published of it,
-and a message about an exam or marks the guidance for it, placed directly before the question
+a turn the person's saved exam dates bear on adds those (at most about 150 tokens), and a message
+about an exam or marks the guidance for it, placed directly before the question
 (`audience` states both costs). A
 grounded turn adds the passage block on top of that, which is the largest single item in
 an assembled context and is bounded by `retrieval_top_k` and by priority-4 truncation
@@ -459,6 +460,9 @@ class Profile:
     grading: str | None = None
     """How their university marks (`audience.grading_line`), on a turn about marks."""
 
+    exams: str | None = None
+    """The exam dates they saved (`audience.exam_line`), on a turn they bear on."""
+
     def lines(self) -> tuple[str, ...]:
         """The profile as sentences, in a fixed order: who they are, then what this turn is about.
 
@@ -479,6 +483,8 @@ class Profile:
             stated.append(f"Their message names a course of theirs: {'; '.join(self.mentioned)}.")
         if self.grading:
             stated.append(self.grading)
+        if self.exams:
+            stated.append(self.exams)
         return tuple(stated)
 
 

@@ -237,3 +237,47 @@ async def test_a_conversation_is_opened_in_a_course_listed_by_it_and_refiled(
             f"/v1/threads/{plain.json()['id']}", json=empty, headers=bearer(TOKEN)
         )
         assert refused.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, empty
+
+
+async def test_an_exams_review_holds_what_comes_due_before_it_then_what_was_never_started(
+    api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime
+) -> None:
+    """§32.130: the cards of the exam's course alone, a card booked past the exam left out, and the
+    two counts whatever the page holds."""
+    course = await catalogue_course(workspace.database)
+    reviewed_set = await _card_set(api, "Waves", course, count=3)
+    fresh_set = await _card_set(api, "Interference", course, count=2)
+    await _card_set(api, "Loose", None, count=2)
+    listed = await api.get(f"/v1/card-sets/{reviewed_set['id']}/cards", headers=bearer(TOKEN))
+    late, soon, after = (uuid.UUID(card["id"]) for card in listed.json())
+    reviewed = await _review(
+        api,
+        reviewed_set["id"],
+        [{"card_id": str(card), "correct": True} for card in (late, soon, after)],
+        token=TOKEN,
+    )
+    assert reviewed.status_code == status.HTTP_201_CREATED, reviewed.text
+    now = datetime.now(UTC)
+    due = {late: 5, soon: 1, after: 30}
+    await _set_due(workspace, {str(card): now + timedelta(days=days) for card, days in due.items()})
+    exam = await api.post(
+        "/v1/exams",
+        json={
+            "title": "Midterm",
+            "course_id": str(course),
+            "on_date": (now.date() + timedelta(days=9)).isoformat(),
+            "timezone": "UTC",
+        },
+        headers=bearer(TOKEN),
+    )
+    path = f"/v1/card-reviews/exam/{exam.json()['id']}"
+
+    queue = (await api.get(path, headers=bearer(TOKEN))).json()
+    first = (await api.get(path, params={"limit": 1}, headers=bearer(TOKEN))).json()
+
+    assert (queue["coming_due"], queue["not_started"]) == (2, 2)
+    ids = [entry["card"]["id"] for entry in queue["cards"]]
+    assert ids[:2] == [str(soon), str(late)]
+    assert {entry["card_set_id"] for entry in queue["cards"][2:]} == {fresh_set["id"]}
+    assert [entry["card"]["id"] for entry in first["cards"]] == ids[:1]
+    assert (first["coming_due"], first["not_started"]) == (2, 2)

@@ -99,7 +99,7 @@ from eulen.accounts.metering import (
     OverageBalance,
     WebSearchQuota,
 )
-from eulen.accounts.models import PictureModeration, ProfilePicture, User, UserIdentity
+from eulen.accounts.models import Exam, PictureModeration, ProfilePicture, User, UserIdentity
 from eulen.accounts.subscriptions import EntitlementSnapshot, Subscription
 from eulen.analytics.models import AccountExport, AccountExportStatus
 from eulen.chat.attachments import Attachment, MessageAttachment
@@ -529,6 +529,8 @@ def extracts(
             "picture_moderations",
             select(PictureModeration).where(PictureModeration.user_id == subject_user_id),
         ),
+        # The exam dates the account saved (§32.130).
+        ("exams", select(Exam).where(Exam.user_id == subject_user_id).order_by(Exam.on_date)),
         ("subscriptions", select(Subscription).where(Subscription.user_id == subject_user_id)),
         (
             "entitlement_snapshots",

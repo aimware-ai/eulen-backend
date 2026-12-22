@@ -42,6 +42,7 @@ from eulen.accounts.copy import language_from_accept
 from eulen.accounts.dependencies import Principal, PrincipalDep
 from eulen.accounts.dependencies import runtime_of as accounts_runtime_of
 from eulen.accounts.entitlements import DashboardAccess
+from eulen.accounts.exams_router import ExamResponse, response_of
 from eulen.accounts.models import Language, User
 from eulen.chat import service as chat_service
 from eulen.retention import announcements
@@ -191,6 +192,9 @@ class DashboardResponse(BaseModel):
     `total_due` at the same instant. `0` when nothing is due."""
 
     activity: ActivityResponse
+    upcoming_exams: list[ExamResponse]
+    """The exam dates the student saved that are still ahead, soonest first (§32.130)."""
+
     upcoming_deadlines: list[DeadlineCardResponse]
     monitoring_results: list[MonitoringCardResponse]
 
@@ -273,6 +277,7 @@ async def read_dashboard(request: Request, principal: PrincipalDep) -> Dashboard
             since=built.activity.since,
             days=list(built.activity.days),
         ),
+        upcoming_exams=[response_of(entry, built.generated_at) for entry in built.upcoming_exams],
         upcoming_deadlines=[
             DeadlineCardResponse(
                 task_id=card.task_id, instruction=card.instruction, due_at=card.due_at
