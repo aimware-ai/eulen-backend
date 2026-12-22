@@ -109,14 +109,17 @@ class AgentQueries(AgentReads):
     ) -> tuple[TaskDeadline, ...]:
         """Deadline-driven tasks still ahead (§14.1, §17.1).
 
-        Active tasks only, and only those with a deadline in the future. A paused task's
-        deadline is not upcoming — §14.5 makes a paused task one that will not run — and a
-        deadline that has passed is history rather than a thing to prepare for.
+        Active and completed tasks, and only those with a deadline in the future. A one-off
+        preparation completes when it runs, which is its lead ahead of the deadline (`_advance`):
+        the work is done and the exam is still to come, so it stays until its deadline passes. A
+        paused task's deadline is not upcoming — §14.5 makes a paused task one that will not
+        run — a cancelled one was ended by the student, and a deadline that has passed is history
+        rather than a thing to prepare for.
         """
         rows = await session.execute(
             select(ScheduledTask)
             .where(ScheduledTask.user_id == user_id)
-            .where(ScheduledTask.status == TaskStatus.ACTIVE)
+            .where(ScheduledTask.status.in_((TaskStatus.ACTIVE, TaskStatus.COMPLETED)))
             .where(ScheduledTask.deadline_at.is_not(None))
             .where(ScheduledTask.deadline_at >= now)
             .order_by(ScheduledTask.deadline_at)

@@ -72,6 +72,7 @@ from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import catalogue
+from eulen.accounts import exams as exam_dates
 from eulen.accounts.capabilities import usage_snapshot
 from eulen.accounts.catalogue import CourseContext, Grading
 from eulen.accounts.credits import CallClearance, CreditService
@@ -431,6 +432,8 @@ class About:
     mentioned: tuple[str, ...] = ()
     grading: Grading | None = None
     purposes: frozenset[audience.Purpose] = frozenset()
+    exams: tuple[exam_dates.SavedExam, ...] = ()
+    """The exam dates they saved that bear on it, soonest first (§32.130)."""
 
 
 def profile_of(
@@ -438,12 +441,15 @@ def profile_of(
     university: str | None,
     major: str | None,
     about: About,
+    *,
+    at: datetime,
 ) -> assembly.Profile:
     """§8.3's user-specific prompt inputs, assembled from the account (§32.30).
 
     Deterministic and absence-tolerant: a person who entered nothing produces no region B rather
     than an empty one. `about` is what this message adds: the course the conversation is about,
-    the courses it names, and how their university marks where it asks about marks.
+    the courses it names, how their university marks where it asks about marks, and the exam dates
+    they saved that bear on it, counted from `at`.
     """
     told = audience.audience_from(user, university, major)
     return assembly.Profile(
@@ -463,6 +469,9 @@ def profile_of(
             if about.grading is not None and university is not None
             else None
         ),
+        exams=audience.exam_line(
+            about.exams, told.role, now=at, arabic=user.preferred_language is Language.AR
+        ),
     )
 
 
@@ -473,6 +482,8 @@ async def about_of(
     *,
     previous: str | None,
     course: CourseContext | None,
+    shared: bool,
+    at: datetime,
 ) -> About:
     """What `message` is about: read by rules from its own words and the one before it.
 
@@ -480,13 +491,27 @@ async def about_of(
     the marking scale only where it is about marks: each is there on the turn it bears on.
     """
     purposes = audience.purposes_of(message, previous)
+    mentioned = (
+        await catalogue.mentioned(
+            session, user, message, arabic=user.preferred_language is Language.AR
+        )
+        if course is None
+        else ()
+    )
     return About(
         course=course,
-        mentioned=(
-            await catalogue.mentioned(
-                session, user, message, arabic=user.preferred_language is Language.AR
+        mentioned=mentioned,
+        exams=(
+            await exams_for(
+                session,
+                user,
+                course=course,
+                mentioned=mentioned,
+                every=audience.plans_study(message)
+                or (course is None and not mentioned and audience.Purpose.EXAM in purposes),
+                at=at,
             )
-            if course is None
+            if not shared
             else ()
         ),
         grading=(
@@ -495,6 +520,34 @@ async def about_of(
             else None
         ),
         purposes=purposes,
+    )
+
+
+async def exams_for(
+    session: AsyncSession,
+    user: User,
+    *,
+    course: CourseContext | None,
+    mentioned: Sequence[str],
+    every: bool,
+    at: datetime,
+) -> tuple[exam_dates.SavedExam, ...]:
+    """The exam dates a message bears on (§8.3.1, §32.130): `every` one ahead where it plans study
+    or asks about exams in general, else those of the course it is about or names, else none.
+
+    Never read for a thread a group shares: when someone sits an exam is theirs to tell (§16.5.1).
+    """
+    if not every and course is None and not mentioned:
+        return ()
+    ahead = await exam_dates.ahead(session, user.id, now=at)
+    if every:
+        return ahead
+    arabic = user.preferred_language is Language.AR
+    return tuple(
+        entry
+        for entry in ahead
+        if (course is not None and entry.exam.course_id == course.id)
+        or entry.course_label(arabic=arabic) in mentioned
     )
 
 
@@ -919,6 +972,7 @@ class TurnRunner:
         if not shared:
             async with self._database.session() as session:
                 selected = await self.memories(session, user.id, content, embedding)
+        at = now()
         async with self._database.session() as session:
             work_block = await work_record.for_turn(session, thread.id, path)
             asked = [row for row in history if row.role is MessageRole.USER]
@@ -928,6 +982,8 @@ class TurnRunner:
                 content,
                 previous=asked[-1].content if asked else None,
                 course=course,
+                shared=shared,
+                at=at,
             )
 
         return Prepared(
@@ -936,7 +992,7 @@ class TurnRunner:
             assistant_message_id=opened.assistant_message_id,
             generation_id=opened.generation_id,
             language=language,
-            profile=profile_of(user, university, major, about),
+            profile=profile_of(user, university, major, about, at=at),
             guidance=audience.guidance(
                 user.role if isinstance(user.role, Role) else None, about.purposes
             ),
@@ -966,7 +1022,7 @@ class TurnRunner:
             previous_skills=previous_skills,
             situation=situation,
             embedding_calls=embedding_calls,
-            moment=assembly.Moment(at=now(), timezone_name=user.timezone),
+            moment=assembly.Moment(at=at, timezone_name=user.timezone),
             summary=summary,
             summarised_prefix=summarised,
             compaction=pending,
