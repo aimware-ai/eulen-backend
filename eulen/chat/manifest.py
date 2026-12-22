@@ -58,6 +58,7 @@ MANIFEST: Final = BlockManifest(
         "eulen/chat/recall.py",
         "eulen/chat/titles.py",
         "eulen/chat/work.py",
+        "eulen/chat/workspace_reads.py",
     ),
     actions=frozenset({Action.REASONING_MESSAGE}),
     # Imported: retrieval and ingestion, and the memory a turn reads and writes. Filled by the

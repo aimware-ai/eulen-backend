@@ -83,7 +83,14 @@ from eulen.accounts.metering import AbsorbedCause, Action, FailureCause
 from eulen.accounts.models import Language, Role, User
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
-from eulen.chat import attachment_context, compaction, recall, service, streaming
+from eulen.chat import (
+    attachment_context,
+    compaction,
+    recall,
+    service,
+    streaming,
+    workspace_reads,
+)
 from eulen.chat import work as work_record
 from eulen.chat.models import Generation, GenerationStatus, MessageRole, Thread
 from eulen.chat.models import Message as MessageRow
@@ -118,7 +125,7 @@ from eulen.knowledge import citations as citation_rules
 from eulen.knowledge import corpus, events, passages, retrieval, routing
 from eulen.knowledge.corpus import Embedded
 from eulen.knowledge.runtime import KnowledgeRuntime
-from eulen.knowledge.scope import Scope
+from eulen.knowledge.scope import Scope, ScopeKind
 from eulen.knowledge.silos import Silo
 from eulen.knowledge.sources import SourceRequest
 from eulen.memory import service as memory_service
@@ -242,7 +249,8 @@ class Prepared:
     language: Language
     profile: assembly.Profile
     guidance: str | None
-    """What a good answer to this message is for this person (`audience.guidance`)."""
+    """What a good answer to this message is for this person (`audience.guidance`), and what they
+    recently got wrong where it is about an exam (`workspace_reads.practice_block`)."""
 
     history: tuple[WireMessage, ...]
     content: str
@@ -677,8 +685,12 @@ class TurnRunner:
         attachment_byte_budget: int = 262_144,
         summaries: compaction.SummaryCache | None = None,
         storage: ObjectStorage | None = None,
+        workspace: workspace_reads.WorkspaceReads | None = None,
     ) -> None:
         self._database = database
+        self._workspace = workspace
+        """The student's own documents and practice (`workspace_reads`). `None` for the evaluation
+        harnesses, whose accounts have neither."""
         self._metered = metered
         self._stream = stream
         self._knowledge = knowledge
@@ -1005,7 +1017,7 @@ class TurnRunner:
             effective_content = assembly.attributed(effective_content, situation.asker)
         language = language_of(user)
         await self.ensure_fits(
-            user, skill_library.fold(skill_library.worst_case(skills), effective_content)
+            user, skill_library.fold(skill_library.worst_case(skills, chat=True), effective_content)
         )
 
         summary, summarised, pending = await self._compaction_plan(
@@ -1051,6 +1063,32 @@ class TurnRunner:
                 if not shared
                 else None
             )
+            practice = None
+            documents: tuple[WireAttachment, ...] = ()
+            if self._workspace is not None:
+                # What they got wrong is theirs alone, so never in a shared thread (§16.5.1); a
+                # document they named themselves is one they chose to bring.
+                if (
+                    not shared
+                    and course is not None
+                    and user.role is Role.STUDENT
+                    and audience.Purpose.EXAM in about.purposes
+                ):
+                    practice = workspace_reads.practice_block(
+                        await self._workspace.recent_misses(
+                            session,
+                            user_id=user.id,
+                            course_id=course.id,
+                            limit=workspace_reads.MISSES,
+                        )
+                    )
+                if scope is not None and scope.kind is ScopeKind.DOCUMENT:
+                    documents = workspace_reads.attached(
+                        scope.ids,
+                        await self._workspace.documents(
+                            session, user_id=user.id, document_ids=scope.ids
+                        ),
+                    )
 
         return Prepared(
             thread=thread,
@@ -1059,11 +1097,19 @@ class TurnRunner:
             generation_id=opened.generation_id,
             language=language,
             profile=profile_of(user, university, major, about, at=at),
-            guidance=audience.guidance(
-                user.role if isinstance(user.role, Role) else None, about.purposes
-            ),
+            guidance="\n\n".join(
+                part
+                for part in (
+                    practice,
+                    audience.guidance(
+                        user.role if isinstance(user.role, Role) else None, about.purposes
+                    ),
+                )
+                if part is not None
+            )
+            or None,
             history=wire_history(history, label=label, attachments=carried),
-            attachments=carried.get(written.id, ()),
+            attachments=(*carried.get(written.id, ()), *documents),
             content=effective_content,
             memories=tuple(entry.content for entry in selected),
             memory_selection=selected,
@@ -1677,7 +1723,7 @@ class TurnRunner:
                     # The student's skills, then the router's for any category they left empty
                     # (§15.6) — applied to this answer's own call and to nothing else.
                     applied = skill_library.combine(
-                        prepared.skills, skill_library.automatic(decision.skills)
+                        prepared.skills, skill_library.automatic(decision.skills, chat=True)
                     )
                     record.skills = skill_library.identifiers(applied)
                     prepared = replace(prepared, recalled=await self._recalled(prepared, decision))

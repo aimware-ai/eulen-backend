@@ -116,7 +116,7 @@ class CreateDocumentRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     kind: EditorKind
-    title: str = Field(min_length=1, max_length=300)
+    title: str = Field(min_length=1, max_length=writer.TITLE_MAX_CHARACTERS)
     content: dict[str, object]
 
 
@@ -145,6 +145,42 @@ async def create_document(
     return _response(document)
 
 
+class SaveAnswerRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message_id: uuid.UUID
+
+
+@router.post(
+    "/documents/from-message",
+    status_code=status.HTTP_201_CREATED,
+    summary="Keep an answer as a Writer document",
+)
+async def save_answer(
+    request: Request, principal: PrincipalDep, body: SaveAnswerRequest
+) -> DocumentResponse:
+    """One of Eulen's answers as a new document, with its headings, lists, diagrams and verified
+    citations. Every plan has the document editor, and nothing is generated, so nothing is
+    charged. `404` for a message that is not an answer this student may read."""
+    runtime = runtime_of(request)
+    try:
+        async with runtime.database.session() as session:
+            document = await writer.document_from_answer(
+                session,
+                principal.user,
+                body.message_id,
+                entitled=principal.entitlements.capabilities.study_group_membership,
+                diagram_max_characters=runtime.diagram_max_characters,
+                max_content_bytes=runtime.document_content_max_bytes,
+            )
+            session.expunge_all()
+    except ContentTooLargeError as error:
+        raise errors.context_too_large() from error
+    except ContentValidationError as error:
+        raise errors.invalid_scope(str(error)) from error
+    return _response(document)
+
+
 @router.get("/documents/{document_id}", summary="One Writer document")
 async def read_document(
     request: Request, principal: PrincipalDep, document_id: uuid.UUID
@@ -159,7 +195,7 @@ async def read_document(
 class UpdateDocumentRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    title: str | None = Field(default=None, min_length=1, max_length=300)
+    title: str | None = Field(default=None, min_length=1, max_length=writer.TITLE_MAX_CHARACTERS)
     content: dict[str, object] | None = None
 
 

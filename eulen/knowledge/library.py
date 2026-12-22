@@ -433,6 +433,9 @@ def _scope_exclusion(
     be read off the scope: each rung resolves the items to documents and steps aside with the
     same `scope_excluded` if it holds none of them (`CorpusSource._holds_any`).
 
+    **A Writer document excludes every corpus rung**: the turn already carries its whole text, and
+    the corpus holds none of it.
+
     `course_context` excludes no rung: it narrows *which* material is preferred rather
     than which source holds it, and §10.5's silo boost is already how that preference
     is expressed.
@@ -443,6 +446,8 @@ def _scope_exclusion(
     scoping, or `course_context` — would let retrieval publish their private uploads for
     them.
     """
+    if isinstance(scope, Scope) and scope.kind is ScopeKind.DOCUMENT:
+        return NotCheckedReason.SCOPE_EXCLUDED
     wants_owned = isinstance(scope, Scope) and scope.kind in (
         ScopeKind.ATTACHMENT,
         ScopeKind.LIBRARY_ITEM,
@@ -516,7 +521,8 @@ async def resolve_scope(
     job and not this function's.
 
     **A course narrows only the student's own rung** (`owned`): to the documents of the Library
-    items they filed under it, which may be none. Every other rung reads a course turn as
+    items they filed under it and the files they attached in conversations about it, which may
+    be none. Every other rung reads a course turn as
     automatic, ranked for the course's university (`chat.turn`).
     """
     if not isinstance(scope, Scope) or scope.is_course_context:
@@ -542,19 +548,41 @@ _LIBRARY_ITEMS = table(
 """`library_items`, by name rather than by import, as `scope.py` reads it: `workspace` depends on
 `knowledge`, and the retrieval path must not invert that."""
 
+_ATTACHMENTS = table("attachments", column("id"), column("owner_user_id"))
+_CARRIED = table("message_attachments", column("message_id"), column("attachment_id"))
+_MESSAGES = table("messages", column("id"), column("thread_id"), column("deleted_at"))
+_THREADS = table("threads", column("id"), column("user_id"), column("course_id"))
+"""The student's conversations and the files they attached there, by name for the same reason:
+`chat` depends on `knowledge`. An attachment's id is its document's."""
+
 
 async def _filed_under(
     session: AsyncSession, course_id: uuid.UUID, user_id: uuid.UUID
 ) -> tuple[uuid.UUID, ...]:
-    """The documents of the student's own Library items filed under one course."""
-    found = await session.execute(
+    """The documents of the student's own files filed under one course: the Library items they
+    put there, and the files they attached in their conversations about it."""
+    items = await session.execute(
         select(_LIBRARY_ITEMS.c.id, _LIBRARY_ITEMS.c.bookmarked_document_id).where(
             _LIBRARY_ITEMS.c.user_id == user_id,
             _LIBRARY_ITEMS.c.course_id == course_id,
             _LIBRARY_ITEMS.c.deleted_at.is_(None),
         )
     )
-    return tuple(dict.fromkeys(row.bookmarked_document_id or row.id for row in found))
+    attached = await session.scalars(
+        select(_ATTACHMENTS.c.id)
+        .join(_CARRIED, _CARRIED.c.attachment_id == _ATTACHMENTS.c.id)
+        .join(_MESSAGES, _MESSAGES.c.id == _CARRIED.c.message_id)
+        .join(_THREADS, _THREADS.c.id == _MESSAGES.c.thread_id)
+        .where(
+            _ATTACHMENTS.c.owner_user_id == user_id,
+            _MESSAGES.c.deleted_at.is_(None),
+            _THREADS.c.user_id == user_id,
+            _THREADS.c.course_id == course_id,
+        )
+    )
+    return tuple(
+        dict.fromkeys((*(row.bookmarked_document_id or row.id for row in items), *attached))
+    )
 
 
 def book_library(

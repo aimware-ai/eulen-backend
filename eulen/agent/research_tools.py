@@ -681,7 +681,7 @@ LOAD_SKILL_TOOL_DEFINITION: Final = ToolDefinition(
         "properties": {
             "skill": {
                 "type": "string",
-                "enum": [skill.id for skill in skill_library.LIBRARY],
+                "enum": [skill.id for skill in skill_library.WORK_SKILLS],
                 "description": "The skill's identifier.",
             }
         },

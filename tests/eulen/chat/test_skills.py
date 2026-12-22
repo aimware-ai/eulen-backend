@@ -316,11 +316,13 @@ async def test_the_library_is_served_in_the_students_language_without_any_instru
 ) -> None:
     english = await api.get("/v1/skills", headers=bearer(TOKEN))
     assert english.status_code == status.HTTP_200_OK
-    [category] = english.json()["categories"]
-    assert category["id"] == "citation_style"
+    category, method = english.json()["categories"]
+    assert (category["id"], category["chat_only"]) == ("citation_style", False)
     assert [skill["id"] for skill in category["skills"]] == [
-        skill.id for skill in skill_library.LIBRARY
+        skill.id for skill in skill_library.WORK_SKILLS
     ]
+    assert (method["id"], method["chat_only"]) == ("study_method", True)
+    assert [skill["id"] for skill in method["skills"]] == ["teach-back"]
     assert category["skills"][0]["name"] == "APA 7"
     assert APA not in english.text
     assert english.headers["content-language"] == "en"

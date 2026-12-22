@@ -153,6 +153,7 @@ from eulen.services.mail import build_mailer
 from eulen.services.notifications import UnsubscribeLinks, build_notifier
 from eulen.workspace.account_rows import WorkspaceAccountRows
 from eulen.workspace.card_generation import TaskCards
+from eulen.workspace.chat_reads import ChatReads
 from eulen.workspace.indexing import LibraryIndexer
 from eulen.workspace.ingestion import LibraryIngestor, LibraryStore
 from eulen.workspace.jobs import STATE_KEY as CONTEXT_WORKSPACE_JOBS
@@ -777,6 +778,7 @@ async def on_startup(
         storage,
         queue,
         queue_of,
+        workspace=ChatReads(),
     )
 
     embedder = build_embedder(inference.gateway, settings.embedding_model)

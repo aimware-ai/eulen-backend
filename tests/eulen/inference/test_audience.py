@@ -19,7 +19,7 @@ from eulen.accounts.models import Course, Exam, Role, User
 from eulen.agent import tasks
 from eulen.chat import follow_ups
 from eulen.inference import audience
-from eulen.inference.audience import Audience, Purpose
+from eulen.inference.audience import BRIEF_CLOSE, Audience, Purpose, brief
 from eulen.inference.tokens import count_text
 
 
@@ -86,6 +86,29 @@ def test_where_they_study_teach_or_research_is_said_in_their_roles_terms(
         ("كيف أحسب معدلي التراكمي", {Purpose.MARKS}),
         ("صحّح إجابتي", {Purpose.MARKS}),
         ("what is my GPA", {Purpose.MARKS}),
+        ("Is this solution right?", {Purpose.MARKS}),
+        ("is my answer correct", {Purpose.MARKS}),
+        ("Check my solution step by step", {Purpose.MARKS}),
+        ("Did I solve this correctly?", {Purpose.MARKS}),
+        ("Where did I go wrong here?", {Purpose.MARKS}),
+        ("هل حلي صحيح؟", {Purpose.MARKS}),
+        ("هل هذا الحل صح", {Purpose.MARKS}),
+        ("راجع حلي", {Purpose.MARKS}),
+        ("تأكد من الحل", {Purpose.MARKS}),
+        ("وين غلطي؟", {Purpose.MARKS}),
+        ("Test me on this chapter", {Purpose.EXAM}),
+        ("Give me some practice questions", {Purpose.EXAM}),
+        ("ask me five questions on this", {Purpose.EXAM}),
+        ("practise problems on integration", {Purpose.EXAM}),
+        ("اختبرني", {Purpose.EXAM}),
+        ("اسألني أسئلة على الفصل", {Purpose.EXAM}),
+        ("بدي تمارين على التكامل", {Purpose.EXAM}),
+        ("أسئلة تدريبية على الوحدة", {Purpose.EXAM}),
+        ("is this a right triangle?", set()),
+        ("check the weather data", set()),
+        ("what is the test statistic here", set()),
+        ("does this work for negative numbers", set()),
+        ("اشرح لي الحل خطوة خطوة", set()),
         ("explain mitosis", set()),
         ("اشرح لي الانقسام المتساوي", set()),
         ("for example, what examines the cell?", set()),
@@ -214,6 +237,16 @@ def test_a_scheduled_preparation_and_next_questions_follow_the_role() -> None:
     lecturer, _ = follow_ups.request_messages("Q", "A", Role.LECTURER)
     assert shared.content == follow_ups.FOLLOW_UPS_INSTRUCTION
     assert lecturer.content == f"{shared.content}\n\n{follow_ups.FOR_ROLE[Role.LECTURER]}"
+
+
+def test_work_asked_in_a_course_conversation_is_told_the_course_and_nobody_when_shared() -> None:
+    """A report or a Council answer asked there is about the course, as a chat turn there is; one
+    a group will read is told neither who asked nor what it is filed under."""
+    told = brief(Audience(role=Role.STUDENT), ("This conversation is about Wave Mechanics.",))
+
+    assert told is not None
+    assert told.splitlines()[-2:] == ["This conversation is about Wave Mechanics.", BRIEF_CLOSE]
+    assert brief(None, ("This conversation is about Wave Mechanics.",)) is None
 
 
 _ASKED = datetime(2027, 1, 5, 9, tzinfo=UTC)

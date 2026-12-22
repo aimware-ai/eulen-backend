@@ -24,7 +24,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import DEFAULT_LANGUAGE, Language, User
 from eulen.accounts.subscriptions import resolve as resolve_subscription
-from eulen.chat.models import MessageCitation
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage, StoragePrefix, sha256_digest
 from eulen.data.redis import BROKER_UNAVAILABLE
@@ -47,7 +46,7 @@ from eulen.workspace.export import (
     render_slides_pdf,
     render_slides_pptx,
 )
-from eulen.workspace.export.message_content import StoredCitation, document_from
+from eulen.workspace.export.message_content import document_from
 from eulen.workspace.indexing import LibraryIndexer
 from eulen.workspace.ingestion import LibraryIngestor
 from eulen.workspace.models import (
@@ -1424,26 +1423,11 @@ async def _render_report(
         found = await exports.report(
             session, owner_id=owner_id, subject_kind=subject_kind, subject_id=subject_id
         )
-        stored: list[StoredCitation] = []
-        if found.message_id is not None:
-            rows = await session.execute(
-                select(MessageCitation)
-                .where(
-                    MessageCitation.message_id == found.message_id,
-                    MessageCitation.verified.is_(True),
-                )
-                # The export hands these out to the report's markers in list order, so it
-                # reads them in the answer's own citation order — the `ordinal` its writer
-                # stored, which is the order `chat.service`'s thread read gives them too.
-                # `created_at` cannot supply that order (every row of one answer shares its
-                # transaction instant), so it is only the tie-break for rows numbered by a
-                # writer that predates the column.
-                .order_by(MessageCitation.ordinal, MessageCitation.created_at, MessageCitation.id)
-            )
-            stored = [
-                StoredCitation(quote=row.quote, chunk_id=row.chunk_id, page=row.page)
-                for row in rows.scalars().all()
-            ]
+        stored = (
+            await exports.stored_citations(session, found.message_id)
+            if found.message_id is not None
+            else ()
+        )
     # Markdown parsing is CPU on a report that can be long, so it is offloaded with the
     # renderers rather than run on the job's loop.
     document = await _offload(document_from, found.text, stored)

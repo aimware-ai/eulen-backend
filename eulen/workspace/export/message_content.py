@@ -55,7 +55,7 @@ import re
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Final, Literal
+from typing import Any, Final, Literal
 
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
@@ -255,6 +255,25 @@ def _list_items(
         index += 1
     flush()
     return index, tuple(items), inside
+
+
+def editable(content: DocContent, *, diagram_max_characters: int) -> dict[str, Any]:
+    """`content` in the form Writer accepts from a client, for `writer.create_document`.
+
+    A diagram whose specification is not valid becomes its own text, as the conversation shows it,
+    rather than refusing the whole document. Dumped here, not by `writer_content.serialise`: that
+    keeps only the fields a client sent, and a block built in code never set its `type`.
+    """
+    blocks: list[Block] = []
+    for block in content.blocks:
+        if isinstance(block, DiagramBlock):
+            try:
+                diagrams.validate(block.format, block.spec, max_characters=diagram_max_characters)
+            except diagrams.DiagramValidationError:
+                blocks.extend(_paragraphs(_plain_runs(block.spec)))
+                continue
+        blocks.append(block)
+    return DocContent(blocks=tuple(_bounded(blocks))).model_dump(mode="json", exclude_none=True)
 
 
 def _code_blocks(token: Token, lines: Sequence[str]) -> list[Block]:
