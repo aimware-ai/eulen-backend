@@ -860,6 +860,13 @@ async def add_card(
     runtime = runtime_of(request)
     try:
         async with runtime.database.session() as session:
+            # Before the passage is looked for: its file may have been removed since.
+            if idempotency_key:
+                added = await cards.added_card(
+                    session, principal.user_id, card_set_id, idempotency_key
+                )
+                if added is not None:
+                    return await _one_card(session, principal.user_id, added)
             card = await cards.add_card(
                 session,
                 principal.user_id,

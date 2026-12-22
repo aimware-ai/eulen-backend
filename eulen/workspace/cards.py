@@ -456,6 +456,19 @@ async def _own_card(
     return card
 
 
+def _keyed_card(card_set_id: uuid.UUID, idempotency_key: str) -> uuid.UUID:
+    """The id a card added under this key has, so a retry finds it."""
+    return uuid.uuid5(card_set_id, idempotency_key)
+
+
+async def added_card(
+    session: AsyncSession, owner_user_id: uuid.UUID, card_set_id: uuid.UUID, idempotency_key: str
+) -> Card | None:
+    """The card an earlier request under this key added to one of the student's sets, if it did."""
+    await get_set(session, owner_user_id, card_set_id)
+    return await session.get(Card, _keyed_card(card_set_id, idempotency_key))
+
+
 async def add_card(
     session: AsyncSession,
     owner_user_id: uuid.UUID,
@@ -471,7 +484,7 @@ async def add_card(
     _validate_card(card.kind, card.prompt, card.answer, card.choices)
     await _lock_sets(session, owner_user_id, (card_set_id,))
     card_set = await get_set(session, owner_user_id, card_set_id)
-    card_id = uuid.uuid5(card_set_id, idempotency_key) if idempotency_key else uuid.uuid4()
+    card_id = _keyed_card(card_set_id, idempotency_key) if idempotency_key else uuid.uuid4()
     existing = await session.get(Card, card_id)
     if existing is not None:
         return existing
@@ -844,16 +857,17 @@ async def record_reviews(
         .where(Card.id.in_(tuple(submitted)), CardSet.user_id == owner_user_id)
     )
     set_of = dict(found.tuples().all())
-    if set(set_of) != set(submitted):
-        raise errors.not_found()
-    order = list(dict.fromkeys(set_of[card_id] for card_id in submitted))
+    order = list(dict.fromkeys(set_of[card_id] for card_id in submitted if card_id in set_of))
     await _lock_sets(session, owner_user_id, order)
+    # Before the cards are held to exist: one may have been removed since the first request saved.
     if idempotency_key:
         stored = await _stored(session, owner_user_id, idempotency_key)
         if stored:
             position = {card_set_id: index for index, card_set_id in enumerate(order)}
             ranked = sorted(stored, key=lambda row: position.get(row.card_set_id, len(position)))
             return tuple([await _results(session, attempt) for attempt in ranked])
+    if set(set_of) != set(submitted):
+        raise errors.not_found()
     recorded = []
     for card_set_id in order:
         recorded.append(
@@ -1288,6 +1302,7 @@ __all__ = [
     "Submitted",
     "Verdict",
     "add_card",
+    "added_card",
     "attempt_results",
     "by_idempotency_key",
     "check",

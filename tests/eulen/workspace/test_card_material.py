@@ -5,7 +5,8 @@ from __future__ import annotations
 import uuid
 
 from eulen.knowledge.passages import Passage
-from eulen.workspace.card_material import Material, Piece, retrieved, whole
+from eulen.workspace.card_generation import on_pages
+from eulen.workspace.card_material import Material, Pages, Piece, retrieved, whole
 
 BOOK = uuid.uuid4()
 
@@ -38,9 +39,45 @@ def test_the_overlap_between_two_chunks_is_read_once() -> None:
     assert found is not None and found.page == 42
 
 
-def test_words_that_repeat_are_placed_where_they_first_occur() -> None:
+def test_words_on_more_than_one_page_name_none_of_them() -> None:
+    """A heading is in the contents list too, and only one of the two is where the answer is."""
     [found] = CHAPTER.evidence(["Mitosis divides one nucleus"])
-    assert found is not None and found.page == 41
+    assert found is not None
+    assert (found.page, found.title, found.document_id) == (None, "Cell biology", BOOK)
+
+
+def test_words_may_run_over_a_page_and_never_from_one_passage_into_another() -> None:
+    pages = (_page(1, "The membrane is held with great care"), _page(2, "fully described units."))
+    quote = "with great care fully described"
+    [ran_on] = Material(pieces=pages).evidence([quote])
+    [joined] = Material(pieces=pages, continuous=False).evidence([quote])
+    assert ran_on is not None and ran_on.page == 1
+    assert joined is None
+
+
+def test_arabic_marks_are_the_same_text_in_either_order() -> None:
+    shadda_first, vowel_first = "\u0651\u064e", "\u064e\u0651"
+    material = Material(pieces=(_page(3, f"تتكو{shadda_first}ن الخلايا من الأغشية."),))
+    [found] = material.evidence([f"تتكو{vowel_first}ن الخلايا من"])
+    assert found is not None and found.page == 3
+    assert found.quote == f"تتكو{shadda_first}ن الخلايا من"
+
+
+def test_a_stretch_with_no_page_is_kept_where_it_may_be_on_the_pages_chosen() -> None:
+    chosen = Pages(first=2, last=3)
+    found = [None, 1, None, 2, None, 3, None, 4, None]
+    assert on_pages(found, chosen) == [
+        False,  # before page 1
+        False,
+        True,  # between 1 and 2: on either
+        True,
+        True,
+        True,
+        True,
+        False,
+        False,
+    ]
+    assert on_pages([None, None], chosen) == [False, False]
 
 
 def test_the_materials_own_words_are_kept_where_the_copy_differs_in_spacing_and_ligatures() -> None:

@@ -2595,6 +2595,10 @@ async def test_a_deadline_preps_card_source_omits_the_citation_instruction(
     card_prompt = json.dumps(cards["messages"])
     assert json.dumps(passages.CITATION_INSTRUCTION)[1:-1] not in card_prompt
     assert json.dumps(PREP_PASSAGE)[1:-1] in card_prompt
+    # Framed as data, and each passage under its source, as the run's own call reads them.
+    assert passages.GROUNDING_OPEN in cards["messages"][-1]["content"]
+    assert passages.GROUNDING_CLOSE in cards["messages"][-1]["content"]
+    assert json.dumps("(1) ")[1:-1] in card_prompt
 
 
 async def test_a_redelivered_deadline_prep_run_does_not_store_a_second_set(

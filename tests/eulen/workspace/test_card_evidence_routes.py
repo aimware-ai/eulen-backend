@@ -14,6 +14,7 @@ import pytest
 from fastapi import status
 
 from eulen.accounts.subscriptions import Subscription, Tier
+from eulen.workspace import cards
 from eulen.workspace.runtime import WorkspaceRuntime
 from tests.conftest import StubIdentityProvider, bearer, catalogue_course
 from tests.eulen.agent.conftest import Provider, answer, signed_in_fresh
@@ -227,6 +228,11 @@ class TestOneCard:
         assert first.status_code == status.HTTP_201_CREATED, first.text
         assert first.json() == again.json()
         assert first.json()["evidence"]["page"] == 6
+        # The file is taken out before the retry arrives: the card was added, and is returned.
+        await api.delete(f"/v1/library/items/{item}", headers=AUTH)
+        late = await api.post(f"/v1/card-sets/{set_id}/cards", json=body, headers=headers)
+        assert late.status_code == status.HTTP_201_CREATED, late.text
+        assert late.json()["id"] == first.json()["id"]
         assert [card["prompt"] for card in await _cards(api, set_id)] == [
             "What divides?",
             "What marks a protein?",
@@ -256,6 +262,48 @@ class TestOneCard:
 
         assert refused.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
         assert len(await _cards(api, set_id)) == 1
+
+    async def test_another_students_file_is_not_a_source(
+        self,
+        api: httpx2.AsyncClient,
+        workspace: WorkspaceRuntime,
+        student: uuid.UUID,
+        identity: StubIdentityProvider,
+    ) -> None:
+        """Its words are there, and the answer is what a file that never existed gets."""
+        theirs = await _upload(workspace, await signed_in_fresh(api, identity, OTHER))
+        set_id, _ = await _set(api, "What divides?")
+
+        async def add(file: uuid.UUID) -> httpx2.Response:
+            passage = {"kind": "library_item", "id": str(file), "page": 6}
+            return await api.post(
+                f"/v1/card-sets/{set_id}/cards",
+                json={
+                    "kind": "flashcard",
+                    "prompt": "Q",
+                    "answer": "A",
+                    "passage": passage | {"text": "Ubiquitin marks a protein"},
+                },
+                headers=AUTH,
+            )
+
+        refused, unknown = await add(theirs), await add(uuid.uuid4())
+
+        assert refused.status_code == status.HTTP_404_NOT_FOUND
+        assert refused.json()["error"]["code"] == unknown.json()["error"]["code"]
+        assert len(await _cards(api, set_id)) == 1
+
+    async def test_a_full_set_takes_no_more(
+        self, api: httpx2.AsyncClient, student: uuid.UUID
+    ) -> None:
+        set_id, _ = await _set(api, *(f"Question {n}?" for n in range(cards.MAX_SET_CARDS)))
+        refused = await api.post(
+            f"/v1/card-sets/{set_id}/cards",
+            json={"kind": "flashcard", "prompt": "One more?", "answer": "No"},
+            headers=AUTH,
+        )
+        assert refused.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        assert len(await _cards(api, set_id)) == cards.MAX_SET_CARDS
 
     async def test_a_flashcard_set_takes_no_question_to_be_checked(
         self, api: httpx2.AsyncClient, student: uuid.UUID
@@ -360,3 +408,23 @@ class TestMissed:
         assert [entry["card"]["id"] for entry in everywhere["cards"]] == [elsewhere, kept]
         assert [entry["card"]["id"] for entry in in_course["cards"]] == [kept]
         assert (len(one["cards"]), one["total"]) == (1, 2)
+
+    async def test_a_saved_review_is_returned_again_after_one_of_its_cards_was_removed(
+        self, api: httpx2.AsyncClient, workspace: WorkspaceRuntime, student: uuid.UUID
+    ) -> None:
+        set_id, [gone, stays] = await _set(api, "One?", "Two?")
+        body = {
+            "results": [{"card_id": gone, "correct": False}, {"card_id": stays, "correct": True}]
+        }
+        keyed = AUTH | {"Idempotency-Key": "review-then-remove"}
+        first = await api.post("/v1/card-reviews", json=body, headers=keyed)
+        removed = await api.delete(f"/v1/card-sets/{set_id}/cards/{gone}", headers=AUTH)
+        again = await api.post("/v1/card-reviews", json=body, headers=keyed)
+        unkeyed = await api.post("/v1/card-reviews", json=body, headers=AUTH)
+
+        assert removed.status_code == status.HTTP_204_NO_CONTENT
+        assert again.status_code == status.HTTP_201_CREATED, again.text
+        assert [one["id"] for one in again.json()["attempts"]] == [
+            one["id"] for one in first.json()["attempts"]
+        ]
+        assert unkeyed.status_code == status.HTTP_404_NOT_FOUND

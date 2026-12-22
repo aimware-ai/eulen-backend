@@ -22,8 +22,9 @@ to make a set from.
 reading the cards last answered wrong both do.
 
 **Expand-only** (§30.4). Every column is nullable, so Postgres rewrites no row, and the application
-version before this one neither reads nor writes any of them. `ADD VALUE` is allowed in the
-migration's transaction because nothing here writes the new value.
+version before this one neither reads nor writes any of them. It does not know the kind `terms`,
+so going back to it once such a set exists means running the downgrade. `ADD VALUE` is allowed in
+the migration's transaction because nothing here writes the new value.
 
 **Renderable offline.** DDL only.
 

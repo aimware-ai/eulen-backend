@@ -99,6 +99,7 @@ from eulen.inference.reasoning import ReasoningLevels, effort_for
 from eulen.inference.tokens import count_prompt, count_text
 from eulen.inference.wire import Message as WireMessage
 from eulen.inference.wire import serialise
+from eulen.knowledge import passages as knowledge_passages
 from eulen.knowledge import ranking
 from eulen.knowledge.models import RETRIEVABLE_KINDS, CorpusChunk
 from eulen.knowledge.passages import Passage
@@ -218,6 +219,30 @@ def document_material(document: Document, *, diagram_max_characters: int) -> Mat
     return whole(writer_content.plain_text(parsed), title=document.title)
 
 
+def on_pages(found: Sequence[int | None], pages: Pages) -> list[bool]:
+    """Which stretches of a file, each with the page it was read from, are on `pages`.
+
+    One whose page could not be told is kept where the pages known on either side of it allow it
+    to be there: left out, it would be missing from the set with nothing saying so. A file with no
+    page known anywhere has none of them on any page."""
+    after: list[int | None] = []
+    following: int | None = None
+    for page in reversed(found):
+        following = page if page is not None else following
+        after.append(following)
+    after.reverse()
+    kept: list[bool] = []
+    before: int | None = None
+    for page, later in zip(found, after, strict=True):
+        before = page if page is not None else before
+        kept.append(
+            (before is not None or later is not None)
+            and (before is None or before <= pages.last)
+            and (later is None or later >= pages.first)
+        )
+    return kept
+
+
 async def library_item_material(
     session: AsyncSession,
     owner_user_id: uuid.UUID,
@@ -248,9 +273,10 @@ async def library_item_material(
         user_id=owner_user_id,
         document_ids=(document_id,),
     )
-    if pages is not None:
-        statement = statement.where(CorpusChunk.page.between(pages.first, pages.last))
     rows = (await session.execute(statement)).all()
+    if pages is not None:
+        kept = on_pages([row.page for row in rows], pages)
+        rows = [row for row, here in zip(rows, kept, strict=True) if here]
     pieces = tuple(
         Piece(
             text=row.text,
@@ -541,7 +567,7 @@ def _choice_prediction(
 async def generate_on_turn(
     turn: MeteredTurn,
     *,
-    material: Material,
+    source: str,
     kind: CardSetKind,
     count: int,
     language: Language,
@@ -561,7 +587,7 @@ async def generate_on_turn(
     part-way releases one hold rather than stranding two.
     """
     request = _request(
-        source=material.text,
+        source=source,
         kind=kind,
         count=count,
         language=language,
@@ -700,7 +726,16 @@ class TaskCards:
         material = retrieved(passages)
         generated = await generate_on_turn(
             turn,
-            material=material,
+            # As the run's own call reads them, without the instruction to cite: nothing checks a
+            # marker in a card, and what a card rests on is found by its quotation.
+            source="\n\n".join(
+                (
+                    knowledge_passages.GROUNDING_OPEN,
+                    knowledge_passages.DISCLOSURE_INSTRUCTION,
+                    knowledge_passages.render(passages),
+                    knowledge_passages.GROUNDING_CLOSE,
+                )
+            ),
             kind=CardSetKind.FLASHCARDS,
             count=count,
             language=language,

@@ -62,6 +62,9 @@ class Material:
     """What one generation reads."""
 
     pieces: tuple[Piece, ...]
+    continuous: bool = True
+    """Whether the pieces are one text in order, so that words may run from one into the next.
+    Retrieved passages are not: what ends one and what opens another were never one sentence."""
 
     @property
     def text(self) -> str:
@@ -87,30 +90,43 @@ class Material:
         """Where each of `quotes` is in this material — `None` for one that is not there, or is
         too short to say.
 
-        The first place it occurs: a phrase repeated later in the file was introduced there. The
-        piece it opens in gives the page, read off the same rule that joined the pieces. Walks the
-        whole text once, which for a book is a second of CPU: call it off the event loop."""
+        The piece the words open in gives their page, read off the same rule that joined the
+        pieces. **Words on more than one page name none of them**: a heading is in the contents
+        list as well as over its section, and only one of the two is where the answer is. The same
+        holds for the source, where the words are in more than one. Walks the whole text once,
+        which for a book is a second of CPU: call it off the event loop."""
         text, starts = self.text, self._starts()
         index = knowledge_text.SelectionIndex(text)
+
+        def holds(position: int) -> int:
+            return bisect_right(starts, position) - 1
+
         found: list[Evidence | None] = []
         for quote in quotes:
             spans = (
-                index.spans(quote)
+                [
+                    (start, end)
+                    for start, end in index.spans(quote)
+                    if self.continuous or holds(start) == holds(end - 1)
+                ]
                 if quote is not None
                 and len(knowledge_text.selection_form(quote)) >= MIN_QUOTE_CHARACTERS
-                else ()
+                else []
             )
             if not spans:
                 found.append(None)
                 continue
             start, end = spans[0]
-            piece = self.pieces[bisect_right(starts, start) - 1]
+            places = [self.pieces[holds(at)] for at, _ in spans]
+            piece = places[0]
+            one_source = len({(place.document_id, place.title) for place in places}) == 1
+            one_page = one_source and len({place.page for place in places}) == 1
             found.append(
                 Evidence(
                     quote=text[start:end],
-                    page=piece.page,
-                    title=piece.title,
-                    document_id=piece.document_id,
+                    page=piece.page if one_page else None,
+                    title=piece.title if one_source else None,
+                    document_id=piece.document_id if one_source else None,
                 )
             )
         return found
@@ -132,7 +148,8 @@ def retrieved(passages: Sequence[Passage]) -> Material:
                 document_id=passage.document_id,
             )
             for passage in passages
-        )
+        ),
+        continuous=False,
     )
 
 
