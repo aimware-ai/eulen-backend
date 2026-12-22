@@ -6,7 +6,7 @@
 **Model-visible text:** `ROUTING_INSTRUCTION` below, appended as one trailing user message
 after the turn it classifies, plus `ESCALATION_CLAUSE` for an account whose tier can act
 on it, `SOURCE_MENU`, which lists the sources actually registered in this deployment, and
-the skill choice (`SKILL_LEAD`, `services.skills.MENU` and its selection rule, naming the
+the skill choice (`SKILL_LEAD`, `services.skills.CHAT_MENU` and its selection rule, naming the
 previous answer's skills where it had any) — on a turn whose student left a skill category free,
 and on no other: a student who chose a skill in every category leaves nothing to pick, so the
 choice is not asked for. The response schema itself travels in `response_format`, outside the
@@ -22,7 +22,8 @@ does not pay. The 2026-11-16 removal of the dialect request, which nothing read 
 21 tokens out of the instruction and the `detected_dialect` field out of the response schema;
 both shrink every router call, so the holds measured before it still cover it. The 2026-12-21
 removal of the course-specific question, which only the retired profile nudge read, took 29 more
-and one response field. Output is a
+and one response field. The study-method category (2026-12-22) added about 50: its menu line and
+the sentence saying when to name it. Output is a
 few hundred tokens: a median of 387 across the router calls recorded before the revision, plus
 a short list of identifiers when a skill applies. **This is
 the highest-volume model call in the product** — it runs on every turn — so the number
@@ -359,7 +360,7 @@ def cache_key(
             thread_id,
             normalise(turn),
             menu,
-            skills.MENU_DIGEST if skill_choice else "",
+            skills.CHAT_MENU_DIGEST if skill_choice else "",
             ",".join(skills.identifiers(previous)) if skill_choice else "",
         )
     )
@@ -373,8 +374,8 @@ def source_menu(registered: Sequence[SourceKind]) -> str:
 
 
 SKILL_LEAD: Final = "Last, list in `skills` the skills this message calls for."
-"""Where the skill choice joins the classification (§15.6) — the lead-in to `services.skills.MENU`
-and its selection rule, which say what may be named and when."""
+"""Where the skill choice joins the classification (§15.6) — the lead-in to
+`services.skills.CHAT_MENU` and its selection rule, which say what may be named and when."""
 
 
 def instruction(
@@ -398,7 +399,7 @@ def instruction(
     if escalation:
         parts.append(ESCALATION_CLAUSE)
     if skill_choice:
-        parts.extend((SKILL_LEAD, skills.MENU, skills.selection_clause(previous)))
+        parts.extend((SKILL_LEAD, skills.CHAT_MENU, skills.selection_clause(previous, chat=True)))
     return "\n\n".join(parts)
 
 
@@ -525,7 +526,7 @@ class Router:
         this module's docstring: the fallback that preserves the product is the one that
         retrieves.
         """
-        skill_choice = skills.selectable(chosen_skills)
+        skill_choice = skills.selectable(chosen_skills, chat=True)
         key = cache_key(
             thread_id,
             content,
@@ -567,7 +568,7 @@ class Router:
             update={
                 "sources": [kind for kind in decision.sources if kind in set(registered)],
                 # Not asked for, a skill is the model inventing one — as with the score above.
-                "skills": skills.identifiers(skills.automatic(decision.skills))
+                "skills": skills.identifiers(skills.automatic(decision.skills, chat=True))
                 if skill_choice
                 else [],
             }

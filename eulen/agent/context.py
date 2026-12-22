@@ -5,17 +5,18 @@ A student who has been discussing a topic and then asks for a deep research pass
 conversation to travel with the request; a report written against the bare question alone
 loses what the last ten minutes established (founder, 2026-10-13).
 
-**What this carries, and — more importantly — what it does not.** It is the thread's own
-active path (`chat.service.active_path`), recent-first and bounded: the words already visible
-to everyone who can read the thread. It is region C, and it carries no memory, name or residence.
-**In a private thread it ends with who the work is for** (`inference.audience.brief`): what the
-person does, and where. A report on the same question should differ for a student sitting the exam,
-the lecturer writing it and a researcher, and without this only the chat could tell them apart. In
-a shared thread that is left out, because the answer is read by the whole group and one member's
-role and university are private to them (§16.5.1). Nor does
-it widen retrieval: the run's searches enforce the shared-thread rule themselves
-(`SearchContext.shared`), and no personal upload is read that an ordinary shared turn would
-not have read.
+**What this carries, and — more importantly — what it does not.** It is the thread's own active
+path (`chat.service.active_path`), recent-first and bounded: the words already visible to everyone
+who can read the thread. It is region C, and it carries no memory, name or residence. **In a
+private thread it ends with who the work is for** (`inference.audience.brief`): what the person
+does, and where, and, for a conversation filed under a course, what its university publishes of
+that course (`course_lines`, as a chat turn there is told). A report on the same question should
+differ for a student sitting the exam, the lecturer writing it and a researcher, and without this
+only the chat could tell them apart. In a shared thread that is left out, because the answer is
+read by the whole group and one member's role and university are private to them (§16.5.1). Nor
+does it widen retrieval: the run's searches enforce the shared-thread rule themselves
+(`SearchContext.shared`), and no personal upload is read that an ordinary shared turn would not
+have read.
 
 **Authorship is kept where it matters.** In a shared thread, a prior message is labelled with
 its author — the name the group already sees them by (§16.5.1's conversation block) — so the
@@ -46,11 +47,12 @@ from typing import Final
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts.models import User
+from eulen.accounts import catalogue
+from eulen.accounts.models import Language, User
 from eulen.chat import work
 from eulen.chat.models import Message, Thread
 from eulen.chat.service import active_path, author_of, wire_history
-from eulen.inference.audience import audience_of, brief
+from eulen.inference.audience import audience_of, brief, course_lines
 from eulen.inference.wire import Message as WireMessage
 
 UNNAMED_PARTICIPANT: Final = "a participant"
@@ -67,7 +69,7 @@ async def conversation(
     limit: int,
 ) -> tuple[WireMessage, ...]:
     """The thread's most recent `limit` messages as region C, and its work record behind them where
-    it keeps one, then who `user` is where the thread is private.
+    it keeps one, then who `user` is and the course it is about where the thread is private.
 
     Reads the thread's current active path (its present, not a fork's past) and returns the
     tail of it, already rendered as wire messages: user turns (labelled by author in a shared
@@ -83,7 +85,7 @@ async def conversation(
     record = await work.for_agents(session, thread_id, path) if path else None
     trailing = (WireMessage.user(record),) if record is not None else ()
     if thread.shared_thread_id is None:
-        told = brief(await audience_of(session, user))
+        told = brief(await audience_of(session, user), await _course(session, thread, user))
         if told is not None:
             trailing = (*trailing, WireMessage.user(told))
         # A private thread: one author's own words, no attribution to add (`wire_history`'s
@@ -95,6 +97,15 @@ async def conversation(
         return names.get(author_of(row, thread)) or UNNAMED_PARTICIPANT
 
     return (*wire_history(window, label=label), *trailing)
+
+
+async def _course(session: AsyncSession, thread: Thread, user: User) -> tuple[str, ...]:
+    """What a chat turn in `thread` is told of its course (`chat.turn.course_of`), or nothing."""
+    if thread.course_id is None or not catalogue.open_to(user):
+        return ()
+    arabic = user.preferred_language is Language.AR
+    course = await catalogue.context_of(session, thread.course_id, arabic=arabic)
+    return course_lines(course, user.role, arabic=arabic) if course is not None else ()
 
 
 async def _display_names(

@@ -22,7 +22,7 @@ import httpx2
 import pytest
 from docx import Document as DocxDocument
 from fastapi import FastAPI, status
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from eulen.accounts.dependencies import STATE_ATTRIBUTE as ACCOUNTS_STATE_ATTRIBUTE
 from eulen.accounts.dependencies import AccountsRuntime
@@ -40,7 +40,7 @@ from eulen.blocks import JobQueue
 from eulen.chat.models import MessageCitation, MessageRole, Thread
 from eulen.data.objects import ObjectStorage, StoragePrefix
 from eulen.knowledge import corpus
-from eulen.knowledge.models import DocumentKind
+from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind
 from eulen.workspace import exports, library
 from eulen.workspace import jobs as workspace_jobs
 from eulen.workspace.export_router import RENDER_EXPORT_JOB
@@ -848,3 +848,69 @@ async def test_a_ready_export_downloads_as_an_attachment_named_by_its_title(
     assert downloaded.headers["content-disposition"].startswith(
         "attachment; filename=\"Eulen export.docx\"; filename*=UTF-8''%D9%83"
     )
+
+
+async def test_an_ordinary_answer_is_kept_as_a_document_with_its_citation(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, workspace: WorkspaceRuntime
+) -> None:
+    """§16.2: a chat answer is not exported, and it can be kept in Writer. Its heading titles the
+    document and its verified quotation is a citation there."""
+    student = await signed_in_fresh(api, identity, TOKEN)
+    message_id, chunk_id = await _message(workspace, student, report=False)
+
+    saved = await api.post(
+        "/v1/documents/from-message", json={"message_id": str(message_id)}, headers=bearer(TOKEN)
+    )
+
+    assert saved.status_code == status.HTTP_201_CREATED, saved.text
+    body = saved.json()
+    assert (body["kind"], body["title"]) == ("doc", "Findings")
+    heading, paragraph, points = body["content"]["blocks"]
+    assert (heading["type"], points["type"]) == ("heading", "bullet_list")
+    [cited] = [run for run in paragraph["runs"] if run.get("citation")]
+    assert cited["citation"]["chunk_id"] == str(chunk_id)
+    listed = await api.get("/v1/documents", headers=bearer(TOKEN))
+    assert [item["id"] for item in listed.json()] == [body["id"]]
+
+
+async def test_an_answer_whose_source_is_gone_keeps_its_words_and_drops_the_citation(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, workspace: WorkspaceRuntime
+) -> None:
+    student = await signed_in_fresh(api, identity, TOKEN)
+    message_id, chunk_id = await _message(workspace, student, report=False)
+    async with workspace.database.session() as session:
+        document_id = await session.scalar(
+            select(CorpusChunk.document_id).where(CorpusChunk.id == chunk_id)
+        )
+        await session.execute(
+            update(CorpusDocument)
+            .where(CorpusDocument.id == document_id)
+            .values(licence_cleared_at=None)
+        )
+
+    saved = await api.post(
+        "/v1/documents/from-message", json={"message_id": str(message_id)}, headers=bearer(TOKEN)
+    )
+
+    assert saved.status_code == status.HTTP_201_CREATED, saved.text
+    runs = saved.json()["content"]["blocks"][1]["runs"]
+    assert "separates the chromosomes" in "".join(run["text"] for run in runs)
+    assert not any(run.get("citation") for run in runs)
+
+
+async def test_an_answer_someone_else_was_given_cannot_be_kept(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    workspace: WorkspaceRuntime,
+) -> None:
+    student = await signed_in_fresh(api, identity, TOKEN)
+    message_id, _ = await _message(workspace, student, report=False)
+    await signed_in_fresh(api, identity, "keeps-nothing")
+
+    refused = await api.post(
+        "/v1/documents/from-message",
+        json={"message_id": str(message_id)},
+        headers=bearer("keeps-nothing"),
+    )
+
+    assert refused.status_code == status.HTTP_404_NOT_FOUND

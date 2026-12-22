@@ -184,9 +184,9 @@ async def test_a_second_search_for_what_was_already_shown_says_so(agent: AgentRu
 # ------------------------------------------------------------------- the skill tool ---
 
 
-def test_the_skill_tool_offers_exactly_the_librarys_skills() -> None:
+def test_the_skill_tool_offers_exactly_the_skills_a_report_may_follow() -> None:
     parameters = research_tools.LOAD_SKILL_TOOL_DEFINITION.parameters
-    assert parameters["properties"]["skill"]["enum"] == [skill.id for skill in skills.LIBRARY]
+    assert parameters["properties"]["skill"]["enum"] == [skill.id for skill in skills.WORK_SKILLS]
     assert skills.MENU in research_tools.LOAD_SKILL_TOOL_DEFINITION.description
 
 

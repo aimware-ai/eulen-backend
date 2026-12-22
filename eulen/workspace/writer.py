@@ -26,17 +26,22 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Final
 
 from pydantic import BaseModel
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
+from eulen.accounts.copy import SAVED_ANSWER_TITLE
+from eulen.accounts.models import User
+from eulen.chat import service as chat_service
+from eulen.chat.models import Message, MessageRole
 from eulen.knowledge import corpus
 from eulen.knowledge import text as text_tools
 from eulen.services import pagination
-from eulen.workspace import writer_content
+from eulen.workspace import exports, writer_content
+from eulen.workspace.export.message_content import document_from, editable
 from eulen.workspace.models import (
     Document,
     DocumentCitation,
@@ -46,7 +51,10 @@ from eulen.workspace.models import (
     EditRequestStatus,
     RevisionOrigin,
 )
-from eulen.workspace.writer_content import Citation, DocContent
+from eulen.workspace.writer_content import Citation, DocContent, HeadingBlock
+
+TITLE_MAX_CHARACTERS: Final = 300
+"""The longest title a document may carry."""
 
 
 class CitationVerificationError(ValueError):
@@ -279,6 +287,63 @@ async def create_document(
         owner_user_id=owner_user_id,
     )
     return document
+
+
+async def document_from_answer(
+    session: AsyncSession,
+    user: User,
+    message_id: uuid.UUID,
+    *,
+    entitled: bool,
+    diagram_max_characters: int,
+    max_content_bytes: int,
+) -> Document:
+    """A new document holding one of Eulen's answers, for the student to go on with (§16.2).
+
+    **Whoever may read the answer may keep a copy of it** (`chat.service.readable`), as with an
+    export: `not_found` for an answer that is not there for them, was hidden, or has no text yet.
+    The answer's structure and its verified citations become the document's
+    (`export.message_content`). A citation to a source this student may not cite themselves,
+    such as another member's own file in a shared conversation, or to one since deleted, keeps
+    its quoted words and loses its claim of a source, as an export's does.
+    """
+    message = await session.get(Message, message_id)
+    if (
+        message is None
+        or message.role is not MessageRole.ASSISTANT
+        or message.deleted_at is not None
+        or not message.content.strip()
+    ):
+        raise errors.not_found()
+    thread = await chat_service.readable(session, message.thread_id, user.id, entitled=entitled)
+    stored = await exports.stored_citations(session, message.id)
+    citable = await corpus.chunk_texts_readable(
+        session, user_id=user.id, chunk_ids=[citation.chunk_id for citation in stored]
+    )
+    content = await asyncio.to_thread(
+        document_from,
+        message.content,
+        [
+            citation
+            for citation in stored
+            if (source := citable.get(citation.chunk_id)) is not None
+            and text_tools.contains(source.text, citation.quote) >= 0
+            and (citation.page is None or citation.page == source.page)
+        ],
+    )
+    heading = next(
+        (block.text for block in content.blocks if isinstance(block, HeadingBlock)), None
+    )
+    title = heading or thread.title or SAVED_ANSWER_TITLE.resolve(user.preferred_language)
+    return await create_document(
+        session,
+        user.id,
+        kind=EditorKind.DOC,
+        title=title[:TITLE_MAX_CHARACTERS],
+        content=editable(content, diagram_max_characters=diagram_max_characters),
+        diagram_max_characters=diagram_max_characters,
+        max_content_bytes=max_content_bytes,
+    )
 
 
 async def update_document(

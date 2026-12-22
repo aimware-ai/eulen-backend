@@ -46,14 +46,13 @@ from typing import Any, Final
 
 import sqlalchemy as sa
 from arq.constants import job_key_prefix
-from sqlalchemy import case, func, or_, select, update
+from sqlalchemy import case, exists, func, or_, select, update
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from eulen.accounts import catalogue, errors
 from eulen.accounts.catalogue import CourseContext
-from eulen.accounts.credits import Refusal as AdmissionRefusal
 from eulen.accounts.credits import refusal_error
 from eulen.accounts.entitlements import entitlements_for
 from eulen.accounts.ledger import Purpose, Reservation, reservation_for
@@ -471,15 +470,21 @@ async def submit(
             raise errors.scope_unavailable(unavailable)
         if (
             scope is not None
-            and scope.course_id is not None
             and thread.course_id is None
             and thread.user_id == user.id
             and thread.shared_thread_id is None
         ):
             # The student's own conversation, about the course they picked: it is filed under it,
-            # so it is on the course's page and later turns are about it too. A shared thread is
+            # so it is on the course's page and later turns are about it too. One that opens on
+            # Library items filed under a course is about that course as well. A shared thread is
             # the group's, and stays where its owner filed it.
             thread.course_id = scope.course_id
+            if (
+                thread.course_id is None
+                and catalogue.open_to(user)
+                and await _unopened(session, thread.id)
+            ):
+                thread.course_id = await scoping.course_filed_under(session, scope, user_id=user.id)
         running = await _running(session, thread.id)
         if mode is TurnRequestMode.STEER and running is not None:
             if running.author_user_id != user.id:
@@ -494,7 +499,7 @@ async def submit(
             raise errors.queue_full()
         try:
             await runtime.runner.ensure_fits(
-                user, skill_library.fold(skill_library.worst_case(skills), content)
+                user, skill_library.fold(skill_library.worst_case(skills, chat=True), content)
             )
         except assembly.ContextTooLargeError as too_large:
             raise errors.context_too_large() from too_large
@@ -530,6 +535,18 @@ async def submit(
             own_refusal = errors.provider_unavailable()
     await publish_turns(runtime.database, runtime.activity, thread_id)
     return Submitted(request_id=request_id, thread_id=thread_id, refused=own_refusal)
+
+
+async def _unopened(session: AsyncSession, thread_id: uuid.UUID) -> bool:
+    """Whether nothing has been asked in this conversation yet, waiting messages included."""
+    return not await session.scalar(
+        select(
+            or_(
+                exists().where(Message.thread_id == thread_id),
+                exists().where(TurnRequest.thread_id == thread_id),
+            )
+        )
+    )
 
 
 async def _require_steer_permission(session: AsyncSession, thread: Thread) -> None:
@@ -653,11 +670,7 @@ async def _start(
         reasoning_level=level,
     )
     if admission.reservation is None:
-        if (
-            admission.refusal is AdmissionRefusal.WINDOW_EXHAUSTED
-            and admission.reset_at is not None
-            and author.auto_resume
-        ):
+        if admission.waits_for_reset and admission.reset_at is not None and author.auto_resume:
             return _Waiting(until=admission.reset_at)
         return refusal_error(admission)
 
@@ -828,7 +841,8 @@ async def edit(
             await runtime.runner.ensure_fits(
                 user,
                 skill_library.fold(
-                    skill_library.worst_case(skill_library.recall(request.skills)), content
+                    skill_library.worst_case(skill_library.recall(request.skills), chat=True),
+                    content,
                 ),
             )
         except assembly.ContextTooLargeError as too_large:

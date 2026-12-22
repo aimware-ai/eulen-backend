@@ -712,6 +712,7 @@ It is assembled deterministically from: `users.role`, university, country, major
 | Courses the message names from their own plan | Only when it names them, and the conversation is not already about one | a line each |
 | How their university marks, from its own regulations | Only a message about marks | about 40; 130 for a letter scale |
 | What makes a good answer for this role to this kind of message | Only a message about an exam or about marks | 50–95 |
+| Up to five practice questions they last got wrong in this course (§32.132) | Only a student's message about an exam, in their own private conversation about a course | at most about 450; 650 in Arabic |
 | The exam dates they saved, soonest first, at most five, each with how far off it is (§32.130) | Only a message that plans study or asks about exams, or a turn about a course that has one; never in a shared thread, Council or Deep Research | at most about 200 |
 
 **Where it sits is part of what it says.** The stance and the studies are in the B1 snapshot. The message's own guidance is the last thing before the question, after the passages, because it is an instruction about this message and the end of a context is what a model uses most reliably (§8.2.1). None of it is in region A or in front of the history, so none of it costs the prefix cache.
@@ -1130,11 +1131,13 @@ Two constraints the API shape must respect:
 1. **It never exposes the silo mechanism.** The scope parameter accepts *visible object identifiers* — a Library item id, an attachment id, or the token `course_context` — and never a retrieval tier. **[DECIDED]**
 2. **It does not replace automatic scoping**, which stays the default for any unscoped turn. **[DECIDED]**
 
-Wire shape: `scope: {kind: "library_item"|"attachment"|"course"|"course_context", ids: [...]}` on the message-create request, at most 50 ids (`chat.schemas.MAX_SCOPE_IDS`; `422` beyond), exactly one for `course`; absent means automatic — or, in a conversation filed under a course, that course.
+Wire shape: `scope: {kind: "library_item"|"attachment"|"document"|"course"|"course_context", ids: [...]}` on the message-create request, at most 50 ids (`chat.schemas.MAX_SCOPE_IDS`; `422` beyond), exactly one for `course`; absent means automatic — or, in a conversation filed under a course, that course.
 
 **A course is context, not a list of sources.** It narrows only the student's own rung, to the Library items they filed under it; the books are ranked for the course's university, the course's names and code are added to the lexical hint, and the model is told which course the conversation is about (`inference.context.Profile.course`). What earlier answers cited and earlier conversations stay in reach (`Scope.names_sources`), and in a shared thread it brings none of the student's files. The first turn that picks a course files the student's own unfiled conversation under it. An edit or a regeneration carries its original's scope and takes none of its own (§7.3).
 
-**What a scope may name is checked when the turn is submitted** (`knowledge.scope.unavailable_scope_ids`, from `conductor.submit`): a Library item the student can use (§16.1), or an attachment that is **the student's own upload**, wherever it was attached — the tenant the owned rung retrieves it under, so another student's file could only ever answer from nothing. It is not narrowed to the thread's files: the reader opens a new conversation scoped to the file it shows. A course must be one the catalogue holds. Anything else is `422 scope_unavailable` with `details.ids` echoing only the client's unusable values, one answer for every reason; nothing is stored. A file still being read is accepted, and retrieval finds nothing in it until it has been. **[DERIVED — lead under delegation, 2026-12-14]**
+**A Writer document is read, not searched** (§32.132). A `document` scope names the student's own Writer documents: their text is attached to that turn as it stands when it is sent, on that turn alone, and the corpus is not searched for it. In a conversation others read, the answer is still theirs to see; the document is not.
+
+**What a scope may name is checked when the turn is submitted** (`knowledge.scope.unavailable_scope_ids`, from `conductor.submit`): a Library item the student can use (§16.1), or an attachment that is **the student's own upload**, wherever it was attached — the tenant the owned rung retrieves it under, so another student's file could only ever answer from nothing. It is not narrowed to the thread's files: the reader opens a new conversation scoped to the file it shows. A course must be one the catalogue holds, and a Writer document must be the student's own and not deleted. Anything else is `422 scope_unavailable` with `details.ids` echoing only the client's unusable values, one answer for every reason; nothing is stored. A file still being read is accepted, and retrieval finds nothing in it until it has been. **[DERIVED — lead under delegation, 2026-12-14]**
 
 ### 10.7 Academic source stack and credibility
 
@@ -1851,6 +1854,8 @@ The selection rule asks for a skill only where the student asks for what it does
 - **A skill loaded mid-run into a taken category is refused, and the one already active stays**, because it has shaped everything written so far.
 - A Council session settles its skills once, before the first take, and stores them (`council_sessions.applied_skills`), so a resumed session follows the skills its first takes followed and pays for the choice once.
 
+**A category may be for chat alone** (`Category.chat_only`, §32.132). The study-method category holds Teach-back, which works over several messages; Deep Research, Council, tasks, card sets and Writer drafts write one thing and never offer it, and answer `unknown_skill` if asked for it. `GET /v1/skills` carries `chat_only`, so a client offers it only beside a message.
+
 ### 15.7 Records, cost and holds
 
 A student's message records the skills attached to it and an answer the skills it followed (`messages.skills`), which a `skills` stream event announces before the answer arrives. Deep Research, Council, tasks, card sets and assistant edit requests record theirs too (§4.2). The instructions are never sent to a client.
@@ -1921,6 +1926,7 @@ Inline citations in a document use the **same grounding mechanism as Chat** and 
 - **A draft is written against the version it was asked of.** `POST …/drafts` merges the answer into the content read when the request arrived; a document the student saved while Eulen was answering now refuses the draft (`422 invalid_scope`, uncharged, recorded as `refused`) instead of the draft silently replacing their save.
 - **A save's version check holds under concurrency.** Every write reads its document under a `FOR UPDATE` row lock (`writer.get_document(for_update=True)`: `PATCH`, a draft's write, a revert, an accept), so two saves carrying the same `If-Match` are one save and one `409`, rather than both passing the check on the same read.
 - **Undoing a delete.** `POST /v1/documents/{id}/restore` clears `deleted_at` on the student's own document and answers the `DocumentResponse` — content, version and history as they were. A live document answers `200` with itself, so a retried undo is answered; one that is not theirs or never existed is `404`. Nothing purges a deleted document (§4.6; user content is kept indefinitely, `AIMWARE_CONCEPT.md` §4.17), so the undo has no window. Not tier-gated: a dormant sheet comes back as readable as it was.
+- **An answer can be kept as a document** (§32.132). `POST /v1/documents/from-message {message_id}` makes a `doc` of a finished answer the person can read, with its formulas, diagrams and the citations that still resolve; it calls no model and is on every plan. Its title is the answer's first heading, else the conversation's.
 - **The history is paged and attributed.** `GET /v1/documents/{id}/revisions` is cursor-paged (`limit`, `cursor`, the next page on `Link` and `X-Next-Cursor`, `services/pagination.py`) newest first by `(sequence, id)` — its own cursor (`pagination.SequenceCursor`), so one from another list is `422`. Each revision, there and on `GET …/revisions/{rid}`, carries `sequence`; `instruction`, the words of the earliest applied request naming an assistant revision (one extra query per page); and `restored_from`, the revision a revert restored (`document_revisions.restored_from_revision_id`, written by `writer.revert_to`; null for reverts made before 0077 — not backfilled, since inferring it from equal content would be a guess). Not a foreign key, for `generation_id`'s reason.
 
 ### 16.3 Flashcards and quizzes
@@ -2305,6 +2311,7 @@ Overage is **presented plainly at the moment of the block, never pre-sold or pus
 The single sharpest complaint found across the entire competitive research was an undisclosed mid-task cliff. Three obligations follow, all backend-side:
 
 1. **Remaining budget in both windows is queryable at any time** and returned on every generation response, so the composer can surface a lighter signal once a window is more than roughly three-quarters spent. Each pool's budget also carries `near`, the server's own judgement of that line (`usage_near_fraction_remaining`, a quarter left by default), so no client compiles the threshold in (§32.118).
+   `message_block` on the same response says whether a chat message sent now would be answered now, and if not why, until when, and whether it is accepted and answered at the reset (§32.132), so a limit is said before anything is written. It is the reservation's own judgement (`CreditService.message_refusal`), read without spending.
 2. **Any costly action names its cost before committing** — Deep Research's confirmation is a server-enforced precondition (§12.2), not client courtesy.
 3. **A hard block is a distinct, honest response** carrying the window that bound, the reset instant, and whether overage is available — never a generic error. The reset instant is computable exactly, because a token bucket's refill rate is known.
 
@@ -4641,6 +4648,22 @@ And Deep Research wrote its report from passages alone, without its plan or its 
 **Not here: exam dates.** The same instruction asked for exam dates per course on every plan but Idle. A second implementation, free on every plan Idle included, with a calendar file and a review before the exam, was opened at the same time (aimware-ai/eulen-backend#205, §32.130 there). One implementation can land, so this change carries none, and whether Idle records exam dates is the founders' to settle on that one.
 **Ruled out.** (a) Ordering `GET /v1/courses/mine` by activity in `accounts`: the work lives in blocks above the kernel, which `accounts` may not read; a separate read keeps the plan in its own order and lets a client choose. (b) `GET /v1/courses/active`: routes match by path before their parameters are validated, so wherever `/v1/courses/{id}` is registered first it would take the request and refuse `active` as a course id.
 **Governs.** §17.1, §17.3, §26.2, `eulen/retention/activity.py`, `eulen/workspace/filed_work.py`.
+
+### 32.132 The study loop: a course followed everywhere, practice brought into chat, Teach-back, and Writer both ways
+**Decision.** Eight changes the founder asked for, one decision because each closes a gap between surfaces that already existed. **[DECIDED — founder, 2026-12-22]** for what is built; the choices below are **[DERIVED]**.
+1. **Course context.** A run started in a conversation is told that conversation's course (`agent/context.py`, `audience.brief`); a conversation opened on a course's Library items is filed under that course; a card set takes its source's course unless one is sent.
+2. **A limit said first.** `UsageResponse.message_block` (§18.8).
+3. **Asking for a correction, asking for practice.** `purposes_of` reads more of the ways either is asked in English and Arabic, still by rules (§32.30).
+4. **Practice results in chat.** In a student's own private conversation about a course, a message about an exam is given up to five questions whose latest answer in that course's sets was wrong (`chat/workspace_reads.py`). Never in a shared conversation, never for another role, never without a course.
+5. **Teach-back**, the study-method category's one skill, for chat alone (§15.6).
+6. **Starters by course** are the client's (`eulen-frontend` `docs/design/46-courses.md`, CR10).
+7. **An answer kept in Writer** (§16.2).
+8. **A Writer document as a source** (§10.6).
+
+**Shape.** `chat` may not import `workspace`, so it states what it reads (`WorkspaceReads`) and the composition root supplies it (`workspace/chat_reads.py`).
+**Not measured.** The hold record was measured before these changes, so a turn may be held short and the difference is debited at settlement (§18.6); whether answers improve has not been measured.
+**Ruled out.** (a) Other study methods beside Teach-back: none was asked for, and each lengthens the menu every turn pays for. (b) Indexing Writer documents for retrieval: a document changes with every save, and the student names the one they mean.
+**Governs.** §8.3, §10.6, §15.6, §16.2, §16.3, §18.8.
 
 ### 32.134 Cards are made from the whole source, an exam is prepared for in several runs from its course, and a course says what to do next
 **Decision** (founder instruction, 2026-12-22). Flashcards are made from the whole of a file, not its first 40,000 characters. Exam preparation uses the course's topics and how it is assessed, and runs several times before the exam instead of once, a day before. A course page can show how many cards are new and where the student was reading, and a course the student set a task for counts as one they work on. The numbers and mechanisms below are engineering's choices under that instruction, not the founder's.

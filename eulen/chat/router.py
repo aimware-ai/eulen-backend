@@ -646,12 +646,12 @@ async def send_message(
     `Idempotency-Key` is the same submission (§26.3) — a flaky connection costs a
     reattachment, never a second reservation (§18.5).
 
-    `scope` narrows this one turn to a Library item, an attachment, or the student's
-    declared course context (§10.6). `skills` applies Eulen's skills to this answer, at most one
-    per category (§15.6) — `422 unknown_skill` or `skill_conflict` before anything is stored. In
-    a shared thread any `contributor` or the group's `owner` may send, and the turn is theirs:
-    metered against their own windows, with no pooling (§16.5). `through_message_id` continues
-    the branch the student is viewing rather than the active path (§7.3).
+    `scope` narrows this one turn to a Library item, an attachment, a Writer document, or the
+    student's declared course context (§10.6). `skills` applies Eulen's skills to this answer, at
+    most one per category (§15.6) — `422 unknown_skill` or `skill_conflict` before anything is
+    stored. In a shared thread any `contributor` or the group's `owner` may send, and the turn is
+    theirs: metered against their own windows, with no pooling (§16.5). `through_message_id`
+    continues the branch the student is viewing rather than the active path (§7.3).
     """
     scope = _scope_of(body.scope)
     if scope is not None and scope.course_id is not None and not catalogue.open_to(principal.user):
@@ -664,7 +664,7 @@ async def send_message(
         mode=body.mode,
         content=body.content,
         scope=scope,
-        skills=skill_library.checked(body.skills),
+        skills=skill_library.checked(body.skills, chat=True),
         attachment_ids=body.attachment_ids,
         through=body.through_message_id,
         idempotency_key=idempotency_key,

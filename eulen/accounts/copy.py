@@ -963,6 +963,10 @@ where its thread has no title of its own: the question is that student's alone (
 so the export names the work neutrally, in the exporter's language (§22.1). The product name is
 kept as it is."""
 
+SAVED_ANSWER_TITLE: Final = LocalisedText(en="Saved answer", ar="إجابة محفوظة")
+"""The title of a Writer document made from a chat answer that has no heading of its own, in a
+conversation that has no title (§16.2)."""
+
 EXPORT_SOURCE_REMOVED: Final = LocalisedText(
     en="source removed",
     ar="المصدر محذوف",

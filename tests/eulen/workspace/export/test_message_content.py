@@ -16,8 +16,10 @@ from eulen.workspace.export.message_content import (
     RUN_CHARACTERS,
     StoredCitation,
     document_from,
+    editable,
 )
 from eulen.workspace.export.references import collect
+from eulen.workspace.models import EditorKind
 from eulen.workspace.writer_content import (
     DIAGRAM_SPEC_CHARACTERS,
     MAX_CITATION_QUOTE,
@@ -31,6 +33,7 @@ from eulen.workspace.writer_content import (
     ParagraphBlock,
     Run,
     run_groups,
+    validate,
 )
 
 CHUNK = uuid.uuid4()
@@ -521,3 +524,48 @@ def test_labels_survive_a_report_longer_than_the_document_holds() -> None:
     assert "\x00" not in text
     assert "[4]" not in text
     assert text.count('[1] A. Author, "Cell biology,"') == 200
+
+
+def _accepted(content: DocContent) -> DocContent:
+    """`content` as Writer holds it once its own check has read what `editable` hands it."""
+    accepted = validate(
+        EditorKind.DOC,
+        editable(content, diagram_max_characters=20_000),
+        diagram_max_characters=20_000,
+    )
+    assert isinstance(accepted, DocContent)
+    return accepted
+
+
+def test_writer_accepts_every_part_of_an_answer_unchanged() -> None:
+    text = (
+        '# Findings\n\nMitosis "separates the chromosomes" [1, p. 41], with **bold**, '
+        "*leaning* and [a link](https://example.com).\n\n- one\n- two\n\n3. three\n\n"
+        "```mermaid\ngraph TD; A-->B\n```"
+    )
+    content = document_from(text, [VERIFIED])
+    assert {block.type for block in content.blocks} == {
+        "heading",
+        "paragraph",
+        "bullet_list",
+        "numbered_list",
+        "diagram",
+    }
+
+    assert _accepted(content) == content
+
+
+def test_a_document_keeps_a_diagram_that_does_not_parse_as_its_text() -> None:
+    """Writer refuses a write holding an invalid diagram, and an answer the student wants to keep
+    must not be refused for one: the conversation showed its text, and so does the document."""
+    text = "Before\n\n```mermaid\nnonsense\n```\n\n```mermaid\ngraph TD; A-->B\n```\n\nAfter"
+
+    content = _accepted(document_from(text, ()))
+
+    assert [block.type for block in content.blocks] == [
+        "paragraph",
+        "paragraph",
+        "diagram",
+        "paragraph",
+    ]
+    assert _lines(content)[1] == "nonsense"
