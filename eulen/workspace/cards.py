@@ -13,6 +13,9 @@ not retroactively change a score they have already been shown. The one verdict a
 give on a quiz card is on a short-answer card, beside their answer, and it is stored as theirs
 (`self_graded`) rather than as Eulen's (`verdict`).
 
+**A card can say why its answer is right, and where that is written** (`explanation`, and the
+`Evidence` `card_material` found). Both are shown only once the card is answered.
+
 **Every recorded attempt schedules the cards it covered** (`card_scheduling`), in its own
 transaction, so what is due is always exactly what the stored attempts imply.
 """
@@ -34,6 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.accounts import errors
 from eulen.services import pagination
 from eulen.workspace import card_scheduling
+from eulen.workspace.card_material import Evidence, Pages
 from eulen.workspace.csv_safety import neutralise
 from eulen.workspace.models import (
     Card,
@@ -86,11 +90,28 @@ class AttemptError(ValueError):
 @dataclass(frozen=True, slots=True)
 class Source:
     """What a generated set was made from (§16.3): its kind, its id, and — for an answer — the
-    thread it is in."""
+    thread it is in; and the pages of it, where only some were chosen."""
 
     kind: CardSetSourceKind
     id: uuid.UUID
     thread_id: uuid.UUID | None = None
+    pages: Pages | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class NewCard:
+    """One card to write, by hand or generated."""
+
+    kind: CardKind
+    prompt: str
+    answer: str
+    choices: list[str] | None = None
+    explanation: str | None = None
+    evidence: Evidence | None = None
+
+
+MAX_SET_CARDS: Final = 500
+"""The most cards one set holds: what one review of a whole set can answer in one request."""
 
 
 MAX_ATTEMPT_HISTORY: Final = 100
@@ -114,6 +135,30 @@ def _validate_card(kind: CardKind, prompt: str, answer: str, choices: list[str] 
         raise CardShapeError(f"a {kind.value} card does not take `choices`")
 
 
+def _fits(set_kind: CardSetKind, card_kind: CardKind) -> bool:
+    """Whether a set of `set_kind` can hold such a card: only a quiz presents one to be answered,
+    and every other set's are turned over."""
+    return set_kind is CardSetKind.QUIZ or card_kind is CardKind.FLASHCARD
+
+
+def _row(card_set_id: uuid.UUID, index: int, card: NewCard, *, card_id: uuid.UUID) -> Card:
+    evidence = card.evidence
+    return Card(
+        id=card_id,
+        card_set_id=card_set_id,
+        order_index=index,
+        kind=card.kind,
+        prompt=card.prompt,
+        answer=card.answer,
+        choices=card.choices,
+        explanation=card.explanation,
+        source_quote=evidence.quote if evidence is not None else None,
+        source_page=evidence.page if evidence is not None else None,
+        source_title=evidence.title if evidence is not None else None,
+        source_document_id=evidence.document_id if evidence is not None else None,
+    )
+
+
 async def create_set(
     session: AsyncSession,
     owner_user_id: uuid.UUID,
@@ -123,7 +168,7 @@ async def create_set(
     created_by: CardSetCreator = CardSetCreator.USER,
     source_task_id: uuid.UUID | None = None,
     skills: Sequence[str] = (),
-    cards: Sequence[tuple[CardKind, str, str, list[str] | None]] = (),
+    cards: Sequence[NewCard] = (),
     idempotency_key: str | None = None,
     source: Source | None = None,
     course_id: uuid.UUID | None = None,
@@ -143,8 +188,10 @@ async def create_set(
     `skills` are the identifiers of the skills a generated set followed (§15.6); `source` is the
     material it was generated from.
     """
-    for card_kind, prompt, answer, choices in cards:
-        _validate_card(card_kind, prompt, answer, choices)
+    for card in cards:
+        _validate_card(card.kind, card.prompt, card.answer, card.choices)
+        if kind is CardSetKind.TERMS and not _fits(kind, card.kind):
+            raise CardShapeError("a set of key terms holds only flashcards")
 
     card_set = CardSet(
         id=uuid.uuid4(),
@@ -161,6 +208,8 @@ async def create_set(
         source_kind=source.kind if source is not None else None,
         source_id=source.id if source is not None else None,
         source_thread_id=source.thread_id if source is not None else None,
+        source_first_page=source.pages.first if source and source.pages else None,
+        source_last_page=source.pages.last if source and source.pages else None,
         course_id=course_id,
     )
     try:
@@ -173,18 +222,8 @@ async def create_set(
             raise
         raise DuplicateSetError(existing) from None
 
-    for index, (card_kind, prompt, answer, choices) in enumerate(cards):
-        session.add(
-            Card(
-                id=uuid.uuid4(),
-                card_set_id=card_set.id,
-                order_index=index,
-                kind=card_kind,
-                prompt=prompt,
-                answer=answer,
-                choices=choices,
-            )
-        )
+    for index, card in enumerate(cards):
+        session.add(_row(card_set.id, index, card, card_id=uuid.uuid4()))
     await session.flush()
     return card_set
 
@@ -389,6 +428,119 @@ async def delete_set(
     for card in await list_cards(session, owner_user_id, card_set_id):
         await session.delete(card)
     await session.delete(card_set)
+    await session.flush()
+
+
+async def rename_set(
+    session: AsyncSession, owner_user_id: uuid.UUID, card_set_id: uuid.UUID, title: str
+) -> CardSet:
+    card_set = await get_set(session, owner_user_id, card_set_id)
+    card_set.title = title
+    await session.flush()
+    return card_set
+
+
+# -------------------------------------------------------------------- one card at a time ---
+
+
+async def _own_card(
+    session: AsyncSession, owner_user_id: uuid.UUID, card_set_id: uuid.UUID, card_id: uuid.UUID
+) -> Card:
+    """One card of one of the student's sets, under the set's lock, so a change to it and a review
+    of it are applied one after the other."""
+    await _lock_sets(session, owner_user_id, (card_set_id,))
+    await get_set(session, owner_user_id, card_set_id)
+    card = await session.get(Card, card_id)
+    if card is None or card.card_set_id != card_set_id:
+        raise errors.not_found()
+    return card
+
+
+def _keyed_card(card_set_id: uuid.UUID, idempotency_key: str) -> uuid.UUID:
+    """The id a card added under this key has, so a retry finds it."""
+    return uuid.uuid5(card_set_id, idempotency_key)
+
+
+async def added_card(
+    session: AsyncSession, owner_user_id: uuid.UUID, card_set_id: uuid.UUID, idempotency_key: str
+) -> Card | None:
+    """The card an earlier request under this key added to one of the student's sets, if it did."""
+    await get_set(session, owner_user_id, card_set_id)
+    return await session.get(Card, _keyed_card(card_set_id, idempotency_key))
+
+
+async def add_card(
+    session: AsyncSession,
+    owner_user_id: uuid.UUID,
+    card_set_id: uuid.UUID,
+    card: NewCard,
+    *,
+    idempotency_key: str | None = None,
+) -> Card:
+    """Add one card at the end of a set (§16.3).
+
+    The card's id is derived from the key where the client sent one, so a retry finds the card the
+    first request added, and adds nothing."""
+    _validate_card(card.kind, card.prompt, card.answer, card.choices)
+    await _lock_sets(session, owner_user_id, (card_set_id,))
+    card_set = await get_set(session, owner_user_id, card_set_id)
+    card_id = _keyed_card(card_set_id, idempotency_key) if idempotency_key else uuid.uuid4()
+    existing = await session.get(Card, card_id)
+    if existing is not None:
+        return existing
+    if not _fits(card_set.kind, card.kind):
+        raise CardShapeError(f"a {card_set.kind.value} set does not take a {card.kind.value} card")
+    held = await session.execute(
+        select(func.count(Card.id), func.max(Card.order_index)).where(
+            Card.card_set_id == card_set_id
+        )
+    )
+    count, last = held.one()
+    if count >= MAX_SET_CARDS:
+        raise CardShapeError(f"a set holds at most {MAX_SET_CARDS} cards")
+    row = _row(card_set_id, 0 if last is None else last + 1, card, card_id=card_id)
+    session.add(row)
+    await session.flush()
+    return row
+
+
+async def edit_card(
+    session: AsyncSession,
+    owner_user_id: uuid.UUID,
+    card_set_id: uuid.UUID,
+    card_id: uuid.UUID,
+    *,
+    prompt: str,
+    answer: str,
+    choices: list[str] | None,
+    explanation: str | None,
+) -> Card:
+    """Replace what one card says. Its kind, its schedule and where it came from stay, and so does
+    every verdict already recorded on it (this module's note)."""
+    card = await _own_card(session, owner_user_id, card_set_id, card_id)
+    _validate_card(card.kind, prompt, answer, choices)
+    card.prompt = prompt
+    card.answer = answer
+    card.choices = choices
+    card.explanation = explanation
+    await session.flush()
+    return card
+
+
+async def remove_card(
+    session: AsyncSession, owner_user_id: uuid.UUID, card_set_id: uuid.UUID, card_id: uuid.UUID
+) -> None:
+    """Take one card out of a set, with its schedule and the answers given to it.
+
+    A past review keeps the score it was given out of the total it had: those are recorded on the
+    attempt. The last card stays, because a set with none is one to delete."""
+    card = await _own_card(session, owner_user_id, card_set_id, card_id)
+    count = await session.scalar(select(func.count(Card.id)).where(Card.card_set_id == card_set_id))
+    if count == 1:
+        raise CardShapeError("a set keeps at least one card; delete the set instead")
+    await session.execute(delete(CardSchedule).where(CardSchedule.card_id == card_id))
+    await session.execute(delete(CardAttempt).where(CardAttempt.card_id == card_id))
+    await session.delete(card)
     await session.flush()
 
 
@@ -705,16 +857,17 @@ async def record_reviews(
         .where(Card.id.in_(tuple(submitted)), CardSet.user_id == owner_user_id)
     )
     set_of = dict(found.tuples().all())
-    if set(set_of) != set(submitted):
-        raise errors.not_found()
-    order = list(dict.fromkeys(set_of[card_id] for card_id in submitted))
+    order = list(dict.fromkeys(set_of[card_id] for card_id in submitted if card_id in set_of))
     await _lock_sets(session, owner_user_id, order)
+    # Before the cards are held to exist: one may have been removed since the first request saved.
     if idempotency_key:
         stored = await _stored(session, owner_user_id, idempotency_key)
         if stored:
             position = {card_set_id: index for index, card_set_id in enumerate(order)}
             ranked = sorted(stored, key=lambda row: position.get(row.card_set_id, len(position)))
             return tuple([await _results(session, attempt) for attempt in ranked])
+    if set(set_of) != set(submitted):
+        raise errors.not_found()
     recorded = []
     for card_set_id in order:
         recorded.append(
@@ -924,10 +1077,74 @@ async def due_queue(
 
 
 @dataclass(frozen=True, slots=True)
+class QueuedCard:
+    """One card of a queue across sets that is not the due queue, with the set it comes from."""
+
+    card_set: CardSet
+    card: Card
+    schedule: CardSchedule | None
+    """Null for a card never studied, or last answered before scheduling began."""
+
+
+async def missed_cards(
+    session: AsyncSession,
+    owner_user_id: uuid.UUID,
+    *,
+    limit: int,
+    course_id: uuid.UUID | None = None,
+) -> tuple[tuple[QueuedCard, ...], int]:
+    """The cards the student got wrong the last time they answered them, most recent first, across
+    every set — or every set filed under `course_id` — and how many there are in all (§16.3).
+
+    **The last answer decides**, so answering a card right takes it off the list, and nothing has
+    to be marked done. Separate from what is due: a card just answered wrong is due again in
+    minutes, but one missed last week and since scheduled forward is still one they got wrong."""
+    latest = (
+        select(
+            CardAttempt.card_id,
+            CardAttempt.correct,
+            CardSetAttempt.created_at.label("answered_at"),
+            func.row_number()
+            .over(
+                partition_by=CardAttempt.card_id,
+                order_by=(CardSetAttempt.created_at.desc(), CardSetAttempt.id.desc()),
+            )
+            .label("recency"),
+        )
+        .join(CardSetAttempt, CardSetAttempt.id == CardAttempt.attempt_id)
+        .where(CardSetAttempt.user_id == owner_user_id)
+        .subquery()
+    )
+    found = await session.execute(
+        select(CardSet, Card, CardSchedule, func.count().over())
+        .select_from(Card)
+        .join(latest, latest.c.card_id == Card.id)
+        .join(CardSet, CardSet.id == Card.card_set_id)
+        .outerjoin(CardSchedule, CardSchedule.card_id == Card.id)
+        .where(
+            CardSet.user_id == owner_user_id,
+            latest.c.recency == 1,
+            latest.c.correct.is_(False),
+            *_in_course(course_id),
+        )
+        .order_by(latest.c.answered_at.desc(), Card.card_set_id, Card.order_index)
+        .limit(limit)
+    )
+    rows = found.tuples().all()
+    return (
+        tuple(
+            QueuedCard(card_set=card_set, card=card, schedule=schedule)
+            for card_set, card, schedule, _ in rows
+        ),
+        rows[0][3] if rows else 0,
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class ExamQueue:
     """The cards to go through before an exam (§16.3, §32.130)."""
 
-    cards: tuple[tuple[Card, CardSet, CardSchedule | None], ...]
+    cards: tuple[QueuedCard, ...]
     coming_due: int
     """Reviewed cards whose next review falls before the exam starts, those due now included."""
 
@@ -983,7 +1200,10 @@ async def exam_queue(
         )
     ).tuples()
     return ExamQueue(
-        cards=tuple((card, card_set, schedule) for card, card_set, schedule in rows),
+        cards=tuple(
+            QueuedCard(card_set=card_set, card=card, schedule=schedule)
+            for card, card_set, schedule in rows
+        ),
         coming_due=coming_due,
         not_started=not_started,
     )
@@ -1039,7 +1259,8 @@ async def attempt_results(
 
 
 def to_csv(cards: tuple[Card, ...]) -> str:
-    """Question/answer pairs, with a multiple-choice card's options (§16.3's export row).
+    """Question/answer pairs, with a multiple-choice card's options, why the answer is right and
+    where it is written (§16.3's export row).
 
     A card's prompt and answer are untrusted text — a model can write them from retrieved
     pages — so every field is neutralised before it is written (`eulen.workspace.csv_safety`),
@@ -1049,25 +1270,39 @@ def to_csv(cards: tuple[Card, ...]) -> str:
     """
     buffer = io.StringIO()
     writer = csv.writer(buffer)
-    writer.writerow(["question", "answer", "choices"])
+    writer.writerow(["question", "answer", "choices", "explanation", "source", "page"])
     for card in cards:
         choices = " | ".join(neutralise(choice) for choice in card.choices) if card.choices else ""
-        writer.writerow([neutralise(card.prompt), neutralise(card.answer), choices])
+        writer.writerow(
+            [
+                neutralise(card.prompt),
+                neutralise(card.answer),
+                choices,
+                neutralise(card.explanation or ""),
+                neutralise(card.source_title or ""),
+                card.source_page if card.source_page is not None else "",
+            ]
+        )
     return buffer.getvalue()
 
 
 __all__ = [
     "MAX_ATTEMPT_HISTORY",
+    "MAX_SET_CARDS",
     "AttemptError",
     "CardShapeError",
     "DueCard",
     "DueCards",
     "DuplicateSetError",
     "ExamQueue",
+    "NewCard",
+    "QueuedCard",
     "SetStatus",
     "Source",
     "Submitted",
     "Verdict",
+    "add_card",
+    "added_card",
     "attempt_results",
     "by_idempotency_key",
     "check",
@@ -1076,15 +1311,19 @@ __all__ = [
     "due_by_course",
     "due_queue",
     "due_total",
+    "edit_card",
     "exam_queue",
     "get_set",
     "graded",
     "list_attempts",
     "list_cards",
     "list_sets",
+    "missed_cards",
     "new_total",
     "record_attempt",
     "record_reviews",
+    "remove_card",
+    "rename_set",
     "scheduled_cards",
     "statuses",
     "task_prompts",

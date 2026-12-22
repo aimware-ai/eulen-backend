@@ -691,7 +691,7 @@ file, which is already in their Library."""
 
 
 @dataclass(frozen=True, slots=True)
-class _Found:
+class Found:
     """Where a selection is in its file's stored text."""
 
     text: str
@@ -700,9 +700,9 @@ class _Found:
     """The chunk the match opens in."""
 
 
-async def _find_in_file(
+async def find_in_file(
     session: AsyncSession, document_id: uuid.UUID, page: int, selection: str
-) -> _Found | None:
+) -> Found | None:
     """`selection` in the file's current text on `page` or a page beside it, or `None`.
 
     **The page and its two neighbours**, because a selection that runs over a page break
@@ -752,7 +752,7 @@ async def _find_in_file(
     if best is None:
         return None
     start, end, opening = best
-    return _Found(text=whole[start:end], chunk_id=rows[opening].id)
+    return Found(text=whole[start:end], chunk_id=rows[opening].id)
 
 
 async def save_passage(
@@ -773,7 +773,7 @@ async def save_passage(
     (§16.1).
 
     **Only words the file really holds.** The selection is looked for in the file's own stored
-    text on `page` and the pages beside it (`_find_in_file`); a selection that is not there is
+    text on `page` and the pages beside it (`find_in_file`); a selection that is not there is
     refused with `passage_not_in_file` and nothing is written. The passage kept is **the stored
     text that matched, not the client's string**: the two are the same words, but the stored
     text is what the file's citations quote and what retrieval reads, while the selection
@@ -798,7 +798,7 @@ async def save_passage(
     source_document = await session.get(CorpusDocument, file.id)
     if source_document is None:  # pragma: no cover — `own_file` joined it
         raise errors.not_found()
-    found = await _find_in_file(session, file.id, page, text)
+    found = await find_in_file(session, file.id, page, text)
     if found is None:
         raise errors.passage_not_in_file()
 
@@ -892,7 +892,7 @@ def _live_document(viewer_id: uuid.UUID) -> tuple[ColumnElement[bool], ...]:
     return (CorpusDocument.owner_user_id == viewer_id, CorpusDocument.deleted_at.is_(None))
 
 
-async def _own_files(
+async def openable_files(
     session: AsyncSession, viewer_id: uuid.UUID, document_ids: Collection[uuid.UUID]
 ) -> dict[uuid.UUID, OwnFile]:
     """Which of `document_ids` are files the viewer can open now, in two queries whatever
@@ -944,12 +944,12 @@ async def own_file(
 ) -> OwnFile:
     """The viewer's own file through the door `kind` names, or `not_found` (§21.2).
 
-    The same predicate `cited_source` reads by (`_own_files`), so the reader can do with a file
+    The same predicate `cited_source` reads by (`openable_files`), so the reader can do with a file
     exactly what a citation may open: another student's file, a removed item, one not ready
     yet, a pinned passage, an imported reference, a bookmark — and a file named through the
     other door — are all one answer, which says nothing about which it was.
     """
-    found = (await _own_files(session, viewer_id, (file_id,))).get(file_id)
+    found = (await openable_files(session, viewer_id, (file_id,))).get(file_id)
     if found is None or found.kind != kind:
         raise errors.not_found()
     return found
@@ -1006,7 +1006,7 @@ async def cited_source(
     `_owned_citation`'s). A book or any other document nobody owns has no file a student
     holds, so it is refused too; its page, where one was rendered, is `/page`'s.
 
-    **Only a file the student can open now** (`_own_files`): a live, ready Library upload, or a
+    **Only a file the student can open now** (`openable_files`): a live, ready Library upload, or a
     ready attachment of theirs. A superseded chunk is not refused: both doors' files are
     immutable and content-addressed, so its rectangle still describes the bytes the student
     holds.
@@ -1042,7 +1042,7 @@ async def cited_source(
         raise errors.not_found()
     await chat_service.readable(session, message.thread_id, viewer_id, entitled=entitled)
 
-    file = (await _own_files(session, viewer_id, (row.document_id,))).get(row.document_id)
+    file = (await openable_files(session, viewer_id, (row.document_id,))).get(row.document_id)
     if file is None:
         raise errors.not_found()
     return CitedSource(
@@ -1071,7 +1071,7 @@ class Passage:
     source_title: str
     source_file: FileRef | None = None
     """The student's own file the passage came from, where its source is one they can open now
-    (`_own_files`) — so a client can offer to read it there; null for any other source."""
+    (`openable_files`) — so a client can offer to read it there; null for any other source."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1108,7 +1108,7 @@ async def details(session: AsyncSession, items: Sequence[LibraryItem]) -> dict[u
     **Nothing here reaches past what the student already has.** A pinned passage's text and title
     are its own document's (the copy made when it was pinned, `pin_passage`); the source chunk is
     read for its page number alone, and the source document only for whether it is a file of
-    the item's owner they can open now (`_own_files`) — the same rule every read of a file
+    the item's owner they can open now (`openable_files`) — the same rule every read of a file
     applies.
     """
     if not items:
@@ -1129,7 +1129,7 @@ async def details(session: AsyncSession, items: Sequence[LibraryItem]) -> dict[u
             if item.kind is LibraryItemKind.PINNED_PASSAGE and item.source_document_id is not None:
                 owners.setdefault(item.user_id, set()).add(item.source_document_id)
         for owner, sources in owners.items():
-            for found_file in (await _own_files(session, owner, sources)).values():
+            for found_file in (await openable_files(session, owner, sources)).values():
                 files[found_file.id] = FileRef(kind=found_file.kind, id=found_file.id)
         source_of = {item.id: item.source_document_id for item in items}
         source = aliased(CorpusChunk)
@@ -1202,6 +1202,7 @@ __all__ = [
     "Details",
     "FileKind",
     "FileRef",
+    "Found",
     "NotBookmarkableError",
     "OwnFile",
     "Passage",
@@ -1212,8 +1213,10 @@ __all__ = [
     "create_bookmark",
     "details",
     "erase_item",
+    "find_in_file",
     "get_item",
     "list_items",
+    "openable_files",
     "own_file",
     "pin_passage",
     "remove_item",

@@ -190,9 +190,11 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/card-sets/{card_set_id}/attempts/{attempt_id}",
         # §16.3's schedule: one answer checked without recording it, and the due cards across
         # every set with the review that saves them.
+        "/v1/card-sets/{card_set_id}/cards/{card_id}",
         "/v1/card-sets/{card_set_id}/cards/{card_id}/check",
         "/v1/card-reviews/due",
         "/v1/card-reviews/exam/{exam_id}",
+        "/v1/card-reviews/missed",
         "/v1/card-reviews",
         "/v1/exports",
         "/v1/exports/{export_id}",

@@ -87,7 +87,7 @@ async def _card_sets(session: AsyncSession, user_id: uuid.UUID) -> None:
             user_id,
             title=f"Set {index}",
             kind=CardSetKind.FLASHCARDS,
-            cards=[(CardKind.FLASHCARD, "q", "a", None)],
+            cards=[cards.NewCard(CardKind.FLASHCARD, "q", "a")],
         )
 
 
