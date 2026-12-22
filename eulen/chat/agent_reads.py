@@ -199,7 +199,8 @@ class AgentReads(Protocol):
         now: datetime,
         limit: int,
     ) -> tuple[TaskDeadline, ...]:
-        """Active tasks whose deadline is still ahead, soonest first (§14.1, §17.1)."""
+        """Tasks whose deadline is still ahead, soonest first (§14.1, §17.1): active ones, and
+        those that have done their work before it."""
 
     async def last_scheduled_by_course(
         self, session: AsyncSession, *, user_id: uuid.UUID

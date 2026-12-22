@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Final
 
-from sqlalchemy import ColumnElement, delete, func, select
+from sqlalchemy import ColumnElement, delete, func, not_, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -923,6 +923,72 @@ async def due_queue(
     return tuple(queue), total
 
 
+@dataclass(frozen=True, slots=True)
+class ExamQueue:
+    """The cards to go through before an exam (§16.3, §32.130)."""
+
+    cards: tuple[tuple[Card, CardSet, CardSchedule | None], ...]
+    coming_due: int
+    """Reviewed cards whose next review falls before the exam starts, those due now included."""
+
+    not_started: int
+    """Cards never reviewed, which no schedule will bring back on its own."""
+
+
+async def exam_queue(
+    session: AsyncSession,
+    owner_user_id: uuid.UUID,
+    *,
+    course_id: uuid.UUID,
+    before: datetime,
+    limit: int,
+) -> ExamQueue:
+    """The first `limit` cards of a course's sets to review before `before`, and how many there are.
+
+    What is coming due first, soonest first, then the cards never started, each interleaved across
+    sets as `due_queue` is. The schedule itself is untouched: reviewing a card early books its
+    next review by the same rule as any review, and a card booked past the exam leaves the queue.
+    """
+    started = CardSchedule.card_id.is_not(None)
+    wanted = (
+        CardSet.user_id == owner_user_id,
+        CardSet.course_id == course_id,
+        or_(CardSchedule.card_id.is_(None), CardSchedule.due_at < before),
+    )
+    coming_due, not_started = (
+        (
+            await session.execute(
+                select(func.count().filter(started), func.count().filter(not_(started)))
+                .select_from(Card)
+                .join(CardSet, CardSet.id == Card.card_set_id)
+                .outerjoin(CardSchedule, CardSchedule.card_id == Card.id)
+                .where(*wanted)
+            )
+        )
+        .tuples()
+        .one()
+    )
+    turn_in_set = func.row_number().over(
+        partition_by=(Card.card_set_id, started),
+        order_by=(CardSchedule.due_at, Card.order_index, Card.id),
+    )
+    rows = (
+        await session.execute(
+            select(Card, CardSet, CardSchedule)
+            .join(CardSet, CardSet.id == Card.card_set_id)
+            .outerjoin(CardSchedule, CardSchedule.card_id == Card.id)
+            .where(*wanted)
+            .order_by(started.desc(), turn_in_set, CardSchedule.due_at, CardSet.id)
+            .limit(limit)
+        )
+    ).tuples()
+    return ExamQueue(
+        cards=tuple((card, card_set, schedule) for card, card_set, schedule in rows),
+        coming_due=coming_due,
+        not_started=not_started,
+    )
+
+
 async def list_attempts(
     session: AsyncSession,
     owner_user_id: uuid.UUID,
@@ -997,6 +1063,7 @@ __all__ = [
     "DueCard",
     "DueCards",
     "DuplicateSetError",
+    "ExamQueue",
     "SetStatus",
     "Source",
     "Submitted",
@@ -1009,6 +1076,7 @@ __all__ = [
     "due_by_course",
     "due_queue",
     "due_total",
+    "exam_queue",
     "get_set",
     "graded",
     "list_attempts",

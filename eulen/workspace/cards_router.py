@@ -13,7 +13,7 @@ from fastapi import APIRouter, Header, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts import catalogue, errors
+from eulen.accounts import catalogue, errors, exams
 from eulen.accounts.dependencies import ConsumingPrincipalDep, PrincipalDep
 from eulen.data.base import shown, unknown_label
 from eulen.inference.audience import audience_of
@@ -771,6 +771,53 @@ async def due_cards(
         total_due=total,
         total_new=new,
     )
+
+
+class ExamReviewResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    cards: tuple[DueCardResponse, ...]
+    coming_due: int
+    """Reviewed cards whose next review falls before the exam, however many this page holds."""
+
+    not_started: int
+    """Cards of the course's sets never reviewed."""
+
+
+@router.get("/card-reviews/exam/{exam_id}", summary="The cards to go through before an exam")
+async def exam_cards(
+    request: Request,
+    principal: PrincipalDep,
+    exam_id: uuid.UUID,
+    limit: Annotated[int, Query(ge=1, le=MAX_DUE_QUEUE)] = 50,
+) -> ExamReviewResponse:
+    """The cards of the exam's course that come due before it starts, then those never started
+    (`cards.exam_queue`), on every plan (§32.130). An exam of no course has no cards."""
+    now = datetime.now(UTC)
+    async with runtime_of(request).database.session() as session:
+        exam = (await exams.get(session, principal.user_id, exam_id)).exam
+        if exam.course_id is None:
+            return ExamReviewResponse(cards=(), coming_due=0, not_started=0)
+        queue = await cards.exam_queue(
+            session,
+            principal.user_id,
+            course_id=exam.course_id,
+            before=exams.starts_at(exam),
+            limit=limit,
+        )
+        return ExamReviewResponse(
+            cards=tuple(
+                DueCardResponse(
+                    card_set_id=card_set.id,
+                    card_set_title=card_set.title,
+                    card_set_kind=card_set.kind,
+                    card=_card_response(card, schedule, now=now),
+                )
+                for card, card_set, schedule in queue.cards
+            ),
+            coming_due=queue.coming_due,
+            not_started=queue.not_started,
+        )
 
 
 class CrossSetReviewRequest(BaseModel):
