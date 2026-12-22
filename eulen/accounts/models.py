@@ -29,7 +29,7 @@ upgrade after a rollback fail.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime, time
 from decimal import Decimal
 from enum import StrEnum
 from typing import Any, Final
@@ -326,6 +326,34 @@ class Course(Base):
         """The course's name in the interface's language, or in the one it has."""
         first, other = (self.name_ar, self.name_en) if arabic else (self.name_en, self.name_ar)
         return first or other or ""
+
+
+class Exam(Base, UserScopedMixin):
+    """`exams`: a date the person saved for an exam of theirs (§32.130), on any plan.
+
+    Their own word, never the university's timetable. The day and the time are wall-clock, in
+    `timezone`, because that is what an exam is announced in; an instant would move with the
+    zone's rules. In the account's export, and deleted with the account.
+    """
+
+    __tablename__ = "exams"
+    __table_args__ = (
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_exams_user_id_users"),
+        ForeignKeyConstraint(["course_id"], ["courses.id"], name="fk_exams_course_id_courses"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    course_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The course it is of, or null for an exam of something the catalogue does not hold."""
+
+    title: Mapped[str] = mapped_column(Text(), nullable=False)
+    on_date: Mapped[date] = mapped_column(nullable=False)
+    at_time: Mapped[time | None] = mapped_column(default=None)
+    """When it starts, or null where the person gave no time."""
+
+    timezone: Mapped[str] = mapped_column(Text(), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(nullable=False)
+    """When it was last saved: what tells a calendar which copy of the event is newer."""
 
 
 class ProgrammeCourse(Base):

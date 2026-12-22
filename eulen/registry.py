@@ -24,6 +24,7 @@ from typing import Final
 
 from eulen.accounts.capabilities import router as capabilities_router
 from eulen.accounts.catalogue_router import router as catalogue_router
+from eulen.accounts.exams_router import router as exams_router
 from eulen.accounts.institution_admin import router as institution_router
 from eulen.accounts.jobs import ensure_accounts_schedules, sweep_holds, watch_identity_provider
 from eulen.accounts.router import router as session_router
@@ -54,6 +55,7 @@ KERNEL: Final = BlockManifest(
         capabilities_router,
         institution_router,
         catalogue_router,
+        exams_router,
     ),
     # The identity provider's send-email hook (§32.115): its caller is the identity provider,
     # authenticated by a Standard Webhooks signature rather than a bearer token, so it is a machine
@@ -75,6 +77,7 @@ KERNEL: Final = BlockManifest(
         ensure_accounts_schedules,
     ),
     prompts=(
+        "eulen/inference/audience.py",
         "eulen/inference/context.py",
         "eulen/inference/prompt.py",
         "eulen/inference/structured.py",

@@ -40,16 +40,18 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Final, Protocol
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts import exams
 from eulen.accounts.credits import CreditService, Usage
 from eulen.accounts.entitlements import DashboardAccess, entitlements_for
-from eulen.accounts.models import User
+from eulen.accounts.models import Exam, User
 from eulen.accounts.subscriptions import Subscription
 from eulen.chat import service as chat_service
-from eulen.chat.agent_reads import agent_reads
+from eulen.chat.agent_reads import TaskDeadline, agent_reads
 from eulen.chat.models import Message, Thread
 from eulen.retention import recap as recaps
 from eulen.retention import streak as streaks
@@ -72,6 +74,7 @@ The usage widget is outside it entirely (§32.23) and says so in the payload.
 
 RECENT_THREADS: Final = 5
 UPCOMING_DEADLINES: Final = 5
+UPCOMING_EXAMS: Final = 5
 MONITORING_RESULTS: Final = 5
 """How many rows each list widget carries.
 
@@ -194,6 +197,10 @@ class Dashboard:
     is a number on every plan that has a dashboard, never absent."""
 
     activity: StudyDays
+    upcoming_exams: tuple[exams.SavedExam, ...] = ()
+    """The exam dates the student saved that are still ahead (§32.130), soonest first, on every
+    plan that has a Dashboard."""
+
     upcoming_deadlines: tuple[DeadlineCard, ...] = ()
     """Max only (§17.1). Empty on Plus, because Plus has no agent tasks."""
 
@@ -225,6 +232,7 @@ async def build(
     # The streak and the study days are one student's days, so they are read from one `today`,
     # computed as `streak.current` computes it.
     today = streaks.local_day(now, streaks.resolve_zone(user.timezone))
+    ahead = (await exams.ahead(session, user.id, now=now))[:UPCOMING_EXAMS]
     return Dashboard(
         access=access,
         generated_at=now,
@@ -235,10 +243,11 @@ async def build(
         latest_recap=await recaps.latest(session, user.id),
         cards_due=await cards.due_total(session, user.id, now=now),
         activity=await _study_days(session, user.id, today=today),
+        upcoming_exams=ahead,
         # §17.1's two Max-only widgets. Not queried at all on Plus rather than queried
         # and discarded: a Plus student has no agent tasks (§10.2's matrix), so both
         # queries would be two round trips guaranteed to return nothing.
-        upcoming_deadlines=await _deadlines(session, user.id, now=now) if full else (),
+        upcoming_deadlines=await _deadlines(session, user.id, ahead, now=now) if full else (),
         monitoring_results=(
             await _monitoring(
                 session,
@@ -311,13 +320,20 @@ async def _study_days(session: AsyncSession, user_id: uuid.UUID, *, today: date)
 
 
 async def _deadlines(
-    session: AsyncSession, user_id: uuid.UUID, *, now: datetime
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    ahead: Sequence[exams.SavedExam],
+    *,
+    now: datetime,
 ) -> tuple[DeadlineCard, ...]:
     """Deadline-driven tasks still ahead (§14.1, §17.1).
 
-    The query and its rules — active only, deadline in the future — live in
-    `agent.queries` (B6), beside the table they read. This is the card shape §17.1
-    renders, with the student's own instruction labelled the way the recap labels it.
+    The query and its rules live in `agent.queries` (B6), beside the table they read. This is
+    the card shape §17.1 renders, with the student's own instruction labelled the way the recap
+    labels it.
+
+    **One exam is one entry.** The preparation for a course on the day of an exam saved for that
+    course is that exam, which `upcoming_exams` already lists; its course's page holds both.
     """
     return tuple(
         DeadlineCard(
@@ -328,6 +344,15 @@ async def _deadlines(
         for deadline in await agent_reads().upcoming_deadlines(
             session, user_id=user_id, now=now, limit=UPCOMING_DEADLINES
         )
+        if not any(_prepares_for(deadline, entry.exam) for entry in ahead)
+    )
+
+
+def _prepares_for(deadline: TaskDeadline, exam: Exam) -> bool:
+    day = deadline.due_at.astimezone(ZoneInfo(exam.timezone)).date()
+    return exam.course_id is not None and (deadline.course_id, day) == (
+        exam.course_id,
+        exam.on_date,
     )
 
 
