@@ -8,17 +8,34 @@ rather than asked for twice.
 surface from, so it has to be true of the cards it holds. Comparing a *requested* kind against
 the cards and refusing when they disagreed made an unusable set out of an otherwise good answer;
 the kind is derived, and the only answer that can be refused for its kinds is a mixed one.
+
+**And that the whole source is read** (§32.131): how it is divided, and how what its sections
+wrote becomes one set.
 """
 
 from __future__ import annotations
 
-import pytest
-from pydantic import ValidationError
+import asyncio
+from dataclasses import dataclass, field
+from types import SimpleNamespace
+from typing import Any, cast
 
+import pytest
+from pydantic import BaseModel, ValidationError
+
+from eulen.accounts.models import Language
+from eulen.inference.client import InferenceRequest
+from eulen.inference.metered import Turn
+from eulen.inference.reasoning import ReasoningLevels
+from eulen.inference.tokens import count_text
 from eulen.workspace.card_generation import (
+    ChosenCards,
     GeneratedCard,
     GeneratedSet,
     GenerationRefusedError,
+    _request,
+    _sections,
+    _written,
     rows_for,
     set_kind_of,
 )
@@ -81,3 +98,153 @@ def test_a_generated_set_must_carry_at_least_one_card() -> None:
 def test_a_generated_card_must_carry_a_prompt_and_an_answer() -> None:
     with pytest.raises(ValidationError):
         GeneratedCard(kind="flashcard", prompt="", answer="x")
+
+
+# ------------------------------------------------------------------- the whole source ---
+
+ENGLISH = "The mitochondrion makes most of the cell's ATP. It has two membranes."
+ARABIC = "تنتج الميتوكوندريا معظم طاقة الخلية. ولها غشاءان، داخلي وخارجي."
+
+
+@pytest.mark.parametrize("sentence", [ENGLISH, ARABIC])
+def test_a_long_source_is_divided_whole_and_every_section_fits(sentence: str) -> None:
+    """Sized in tokens, so Arabic — several times denser per character — fits the same window."""
+    text = "\n\n".join(f"{number}. {sentence}" for number in range(200))
+
+    sections = _sections(text, 500)
+
+    assert "".join(sections) == text
+    assert len(sections) > 1
+    assert all(count_text(section) <= 500 for section in sections)
+    # Every cut falls between paragraphs, so no section opens or closes inside a sentence.
+    assert all(section.endswith("\n\n") for section in sections[:-1])
+
+
+def test_text_with_no_boundary_is_still_read_whole() -> None:
+    text = "ab1" * 5_000
+
+    sections = _sections(text, 500)
+
+    assert "".join(sections) == text
+    assert all(count_text(section) <= 500 for section in sections)
+
+
+def test_a_source_that_fits_is_one_section_and_blank_space_is_none() -> None:
+    assert _sections(ENGLISH, 500) == [ENGLISH]
+    assert _sections(" \n" * 5_000, 5) == []
+
+
+LEVELS = ReasoningLevels(levels=("none", "low", "high", "max"), default="high", internal="low")
+
+
+@dataclass
+class _Turn:
+    """The one thing `_written` asks of a metered turn, answered per section."""
+
+    drafts: dict[str, list[str]]
+    keep: list[int] = field(default_factory=list)
+    failing: str | None = None
+    asked: list[str] = field(default_factory=list)
+    finished: int = 0
+    levels: ReasoningLevels = LEVELS
+
+    async def parse(self, request: InferenceRequest, schema: type[BaseModel]) -> Any:
+        prompt = request.messages[-1].content
+        self.asked.append(prompt)
+        if schema is ChosenCards:
+            return SimpleNamespace(value=ChosenCards(title="Whole book", keep=self.keep))
+        source = next(key for key in self.drafts if key in prompt)
+        if source == self.failing:
+            raise RuntimeError("the provider failed")
+        await asyncio.sleep(0.01)
+        self.finished += 1
+        return SimpleNamespace(
+            value=GeneratedSet(
+                title=source,
+                cards=[
+                    GeneratedCard(kind="flashcard", prompt=question, answer="An answer")
+                    for question in self.drafts[source]
+                ],
+            )
+        )
+
+
+async def _write(turn: _Turn, *, count: int) -> GeneratedSet:
+    requests = [
+        _request(
+            source=source,
+            kind=CardSetKind.FLASHCARDS,
+            count=1,
+            language=Language.EN,
+            levels=LEVELS,
+            part=(number, len(turn.drafts)) if len(turn.drafts) > 1 else None,
+        )
+        for number, source in enumerate(turn.drafts, 1)
+    ]
+    return await _written(cast(Turn, turn), requests, count=count, language=Language.EN)
+
+
+async def test_one_section_is_the_set_and_never_more_than_was_asked_for() -> None:
+    turn = _Turn({"alpha": ["One?", "Two?", "Three?"]})
+
+    generated = await _write(turn, count=2)
+
+    assert [card.prompt for card in generated.cards] == ["One?", "Two?"]
+    assert len(turn.asked) == 1
+    assert "part 1 of" not in turn.asked[0]
+
+
+async def test_more_sections_than_cards_are_all_read_and_one_set_is_chosen() -> None:
+    """The fact in the last section reaches a call, and a card about it can be the one kept."""
+    turn = _Turn(
+        {"alpha": ["One?"], "beta": ["Two?"], "omega": ["Last?"]},
+        keep=[3, 3, 99, 1, 2],
+    )
+
+    generated = await _write(turn, count=2)
+
+    assert "omega" in turn.asked[2] and "part 3 of 3" in turn.asked[2]
+    assert "3. Last? — An answer" in turn.asked[3]
+    # Repeated and unknown numbers are ignored, and the set keeps the source's order.
+    assert [card.prompt for card in generated.cards] == ["One?", "Last?"]
+    assert generated.title == "Whole book"
+
+
+async def test_a_question_two_sections_both_ask_is_offered_once() -> None:
+    turn = _Turn({"alpha": ["What is ATP?"], "beta": ["what  is atp?", "Two?"]}, keep=[1, 2])
+
+    generated = await _write(turn, count=5)
+
+    assert [card.prompt for card in generated.cards] == ["What is ATP?", "Two?"]
+
+
+async def test_a_choice_that_names_no_card_is_refused() -> None:
+    with pytest.raises(GenerationRefusedError):
+        await _write(_Turn({"alpha": ["One?"], "beta": ["Two?"]}, keep=[9]), count=2)
+
+
+async def test_a_middle_section_that_fails_stops_the_rest_and_raises_its_own_error() -> None:
+    """The hold is released on what is raised here, so nothing may still be generating."""
+    turn = _Turn({"alpha": ["One?"], "beta": ["Two?"], "omega": ["Last?"]}, failing="beta")
+
+    with pytest.raises(RuntimeError, match="the provider failed"):
+        await _write(turn, count=3)
+    await asyncio.sleep(0.02)
+
+    assert turn.finished == 0
+
+
+def test_questions_already_asked_are_named_and_only_then() -> None:
+    def prompt(*asked: str) -> str:
+        request = _request(
+            source="alpha",
+            kind=CardSetKind.FLASHCARDS,
+            count=3,
+            language=Language.EN,
+            levels=LEVELS,
+            asked=asked,
+        )
+        return request.messages[-1].content
+
+    assert "ask none of them again:\n- One?\n- Two?" in prompt("One?", "Two?")
+    assert "already have cards" not in prompt()

@@ -1,10 +1,19 @@
 """Generating flashcards and quizzes from the student's own material (§16.3, §18.5).
 
-**One model call, one typed set.** §16.3 requires "a typed shape per card kind", so the call
+**A typed set.** §16.3 requires "a typed shape per card kind", so a call
 is structured rather than prose: the model answers with the set and its cards, `Turn.parse`
 validates that answer against `GeneratedSet` before anything is stored, and `cards.create_set`
 applies the same shape rules a student's own hand-written set passes. A generation that does
 not satisfy either is refused with a reason rather than stored half-valid.
+
+**The whole source is read, whatever its length** (§32.131; founder instruction, 2026-12-22).
+Material that fits the context budget is one call. Longer material is divided where its own
+paragraphs end (`_sections`), each section is asked for its share of the cards, side by side, and
+one last call chooses the set from everything they wrote: at most the number asked for, none asking
+what another asks, under one title (`_written`). Every section writes at least one card, so a book
+with more sections than cards asked for is still read to its end and the choice is made over all of
+it. One hold covers every call, so material the account cannot afford to have read is refused
+before anything is spent, and is never quietly cut to a part it can.
 
 **The source is read through the retrieval gates, not around them.** A Library item may be a
 bookmark pointing at a document the student did not create, or their own upload, or an
@@ -27,27 +36,35 @@ skills a set followed are recorded on it (`CardSet.skills`).
 
 **Model-visible text:** Region A's stable prefix, then one user message (`_request`): the
 instructions of the skills the set follows (`services.skills.fold`), the source passages in a
-fenced block (at most `MAX_SOURCE_CHARACTERS`), how many cards and of which kind, and the rules a
-card keeps. Where a selection runs, one call before it (`services.skills.selection_request`).
-`GeneratedSet`'s schema rides in `response_format`, or in a trailing user message on the
-structured-call fallback (`inference/structured.py`).
+fenced block — all of them, or one section, which is then said to be one part of a longer text —
+how many cards and of which kind, the questions an exam's earlier preparations already asked where
+there were any, and the rules a card keeps. Where the source took several sections, one call after
+them (`_choice_request`) that reads the cards they wrote, numbered. Where a selection runs, one
+call before it (`services.skills.selection_request`). The answer's schema rides in
+`response_format`, or in a trailing user message on the structured-call fallback
+(`inference/structured.py`).
 
 **Token effect:** measured with `inference/tokens.py`: 93 tokens of instruction around the
-source, which dominates (up to 40,000 characters). The schema is 323 tokens, paid only on the
-fallback. One call per generated set, plus each followed skill's body (468 to 550 tokens) and,
-where it runs, the selection call — region A, the title and 276 tokens of menu.
+source, which dominates (up to the context budget in one call, and the whole source across them).
+The schema is 323 tokens, paid only on the fallback. One call per generated set; for a source
+longer than the context budget, one per section (14 tokens more each) and the choice, 77 tokens
+around the cards it chooses from, with a schema of 118. Plus, on each call that writes cards, each
+followed skill's body (468 to 550 tokens) and, where it runs, the selection call — region A, the
+title and 276 tokens of menu. Questions already asked cost what they say, about 20 tokens each.
 
-**KV cache effect:** none on the shared prefix. Region A comes first and is unchanged, and the
+**KV cache effect:** none on the shared prefix. Region A comes first and is unchanged, and each
 request is one trailing user message.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Coroutine, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Final, Literal
+from decimal import Decimal
+from typing import Annotated, Any, Final, Literal
 
 from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import select
@@ -65,11 +82,13 @@ from eulen.chat.models import Message, MessageRole, Thread
 from eulen.data.engine import Database
 from eulen.inference.audience import Audience, briefed
 from eulen.inference.client import InferenceRequest
-from eulen.inference.metered import MeteredInference, request_prediction
+from eulen.inference.metered import MeteredInference, predicted_cost, request_prediction
 from eulen.inference.metered import Turn as MeteredTurn
 from eulen.inference.prompt import region_a
 from eulen.inference.reasoning import ReasoningLevels, effort_for
+from eulen.inference.tokens import count_prompt, count_text
 from eulen.inference.wire import Message as WireMessage
+from eulen.inference.wire import serialise
 from eulen.knowledge import ranking
 from eulen.knowledge.models import RETRIEVABLE_KINDS, CorpusChunk
 from eulen.services import skills as skill_library
@@ -89,13 +108,6 @@ logger = logging.getLogger(__name__)
 GENERATION_ACTION: Final = Action.WRITER_DRAFT
 """What one generation reserves (`generate`'s note) — and so what decides whether a tier may
 generate at all, which `GET /v1/capabilities` publishes as `card_generation`."""
-
-MAX_SOURCE_CHARACTERS: Final = 40_000
-"""The most source text one generation is given.
-
-Bounded because the prompt's cost is held before the call (`request_prediction`), and because a
-source longer than this is a whole book, which is a summarisation problem rather than a
-flashcard one."""
 
 MAX_CARDS: Final = 50
 """The most cards one generation may produce, matching the route's own bound."""
@@ -118,13 +130,16 @@ produce rows one review surface renders, and a student may copy a model's card i
 their own. Bounds the list only; the floor of two is the shape rule's
 (`cards.CardShapeError`), applied where a card's coherence is judged rather than here."""
 
-CLAIM_LEASE: Final = timedelta(minutes=25)
+CLAIM_LEASE: Final = timedelta(minutes=65)
 """How long one generation may hold its claim before the lease lapses (§16.3, §18.5).
 
 **Derived from the longest call this backend allows, with room to write afterwards.** A
 structured call is bounded by `inference_request_timeout_seconds` — twenty minutes by default —
-and the set is written inside the same hold, so twenty-five minutes covers a call that ran to
-its own timeout plus the write that follows. Sizing it longer would not make the claim stronger,
+and a generation makes at most three one after another, however long its source: the skill
+selection, the sections, which run side by side, and the choice among their cards. The set is
+written inside the same hold, so sixty-five minutes covers three calls that each ran to its own
+timeout plus the write that follows, and stays inside the two hours a hold may live
+(`metering_concurrency_lease_seconds`). Sizing it longer would not make the claim stronger,
 only slower to recover from a worker that died holding it; sizing it shorter would let a live
 attempt be duplicated, which is the one thing the claim exists to prevent. The route and the
 task path read this one number, so a deployment that lengthens the call timeout has one place
@@ -162,6 +177,13 @@ class GeneratedSet(BaseModel):
 
     title: str = Field(min_length=1, max_length=300)
     cards: list[GeneratedCard] = Field(min_length=1, max_length=MAX_CARDS)
+
+
+class ChosenCards(BaseModel):
+    """Which of the sections' cards make the set, by number, and what the set is called."""
+
+    title: str = Field(min_length=1, max_length=300)
+    keep: list[int] = Field(min_length=1, max_length=MAX_CARDS)
 
 
 def document_text(document: Document, *, diagram_max_characters: int) -> str:
@@ -254,13 +276,14 @@ async def generate(
     course_id: uuid.UUID | None = None,
     origin: cards.Source | None = None,
 ) -> CardSet:
-    """One structured call, and the set it produced (§16.3, §18.5).
+    """The set made from the whole of `source_text` (§16.3, §18.5, §32.131).
 
     `skills` are the student's own choice, already checked (§15.6). `request_text` is what the
     student wrote for this set — its title, where they gave one — which is all a selection call
     for a free category has to go on; with none, no selection is made.
 
-    Held before the call and charged exactly after it, through `Action.WRITER_DRAFT` and the same
+    Held before the first call for every call the source needs, and charged exactly after the last,
+    through `Action.WRITER_DRAFT` and the same
     admission every other model call uses. `WRITER_DRAFT` rather than `AGENT_TASK` because
     `agent_tasks` is Max's alone (§14.1), and a set is a workspace artifact a student asks
     for: §16.3 has sets produced by *skills*, which Idle has.
@@ -275,8 +298,7 @@ async def generate(
     second answer (`cards.create_set`). `origin` is what the set was made from, stored on it so
     the material's own page can list its sets.
     """
-    source = source_text[:MAX_SOURCE_CHARACTERS]
-    if not source.strip():
+    if not source_text.strip():
         raise GenerationRefusedError("there is nothing to make cards from.")
     levels = metered.client.levels
     selection = skill_library.selection(
@@ -286,22 +308,46 @@ async def generate(
         levels=levels,
         output_bound=metered.credits.settings.inference_max_output_tokens_router,
     )
-    # Held at the most skill text the set could follow, and for the selection that would choose
-    # it; the call itself is made with the skills actually chosen.
-    held = _request(
-        source=source,
-        kind=kind,
-        count=count,
-        language=language,
-        levels=levels,
-        audience=audience,
-        skills=selection.held,
-    )
+
+    def requests(sections: Sequence[str], following: Sequence[Skill]) -> list[InferenceRequest]:
+        """One call per section, each asked for its share of the cards, rounded up."""
+        total = sum(map(len, sections))
+        return [
+            _request(
+                source=section,
+                kind=kind,
+                count=-(-count * len(section) // total) if total else count,
+                language=language,
+                levels=levels,
+                audience=audience,
+                skills=following,
+                part=(number, len(sections)) if len(sections) > 1 else None,
+            )
+            for number, section in enumerate(sections, start=1)
+        ]
 
     now = datetime.now(UTC)
-    predicted = request_prediction(metered.credits, metered.client, held, now)
-    if selection.request is not None:
-        predicted += request_prediction(metered.credits, metered.client, selection.request, now)
+
+    def planned() -> tuple[list[str], Decimal]:
+        """The sections the source is read in, and what reading all of them is predicted to
+        cost. Held at the most skill text the set could follow, and for the selection that would
+        choose it; the calls themselves are made with the skills actually chosen."""
+        [frame] = requests([""], selection.held)
+        sections = _sections(source_text, _window(metered, frame))
+        calls = requests(sections, selection.held)
+        if selection.request is not None:
+            calls.append(selection.request)
+        predicted = sum(
+            (request_prediction(metered.credits, metered.client, call, now) for call in calls),
+            Decimal(0),
+        )
+        if len(sections) > 1:
+            predicted += _choice_prediction(metered, len(sections), count, language, now)
+        return sections, predicted
+
+    # On a worker thread: counting a whole book's tokens is seconds of CPU the event loop would
+    # otherwise spend serving nobody else.
+    sections, predicted = await asyncio.to_thread(planned)
     admission = await metered.credits.reserve(
         subscription,
         action=GENERATION_ACTION,
@@ -314,17 +360,9 @@ async def generate(
     try:
         async with metered.adopt(subscription, admission.reservation) as turn:
             applied = await selection.applied(turn)
-            request = _request(
-                source=source,
-                kind=kind,
-                count=count,
-                language=language,
-                levels=levels,
-                audience=audience,
-                skills=applied,
+            generated = await _written(
+                turn, requests(sections, applied), count=count, language=language
             )
-            result = await turn.parse(request, GeneratedSet)
-            generated = result.value
             rows, set_kind = rows_for(generated)
             return await cards.create_set(
                 session,
@@ -345,7 +383,7 @@ async def generate(
         #
         # That is the right way round, and it is the whole reason this is not a silent return:
         # the student asked once and has their set, and the second call exists only because
-        # Eulen's lease — sized to fifteen minutes, released in a `finally` — did not survive a
+        # Eulen's lease (`CLAIM_LEASE`, released in a `finally`) did not survive a
         # failover or a clock jump. A spend nobody's result reaches is Eulen's, by the same rule
         # that gives away a released action. The alternative, charging it, is what the
         # overlapping case did before this: one artifact, two charges, and no record saying so.
@@ -358,6 +396,103 @@ async def generate(
         raise GenerationRefusedError(str(error)) from error
 
 
+def _window(metered: MeteredInference, frame: InferenceRequest) -> int:
+    """The most source text one call reads, in tokens: the context budget (§8.1) less `frame`,
+    the same call with no source in it. The budget is the bound every other prompt is held to; the
+    answer has an output bound of its own and takes nothing from it."""
+    settings = metered.credits.settings
+    return settings.context_budget_tokens - count_prompt(
+        serialise(frame.messages, attachment_byte_budget=settings.inference_attachment_byte_budget),
+        effort=frame.effort,
+    )
+
+
+def _sections(text: str, window: int) -> list[str]:
+    """`text` in order, in sections of at most `window` tokens, nothing left out but blank space.
+
+    Halved until each part fits, so sections come out of similar length, and cut at the last
+    paragraph, else line, else word, that ends in the quarter before the middle. Text with none of
+    them there is cut at the middle: a boundary is a preference and reading everything is not."""
+    if count_text(text) <= window:
+        return [text] if text.strip() else []
+    middle = len(text) // 2
+    cut = next(
+        (
+            at + len(boundary)
+            for boundary in ("\n\n", "\n", " ")
+            if (at := text.rfind(boundary, middle // 2, middle)) != -1
+        ),
+        middle,
+    )
+    return [*_sections(text[:cut], window), *_sections(text[cut:], window)]
+
+
+async def _all[T](calls: Sequence[Coroutine[Any, Any, T]]) -> list[T]:
+    """Run `calls` together, and if one fails cancel the rest and raise its error, so nothing is
+    still being generated once the hold it was charged to has been released."""
+    try:
+        async with asyncio.TaskGroup() as group:
+            tasks = [group.create_task(call) for call in calls]
+    except BaseExceptionGroup as failed:
+        raise failed.exceptions[0] from None
+    return [task.result() for task in tasks]
+
+
+async def _written(
+    turn: MeteredTurn, requests: Sequence[InferenceRequest], *, count: int, language: Language
+) -> GeneratedSet:
+    """One set of at most `count` cards from every section's call.
+
+    One section's answer is the set. Several are candidates for one: a card that asks what an
+    earlier one asked, word for word, is dropped here, and one call over the rest chooses the set
+    and names it, which is the judgement of what matters across the whole source that no section
+    could make alone. The cards kept are in the source's order."""
+    drafts = [
+        answer.value for answer in await _all([turn.parse(call, GeneratedSet) for call in requests])
+    ]
+    if len(drafts) == 1:
+        return drafts[0].model_copy(update={"cards": drafts[0].cards[:count]})
+    distinct: dict[str, GeneratedCard] = {}
+    for draft in drafts:
+        for card in draft.cards:
+            distinct.setdefault(" ".join(card.prompt.casefold().split()), card)
+    candidates = list(distinct.values())
+    answer = await turn.parse(
+        _choice_request(candidates, count=count, language=language, levels=turn.levels),
+        ChosenCards,
+    )
+    numbered = range(1, len(candidates) + 1)
+    kept = [number for number in dict.fromkeys(answer.value.keep) if number in numbered][:count]
+    if not kept:
+        raise GenerationRefusedError("the assistant chose none of the cards it wrote.")
+    return GeneratedSet(
+        title=answer.value.title, cards=[candidates[number - 1] for number in sorted(kept)]
+    )
+
+
+def _choice_prediction(
+    metered: MeteredInference, sections: int, count: int, language: Language, at: datetime
+) -> Decimal:
+    """What choosing among the sections' cards is predicted to cost: its prompt is what the
+    sections are predicted to write, which does not exist yet."""
+    frame = _choice_request((), count=count, language=language, levels=metered.client.levels)
+    written = metered.credits.predicted_output(
+        frame.purpose.value,
+        frame.effort,
+        cap=metered.client.max_output_tokens(frame.effort),
+        at=at,
+    )
+    framing = count_prompt(serialise(frame.messages, attachment_byte_budget=0), effort=frame.effort)
+    return predicted_cost(
+        metered.credits,
+        metered.client,
+        input_tokens=framing + sections * written,
+        purpose=frame.purpose,
+        effort=frame.effort,
+        at=at,
+    )
+
+
 async def generate_on_turn(
     turn: MeteredTurn,
     *,
@@ -366,9 +501,14 @@ async def generate_on_turn(
     count: int,
     language: Language,
     skills: Sequence[Skill] = (),
+    asked: Sequence[str] = (),
 ) -> GeneratedSet:
     """One structured call for a set, on a metered turn the caller already holds (§16.3),
-    following `skills` — the caller's, already chosen (§15.6).
+    following `skills` — the caller's, already chosen (§15.6) — and asking none of `asked`, the
+    questions its earlier sets already hold.
+
+    One call, whole: what a task reads is the passages its retrieval kept, which
+    `passages.token_ceiling` bounds far inside the context budget.
 
     The seam an **agent task** uses (`agent/tasks.py`): a task that has already made its own
     call and holds its own reservation runs this on the *same* turn, so the set's cost is
@@ -376,15 +516,15 @@ async def generate_on_turn(
     part-way releases one hold rather than stranding two.
     """
     request = _request(
-        source=source_text[:MAX_SOURCE_CHARACTERS],
+        source=source_text,
         kind=kind,
         count=count,
         language=language,
         levels=turn.levels,
         skills=skills,
+        asked=asked,
     )
-    result = await turn.parse(request, GeneratedSet)
-    return result.value
+    return await _written(turn, [request], count=count, language=language)
 
 
 async def store_task_set(
@@ -463,8 +603,9 @@ def task_set_key(task_id: uuid.UUID, run_id: uuid.UUID) -> str:
 class TaskCards:
     """`agent.tasks.TaskCardSets`, as `workspace` fills it (§16.3, §4.3 B5, D3(a)).
 
-    The three things a deadline-prep run does with a card set, in this module's own functions:
-    look for the set an earlier attempt of the run stored (`task_set_key`), generate the
+    The four things a deadline-prep run does with a card set, in this module's own functions:
+    look for the set an earlier attempt of the run stored (`task_set_key`), read what the task's
+    earlier sets asked (`cards.task_prompts`), generate the
     flashcards on the run's metered turn (`generate_on_turn`), and store them keyed on the run
     (`store_task_set`). The worker hands one to the task runtime; `agent` imports none of it.
     """
@@ -480,6 +621,11 @@ class TaskCards:
         key = task_set_key(task_id, run_id)
         return await cards.by_idempotency_key(session, owner_user_id, key) is not None
 
+    async def asked(
+        self, session: AsyncSession, owner_user_id: uuid.UUID, *, task_id: uuid.UUID
+    ) -> tuple[str, ...]:
+        return await cards.task_prompts(session, owner_user_id, task_id, limit=MAX_CARDS)
+
     async def generate(
         self,
         turn: MeteredTurn,
@@ -488,6 +634,7 @@ class TaskCards:
         count: int,
         language: Language,
         skills: Sequence[Skill] = (),
+        asked: Sequence[str] = (),
     ) -> GeneratedSet:
         return await generate_on_turn(
             turn,
@@ -496,6 +643,7 @@ class TaskCards:
             count=count,
             language=language,
             skills=skills,
+            asked=asked,
         )
 
     async def store(
@@ -576,9 +724,12 @@ def _request(
     levels: ReasoningLevels,
     audience: Audience | None = None,
     skills: Sequence[Skill] = (),
+    part: tuple[int, int] | None = None,
+    asked: Sequence[str] = (),
 ) -> InferenceRequest:
     """One structured call asking for a set in §16.3's shape, behind the instructions of the
-    skills it follows (`services.skills.fold`).
+    skills it follows (`services.skills.fold`). `part` says which section of how many `source` is,
+    where it is one; `asked` are questions the person already has cards for.
 
     The schema is not restated: `Turn.parse` appends `GeneratedSet`'s own JSON schema, so what
     the model is asked for and what this module validates are one object.
@@ -589,6 +740,14 @@ def _request(
         else "quiz cards (kind `multiple_choice` or `short_answer`)"
     )
     role = audience.role if audience is not None else None
+    section = f"The passages are part {part[0]} of {part[1]} of one longer text. " if part else ""
+    already = (
+        "They already have cards asking these, so ask none of them again:\n"
+        + "\n".join(f"- {prompt}" for prompt in asked)
+        + "\n\n"
+        if asked
+        else ""
+    )
     return InferenceRequest(
         messages=(
             region_a(language),
@@ -597,6 +756,8 @@ def _request(
                     skills,
                     briefed(audience, "Build a set of cards from the passages below.") + "\n\n"
                     f"```\n{source}\n```\n\n"
+                    f"{already}"
+                    f"{section}"
                     f"{_FOR[role] if role is not None else ''}"
                     f"Write at most {count} {expected}, each testing one thing the passages "
                     "actually say. Give the set a short, specific title. Ask about what matters "
@@ -611,10 +772,38 @@ def _request(
     )
 
 
+def _choice_request(
+    candidates: Sequence[GeneratedCard],
+    *,
+    count: int,
+    language: Language,
+    levels: ReasoningLevels,
+) -> InferenceRequest:
+    """The call that chooses one set from the cards several sections of one text produced."""
+    listed = "\n".join(
+        f"{number}. {card.prompt} — {card.answer}" for number, card in enumerate(candidates, 1)
+    )
+    return InferenceRequest(
+        messages=(
+            region_a(language),
+            WireMessage.user(
+                "These cards were written from the parts of one longer text, in its order.\n\n"
+                f"```\n{listed}\n```\n\n"
+                f"Choose at most {count} of them to make one set, and give their numbers. Prefer "
+                "what matters most in the text as a whole, spread over all of it, and never keep "
+                "two that ask the same thing. Give the set a short, specific title that fits the "
+                "whole text."
+            ),
+        ),
+        purpose=Purpose.AGENT_TASK,
+        effort=effort_for(Purpose.AGENT_TASK, levels.internal, levels),
+    )
+
+
 __all__ = [
     "CLAIM_LEASE",
     "MAX_CARDS",
-    "MAX_SOURCE_CHARACTERS",
+    "ChosenCards",
     "GeneratedCard",
     "GeneratedSet",
     "GenerationRefusedError",

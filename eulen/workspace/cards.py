@@ -218,6 +218,21 @@ async def by_idempotency_key(
     return found.scalars().first()
 
 
+async def task_prompts(
+    session: AsyncSession, owner_user_id: uuid.UUID, task_id: uuid.UUID, *, limit: int
+) -> tuple[str, ...]:
+    """What the cards of the sets one agent task already made ask, newest set first, at most
+    `limit` of them."""
+    found = await session.scalars(
+        select(Card.prompt)
+        .join(CardSet, CardSet.id == Card.card_set_id)
+        .where(CardSet.user_id == owner_user_id, CardSet.source_task_id == task_id)
+        .order_by(CardSet.created_at.desc(), CardSet.id, Card.order_index)
+        .limit(limit)
+    )
+    return tuple(found.all())
+
+
 async def get_set(
     session: AsyncSession, owner_user_id: uuid.UUID, card_set_id: uuid.UUID
 ) -> CardSet:
@@ -984,6 +999,7 @@ __all__ = [
     "record_reviews",
     "scheduled_cards",
     "statuses",
+    "task_prompts",
     "to_csv",
     "verdict",
 ]
