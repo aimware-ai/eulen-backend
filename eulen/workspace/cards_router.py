@@ -734,6 +734,10 @@ class DueQueueResponse(BaseModel):
     total_due: int
     """How many cards are due across every set, however many this page holds."""
 
+    total_new: int
+    """How many cards in the same sets the student has never studied: the sum of their
+    `new_count`. A new card is not due, so it is never among `cards`."""
+
 
 @router.get("/card-reviews/due", summary="Due cards across every set")
 async def due_cards(
@@ -744,13 +748,15 @@ async def due_cards(
 ) -> DueQueueResponse:
     """The cards due now across all of the student's sets — or the sets filed under `course_id` —
     interleaved so consecutive cards come from different sets where there is a choice
-    (`cards.due_queue`), soonest due first, with the total due among them."""
+    (`cards.due_queue`), soonest due first, with the total due among them and the number of cards
+    never studied."""
     runtime = runtime_of(request)
     now = datetime.now(UTC)
     async with runtime.database.session() as session:
         queue, total = await cards.due_queue(
             session, principal.user_id, limit=limit, now=now, course_id=course_id
         )
+        new = await cards.new_total(session, principal.user_id, course_id=course_id)
         session.expunge_all()
     return DueQueueResponse(
         cards=tuple(
@@ -763,6 +769,7 @@ async def due_cards(
             for entry in queue
         ),
         total_due=total,
+        total_new=new,
     )
 
 
