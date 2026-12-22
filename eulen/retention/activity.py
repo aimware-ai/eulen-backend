@@ -9,9 +9,11 @@ below in its own order. Nothing is inferred: a course appears only because a row
 **What counts as work** is the student's own act in the course: a conversation filed under it
 (`threads.course_id`, by its `last_activity_at`, as the thread list orders conversations — an
 archived one left out, as the Dashboard leaves it out), a file added to it, a card set made in it,
-and a review of one of those sets. The last three are `workspace`'s tables, read through the
+a review of one of those sets, and a task set or rescheduled for it (§32.134). The three about
+files and cards are `workspace`'s tables, read through the
 `FiledWork` port this module declares (D3(a)), because `retention` may not import the block beside
-it; the composition root hands it `workspace.filed_work.FiledWork`.
+it; the composition root hands it `workspace.filed_work.FiledWork`. The tasks are `agent`'s, read
+through `chat.agent_reads`, as the Dashboard reads its deadlines.
 
 **Any course, not only the plan's.** An elective, a course from another university a student opened
 by search — if they worked on it, it is theirs, and it is listed.
@@ -28,6 +30,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import Course
+from eulen.chat.agent_reads import agent_reads
 from eulen.chat.models import Thread
 
 MAX_COURSES: Final = 50
@@ -79,9 +82,13 @@ async def courses_worked_on(
     """Every course the student has worked on, the most recently worked on first, at most
     `MAX_COURSES`. Ties break on the course's id so the order is stable between reads."""
     latest = await _conversations_by_course(session, user_id)
-    for course_id, at in (await filed.latest_by_course(session, user_id)).items():
-        if course_id not in latest or at > latest[course_id]:
-            latest[course_id] = at
+    for source in (
+        await filed.latest_by_course(session, user_id),
+        await agent_reads().last_scheduled_by_course(session, user_id=user_id),
+    ):
+        for course_id, at in source.items():
+            if course_id not in latest or at > latest[course_id]:
+                latest[course_id] = at
     if not latest:
         return ()
     ranked = sorted(latest.items(), key=lambda item: (item[1], item[0]), reverse=True)

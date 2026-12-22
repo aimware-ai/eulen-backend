@@ -67,7 +67,6 @@ from eulen.agent.models import (
 from eulen.agent.queries import describe_run
 from eulen.agent.runtime import AgentRuntime, runtime_of
 from eulen.agent.schemas import (
-    PREPARATION_LEAD_MINUTES,
     CouncilRequest,
     CouncilResponse,
     CouncilTakeResponse,
@@ -725,7 +724,7 @@ async def create_task(
                 timezone_name=body.timezone,
                 rrule=body.rrule,
                 deadline_at=body.deadline_at,
-                prepare_before_minutes=PREPARATION_LEAD_MINUTES[body.prepare_before],
+                prepare_before_minutes=body.lead_minutes(body.kind),
                 monitoring_target_url=body.monitoring_target_url,
                 skills=chosen,
                 max_active=runtime.settings.agent_tasks_max_per_user,
@@ -824,7 +823,7 @@ async def update_task(
                 timezone_name=body.timezone,
                 rrule=body.rrule,
                 deadline_at=body.deadline_at,
-                prepare_before_minutes=PREPARATION_LEAD_MINUTES[body.prepare_before],
+                prepare_before_minutes=body.lead_minutes(task.kind),
                 monitoring_target_url=body.monitoring_target_url,
                 skills=chosen,
             )
@@ -992,6 +991,7 @@ def _task_response(runtime: AgentRuntime, task: ScheduledTask) -> TaskResponse:
         timezone=task.timezone,
         rrule=task.rrule,
         next_run_at=task.next_run_at,
+        upcoming_runs=tasks.upcoming_runs(task, now=datetime.now(UTC)),
         deadline_at=task.deadline_at,
         prepare_before_minutes=task.prepare_before_minutes,
         monitoring_target_url=task.monitoring_target_url,
