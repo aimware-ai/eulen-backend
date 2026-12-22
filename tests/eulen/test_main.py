@@ -52,6 +52,7 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/me/profile",
         "/v1/me/preferences",
         # §26.2's Catalogue area: the profile's lists and the courses (§32.127).
+        "/v1/catalogue/countries",
         "/v1/catalogue/universities",
         "/v1/catalogue/universities/{university_id}/majors",
         "/v1/courses",
