@@ -541,6 +541,7 @@ async def test_a_dormant_finite_task_is_frozen_rather_than_consumed(
         rrule=None,
         monitoring_target_url=None,
         deadline_at=deadline.isoformat(),
+        prepare_before="one_day",
     )
     preserved = (await _task_row(agent, task_id)).next_run_at
     await subscribe(user_id, Tier.PLUS)
@@ -589,14 +590,14 @@ async def test_a_naive_deadline_is_stored_as_the_instant_in_the_tasks_timezone(
         rrule=None,
         monitoring_target_url=None,
         timezone="Asia/Amman",
-        deadline_at="2027-01-01T09:00:00",
+        deadline_at="2037-01-01T09:00:00",
     )
 
     assert created.status_code == status.HTTP_200_OK, created.text
     task = await _task_row(agent, uuid.UUID(created.json()["id"]))
-    assert task.deadline_at == datetime(2027, 1, 1, 6, 0, tzinfo=UTC)
+    assert task.deadline_at == datetime(2037, 1, 1, 6, 0, tzinfo=UTC)
     # Prepared the default preset's lead ahead of the instant the student named (§14.1).
-    assert task.prepare_before_minutes == 24 * 60
+    assert task.prepare_before_minutes == 7 * 24 * 60
     assert task.next_run_at == task.deadline_at - timedelta(minutes=task.prepare_before_minutes)
 
 
@@ -1035,6 +1036,7 @@ async def test_a_failed_deadline_prep_call_is_recorded_and_surfaced_as_degraded(
         rrule=None,
         monitoring_target_url=None,
         deadline_at=(datetime.now(UTC) + timedelta(days=10)).isoformat(),
+        prepare_before="one_day",
     )
     provider.fail(AGENT_TASK)
 
@@ -2280,6 +2282,93 @@ async def test_a_deadline_prep_run_stores_the_card_set_its_second_call_answered(
     assert card_set.kind is CardSetKind.FLASHCARDS
 
 
+async def test_a_weeks_preparation_runs_three_times_each_building_on_the_last(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """§32.131: three occurrences, each held and charged on its own; every one after the first is
+    told which it is, given what the earlier ones wrote and what their cards ask; and the task
+    completes after the last."""
+    user_id = await _student(api, identity, subscribe)
+    deadline = datetime.now(UTC) + timedelta(days=10)
+    task_id, thread_id = await _task(
+        api,
+        kind=TaskKind.DEADLINE_PREP.value,
+        instruction="my statistics final",
+        schedule_kind=ScheduleKind.DEADLINE.value,
+        rrule=None,
+        monitoring_target_url=None,
+        deadline_at=deadline.isoformat(),
+    )
+
+    for number in (1, 2, 3):
+        provider.say(AGENT_TASK, answer(f"Increment {number}: one question [1]."), CARDS)
+        assert (await _task_row(agent, task_id)).status is TaskStatus.ACTIVE
+        assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+        # The queue's last answer repeats, so each run scripts its own from an empty one.
+        provider.answers.clear()
+
+    assert (await _task_row(agent, task_id)).status is TaskStatus.COMPLETED
+    assert [run.scheduled_instant for run in await _runs(agent, task_id)] == [
+        deadline - timedelta(days=days) for days in (7, 3, 1)
+    ]
+    assert len(await _thread_messages(agent, thread_id)) == 3
+    settled = [
+        entry for entry in await _actions(agent, user_id) if entry.status is LedgerStatus.SETTLED
+    ]
+    assert len(settled) == 3
+
+    prompts = [body["messages"][-1]["content"] for body in provider.bodies(AGENT_TASK)]
+    first, first_cards, second, second_cards, third, _ = prompts
+    assert "preparation 1 of 3" in first and tasks.EARLIER_OPEN not in first
+    assert "preparation 2 of 3" in second
+    # What the first one gave, without the citation markers that pointed at its own passages.
+    assert "Increment 1: one question" in second and "one question [1]" not in second
+    assert "preparation 3 of 3" in third
+    assert third.index("Increment 1") < third.index("Increment 2")
+    assert "already have cards" not in first_cards
+    assert "already have cards asking these" in second_cards
+
+
+async def test_a_deleted_increment_is_not_shown_to_the_next_preparation(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+) -> None:
+    await _student(api, identity, subscribe)
+    task_id, thread_id = await _task(
+        api,
+        kind=TaskKind.DEADLINE_PREP.value,
+        instruction="my statistics final",
+        schedule_kind=ScheduleKind.DEADLINE.value,
+        rrule=None,
+        monitoring_target_url=None,
+        deadline_at=(datetime.now(UTC) + timedelta(days=10)).isoformat(),
+        prepare_before="three_days",
+    )
+    provider.say(AGENT_TASK, answer("A private increment."), CARDS)
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+    provider.answers.clear()
+    async with agent.database.session() as session:
+        await session.execute(
+            update(Message)
+            .where(Message.thread_id == thread_id)
+            .values(deleted_at=datetime.now(UTC))
+        )
+    provider.say(AGENT_TASK, answer("The second."), CARDS)
+
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+
+    second = provider.bodies(AGENT_TASK)[2]["messages"][-1]["content"]
+    assert "preparation 2 of 2" in second
+    assert "A private increment." not in second
+
+
 # ------------------------------------------------------------ deadline-prep citations ---
 
 PREP_PASSAGE = (
@@ -2828,7 +2917,9 @@ async def test_a_deadline_prep_the_window_cannot_hold_is_skipped_not_an_internal
     user_id = await _student(api, identity, subscribe)
     task_id, thread_id = await _task(
         api,
-        **_deadline_prep(schedule_kind=ScheduleKind.DEADLINE.value, rrule=None),
+        **_deadline_prep(
+            schedule_kind=ScheduleKind.DEADLINE.value, rrule=None, prepare_before="one_day"
+        ),
     )
     provider.say(AGENT_TASK, answer("Tonight: five practice questions."))
     _window_full(monkeypatch)

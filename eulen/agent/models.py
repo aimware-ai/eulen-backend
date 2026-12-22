@@ -544,15 +544,17 @@ class ScheduledTask(Base, UserScopedMixin):
     prepare_before_minutes: Mapped[int] = mapped_column(
         Integer, server_default=text("1440"), nullable=False
     )
-    """How far ahead of `deadline_at` this task prepares, in minutes (§14.1).
+    """How far ahead of `deadline_at` this task starts preparing, in minutes (§14.1).
 
-    A one-shot `deadline` task's occurrence is `deadline_at - prepare_before_minutes`, not
+    A one-shot `deadline` task's first occurrence is `deadline_at - prepare_before_minutes`, not
     `deadline_at` — the preparation is meant to be read and acted on *before* the date, not
-    on it. `0` prepares at the deadline. Ignored for a recurring task, whose occurrences come
-    from its rule. The subtraction is an absolute offset from an aware instant, so a DST
-    transition between now and the deadline moves nothing.
+    on it. A deadline-prep task runs again at each later rung (`tasks.PREPARATION_RUNGS`), which
+    is computed and never stored. `0` prepares at the deadline. Ignored for a recurring task,
+    whose occurrences come from its rule. The subtraction is an absolute offset from an aware
+    instant, so a DST transition between now and the deadline moves nothing.
 
-    The default is one day, and it is a `server_default` so a task created before this column
+    The column's default is one day — the API's own is its caller's (`schemas.lead_minutes`) —
+    and it is a `server_default` so a task created before this column
     existed carries it too — **its already-scheduled occurrence is left where it was**, since
     moving a pending deadline task could fire it immediately; only occurrences computed after
     the migration apply the lead."""
