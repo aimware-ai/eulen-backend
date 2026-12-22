@@ -795,7 +795,7 @@ async def _prep(
         instruction="Prepare me for the midterm",
         schedule_kind=ScheduleKind.DEADLINE,
         timezone=AMMAN,
-        next_run_at=None,
+        next_run_at=NOW + timedelta(days=days - 1),
         deadline_at=NOW + timedelta(days=days),
         course_id=course,
         status=state,

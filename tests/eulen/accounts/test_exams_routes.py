@@ -10,11 +10,11 @@ from zoneinfo import ZoneInfo
 
 import httpx2
 import pytest
-from fastapi import status
+from fastapi import FastAPI, status
 from icalendar import Calendar
 
 from eulen.accounts.models import Role
-from eulen.workspace.runtime import WorkspaceRuntime
+from eulen.data.engine import Database
 from tests.conftest import StubIdentityProvider, bearer, become, catalogue_course
 from tests.eulen.agent.conftest import signed_in_fresh
 
@@ -27,6 +27,13 @@ AMMAN = "Asia/Amman"
 async def student(api: httpx2.AsyncClient, identity: StubIdentityProvider) -> uuid.UUID:
     """A new account, which is on Idle: no exam route may need more."""
     return await signed_in_fresh(api, identity, TOKEN)
+
+
+@pytest.fixture
+def app_database(api_app: FastAPI) -> Database:
+    """The application's own database, which starts each test empty."""
+    database: Database = api_app.state.database
+    return database
 
 
 def _day(ahead: int) -> str:
@@ -52,9 +59,9 @@ async def _list(api: httpx2.AsyncClient, **params: str) -> list[dict[str, Any]]:
 
 
 async def test_an_exam_is_saved_changed_and_removed_on_the_free_plan(
-    api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime
+    api: httpx2.AsyncClient, student: uuid.UUID, app_database: Database
 ) -> None:
-    course = await catalogue_course(workspace.database)
+    course = await catalogue_course(app_database)
 
     saved = await _save(api, title="  Midterm \n one ", course_id=str(course), at_time="09:00")
 
@@ -75,9 +82,9 @@ async def test_an_exam_is_saved_changed_and_removed_on_the_free_plan(
 
 
 async def test_exams_are_listed_soonest_first_and_by_course(
-    api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime
+    api: httpx2.AsyncClient, student: uuid.UUID, app_database: Database
 ) -> None:
-    course = await catalogue_course(workspace.database)
+    course = await catalogue_course(app_database)
     await _save(api, title="Later", on_date=_day(20), course_id=str(course))
     await _save(api, title="Sooner", on_date=_day(2))
 
@@ -117,11 +124,11 @@ async def test_an_exam_that_could_not_be_one_is_refused_and_not_stored(
 
 
 async def test_a_researcher_may_save_an_exam_but_not_of_a_course(
-    api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime
+    api: httpx2.AsyncClient, student: uuid.UUID, app_database: Database
 ) -> None:
     """Dates are for everyone; Courses are not for a researcher (§5.5)."""
-    course = await catalogue_course(workspace.database)
-    await become(workspace.database, student, Role.RESEARCHER)
+    course = await catalogue_course(app_database)
+    await become(app_database, student, Role.RESEARCHER)
 
     await _save(api, title="Language test")
     refused = await api.post("/v1/exams", json=_body(course_id=str(course)), headers=bearer(TOKEN))
