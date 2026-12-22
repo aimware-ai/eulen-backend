@@ -81,7 +81,7 @@ async def test_a_turn_is_told_the_rule_of_the_university_it_asks_about(
 
     assert response.status_code == status.HTTP_200_OK, response.text
     system, *rest = _texts(recorder.streamed()[-1])
-    marker = campus.OPEN.split("{", maxsplit=1)[0]
+    marker = campus.OPEN.rsplit("}", maxsplit=1)[1]
     blocks = [text for text in rest if marker in text]
     assert marker not in system
     if told is None:

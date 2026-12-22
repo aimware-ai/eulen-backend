@@ -188,6 +188,8 @@ def test_a_short_follow_up_continues_the_question_before_it() -> None:
 def test_a_university_is_named_by_name_or_abbreviation(message: str, names: bool) -> None:
     known = ("Jordan University of Science and Technology", "جامعة العلوم والتكنولوجيا الأردنية")
     assert campus.names_it(message, (*known, "JUST")) is names
+    # As the catalogue stores an abbreviation.
+    assert campus.names_it(message, (*known, "just")) is names
 
 
 def test_no_bundled_university_can_be_told_past_the_bound() -> None:

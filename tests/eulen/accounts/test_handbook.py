@@ -90,7 +90,7 @@ async def test_an_import_stores_it_and_a_later_one_without_it_clears_it(
 
     held = await catalogue.handbook_of(session, northfield.id)
     assert held == Handbook.model_validate(_book())
-    assert "NFU" in northfield.known_by
+    assert "nfu" in northfield.known_by
     assert await catalogue.handbook_of(session, southvale.id) is None
     assert await catalogue.handbook_of(session, None) is None
 
