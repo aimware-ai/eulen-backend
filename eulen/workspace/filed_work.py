@@ -1,4 +1,4 @@
-"""When a student last worked on each course, from what `workspace` holds (§32.127, §32.130).
+"""When a student last worked on each course, from what `workspace` holds (§32.127, §32.131).
 
 `retention`'s course activity (`GET /v1/course-activity`) puts the courses a student has actually
 worked on first. Two of its sources are this block's tables — the Library items and the card sets

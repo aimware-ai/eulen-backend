@@ -138,14 +138,6 @@ class TierEntitlements:
     and a single flag could only ever say one of those two things."""
 
     weekly_recap: bool
-    exam_dates: bool
-    """Whether this tier may record the dates of its exams in its courses (`course_exams`) —
-    Plus, Pro and Max, never Idle (founder decision, 2026-12-22; §32.130).
-
-    Its own field rather than read off `agent_tasks`, because the two gates differ by decision:
-    a date is the student's own record, while preparing for one is agent work, which stays
-    Max's (§14.1)."""
-
     dashboard: DashboardAccess
     writer: WriterAccess
     export: bool
@@ -175,7 +167,6 @@ MATRIX: Final[dict[Tier, TierEntitlements]] = {
         study_groups=False,
         study_group_membership=False,
         weekly_recap=False,
-        exam_dates=False,
         dashboard=DashboardAccess.NONE,
         writer=WriterAccess.DOCUMENT,
         export=True,
@@ -194,7 +185,6 @@ MATRIX: Final[dict[Tier, TierEntitlements]] = {
         study_groups=False,
         study_group_membership=True,
         weekly_recap=True,
-        exam_dates=True,
         dashboard=DashboardAccess.BASIC,
         writer=WriterAccess.STRUCTURED,
         export=True,
@@ -215,7 +205,6 @@ MATRIX: Final[dict[Tier, TierEntitlements]] = {
         study_groups=False,
         study_group_membership=True,
         weekly_recap=True,
-        exam_dates=True,
         dashboard=DashboardAccess.BASIC,
         writer=WriterAccess.STRUCTURED,
         export=True,
@@ -238,7 +227,6 @@ MATRIX: Final[dict[Tier, TierEntitlements]] = {
         study_groups=True,
         study_group_membership=True,
         weekly_recap=True,
-        exam_dates=True,
         dashboard=DashboardAccess.FULL,
         writer=WriterAccess.HIGH_THROUGHPUT,
         export=True,

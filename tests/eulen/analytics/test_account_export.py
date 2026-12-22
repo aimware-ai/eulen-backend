@@ -161,7 +161,6 @@ EXPECTED_TABLES = {
     "notifications",
     "notification_preferences",
     "announcement_dismissals",
-    "course_exams",
     "daily_activity",
     "recaps",
     # What it did with other people.

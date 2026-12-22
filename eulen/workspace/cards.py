@@ -770,7 +770,7 @@ async def due_by_course(
     session: AsyncSession, owner_user_id: uuid.UUID, *, now: datetime
 ) -> dict[uuid.UUID, int]:
     """How many cards are due now in the sets filed under each course, for every course with at
-    least one (§17.1, §32.130).
+    least one (§17.1, §32.131).
 
     The same "due" as `due_total` and `due_queue` (`_due_now`), so a course's number here is the
     `total_due` of `GET /v1/card-reviews/due?course_id=` at the same instant. A set filed under no

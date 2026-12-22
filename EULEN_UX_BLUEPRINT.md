@@ -287,7 +287,7 @@ elsewhere in this document:
 | Usage window remaining (§10.3) | — | ✓ | ✓ | ✓ |
 | Recent threads / continue where you left off | — | ✓ | ✓ | ✓ |
 | Weekly study recap (§11.4) | — | ✓ | ✓ | ✓ |
-| Cards due per course, and an exam countdown from the dates the student recorded (founder, 2026-12-22; `EULEN_BACKEND_ARCHITECTURE.md` §32.130) | — | ✓ | ✓ | ✓ |
+| Cards due per course (founder, 2026-12-22; `EULEN_BACKEND_ARCHITECTURE.md` §32.131) | — | ✓ | ✓ | ✓ |
 | Upcoming deadlines (from deadline-prep agent tasks, §7.4) | — | — | — | ✓ |
 | Agent-task results — every surfaced task result, not recurring monitoring only (§7.4; founder decision D18, 2026-12-10) | — | — | — | ✓ |
 

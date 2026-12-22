@@ -97,7 +97,6 @@ def test_the_matrix_matches_the_blueprint_row_by_row() -> None:
     assert idle.study_groups is False
     assert idle.study_group_membership is False
     assert idle.weekly_recap is False
-    assert idle.exam_dates is False
     assert idle.dashboard is DashboardAccess.NONE
     assert idle.writer is WriterAccess.DOCUMENT
 
@@ -112,13 +111,8 @@ def test_the_matrix_matches_the_blueprint_row_by_row() -> None:
     # §32.55 (founder, 2026-08-21): Plus joins by invite without being able to create.
     assert plus.study_group_membership is True
     assert plus.weekly_recap is True
-    assert plus.exam_dates is True
     assert plus.dashboard is DashboardAccess.BASIC
     assert plus.writer is WriterAccess.STRUCTURED
-
-    # §32.130 (founder, 2026-12-22): every paid plan records exam dates; preparing for one is
-    # agent work and stays Max's.
-    assert MATRIX[Tier.PRO].exam_dates is True
 
     max_plan = MATRIX[Tier.MAX]
     assert max_plan.reasoning_ceiling is ReasoningCeiling.ALL
@@ -130,7 +124,6 @@ def test_the_matrix_matches_the_blueprint_row_by_row() -> None:
     assert max_plan.study_groups is True
     assert max_plan.study_group_membership is True
     assert max_plan.weekly_recap is True
-    assert max_plan.exam_dates is True
     assert max_plan.dashboard is DashboardAccess.FULL
     assert max_plan.writer is WriterAccess.HIGH_THROUGHPUT
 

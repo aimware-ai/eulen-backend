@@ -32,7 +32,7 @@ from email.policy import HTTP
 from typing import Final
 from urllib.parse import parse_qsl
 
-from fastapi import APIRouter, Query, Request, Response, status
+from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -46,9 +46,8 @@ from eulen.accounts.entitlements import DashboardAccess
 from eulen.accounts.models import Course, Language, User
 from eulen.chat import service as chat_service
 from eulen.retention import activity as activities
-from eulen.retention import announcements, exams
+from eulen.retention import announcements
 from eulen.retention import dashboard as dashboards
-from eulen.retention.models import CourseExam
 from eulen.retention.runtime import runtime_of
 from eulen.security.abuse import attributable_address
 from eulen.services import notifications as notifier_service
@@ -152,24 +151,13 @@ class DeadlineCardResponse(BaseModel):
 
 
 class CourseDueResponse(BaseModel):
-    """The cards due now in one course's sets (§32.130). `due` is at least one."""
+    """The cards due now in one course's sets (§32.131). `due` is at least one."""
 
     model_config = ConfigDict(frozen=True)
 
     course: CourseRefResponse
     due: int
     """`GET /v1/card-reviews/due?course_id=`'s `total_due` at the same instant."""
-
-
-class ExamCardResponse(BaseModel):
-    """One upcoming exam date the student recorded (§32.130)."""
-
-    model_config = ConfigDict(frozen=True)
-
-    exam_id: uuid.UUID
-    course: CourseRefResponse
-    exam_on: date
-    """The day of the exam, in the student's own calendar — counted down from `activity.today`."""
 
 
 class MonitoringCardResponse(BaseModel):
@@ -241,13 +229,9 @@ class DashboardResponse(BaseModel):
 
     activity: ActivityResponse
     courses_due: list[CourseDueResponse]
-    """The courses whose filed sets have cards due now, the most due first (§32.130). Their `due`
+    """The courses whose filed sets have cards due now, the most due first (§32.131). Their `due`
     sum to at most `cards_due`: a set filed under no course is counted there and in no course
     here. `[]` where nothing filed under a course is due, and for someone Courses are not for."""
-
-    upcoming_exams: list[ExamCardResponse]
-    """The exam dates the student recorded, from their today on, soonest first, at most five
-    (§32.130). Every plan with a dashboard."""
 
     upcoming_deadlines: list[DeadlineCardResponse]
     monitoring_results: list[MonitoringCardResponse]
@@ -335,12 +319,6 @@ async def read_dashboard(request: Request, principal: PrincipalDep) -> Dashboard
             CourseDueResponse(course=_course_ref(entry.course), due=entry.due)
             for entry in built.courses_due
         ],
-        upcoming_exams=[
-            ExamCardResponse(
-                exam_id=entry.exam.id, course=_course_ref(entry.course), exam_on=entry.exam.exam_on
-            )
-            for entry in built.upcoming_exams
-        ],
         upcoming_deadlines=[
             DeadlineCardResponse(
                 task_id=card.task_id,
@@ -362,109 +340,6 @@ async def read_dashboard(request: Request, principal: PrincipalDep) -> Dashboard
             for card in built.monitoring_results
         ],
     )
-
-
-# --------------------------------------------------------------- courses: exams ---
-
-
-class ExamResponse(BaseModel):
-    """One exam date the student recorded for a course (§32.130)."""
-
-    model_config = ConfigDict(frozen=True)
-
-    id: uuid.UUID
-    course_id: uuid.UUID
-    exam_on: date
-    """The day of the exam, in the student's own calendar."""
-
-
-class RecordExamRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    exam_on: date
-    """The day of the exam, in the student's own calendar: from their today, at most two years
-    ahead (`exams.HORIZON`)."""
-
-
-def _exam(exam: CourseExam) -> ExamResponse:
-    return ExamResponse(id=exam.id, course_id=exam.course_id, exam_on=exam.exam_on)
-
-
-async def _course_for(session: AsyncSession, principal: Principal, course_id: uuid.UUID) -> Course:
-    """The catalogue course a route names, for someone Courses are for; `404` otherwise — the
-    same answer `GET /v1/courses/{id}` gives a researcher and an id the catalogue does not hold."""
-    course = await session.get(Course, course_id) if open_to(principal.user) else None
-    if course is None:
-        raise errors.not_found()
-    return course
-
-
-@router.get("/courses/{course_id}/exams", summary="The exam dates recorded for one course")
-async def list_course_exams(
-    request: Request, principal: PrincipalDep, course_id: uuid.UUID
-) -> list[ExamResponse]:
-    """Every date the student recorded for the course, earliest first, past ones included (§32.130).
-
-    Not gated by plan: a date a student recorded is theirs to see and clear on any plan."""
-    async with runtime_of(request).database.session() as session:
-        await _course_for(session, principal, course_id)
-        held = await exams.of_course(session, principal.user_id, course_id)
-        return [_exam(exam) for exam in held]
-
-
-@router.post(
-    "/courses/{course_id}/exams",
-    status_code=status.HTTP_201_CREATED,
-    summary="Record an exam date for one course",
-)
-async def record_course_exam(
-    request: Request,
-    principal: PrincipalDep,
-    course_id: uuid.UUID,
-    body: RecordExamRequest,
-    response: Response,
-) -> ExamResponse:
-    """Record the day the student sits an exam in the course (§32.130; Plus, Pro and Max).
-
-    **The same day twice is one exam**: a repeat answers `200` with the date already held rather
-    than a second row or a conflict, so a retried request is safe. A day before the student's
-    today, one more than two years ahead, or an eleventh date for one course is `422
-    invalid_scope` with `details.code` naming which (`exams.ExamRefusal`). Idle is
-    `not_entitled`."""
-    if not principal.entitlements.capabilities.exam_dates:
-        raise errors.not_entitled()
-    async with runtime_of(request).database.session() as session:
-        await _course_for(session, principal, course_id)
-        today = exams.today_of(principal.user, datetime.now(UTC))
-        existing = {
-            exam.id for exam in await exams.of_course(session, principal.user_id, course_id)
-        }
-        try:
-            recorded = await exams.record(
-                session, principal.user_id, course_id, body.exam_on, today=today
-            )
-        except exams.ExamDateError as refused:
-            raise errors.invalid_scope(str(refused), code=refused.refusal.value) from refused
-        if recorded.id in existing:
-            response.status_code = status.HTTP_200_OK
-        return _exam(recorded)
-
-
-@router.delete(
-    "/courses/{course_id}/exams/{exam_id}",
-    status_code=status.HTTP_204_NO_CONTENT,
-    summary="Remove an exam date",
-)
-async def remove_course_exam(
-    request: Request, principal: PrincipalDep, course_id: uuid.UUID, exam_id: uuid.UUID
-) -> Response:
-    """Remove one of the student's dates for the course, on any plan (§32.130). `404` for a date
-    that is not theirs, or not this course's."""
-    async with runtime_of(request).database.session() as session:
-        await _course_for(session, principal, course_id)
-        if not await exams.remove(session, principal.user_id, course_id, exam_id):
-            raise errors.not_found()
-    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 # ------------------------------------------------------------- courses: activity ---

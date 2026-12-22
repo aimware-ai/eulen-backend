@@ -52,7 +52,6 @@ from eulen.accounts.subscriptions import Subscription
 from eulen.chat import service as chat_service
 from eulen.chat.agent_reads import agent_reads
 from eulen.chat.models import Message, Thread
-from eulen.retention import exams
 from eulen.retention import recap as recaps
 from eulen.retention import streak as streaks
 from eulen.services.labels import label
@@ -162,7 +161,7 @@ class DeadlineCard:
 
 @dataclass(frozen=True, slots=True)
 class CourseDue:
-    """The cards due now in one course's sets (§17.1, §32.130): "Up next" names which course each
+    """The cards due now in one course's sets (§17.1, §32.131): "Up next" names which course each
     due review belongs to."""
 
     course: Course
@@ -220,13 +219,8 @@ class Dashboard:
     activity: StudyDays
     courses_due: tuple[CourseDue, ...] = ()
     """The courses whose filed sets have cards due now, the most due first, each with its count
-    (§32.130). Their counts sum to at most `cards_due`: a set filed under no course is in the total
+    (§32.131). Their counts sum to at most `cards_due`: a set filed under no course is in the total
     and in no course. Empty for someone Courses are not for (`catalogue.open_to`)."""
-
-    upcoming_exams: tuple[exams.UpcomingExam, ...] = ()
-    """The exam dates the student recorded, from their today on, soonest first, each with its
-    course (§32.130; `exams.UPCOMING` at most). Every plan with a dashboard: a date is the
-    student's own record, not agent work."""
 
     upcoming_deadlines: tuple[DeadlineCard, ...] = ()
     """Max only (§17.1). Empty on Plus, because Plus has no agent tasks."""
@@ -256,11 +250,11 @@ async def build(
         return None
 
     full = access is DashboardAccess.FULL
-    # The streak, the study days and the exam countdown are one student's days, so they are read
-    # from one `today`, computed as `streak.current` computes it.
+    # The streak and the study days are one student's days, so they are read from one `today`,
+    # computed as `streak.current` computes it.
     today = streaks.local_day(now, streaks.resolve_zone(user.timezone))
-    # Courses are for students and lecturers (§5.5): someone they are not for has no course work
-    # and no exam dates, so neither is asked for.
+    # Courses are for students and lecturers (§5.5): someone they are not for has no course work,
+    # so none is asked for.
     courses = open_to(user)
     return Dashboard(
         access=access,
@@ -273,9 +267,6 @@ async def build(
         cards_due=await cards.due_total(session, user.id, now=now),
         activity=await _study_days(session, user.id, today=today),
         courses_due=await _courses_due(session, cards, user.id, now=now) if courses else (),
-        upcoming_exams=(
-            tuple(await exams.upcoming(session, user.id, today=today)) if courses else ()
-        ),
         # §17.1's two Max-only widgets. Not queried at all on Plus rather than queried
         # and discarded: a Plus student has no agent tasks (§10.2's matrix), so both
         # queries would be two round trips guaranteed to return nothing.
@@ -390,7 +381,7 @@ async def _courses_due(
     session: AsyncSession, cards: DueCards, user_id: uuid.UUID, *, now: datetime
 ) -> tuple[CourseDue, ...]:
     """The courses with cards due now, the most due first, then by name for a stable order
-    (§32.130). Every course with any is listed: a student studies a handful at once, and each
+    (§32.131). Every course with any is listed: a student studies a handful at once, and each
     is a row "Up next" leads to that course's review from."""
     due = await cards.due_by_course(session, user_id, now=now)
     courses = await _courses(session, set(due))
