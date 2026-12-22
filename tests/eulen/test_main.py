@@ -209,6 +209,10 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         # are what §17.4's "each category independently toggleable" needs, mounted inside
         # the Notifications area rather than as a surface of their own.
         "/v1/dashboard",
+        # A course's exam dates and the courses a student has worked on (§32.130).
+        "/v1/courses/{course_id}/exams",
+        "/v1/courses/{course_id}/exams/{exam_id}",
+        "/v1/course-activity",
         "/v1/notifications",
         "/v1/notifications/preferences",
         # The notification centre: the badge, and "mark read through what I saw".

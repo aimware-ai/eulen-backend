@@ -32,20 +32,23 @@ from email.policy import HTTP
 from typing import Final
 from urllib.parse import parse_qsl
 
-from fastapi import APIRouter, Query, Request, Response
+from fastapi import APIRouter, Query, Request, Response, status
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import content_language, errors
+from eulen.accounts.catalogue import open_to
 from eulen.accounts.copy import language_from_accept
 from eulen.accounts.dependencies import Principal, PrincipalDep
 from eulen.accounts.dependencies import runtime_of as accounts_runtime_of
 from eulen.accounts.entitlements import DashboardAccess
-from eulen.accounts.models import Language, User
+from eulen.accounts.models import Course, Language, User
 from eulen.chat import service as chat_service
-from eulen.retention import announcements
+from eulen.retention import activity as activities
+from eulen.retention import announcements, exams
 from eulen.retention import dashboard as dashboards
+from eulen.retention.models import CourseExam
 from eulen.retention.runtime import runtime_of
 from eulen.security.abuse import attributable_address
 from eulen.services import notifications as notifier_service
@@ -115,12 +118,58 @@ class ThreadCardResponse(BaseModel):
     `GET /v1/threads` is."""
 
 
+class CourseRefResponse(BaseModel):
+    """A catalogue course as a Dashboard or course-activity row names it: enough to say which
+    course and to link to its page (`GET /v1/courses/{id}` has the rest). Both names are always
+    set, a course published in one language named in it for both readers, as `GET /v1/courses`
+    names it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: uuid.UUID
+    code: str | None
+    name_en: str
+    name_ar: str
+
+
+def _course_ref(course: Course) -> CourseRefResponse:
+    return CourseRefResponse(
+        id=course.id,
+        code=course.code,
+        name_en=course.name(arabic=False),
+        name_ar=course.name(arabic=True),
+    )
+
+
 class DeadlineCardResponse(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     task_id: uuid.UUID
     instruction: str
     due_at: datetime
+    course: CourseRefResponse | None
+    """The course the task prepares for, where it is filed under one (§32.127); null otherwise."""
+
+
+class CourseDueResponse(BaseModel):
+    """The cards due now in one course's sets (§32.130). `due` is at least one."""
+
+    model_config = ConfigDict(frozen=True)
+
+    course: CourseRefResponse
+    due: int
+    """`GET /v1/card-reviews/due?course_id=`'s `total_due` at the same instant."""
+
+
+class ExamCardResponse(BaseModel):
+    """One upcoming exam date the student recorded (§32.130)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    exam_id: uuid.UUID
+    course: CourseRefResponse
+    exam_on: date
+    """The day of the exam, in the student's own calendar — counted down from `activity.today`."""
 
 
 class MonitoringCardResponse(BaseModel):
@@ -191,6 +240,15 @@ class DashboardResponse(BaseModel):
     `total_due` at the same instant. `0` when nothing is due."""
 
     activity: ActivityResponse
+    courses_due: list[CourseDueResponse]
+    """The courses whose filed sets have cards due now, the most due first (§32.130). Their `due`
+    sum to at most `cards_due`: a set filed under no course is counted there and in no course
+    here. `[]` where nothing filed under a course is due, and for someone Courses are not for."""
+
+    upcoming_exams: list[ExamCardResponse]
+    """The exam dates the student recorded, from their today on, soonest first, at most five
+    (§32.130). Every plan with a dashboard."""
+
     upcoming_deadlines: list[DeadlineCardResponse]
     monitoring_results: list[MonitoringCardResponse]
 
@@ -273,9 +331,22 @@ async def read_dashboard(request: Request, principal: PrincipalDep) -> Dashboard
             since=built.activity.since,
             days=list(built.activity.days),
         ),
+        courses_due=[
+            CourseDueResponse(course=_course_ref(entry.course), due=entry.due)
+            for entry in built.courses_due
+        ],
+        upcoming_exams=[
+            ExamCardResponse(
+                exam_id=entry.exam.id, course=_course_ref(entry.course), exam_on=entry.exam.exam_on
+            )
+            for entry in built.upcoming_exams
+        ],
         upcoming_deadlines=[
             DeadlineCardResponse(
-                task_id=card.task_id, instruction=card.instruction, due_at=card.due_at
+                task_id=card.task_id,
+                instruction=card.instruction,
+                due_at=card.due_at,
+                course=_course_ref(card.course) if card.course is not None else None,
             )
             for card in built.upcoming_deadlines
         ],
@@ -291,6 +362,144 @@ async def read_dashboard(request: Request, principal: PrincipalDep) -> Dashboard
             for card in built.monitoring_results
         ],
     )
+
+
+# --------------------------------------------------------------- courses: exams ---
+
+
+class ExamResponse(BaseModel):
+    """One exam date the student recorded for a course (§32.130)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: uuid.UUID
+    course_id: uuid.UUID
+    exam_on: date
+    """The day of the exam, in the student's own calendar."""
+
+
+class RecordExamRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    exam_on: date
+    """The day of the exam, in the student's own calendar: from their today, at most two years
+    ahead (`exams.HORIZON`)."""
+
+
+def _exam(exam: CourseExam) -> ExamResponse:
+    return ExamResponse(id=exam.id, course_id=exam.course_id, exam_on=exam.exam_on)
+
+
+async def _course_for(session: AsyncSession, principal: Principal, course_id: uuid.UUID) -> Course:
+    """The catalogue course a route names, for someone Courses are for; `404` otherwise — the
+    same answer `GET /v1/courses/{id}` gives a researcher and an id the catalogue does not hold."""
+    course = await session.get(Course, course_id) if open_to(principal.user) else None
+    if course is None:
+        raise errors.not_found()
+    return course
+
+
+@router.get("/courses/{course_id}/exams", summary="The exam dates recorded for one course")
+async def list_course_exams(
+    request: Request, principal: PrincipalDep, course_id: uuid.UUID
+) -> list[ExamResponse]:
+    """Every date the student recorded for the course, earliest first, past ones included (§32.130).
+
+    Not gated by plan: a date a student recorded is theirs to see and clear on any plan."""
+    async with runtime_of(request).database.session() as session:
+        await _course_for(session, principal, course_id)
+        held = await exams.of_course(session, principal.user_id, course_id)
+        return [_exam(exam) for exam in held]
+
+
+@router.post(
+    "/courses/{course_id}/exams",
+    status_code=status.HTTP_201_CREATED,
+    summary="Record an exam date for one course",
+)
+async def record_course_exam(
+    request: Request,
+    principal: PrincipalDep,
+    course_id: uuid.UUID,
+    body: RecordExamRequest,
+    response: Response,
+) -> ExamResponse:
+    """Record the day the student sits an exam in the course (§32.130; Plus, Pro and Max).
+
+    **The same day twice is one exam**: a repeat answers `200` with the date already held rather
+    than a second row or a conflict, so a retried request is safe. A day before the student's
+    today, one more than two years ahead, or an eleventh date for one course is `422
+    invalid_scope` with `details.code` naming which (`exams.ExamRefusal`). Idle is
+    `not_entitled`."""
+    if not principal.entitlements.capabilities.exam_dates:
+        raise errors.not_entitled()
+    async with runtime_of(request).database.session() as session:
+        await _course_for(session, principal, course_id)
+        today = exams.today_of(principal.user, datetime.now(UTC))
+        existing = {
+            exam.id for exam in await exams.of_course(session, principal.user_id, course_id)
+        }
+        try:
+            recorded = await exams.record(
+                session, principal.user_id, course_id, body.exam_on, today=today
+            )
+        except exams.ExamDateError as refused:
+            raise errors.invalid_scope(str(refused), code=refused.refusal.value) from refused
+        if recorded.id in existing:
+            response.status_code = status.HTTP_200_OK
+        return _exam(recorded)
+
+
+@router.delete(
+    "/courses/{course_id}/exams/{exam_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Remove an exam date",
+)
+async def remove_course_exam(
+    request: Request, principal: PrincipalDep, course_id: uuid.UUID, exam_id: uuid.UUID
+) -> Response:
+    """Remove one of the student's dates for the course, on any plan (§32.130). `404` for a date
+    that is not theirs, or not this course's."""
+    async with runtime_of(request).database.session() as session:
+        await _course_for(session, principal, course_id)
+        if not await exams.remove(session, principal.user_id, course_id, exam_id):
+            raise errors.not_found()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# ------------------------------------------------------------- courses: activity ---
+
+
+class CourseActivityResponse(BaseModel):
+    """One course the student has worked on, and when they last did (§32.127)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    course: CourseRefResponse
+    last_activity_at: datetime
+    """The latest of: a conversation filed under it last active, a file added to it, a card set
+    made in it, a review of one of its sets."""
+
+
+@router.get("/course-activity", summary="The courses the student has worked on, latest first")
+async def list_course_activity(
+    request: Request, principal: PrincipalDep
+) -> list[CourseActivityResponse]:
+    """Every course the student has filed work under or talked about, the most recently worked on
+    first, at most 50 (§32.127). Any course, the study plan's or not; a course with no work in it
+    is not listed, so a client puts these first and the rest of the plan after them. Every plan;
+    `404` for someone Courses are not for, as `GET /v1/courses/mine` answers them."""
+    if not open_to(principal.user):
+        raise errors.not_found()
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        worked = await activities.courses_worked_on(session, runtime.filed_work, principal.user_id)
+    return [
+        CourseActivityResponse(
+            course=_course_ref(entry.course), last_activity_at=entry.last_activity_at
+        )
+        for entry in worked
+    ]
 
 
 # ------------------------------------------------------------------- notifications ---

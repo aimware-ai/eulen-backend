@@ -1,4 +1,5 @@
-"""Announcements, and which account closed which (`components/Announcement.md`, D28).
+"""Announcements, and which account closed which (`components/Announcement.md`, D28); and the exam
+dates a student records for their courses (§32.130, `CourseExam` below).
 
 **An announcement is a short notice an operator publishes to every account** — a tip, or a change
 worth knowing — that stays in the student's view until they close it. Its words are authored in
@@ -26,9 +27,15 @@ platform content rather than any account's record (`account_export.OUT_OF_SCOPE`
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
-from sqlalchemy import CheckConstraint, ForeignKeyConstraint, PrimaryKeyConstraint
+from sqlalchemy import (
+    CheckConstraint,
+    ForeignKeyConstraint,
+    Index,
+    PrimaryKeyConstraint,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from eulen.data.base import Base, UserScopedMixin
@@ -100,4 +107,47 @@ class AnnouncementDismissal(Base, UserScopedMixin):
     announcement_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
 
 
-__all__ = ["Announcement", "AnnouncementDismissal"]
+class CourseExam(Base, UserScopedMixin):
+    """`course_exams`: a day one student sits an exam in one catalogue course (§32.130).
+
+    **A date and nothing else.** No time, no title, no schedule: what the student tells Eulen is
+    "my Data Structures exam is on 14 January", and what Eulen does with it is count down to it
+    and name it beside the course (the Dashboard's `upcoming_exams`, the course's own page). A
+    time and a room would make it a calendar entry, and Eulen keeps no calendar; a day in the
+    student's own calendar (`users.timezone`, the zone the streak counts in) is exactly what a
+    countdown needs, and no time zone can move it.
+
+    **Several per course, one per day.** A course has a midterm and a final, so a course holds
+    more than one date; the same course on the same day twice is one exam, so the triple is
+    unique.
+
+    **The student's own record, on every paid plan** (founder decision, 2026-12-22). Recording a
+    date is not agent work, so it is not gated as Max's agent tasks are: Plus, Pro and Max record
+    them (`TierEntitlements.exam_dates`). Preparing for one is still a `deadline_prep` task, and
+    still Max's (§14.1).
+
+    **Owned here** because everything that reads it is here — the Dashboard, the course page's
+    exams and the student's day they are counted from (`streak.local_day`). The course is the
+    catalogue's (`accounts`), beneath this block, so the foreign key points down.
+    """
+
+    __tablename__ = "course_exams"
+    __table_args__ = (
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_course_exams_user_id_users"),
+        ForeignKeyConstraint(
+            ["course_id"], ["courses.id"], name="fk_course_exams_course_id_courses"
+        ),
+        UniqueConstraint(
+            "user_id", "course_id", "exam_on", name="uq_course_exams_user_id_course_id_exam_on"
+        ),
+        # The Dashboard's countdown: one student's dates, soonest first, from their today on.
+        Index("ix_course_exams_user_id_exam_on", "user_id", "exam_on"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    course_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    exam_on: Mapped[date] = mapped_column(nullable=False)
+    """The day of the exam, in the student's own calendar."""
+
+
+__all__ = ["Announcement", "AnnouncementDismissal", "CourseExam"]

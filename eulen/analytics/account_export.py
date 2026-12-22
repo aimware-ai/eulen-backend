@@ -674,6 +674,7 @@ def extracts(
             select(NotificationPreference).where(NotificationPreference.user_id == subject_user_id),
         ),
         contributed.take("announcement_dismissals"),
+        contributed.take("course_exams"),
         ("daily_activity", select(DailyActivity).where(DailyActivity.user_id == subject_user_id)),
         ("recaps", select(Recap).where(Recap.user_id == subject_user_id)),
         contributed.take("study_groups"),

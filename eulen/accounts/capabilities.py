@@ -163,6 +163,10 @@ class CapabilityMatrix(BaseModel):
     study_groups: bool
     study_group_membership: bool
     weekly_recap: bool
+    exam_dates: bool
+    """Whether this tier may record its exam dates (`POST /v1/courses/{id}/exams`) — Plus, Pro
+    and Max (§32.130)."""
+
     dashboard: DashboardAccess
     writer: WriterAccess
     export: bool
@@ -394,6 +398,7 @@ def _matrix(entitlements: TierEntitlements, levels: ReasoningLevels) -> Capabili
         study_groups=entitlements.study_groups,
         study_group_membership=entitlements.study_group_membership,
         weekly_recap=entitlements.weekly_recap,
+        exam_dates=entitlements.exam_dates,
         dashboard=entitlements.dashboard,
         writer=entitlements.writer,
         writer_drafting=permits(entitlements, Action.WRITER_DRAFT),
