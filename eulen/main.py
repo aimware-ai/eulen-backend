@@ -113,6 +113,7 @@ from eulen.services.mail import build_mailer
 from eulen.services.notifications import UnsubscribeLinks, build_notifier
 from eulen.worker import MAX_TRIES, queue_of, redis_settings
 from eulen.workspace.cards import DueCards
+from eulen.workspace.filed_work import FiledWork
 from eulen.workspace.reference_export import StoredReferences
 from eulen.workspace.reference_manager import connections as reference_connections
 from eulen.workspace.runtime import STATE_ATTRIBUTE as WORKSPACE_STATE_ATTRIBUTE
@@ -353,9 +354,10 @@ def _build_lifespan(
         setattr(
             app.state,
             RETENTION_STATE_ATTRIBUTE,
-            # The Dashboard's count of cards due is `workspace`'s, asked through the port the
-            # Dashboard declares (`retention.dashboard.DueCards`).
-            build_retention_runtime(database, metering, notifier, DueCards()),
+            # The Dashboard's cards due and the work filed under each course are `workspace`'s,
+            # asked through the ports `retention` declares (`retention.dashboard.DueCards`,
+            # `retention.activity.FiledWork`).
+            build_retention_runtime(database, metering, notifier, DueCards(), FiledWork()),
         )
 
         # §23 and §25.4. `register_streams` is what connects §4.5's memory-event and

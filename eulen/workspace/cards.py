@@ -766,14 +766,41 @@ async def due_total(session: AsyncSession, owner_user_id: uuid.UUID, *, now: dat
     return int(total or 0)
 
 
+async def due_by_course(
+    session: AsyncSession, owner_user_id: uuid.UUID, *, now: datetime
+) -> dict[uuid.UUID, int]:
+    """How many cards are due now in the sets filed under each course, for every course with at
+    least one (§17.1, §32.131).
+
+    The same "due" as `due_total` and `due_queue` (`_due_now`), so a course's number here is the
+    `total_due` of `GET /v1/card-reviews/due?course_id=` at the same instant. A set filed under no
+    course counts in `due_total` and in no course here, so the courses' numbers sum to at most the
+    total, never more."""
+    rows = await session.execute(
+        select(CardSet.course_id, func.count(CardSchedule.card_id))
+        .select_from(CardSchedule)
+        .join(Card, Card.id == CardSchedule.card_id)
+        .join(CardSet, CardSet.id == Card.card_set_id)
+        .where(*_due_now(owner_user_id, now), CardSet.course_id.is_not(None))
+        .group_by(CardSet.course_id)
+    )
+    return {course_id: int(count) for course_id, count in rows.tuples().all() if course_id}
+
+
 class DueCards:
     """`retention.dashboard.DueCards`, as `workspace` fills it (§17.1, D3(a)).
 
-    The Dashboard's count of cards due is this module's `due_total`; `retention` may not import
-    `workspace`, so it states the one read it needs and the composition root hands it this."""
+    The Dashboard's count of cards due is this module's `due_total`, and its count per course is
+    `due_by_course`; `retention` may not import `workspace`, so it states the reads it needs and
+    the composition root hands it this."""
 
     async def due_total(self, session: AsyncSession, user_id: uuid.UUID, *, now: datetime) -> int:
         return await due_total(session, user_id, now=now)
+
+    async def due_by_course(
+        self, session: AsyncSession, user_id: uuid.UUID, *, now: datetime
+    ) -> dict[uuid.UUID, int]:
+        return await due_by_course(session, user_id, now=now)
 
 
 async def due_queue(
@@ -945,6 +972,7 @@ __all__ = [
     "check",
     "create_set",
     "delete_set",
+    "due_by_course",
     "due_queue",
     "due_total",
     "get_set",
