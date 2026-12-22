@@ -34,13 +34,15 @@ section for a Plus student would be a heading with nothing honest under it.
 
 **Model-visible text:** One trailing user message per generated recap, carrying the
 already-measured facts as a compact list (days studied, streak length, up to
-`MAX_TOPICS` thread titles, up to `MAX_TASK_RESULTS` surfaced task results) plus a
+`MAX_COURSES` course names, up to `MAX_TOPICS` thread titles, up to `MAX_TASK_RESULTS`
+surfaced task results) plus a
 fixed instruction to phrase them in the student's language without adding anything. No
 system prompt, no history, no retrieved passages, and no message content — a thread's
 *title* is the topic signal, never the conversation.
 
 **Token effect:** Bounded by construction and small: the instruction is a fixed ~120
-tokens and the facts are capped at `MAX_TOPICS` titles and `MAX_TASK_RESULTS` results, so
+tokens and the facts are capped at `MAX_COURSES` course names, `MAX_TOPICS` titles and
+`MAX_TASK_RESULTS` results, so
 a recap request is a few hundred input tokens regardless of how heavy the student's week
 was. One call per eligible student per week, and only in weeks with something to report —
 §18.9 Group A's own "and only in weeks with something real to report".
@@ -66,7 +68,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.ledger import Purpose
-from eulen.accounts.models import Language
+from eulen.accounts.models import Course, Language
 from eulen.chat.agent_reads import agent_reads
 from eulen.chat.models import Message, Thread
 from eulen.inference.client import InferenceRequest
@@ -88,6 +90,10 @@ and a student with thirty threads in a week does not want the thirty back.
 
 MAX_TASK_RESULTS: Final = 5
 """Surfaced task results, of any task kind, carried into the recap (Max only; D18)."""
+
+MAX_COURSES: Final = 6
+"""Course names carried into the recap — `MAX_TOPICS`' bound, for `MAX_TOPICS`' reason: a student
+takes a handful of courses a term, and a list longer than that reads as a log."""
 
 MAX_SUMMARY_CHARACTERS: Final = 1_200
 """Ceiling on the phrased paragraph.
@@ -155,6 +161,17 @@ class Facts:
     milestones: tuple[int, ...]
     """Streak milestones reached on a day of the week (§17.2), in order. Real, or absent."""
 
+    courses: tuple[str, ...] = ()
+    """The catalogue courses the week's conversations were filed under, by the catalogue's own
+    names, in the recap's language (founder instruction, 2026-12-22), capped at `MAX_COURSES`.
+
+    §17.3 asks for "which courses/topics real thread activity touched", and a conversation's
+    title is only a topic: the course a student filed it under (`threads.course_id`, §32.127) is
+    the course itself, named as the university names it rather than as the titler phrased the
+    first message. Read by `_topics`' rule — the student's own surviving messages of the week —
+    so a course is named only where they studied in it. Defaulted, so a week before courses
+    existed, or one spent outside them, carries none and is phrased exactly as before."""
+
     def as_json(self) -> dict[str, Any]:
         """The stored `facts` column — what the summary must be checkable against."""
         return {
@@ -166,6 +183,7 @@ class Facts:
             "topics": list(self.topics),
             "task_results": list(self.task_results),
             "milestones": list(self.milestones),
+            "courses": list(self.courses),
         }
 
 
@@ -176,6 +194,7 @@ async def collect(
     week_start: date,
     week_end: date,
     include_tasks: bool,
+    language: Language,
 ) -> Facts | None:
     """Measure one student's week, or return `None` where there is nothing to report.
 
@@ -193,12 +212,18 @@ async def collect(
     `include_tasks` is §17.3's Max-only clause, resolved by the caller from the tier
     rather than re-derived here — entitlement lives in `accounts/entitlements.py` and a
     second copy of a tier rule is a second answer to it.
+
+    `language` is the one the summary will be phrased in (`users.preferred_language`), and the
+    one each course is named in: a course published in only one language is named in that one.
     """
     days = await active_days(session, user_id, since=week_start, until=week_end)
     if not days:
         return None
 
     topics = await _topics(session, user_id, week_start=week_start, week_end=week_end)
+    courses = await _courses(
+        session, user_id, week_start=week_start, week_end=week_end, language=language
+    )
     results = (
         await _task_results(session, user_id, week_start=week_start, week_end=week_end)
         if include_tasks
@@ -217,6 +242,7 @@ async def collect(
         topics=topics,
         task_results=results,
         milestones=await milestones_reached(session, user_id, since=week_start, until=week_end),
+        courses=courses,
     )
 
 
@@ -248,6 +274,42 @@ async def _topics(
         .limit(MAX_TOPICS)
     )
     return tuple(title for title in rows.scalars().all() if title)
+
+
+async def _courses(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    *,
+    week_start: date,
+    week_end: date,
+    language: Language,
+) -> tuple[str, ...]:
+    """The courses this week's conversations were filed under, named in `language` (§17.3).
+
+    **The same activity `_topics` reads** — the student's own surviving messages in the week,
+    wherever they wrote them — narrowed to the conversations filed under a course. A shared
+    thread is never filed under a course (§32.127), so in practice these are the student's own.
+    Ordered by name in `language`, so the list reads the same however the week's rows came
+    back, and capped at `MAX_COURSES`."""
+    since, until = _window(week_start, week_end)
+    rows = await session.scalars(
+        select(Course)
+        .where(
+            Course.id.in_(
+                select(Thread.course_id)
+                .join(Message, Message.thread_id == Thread.id)
+                .where(func.coalesce(Message.author_user_id, Thread.user_id) == user_id)
+                .where(Thread.course_id.is_not(None))
+                .where(Message.deleted_at.is_(None))
+                .where(Message.created_at >= since)
+                .where(Message.created_at < until)
+            )
+        )
+        .order_by(Course.id)
+    )
+    arabic = language is Language.AR
+    names = sorted({course.name(arabic) for course in rows.all()} - {""})
+    return tuple(names[:MAX_COURSES])
 
 
 async def _task_results(
@@ -325,6 +387,8 @@ def request_messages(facts: Facts, language: Language) -> tuple[WireMessage, ...
         f"Messages exchanged: {facts.turns}",
         f"Current streak: {facts.streak_days} days",
     ]
+    if facts.courses:
+        lines.append("Courses: " + "; ".join(facts.courses))
     if facts.topics:
         lines.append("Topics: " + "; ".join(facts.topics))
     if facts.task_results:

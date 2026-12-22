@@ -105,7 +105,8 @@ class TaskDeadline:
     instruction: str
     due_at: datetime
     course_id: uuid.UUID | None = None
-    """The course the preparation is for (§32.127), where it is for one."""
+    """The catalogue course the task is filed under (`scheduled_tasks.course_id`, exam
+    preparation for that course), or `None` for a task filed under none (§32.127)."""
 
 
 @dataclass(frozen=True, slots=True)

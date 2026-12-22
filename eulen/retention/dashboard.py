@@ -46,9 +46,10 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import exams
+from eulen.accounts.catalogue import open_to
 from eulen.accounts.credits import CreditService, Usage
 from eulen.accounts.entitlements import DashboardAccess, entitlements_for
-from eulen.accounts.models import Exam, User
+from eulen.accounts.models import Course, Exam, User
 from eulen.accounts.subscriptions import Subscription
 from eulen.chat import service as chat_service
 from eulen.chat.agent_reads import TaskDeadline, agent_reads
@@ -97,16 +98,24 @@ starting day.
 
 
 class DueCards(Protocol):
-    """The one card read the Dashboard needs, in `workspace`'s words (§16.3, §17.1, D3(a)).
+    """The two card reads the Dashboard needs, in `workspace`'s words (§16.3, §17.1, D3(a)): the
+    total due, and the due per course.
 
     `workspace` owns card schedules and sits beside `retention` in the layer contract, so this
-    module states the read rather than importing the block: `workspace.cards.DueCards`
+    module states the reads rather than importing the block: `workspace.cards.DueCards`
     satisfies it structurally, and `eulen/main.py` hands one to the retention runtime.
     """
 
     async def due_total(self, session: AsyncSession, user_id: uuid.UUID, *, now: datetime) -> int:
         """How many cards are due at `now` across every one of the student's sets — the
         `total_due` `GET /v1/card-reviews/due` reports at the same instant."""
+        ...
+
+    async def due_by_course(
+        self, session: AsyncSession, user_id: uuid.UUID, *, now: datetime
+    ) -> dict[uuid.UUID, int]:
+        """How many cards are due at `now` in the sets filed under each course, for every course
+        with any — each the `total_due` of `GET /v1/card-reviews/due?course_id=`."""
         ...
 
 
@@ -147,6 +156,20 @@ class DeadlineCard:
     task_id: uuid.UUID
     instruction: str
     due_at: datetime
+    course: Course | None = None
+    """The catalogue course the task prepares for, where it is filed under one (§32.127), so the
+    card names the course beside the student's own instruction. `None` for a task filed under no
+    course."""
+
+
+@dataclass(frozen=True, slots=True)
+class CourseDue:
+    """The cards due now in one course's sets (§17.1, §32.131): "Up next" names which course each
+    due review belongs to."""
+
+    course: Course
+    due: int
+    """Always at least one: a course with nothing due is absent, not zero."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,6 +220,11 @@ class Dashboard:
     is a number on every plan that has a dashboard, never absent."""
 
     activity: StudyDays
+    courses_due: tuple[CourseDue, ...] = ()
+    """The courses whose filed sets have cards due now, the most due first, each with its count
+    (§32.131). Their counts sum to at most `cards_due`: a set filed under no course is in the total
+    and in no course. Empty for someone Courses are not for (`catalogue.open_to`)."""
+
     upcoming_exams: tuple[exams.SavedExam, ...] = ()
     """The exam dates the student saved that are still ahead (§32.130), soonest first, on every
     plan that has a Dashboard."""
@@ -233,6 +261,9 @@ async def build(
     # computed as `streak.current` computes it.
     today = streaks.local_day(now, streaks.resolve_zone(user.timezone))
     ahead = (await exams.ahead(session, user.id, now=now))[:UPCOMING_EXAMS]
+    # Courses are for students and lecturers (§5.5): someone they are not for has no course work,
+    # so none is asked for.
+    courses = open_to(user)
     return Dashboard(
         access=access,
         generated_at=now,
@@ -244,6 +275,7 @@ async def build(
         cards_due=await cards.due_total(session, user.id, now=now),
         activity=await _study_days(session, user.id, today=today),
         upcoming_exams=ahead,
+        courses_due=await _courses_due(session, cards, user.id, now=now) if courses else (),
         # §17.1's two Max-only widgets. Not queried at all on Plus rather than queried
         # and discarded: a Plus student has no agent tasks (§10.2's matrix), so both
         # queries would be two round trips guaranteed to return nothing.
@@ -335,16 +367,50 @@ async def _deadlines(
     **One exam is one entry.** The preparation for a course on the day of an exam saved for that
     course is that exam, which `upcoming_exams` already lists; its course's page holds both.
     """
+    deadlines = await agent_reads().upcoming_deadlines(
+        session, user_id=user_id, now=now, limit=UPCOMING_DEADLINES
+    )
+    courses = await _courses(
+        session, {deadline.course_id for deadline in deadlines if deadline.course_id is not None}
+    )
     return tuple(
         DeadlineCard(
             task_id=deadline.task_id,
             instruction=label(deadline.instruction),
             due_at=deadline.due_at,
+            course=courses.get(deadline.course_id) if deadline.course_id is not None else None,
         )
-        for deadline in await agent_reads().upcoming_deadlines(
-            session, user_id=user_id, now=now, limit=UPCOMING_DEADLINES
-        )
+        for deadline in deadlines
         if not any(_prepares_for(deadline, entry.exam) for entry in ahead)
+    )
+
+
+async def _courses(session: AsyncSession, ids: set[uuid.UUID]) -> dict[uuid.UUID, Course]:
+    """The catalogue's courses by id, in one read. A course is never deleted (`Course`), so every
+    id a student's work names is found."""
+    if not ids:
+        return {}
+    rows = await session.scalars(select(Course).where(Course.id.in_(ids)))
+    return {course.id: course for course in rows.all()}
+
+
+async def _courses_due(
+    session: AsyncSession, cards: DueCards, user_id: uuid.UUID, *, now: datetime
+) -> tuple[CourseDue, ...]:
+    """The courses with cards due now, the most due first, then by name for a stable order
+    (§32.131). Every course with any is listed: a student studies a handful at once, and each
+    is a row "Up next" leads to that course's review from."""
+    due = await cards.due_by_course(session, user_id, now=now)
+    courses = await _courses(session, set(due))
+    return tuple(
+        sorted(
+            (
+                CourseDue(course=courses[course_id], due=count)
+                for course_id, count in due.items()
+                if course_id in courses and count > 0
+            ),
+            key=lambda entry: (-entry.due, entry.course.name(arabic=False), entry.course.id),
+        )
     )
 
 
@@ -439,6 +505,7 @@ __all__ = [
     "STALENESS_BOUND",
     "STUDY_DAYS",
     "UPCOMING_DEADLINES",
+    "CourseDue",
     "Dashboard",
     "DeadlineCard",
     "DueCards",
