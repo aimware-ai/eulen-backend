@@ -1187,7 +1187,7 @@ async def read_course_position(
     request: Request, principal: PrincipalDep, course_id: uuid.UUID
 ) -> CoursePositionResponse:
     """The student's own Library file, filed under the course, that they were reading most
-    recently and have not finished (`reading.in_course`, §32.131). `404` where
+    recently and have not finished (`reading.in_course`, §32.132). `404` where
     `GET /v1/courses/{id}` answers one: an id the catalogue does not hold, or someone Courses are
     not for."""
     async with runtime_of(request).database.session() as session:

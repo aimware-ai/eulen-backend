@@ -28,7 +28,7 @@ from eulen.data.redis import Claims
 from eulen.inference.client import InferenceError
 from eulen.services import skills as skill_library
 from eulen.workspace import card_generation
-from eulen.workspace.models import CardAttempt, CardSetAttempt, CardSetKind
+from eulen.workspace.models import CardAttempt, CardSetAttempt, CardSetKind, Document
 from eulen.workspace.runtime import WorkspaceRuntime
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.agent.conftest import (
@@ -1017,12 +1017,10 @@ def _long_document(paragraphs: int = 40) -> str:
     return "\n\n".join([*body, "The final fact is that omega closes the book."])
 
 
-async def _generate(
-    api_app: FastAPI, user_id: uuid.UUID, *, count: int, key: str | None = None
-) -> uuid.UUID:
+async def _generate_long(api_app: FastAPI, user_id: uuid.UUID) -> None:
     workspace = workspace_of(api_app)
     async with workspace.database.session() as session:
-        card_set = await card_generation.generate(
+        await card_generation.generate(
             workspace.database,
             session,
             metered=workspace.metered,
@@ -1031,11 +1029,9 @@ async def _generate(
             source_text=_long_document(),
             title="Cells",
             kind=CardSetKind.FLASHCARDS,
-            count=count,
+            count=5,
             language=Language.EN,
-            idempotency_key=key,
         )
-        return card_set.id
 
 
 async def test_a_long_source_is_read_to_its_end_under_one_hold(
@@ -1045,10 +1041,31 @@ async def test_a_long_source_is_read_to_its_end_under_one_hold(
     answering: Provider,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """§32.131: every section reaches a call, the last one's fact included; one action pays for
-    all of them; and a retry under the same key buys nothing."""
+    """§32.132: every section reaches a call, the last one's fact included; one action pays for
+    all of them; and a retry under the same key is handed the same set and buys nothing."""
     monkeypatch.setattr(card_generation, "_window", lambda metered, frame: 120)
-    sections = card_generation._sections(_long_document(), 120)
+    workspace = workspace_of(api_app)
+    created = await api.post(
+        "/v1/documents",
+        json={
+            "kind": "doc",
+            "title": "Cells",
+            "content": {
+                "blocks": [
+                    {"type": "paragraph", "runs": [{"text": paragraph}]}
+                    for paragraph in _long_document().split("\n\n")
+                ]
+            },
+        },
+        headers=bearer(generator),
+    )
+    async with workspace.database.session() as session:
+        document = await session.get(Document, uuid.UUID(created.json()["id"]))
+        assert document is not None
+        text = card_generation.document_text(
+            document, diagram_max_characters=workspace.diagram_max_characters
+        )
+    sections = card_generation._sections(text, 120)
     assert len(sections) > 2
     answering.say(
         "agent_task",
@@ -1067,19 +1084,28 @@ async def test_a_long_source_is_read_to_its_end_under_one_hold(
         ),
         answer(json.dumps({"title": "Cell division", "keep": [1, len(sections)]})),
     )
-    user_id = uuid.UUID((await api.get("/v1/me", headers=bearer(generator))).json()["id"])
+    request = {
+        "source": "document",
+        "source_id": created.json()["id"],
+        "kind": "flashcards",
+        "count": 2,
+    }
+    headers = {**bearer(generator), "Idempotency-Key": "long-1"}
 
-    first = await _generate(api_app, user_id, count=2, key="long-1")
+    first = await api.post("/v1/card-sets/generate", json=request, headers=headers)
+    again = await api.post("/v1/card-sets/generate", json=request, headers=headers)
 
+    assert first.is_success, first.text
+    assert again.json()["id"] == first.json()["id"]
+    assert first.json()["card_count"] == 2
     prompts = [body["messages"][-1]["content"] for body in answering.bodies("agent_task")]
     assert len(prompts) == len(sections) + 1
     for section in sections:
         assert any(section in prompt for prompt in prompts)
     assert any("omega closes the book" in prompt for prompt in prompts)
-    cards = await api.get(f"/v1/card-sets/{first}/cards", headers=bearer(generator))
-    assert len(cards.json()) == 2
 
-    async with workspace_of(api_app).database.session() as session:
+    user_id = uuid.UUID((await api.get("/v1/me", headers=bearer(generator))).json()["id"])
+    async with workspace.database.session() as session:
         entries = (
             await session.scalars(
                 select(CreditLedgerEntry).where(CreditLedgerEntry.user_id == user_id)
@@ -1100,7 +1126,7 @@ async def test_a_section_that_fails_stores_nothing_and_releases_the_whole_hold(
     user_id = uuid.UUID((await api.get("/v1/me", headers=bearer(generator))).json()["id"])
 
     with pytest.raises(InferenceError):
-        await _generate(api_app, user_id, count=5)
+        await _generate_long(api_app, user_id)
 
     assert (await api.get("/v1/card-sets", headers=bearer(generator))).json() == []
     async with workspace_of(api_app).database.session() as session:

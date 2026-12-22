@@ -138,7 +138,7 @@ class PreparationLead(StrEnum):
     """How far ahead of a one-shot deadline preparation starts (§14.1, §14.2).
 
     A `deadline_prep` task then runs again at each of 3 days and 1 day before the deadline that
-    its lead has not already reached (`tasks.PREPARATION_RUNGS`, §32.131); a `parallel_research`
+    its lead has not already reached (`tasks.PREPARATION_RUNGS`, §32.132); a `parallel_research`
     task runs once, at the lead.
 
     A whole-deadline vocabulary rather than a raw minute count, so the value a client sends
@@ -259,7 +259,7 @@ class TaskResponse(BaseModel):
     one booked was due."""
 
     upcoming_runs: tuple[datetime, ...]
-    """Every occurrence still to come, soonest first (§32.131): what is left of a one-shot
+    """Every occurrence still to come, soonest first (§32.132): what is left of a one-shot
     `deadline_prep` task's preparations, the next one alone for a recurring task, and empty for a
     task that is not active. The first is `next_run_at`, until that run has ended."""
 
