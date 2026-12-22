@@ -57,6 +57,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import get_settings
 from eulen.accounts import errors
+from eulen.accounts.handbook import Handbook
 from eulen.accounts.models import (
     CatalogueImport,
     Course,
@@ -198,7 +199,8 @@ class CatalogueProgramme(BaseModel):
 
 
 class CatalogueUniversity(BaseModel):
-    """One university: its names, how it marks, its courses and its programmes."""
+    """One university: its names, how it marks, what it publishes about being there, its courses and
+    its programmes."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -210,6 +212,7 @@ class CatalogueUniversity(BaseModel):
     country: Annotated[str, StringConstraints(pattern=r"^[A-Z]{2}$")] | None = None
     logo: Annotated[str, StringConstraints(pattern=r"^[a-z0-9-]{1,60}$")] | None = None
     grading: Grading | None = None
+    handbook: Handbook | None = None
     courses: tuple[CatalogueCourse, ...] = ()
     programmes: tuple[CatalogueProgramme, ...] = Field(min_length=1)
 
@@ -420,6 +423,7 @@ async def apply(session: AsyncSession, catalogue: Catalogue, *, now: datetime) -
         university.country = entry.country
         university.logo = entry.logo
         university.grading = _stored(entry.grading)
+        university.handbook = _stored(entry.handbook)
         if created:
             report.universities_created += 1
         else:
@@ -670,6 +674,47 @@ async def grading_of(session: AsyncSession, university_id: uuid.UUID | None) -> 
     if university is None or not university.grading:
         return None
     return Grading.model_validate(university.grading)
+
+
+async def handbook_of(session: AsyncSession, university_id: uuid.UUID | None) -> Handbook | None:
+    """What one university publishes about being there, or `None` where the catalogue has none.
+
+    Read as a column of its own: it is tens of kilobytes, and only a message about the university
+    needs it (`models.University.handbook`)."""
+    if university_id is None:
+        return None
+    held = await session.scalar(select(University.handbook).where(University.id == university_id))
+    return Handbook.model_validate(held) if held else None
+
+
+@dataclass(frozen=True, slots=True)
+class KnownUniversity:
+    """A catalogue university by everything it is called."""
+
+    id: uuid.UUID
+    label: str
+    """Its name in the person's language."""
+
+    known_by: tuple[str, ...]
+
+
+async def universities_known(session: AsyncSession, *, arabic: bool) -> tuple[KnownUniversity, ...]:
+    """Every university of the catalogue and the names it goes by, for reading a message."""
+    rows = await session.execute(
+        select(University).where(University.curated).order_by(University.canonical_name_en)
+    )
+    return tuple(
+        KnownUniversity(
+            id=row.id,
+            label=display_name(row, arabic),
+            known_by=tuple(
+                name
+                for name in (row.canonical_name_en, row.canonical_name_ar, *row.aliases)
+                if name
+            ),
+        )
+        for row in rows.scalars()
+    )
 
 
 MAX_MENTIONED: Final = 2

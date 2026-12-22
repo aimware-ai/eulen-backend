@@ -12,8 +12,8 @@ the group and participant lines, `SHARED_CLOSE` — the asker's private block an
 a turn redirected an interrupted answer (§7.9) it authors one `REDIRECTED` line.
 Everything else it places was authored elsewhere: region A by `prompt.py`, the student's
 own words by the student, what the person does and how to help them by `audience.py`, memory
-content by the memory layer, and the retrieved-passage
-block by `knowledge/passages.py`, which this module positions but does not write.
+content by the memory layer, what a university publishes by `campus.py`, and the
+retrieved-passage block by `knowledge/passages.py`, which this module positions but does not write.
 
 **Token effect:** about 30 tokens of framing per turn, plus whatever region B's contents
 cost — the profile (`audience`, about 100 tokens for a person who finished setup), up to
@@ -22,7 +22,8 @@ tokens each, so on the order of 400 tokens for a student whose store has grown t
 and near zero for a new one. A conversation about a catalogue course adds what is published of it,
 a turn the person's saved exam dates bear on adds those (at most about 150 tokens), and a message
 about an exam or marks the guidance for it, placed directly before the question
-(`audience` states both costs). A
+(`audience` states both costs). A message about their university adds what it publishes on that,
+between the passages and the guidance (`campus` states its cost). A
 grounded turn adds the passage block on top of that, which is the largest single item in
 an assembled context and is bounded by `retrieval_top_k` and by priority-4 truncation
 below. A shared thread adds about 90 tokens of framing and privacy instruction, one line
@@ -211,6 +212,23 @@ class Moment:
     at: datetime
     timezone_name: str | None = None
 
+    def local(self) -> datetime:
+        """The instant on the student's own clock, or in UTC where their zone is unknown."""
+        zone = self.zone()
+        return self.at.astimezone(zone) if zone is not None else self.at
+
+    def zone(self) -> ZoneInfo | None:
+        if self.timezone_name is None:
+            return None
+        try:
+            return ZoneInfo(self.timezone_name)
+        except (ZoneInfoNotFoundError, ValueError):
+            logger.warning(
+                "The account's timezone did not resolve; the clock line states UTC",
+                extra={"timezone_name": self.timezone_name},
+            )
+            return None
+
 
 _WEEKDAYS: Final = (
     "Monday",
@@ -264,15 +282,7 @@ def clock_message(moment: Moment) -> Message:
     naive value would be read as the host's local time, which is a fact about the server
     rather than about the student.
     """
-    zone: ZoneInfo | None = None
-    if moment.timezone_name is not None:
-        try:
-            zone = ZoneInfo(moment.timezone_name)
-        except (ZoneInfoNotFoundError, ValueError):
-            logger.warning(
-                "The account's timezone did not resolve; the clock line states UTC",
-                extra={"timezone_name": moment.timezone_name},
-            )
+    zone = moment.zone()
     local = moment.at.astimezone(zone) if zone is not None else moment.at
     named = moment.timezone_name if zone is not None else "UTC"
     return Message.user(
@@ -652,6 +662,7 @@ def assemble(
     recalled: str | None = None,
     work: str | None = None,
     guidance: str | None = None,
+    campus: str | None = None,
 ) -> Assembly:
     """Build one turn's context under §8.4's strict priority order.
 
@@ -723,6 +734,15 @@ def assemble(
         how_cost = 0
         how = None
     state.spent += how_cost
+
+    # What the university publishes on this message (`campus.told`): bounded, only on a message
+    # about it, and the one thing such a message is asking for, so reserved on the same terms.
+    published = Message.user(campus) if campus is not None else None
+    published_cost = count_message(_wire(published)) if published is not None else 0
+    if published_cost > state.remaining:
+        published_cost = 0
+        published = None
+    state.spent += published_cost
 
     # Priority 3, reserved before anything evictable competes for it. The profile is
     # never dropped; region B gives way entirely only where even the profile alone will
@@ -814,6 +834,9 @@ def assemble(
         assembled.append(earlier)
     if passages is not None:
         assembled.append(passages)
+    if published is not None:
+        # Behind the passages for their reason: it was chosen to answer this question.
+        assembled.append(published)
     if how is not None:
         # Behind the passages, which can be thousands of tokens: it says how to use them for this
         # question, so it is read with the question, as the skills folded into it are.

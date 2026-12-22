@@ -2794,6 +2794,23 @@ uv run python -m eulen.accounts.catalogue import catalogue.json           # impo
 `major_ar`, optional `major_aliases`, `faculty_en` and `faculty_ar`, and a `plan` of the courses in
 it, by code or by name, with `year` (1–7), `semester` (1–3) and `elective` where known.
 
+**The handbook** (`handbook`, optional, §8.3.2) is what the university publishes about studying
+there, for the model to answer from: `site`; `sources`, each with an `id`, `title`, `url`, the day it
+was `opened_on` and when it was `issued`; `facts`, each with a `topic`, what it `says` in one or two
+plain sentences, its `source`, the `quote` it rests on in the source's own words, and `applies_to`
+(`bachelor` or `graduate`) where it is not for all; `dates`, each with `what`, `kind`, `term`,
+`starts`, optional `ends`, `source` and `quote`; and `pages`, the official pages worth linking. The
+kinds and topics are in `eulen/accounts/handbook.py`. It is edited by hand in the bundled file, and
+rebuilding the files from the datasets keeps it.
+
+**It goes out of date, so the developers refresh it every year** (founder, 2026-12-22), when universities publish the next calendar
+(usually July to September), and whenever one changes its regulations. For each university: open its
+`sources`; replace `dates` with the new calendar's; correct any fact the page no longer says, with
+its new `quote` and `opened_on`; request every link. Write down only what the page says, and leave
+out what it does not. A person can open the University of Jordan's and Jordan University of Science
+and Technology's regulations in a browser, which refuse automated requests. Then deploy. A date that
+has passed is told as passed, so an old calendar never gives a wrong deadline as a coming one.
+
 **Run `--check` first.** It applies the file inside a transaction it then rolls back, so it
 reports exactly what the import would change. A file that contradicts itself (one code for two
 courses, one name for two universities) or what is already curated is refused, with every
