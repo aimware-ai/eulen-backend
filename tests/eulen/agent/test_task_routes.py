@@ -43,7 +43,7 @@ from eulen.chat.models import Thread
 from eulen.data.scheduling import DueWork
 from eulen.knowledge.external.firecrawl import FirecrawlClient
 from eulen.services.pagination import NEXT_CURSOR_HEADER
-from tests.conftest import StubIdentityProvider, bearer, until_waiting_on_a_lock
+from tests.conftest import StubIdentityProvider, bearer, catalogue_course, until_waiting_on_a_lock
 from tests.eulen.agent.conftest import (
     Provider,
     RecordingQueue,
@@ -334,7 +334,10 @@ async def test_a_rule_with_no_near_occurrence_is_refused_promptly_and_off_the_lo
     assert reason in json.dumps(response.json())
     if code is not None:
         assert response.json()["error"]["details"]["code"] == code
-    assert elapsed < 2.0, f"refused after {elapsed:.2f}s"
+    # The walk this guards against took over 45 s. The bound is that regression's scale, not a race
+    # with a shared runner's load, which once held even the schema's own refusal here to 2.1 s
+    # (run 50692334453); that the walk stays off the event loop is checked exactly, below.
+    assert elapsed < 10.0, f"refused after {elapsed:.2f}s"
     assert loop_thread not in walked_on
 
 
@@ -1454,3 +1457,62 @@ async def test_run_history_pages_newest_first_and_carries_typed_results(
     assert delivered["result_excerpt"] is None
     assert delivered["failure_code"] is None
     assert NEXT_CURSOR_HEADER not in second.headers
+
+
+def _prep(**overrides: Any) -> dict[str, Any]:
+    """A deadline-prep task run at once, opening a thread of its own."""
+    body: dict[str, Any] = {
+        "kind": TaskKind.DEADLINE_PREP.value,
+        "instruction": "My wave mechanics final",
+        "schedule_kind": ScheduleKind.DEADLINE.value,
+        "timezone": AMMAN,
+        "run_now": True,
+    }
+    body.update(overrides)
+    return body
+
+
+async def test_exam_preparation_for_a_course_files_the_task_and_its_thread_under_it(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    await _escape(api, identity, subscribe)
+    course = await catalogue_course(agent.database)
+
+    created = await _create(api, _prep(course_id=str(course)))
+
+    assert created.status_code == status.HTTP_200_OK, created.text
+    task = created.json()
+    assert task["course_id"] == str(course)
+    async with agent.database.session() as session:
+        thread = await session.get(Thread, uuid.UUID(task["thread_id"]))
+        assert thread is not None
+        assert thread.course_id == course
+    listed = await api.get("/v1/tasks", params={"course_id": str(course)}, headers=bearer(TOKEN))
+    assert [entry["id"] for entry in listed.json()] == [task["id"]]
+    unfiled = await _create(api, _prep())
+    assert unfiled.json()["course_id"] is None
+    listed = await api.get("/v1/tasks", params={"course_id": str(course)}, headers=bearer(TOKEN))
+    assert [entry["id"] for entry in listed.json()] == [task["id"]]
+
+
+async def test_only_exam_preparation_names_a_course_and_only_one_the_catalogue_holds(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    await _escape(api, identity, subscribe)
+    course = await catalogue_course(agent.database)
+    thread_id = await open_thread(api, TOKEN)
+
+    watching = await _create(api, _monitoring(thread_id, course_id=str(course)))
+    unknown = await _create(api, _prep(course_id=str(uuid.uuid4())))
+
+    assert watching.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert watching.json()["error"]["details"]["code"] == "course_not_allowed"
+    assert unknown.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    listed = await api.get("/v1/tasks", headers=bearer(TOKEN))
+    assert listed.json() == []

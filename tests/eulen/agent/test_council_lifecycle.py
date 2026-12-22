@@ -19,15 +19,17 @@ from sqlalchemy import select
 from config.base import AppSettings
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import Attribution, CreditLedgerEntry, LedgerLine, LedgerStatus
-from eulen.accounts.models import User
+from eulen.accounts.models import Role, User
 from eulen.agent import council, trail
 from eulen.agent.models import CouncilSession, CouncilStage, CouncilStatus, CouncilTake
 from eulen.chat.streaming import EventKind
 from eulen.data.engine import Database
+from eulen.inference import audience
 from eulen.inference.client import ProviderError
 from eulen.inference.reasoning import effort_for
 from eulen.services import skills as skill_library
 from eulen.services.models import Notification, NotificationCategory
+from tests.conftest import become
 from tests.eulen.agent.harness import Fail, Say, World, build_world
 
 TAKE = "council_take"
@@ -167,6 +169,20 @@ async def test_a_session_completes_stores_every_call_in_order_and_notifies_once(
     assert world.stream.published[-1][1].data == {"message_id": str(row.message_id)}
     # Nothing rides the student's own channel any more: the trail replaced `council_stage`.
     assert world.notifications.published == []
+
+
+async def test_every_call_is_told_who_a_private_question_is_from(world: World) -> None:
+    """The panel answers a lecturer as a lecturer (§8.3.1), and is told no name."""
+    _script(world)
+    await become(world.database, world.user.id, Role.LECTURER)
+
+    outcome = await council.execute(await _start(world), _collaborators(world))
+
+    assert outcome.status == "completed"
+    for call in (*world.client.calls(TAKE), *world.client.calls(SYNTHESIS)):
+        told = "\n".join(message.content for message in call.messages if message.content)
+        assert audience.STANCES[Role.LECTURER] in told
+        assert audience.STANCES[Role.STUDENT] not in told
 
 
 async def test_a_crash_after_commit_preserves_the_council_notice_without_duplicate_rows(

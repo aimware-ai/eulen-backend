@@ -74,7 +74,7 @@ def test_the_authorization_modules_all_exist() -> None:
 def test_no_authorization_decision_reads_a_powerless_field(path: Path, field: str) -> None:
     """§5.5 and §5.1, as a property of the code rather than of a review.
 
-    A teacher and a student are the same principal. An institutional address grants
+    A student, a lecturer and a researcher are the same principal. An institutional address grants
     nothing — there is no student-verification discount and no verified-student tier
     (§4.9.5), and pricing is flat across Idle, Plus and Pro regardless of email
     status.
@@ -85,9 +85,9 @@ def test_no_authorization_decision_reads_a_powerless_field(path: Path, field: st
     )
 
 
-def test_the_role_enum_carries_only_the_two_decided_values() -> None:
-    """§5.5's two, and no third that would be an admin tier by another name."""
-    assert {member.value for member in Role} == {"student", "teacher"}
+def test_the_role_enum_carries_only_the_three_decided_values() -> None:
+    """§5.5's three, and no fourth that would be an admin tier by another name."""
+    assert {member.value for member in Role} == {"student", "lecturer", "researcher"}
 
 
 def test_the_institutional_flag_reaches_exactly_one_destination() -> None:

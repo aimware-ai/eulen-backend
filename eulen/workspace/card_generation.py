@@ -45,7 +45,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Final, Literal
 
@@ -57,12 +57,13 @@ from eulen.accounts import errors
 from eulen.accounts.credits import refusal_error
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import Action
-from eulen.accounts.models import Language
+from eulen.accounts.models import Language, Role
 from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
 from eulen.chat import service as chat_service
 from eulen.chat.models import Message, MessageRole, Thread
 from eulen.data.engine import Database
+from eulen.inference.audience import Audience, briefed
 from eulen.inference.client import InferenceRequest
 from eulen.inference.metered import MeteredInference, request_prediction
 from eulen.inference.metered import Turn as MeteredTurn
@@ -246,9 +247,11 @@ async def generate(
     kind: CardSetKind,
     count: int,
     language: Language,
+    audience: Audience | None = None,
     idempotency_key: str | None = None,
     skills: Sequence[Skill] = (),
     request_text: str | None = None,
+    course_id: uuid.UUID | None = None,
     origin: cards.Source | None = None,
 ) -> CardSet:
     """One structured call, and the set it produced (§16.3, §18.5).
@@ -291,6 +294,7 @@ async def generate(
         count=count,
         language=language,
         levels=levels,
+        audience=audience,
         skills=selection.held,
     )
 
@@ -316,6 +320,7 @@ async def generate(
                 count=count,
                 language=language,
                 levels=levels,
+                audience=audience,
                 skills=applied,
             )
             result = await turn.parse(request, GeneratedSet)
@@ -331,6 +336,7 @@ async def generate(
                 cards=rows,
                 idempotency_key=idempotency_key,
                 source=origin,
+                course_id=course_id,
             )
     except cards.DuplicateSetError as lost:
         # **The lease lapsed and someone else wrote the set under this key.** The write raised
@@ -390,8 +396,10 @@ async def store_task_set(
     title: str,
     generated: GeneratedSet,
     skills: Sequence[str] = (),
+    course_id: uuid.UUID | None = None,
 ) -> CardSet | None:
-    """Write the set an agent task produced, tagged with the task it came from (§16.3, §14).
+    """Write the set an agent task produced, tagged with the task it came from (§16.3, §14),
+    and filed under the task's catalogue course, where it names one.
 
     **Keyed on the run, so a redelivered run cannot produce it twice.** At-least-once delivery
     (§24.3) means the same run can execute again — a worker that died between the model call and
@@ -414,6 +422,7 @@ async def store_task_set(
             skills=skills,
             cards=rows,
             idempotency_key=task_set_key(task_id, run_id),
+            course_id=course_id,
         )
     except cards.DuplicateSetError as lost:
         # **The other side of `generate`'s decision, and it is the opposite one on purpose.** A
@@ -498,6 +507,7 @@ class TaskCards:
         run_id: uuid.UUID,
         generated: GeneratedSet,
         skills: Sequence[str] = (),
+        course_id: uuid.UUID | None = None,
     ) -> None:
         await store_task_set(
             session,
@@ -507,6 +517,7 @@ class TaskCards:
             title=generated.title,
             generated=generated,
             skills=skills,
+            course_id=course_id,
         )
 
 
@@ -542,6 +553,20 @@ def rows_for(
     return rows, kind
 
 
+_FOR: Final[Mapping[Role, str]] = {
+    Role.STUDENT: "They will revise from the set themselves. ",
+    Role.LECTURER: (
+        "The set is for their students to revise from: pitch it at them, at the level of the "
+        "course the material belongs to. "
+    ),
+    Role.RESEARCHER: (
+        "The set is for keeping hold of the material: prefer its claims, methods, findings and "
+        "limits to its definitions. "
+    ),
+}
+"""Whom the cards are for, which decides what is worth asking on them (§5.5, §16.3)."""
+
+
 def _request(
     *,
     source: str,
@@ -549,6 +574,7 @@ def _request(
     count: int,
     language: Language,
     levels: ReasoningLevels,
+    audience: Audience | None = None,
     skills: Sequence[Skill] = (),
 ) -> InferenceRequest:
     """One structured call asking for a set in §16.3's shape, behind the instructions of the
@@ -562,14 +588,16 @@ def _request(
         if kind is CardSetKind.FLASHCARDS
         else "quiz cards (kind `multiple_choice` or `short_answer`)"
     )
+    role = audience.role if audience is not None else None
     return InferenceRequest(
         messages=(
             region_a(language),
             WireMessage.user(
                 skill_library.fold(
                     skills,
-                    "Build a set of study material from the passages below.\n\n"
+                    briefed(audience, "Build a set of cards from the passages below.") + "\n\n"
                     f"```\n{source}\n```\n\n"
+                    f"{_FOR[role] if role is not None else ''}"
                     f"Write at most {count} {expected}, each testing one thing the passages "
                     "actually say. Give the set a short, specific title. Ask about what matters "
                     "rather than about trivia, and never ask about something the passages do not "

@@ -18,15 +18,19 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts.models import Major, University
+from eulen.accounts.models import Major, University, User
 from eulen.accounts.reference import (
     MAX_NAME_LENGTH,
     ReferenceNameTooLongError,
     ReferenceResolver,
     display_name,
+    fold,
     normalise,
 )
 from eulen.data.engine import Database
+from eulen.knowledge.models import CorpusDocument, DocumentKind
+from eulen.knowledge.silos import UNIVERSITY_AND_MAJOR_BOOST, Silo
+from eulen.memory.models import MemoryCategory, MemoryStatus, UserMemory
 
 JUST_EN = "Jordan University of Science and Technology"
 JUST_AR = "جامعة العلوم والتكنولوجيا الأردنية"
@@ -163,6 +167,75 @@ async def test_a_curated_row_wins_over_an_uncurated_one(session: AsyncSession) -
 
     assert resolved.curated is True
     assert resolved.id != orphan.id
+
+
+# ------------------------------------------------------------------------- folding ---
+
+
+async def _student(session: AsyncSession, university: University, major: Major) -> User:
+    user = User(email="student@example.edu.jo", university_id=university.id, major_id=major.id)
+    session.add(user)
+    await session.flush()
+    return user
+
+
+async def test_folding_moves_every_reference_onto_the_curated_row(session: AsyncSession) -> None:
+    """A student who typed `JUST` before it was curated, the fact tied to it and the book scanned
+    for it all end on the curated id, so the book still ranks as their university's (§10.5)."""
+    resolver = ReferenceResolver(session)
+    typed = await resolver.resolve(University, "JUST")
+    major = await resolver.resolve(Major, "Physics")
+    student = await _student(session, typed, major)
+    fact = UserMemory(
+        user_id=student.id,
+        content="Their physics labs are on Tuesdays",
+        category=MemoryCategory.PREFERENCE,
+        status=MemoryStatus.ACTIVE,
+        university_id=typed.id,
+    )
+    book = CorpusDocument(
+        kind=DocumentKind.BOOK,
+        title="Physics I",
+        language="en",
+        university_id=typed.id,
+        major_id=major.id,
+    )
+    session.add_all([fact, book])
+    curated = await _curated(session)
+
+    moved = await fold(session)
+
+    assert moved == 3
+    for row in (student, fact, book):
+        await session.refresh(row)
+        assert row.university_id == curated.id
+    assert (student.major_id, student.context_changed_at) == (major.id, None)
+    boost = Silo(university_id=student.university_id, major_id=student.major_id).boost(
+        university_id=book.university_id, major_id=book.major_id
+    )
+    assert boost == UNIVERSITY_AND_MAJOR_BOOST
+    assert await fold(session) == 0
+
+
+async def test_folding_leaves_a_name_two_curated_rows_claim(session: AsyncSession) -> None:
+    """Which of the two it meant is not knowable, so nothing is moved on a guess."""
+    resolver = ReferenceResolver(session)
+    typed = await resolver.resolve(University, "The University")
+    student = await _student(session, typed, await resolver.resolve(Major, "Physics"))
+    for name in ("First University", "Second University"):
+        session.add(
+            University(
+                match_key=normalise(name),
+                canonical_name_en=name,
+                aliases=[typed.match_key],
+                curated=True,
+            )
+        )
+    await session.flush()
+
+    assert await fold(session) == 0
+    await session.refresh(student)
+    assert student.university_id == typed.id
 
 
 # --------------------------------------------------------- the unresolved-value path ---

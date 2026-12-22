@@ -16,6 +16,7 @@ import sys
 
 from config import get_settings
 from eulen.data.engine import Database
+from eulen.observability import configure_observability
 from eulen.security.secretbox import SecretBoxError, parse_keys
 from eulen.workspace.reference_manager import connections
 
@@ -41,7 +42,8 @@ async def run() -> int:
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO)
+    # The process's own JSON logging, so what the run reports — every field — is printed.
+    configure_observability(get_settings())
     changed = asyncio.run(run())
     logger.info("Reference-manager tokens re-sealed", extra={"connections_changed": changed})
     sys.exit(0)

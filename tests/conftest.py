@@ -47,15 +47,18 @@ from arq import ArqRedis
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from redis.asyncio import ConnectionPool
-from sqlalchemy import Connection, text
+from sqlalchemy import Connection, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from config import ENVIRONMENT_VARIABLE, Environment, load_settings
 from config.base import AppSettings
+from eulen.accounts import catalogue
 from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
 from eulen.accounts.identity import IdentityVerificationError, VerifiedIdentity
+from eulen.accounts.models import Course, Major, Programme, Role, University, User
 from eulen.accounts.pricing.catalog import CATALOG_PATH, PriceCatalog, parse
 from eulen.accounts.pricing.vendors import Vendor
+from eulen.accounts.reference import normalise
 from eulen.accounts.subscriptions import (
     BillingInterval,
     Subscription,
@@ -487,6 +490,89 @@ class StubIdentityProvider:
 def bearer(token: str) -> dict[str, str]:
     """The `Authorization` header for `token`."""
     return {"Authorization": f"Bearer {token}"}
+
+
+async def catalogue_course(
+    database: Database,
+    *,
+    name_en: str = "Wave Mechanics",
+    name_ar: str = "ميكانيكا الموجات",
+    code: str | None = "WAV 210",
+) -> uuid.UUID:
+    """One course of a made-up curated university, as `accounts.catalogue.apply` leaves it —
+    never the real catalogue, which only the founders supply. A new university per call."""
+    async with database.session() as session:
+        university = University(
+            match_key=f"northfield {uuid.uuid4().hex}",
+            canonical_name_en="Northfield University",
+            canonical_name_ar="جامعة نورثفيلد",
+            curated=True,
+        )
+        session.add(university)
+        await session.flush()
+        course = Course(
+            university_id=university.id,
+            code=code,
+            name_en=name_en,
+            name_ar=name_ar,
+            match_key=normalise(name_en),
+            search_key=catalogue.search_key(name_en, name_ar, code),
+        )
+        session.add(course)
+        await session.flush()
+        return course.id
+
+
+async def become(database: Database, user_id: uuid.UUID | str, role: Role) -> None:
+    """Make an existing account a `role`, as a finished setup leaves it but for the studies, which
+    a test that needs them picks (`picked_studies`)."""
+    async with database.session() as session:
+        user = await session.get(User, uuid.UUID(str(user_id)))
+        assert user is not None
+        user.role = role
+        user.country = "JO"
+
+
+async def picked_studies(app: FastAPI, university: str, major: str | None = None) -> dict[str, str]:
+    """A `PATCH /v1/me/profile` body picking `university` (and `major`, offered there) from the
+    catalogue, as a student picks them. Made-up curated rows, named as given and made on first use,
+    so a test that names the same university twice picks the same one."""
+    database = getattr(app.state, STATE_ATTRIBUTE).database
+    async with database.session() as session:
+        chosen = await session.scalar(
+            select(University).where(University.match_key == normalise(university))
+        )
+        if chosen is None:
+            chosen = University(
+                match_key=normalise(university),
+                canonical_name_en=university,
+                canonical_name_ar=university,
+                curated=True,
+            )
+            session.add(chosen)
+            await session.flush()
+        # The one role that needs neither, so a body may name a university without a major (§5.4).
+        body = {"country": "JO", "role": "researcher", "university_id": str(chosen.id)}
+        if major is not None:
+            offered = await session.scalar(select(Major).where(Major.match_key == normalise(major)))
+            if offered is None:
+                offered = Major(
+                    match_key=normalise(major),
+                    canonical_name_en=major,
+                    canonical_name_ar=major,
+                    curated=True,
+                )
+                session.add(offered)
+                await session.flush()
+            programme = await session.scalar(
+                select(Programme).where(
+                    Programme.university_id == chosen.id, Programme.major_id == offered.id
+                )
+            )
+            if programme is None:
+                session.add(Programme(university_id=chosen.id, major_id=offered.id))
+            body["major_id"] = str(offered.id)
+        return body
 
 
 @pytest.fixture

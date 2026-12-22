@@ -4,20 +4,24 @@
 ## Model Experience
 
 **Model-visible text:** region B's framing. This module authors `CONTEXT_OPEN`,
-`CONTEXT_CLOSE`, the `ABOUT_THE_STUDENT` and `REMEMBERED` headings, and
+`CONTEXT_CLOSE`, the `ABOUT_THEM` and `REMEMBERED` headings, and
 `COMPACTED_HISTORY` — the label a compaction summary is carried under. In a thread shared
 through a study group (§16.5.1) it also authors the conversation block — `SHARED_OPEN`,
 the group and participant lines, `SHARED_CLOSE` — the asker's private block and its
 `PRIVACY_INSTRUCTION`, and `attributed`'s `[from …]` label on each student message. Where
 a turn redirected an interrupted answer (§7.9) it authors one `REDIRECTED` line.
 Everything else it places was authored elsewhere: region A by `prompt.py`, the student's
-own words by the student, memory content by the memory layer, and the retrieved-passage
+own words by the student, what the person does and how to help them by `audience.py`, memory
+content by the memory layer, and the retrieved-passage
 block by `knowledge/passages.py`, which this module positions but does not write.
 
 **Token effect:** about 30 tokens of framing per turn, plus whatever region B's contents
-cost — a bounded profile line, up to `memory.service.STANDING_LIMIT` standing facts and up
-to `MEMORY_TOP_K` ranked ones, about 14 tokens each, so on the order of 400 tokens for a
-student whose store has grown toward its ceiling, and near zero for a new one. A
+cost — the profile (`audience`, about 100 tokens for a person who finished setup), up to
+`memory.service.STANDING_LIMIT` standing facts and up to `MEMORY_TOP_K` ranked ones, about 14
+tokens each, so on the order of 400 tokens for a student whose store has grown toward its ceiling,
+and near zero for a new one. A conversation about a catalogue course adds what is published of it,
+and a message about an exam or marks the guidance for it, placed directly before the question
+(`audience` states both costs). A
 grounded turn adds the passage block on top of that, which is the largest single item in
 an assembled context and is bounded by `retrieval_top_k` and by priority-4 truncation
 below. A shared thread adds about 90 tokens of framing and privacy instruction, one line
@@ -99,14 +103,15 @@ from typing import Any, Final
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from eulen.accounts.models import Language
+from eulen.inference.audience import Audience
 from eulen.inference.prompt import region_a
 from eulen.inference.tokens import count_message, count_messages
 from eulen.inference.wire import Attachment, Message, serialise
 
 logger = logging.getLogger(__name__)
 
-CONTEXT_OPEN: Final = "[what I know about this student]"
-CONTEXT_CLOSE: Final = "[end of what I know about this student]"
+CONTEXT_OPEN: Final = "[what I know about this person]"
+CONTEXT_CLOSE: Final = "[end of what I know about this person]"
 """Delimiters around region B (§8.2).
 
 Named rather than bare, for the reason `wire.py`'s attachment delimiters are: the model
@@ -115,7 +120,7 @@ has to be able to tell Eulen's own accumulated knowledge from the student's word
 implied by position.
 """
 
-ABOUT_THE_STUDENT: Final = "About them:"
+ABOUT_THEM: Final = "About them:"
 REMEMBERED: Final = "Things they've told me before:"
 """Headings inside region B (§8.3, §11.5).
 
@@ -435,36 +440,45 @@ class ContextTooLargeError(RuntimeError):
 class Profile:
     """The profile half of §8.3's user-specific prompt.
 
-    Every field absence-tolerant, because §5.4 makes every profile field independently
-    optional and non-blocking. A student who entered nothing produces no region B at all,
-    which is the correct output rather than a degraded one.
+    Every field absence-tolerant: an account from before setup asked for them holds none, and
+    produces no region B at all, which is the correct output rather than a degraded one.
     """
 
     display_name: str | None = None
-    role: str | None = None
-    university: str | None = None
-    major: str | None = None
+    audience: Audience = field(default_factory=Audience)
+    """What the person does and where (`inference.audience`)."""
+
     residence: str | None = None
+    course: tuple[str, ...] = ()
+    """What this conversation is about, where it is about a catalogue course
+    (`audience.course_lines`)."""
+
+    mentioned: tuple[str, ...] = ()
+    """Courses of their own the message names, each with its code (`catalogue.mentioned`)."""
+
+    grading: str | None = None
+    """How their university marks (`audience.grading_line`), on a turn about marks."""
 
     def lines(self) -> tuple[str, ...]:
-        """The profile as sentences, in a fixed order.
+        """The profile as sentences, in a fixed order: who they are, then what this turn is about.
 
-        Fixed rather than natural, because the order is part of the bytes and a stable
-        order is what lets an unchanged profile produce an unchanged region B.
+        Fixed rather than natural, because the order is part of the bytes and a stable order is
+        what lets an unchanged profile produce an unchanged region B.
         """
         stated: list[str] = []
         if self.display_name:
-            stated.append(f"Name: {self.display_name}.")
-        if self.role:
-            stated.append(f"They are a {self.role}.")
-        if self.major and self.university:
-            stated.append(f"Studying {self.major} at {self.university}.")
-        elif self.major:
-            stated.append(f"Studying {self.major}.")
-        elif self.university:
-            stated.append(f"At {self.university}.")
+            stated.append(
+                f"They want to be called {self.display_name}. Use it where a person would, not in "
+                "every answer."
+            )
+        stated.extend(self.audience.lines())
         if self.residence:
-            stated.append(f"Based in {self.residence}.")
+            stated.append(f"They are based in {self.residence}.")
+        stated.extend(self.course)
+        if self.mentioned:
+            stated.append(f"Their message names a course of theirs: {'; '.join(self.mentioned)}.")
+        if self.grading:
+            stated.append(self.grading)
         return tuple(stated)
 
 
@@ -537,7 +551,7 @@ def region_b(
 
     parts: list[str] = [CONTEXT_OPEN]
     if lines:
-        parts.append(ABOUT_THE_STUDENT)
+        parts.append(ABOUT_THEM)
         parts.extend(lines)
     if memories:
         parts.append(REMEMBERED)
@@ -574,7 +588,7 @@ def _shared(profile: Profile, situation: Situation) -> list[str]:
     unlisted = len(situation.participants) - len(listed)
     if unlisted > 0:
         parts.append(f"- and {unlisted} more")
-    parts.append("Each student message below is marked with who sent it.")
+    parts.append("Each message from them below is marked with who sent it.")
     redirected = _redirected(situation)
     if redirected is not None:
         parts.append(redirected)
@@ -631,6 +645,7 @@ def assemble(
     moment: Moment | None = None,
     recalled: str | None = None,
     work: str | None = None,
+    guidance: str | None = None,
 ) -> Assembly:
     """Build one turn's context under §8.4's strict priority order.
 
@@ -692,6 +707,16 @@ def assemble(
         instant_cost = 0
         instant = None
     state.spent += instant_cost
+
+    # What a good answer to this message is for this person (`audience.guidance`): Eulen's own
+    # framing too, under 100 tokens and only on the turns it bears on, so reserved on the same
+    # terms.
+    how = Message.user(guidance) if guidance is not None else None
+    how_cost = count_message(_wire(how)) if how is not None else 0
+    if how_cost > state.remaining:
+        how_cost = 0
+        how = None
+    state.spent += how_cost
 
     # Priority 3, reserved before anything evictable competes for it. The profile is
     # never dropped; region B gives way entirely only where even the profile alone will
@@ -783,6 +808,10 @@ def assemble(
         assembled.append(earlier)
     if passages is not None:
         assembled.append(passages)
+    if how is not None:
+        # Behind the passages, which can be thousands of tokens: it says how to use them for this
+        # question, so it is read with the question, as the skills folded into it are.
+        assembled.append(how)
     assembled.append(current)
 
     # The estimate is the running total, not a second pass over the result. Every layer above
@@ -969,7 +998,7 @@ def _digest(snapshot: Message | None) -> str:
 
 
 __all__ = [
-    "ABOUT_THE_STUDENT",
+    "ABOUT_THEM",
     "CLOCK_CLOSE",
     "CLOCK_OPEN",
     "COMPACTED_HISTORY",

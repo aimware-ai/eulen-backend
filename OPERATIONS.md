@@ -2754,6 +2754,61 @@ every one of these columns strictly, as before.
 
 ---
 
+## 8a. Loading the academic catalogue
+
+The universities, majors and courses people pick from (§5.4, §32.127, §32.128) ship with the
+backend, one file per university under `eulen/accounts/assets/catalogue/<country>/`. Nothing is
+ever typed into the tables by hand, and nothing a file does not say is filled in.
+
+**A deploy loads it by itself.** The pre-deploy command runs the migrations, then:
+
+```
+python -m eulen.accounts.catalogue sync
+```
+
+It loads the bundled catalogue where the database holds a different one, and does nothing where it
+already holds this one (`catalogue_imports` keeps the digest of what was loaded). The first load
+writes about 45,000 courses. A refused catalogue fails the pre-deploy step, so the running release
+stays up; the log line `Catalogue refused` lists every reason.
+
+**To change it**, rebuild the files from the collected datasets, review the diff, and deploy:
+
+```
+uv run --frozen python -m tools.jordan_catalogue datasets --logos <folder of logos>
+```
+
+`datasets/` is not in the repository. A university's own file can also be edited by hand; the tests
+validate every bundled file.
+
+**To load a file without a release:**
+
+```
+uv run python -m eulen.accounts.catalogue import catalogue.json --check   # validate; write nothing
+uv run python -m eulen.accounts.catalogue import catalogue.json           # import
+```
+
+**The file** is JSON: `universities`, each with `name_en` or `name_ar` or both, a two-letter
+`country`, optional `aliases`, `logo` (the client's file under `public/universities/`) and
+`grading`; its `courses`, each with a name, and where the source has them `code`, `other_codes`,
+`credit_hours`, `prerequisites` and `outline`; and its `programmes`, each with `major_en` or
+`major_ar`, optional `major_aliases`, `faculty_en` and `faculty_ar`, and a `plan` of the courses in
+it, by code or by name, with `year` (1–7), `semester` (1–3) and `elective` where known.
+
+**Run `--check` first.** It applies the file inside a transaction it then rolls back, so it
+reports exactly what the import would change. A file that contradicts itself (one code for two
+courses, one name for two universities) or what is already curated is refused, with every
+reason printed and nothing written; fix the file and run it again.
+
+**Each university in the file is replaced as a whole**, and a university the file does not
+mention is left alone. A programme it no longer lists is removed; a course it no longer lists is
+withdrawn, never deleted, so what students filed under it stays and it can be listed again.
+Every import then moves each account that typed a university or major before the catalogue
+existed onto the curated row that claims that name; the report's `references_moved` counts the
+references moved. Running the same file twice changes nothing the second time.
+
+**Rollback** is importing the previous file. A withdrawn course comes back when it is listed
+again; a removed programme comes back with its study plan.
+
 ## 9. What this backend deliberately does not do
 
 Stated so nobody looks for it during an incident.

@@ -18,9 +18,11 @@ from typing import Any
 import httpx2
 import pytest
 from fastapi import FastAPI, status
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from eulen.accounts.copy import MEMORY_FULL
+from eulen.accounts.models import University, User
+from eulen.accounts.reference import normalise
 from eulen.accounts.subscriptions import Tier
 from eulen.chat.models import Generation, GenerationStatus, Message, MessageRole
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
@@ -29,7 +31,7 @@ from eulen.data.redis import RedisConnection
 from eulen.memory import service as memory_service
 from eulen.memory.models import MAX_FACT_LENGTH, MemoryStatus, UserMemory
 from eulen.memory.runtime import MemoryRuntime
-from tests.conftest import StubIdentityProvider, bearer, until_waiting_on_a_lock
+from tests.conftest import StubIdentityProvider, bearer, picked_studies, until_waiting_on_a_lock
 from tests.eulen.chat.conftest import ANSWER, answering, failing, install
 
 TOKEN = "chat-student"
@@ -874,9 +876,24 @@ async def test_another_students_memory_is_not_reachable(
 # ------------------------------- the memory panel and the context it follows (§11.7) ---
 
 
-async def _profile(api: httpx2.AsyncClient, **fields: str) -> None:
-    response = await api.patch("/v1/me/profile", json=fields, headers=bearer(TOKEN))
+async def _profile(
+    api: httpx2.AsyncClient, app: FastAPI, university: str, major: str | None = None
+) -> None:
+    """Picks the student's university (and major) from the catalogue, as they would."""
+    body = await picked_studies(app, university, major)
+    response = await api.patch("/v1/me/profile", json=body, headers=bearer(TOKEN))
     assert response.status_code == status.HTTP_200_OK, response.text
+
+
+async def _typed_before_the_catalogue(app: FastAPI, student: uuid.UUID, university: str) -> None:
+    """The student's university as a name they typed before the catalogue existed: an uncurated
+    row with no Arabic form, which no profile edit can make any more but an older account holds."""
+    runtime = getattr(app.state, STATE_ATTRIBUTE)
+    async with runtime.database.session() as session:
+        typed = University(match_key=normalise(university), canonical_name_en=university)
+        session.add(typed)
+        await session.flush()
+        await session.execute(update(User).where(User.id == student).values(university_id=typed.id))
 
 
 async def _panel(api: httpx2.AsyncClient) -> dict[str, dict[str, Any]]:
@@ -886,11 +903,11 @@ async def _panel(api: httpx2.AsyncClient) -> dict[str, dict[str, Any]]:
 
 
 async def test_a_fact_written_for_the_students_university_is_set_aside_when_they_move(
-    api: httpx2.AsyncClient, student: uuid.UUID
+    api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
 ) -> None:
     """§11.7 from the student's side: nothing they wrote is lost or rewritten, the panel says
     which facts Eulen is not using and why, and moving back is enough to bring them back."""
-    await _profile(api, university="JUST")
+    await _profile(api, api_app, "JUST")
     created = await api.post(
         "/v1/memories",
         json={"content": "The library closes at ten", "depends_on": "university"},
@@ -902,21 +919,21 @@ async def test_a_fact_written_for_the_students_university_is_set_aside_when_they
     assert created.json()["major"] is None
     assert created.json()["applies_now"] is True
 
-    await _profile(api, university="Yarmouk University")
+    await _profile(api, api_app, "Yarmouk University")
     moved = (await _panel(api))["The library closes at ten"]
     assert moved["applies_now"] is False, "held, and not applied"
     assert moved["university"] == "JUST", "and it says what it depends on"
 
-    await _profile(api, university="JUST")
+    await _profile(api, api_app, "JUST")
     assert (await _panel(api))["The library closes at ten"]["applies_now"] is True
 
 
 async def test_the_panel_names_the_language_of_the_names_it_holds_and_nothing_else(
-    api: httpx2.AsyncClient, student: uuid.UUID
+    api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
 ) -> None:
     """A fact's words are the student's as written; the only text the panel resolves into a
-    language is the name of what a fact depends on (`Content-Language`). An uncurated name has no
-    Arabic form, so even an Arabic reader is given, and told, English."""
+    language is the name of what a fact depends on (`Content-Language`). A name typed before the
+    catalogue has no Arabic form, so even an Arabic reader is given, and told, English."""
     plain = await api.post(
         "/v1/memories", json={"content": "I prefer worked examples"}, headers=bearer(TOKEN)
     )
@@ -924,7 +941,7 @@ async def test_the_panel_names_the_language_of_the_names_it_holds_and_nothing_el
     listed = await api.get("/v1/memories", headers=bearer(TOKEN))
     assert "content-language" not in listed.headers
 
-    await _profile(api, university="JUST")
+    await _typed_before_the_catalogue(api_app, student, "JUST")
     tied = await api.post(
         "/v1/memories",
         json={"content": "The library closes at ten", "depends_on": "university"},
@@ -939,24 +956,24 @@ async def test_the_panel_names_the_language_of_the_names_it_holds_and_nothing_el
 
 
 async def test_a_fact_that_depends_on_nothing_applies_wherever_the_student_is(
-    api: httpx2.AsyncClient, student: uuid.UUID
+    api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
 ) -> None:
     created = await api.post(
         "/v1/memories", json={"content": "I live in Irbid"}, headers=bearer(TOKEN)
     )
     assert created.json()["depends_on"] == "general"
 
-    await _profile(api, university="Yarmouk University", major="Physics")
+    await _profile(api, api_app, "Yarmouk University", "Physics")
 
     assert (await _panel(api))["I live in Irbid"]["applies_now"] is True
 
 
 async def test_a_students_fact_naming_where_they_study_is_tied_there_unless_they_say_otherwise(
-    api: httpx2.AsyncClient, student: uuid.UUID
+    api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
 ) -> None:
     """B6 D11: left unstated, a fact whose words name the university the student is at
     depends on it, and retires with it when they move; a stated dependency is final."""
-    await _profile(api, university="Yarmouk University")
+    await _profile(api, api_app, "Yarmouk University")
     unstated = await api.post(
         "/v1/memories",
         json={"content": "The library at Yarmouk University closes at ten"},
@@ -981,7 +998,7 @@ async def test_a_students_fact_naming_where_they_study_is_tied_there_unless_they
     assert edited.json()["depends_on"] == "general"
     assert renamed.json()["depends_on"] == "university"
 
-    await _profile(api, university="Hashemite University")
+    await _profile(api, api_app, "Hashemite University")
     panel = await _panel(api)
     assert panel["The library at Yarmouk University closes at ten"]["applies_now"] is False
     assert panel["I am in the robotics club at Yarmouk University"]["applies_now"] is False
@@ -1017,12 +1034,12 @@ async def test_a_fact_can_only_depend_on_a_word_that_exists(
 
 
 async def test_a_fact_set_aside_by_a_move_can_be_brought_back_or_re_tied(
-    api: httpx2.AsyncClient, student: uuid.UUID
+    api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
 ) -> None:
     """The student's remedy for a fact that is still true of them: say so, from the panel.
     `general` frees it from the context it was learned in; naming the university re-ties it
     to the one they are at now."""
-    await _profile(api, university="JUST")
+    await _profile(api, api_app, "JUST")
     freed = await api.post(
         "/v1/memories",
         json={"content": "I study best at night", "depends_on": "university"},
@@ -1033,7 +1050,7 @@ async def test_a_fact_set_aside_by_a_move_can_be_brought_back_or_re_tied(
         json={"content": "Office hours are on Sundays", "depends_on": "university"},
         headers=bearer(TOKEN),
     )
-    await _profile(api, university="Yarmouk University")
+    await _profile(api, api_app, "Yarmouk University")
     assert (await _panel(api))["I study best at night"]["applies_now"] is False
 
     brought_back = await api.patch(
@@ -1056,17 +1073,17 @@ async def test_a_fact_set_aside_by_a_move_can_be_brought_back_or_re_tied(
 
 
 async def test_a_fact_set_aside_by_a_move_can_still_be_deleted(
-    api: httpx2.AsyncClient, student: uuid.UUID
+    api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
 ) -> None:
     """§4.6: a real delete, for a fact that is not being applied as much as for one that is.
     A stored fact the student could not reach would not be theirs."""
-    await _profile(api, university="JUST")
+    await _profile(api, api_app, "JUST")
     created = await api.post(
         "/v1/memories",
         json={"content": "The library closes at ten", "depends_on": "university"},
         headers=bearer(TOKEN),
     )
-    await _profile(api, university="Yarmouk University")
+    await _profile(api, api_app, "Yarmouk University")
 
     removed = await api.delete(f"/v1/memories/{created.json()['id']}", headers=bearer(TOKEN))
 

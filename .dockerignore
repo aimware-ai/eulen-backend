@@ -14,6 +14,7 @@
 htmlcov
 out
 eval
+datasets
 
 # A developer's local secrets. Git ignores them, but a build context is the working tree, not the
 # repository: an image built from a checkout (the frontend's end-to-end stack builds one with

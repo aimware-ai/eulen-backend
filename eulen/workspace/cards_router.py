@@ -13,9 +13,10 @@ from fastapi import APIRouter, Header, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts import errors
+from eulen.accounts import catalogue, errors
 from eulen.accounts.dependencies import ConsumingPrincipalDep, PrincipalDep
 from eulen.data.base import shown, unknown_label
+from eulen.inference.audience import audience_of
 from eulen.services import pagination
 from eulen.services import skills as skill_library
 from eulen.services.skills import SkillChoice
@@ -123,6 +124,8 @@ class CardSetResponse(BaseModel):
     """The skills a generated set followed, by identifier (§15.6)."""
 
     created_at: datetime
+    course_id: uuid.UUID | None = None
+    """The catalogue course the set is filed under, or null."""
     card_count: int = 0
     due_count: int = 0
     """Cards whose schedule says they are due now."""
@@ -153,6 +156,7 @@ async def _set_responses(
                 created_by=card_set.created_by,
                 skills=tuple(card_set.skills),
                 created_at=card_set.created_at,
+                course_id=card_set.course_id,
                 card_count=status_of.card_count,
                 due_count=status_of.due_count,
                 new_count=status_of.new_count,
@@ -186,6 +190,8 @@ class CreateCardSetRequest(BaseModel):
     title: str = Field(min_length=1, max_length=300)
     kind: CardSetKind
     cards: list[CardRequest] = Field(min_length=1, max_length=500)
+    course_id: uuid.UUID | None = None
+    """The catalogue course to file the set under, or null."""
 
 
 @router.post("/card-sets", status_code=status.HTTP_201_CREATED, summary="Create a card set")
@@ -204,6 +210,7 @@ async def create_card_set(
     runtime = runtime_of(request)
     try:
         async with runtime.database.session() as session:
+            await catalogue.known_course(session, body.course_id, principal.user)
             card_set = await cards.by_idempotency_key(session, principal.user_id, idempotency_key)
             if card_set is None:
                 try:
@@ -218,6 +225,7 @@ async def create_card_set(
                             for entry in body.cards
                         ],
                         idempotency_key=idempotency_key,
+                        course_id=body.course_id,
                     )
                 except cards.DuplicateSetError as lost:
                     card_set = lost.existing
@@ -250,6 +258,9 @@ class GenerateCardsRequest(BaseModel):
     skills: SkillChoice = ()
     """Eulen's skills for this set, by identifier, at most one per category (§15.6). Eulen may
     add one for a category left free from what the set's `title` asks for."""
+
+    course_id: uuid.UUID | None = None
+    """The catalogue course to file the set under, or null."""
 
 
 @asynccontextmanager
@@ -334,6 +345,7 @@ async def generate_card_set(
                 )
                 if existing is not None:
                     return await _set_response(session, existing)
+                await catalogue.known_course(session, body.course_id, principal.user)
                 title = body.title
                 if body.source == "document":
                     document = await writer.get_document(session, principal.user_id, body.source_id)
@@ -373,9 +385,11 @@ async def generate_card_set(
                     kind=body.kind,
                     count=body.count,
                     language=principal.user.preferred_language,
+                    audience=await audience_of(session, principal.user),
                     idempotency_key=idempotency_key,
                     skills=chosen,
                     request_text=body.title,
+                    course_id=body.course_id,
                     origin=source,
                 )
                 response = await _set_response(session, card_set)
@@ -610,9 +624,11 @@ async def list_card_sets(
     cursor: pagination.CursorParameter = None,
     source_kind: CardSetSourceKind | None = None,
     source_id: uuid.UUID | None = None,
+    course_id: uuid.UUID | None = None,
 ) -> list[CardSetResponse]:
     """A page of card sets, newest first — every set, or with `source_kind` and `source_id`
-    together, only those generated from that one source. The next page, if there is one, is
+    together, only those generated from that one source; `course_id` keeps those filed under that
+    course. The next page, if there is one, is
     announced on the `Link` and `X-Next-Cursor` headers (`services/pagination.py`)."""
     if (source_kind is None) != (source_id is None):
         raise errors.invalid_scope("`source_kind` and `source_id` filter together, or not at all.")
@@ -625,6 +641,7 @@ async def list_card_sets(
             limit=limit,
             cursor=position,
             source=None if source_kind is None or source_id is None else (source_kind, source_id),
+            course_id=course_id,
         )
         responses = await _set_responses(session, page.items)
     pagination.announce(request, response, page.next)
@@ -723,13 +740,17 @@ async def due_cards(
     request: Request,
     principal: PrincipalDep,
     limit: Annotated[int, Query(ge=1, le=MAX_DUE_QUEUE)] = 50,
+    course_id: uuid.UUID | None = None,
 ) -> DueQueueResponse:
-    """The cards due now across all of the student's sets, interleaved so consecutive cards come
-    from different sets where there is a choice (`cards.due_queue`), with the total due."""
+    """The cards due now across all of the student's sets — or the sets filed under `course_id` —
+    interleaved so consecutive cards come from different sets where there is a choice
+    (`cards.due_queue`), soonest due first, with the total due among them."""
     runtime = runtime_of(request)
     now = datetime.now(UTC)
     async with runtime.database.session() as session:
-        queue, total = await cards.due_queue(session, principal.user_id, limit=limit, now=now)
+        queue, total = await cards.due_queue(
+            session, principal.user_id, limit=limit, now=now, course_id=course_id
+        )
         session.expunge_all()
     return DueQueueResponse(
         cards=tuple(
@@ -784,6 +805,28 @@ async def review_due_cards(
     return CrossSetReviewResponse(
         attempts=tuple(_attempt_response(attempt, results) for attempt, results in recorded)
     )
+
+
+class CardSetUpdate(BaseModel):
+    """`PATCH /v1/card-sets/{id}`: which course the set is filed under."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    course_id: uuid.UUID | None
+    """The catalogue course, or `null` to file it under none."""
+
+
+@router.patch("/card-sets/{card_set_id}", summary="File a card set under a course")
+async def update_card_set(
+    request: Request, principal: PrincipalDep, card_set_id: uuid.UUID, body: CardSetUpdate
+) -> CardSetResponse:
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        await catalogue.known_course(session, body.course_id, principal.user)
+        card_set = await cards.update_set(
+            session, principal.user_id, card_set_id, course_id=body.course_id
+        )
+        return await _set_response(session, card_set)
 
 
 @router.delete(

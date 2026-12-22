@@ -19,7 +19,7 @@ from sqlalchemy import inspect, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts import errors
+from eulen.accounts import catalogue, errors
 from eulen.accounts.credits import refusal_error
 from eulen.accounts.dependencies import (
     ConsumingPrincipalDep,
@@ -164,6 +164,8 @@ class LibraryItemResponse(BaseModel):
     title: str
     tags: tuple[str, ...]
     note: str | None = None
+    course_id: uuid.UUID | None = None
+    """The catalogue course the student filed the item under, or null."""
     created_at: datetime
     ingest_status: str | None = None
     error_reason: str | None = None
@@ -206,6 +208,7 @@ def _response(
         title=item.title,
         tags=tuple(item.tags),
         note=item.note,
+        course_id=item.course_id,
         created_at=item.created_at,
         ingest_status=item.ingest_status.value if item.ingest_status is not None else None,
         error_reason=item.error_reason,
@@ -259,6 +262,7 @@ async def list_library_items(
     query: Annotated[str | None, Query(max_length=MAX_QUERY_CHARACTERS)] = None,
     tag: Annotated[str | None, Query(max_length=MAX_TAG_CHARACTERS)] = None,
     kind: Annotated[list[LibraryItemKind] | None, Query()] = None,
+    course_id: uuid.UUID | None = None,
     limit: pagination.Limit = pagination.DEFAULT_PAGE_SIZE,
     cursor: pagination.CursorParameter = None,
 ) -> list[LibraryItemResponse]:
@@ -266,8 +270,9 @@ async def list_library_items(
     the `Link` and `X-Next-Cursor` headers (`services/pagination.py`).
 
     `query` finds items whose title, note or any tag contains it, ignoring case; `tag` keeps
-    items carrying exactly that tag; `kind`, repeatable, keeps items of those kinds. All three
-    narrow together."""
+    items carrying exactly that tag; `kind`, repeatable, keeps items of those kinds; `course_id`
+    keeps items filed under that course, which is a course page's list. All of them narrow
+    together."""
     position = pagination.parse(cursor)
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
@@ -277,6 +282,7 @@ async def list_library_items(
             query=query,
             tag=tag,
             kinds=kind or (),
+            course_id=course_id,
             limit=limit,
             cursor=position,
         )
@@ -376,6 +382,8 @@ class UploadRequest(BaseModel):
     bytes: int = Field(gt=0)
     sha256: str = Field(pattern=_DIGEST_PATTERN)
     tags: tuple[Tag, ...] = Field(default=(), max_length=MAX_TAGS)
+    course_id: uuid.UUID | None = None
+    """The catalogue course the file is uploaded into — a course page's upload — or null."""
 
 
 @router.post(
@@ -411,6 +419,7 @@ async def create_upload(
     digest = body.sha256.casefold()
     retrying: uuid.UUID | None = None
     async with runtime.database.session() as session:
+        await catalogue.known_course(session, body.course_id, principal.user)
         # Serialised here as well as at the insert, so two simultaneous requests for one file
         # cannot both find a removed item and both restore it, and so the answer a client gets is
         # decided by the order the locks were taken rather than by the order the reads ran.
@@ -470,6 +479,7 @@ async def create_upload(
                     kind=LibraryItemKind.UPLOAD,
                     title=body.filename.strip()[:MAX_TITLE_CHARACTERS] or "Untitled upload",
                     tags=list(body.tags),
+                    course_id=body.course_id,
                     mime=entry.mime,
                     bytes=body.bytes,
                     sha256=digest,
@@ -705,6 +715,9 @@ class LibraryItemUpdate(BaseModel):
     tags: tuple[Tag, ...] | None = Field(default=None, max_length=MAX_TAGS)
     title: Title | None = None
     note: Note | None = None
+    course_id: uuid.UUID | None = None
+    """The catalogue course to file the item under; `null` takes it out of any, and an absent
+    field leaves it where it is."""
 
 
 @router.patch("/library/items/{item_id}", summary="Edit a Library item's title, tags or note")
@@ -713,6 +726,9 @@ async def update_library_item(
 ) -> LibraryItemResponse:
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
+        moving = "course_id" in body.model_fields_set
+        if moving:
+            await catalogue.known_course(session, body.course_id, principal.user)
         item = await library.update(
             session,
             principal.user_id,
@@ -720,6 +736,7 @@ async def update_library_item(
             tags=body.tags,
             title=body.title,
             note=body.note if "note" in body.model_fields_set else library.UNCHANGED,
+            course_id=body.course_id if moving else library.UNCHANGED,
         )
         details = await _detailed(session, item)
         session.expunge_all()

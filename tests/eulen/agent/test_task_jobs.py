@@ -30,6 +30,7 @@ from fastapi import FastAPI, status
 from sqlalchemy import select, update
 
 from eulen.accounts.buckets import BucketEngine
+from eulen.accounts.catalogue import CourseContext
 from eulen.accounts.credits import Admission, CreditService, Refusal
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import (
@@ -40,7 +41,7 @@ from eulen.accounts.metering import (
     LedgerLine,
     LedgerStatus,
 )
-from eulen.accounts.models import Language, User
+from eulen.accounts.models import Course, Language, Role, User
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.agent import deep_research, monitoring, recovery, runs, tasks
@@ -62,6 +63,7 @@ from eulen.chat import service as chat_service
 from eulen.chat.models import Message, MessageCitation, MessageRole
 from eulen.data.redis import RedisConnection
 from eulen.data.scheduling import DueWork
+from eulen.inference import audience
 from eulen.inference.client import (
     CostCeilingReachedError,
     FreeAllowanceSpentError,
@@ -82,7 +84,14 @@ from eulen.services.models import Notification, NotificationCategory
 from eulen.worker import queue_of
 from eulen.workspace.card_generation import TaskCards
 from eulen.workspace.models import CardSet, CardSetCreator, CardSetKind
-from tests.conftest import StubIdentityProvider, bearer, catalog_pricing, unreachable_broker
+from tests.conftest import (
+    StubIdentityProvider,
+    bearer,
+    become,
+    catalog_pricing,
+    catalogue_course,
+    unreachable_broker,
+)
 from tests.eulen.agent.conftest import (
     Provider,
     RecordingQueue,
@@ -1136,6 +1145,30 @@ def test_a_prep_framing_without_a_deadline_is_the_clock_alone() -> None:
     assert tasks.DEADLINE_CLOSE not in framing
 
 
+def test_a_prep_framing_for_a_course_names_it_between_eulens_delimiters() -> None:
+    """The course is the catalogue's fact, not the student's words, so it is framed as the
+    deadline is, after it; a task for no course has no such block."""
+    course = CourseContext(
+        id=uuid.uuid4(),
+        university_id=uuid.uuid4(),
+        label="Physics 1 (PHY 101), JUST",
+        terms="Physics 1 فيزياء 1 PHY 101",
+    )
+    framing = tasks._prep_framing(
+        at=datetime(2027, 3, 27, 12, 0, tzinfo=UTC),
+        deadline_at=None,
+        timezone_name="Asia/Amman",
+        course=course,
+    )
+
+    assert framing.splitlines()[-4:] == [
+        "",
+        tasks.COURSE_OPEN,
+        "Physics 1 (PHY 101), JUST.",
+        tasks.COURSE_CLOSE,
+    ]
+
+
 def test_a_task_zone_that_does_not_resolve_states_utc_in_both_lines() -> None:
     """§14.2: `scheduling.resolve_zone` refuses such a name, a prompt must not.
 
@@ -1291,8 +1324,9 @@ async def test_a_deadline_prep_without_a_deadline_sends_the_clock_and_no_deadlin
 ) -> None:
     """A recurring deadline-prep task has no date to count to, and none is invented.
 
-    The prompt is otherwise the one it always was — the instruction's own opening text
-    intact — with the run's instant added after it and no deadline line at all.
+    The prompt is otherwise the one any prep run sends — the instruction's own opening text
+    intact, assuming no role of someone who has named none — with the run's instant added after
+    it and no deadline line at all.
     """
     await _student(api, identity, subscribe)
     task_id, _ = await _task(
@@ -1312,7 +1346,7 @@ async def test_a_deadline_prep_without_a_deadline_sends_the_clock_and_no_deadlin
     assert tasks.DEADLINE_CLOSE not in content
     assert CLOCK_OPEN in content
     assert (
-        "The student is preparing for: my statistics final. Build the next increment of study "
+        "This is being prepared for: my statistics final. Build the next increment of material "
         in content
     )
 
@@ -1433,7 +1467,7 @@ async def test_a_tasks_skill_prefaces_its_writing_exactly_as_a_turns_does(
     # After the retrieved material, which is data, and ahead of the task's own words.
     assert content.startswith("[material retrieved for this turn")
     assert f"\n\n{APA}\n\n" in content
-    assert content.index(APA) < content.index("The student is preparing for")
+    assert content.index(APA) < content.index("This is being prepared for")
     assert len(writing["messages"]) == 2
     assert "tools" not in writing
     assert cards["messages"][-2]["content"].startswith(f"{APA}\n\n")
@@ -1468,6 +1502,75 @@ async def test_a_deadline_preps_search_asks_for_the_subject_not_the_skills_instr
     writing, cards = provider.bodies(AGENT_TASK)
     assert f"{APA}\n\n" in writing["messages"][-1]["content"]
     assert f"{APA}\n\n" in cards["messages"][-2]["content"]
+
+
+async def test_exam_preparation_for_a_course_is_told_retrieved_and_filed_for_it(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The run names the course between Eulen's delimiters, searches the student's files filed
+    under it and the books of its university with its names added to the search, and files the
+    cards it makes under it."""
+    user_id = await _student(api, identity, subscribe)
+    course = await catalogue_course(agent.database)
+    task_id, _ = await _task(api, **_deadline_prep(course_id=str(course)))
+    provider.say(AGENT_TASK, answer("A revision sheet."), CARDS)
+    asked: list[Any] = []
+
+    async def descend(registry: object, *, request: Any, **_: object) -> retrieval.Grounding:
+        asked.append(request)
+        return retrieval.Grounding(passages=())
+
+    monkeypatch.setattr(retrieval, "descend", descend)
+
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+
+    writing = provider.bodies(AGENT_TASK)[0]["messages"][-1]["content"]
+    assert (
+        f"{tasks.COURSE_OPEN}\nWave Mechanics (WAV 210), Northfield University.\n"
+        f"{tasks.COURSE_CLOSE}"
+    ) in writing
+    [request] = asked
+    assert request.scope.course_id == course
+    assert request.hint == "Wave Mechanics ميكانيكا الموجات WAV 210"
+    async with agent.database.session() as session:
+        university = await session.scalar(select(Course.university_id).where(Course.id == course))
+        [card_set] = (
+            (await session.execute(select(CardSet).where(CardSet.user_id == user_id)))
+            .scalars()
+            .all()
+        )
+    assert request.university_id == university
+    assert card_set.course_id == course
+
+
+async def test_a_lecturers_preparation_writes_for_the_class_and_makes_no_cards(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """A lecturer's run is asked for a paper or a plan they can use, and never for cards to
+    revise from (§5.5, §14.1): one writing call, and nothing in their sets."""
+    user_id = await _student(api, identity, subscribe)
+    await become(agent.database, user_id, Role.LECTURER)
+    task_id, _ = await _task(api, **_deadline_prep())
+    provider.say(AGENT_TASK, answer("Section A, 20 marks."))
+
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+
+    [writing] = provider.bodies(AGENT_TASK)
+    asked = json.dumps(writing["messages"], ensure_ascii=False)
+    assert "They are preparing to teach, set or mark:" in asked
+    assert audience.STANCES[Role.LECTURER] in asked
+    async with agent.database.session() as session:
+        made = await session.execute(select(CardSet.id).where(CardSet.user_id == user_id))
+    assert made.first() is None
 
 
 async def test_a_run_picks_a_skill_for_a_free_category_and_its_result_records_it(
@@ -2371,7 +2474,7 @@ async def test_a_redelivered_deadline_prep_run_does_not_store_a_second_set(
     set_requests = [
         body
         for body in provider.bodies(AGENT_TASK)
-        if "Build a set of study material" in json.dumps(body["messages"])
+        if "Build a set of cards from the passages below." in json.dumps(body["messages"])
     ]
     assert len(set_requests) == 1
 

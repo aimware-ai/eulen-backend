@@ -20,7 +20,9 @@ skills redesign (§32.112) added the 274 of the skill choice, which is what lets
 skill without a call of its own, and which a turn that already has a skill in every category
 does not pay. The 2026-11-16 removal of the dialect request, which nothing read (§22.2), took
 21 tokens out of the instruction and the `detected_dialect` field out of the response schema;
-both shrink every router call, so the holds measured before it still cover it. Output is a
+both shrink every router call, so the holds measured before it still cover it. The 2026-12-21
+removal of the course-specific question, which only the retired profile nudge read, took 29 more
+and one response field. Output is a
 few hundred tokens: a median of 387 across the router calls recorded before the revision, plus
 a short list of identifiers when a skill applies. **This is
 the highest-volume model call in the product** — it runs on every turn — so the number
@@ -99,7 +101,7 @@ CACHE_ROLE: Final = "router"
 """The key segment §4.4's cache role is subdivided by. `eulen:cache:router:<digest>`."""
 
 ROUTING_INSTRUCTION: Final = (
-    "Classify the student's most recent message. Do not answer it.\n\n"
+    "Classify the person's most recent message. Do not answer it.\n\n"
     "Decide first whether it needs material retrieved from sources. It does whenever it asks "
     "about a subject — a concept, fact, theory, method, event, study or topic — however short "
     "or casually phrased, and even when you could answer it from what you already know: "
@@ -110,10 +112,9 @@ ROUTING_INSTRUCTION: Final = (
     "no new subject; or study planning and encouragement. A message that does both needs "
     "retrieval, and so does one you are unsure about.\n\n"
     "If it does need retrieval, name the sources worth consulting from the list above, "
-    "most promising first, and leave out the ones that plainly do not fit. Say whether "
-    "the question is about a specific course the student is taking, as opposed to a "
-    "general academic or factual question. If the message names a topic narrow enough to "
-    "search for, give it as a short scope hint in the student's own words.\n\n"
+    "most promising first, and leave out the ones that plainly do not fit. If the message "
+    "names a topic narrow enough to search for, give it as a short scope hint in the person's "
+    "own words.\n\n"
     "Report the language the message is written in as a two-letter code.\n\n"
     "Finally, if the message names something worth searching a research index for, give the "
     "terms an English-language academic index would use: up to six concept terms in "
@@ -168,9 +169,9 @@ SOURCE_MENU_HEADING: Final = "Sources available for this question:"
 
 SOURCE_DESCRIPTIONS: Final[dict[SourceKind, str]] = {
     SourceKind.BOOK_LIBRARY: (
-        "textbooks and course material from the student's university and subject"
+        "textbooks and course material from the person's university and subject"
     ),
-    SourceKind.PERSONAL_MATERIAL: "files and saved items the student uploaded themselves",
+    SourceKind.PERSONAL_MATERIAL: "files and saved items the person uploaded themselves",
     SourceKind.ACADEMIC: "peer-reviewed papers, preprints and open-access journals",
     SourceKind.PAPER_PASSAGES: "specific passages inside academic papers, for a precise question",
     SourceKind.WEB_SEARCH: (
@@ -233,15 +234,6 @@ class RoutingDecision(BaseModel):
     Used to sharpen the lexical arm on a turn whose full text is mostly preamble. Never
     used to *replace* the turn: a hint is a second query, not a substitute for the first,
     and a student's own phrasing is what the vector arm was embedded against.
-    """
-
-    is_course_specific: bool = False
-    """Whether this is a question about a course the student is taking (§10.2, §5.4).
-
-    §10.2: this is "the single fact that lets the client decide whether to resurface the
-    onboarding nudge". A student asking course questions with no university on file is
-    exactly who the nudge is for; a student asking general questions is not, and nudging
-    them would be the blocking onboarding §4.6.2 rules out arriving as a suggestion.
     """
 
     deep_research_score: float = Field(default=0.0, ge=0.0, le=1.0)

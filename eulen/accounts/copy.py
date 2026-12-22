@@ -194,7 +194,9 @@ def language_from_accept(header: str | None) -> Language:
     """Best-effort language for a caller with no account yet.
 
     Used only where there is no `users.preferred_language` to read — an unauthenticated
-    rejection, or a request whose account this backend has just declined to create.
+    rejection, a request whose account this backend has just declined to create, or the request
+    that creates one whose sign-up named no language (an OAuth sign-up,
+    `dependencies._provision`).
     Quality values are deliberately not parsed: the choice is between two languages, and
     the first `ar` tag anywhere in the header is a better signal than a weighting
     algorithm nobody can verify against a real browser's output.

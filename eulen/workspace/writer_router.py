@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from eulen.accounts import errors
 from eulen.accounts.dependencies import ConsumingPrincipalDep, PrincipalDep
 from eulen.accounts.entitlements import WriterAccess
+from eulen.inference.audience import audience_of
 from eulen.services import pagination
 from eulen.services import skills as skill_library
 from eulen.services.skills import SkillChoice
@@ -308,6 +309,7 @@ async def draft_into_document(
                 document_id=document_id,
                 instruction=body.instruction,
                 language=principal.user.preferred_language,
+                audience=await audience_of(session, principal.user),
                 diagram_max_characters=runtime.diagram_max_characters,
                 max_content_bytes=runtime.document_content_max_bytes,
                 target=body.target,
@@ -429,6 +431,7 @@ async def propose_change(
                 document_id=document_id,
                 instruction=body.instruction,
                 language=principal.user.preferred_language,
+                audience=await audience_of(session, principal.user),
                 diagram_max_characters=runtime.diagram_max_characters,
                 max_content_bytes=runtime.document_content_max_bytes,
                 target=body.target,

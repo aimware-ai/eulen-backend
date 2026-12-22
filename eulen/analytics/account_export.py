@@ -327,6 +327,14 @@ OUT_OF_SCOPE: Final[dict[str, str]] = {
     ),
     "universities": "Reference data: the institution lookup, with no account in it.",
     "majors": "Reference data: the field-of-study lookup, with no account in it.",
+    "programmes": "Reference data: which university offers which major, with no account in it.",
+    "courses": (
+        "Reference data: the course catalogue, with no account in it. Which course each of the "
+        "account's files, card sets, conversations and tasks belongs to is in those rows' own "
+        "`course_id`."
+    ),
+    "programme_courses": "Reference data: each programme's study plan, with no account in it.",
+    "catalogue_imports": "Which release of the course catalogue is loaded, with no account in it.",
     "institutions": (
         "Reference data: the institutional customer, which is not the subject. A seat the "
         "account *holds* is exported (`institution_seats`)."

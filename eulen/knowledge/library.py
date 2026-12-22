@@ -38,7 +38,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Final
 
-from sqlalchemy import ColumnElement, or_, select
+from sqlalchemy import ColumnElement, column, or_, select, table
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.credits import CreditService
@@ -251,8 +251,12 @@ class CorpusSource:
 
         async with self._database.session() as session:
             documents = await resolve_scope(
-                session, request.scope, user_id=_as_uuid(request.user_id)
+                session, request.scope, user_id=_as_uuid(request.user_id), owned=self._owned
             )
+            if documents == ():
+                # A course with nothing of the student's filed under it: their own rung has
+                # nothing to read, which is `empty`, and nothing to query for.
+                return (), False
             # A scope that names documents also admits this rung's saved kinds — a saved source
             # nobody owns, for the student's own rung — and an unscoped turn never does.
             kinds, _ = self._retrieval_scope(documents)
@@ -498,7 +502,7 @@ def _as_uuid(value: object) -> uuid.UUID | None:
 
 
 async def resolve_scope(
-    session: AsyncSession, scope: object, *, user_id: uuid.UUID | None
+    session: AsyncSession, scope: object, *, user_id: uuid.UUID | None, owned: bool = False
 ) -> tuple[uuid.UUID, ...] | None:
     """§10.6's explicit scope, as the document ids it names, or `None` for automatic.
 
@@ -513,13 +517,47 @@ async def resolve_scope(
     (what a bookmark's `bookmarked_document_id` is) still works, and a stranger's item id
     resolves to a document `ranking.eligible` then refuses, because that is the tenant filter's
     job and not this function's.
+
+    **A course narrows only the student's own rung** (`owned`): to the documents of the Library
+    items they filed under it, which may be none. Every other rung reads a course turn as
+    automatic, ranked for the course's university (`chat.turn`).
     """
     if not isinstance(scope, Scope) or scope.is_course_context:
         return None
+    if scope.course_id is not None:
+        if not owned or user_id is None:
+            return None
+        return await _filed_under(session, scope.course_id, user_id)
     if scope.kind is not ScopeKind.LIBRARY_ITEM or user_id is None:
         return scope.ids
     standing_for = await _standing_for(session, scope.ids, user_id)
     return tuple(dict.fromkeys(standing_for.values()))
+
+
+_LIBRARY_ITEMS = table(
+    "library_items",
+    column("id"),
+    column("user_id"),
+    column("course_id"),
+    column("deleted_at"),
+    column("bookmarked_document_id"),
+)
+"""`library_items`, by name rather than by import, as `scope.py` reads it: `workspace` depends on
+`knowledge`, and the retrieval path must not invert that."""
+
+
+async def _filed_under(
+    session: AsyncSession, course_id: uuid.UUID, user_id: uuid.UUID
+) -> tuple[uuid.UUID, ...]:
+    """The documents of the student's own Library items filed under one course."""
+    found = await session.execute(
+        select(_LIBRARY_ITEMS.c.id, _LIBRARY_ITEMS.c.bookmarked_document_id).where(
+            _LIBRARY_ITEMS.c.user_id == user_id,
+            _LIBRARY_ITEMS.c.course_id == course_id,
+            _LIBRARY_ITEMS.c.deleted_at.is_(None),
+        )
+    )
+    return tuple(dict.fromkeys(row.bookmarked_document_id or row.id for row in found))
 
 
 def book_library(

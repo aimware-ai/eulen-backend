@@ -284,7 +284,6 @@ def structured_answer(name: str, behaviour: Behaviour, rng: random.Random) -> st
                 "needs_retrieval": retrieve,
                 "sources": [],
                 "scope_hint": None,
-                "is_course_specific": False,
                 "deep_research_score": 0.0,
                 "detected_language": "en",
                 "retrieval_terms": ["mitosis", "cell division"] if retrieve else [],
