@@ -75,6 +75,7 @@ KERNEL: Final = BlockManifest(
         ensure_accounts_schedules,
     ),
     prompts=(
+        "eulen/inference/audience.py",
         "eulen/inference/context.py",
         "eulen/inference/prompt.py",
         "eulen/inference/structured.py",

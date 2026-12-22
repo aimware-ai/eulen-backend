@@ -169,6 +169,8 @@ def test_the_published_plan_names_are_exactly_the_plans_eulen_sends() -> None:
     sent = {tier.value for tier in Tier}
     assert plans(shape["previous"]) == sent
     assert plans(shape["new"]) == sent
+    assert "null" in shape["previous"]
+    assert "null" not in shape["new"]
 
 
 def test_the_published_roles_are_exactly_the_roles_eulen_has() -> None:
@@ -184,8 +186,6 @@ def test_the_published_roles_are_exactly_the_roles_eulen_has() -> None:
 
     assert set(re.findall(r'"([a-z]+)"', shape["role"])) == {role.value for role in Role}
     assert "null" in shape["role"]
-    assert "null" in shape["previous"]
-    assert "null" not in shape["new"]
 
 
 async def test_a_redelivered_transition_records_once(
