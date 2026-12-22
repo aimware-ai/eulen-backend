@@ -1098,7 +1098,8 @@ async def test_a_long_source_is_read_to_its_end_under_one_hold(
     assert first.is_success, first.text
     assert again.json()["id"] == first.json()["id"]
     assert first.json()["card_count"] == 2
-    prompts = [body["messages"][-1]["content"] for body in answering.bodies("agent_task")]
+    # The last message is the answer's schema; the material is in the one before it.
+    prompts = [body["messages"][-2]["content"] for body in answering.bodies("agent_task")]
     assert len(prompts) == len(sections) + 1
     for section in sections:
         assert any(section in prompt for prompt in prompts)
