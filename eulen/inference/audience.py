@@ -4,7 +4,8 @@
 
 **Model-visible text:** one `STANCES` paragraph for the person's role; the sentence naming their
 studies (`Audience.studies`); for a turn about a catalogue course, what its university publishes
-of it (`course_lines`); how their university marks (`grading_line`); and, only where the message
+of it (`course_lines`); how their university marks (`grading_line`); the exam dates they saved
+(`exam_line`), only where the message or the conversation bears on them; and, only where the message
 is about an exam or about marks, one `GUIDANCE` paragraph. `brief` is the short form the surfaces
 that have no profile block of their own carry: the stance and the studies, and nothing else.
 
@@ -13,7 +14,8 @@ lecturer whose university the catalogue does not hold: the country, and a studen
 every chat turn of a person with a role. Guidance is 50 to 95 tokens on the turns it applies to.
 A course's outline is at most `COURSE_CHARACTERS` characters, about 350 tokens, on turns about
 that course alone. The marking scale is about 40 tokens (a letter scale about 130), on turns
-about marks alone.
+about marks alone. Exam dates are about 25 tokens each and 25 of framing, at most `MAX_EXAMS_TOLD`
+of them, so at most about 150; none for a person who saved none.
 
 **KV cache effect:** none of it is in region A or in front of the history. The stance and the
 studies change only when the profile does; the rest is chosen for the message.
@@ -28,7 +30,8 @@ not to assume of them.
 
 **Selected, never dumped.** Each fact earns its place on the turn it is on. The stance and the
 studies are always relevant. How a course is assessed matters when the conversation is about that
-course; how a university marks, when the message is about marks; what makes a good exam paper,
+course; how a university marks, when the message is about marks; when their exams are, when it is
+about an exam, about planning study or about the course one is in; what makes a good exam paper,
 when one is being written. What is never told is what the person did not ask to be known by in
 that place: another surface gets no name, residence or memory.
 
@@ -43,12 +46,14 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal
 from enum import StrEnum
 from typing import Final
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts import exams
 from eulen.accounts.catalogue import CourseContext, Grading, Outline
 from eulen.accounts.countries import BY_CODE
 from eulen.accounts.models import Language, Role, User
@@ -132,6 +137,21 @@ _WORDS: Final[Mapping[Purpose, re.Pattern[str]]] = {
         r"|اصحح\w*|سلم التصحيح|روبرك)\b"
     ),
 }
+
+_PLANNING: Final = re.compile(
+    r"\b(?:revis(?:e|ing|ion)|study(?:ing)? (?:plan|schedule|timetable)|what (?:should|do) i study"
+    r"|plan my|schedule my|prioriti[sz]e|catch up|falling behind|days? left|time left)\b"
+    r"|\b(?:[وفبلك]{0,2}(?:ال)?)(?:مراجعه|اراجع|خطه (?:دراسه|دراسيه|مراجعه)|جدول (?:دراسه|دراسي)"
+    r"|(?:شو|ماذا|ايش) ادرس|ارتب (?:وقتي|دراستي)|كم (?:يوم|باقي|بقي))\b"
+)
+"""A message about how to spend the time there is, in `normalise`d text as `_WORDS` is: what to
+study first depends on which exam is next, though it names none."""
+
+
+def plans_study(message: str) -> bool:
+    """Whether `message` asks how to spend the study time there is."""
+    return _PLANNING.search(normalise(message)) is not None
+
 
 FOLLOW_UP_CHARACTERS: Final = 80
 """A message this short that names no purpose of its own ("make them harder") is read together
@@ -314,6 +334,66 @@ def course_lines(course: CourseContext, role: Role | None, *, arabic: bool) -> t
     return tuple(kept)
 
 
+MAX_EXAMS_TOLD: Final = 5
+"""How many exams one turn is told of, the soonest."""
+
+_WEEKDAYS: Final = (
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+)
+_MONTHS: Final = (
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+)
+"""Written out rather than read from the process's locale, for `context.clock_message`'s reason."""
+
+
+def exam_line(
+    entries: Sequence[exams.SavedExam], role: Role | None, *, now: datetime, arabic: bool
+) -> str | None:
+    """The exams the person saved, each with its day and how far off it is, or `None` for none.
+
+    The days are counted here because a model counting them from two dates gets them wrong. What
+    an exam covers is said to be unknown, because a date invites a guess at the rest.
+    """
+    if not entries:
+        return None
+    whose = "Exams they are giving" if role is Role.LECTURER else "Exams they have coming up"
+    told = "; ".join(_exam(entry, now, arabic) for entry in entries[:MAX_EXAMS_TOLD])
+    return (
+        f"{whose}, on the dates they saved: {told}. What an exam covers is not known unless "
+        "they said so."
+    )
+
+
+def _exam(entry: exams.SavedExam, now: datetime, arabic: bool) -> str:
+    exam = entry.exam
+    course = entry.course_label(arabic=arabic)
+    day = exam.on_date
+    left = exams.days_left(exam, now)
+    when = {0: "today", 1: "tomorrow"}.get(left, f"in {left} days")
+    at = f" at {exam.at_time:%H:%M}" if exam.at_time is not None else ""
+    return (
+        f'"{exam.title}"{f" in {course}" if course else ""}, {_WEEKDAYS[day.weekday()]} '
+        f"{day.day} {_MONTHS[day.month - 1]} {day.year}{at} ({when})"
+    )
+
+
 def grading_line(grading: Grading, university: str) -> str:
     """How the person's university marks, from its own regulations."""
     stated: list[str] = []
@@ -360,7 +440,9 @@ __all__ = [
     "brief",
     "briefed",
     "course_lines",
+    "exam_line",
     "grading_line",
     "guidance",
+    "plans_study",
     "purposes_of",
 ]

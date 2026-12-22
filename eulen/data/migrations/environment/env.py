@@ -48,6 +48,7 @@ from eulen.accounts.metering import (
 from eulen.accounts.models import (
     CatalogueImport,
     Course,
+    Exam,
     Major,
     PictureModeration,
     ProfilePicture,
@@ -173,6 +174,7 @@ MAPPED_MODELS = (
     DocumentRevision,
     DueWork,
     EntitlementSnapshot,
+    Exam,
     Export,
     Generation,
     Institution,
