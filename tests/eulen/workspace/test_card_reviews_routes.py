@@ -24,9 +24,9 @@ from sqlalchemy import func, select, update
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.chat import service as chat_service
 from eulen.chat.models import MessageRole, Thread
-from eulen.workspace.models import CardAttempt, CardSchedule, CardSetAttempt
+from eulen.workspace.models import CardAttempt, CardSchedule, CardSet, CardSetAttempt
 from eulen.workspace.runtime import WorkspaceRuntime
-from tests.conftest import StubIdentityProvider, bearer
+from tests.conftest import StubIdentityProvider, bearer, catalogue_course
 from tests.eulen.agent.conftest import Provider, answer, signed_in_fresh
 
 Subscribe = Callable[..., Awaitable[Subscription]]
@@ -574,7 +574,37 @@ async def test_the_due_queue_is_empty_with_nothing_due(
 ) -> None:
     await _set(api, _flashcards(2))
     queue = await api.get("/v1/card-reviews/due", headers=bearer(TOKEN))
-    assert queue.json() == {"cards": [], "total_due": 0}
+    assert queue.json() == {"cards": [], "total_due": 0, "total_new": 2}
+
+
+async def test_the_queue_counts_the_cards_never_studied_of_the_students_own_sets(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    student: uuid.UUID,
+    workspace: WorkspaceRuntime,
+) -> None:
+    """Item by item what the sets' own `new_count` says, narrowed to a course as `total_due` is,
+    and never another student's."""
+    course = await catalogue_course(workspace.database)
+    studied, ids = await _set(api, _flashcards(3))
+    await _review(api, studied, [{"card_id": ids[0], "correct": True}], scope="cards")
+    filed, _ = await _set(api, _flashcards(4, prefix="Filed"), title="Filed")
+    async with workspace.database.session() as session:
+        await session.execute(
+            update(CardSet).where(CardSet.id == uuid.UUID(filed)).values(course_id=course)
+        )
+    await signed_in_fresh(api, identity, OTHER)
+    await _set(api, _flashcards(5), token=OTHER)
+
+    every = await api.get("/v1/card-reviews/due", headers=bearer(TOKEN))
+    of_course = await api.get(
+        "/v1/card-reviews/due", params={"course_id": str(course)}, headers=bearer(TOKEN)
+    )
+
+    assert every.json()["total_new"] == 6
+    assert of_course.json()["total_new"] == 4
+    listed = await api.get("/v1/card-sets", headers=bearer(TOKEN))
+    assert sum(card_set["new_count"] for card_set in listed.json()) == 6
 
 
 async def test_a_review_across_sets_writes_one_attempt_per_set_in_one_transaction(

@@ -218,6 +218,21 @@ async def by_idempotency_key(
     return found.scalars().first()
 
 
+async def task_prompts(
+    session: AsyncSession, owner_user_id: uuid.UUID, task_id: uuid.UUID, *, limit: int
+) -> tuple[str, ...]:
+    """What the cards of the sets one agent task already made ask, newest set first, at most
+    `limit` of them."""
+    found = await session.scalars(
+        select(Card.prompt)
+        .join(CardSet, CardSet.id == Card.card_set_id)
+        .where(CardSet.user_id == owner_user_id, CardSet.source_task_id == task_id)
+        .order_by(CardSet.created_at.desc(), CardSet.id, Card.order_index)
+        .limit(limit)
+    )
+    return tuple(found.all())
+
+
 async def get_set(
     session: AsyncSession, owner_user_id: uuid.UUID, card_set_id: uuid.UUID
 ) -> CardSet:
@@ -766,6 +781,25 @@ async def due_total(session: AsyncSession, owner_user_id: uuid.UUID, *, now: dat
     return int(total or 0)
 
 
+async def new_total(
+    session: AsyncSession, owner_user_id: uuid.UUID, *, course_id: uuid.UUID | None = None
+) -> int:
+    """How many cards the student has never studied, across every one of their sets or those filed
+    under `course_id`: the sum of the sets' own `new_count` (`statuses`) — a card with no schedule,
+    which its first review gives it."""
+    total = await session.scalar(
+        select(func.count(Card.id))
+        .join(CardSet, CardSet.id == Card.card_set_id)
+        .outerjoin(CardSchedule, CardSchedule.card_id == Card.id)
+        .where(
+            CardSet.user_id == owner_user_id,
+            CardSchedule.card_id.is_(None),
+            *_in_course(course_id),
+        )
+    )
+    return int(total or 0)
+
+
 async def due_by_course(
     session: AsyncSession, owner_user_id: uuid.UUID, *, now: datetime
 ) -> dict[uuid.UUID, int]:
@@ -1048,10 +1082,12 @@ __all__ = [
     "list_attempts",
     "list_cards",
     "list_sets",
+    "new_total",
     "record_attempt",
     "record_reviews",
     "scheduled_cards",
     "statuses",
+    "task_prompts",
     "to_csv",
     "verdict",
 ]

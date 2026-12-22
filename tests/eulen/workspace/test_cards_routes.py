@@ -25,12 +25,19 @@ from eulen.accounts.models import Language
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.data.redis import Claims
+from eulen.inference.client import InferenceError
 from eulen.services import skills as skill_library
 from eulen.workspace import card_generation
-from eulen.workspace.models import CardAttempt, CardSetAttempt, CardSetKind
+from eulen.workspace.models import CardAttempt, CardSetAttempt, CardSetKind, Document
 from eulen.workspace.runtime import WorkspaceRuntime
 from tests.conftest import StubIdentityProvider, bearer
-from tests.eulen.agent.conftest import Provider, answer, signed_in, signed_in_fresh
+from tests.eulen.agent.conftest import (
+    Provider,
+    answer,
+    signed_in,
+    signed_in_fresh,
+    unavailable,
+)
 from tests.eulen.workspace.conftest import workspace_of
 
 Subscribe = Callable[..., Awaitable[Subscription]]
@@ -1003,6 +1010,135 @@ async def test_a_second_winner_under_one_key_stores_nothing_and_is_charged_nothi
     # is exact. What makes the cost Eulen's is that the artifact was *discarded*, not that the
     # cost is unknown.
     assert platform[0].estimated is False
+
+
+def _long_document(paragraphs: int = 40) -> str:
+    body = [f"Paragraph {number}: the cell divides again." for number in range(paragraphs)]
+    return "\n\n".join([*body, "The final fact is that omega closes the book."])
+
+
+async def _generate_long(api_app: FastAPI, user_id: uuid.UUID) -> None:
+    workspace = workspace_of(api_app)
+    async with workspace.database.session() as session:
+        await card_generation.generate(
+            workspace.database,
+            session,
+            metered=workspace.metered,
+            subscription=await resolve_subscription(session, user_id),
+            owner_user_id=user_id,
+            source_text=_long_document(),
+            title="Cells",
+            kind=CardSetKind.FLASHCARDS,
+            count=5,
+            language=Language.EN,
+        )
+
+
+async def test_a_long_source_is_read_to_its_end_under_one_hold(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    generator: str,
+    answering: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§32.134: every section reaches a call, the last one's fact included; one action pays for
+    all of them; and a retry under the same key is handed the same set and buys nothing."""
+    monkeypatch.setattr(card_generation, "_window", lambda metered, frame: 120)
+    workspace = workspace_of(api_app)
+    created = await api.post(
+        "/v1/documents",
+        json={
+            "kind": "doc",
+            "title": "Cells",
+            "content": {
+                "blocks": [
+                    {"type": "paragraph", "runs": [{"text": paragraph}]}
+                    for paragraph in _long_document().split("\n\n")
+                ]
+            },
+        },
+        headers=bearer(generator),
+    )
+    async with workspace.database.session() as session:
+        document = await session.get(Document, uuid.UUID(created.json()["id"]))
+        assert document is not None
+        text = card_generation.document_text(
+            document, diagram_max_characters=workspace.diagram_max_characters
+        )
+    sections = card_generation._sections(text, 120)
+    assert len(sections) > 2
+    answering.say(
+        "agent_task",
+        *(
+            answer(
+                json.dumps(
+                    {
+                        "title": f"Part {number}",
+                        "cards": [
+                            {"kind": "flashcard", "prompt": f"Q{number}?", "answer": "It does."}
+                        ],
+                    }
+                )
+            )
+            for number in range(len(sections))
+        ),
+        answer(json.dumps({"title": "Cell division", "keep": [1, len(sections)]})),
+    )
+    request = {
+        "source": "document",
+        "source_id": created.json()["id"],
+        "kind": "flashcards",
+        "count": 2,
+    }
+    headers = {**bearer(generator), "Idempotency-Key": "long-1"}
+
+    first = await api.post("/v1/card-sets/generate", json=request, headers=headers)
+    again = await api.post("/v1/card-sets/generate", json=request, headers=headers)
+
+    assert first.is_success, first.text
+    assert again.json()["id"] == first.json()["id"]
+    assert first.json()["card_count"] == 2
+    # The last message is the answer's schema; the material is in the one before it.
+    prompts = [body["messages"][-2]["content"] for body in answering.bodies("agent_task")]
+    assert len(prompts) == len(sections) + 1
+    for section in sections:
+        assert any(section in prompt for prompt in prompts)
+    assert any("omega closes the book" in prompt for prompt in prompts)
+
+    user_id = uuid.UUID((await api.get("/v1/me", headers=bearer(generator))).json()["id"])
+    async with workspace.database.session() as session:
+        entries = (
+            await session.scalars(
+                select(CreditLedgerEntry).where(CreditLedgerEntry.user_id == user_id)
+            )
+        ).all()
+    assert [entry.status for entry in entries] == [LedgerStatus.SETTLED]
+
+
+async def test_a_section_that_fails_stores_nothing_and_releases_the_whole_hold(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    generator: str,
+    answering: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(card_generation, "_window", lambda metered, frame: 120)
+    answering.say("agent_task", answer(_flashcard_answer()), unavailable())
+    user_id = uuid.UUID((await api.get("/v1/me", headers=bearer(generator))).json()["id"])
+
+    with pytest.raises(InferenceError):
+        await _generate_long(api_app, user_id)
+
+    assert (await api.get("/v1/card-sets", headers=bearer(generator))).json() == []
+    async with workspace_of(api_app).database.session() as session:
+        entries = (
+            await session.scalars(
+                select(CreditLedgerEntry).where(CreditLedgerEntry.user_id == user_id)
+            )
+        ).all()
+    [entry] = entries
+    assert entry.status is LedgerStatus.RELEASED
+    assert entry.charged_credits == 0
 
 
 async def test_a_lease_that_lapses_frees_the_key_for_the_next_attempt(
