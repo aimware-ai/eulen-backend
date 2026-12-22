@@ -25,9 +25,14 @@ from eulen.chat.models import Thread
 from eulen.data.engine import Database
 from eulen.workspace.models import CardSchedule, CardScheduleState, CardSet
 from tests.conftest import StubIdentityProvider, bearer, become, catalogue_course
-from tests.eulen.retention.test_router import AMMAN, on_plan, signed_in
+from tests.eulen.agent.conftest import signed_in_fresh
+from tests.eulen.retention.test_router import AMMAN, on_plan
 
-TOKEN = "student"
+TOKEN = "course-work-student"
+"""A persona of this module's own, signed in under a subject of each test's own
+(`signed_in_fresh`): the per-principal rate limit counts in a one-minute window in Redis that
+outlives a test, and sharing `test_router`'s "student" poured this module's requests into its
+window (a 429 there)."""
 
 
 def _database(api_app: FastAPI) -> Database:
@@ -84,7 +89,7 @@ async def test_up_next_names_the_course_of_each_due_review_and_counts_as_its_que
 ) -> None:
     """Item 13: each course's number is its own review queue's `total_due`, the most due first; a
     set filed under no course counts in `cards_due` and in no course."""
-    user_id = await signed_in(api, identity)
+    user_id = await signed_in_fresh(api, identity, TOKEN)
     await on_plan(api_app, user_id, Tier.PLUS)
     database = _database(api_app)
     waves = await catalogue_course(database, name_en="Wave Mechanics", code="WAV 210")
@@ -120,7 +125,7 @@ async def test_up_next_names_the_course_of_each_due_review_and_counts_as_its_que
 async def test_nothing_due_in_any_course_is_an_empty_list(
     api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
 ) -> None:
-    user_id = await signed_in(api, identity)
+    user_id = await signed_in_fresh(api, identity, TOKEN)
     await on_plan(api_app, user_id, Tier.PLUS)
 
     body = (await api.get("/v1/dashboard", headers=bearer(TOKEN))).json()
@@ -133,7 +138,7 @@ async def test_a_deadline_names_the_course_its_preparation_is_filed_under(
 ) -> None:
     """Item 11: Max's "Coming up" names the course beside the student's own instruction, and a
     task filed under no course says so with `null`."""
-    user_id = await signed_in(api, identity)
+    user_id = await signed_in_fresh(api, identity, TOKEN)
     await on_plan(api_app, user_id, Tier.MAX)
     database = _database(api_app)
     course = await catalogue_course(database, name_en="Data Structures", code="CS 211")
@@ -169,7 +174,7 @@ async def test_courses_are_not_on_a_researchers_dashboard(
     api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
 ) -> None:
     """Courses are for students and lecturers (§5.5): a researcher's Dashboard asks for none."""
-    user_id = await signed_in(api, identity)
+    user_id = await signed_in_fresh(api, identity, TOKEN)
     await on_plan(api_app, user_id, Tier.PLUS)
     course = await catalogue_course(_database(api_app))
     await _due_set(api, api_app, user_id, title="Waves", due=1, course_id=course)
@@ -189,7 +194,7 @@ async def test_courses_worked_on_come_latest_first_and_untouched_ones_are_absent
 ) -> None:
     """Item 5: a conversation filed under a course and a card set made in one both count; an
     archived conversation does not, and a course nobody worked on is not listed."""
-    user_id = await signed_in(api, identity)
+    user_id = await signed_in_fresh(api, identity, TOKEN)
     database = _database(api_app)
     talked = await catalogue_course(database, name_en="Data Structures", code="CS 211")
     studied = await catalogue_course(database, name_en="Wave Mechanics", code="WAV 210")
@@ -228,7 +233,7 @@ async def test_courses_worked_on_come_latest_first_and_untouched_ones_are_absent
 async def test_course_activity_is_empty_before_any_work_and_closed_to_a_researcher(
     api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
 ) -> None:
-    user_id = await signed_in(api, identity)
+    user_id = await signed_in_fresh(api, identity, TOKEN)
 
     empty = await api.get("/v1/course-activity", headers=bearer(TOKEN))
     await become(_database(api_app), user_id, Role.RESEARCHER)
