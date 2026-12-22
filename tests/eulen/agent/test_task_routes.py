@@ -607,15 +607,15 @@ def _one_shot(thread_id: uuid.UUID, deadline: datetime, **overrides: Any) -> dic
     )
 
 
-async def test_a_one_shot_deadline_prepares_a_day_before_by_default(
+async def test_a_one_shot_deadline_starts_preparing_a_week_before_by_default(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
     agent: AgentRuntime,
 ) -> None:
     """§14.1 (founder, 2026-10-13): a one-shot deadline prepares *before* the deadline, not at
-    it. The default is a day, so a student who chooses nothing gets a preparation they can
-    still act on."""
+    it. A student who chooses nothing gets a week's preparation, in three runs (§32.134); the
+    other work a deadline is set for still runs once, a day before."""
     await _escape(api, identity, subscribe)
     thread_id = await open_thread(api, TOKEN)
     deadline = datetime.now(UTC) + timedelta(days=10)
@@ -624,8 +624,117 @@ async def test_a_one_shot_deadline_prepares_a_day_before_by_default(
 
     assert created.status_code == status.HTTP_200_OK, created.text
     task = created.json()
-    assert task["prepare_before_minutes"] == 1440
-    assert datetime.fromisoformat(task["next_run_at"]) == deadline - timedelta(days=1)
+    assert task["prepare_before_minutes"] == 7 * 24 * 60
+    assert datetime.fromisoformat(task["next_run_at"]) == deadline - timedelta(days=7)
+    assert _upcoming(task) == [deadline - timedelta(days=days) for days in (7, 3, 1)]
+
+    research = await _create(
+        api, {**_one_shot(thread_id, deadline), "kind": TaskKind.PARALLEL_RESEARCH.value}
+    )
+    assert research.json()["prepare_before_minutes"] == 24 * 60
+    assert _upcoming(research.json()) == [deadline - timedelta(days=1)]
+
+
+def _upcoming(task: dict[str, Any]) -> list[datetime]:
+    return [datetime.fromisoformat(instant) for instant in task["upcoming_runs"]]
+
+
+async def _mark_started(agent: AgentRuntime, task_id: str) -> None:
+    """The task's pending occurrence has begun, as `run_scheduled_task` marks one first."""
+    async with agent.database.session() as session:
+        run = await session.scalar(
+            select(TaskRun).where(
+                TaskRun.task_id == uuid.UUID(task_id), TaskRun.started_at.is_(None)
+            )
+        )
+        assert run is not None
+        run.started_at = datetime.now(UTC)
+        run.finished_at = datetime.now(UTC)
+        run.status = TaskRunStatus.SUCCEEDED
+
+
+async def test_a_late_start_runs_now_and_then_at_the_rungs_still_ahead(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    before = datetime.now(UTC)
+    deadline = before + timedelta(days=5)
+
+    task = (await _create(api, _one_shot(thread_id, deadline))).json()
+
+    now, *later = _upcoming(task)
+    assert before <= now <= datetime.now(UTC)
+    assert later == [deadline - timedelta(days=3), deadline - timedelta(days=1)]
+    [work] = await _pending(agent, uuid.UUID(task["id"]))
+    assert work.next_run_at == now
+
+
+async def test_a_resumed_preparation_repeats_no_run_that_began(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """Paused after its late start ran, it goes on from the next rung; paused before anything ran,
+    it starts at once again."""
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    deadline = datetime.now(UTC) + timedelta(days=5)
+    task_id = (await _create(api, _one_shot(thread_id, deadline))).json()["id"]
+    path = f"/v1/tasks/{task_id}"
+
+    paused = await api.patch(path, params={"action": "pause"}, headers=bearer(TOKEN))
+    assert paused.json()["upcoming_runs"] == []
+    unstarted = await api.patch(path, params={"action": "resume"}, headers=bearer(TOKEN))
+    assert _upcoming(unstarted.json())[0] <= datetime.now(UTC)
+
+    await _mark_started(agent, task_id)
+    await api.patch(path, params={"action": "pause"}, headers=bearer(TOKEN))
+    resumed = await api.patch(path, params={"action": "resume"}, headers=bearer(TOKEN))
+
+    assert _upcoming(resumed.json()) == [
+        deadline - timedelta(days=3),
+        deadline - timedelta(days=1),
+    ]
+
+
+async def test_an_edit_recounts_the_preparations_from_the_new_deadline(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    deadline = datetime.now(UTC) + timedelta(days=5)
+    task_id = (await _create(api, _one_shot(thread_id, deadline))).json()["id"]
+    await _mark_started(agent, task_id)
+
+    async def edit(to: datetime) -> dict[str, Any]:
+        edited = await api.put(
+            f"/v1/tasks/{task_id}",
+            json={
+                "instruction": "my physics final",
+                "schedule_kind": ScheduleKind.DEADLINE.value,
+                "timezone": AMMAN,
+                "deadline_at": to.isoformat(),
+            },
+            headers=bearer(TOKEN),
+        )
+        assert edited.status_code == status.HTTP_200_OK, edited.text
+        body: dict[str, Any] = edited.json()
+        return body
+
+    # Later: the rungs of the new date, and no second start.
+    later = deadline + timedelta(days=1)
+    assert _upcoming(await edit(later)) == [later - timedelta(days=3), later - timedelta(days=1)]
+    # Tomorrow, with every rung behind it: a new date to prepare for, so it is prepared for now.
+    [now] = _upcoming(await edit(datetime.now(UTC) + timedelta(hours=20)))
+    assert now <= datetime.now(UTC)
 
 
 async def test_each_lead_preset_moves_the_preparation_by_its_own_amount(
@@ -652,6 +761,8 @@ async def test_each_lead_preset_moves_the_preparation_by_its_own_amount(
         assert created.status_code == status.HTTP_200_OK, created.text
         task = created.json()
         assert task["prepare_before_minutes"] == minutes
+        rungs = [minutes, *(rung for rung in (3 * 24 * 60, 24 * 60) if rung < minutes)]
+        assert _upcoming(task) == [deadline - timedelta(minutes=rung) for rung in rungs]
         assert datetime.fromisoformat(task["next_run_at"]) == deadline - timedelta(minutes=minutes)
 
 
@@ -661,13 +772,20 @@ async def test_a_deadline_closer_than_its_lead_is_refused_by_name(
     subscribe: Subscribe,
     agent: AgentRuntime,
 ) -> None:
-    """A deadline still ahead but sooner than the lead has no future instant to prepare at, so
-    it is refused naming what to move rather than a bare "no future occurrence"."""
+    """Work that runs once has no future instant to run at when its deadline is sooner than its
+    lead, so it is refused naming what to move rather than a bare "no future occurrence".
+    Preparation starts late instead (the test of a late start, above)."""
     await _escape(api, identity, subscribe)
     thread_id = await open_thread(api, TOKEN)
     deadline = datetime.now(UTC) + timedelta(hours=2)
 
-    refused = await _create(api, _one_shot(thread_id, deadline, prepare_before="one_day"))
+    refused = await _create(
+        api,
+        {
+            **_one_shot(thread_id, deadline, prepare_before="one_day"),
+            "kind": TaskKind.PARALLEL_RESEARCH.value,
+        },
+    )
 
     assert refused.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
     assert "preparation lead" in refused.json()["error"]["details"]["reason"]

@@ -23,7 +23,13 @@ from eulen.accounts.subscriptions import Tier
 from eulen.agent.models import ScheduledTask, ScheduleKind, TaskKind, TaskStatus
 from eulen.chat.models import Thread
 from eulen.data.engine import Database
-from eulen.workspace.models import CardSchedule, CardScheduleState, CardSet
+from eulen.workspace.models import (
+    CardSchedule,
+    CardScheduleState,
+    CardSet,
+    CardSetCreator,
+    CardSetKind,
+)
 from tests.conftest import StubIdentityProvider, bearer, become, catalogue_course
 from tests.eulen.retention.test_router import AMMAN, on_plan, signed_in
 
@@ -223,6 +229,75 @@ async def test_courses_worked_on_come_latest_first_and_untouched_ones_are_absent
     assert listed.json()[0]["course"]["code"] == "CS 211"
     assert str(untouched) not in listed.text
     assert str(archived) not in listed.text
+
+
+async def test_a_task_the_student_set_for_a_course_is_work_on_it(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """§32.134: a course known only from a task is listed, at when the student last set when the
+    task runs. A cancelled task, another student's, and what a run made on its own are not work."""
+    user_id = await signed_in(api, identity)
+    other_id = await signed_in(api, identity, token="someone-else")
+    database = _database(api_app)
+    names = ("Set", "Rescheduled", "Cancelled", "Theirs", "Generated")
+    courses = {
+        name: await catalogue_course(database, name_en=name, code=f"TSK {n}")
+        for n, name in enumerate(names)
+    }
+    now = datetime.now(UTC)
+
+    def task(name: str, *, owner: uuid.UUID = user_id, **fields: Any) -> ScheduledTask:
+        values: dict[str, Any] = {
+            "status": TaskStatus.ACTIVE,
+            "created_at": now - timedelta(days=2),
+            **fields,
+        }
+        return ScheduledTask(
+            user_id=owner,
+            kind=TaskKind.DEADLINE_PREP,
+            instruction=f"Prepare me for {name}",
+            schedule_kind=ScheduleKind.DEADLINE,
+            timezone=AMMAN,
+            next_run_at=now + timedelta(days=1),
+            deadline_at=now + timedelta(days=4),
+            course_id=courses[name],
+            **values,
+        )
+
+    async with database.session() as session:
+        # It ran an hour ago, which is Eulen's work and not the student's.
+        session.add(task("Set", last_run_at=now - timedelta(hours=1)))
+        session.add(
+            task(
+                "Rescheduled",
+                status=TaskStatus.COMPLETED,
+                created_at=now - timedelta(days=9),
+                rescheduled_at=now - timedelta(days=1),
+            )
+        )
+        session.add(task("Cancelled", status=TaskStatus.CANCELLED))
+        session.add(task("Theirs", owner=other_id))
+        session.add(
+            CardSet(
+                user_id=user_id,
+                title="Made by a run",
+                kind=CardSetKind.FLASHCARDS,
+                created_by=CardSetCreator.AGENT_TASK,
+                source_task_id=uuid.uuid4(),
+                course_id=courses["Generated"],
+            )
+        )
+
+    listed = await api.get("/v1/course-activity", headers=bearer(TOKEN))
+
+    assert listed.status_code == status.HTTP_200_OK, listed.text
+    assert [
+        (row["course"]["id"], datetime.fromisoformat(row["last_activity_at"]))
+        for row in listed.json()
+    ] == [
+        (str(courses["Rescheduled"]), now - timedelta(days=1)),
+        (str(courses["Set"]), now - timedelta(days=2)),
+    ]
 
 
 async def test_course_activity_is_empty_before_any_work_and_closed_to_a_researcher(

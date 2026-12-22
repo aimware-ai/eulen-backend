@@ -1757,6 +1757,7 @@ ignore_imports = [
     "eulen.chat.** -> eulen.inference.tokens",
     "eulen.knowledge.** -> eulen.inference.tokens",
     "eulen.services.** -> eulen.inference.tokens",
+    "eulen.workspace.** -> eulen.inference.tokens",
     "eulen.agent.** -> eulen.inference.tools",
     "eulen.blocks -> eulen.inference.tools",
     "eulen.knowledge.** -> eulen.inference.visual_embedding",
