@@ -2399,15 +2399,17 @@ async def test_a_weeks_preparation_runs_three_times_each_building_on_the_last(
     ]
     assert len(settled) == 3
 
-    prompts = [body["messages"][-1]["content"] for body in provider.bodies(AGENT_TASK)]
-    first, first_cards, second, second_cards, third, _ = prompts
+    calls = [body["messages"] for body in provider.bodies(AGENT_TASK)]
+    first, second, third = (messages[-1]["content"] for messages in calls[::2])
+    # A card call's last message is the answer's schema; what it asks for is in the one before it.
+    first_cards, second_cards, _ = (messages[-2]["content"] for messages in calls[1::2])
     assert "preparation 1 of 3" in first and tasks.EARLIER_OPEN not in first
     assert "preparation 2 of 3" in second
     # What the first one gave, without the citation markers that pointed at its own passages.
     assert "Increment 1: one question" in second and "one question [1]" not in second
     assert "preparation 3 of 3" in third
     assert third.index("Increment 1") < third.index("Increment 2")
-    assert "already have cards" not in first_cards
+    assert "Build a set of cards" in first_cards and "already have cards" not in first_cards
     assert "already have cards asking these" in second_cards
 
 
@@ -2595,10 +2597,13 @@ async def test_a_deadline_preps_card_source_omits_the_citation_instruction(
     card_prompt = json.dumps(cards["messages"])
     assert json.dumps(passages.CITATION_INSTRUCTION)[1:-1] not in card_prompt
     assert json.dumps(PREP_PASSAGE)[1:-1] in card_prompt
-    # Framed as data, and each passage under its source, as the run's own call reads them.
-    assert passages.GROUNDING_OPEN in cards["messages"][-1]["content"]
-    assert passages.GROUNDING_CLOSE in cards["messages"][-1]["content"]
-    assert json.dumps("(1) ")[1:-1] in card_prompt
+    # Framed as data, and each passage under its source, as the run's own call reads them. The last
+    # message is the answer's schema; the material is in the one before it.
+    material = cards["messages"][-2]["content"]
+    framed = material[
+        material.index(passages.GROUNDING_OPEN) : material.index(passages.GROUNDING_CLOSE)
+    ]
+    assert "(1) " in framed and PREP_PASSAGE in framed
 
 
 async def test_a_redelivered_deadline_prep_run_does_not_store_a_second_set(
