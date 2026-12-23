@@ -2573,7 +2573,7 @@ Stripe integration follows the same discipline Track A applies to its own Stripe
 
 ### 19.3 Tier presentation
 
-The four plans (Idle, Plus, Pro, Max) shown together with Plus visually central, an honest daily-equivalent figure beneath the sticker price, and annual defaulted. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §10.1]** The backend's part is exposing prices, intervals and the daily-equivalent as computed values rather than hardcoded client strings, so a price change never requires a client release. They are served twice from one builder: to a signed-in student inside `GET /v1/capabilities`, and to anyone — the marketing site's pricing page — by the public `GET /v1/plans` (§32.126).
+The four plans (Idle, Plus, Pro, Max) shown together with Plus visually central, an honest daily-equivalent figure beneath the sticker price, and annual defaulted. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §10.1]** The backend's part is exposing prices, intervals and the daily-equivalent as computed values rather than hardcoded client strings, so a price change never requires a client release. Each plan also carries its monthly equivalent — a yearly price over twelve months, a monthly price as itself — so "about $X a month" is the server's figure too; both equivalents round half-up to the cent, so neither claims the plan costs less than it does, and both are unit conversions, never discounts (§32.146). They are served twice from one builder: to a signed-in student inside `GET /v1/capabilities`, and to anyone — the marketing site's pricing page — by the public `GET /v1/plans` (§32.126).
 
 ### 19.4 Upgrade triggers
 
@@ -2997,7 +2997,7 @@ A versioned REST + SSE API under `/v1`, OpenAPI-documented by FastAPI's own sche
 | Area | Routes |
 |---|---|
 | Session | `GET /v1/me` (its `institution_admin` says whether the account is an institution's designated admin, §19.6), `PATCH /v1/me/profile` (`university_id`, `major_id` from the catalogue, §5.4), `PATCH /v1/me/preferences`, `DELETE /v1/me` (soft, §4.6); `PUT /v1/me/picture` (the body is the picture), `DELETE /v1/me/picture`, `PUT /v1/me/presence` (§16.6) |
-| Capabilities | `GET /v1/plans` (public, no principal: `GET /v1/capabilities`'s plan-level half — `plans`, `default_interval`, `reasoning`, `costs`, `tiers`, `tier_limits`, `deep_research_runs_per_5d` — counted per address, `Cache-Control: public, max-age=60`, §32.126), `GET /v1/capabilities` (entitlements, caps, limits), `GET /v1/capabilities/attachments` (§7.6: accepted types, per-file caps, `max_per_message`), `GET /v1/capabilities/pictures` (§16.6), `GET /v1/capabilities/library` (§16.1: tag, note, title and query bounds, EndNote's file limits, storage allowance and use), `GET /v1/capabilities/tasks` (§14.2: `max_standing`, `standing`, `monitoring_check_credits`) |
+| Capabilities | `GET /v1/plans` (public, no principal: `GET /v1/capabilities`'s plan-level half — `plans` (each with `daily_equivalent` and `monthly_equivalent`), `default_interval`, `reasoning`, `costs`, `tiers`, `tier_limits`, `allowances` (per tier, `windows` or `free_session`: whether its `tier_limits` row is its limit — Idle's is not, §32.110), `deep_research_runs_per_5d` — counted per address, `Cache-Control: public, max-age=60`, §32.126, §32.146), `GET /v1/capabilities` (entitlements, caps, limits), `GET /v1/capabilities/attachments` (§7.6: accepted types, per-file caps, `max_per_message`), `GET /v1/capabilities/pictures` (§16.6), `GET /v1/capabilities/library` (§16.1: tag, note, title and query bounds, EndNote's file limits, storage allowance and use), `GET /v1/capabilities/tasks` (§14.2: `max_standing`, `standing`, `monitoring_check_credits`) |
 | Catalogue | `GET /v1/catalogue/universities`, `GET /v1/catalogue/universities/{id}/majors` (the profile's lists, both names), `GET /v1/courses?q=&university_id=` (search either name or the code; at most 50), `GET /v1/courses/mine` (the student's programme's study plan, by year and semester), `GET /v1/courses/{id}` (§32.127) |
 | Exam dates | `GET /v1/exams?course_id=`, `POST /v1/exams`, `PUT/DELETE /v1/exams/{id}`, `GET /v1/exams/calendar.ics?exam_id=` (one, or every one ahead, as an iCalendar file with its reminders), on every plan (§32.130) |
 | People | `GET /v1/pictures/{id}?size=96\|192\|384` (WebP, bearer-authenticated, to its owner and the people who share a live group with them), `GET /v1/presence` (snapshot), `GET /v1/presence/stream` (SSE, `Last-Event-ID`), `POST /v1/presence/activity` (§16.6) |
@@ -4884,6 +4884,18 @@ And Deep Research wrote its report from passages alone, without its plan or its 
 **Ruled out.** (a) A term of its own for added seats: the sweep, the renewal and the usage view rest on one date per institution. (b) Lowering the count, and releasing or reassigning a seat, by the decision above. (c) Keeping keys readable, so a list could be sent again: every copy of the database would then hold free plans.
 **Migration.** 0104: `institution_events.seats` and `.discount`, their checks, and two `institution_event_kind` values.
 **Governs.** §19.6, §26.2, `eulen/accounts/institutions.py`, `eulen/billing/admin.py`, `eulen/analytics/account_export.py`.
+
+### 32.146 A plan says what it costs a month, and what each tier's allowance is
+**Decision** (2026-12-21, frontend request under its authority to enhance this backend). The marketing site's plan comparison needs two facts `GET /v1/plans` did not carry, and must not work out either itself.
+
+**What was built.**
+- **`monthly_equivalent` on every plan** (`PlanResponse`), from `Price.monthly_equivalent_usd` (`eulen/billing/stripe_gateway.py`) through `PlanOffer`, exactly as `daily_equivalent` travels: a yearly price over twelve months (`MONTHS_PER_YEAR`), a monthly price as itself, rounded half-up to the cent for the daily figure's reason. $89, $179 and $359 a year are 7.42, 14.92 and 29.92 a month. A unit conversion, not a discount: what paying yearly saves is not this figure.
+- **`allowances` on `PlansResponse`** (and so on `CapabilitiesResponse`): for each tier, `windows` — its `tier_limits` row is its limit — or `free_session` — one free session per account under the lifetime dollar cap (§32.110), with windows that are not its limit. Idle is the only `free_session` tier. Before this, a client reading `tier_limits` alone would show Idle's 1,500-credit general window as an allowance larger than Plus's, which is false. `tier_limits` is unchanged and still lists Idle's windows; its description now says they are not Idle's limit.
+- **One source for which tier has the free session**: `allowance_kind` (`eulen/accounts/entitlements.py`), beside `FREE_SESSION_ACTIONS`. `permits` holds a free-session tier to the session's actions through it, and the endpoint publishes it, so the published kind and the gate cannot disagree.
+
+**Compatibility.** Additive: two new fields, nothing removed or renamed.
+
+**Governs.** §19.3, §26.2, `eulen/accounts/capabilities.py`, `eulen/accounts/entitlements.py`, `eulen/accounts/subscriptions.py` (`PlanOffer`), `eulen/billing/catalogue.py`, `eulen/billing/stripe_gateway.py`.
 
 ---
 

@@ -397,6 +397,32 @@ hold of its own (`CreditService.charge_post_turn`). Every other metered action i
 plan's."""
 
 
+class AllowanceKind(StrEnum):
+    """What a tier's usage is limited by (§18.1, §32.110).
+
+    Published per tier (`allowances` on `GET /v1/plans`), so a plan comparison never presents a
+    tier's windows as its allowance where they are not one.
+    """
+
+    WINDOWS = "windows"
+    """The tier's 5-hour and 5-day windows in both pools are its limit (§18.1, §18.2)."""
+
+    FREE_SESSION = "free_session"
+    """One free session per account (`FREE_SESSION_ACTIONS`), under a lifetime dollar cap
+    (`idle_lifetime_*`). The tier has windows too, but they are not its limit: the session is."""
+
+
+def allowance_kind(tier: Tier) -> AllowanceKind:
+    """What `tier`'s usage is limited by: Idle's one free session, every paid plan's windows
+    (founder, 2026-11-11; §32.110).
+
+    Read by `permits` below, which holds a free-session tier to the session's actions, and by
+    the capabilities endpoint, which publishes it — so what a client is told is what the gate
+    enforces.
+    """
+    return AllowanceKind.FREE_SESSION if tier is Tier.IDLE else AllowanceKind.WINDOWS
+
+
 def permits(entitlements: TierEntitlements, action: Action) -> bool:
     """Whether this tier may perform `action` at all (§5.3's deny-by-default gate).
 
@@ -408,7 +434,10 @@ def permits(entitlements: TierEntitlements, action: Action) -> bool:
     Idle may perform only what its one free session is made of (`FREE_SESSION_ACTIONS`).
     Whether that session is still unused is a usage fact, and is answered at admission.
     """
-    if entitlements.tier is Tier.IDLE and action not in FREE_SESSION_ACTIONS:
+    if (
+        allowance_kind(entitlements.tier) is AllowanceKind.FREE_SESSION
+        and action not in FREE_SESSION_ACTIONS
+    ):
         return False
     if action is Action.DEEP_RESEARCH:
         return entitlements.deep_research is not DeepResearchAccess.NONE

@@ -102,6 +102,54 @@ def test_the_daily_equivalent_never_rounds_down_into_a_cheaper_claim() -> None:
     assert price.daily_equivalent_usd == Decimal("1.01")
 
 
+# ----------------------------------------------------- the monthly equivalent ---
+
+
+@pytest.mark.parametrize(
+    ("tier", "interval", "amount", "monthly"),
+    [
+        (Tier.PLUS, BillingInterval.YEAR, "89.00", "7.42"),
+        (Tier.PRO, BillingInterval.YEAR, "179.00", "14.92"),
+        (Tier.MAX, BillingInterval.YEAR, "359.00", "29.92"),
+        (Tier.PLUS, BillingInterval.MONTH, "9.00", "9.00"),
+        (Tier.PRO, BillingInterval.MONTH, "19.00", "19.00"),
+        (Tier.MAX, BillingInterval.MONTH, "39.00", "39.00"),
+    ],
+)
+def test_every_plan_is_restated_per_month(
+    tier: Tier, interval: BillingInterval, amount: str, monthly: str
+) -> None:
+    """§19.3: "about $X a month" is the backend's figure, so no client does money arithmetic.
+    A yearly price over twelve months, rounded half-up ($89 is 7.4166… and shows as 7.42); a
+    monthly price is itself. Every configured plan price, at both intervals."""
+    assert plan_price_usd(load_settings(Environment.TEST), tier, interval) == Decimal(amount)
+    price = Price(
+        price_id=f"price_{tier}_{interval}",
+        tier=tier,
+        interval=interval,
+        amount_usd=Decimal(amount),
+        currency="USD",
+        active=True,
+        cadence=Cadence.YEAR if interval is BillingInterval.YEAR else Cadence.MONTH,
+    )
+    assert price.monthly_equivalent_usd == Decimal(monthly)
+
+
+def test_the_monthly_equivalent_never_rounds_down_into_a_cheaper_claim() -> None:
+    """Half-up, as the daily figure is: $100.14 a year is exactly 8.345 a month, which shows as
+    8.35 — never the 8.34 that rounding half to even would claim."""
+    price = Price(
+        price_id="price_plus_year",
+        tier=Tier.PLUS,
+        interval=BillingInterval.YEAR,
+        amount_usd=Decimal("100.14"),
+        currency="USD",
+        active=True,
+        cadence=Cadence.YEAR,
+    )
+    assert price.monthly_equivalent_usd == Decimal("8.35")
+
+
 # ---------------------------------------------------------------- availability ---
 
 
