@@ -133,7 +133,7 @@ again — `\textbackslash{}`'s own braces are the reason a `str.replace` chain w
 here.
 """
 
-_PAGE_SPAN: Final = re.compile(r"([^\W_]*\d[^\W_]*)-([^\W_]*\d[^\W_]*)")
+_PAGE_SPAN: Final = re.compile(r"(?<![^\W_])(?=[^\W\d_]*\d)([^\W_]+)-(?=[^\W\d_]*\d)([^\W_]+)")
 """A first and a last page: a number on both sides, which `A-12` does not have."""
 
 _KEY_SAFE_PATTERN = re.compile(r"[^A-Za-z0-9]+")

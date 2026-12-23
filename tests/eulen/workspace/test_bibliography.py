@@ -326,3 +326,14 @@ def test_a_books_page_count_is_not_where_it_starts() -> None:
 )
 def test_pages_are_kept_in_one_form(written: object, kept: str | None) -> None:
     assert page_range(written) == kept
+
+
+def test_a_long_run_of_digits_as_pages_is_exported_promptly() -> None:
+    """Pages come from a file a student uploads. A pattern that could split a run of digits in many
+    ways took a quarter of a second at 400 of them, and eight times that at 800."""
+    pages = "1" * 100_000
+    item = _library_item(kind=LibraryItemKind.REFERENCE_IMPORT)
+    citable = bibliography.citable_from(item, _record(pages=pages))
+
+    assert f"pages = {{{pages}}}" in bibliography.to_bibtex(citable)
+    assert f"SP  - {pages}" in bibliography.to_ris(citable)
