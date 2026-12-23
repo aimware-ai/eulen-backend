@@ -19,6 +19,12 @@ one: a table becomes a row of bars, and code loses the spacing that is part of w
 table's cell is a list of runs, as a list item is, so it can be cited; a formula is the TeX it
 was written as, on its own line (`MathBlock`) or within a sentence (`Run.math`).
 
+**A citation of a reference and the bibliography are written text that remember their sources.** A
+run that cites one of the person's references names it (`Run.reference`), and so does each entry of
+a `BibliographyBlock`, so changing the document's style (`DocContent.citation_style`) or a
+reference's details writes them again (`citation_styles`), while every reader of the content that
+wants words, an export among them, has them without looking anything up.
+
 **A `sheet` is a sparse cell map**, addressed by the `A1`-style reference every export
 format and every student already reads. Sparse because a spreadsheet's whole point is that
 most cells are empty, and a dense grid would make a ten-row table cost the same as a
@@ -44,6 +50,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from eulen.services import diagrams
 from eulen.services.xml_text import xml_safe
+from eulen.workspace.citation_styles import MAX_REFERENCES, CitationStyle
 from eulen.workspace.models import EditorKind
 
 MAX_CITATION_QUOTE: Final = 2_000
@@ -125,6 +132,8 @@ class Run(BaseModel):
     keeps its text: the words are the document, the address is the decoration."""
     math: bool = False
     """Whether `text` is a formula's TeX, without delimiters, rather than words."""
+    reference: uuid.UUID | None = None
+    """The Library item `text` cites, in the document's citation style, or null."""
 
 
 class HeadingBlock(BaseModel):
@@ -226,8 +235,35 @@ class MathBlock(BaseModel):
     tex: str = Field(max_length=MAX_FORMULA)
 
 
+class BibliographyEntry(BaseModel):
+    """One reference as the document's citation style writes it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    reference: uuid.UUID
+    runs: tuple[Run, ...] = Field(min_length=1, max_length=MAX_PARAGRAPH_RUNS)
+    listed: bool = False
+    """Whether the person listed it themselves, so that it stays when nothing cites it."""
+
+
+class BibliographyBlock(BaseModel):
+    """The document's list of references."""
+
+    model_config = ConfigDict(frozen=True)
+
+    type: Literal["bibliography"] = "bibliography"
+    entries: tuple[BibliographyEntry, ...] = Field(default=(), max_length=MAX_REFERENCES)
+
+
 Block = Annotated[
-    HeadingBlock | ParagraphBlock | ListBlock | DiagramBlock | TableBlock | CodeBlock | MathBlock,
+    HeadingBlock
+    | ParagraphBlock
+    | ListBlock
+    | DiagramBlock
+    | TableBlock
+    | CodeBlock
+    | MathBlock
+    | BibliographyBlock,
     Field(discriminator="type"),
 ]
 
@@ -238,6 +274,8 @@ class DocContent(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     blocks: tuple[Block, ...] = Field(max_length=MAX_DOC_BLOCKS)
+    citation_style: CitationStyle | None = None
+    """The style its references are written in, or null where it cites none."""
 
 
 class SheetCell(BaseModel):
@@ -865,6 +903,18 @@ def citations_in(content: DocContent) -> tuple[Citation, ...]:
     )
 
 
+def references_in(content: DocContent) -> frozenset[uuid.UUID]:
+    """Every reference a `doc` cites or lists."""
+    cited = {run.reference for runs in run_groups(content) for run in runs if run.reference}
+    listed = {
+        entry.reference
+        for block in content.blocks
+        if isinstance(block, BibliographyBlock)
+        for entry in block.entries
+    }
+    return frozenset(cited | listed)
+
+
 def words_of(runs: Iterable[Run]) -> str:
     """The words of `runs`, without their formulas: what a direction is read from, since a
     formula's TeX is Latin letters in every language."""
@@ -900,6 +950,8 @@ def plain_text(content: DocContent) -> str:
             lines.append(block.text)
         elif isinstance(block, MathBlock):
             lines.append(block.tex)
+        elif isinstance(block, BibliographyBlock):
+            lines.extend("".join(run.text for run in entry.runs) for entry in block.entries)
         elif isinstance(block, DiagramBlock):
             continue
     return "\n\n".join(lines)
@@ -1140,6 +1192,8 @@ def _block_line(index: int, block: Block) -> str:
         return f"{index}: code, {len(block.text)} characters"
     if isinstance(block, MathBlock):
         return f"{index}: math {block.tex[:80]!r}"
+    if isinstance(block, BibliographyBlock):
+        return f"{index}: bibliography, {len(block.entries)} entries"
     return f"{index}: diagram({block.format}), {len(block.spec)} characters"
 
 
@@ -1254,6 +1308,8 @@ __all__ = [
     "OUTLINE_LIMIT",
     "REGION_LIMIT",
     "TARGET_MODEL",
+    "BibliographyBlock",
+    "BibliographyEntry",
     "Block",
     "BlockRegion",
     "BlockTarget",
@@ -1297,6 +1353,7 @@ __all__ = [
     "outline",
     "plain_text",
     "plain_text_of",
+    "references_in",
     "region_schema",
     "region_source",
     "run_groups",

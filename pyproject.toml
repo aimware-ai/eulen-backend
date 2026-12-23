@@ -229,6 +229,12 @@ dependencies = [
     # as is the `latex2mathml` it reads TeX with (§28's standing check); its bundled STIX Two Math
     # font is SIL OFL 1.1.
     "ziamath>=0.13",
+    # A bibliography and its citations in a published style (§16.4). Typst's citation engine carries
+    # the styles and their Arabic terms; the other maintained choice, `citeproc-js`, is CPAL/AGPL,
+    # and `citeproc-py` was tried and misprints several source types. A self-contained wheel of
+    # about 60 MB: no Typst installation. Licence: Apache-2.0, and its style files CC BY-SA 3.0,
+    # which are run and never changed or passed on (§28's standing check).
+    "typst>=0.15.2",
     # Reference-manager import (§16.1, §32.53, Phase 11). `rispy` reads a `.ris` export
     # (EndNote, and any vendor's RIS interchange); BibTeX import for `.bib` uses
     # `bibtexparser`. Both are read-only here — export back to BibTeX/RIS is hand-written
@@ -1114,6 +1120,8 @@ paths = [
     # excerpts and decides how much of a thread's old text re-enters a prompt.
     "eulen/chat/recall.py",
     "eulen/chat/titles.py",
+    # Feedback on a Writer document, criterion by criterion (2026-12-23).
+    "eulen/workspace/feedback.py",
     # D7's three declarations: an agent task's monitoring digest and deadline-prep framing, the
     # Writer's drafting request and the card-generation request. Each was declared in Phase 1 and
     # measured with the request path's own tokenizer, and listed in its block's `prompts`. They join
@@ -1894,14 +1902,20 @@ ignore_imports = [
     "eulen.memory.** -> eulen.knowledge.reembed",
     "eulen.agent.** -> eulen.knowledge.retrieval",
     "eulen.chat.** -> eulen.knowledge.retrieval",
+    # A Writer draft from the student's own sources retrieves from them as a scoped chat turn
+    # does (§16.2): the descent, its runtime, the scope and the request.
+    "eulen.workspace.** -> eulen.knowledge.retrieval",
     "eulen.chat.** -> eulen.knowledge.routing",
     "eulen.agent.** -> eulen.knowledge.runtime",
     "eulen.chat.** -> eulen.knowledge.runtime",
+    "eulen.workspace.** -> eulen.knowledge.runtime",
     "eulen.agent.** -> eulen.knowledge.scope",
     "eulen.chat.** -> eulen.knowledge.scope",
+    "eulen.workspace.** -> eulen.knowledge.scope",
     "eulen.chat.** -> eulen.knowledge.silos",
     "eulen.agent.** -> eulen.knowledge.sources",
     "eulen.chat.** -> eulen.knowledge.sources",
+    "eulen.workspace.** -> eulen.knowledge.sources",
     "eulen.agent.** -> eulen.knowledge.text",
     "eulen.memory.** -> eulen.knowledge.text",
     "eulen.workspace.** -> eulen.knowledge.text",

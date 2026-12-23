@@ -46,6 +46,7 @@ from eulen.workspace.export.formulas import FormulaPicture, Formulas
 from eulen.workspace.export.metadata import EXPORT_AUTHOR
 from eulen.workspace.export.references import References, Source, collect
 from eulen.workspace.writer_content import (
+    BibliographyBlock,
     CodeBlock,
     DiagramBlock,
     DocContent,
@@ -113,6 +114,7 @@ h1, h2, h3 { margin-top: 1em; }
 .slide-notes p { margin: 0; }
 .slide-body figure.diagram { text-align: center; }
 .citation { font-size: 0.8em; vertical-align: super; }
+.bibliography p { padding-inline-start: 2em; text-indent: -2em; }
 .references { font-size: 0.9em; margin-top: 2em; border-top: 1px solid #ccc; }
 pre { font-family: "Noto Sans Mono", monospace; font-size: 0.85em; white-space: pre-wrap; }
 table { border-collapse: collapse; margin: 1em 0; width: 100%; }
@@ -178,6 +180,11 @@ def _doc_html(
         elif isinstance(block, MathBlock):
             shown = _formula_html(block.tex, formulas.get((block.tex, True)), inline=False)
             parts.append(f'<p class="formula" dir="ltr">{shown}</p>')
+        elif isinstance(block, BibliographyBlock):
+            entries = "".join(
+                _runs_html("p", entry.runs, references, formulas) for entry in block.entries
+            )
+            parts.append(f'<div class="bibliography">{entries}</div>')
         elif isinstance(block, DiagramBlock):
             rendered = diagrams.get(index)
             if rendered is not None:
@@ -261,7 +268,7 @@ def _runs_html(tag: str, runs: tuple[Run, ...], references: References, formulas
             # validates it), so this cannot carry markup — it is still escaped as an
             # attribute, because the text beside it is.
             run_html = f'<a href="{escape(run.link)}">{run_html}</a>'
-        if run.citation is not None:
+        if run.citation is not None and run.reference is None:
             run_html += f'<span class="citation">[{references.number(run.citation)}]</span>'
         spans.append(run_html)
     return f"<{tag}{_direction_attr(text)}>{''.join(spans)}</{tag}>"

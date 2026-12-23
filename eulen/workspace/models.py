@@ -558,7 +558,15 @@ class Document(Base, UserScopedMixin):
     __tablename__ = "documents"
     __table_args__ = (
         ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_documents_user_id_users"),
+        ForeignKeyConstraint(["course_id"], ["courses.id"], name="fk_documents_course_id_courses"),
         Index("ix_documents_user_id_updated_at", "user_id", "updated_at"),
+        # A course page's listing of one student's documents (`course_id`).
+        Index(
+            "ix_documents_user_id_course_id",
+            "user_id",
+            "course_id",
+            postgresql_where=sql_text(COURSE_LINKED),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -567,6 +575,10 @@ class Document(Base, UserScopedMixin):
     content: Mapped[dict[str, Any]] = mapped_column(JSONB(none_as_null=True), nullable=False)
     """The current, structured content — never HTML, never a rendered blob (§16.2,
     §32.54). Its shape is `eulen/workspace/writer_content.py`'s, keyed by `kind`."""
+
+    course_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The catalogue course the document is for, or null. One, where a file may be in several: a
+    document is written for one of them."""
 
     version: Mapped[int] = mapped_column(
         Integer, default=1, server_default=sql_text("1"), nullable=False
@@ -784,6 +796,50 @@ class DocumentEditRequest(Base, UserScopedMixin):
     def is_proposal(self) -> bool:
         """Whether this request asked for a proposal rather than a written draft."""
         return self.base_version is not None
+
+
+class DocumentFeedback(Base, UserScopedMixin):
+    """Eulen's reading of a document against a set of criteria (§16.2).
+
+    **It names the version it read and nothing else of the document's.** Feedback writes no
+    revision and proposes no change, so a document is exactly what it was before it was asked for.
+    What it says stays true of that version, which the history keeps.
+
+    Written before the model is asked, as `DocumentEditRequest` is and for the same reason: a
+    retry under its key finds it rather than paying for a second reading.
+    """
+
+    __tablename__ = "document_feedback"
+    __table_args__ = (
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_document_feedback_user_id_users"),
+        ForeignKeyConstraint(
+            ["document_id"], ["documents.id"], name="fk_document_feedback_document_id_documents"
+        ),
+        UniqueConstraint(
+            "user_id", "idempotency_key", name="uq_document_feedback_user_id_idempotency_key"
+        ),
+        Index("ix_document_feedback_document_id_created_at", "document_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    document_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    """The document's `version` when it was read."""
+    revision_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The revision that holds that version. Not a foreign key, as no reference to a revision
+    here is."""
+    instructions: Mapped[str | None] = mapped_column(default=None)
+    """The assignment's instructions or rubric as the student gave them, or null."""
+    rubric_item_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The Library item the rubric was read from, or null. Not a foreign key: the item may be
+    erased, and the feedback it shaped stays."""
+    rubric_title: Mapped[str | None] = mapped_column(default=None)
+    """That item's title when it was read."""
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True), default=None)
+    """What was said, as `feedback.Feedback` writes it; null while it is being written."""
+    compared_with_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The earlier feedback on this document this one is compared with, or null."""
+    idempotency_key: Mapped[str | None] = mapped_column(default=None)
 
 
 # --------------------------------------------------------------- Flashcards & quizzes ---
@@ -1273,6 +1329,7 @@ __all__ = [
     "Document",
     "DocumentCitation",
     "DocumentEditRequest",
+    "DocumentFeedback",
     "DocumentRevision",
     "EditRequestStatus",
     "EditorKind",

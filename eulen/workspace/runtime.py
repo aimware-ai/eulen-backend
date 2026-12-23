@@ -28,6 +28,7 @@ from eulen.knowledge.external.preprint_resolution import PreprintResolver
 from eulen.knowledge.external.works import WorkFinder
 from eulen.knowledge.ingestion.metering import UploadMetering
 from eulen.knowledge.ingestion.runtime import IngestionRuntime
+from eulen.knowledge.runtime import KnowledgeRuntime
 from eulen.security.secretbox import SecretBox, SecretBoxError, parse_keys
 from eulen.services.diagrams import PictureRenderer
 from eulen.workspace.indexing import LibraryIndexer
@@ -81,6 +82,13 @@ class WorkspaceRuntime:
     """What draws the pictures `POST /v1/diagrams/preview` answers with (§16.4.1): the
     process's one connection to the diagram browser, built and closed by the composition root,
     which hands it the browser and timeout the platform tier's settings name."""
+
+    knowledge: KnowledgeRuntime
+    """Retrieval, for a Writer draft written from sources the student names
+    (`writer_sources`)."""
+
+    embed: EmbedManyFn | None
+    """What such a draft's query is embedded with, or `None` where nothing can."""
 
     works: WorkFinder
     """What a DOI or a web address a student gives is, for a reference they add (§16.1)."""
@@ -187,8 +195,7 @@ def build_workspace_runtime(
     metering: CreditService,
     http: httpx2.AsyncClient,
     pictures: PictureRenderer,
-    works: WorkFinder,
-    preprints: PreprintResolver,
+    knowledge: KnowledgeRuntime,
 ) -> WorkspaceRuntime:
     """Assemble §16's workspace layer.
 
@@ -230,8 +237,10 @@ def build_workspace_runtime(
         http=http,
         claims=Claims(redis),
         pictures=pictures,
-        works=works,
-        preprints=preprints,
+        knowledge=knowledge,
+        embed=embed,
+        works=knowledge.works,
+        preprints=knowledge.preprints,
         english_configuration=settings.retrieval_text_search_config_en,
         arabic_configuration=settings.retrieval_text_search_config_ar,
         queue=queue,

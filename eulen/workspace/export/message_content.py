@@ -84,6 +84,7 @@ from eulen.workspace.writer_content import (
     MAX_RUN_TEXT,
     MAX_TABLE_COLUMNS,
     MAX_TABLE_ROWS,
+    BibliographyBlock,
     Block,
     Citation,
     CodeBlock,
@@ -827,6 +828,8 @@ def _block_text(block: Block) -> str:
         return block.text
     if isinstance(block, MathBlock):
         return block.tex
+    if isinstance(block, BibliographyBlock):
+        return "\n".join("".join(run.text for run in entry.runs) for entry in block.entries)
     return block.spec
 
 

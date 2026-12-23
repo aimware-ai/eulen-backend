@@ -270,6 +270,7 @@ async def list_library_items(
     tag: Annotated[str | None, Query(max_length=MAX_TAG_CHARACTERS)] = None,
     kind: Annotated[list[LibraryItemKind] | None, Query()] = None,
     course_id: uuid.UUID | None = None,
+    recordings: bool = False,
     limit: pagination.Limit = pagination.DEFAULT_PAGE_SIZE,
     cursor: pagination.CursorParameter = None,
 ) -> list[LibraryItemResponse]:
@@ -278,8 +279,8 @@ async def list_library_items(
 
     `query` finds items whose title, note or any tag contains it, ignoring case; `tag` keeps
     items carrying exactly that tag; `kind`, repeatable, keeps items of those kinds; `course_id`
-    keeps items filed under that course, which is a course page's list. All of them narrow
-    together."""
+    keeps items filed under that course, which is a course page's list; `recordings`
+    keeps recorded lectures. All of them narrow together."""
     position = pagination.parse(cursor)
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
@@ -290,6 +291,7 @@ async def list_library_items(
             tag=tag,
             kinds=kind or (),
             course_id=course_id,
+            recordings=recordings,
             limit=limit,
             cursor=position,
         )
@@ -297,6 +299,27 @@ async def list_library_items(
         session.expunge_all()
     pagination.announce(request, response, page.next)
     return [_response(item, found[item.id]) for item in page.items]
+
+
+class RemovedItem(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    id: uuid.UUID
+    kind: LibraryItemKind
+    title: str
+    deleted_at: datetime
+
+
+@router.get("/library/removed", summary="Library items that were removed and can be restored")
+async def list_removed_items(request: Request, principal: PrincipalDep) -> list[RemovedItem]:
+    """The last removed first, at most 100. `POST /library/items/{id}/restore` brings one back."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        return [
+            RemovedItem(id=item.id, kind=item.kind, title=item.title, deleted_at=item.deleted_at)
+            for item in await library.removed_items(session, principal.user_id)
+            if item.deleted_at is not None
+        ]
 
 
 class TagCount(BaseModel):

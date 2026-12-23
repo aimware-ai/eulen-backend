@@ -4,24 +4,34 @@ and slide sub-editors from Plus up (§10.2 of the blueprint).
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import datetime
-from typing import Annotated, Literal
+from typing import Annotated, Final, Literal
 
 from fastapi import APIRouter, Header, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 
-from eulen.accounts import errors
+from eulen.accounts import catalogue, errors
 from eulen.accounts.dependencies import ConsumingPrincipalDep, PrincipalDep
 from eulen.accounts.entitlements import WriterAccess
+from eulen.accounts.models import Language
 from eulen.inference.audience import audience_of
 from eulen.services import pagination
 from eulen.services import skills as skill_library
 from eulen.services.skills import SkillChoice
-from eulen.workspace import drafting, writer, writer_content
+from eulen.workspace import (
+    citation_styles,
+    drafting,
+    feedback,
+    library,
+    writer,
+    writer_content,
+)
 from eulen.workspace.models import (
     Document,
     DocumentEditRequest,
+    DocumentFeedback,
     EditorKind,
     EditRequestStatus,
     RevisionOrigin,
@@ -32,6 +42,10 @@ from eulen.workspace.writer_content import (
     ContentValidationError,
     EditTarget,
 )
+from eulen.workspace.writer_sources import MAX_SOURCES
+
+MAX_QUERY_CHARACTERS: Final = 200
+"""The longest search of the documents, as of the Library."""
 
 router = APIRouter(prefix="/v1", tags=["writer"])
 
@@ -68,6 +82,8 @@ class DocumentResponse(BaseModel):
     version: int
     """The optimistic-concurrency version, sent back on the next save as `If-Match`."""
     updated_at: datetime
+    course_id: uuid.UUID | None
+    """The course it is filed under, or null."""
 
 
 def _response(document: Document) -> DocumentResponse:
@@ -78,6 +94,7 @@ def _response(document: Document) -> DocumentResponse:
         content=document.content,
         version=document.version,
         updated_at=document.updated_at,
+        course_id=document.course_id,
     )
 
 
@@ -88,6 +105,17 @@ class DocumentSummary(BaseModel):
     kind: EditorKind
     title: str
     updated_at: datetime
+    course_id: uuid.UUID | None
+
+
+def _summary(document: Document) -> DocumentSummary:
+    return DocumentSummary(
+        id=document.id,
+        kind=document.kind,
+        title=document.title,
+        updated_at=document.updated_at,
+        course_id=document.course_id,
+    )
 
 
 @router.get("/documents", summary="List Writer documents")
@@ -95,21 +123,48 @@ async def list_documents(
     request: Request,
     response: Response,
     principal: PrincipalDep,
+    query: Annotated[str | None, Query(max_length=MAX_QUERY_CHARACTERS)] = None,
+    course_id: uuid.UUID | None = None,
     limit: pagination.Limit = pagination.DEFAULT_PAGE_SIZE,
     cursor: pagination.CursorParameter = None,
 ) -> list[DocumentSummary]:
     """A page of documents, most recently edited first. The next page, if there is one, is
-    announced on the `Link` and `X-Next-Cursor` headers (`services/pagination.py`)."""
+    announced on the `Link` and `X-Next-Cursor` headers (`services/pagination.py`).
+
+    `query` keeps documents whose title or words contain it, ignoring case; `course_id` those
+    filed under that course. Both narrow together."""
     position = pagination.parse(cursor)
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        page = await writer.list_documents(session, principal.user_id, limit=limit, cursor=position)
+        page = await writer.list_documents(
+            session,
+            principal.user_id,
+            query=query,
+            course_id=course_id,
+            limit=limit,
+            cursor=position,
+        )
         session.expunge_all()
     pagination.announce(request, response, page.next)
-    return [
-        DocumentSummary(id=doc.id, kind=doc.kind, title=doc.title, updated_at=doc.updated_at)
-        for doc in page.items
-    ]
+    return [_summary(document) for document in page.items]
+
+
+class RemovedDocument(DocumentSummary):
+    deleted_at: datetime
+
+
+@router.get("/documents/removed", summary="Documents that were deleted and can be restored")
+async def list_removed_documents(
+    request: Request, principal: PrincipalDep
+) -> list[RemovedDocument]:
+    """The last deleted first, at most 100. `POST /documents/{id}/restore` brings one back."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        return [
+            RemovedDocument(**_summary(document).model_dump(), deleted_at=document.deleted_at)
+            for document in await writer.removed_documents(session, principal.user_id)
+            if document.deleted_at is not None
+        ]
 
 
 class CreateDocumentRequest(BaseModel):
@@ -118,6 +173,8 @@ class CreateDocumentRequest(BaseModel):
     kind: EditorKind
     title: str = Field(min_length=1, max_length=writer.TITLE_MAX_CHARACTERS)
     content: dict[str, object]
+    course_id: uuid.UUID | None = None
+    """The course to file it under."""
 
 
 @router.post("/documents", status_code=status.HTTP_201_CREATED, summary="Create a Writer document")
@@ -128,6 +185,7 @@ async def create_document(
     _require_editor_entitlement(principal.entitlements.capabilities.writer, body.kind)
     try:
         async with runtime.database.session() as session:
+            await catalogue.known_course(session, body.course_id, principal.user)
             document = await writer.create_document(
                 session,
                 principal.user_id,
@@ -136,11 +194,49 @@ async def create_document(
                 content=body.content,
                 diagram_max_characters=runtime.diagram_max_characters,
                 max_content_bytes=runtime.document_content_max_bytes,
+                course_id=body.course_id,
             )
             session.expunge_all()
     except ContentTooLargeError as error:
         raise errors.context_too_large() from error
     except (ContentValidationError, writer.CitationVerificationError) as error:
+        raise errors.invalid_scope(str(error)) from error
+    return _response(document)
+
+
+class CopyDocumentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=writer.TITLE_MAX_CHARACTERS)
+
+
+@router.post(
+    "/documents/{document_id}/copy",
+    status_code=status.HTTP_201_CREATED,
+    summary="Copy a Writer document",
+)
+async def copy_document(
+    request: Request, principal: PrincipalDep, document_id: uuid.UUID, body: CopyDocumentRequest
+) -> DocumentResponse:
+    """A second document with the same content, course and citations, and a history of its own.
+    Gated by tier as creating one is."""
+    runtime = runtime_of(request)
+    try:
+        async with runtime.database.session() as session:
+            original = await writer.get_document(session, principal.user_id, document_id)
+            _require_editor_entitlement(principal.entitlements.capabilities.writer, original.kind)
+            document = await writer.copy_document(
+                session,
+                principal.user_id,
+                document_id,
+                title=body.title,
+                diagram_max_characters=runtime.diagram_max_characters,
+                max_content_bytes=runtime.document_content_max_bytes,
+            )
+            session.expunge_all()
+    except ContentTooLargeError as error:
+        raise errors.context_too_large() from error
+    except ContentValidationError as error:
         raise errors.invalid_scope(str(error)) from error
     return _response(document)
 
@@ -197,6 +293,8 @@ class UpdateDocumentRequest(BaseModel):
 
     title: str | None = Field(default=None, min_length=1, max_length=writer.TITLE_MAX_CHARACTERS)
     content: dict[str, object] | None = None
+    course_id: uuid.UUID | None = None
+    """The course to file it under; null, sent, files it under none. Left out, it stays."""
 
 
 @router.patch("/documents/{document_id}", summary="Edit a Writer document")
@@ -222,13 +320,21 @@ async def update_document(
     try:
         async with runtime.database.session() as session:
             existing = await writer.get_document(session, principal.user_id, document_id)
-            _require_editor_entitlement(principal.entitlements.capabilities.writer, existing.kind)
+            # Filing a document under a course is not editing it: a dormant one can still be filed.
+            if body.title is not None or body.content is not None:
+                _require_editor_entitlement(
+                    principal.entitlements.capabilities.writer, existing.kind
+                )
+            await catalogue.known_course(session, body.course_id, principal.user)
             document = await writer.update_document(
                 session,
                 principal.user_id,
                 document_id,
                 title=body.title,
                 content=body.content,
+                course_id=body.course_id
+                if "course_id" in body.model_fields_set
+                else writer.UNCHANGED,
                 origin=RevisionOrigin.USER,
                 diagram_max_characters=runtime.diagram_max_characters,
                 max_content_bytes=runtime.document_content_max_bytes,
@@ -294,6 +400,9 @@ class DraftRequest(BaseModel):
     citation style the draft's references are to follow, for instance. Eulen may add one for a
     category left free from what the instruction asks for."""
 
+    source_ids: list[uuid.UUID] = Field(default_factory=list, max_length=MAX_SOURCES)
+    """Library items to write from. What the draft takes from them it cites."""
+
 
 @router.post(
     "/documents/{document_id}/drafts",
@@ -351,6 +460,13 @@ async def draft_into_document(
                 target=body.target,
                 idempotency_key=idempotency_key,
                 skills=skill_library.checked(body.skills),
+                sources=await drafting.sources_of(
+                    session,
+                    principal.user_id,
+                    body.source_ids,
+                    knowledge=runtime.knowledge,
+                    embed=runtime.embed,
+                ),
             )
             session.expunge_all()
     except drafting.DraftInFlightError as error:
@@ -473,6 +589,13 @@ async def propose_change(
                 target=body.target,
                 idempotency_key=idempotency_key,
                 skills=skill_library.checked(body.skills),
+                sources=await drafting.sources_of(
+                    session,
+                    principal.user_id,
+                    body.source_ids,
+                    knowledge=runtime.knowledge,
+                    embed=runtime.embed,
+                ),
             )
             response = _proposal_response(proposal)
     except drafting.DraftInFlightError as error:
@@ -602,6 +725,180 @@ async def discard_proposal(
             )
     except drafting.EditRequestRefusedError as error:
         raise errors.invalid_scope(error.reason, code=error.code.value) from error
+
+
+class FeedbackRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    instructions: str | None = Field(default=None, max_length=feedback.MAX_INSTRUCTIONS_CHARACTERS)
+    """The assignment's instructions or rubric, as the student has them."""
+    rubric_item_id: uuid.UUID | None = None
+    """A Library item holding the rubric."""
+
+
+class FeedbackResponse(feedback.Feedback):
+    """What Eulen said about one version of a document (§16.2)."""
+
+    id: uuid.UUID
+    document_id: uuid.UUID
+    version: int
+    """The document's version it read."""
+    revision_id: uuid.UUID | None
+    """The revision that holds that version."""
+    instructions: str | None
+    rubric_item_id: uuid.UUID | None
+    rubric_title: str | None
+    compared_with_id: uuid.UUID | None
+    """The earlier feedback its `earlier_level`s and `progress` are measured against, or null."""
+    created_at: datetime
+
+
+def _feedback_response(row: DocumentFeedback) -> FeedbackResponse:
+    said = feedback.result_of(row)
+    return FeedbackResponse(
+        summary=said.summary,
+        criteria=said.criteria,
+        id=row.id,
+        document_id=row.document_id,
+        version=row.version,
+        revision_id=row.revision_id,
+        instructions=row.instructions,
+        rubric_item_id=row.rubric_item_id,
+        rubric_title=row.rubric_title,
+        compared_with_id=row.compared_with_id,
+        created_at=row.created_at,
+    )
+
+
+@router.post(
+    "/documents/{document_id}/feedback",
+    status_code=status.HTTP_201_CREATED,
+    summary="Ask Eulen for feedback on a document",
+)
+async def give_feedback(
+    request: Request,
+    principal: ConsumingPrincipalDep,
+    document_id: uuid.UUID,
+    body: FeedbackRequest,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+) -> FeedbackResponse:
+    """What the document does well and what to change, criterion by criterion (§16.2).
+
+    **The document is not changed**: no revision, no proposal, no new version. Every quotation is
+    the document's own words. A level is guidance, not a mark.
+
+    A document, a spreadsheet or a deck. Feedback asked again with the same instructions and
+    rubric, of a later version, is compared with the last: each criterion carries the level it had
+    and what changed.
+
+    One `writer_draft` charge. A retry under the same `Idempotency-Key` is handed the same
+    feedback; one still being written is `too_many_actions`. A document longer than one reading
+    takes is `context_too_large`, and one with no words is `invalid_scope`.
+    """
+    runtime = runtime_of(request)
+    try:
+        async with runtime.database.session() as session:
+            row = await feedback.give(
+                runtime.database,
+                session,
+                metered=runtime.metered,
+                subscription=principal.entitlements.subscription,
+                owner_user_id=principal.user_id,
+                document_id=document_id,
+                instructions=body.instructions,
+                rubric_item_id=body.rubric_item_id,
+                language=principal.user.preferred_language,
+                audience=await audience_of(session, principal.user),
+                idempotency_key=idempotency_key,
+            )
+            response = _feedback_response(row)
+    except drafting.DraftInFlightError as error:
+        raise errors.too_many_actions() from error
+    except feedback.FeedbackTooLongError as error:
+        raise errors.context_too_large() from error
+    except feedback.FeedbackRefusedError as error:
+        raise errors.invalid_scope(error.reason) from error
+    return response
+
+
+@router.get("/documents/{document_id}/feedback", summary="The feedback given on a document")
+async def list_feedback(
+    request: Request, principal: PrincipalDep, document_id: uuid.UUID
+) -> list[FeedbackResponse]:
+    """The newest first, at most 50, each naming the version it read."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        rows = await feedback.listed(session, principal.user_id, document_id)
+        return [_feedback_response(row) for row in rows]
+
+
+class CitationsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    item_ids: list[uuid.UUID] = Field(min_length=1, max_length=citation_styles.MAX_REFERENCES)
+    style: citation_styles.CitationStyle
+    language: Language
+    """The language of the text they are cited in, which orders the list."""
+
+
+class CitationText(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    text: str
+    italic: bool
+
+
+class WrittenCitation(BaseModel):
+    """One Library item, cited."""
+
+    model_config = ConfigDict(frozen=True)
+
+    item_id: uuid.UUID
+    entry: list[CitationText]
+    """Its line in the list of references."""
+    in_text: list[CitationText]
+    """What stands in the sentence that cites it."""
+    number: int | None
+    """Its number, in a style that numbers them."""
+    language: Language
+    """The language the entry is written in: its title's own."""
+
+
+class CitationsResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    citations: list[WrittenCitation]
+    """In the order the style lists them."""
+
+
+@router.post("/references/citations", summary="Cite Library items in a style")
+async def write_citations(
+    request: Request, principal: PrincipalDep, body: CitationsRequest
+) -> CitationsResponse:
+    """Each item as its entry in the list of references and as it is cited in a sentence.
+
+    Formatted by rule from what the Library holds about each item, never written by a model, so
+    nothing is charged. A numbered style numbers them in the order they were sent. An item that is
+    not in this student's Library is left out of the answer: a document may cite one that was
+    since removed, and keeps what was written of it."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        sources = await library.references(session, principal.user_id, body.item_ids)
+    written = await asyncio.to_thread(
+        citation_styles.write, sources, body.style, language=body.language
+    )
+    return CitationsResponse(
+        citations=[
+            WrittenCitation(
+                item_id=uuid.UUID(one.key),
+                entry=[CitationText(text=span.text, italic=span.italic) for span in one.entry],
+                in_text=[CitationText(text=span.text, italic=span.italic) for span in one.in_text],
+                number=one.number,
+                language=one.language,
+            )
+            for one in written
+        ]
+    )
 
 
 class RevisionResponse(BaseModel):

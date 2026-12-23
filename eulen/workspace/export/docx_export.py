@@ -30,7 +30,7 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from docx.shared import Emu, RGBColor
+from docx.shared import Emu, Pt, RGBColor
 from docx.table import Table as DocxTable
 from docx.text.paragraph import Paragraph as DocxParagraph
 from docx.text.run import Run as DocxRun
@@ -49,6 +49,7 @@ from eulen.workspace.export.layout import EMU_PER_CSS_PIXEL, MONOSPACE
 from eulen.workspace.export.metadata import rewrite_application, stamp_docx
 from eulen.workspace.export.references import References, Source, collect
 from eulen.workspace.writer_content import (
+    BibliographyBlock,
     CodeBlock,
     DiagramBlock,
     DocContent,
@@ -63,6 +64,9 @@ from eulen.workspace.writer_content import (
 
 _HYPERLINK_COLOUR: Final = RGBColor(0x05, 0x63, 0xC1)
 """The colour every Office release underlines a hyperlink in, so a link looks like one."""
+
+HANGING_INDENT: Final = Pt(36)
+"""How far a bibliography entry's lines after its first stand in: the half inch the styles ask."""
 
 
 def render_doc_docx(
@@ -110,6 +114,12 @@ def render_doc_docx(
             paragraph = document.add_paragraph()
             paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
             _add_formula(paragraph, block.tex, formulas.get((block.tex, True)), width=text_width)
+        elif isinstance(block, BibliographyBlock):
+            for entry in block.entries:
+                paragraph = document.add_paragraph()
+                paragraph.paragraph_format.left_indent = HANGING_INDENT
+                paragraph.paragraph_format.first_line_indent = -HANGING_INDENT
+                _add_runs(paragraph, entry.runs, references, formulas)
         elif isinstance(block, DiagramBlock):
             rendered = diagrams.get(index)
             if rendered is not None:
@@ -223,7 +233,7 @@ def _add_runs(
 
 
 def _add_citation(paragraph: DocxParagraph, run: Run, references: References) -> None:
-    if run.citation is not None:
+    if run.citation is not None and run.reference is None:
         paragraph.add_run(f" [{references.number(run.citation)}]")
 
 

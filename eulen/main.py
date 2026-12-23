@@ -355,8 +355,7 @@ def _build_lifespan(
                 browser_url=settings.diagram_render_browser_url,
                 timeout_seconds=settings.diagram_render_timeout_seconds,
             ),
-            knowledge.works,
-            knowledge.preprints,
+            knowledge,
         )
         setattr(app.state, WORKSPACE_STATE_ATTRIBUTE, workspace)
 

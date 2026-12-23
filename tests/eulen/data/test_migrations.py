@@ -445,6 +445,7 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         # only the fact that the assistant wrote a change — and §16.3's own record of a pass
         # through a set, which is what makes "which ones did I get right" a query.
         "document_edit_requests",
+        "document_feedback",
         "card_set_attempts",
         "card_attempts",
         # Phase 12 — §17's retention surfaces, and §25.4's audit table.

@@ -48,6 +48,7 @@ from eulen.knowledge.models import (
     DocumentKind,
 )
 from eulen.services import pagination
+from eulen.workspace import citation_styles
 from eulen.workspace.bibliography import author_name
 from eulen.workspace.indexing import Indexing
 from eulen.workspace.models import (
@@ -63,6 +64,9 @@ from eulen.workspace.reference_fields import ReferenceFields, fields_of
 MAX_COURSES: Final = 20
 """How many courses one item can be filed under: more than any student takes at once, and few
 enough that every response can carry the list."""
+
+MAX_LISTED_REMOVED: Final = 100
+"""The most removed items listed at once, the last removed first."""
 
 MAX_LISTED_TAGS: Final = 200
 """The most tags `tag_counts` returns: enough for every tag a real Library carries (one item
@@ -98,6 +102,7 @@ async def list_items(
     tag: str | None = None,
     kinds: Collection[LibraryItemKind] = (),
     course_id: uuid.UUID | None = None,
+    recordings: bool = False,
     limit: int = pagination.DEFAULT_PAGE_SIZE,
     cursor: pagination.Cursor | None = None,
 ) -> pagination.Page[LibraryItem]:
@@ -108,6 +113,7 @@ async def list_items(
     matches across the boundary between two tags. The corpus text behind an item is retrieval's
     own concern, not a second search surface duplicating it. Its `%`/`_` are literal, not
     wildcards. `tag` is one exact tag, and `kinds`, where given, the kinds an item may be.
+    `recordings` keeps what was recorded rather than written.
     Ordered `(created_at, id)` descending so a page boundary never falls through the rows an
     import wrote in one instant (`services/pagination.py`); the filters apply to every page
     alike.
@@ -139,6 +145,10 @@ async def list_items(
         statement = statement.where(LibraryItem.kind.in_(tuple(kinds)))
     if course_id is not None:
         statement = statement.where(LibraryItem.course_ids.contains([course_id]))
+    if recordings:
+        statement = statement.where(
+            or_(LibraryItem.mime.like("audio/%"), LibraryItem.mime.like("video/%"))
+        )
     statement = statement.order_by(LibraryItem.created_at.desc(), LibraryItem.id.desc()).limit(
         limit + 1
     )
@@ -146,6 +156,37 @@ async def list_items(
     return pagination.paged(
         found.scalars().all(), limit, lambda item: pagination.Cursor(item.created_at, item.id)
     )
+
+
+async def removed_items(
+    session: AsyncSession, owner_user_id: uuid.UUID, *, limit: int = MAX_LISTED_REMOVED
+) -> Sequence[LibraryItem]:
+    """The items this student removed and can bring back, the last removed first."""
+    found = await session.execute(
+        select(LibraryItem)
+        .where(LibraryItem.user_id == owner_user_id, LibraryItem.deleted_at.is_not(None))
+        .order_by(LibraryItem.deleted_at.desc(), LibraryItem.id.desc())
+        .limit(limit)
+    )
+    return found.scalars().all()
+
+
+async def references(
+    session: AsyncSession, owner_user_id: uuid.UUID, item_ids: Sequence[uuid.UUID]
+) -> list[citation_styles.Reference]:
+    """These items as sources to cite, in the order given and each once, leaving out any that is
+    not in this student's Library."""
+    rows = await session.execute(
+        select(LibraryItem, ReferenceImportRecord)
+        .outerjoin(ReferenceImportRecord, ReferenceImportRecord.id == LibraryItem.source_record_id)
+        .where(
+            LibraryItem.id.in_(item_ids),
+            LibraryItem.user_id == owner_user_id,
+            LibraryItem.deleted_at.is_(None),
+        )
+    )
+    held = {item.id: citation_styles.reference_of(item, record) for item, record in rows.tuples()}
+    return [held[item_id] for item_id in dict.fromkeys(item_ids) if item_id in held]
 
 
 async def get_item(
