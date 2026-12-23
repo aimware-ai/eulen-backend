@@ -51,11 +51,15 @@ from eulen.accounts.schemas import (
     SignalResponse,
 )
 from eulen.accounts.service import (
+    PROFILE_INCOMPLETE,
     UNSET,
+    IncompleteProfileError,
+    NotInCatalogueError,
     ProfileEdit,
     apply_preference_edit,
     apply_profile_edit,
     load_reference_names,
+    missing_from,
     soft_delete,
 )
 from eulen.data.engine import Database
@@ -131,12 +135,16 @@ async def _me(
         picture_suspended=user.picture_suspended_at is not None,
         presence_mode=user.presence_mode,
         residence=user.residence,
+        country=user.country,
         university=(
             ReferenceEntityResponse(id=university[0], name=university[1])
             if university is not None
             else None
         ),
         major=(ReferenceEntityResponse(id=major[0], name=major[1]) if major is not None else None),
+        academic_year=user.academic_year,
+        university_unlisted=user.university_unlisted,
+        profile_missing=missing_from(user),
         preferred_language=user.preferred_language,
         web_search_enabled=user.web_search_enabled,
         sounds_enabled=user.sounds_enabled,
@@ -145,6 +153,7 @@ async def _me(
         reasoning_default=levels.resolve(user.reasoning_default),
         council_reasoning_default=levels.resolve(user.council_reasoning_default),
         timezone=user.timezone,
+        study_reminder_time=user.study_reminder_time,
         institution_admin=institution_admin,
         created_at=user.created_at,
     ), languages
@@ -160,11 +169,16 @@ def _edit_from(patch: ProfilePatch) -> ProfileEdit:
     """
     present = patch.model_fields_set
     return ProfileEdit(
+        country=patch.country if "country" in present else UNSET,
         role=patch.role if "role" in present else UNSET,
         display_name=patch.display_name if "display_name" in present else UNSET,
         residence=patch.residence if "residence" in present else UNSET,
-        university=patch.university if "university" in present else UNSET,
-        major=patch.major if "major" in present else UNSET,
+        university_id=patch.university_id if "university_id" in present else UNSET,
+        major_id=patch.major_id if "major_id" in present else UNSET,
+        academic_year=patch.academic_year if "academic_year" in present else UNSET,
+        university_unlisted=(
+            patch.university_unlisted is True if "university_unlisted" in present else UNSET
+        ),
     )
 
 
@@ -172,9 +186,8 @@ def _edit_from(patch: ProfilePatch) -> ProfileEdit:
 async def read_me(request: Request, response: Response, principal: PrincipalDep) -> MeResponse:
     """Return the student's own account.
 
-    Which fields are null *is* §5.4's onboarding surface: the client's contextual nudge
-    is driven by absence, not by a server-side completion flag, because the product has
-    no such concept (§32.24).
+    `profile_missing` is §5.4's setup: what this account's role still requires, computed from the
+    profile. The client asks for exactly that; no completion flag is stored (§32.24).
     """
     runtime = runtime_of(request)
     me, languages = await _me(runtime.database, principal.user, reasoning_levels(runtime.settings))
@@ -182,15 +195,15 @@ async def read_me(request: Request, response: Response, principal: PrincipalDep)
     return me
 
 
-@router.patch("/me/profile", summary="Update the optional profile")
+@router.patch("/me/profile", summary="Update the profile")
 async def update_profile(
     request: Request, response: Response, principal: PrincipalDep, patch: ProfilePatch
 ) -> ProfileResponse:
-    """§5.4's one profile edit — every field independently optional.
+    """§5.4's one profile edit: setup sends it once, and Settings whenever something changes.
 
-    No step order, no required predecessor, no completion state. A body containing one
-    field succeeds with all others absent, which is the whole of what "optional and
-    non-blocking" means on the wire.
+    A name or a residence can be sent alone. An edit of the studies — country, role, university,
+    major or year — must leave everything the role needs, and is refused as `profile_incomplete`
+    where it does not (`service.apply_profile_edit`).
 
     A university or major change additionally carries §5.6's acknowledgement back, so
     the client can render it in-thread. The retrieval scope follows the new value
@@ -199,8 +212,17 @@ async def update_profile(
     """
     database = runtime_of(request).database
     async with database.session() as session:
-        merged = await session.merge(principal.user)
-        update = await apply_profile_edit(session, merged, _edit_from(patch))
+        # Read again under its lock: the edit's fields are checked against one another, so two
+        # edits at once must not each check the profile the other is about to change.
+        merged = await session.get(User, principal.user.id, with_for_update=True)
+        if merged is None:  # pragma: no cover — accounts are never removed, only marked deleted
+            raise errors.unauthenticated()
+        try:
+            update = await apply_profile_edit(session, merged, _edit_from(patch))
+        except NotInCatalogueError as error:
+            raise errors.invalid_scope(str(error)) from error
+        except IncompleteProfileError as error:
+            raise errors.invalid_scope(str(error), code=PROFILE_INCOMPLETE) from error
         signal = update.context_signal
         session.expunge(merged)
 
@@ -265,6 +287,12 @@ async def update_preferences(
             raise errors.not_entitled()
     if patch.timezone is not None and not is_known_timezone(patch.timezone):
         raise errors.invalid_scope(f"{patch.timezone!r} is not a known IANA timezone.")
+    if (
+        patch.study_reminder_time is not None
+        and patch.timezone is None
+        and principal.user.timezone is None
+    ):
+        raise errors.invalid_scope("`study_reminder_time` needs the account's `timezone`.")
 
     database = runtime_of(request).database
     async with database.session() as session:
@@ -280,6 +308,11 @@ async def update_preferences(
             auto_resume=patch.auto_resume,
             timezone_name=patch.timezone,
             council_reasoning_default=patch.council_reasoning_default,
+            study_reminder_time=(
+                patch.study_reminder_time
+                if "study_reminder_time" in patch.model_fields_set
+                else UNSET
+            ),
         )
         session.expunge(merged)
 

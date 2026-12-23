@@ -1,6 +1,7 @@
-"""The workspace schema of §4.2: `library_items`, `reading_positions`, `reference_import_records`,
-`reference_manager_connections`, `reference_file_imports`, `documents`, `document_revisions`,
-`document_citations`, `card_sets`, `cards`, `card_schedules`, `exports` (§16.1–§16.4).
+"""The workspace schema of §4.2: `library_items`, `reading_positions`, `page_reads`,
+`reference_import_records`, `reference_manager_connections`, `reference_file_imports`,
+`documents`, `document_revisions`, `document_citations`, `card_sets`, `cards`,
+`card_schedules`, `exports` (§16.1–§16.4).
 
 **`reference_import_records`, not `source_records`.** `eulen/knowledge/external/models.py`
 already owns a `source_records` table — a shared, DOI-keyed cache of credibility and
@@ -61,7 +62,7 @@ that introduced it rather than to the document as a whole — the same reason
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from enum import StrEnum
 from typing import Any
 
@@ -82,6 +83,7 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.sql import func
 
+from eulen.accounts.models import COURSE_LINKED
 from eulen.data.base import Base, UnknownEnumValue, UserScopedMixin, native_enum, read_tolerant_enum
 
 # --------------------------------------------------------------------------- Library ---
@@ -209,6 +211,15 @@ class LibraryItem(Base, UserScopedMixin):
     note: Mapped[str | None] = mapped_column(default=None)
     """A student's own annotation on why they saved this. Never model-visible."""
 
+    course_ids: Mapped[list[uuid.UUID]] = mapped_column(
+        ARRAY(PG_UUID(as_uuid=True)), server_default=sql_text("'{}'"), nullable=False
+    )
+    """The catalogue courses this is filed under (`accounts.models.Course`), each once, in the
+    order the student added them; empty for none (§32.135). A course page lists the item where its
+    course is among them. An array, as `tags` is, rather than a join table: it is only ever read
+    with its item, and a course is never deleted, only withdrawn, so no entry can come to name
+    nothing. Changed one course at a time (`library.add_course`, `library.take_out_of_course`)."""
+
     source_document_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     source_chunk_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     """Where a `pinned_passage` was copied from — the original document and chunk, kept
@@ -314,6 +325,36 @@ class ReadingPosition(Base, UserScopedMixin):
     """When this row was last written."""
 
 
+class PageRead(Base, UserScopedMixin):
+    """`page_reads`: each page a student has read in one of their own files, and when they last did
+    (§16.1, §32.142).
+
+    `reading_positions` holds the one page to come back to; this holds all of them, because whether
+    a day was studied by reading is a question about how many (§17.2). Written beside the position
+    (`reading.record`), keyed and scoped as it is, and gone with the file as it is."""
+
+    __tablename__ = "page_reads"
+    __table_args__ = (
+        PrimaryKeyConstraint("document_id", "user_id", "page", name="pk_page_reads"),
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_page_reads_user_id_users"),
+        ForeignKeyConstraint(
+            ["document_id"],
+            ["corpus_documents.id"],
+            name="fk_page_reads_document_id_corpus_documents",
+        ),
+        CheckConstraint("page >= 1", name="page_is_positive"),
+    )
+
+    document_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    """The file's corpus document, as `ReadingPosition.document_id` is."""
+
+    page: Mapped[int] = mapped_column(Integer, nullable=False)
+    """The 1-based page read."""
+
+    read_at: Mapped[datetime] = mapped_column(nullable=False)
+    """When the student was last on it, by the server's clock."""
+
+
 class ReferenceImportRecord(Base, UserScopedMixin):
     """§4.2's `reference_import_records`: one bibliographic record imported from a reference
     manager (§16.1, §32.53), and the input to BibTeX/RIS export (§16.4).
@@ -341,9 +382,10 @@ class ReferenceImportRecord(Base, UserScopedMixin):
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
 
-    vendor: Mapped[ReferenceManagerVendor] = mapped_column(
-        native_enum(ReferenceManagerVendor, "reference_manager_vendor"), nullable=False
+    vendor: Mapped[ReferenceManagerVendor | None] = mapped_column(
+        native_enum(ReferenceManagerVendor, "reference_manager_vendor"), default=None
     )
+    """Which reference manager it came from; null for one the student added themselves."""
     vendor_item_id: Mapped[str | None] = mapped_column(default=None)
     """The vendor's own identifier for this record, for diagnostics and re-sync. Not
     Eulen's dedup key — §16.1 specifies DOI then normalised title+year, not a vendor id,
@@ -367,6 +409,24 @@ class ReferenceImportRecord(Base, UserScopedMixin):
     """The record's abstract, where the vendor supplied one. Carried to BibTeX/RIS export and
     into the item's metadata chunk, so an imported paper is retrievable by what it is about
     (§16.1, §16.4)."""
+    volume: Mapped[str | None] = mapped_column(default=None)
+    issue: Mapped[str | None] = mapped_column(default=None)
+    pages: Mapped[str | None] = mapped_column(default=None)
+    """One page or a range written with a single hyphen (`entries.page_range`)."""
+    publisher: Mapped[str | None] = mapped_column(default=None)
+    """Who published it, where the source says so apart from `venue`."""
+    place: Mapped[str | None] = mapped_column(default=None)
+    """Where the publisher is."""
+    edition: Mapped[str | None] = mapped_column(default=None)
+    editors: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB(none_as_null=True), server_default=sql_text("'[]'"), nullable=False
+    )
+    """In the shape `authors` has."""
+    published_on: Mapped[str | None] = mapped_column(default=None)
+    """The publication date as far as it is stated: `2024`, `2024-05` or `2024-05-17`. `year` stays
+    the column dedup and search read."""
+    accessed_on: Mapped[date | None] = mapped_column(default=None)
+    """When the student opened it, which styles cite for a web page."""
     item_type: Mapped[str | None] = mapped_column(default=None)
     """The vendor's own item-type string (`journalArticle`, `book`, ...), kept as text
     rather than an enum for the reason `corpus_documents.parse_engine` is: three vendors
@@ -529,7 +589,15 @@ class Document(Base, UserScopedMixin):
     __tablename__ = "documents"
     __table_args__ = (
         ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_documents_user_id_users"),
+        ForeignKeyConstraint(["course_id"], ["courses.id"], name="fk_documents_course_id_courses"),
         Index("ix_documents_user_id_updated_at", "user_id", "updated_at"),
+        # A course page's listing of one student's documents (`course_id`).
+        Index(
+            "ix_documents_user_id_course_id",
+            "user_id",
+            "course_id",
+            postgresql_where=sql_text(COURSE_LINKED),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -538,6 +606,10 @@ class Document(Base, UserScopedMixin):
     content: Mapped[dict[str, Any]] = mapped_column(JSONB(none_as_null=True), nullable=False)
     """The current, structured content — never HTML, never a rendered blob (§16.2,
     §32.54). Its shape is `eulen/workspace/writer_content.py`'s, keyed by `kind`."""
+
+    course_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The catalogue course the document is for, or null. One, where a file may be in several: a
+    document is written for one of them."""
 
     version: Mapped[int] = mapped_column(
         Integer, default=1, server_default=sql_text("1"), nullable=False
@@ -757,12 +829,59 @@ class DocumentEditRequest(Base, UserScopedMixin):
         return self.base_version is not None
 
 
+class DocumentFeedback(Base, UserScopedMixin):
+    """Eulen's reading of a document against a set of criteria (§16.2).
+
+    **It names the version it read and nothing else of the document's.** Feedback writes no
+    revision and proposes no change, so a document is exactly what it was before it was asked for.
+    What it says stays true of that version, which the history keeps.
+
+    Written before the model is asked, as `DocumentEditRequest` is and for the same reason: a
+    retry under its key finds it rather than paying for a second reading.
+    """
+
+    __tablename__ = "document_feedback"
+    __table_args__ = (
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_document_feedback_user_id_users"),
+        ForeignKeyConstraint(
+            ["document_id"], ["documents.id"], name="fk_document_feedback_document_id_documents"
+        ),
+        UniqueConstraint(
+            "user_id", "idempotency_key", name="uq_document_feedback_user_id_idempotency_key"
+        ),
+        Index("ix_document_feedback_document_id_created_at", "document_id", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    document_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    """The document's `version` when it was read."""
+    revision_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The revision that holds that version. Not a foreign key, as no reference to a revision
+    here is."""
+    instructions: Mapped[str | None] = mapped_column(default=None)
+    """The assignment's instructions or rubric as the student gave them, or null."""
+    rubric_item_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The Library item the rubric was read from, or null. Not a foreign key: the item may be
+    erased, and the feedback it shaped stays."""
+    rubric_title: Mapped[str | None] = mapped_column(default=None)
+    """That item's title when it was read."""
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True), default=None)
+    """What was said, as `feedback.Feedback` writes it; null while it is being written."""
+    compared_with_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The earlier feedback on this document this one is compared with, or null."""
+    idempotency_key: Mapped[str | None] = mapped_column(default=None)
+
+
 # --------------------------------------------------------------- Flashcards & quizzes ---
 
 
 class CardSetKind(StrEnum):
     FLASHCARDS = "flashcards"
     QUIZ = "quiz"
+    TERMS = "terms"
+    """Key terms: flashcards whose prompt is a term and whose answer is its definition, so one set
+    is both a glossary to look things up in and a deck to study."""
 
 
 class CardSetCreator(StrEnum):
@@ -787,12 +906,13 @@ class CardKind(StrEnum):
 
 
 class CardSetSourceKind(StrEnum):
-    """What a generated set was made from (§16.3): a Writer document, a Library item, or one
-    answer in a conversation."""
+    """What a generated set was made from (§16.3): a Writer document, a Library item, one answer in
+    a conversation, or a whole conversation, for what the student could not answer in it."""
 
     DOCUMENT = "document"
     LIBRARY_ITEM = "library_item"
     MESSAGE = "message"
+    THREAD = "thread"
 
 
 class CardSet(Base, UserScopedMixin):
@@ -801,6 +921,14 @@ class CardSet(Base, UserScopedMixin):
     __tablename__ = "card_sets"
     __table_args__ = (
         ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_card_sets_user_id_users"),
+        ForeignKeyConstraint(["course_id"], ["courses.id"], name="fk_card_sets_course_id_courses"),
+        # A course page's listing of one student's card sets (`course_id`).
+        Index(
+            "ix_card_sets_user_id_course_id",
+            "user_id",
+            "course_id",
+            postgresql_where=sql_text(COURSE_LINKED),
+        ),
         Index("ix_card_sets_user_id_created_at", "user_id", "created_at"),
         # Governing the idempotency key, and Postgres ignores nulls in a unique constraint, so
         # a set a student made by hand (no key) does not collide with another.
@@ -811,10 +939,20 @@ class CardSet(Base, UserScopedMixin):
             " AND (source_thread_id IS NULL OR source_kind = 'message')",
             name="source_reference",
         ),
+        CheckConstraint(
+            "(source_first_page IS NULL) = (source_last_page IS NULL)"
+            " AND (source_first_page IS NULL"
+            " OR (source_first_page >= 1 AND source_last_page >= source_first_page))",
+            name="source_pages",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     title: Mapped[str] = mapped_column(nullable=False)
+    course_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The catalogue course this belongs to (`accounts.models.Course`), or null. Set by the
+    student, from a course's page or a picker; it changes what a course page lists and, for a
+    conversation, what its turns are about. Never anyone else's to read."""
     kind: Mapped[CardSetKind] = mapped_column(
         native_enum(CardSetKind, "card_set_kind"), nullable=False
     )
@@ -849,13 +987,18 @@ class CardSet(Base, UserScopedMixin):
     produced. What lets an item's page list the sets made from it."""
 
     source_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
-    """The document, Library item or message the set was made from. Not a foreign key: the three
-    live in three tables, and a source the student later removes must not take their set with
+    """The document, Library item, message or thread the set was made from. Not a foreign key: they
+    live in different tables, and a source the student later removes must not take their set with
     it — the set is theirs whatever happened to its material."""
 
     source_thread_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     """The thread of a message source, so a client can link back to the answer without a second
     read. Null for every other source."""
+
+    source_first_page: Mapped[int | None] = mapped_column(Integer, default=None)
+    source_last_page: Mapped[int | None] = mapped_column(Integer, default=None)
+    """The pages of the source the student chose to make the set from, both ends included, or null
+    where it was made from all of it."""
 
 
 class Card(Base):
@@ -870,6 +1013,12 @@ class Card(Base):
             ["card_set_id"], ["card_sets.id"], name="fk_cards_card_set_id_card_sets"
         ),
         Index("ix_cards_card_set_id_order_index", "card_set_id", "order_index"),
+        # Where a card came from is known only through the words that were found there.
+        CheckConstraint(
+            "source_quote IS NOT NULL OR (source_page IS NULL AND source_title IS NULL"
+            " AND source_document_id IS NULL)",
+            name="source_reference",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -881,6 +1030,23 @@ class Card(Base):
     choices: Mapped[list[str] | None] = mapped_column(JSONB(none_as_null=True), default=None)
     """Multiple-choice options, in order. Non-null exactly when `kind` is
     `multiple_choice`."""
+
+    explanation: Mapped[str | None] = mapped_column(default=None)
+    """Why the answer is right, or null for a card that says nothing beyond its answer."""
+
+    source_quote: Mapped[str | None] = mapped_column(default=None)
+    """The words of the material the card rests on, as the material holds them. Set only where they
+    were found there (`card_material.Material.evidence`), and null otherwise."""
+
+    source_page: Mapped[int | None] = mapped_column(Integer, default=None)
+    """The page those words are on, or null where the material has no pages."""
+
+    source_title: Mapped[str | None] = mapped_column(default=None)
+    """What the words are from, as it was titled then: it still reads once the source is gone."""
+
+    source_document_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The corpus document the words are in. Not a foreign key, for `CardSet.source_id`'s reason:
+    whether the student can open it is asked when the card is read (`library.openable_files`)."""
 
 
 class CardAttemptScope(StrEnum):
@@ -994,6 +1160,8 @@ class CardAttempt(Base):
         ),
         ForeignKeyConstraint(["card_id"], ["cards.id"], name="fk_card_attempts_card_id_cards"),
         UniqueConstraint("attempt_id", "card_id", name="uq_card_attempts_attempt_id_card_id"),
+        # What each card was last answered with (`cards.missed_cards`), and taking one card out.
+        Index("ix_card_attempts_card_id", "card_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -1001,7 +1169,8 @@ class CardAttempt(Base):
     card_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
     answer: Mapped[str | None] = mapped_column(default=None)
     """What the student answered, or null where the card is a flashcard and the verdict is
-    their own self-report rather than a string to compare."""
+    their own self-report rather than a string to compare. A flashcard saved from a conversation
+    has one here, from its first answer: what they wrote there (`cards.save_missed`)."""
     correct: Mapped[bool] = mapped_column(Boolean, nullable=False)
     confident: Mapped[bool | None] = mapped_column(Boolean, default=None)
     """`false` where the student marked a right answer as a guess, which schedules the card
@@ -1193,6 +1362,7 @@ __all__ = [
     "Document",
     "DocumentCitation",
     "DocumentEditRequest",
+    "DocumentFeedback",
     "DocumentRevision",
     "EditRequestStatus",
     "EditorKind",
@@ -1203,6 +1373,7 @@ __all__ = [
     "LibraryIngestStatus",
     "LibraryItem",
     "LibraryItemKind",
+    "PageRead",
     "ReadingPosition",
     "ReferenceFileImport",
     "ReferenceFileImportReason",

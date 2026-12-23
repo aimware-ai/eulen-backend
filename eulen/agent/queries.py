@@ -21,7 +21,7 @@ import uuid
 from collections.abc import Collection
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.agent.deep_research import skills_of
@@ -109,24 +109,52 @@ class AgentQueries(AgentReads):
     ) -> tuple[TaskDeadline, ...]:
         """Deadline-driven tasks still ahead (§14.1, §17.1).
 
-        Active tasks only, and only those with a deadline in the future. A paused task's
-        deadline is not upcoming — §14.5 makes a paused task one that will not run — and a
-        deadline that has passed is history rather than a thing to prepare for.
+        Active and completed tasks, and only those with a deadline in the future. A one-off
+        preparation completes when it runs, which is its lead ahead of the deadline (`_advance`):
+        the work is done and the exam is still to come, so it stays until its deadline passes. A
+        paused task's deadline is not upcoming — §14.5 makes a paused task one that will not
+        run — a cancelled one was ended by the student, and a deadline that has passed is history
+        rather than a thing to prepare for.
         """
         rows = await session.execute(
             select(ScheduledTask)
             .where(ScheduledTask.user_id == user_id)
-            .where(ScheduledTask.status == TaskStatus.ACTIVE)
+            .where(ScheduledTask.status.in_((TaskStatus.ACTIVE, TaskStatus.COMPLETED)))
             .where(ScheduledTask.deadline_at.is_not(None))
             .where(ScheduledTask.deadline_at >= now)
             .order_by(ScheduledTask.deadline_at)
             .limit(limit)
         )
         return tuple(
-            TaskDeadline(task_id=task.id, instruction=task.instruction, due_at=deadline)
+            TaskDeadline(
+                task_id=task.id,
+                instruction=task.instruction,
+                due_at=deadline,
+                course_id=task.course_id,
+            )
             for task in rows.scalars().all()
             if (deadline := task.deadline_at) is not None
         )
+
+    async def last_scheduled_by_course(
+        self, session: AsyncSession, *, user_id: uuid.UUID
+    ) -> dict[uuid.UUID, datetime]:
+        """The student's own tasks about a course, by the later of when each was made and when
+        its schedule was last changed (`rescheduled_at`). A paused or finished one still counts,
+        since they set it; one they cancelled is work they took back."""
+        rows = await session.execute(
+            select(
+                ScheduledTask.course_id,
+                func.max(func.coalesce(ScheduledTask.rescheduled_at, ScheduledTask.created_at)),
+            )
+            .where(
+                ScheduledTask.user_id == user_id,
+                ScheduledTask.course_id.is_not(None),
+                ScheduledTask.status != TaskStatus.CANCELLED,
+            )
+            .group_by(ScheduledTask.course_id)
+        )
+        return {course_id: at for course_id, at in rows.tuples().all() if course_id is not None}
 
     async def monitored_results(
         self,

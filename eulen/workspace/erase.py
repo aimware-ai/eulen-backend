@@ -41,6 +41,7 @@ from config import get_settings
 from eulen.accounts.errors import ApiError, ErrorCode
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage, StoragePrefix, content_addressed_key
+from eulen.observability import configure_observability
 from eulen.workspace import library
 from eulen.workspace.models import LibraryItem
 
@@ -200,7 +201,8 @@ async def run(arguments: argparse.Namespace) -> Erasure:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    logging.basicConfig(level=logging.INFO)
+    # The process's own JSON logging, so what the run reports — every field — is printed.
+    configure_observability(get_settings())
     arguments = _arguments(argv)
     try:
         result = asyncio.run(run(arguments))

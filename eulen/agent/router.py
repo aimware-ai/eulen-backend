@@ -16,17 +16,17 @@ import asyncio
 import logging
 import time
 import uuid
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Header, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy import or_, select, update
+from sqlalchemy import ColumnElement, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts import content_language, errors
+from eulen.accounts import catalogue, content_language, errors
 from eulen.accounts import pictures as account_pictures
 from eulen.accounts.dependencies import ConsumingPrincipalDep, Principal, PrincipalDep
 from eulen.accounts.entitlements import entitlements_for
@@ -58,6 +58,7 @@ from eulen.agent.models import (
     GroupRole,
     ScheduledTask,
     StudyGroup,
+    StudyGroupCardSet,
     StudyGroupMember,
     TaskKind,
     TaskRun,
@@ -67,12 +68,15 @@ from eulen.agent.models import (
 from eulen.agent.queries import describe_run
 from eulen.agent.runtime import AgentRuntime, runtime_of
 from eulen.agent.schemas import (
-    PREPARATION_LEAD_MINUTES,
+    CopiedCardSetResponse,
     CouncilRequest,
     CouncilResponse,
     CouncilTakeResponse,
     DeepResearchRequest,
     DeepResearchResponse,
+    GroupCardResponse,
+    GroupCardSetPage,
+    GroupCardSetResponse,
     InvitePreviewRequest,
     InvitePreviewResponse,
     InviteRequest,
@@ -712,6 +716,7 @@ async def create_task(
             if thread is None:
                 raise errors.not_found()
             thread_id = thread.id
+        await catalogue.known_course(session, body.course_id, principal.user)
         try:
             task = await tasks.create(
                 session,
@@ -724,12 +729,13 @@ async def create_task(
                 timezone_name=body.timezone,
                 rrule=body.rrule,
                 deadline_at=body.deadline_at,
-                prepare_before_minutes=PREPARATION_LEAD_MINUTES[body.prepare_before],
+                prepare_before_minutes=body.lead_minutes(body.kind),
                 monitoring_target_url=body.monitoring_target_url,
                 skills=chosen,
                 max_active=runtime.settings.agent_tasks_max_per_user,
                 run_now=body.run_now,
                 idempotency_key=idempotency_key,
+                course_id=body.course_id,
             )
         except tasks.TaskValidationError as error:
             raise _refused(error) from error
@@ -750,19 +756,23 @@ async def list_tasks(
     limit: pagination.Limit = pagination.DEFAULT_PAGE_SIZE,
     cursor: pagination.CursorParameter = None,
     statuses: Annotated[list[TaskStatus] | None, Query(alias="status")] = None,
+    course_id: uuid.UUID | None = None,
 ) -> list[TaskResponse]:
     """The caller's own tasks, newest first, cursor-paginated (§14.1, §26.3; frontend-driven
     enhancement, 2026-12-09).
 
     `status`, repeatable, keeps only tasks in those statuses — `status=active&status=paused` is
-    what counts against the account's limit. Ordered by `(created_at, id)` descending over
+    what counts against the account's limit. `course_id` keeps the tasks preparing for that
+    course, which is a course page's list. Ordered by `(created_at, id)` descending over
     `ix_scheduled_tasks_user_id_created_at`, with the next page announced on the `Link` and
     `X-Next-Cursor` headers (`services/pagination.py`). Not gated on the entitlement: a downgraded
     student's tasks are dormant, never hidden from them (§14.5, §19.5).
     """
     position = pagination.parse(cursor)
     runtime = runtime_of(request)
-    filters = [ScheduledTask.status.in_(statuses)] if statuses else []
+    filters: list[ColumnElement[bool]] = [ScheduledTask.status.in_(statuses)] if statuses else []
+    if course_id is not None:
+        filters.append(ScheduledTask.course_id == course_id)
     async with runtime.database.session() as session:
         found = await session.execute(
             select(ScheduledTask)
@@ -818,7 +828,7 @@ async def update_task(
                 timezone_name=body.timezone,
                 rrule=body.rrule,
                 deadline_at=body.deadline_at,
-                prepare_before_minutes=PREPARATION_LEAD_MINUTES[body.prepare_before],
+                prepare_before_minutes=body.lead_minutes(task.kind),
                 monitoring_target_url=body.monitoring_target_url,
                 skills=chosen,
             )
@@ -981,10 +991,12 @@ def _task_response(runtime: AgentRuntime, task: ScheduledTask) -> TaskResponse:
         instruction=task.instruction,
         status=task.status,
         thread_id=task.thread_id,
+        course_id=task.course_id,
         schedule_kind=task.schedule_kind,
         timezone=task.timezone,
         rrule=task.rrule,
         next_run_at=task.next_run_at,
+        upcoming_runs=tasks.upcoming_runs(task, now=datetime.now(UTC)),
         deadline_at=task.deadline_at,
         prepare_before_minutes=task.prepare_before_minutes,
         monitoring_target_url=task.monitoring_target_url,
@@ -1018,6 +1030,7 @@ async def list_skills(response: Response, principal: PrincipalDep) -> SkillLibra
             SkillCategoryResponse(
                 id=category.id,
                 name=category.name.resolve(language),
+                chat_only=category.chat_only,
                 skills=[
                     SkillResponse(
                         id=skill.id,
@@ -1505,6 +1518,153 @@ async def unshare_thread(
         except study_groups.NotGroupOwnerError as error:
             raise errors.not_group_owner() from error
     await _publish_turns(runtime, [thread_id])
+
+
+def _card_sets(runtime: AgentRuntime) -> study_groups.GroupCardSets:
+    if runtime.card_sets is None:  # pragma: no cover — wiring defect
+        raise RuntimeError("The application was assembled without the card sets groups share.")
+    return runtime.card_sets
+
+
+async def _group_card_sets(
+    session: AsyncSession,
+    card_sets: study_groups.GroupCardSets,
+    shared: Sequence[StudyGroupCardSet],
+) -> tuple[GroupCardSetResponse, ...]:
+    described = await card_sets.described(session, [row.card_set_id for row in shared])
+    return tuple(
+        GroupCardSetResponse(
+            card_set_id=row.card_set_id,
+            title=about.title,
+            kind=about.kind,
+            card_count=about.card_count,
+            shared_by_user_id=row.shared_by,
+            shared_at=row.created_at,
+        )
+        for row in shared
+        # A set its owner deleted between the two reads is gone from the group too.
+        if (about := described.get(row.card_set_id)) is not None
+    )
+
+
+@router.get("/study-groups/{group_id}/card-sets", summary="A group's shared card sets")
+async def list_group_card_sets(
+    request: Request,
+    principal: PrincipalDep,
+    group_id: uuid.UUID,
+    limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = THREAD_PAGE_SIZE,
+    cursor: datetime | None = None,
+) -> GroupCardSetPage:
+    """The card sets shared with this group, the latest first, cursor-paginated (§16.5.2)."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        group = await _group_of(session, group_id, principal)
+        _participating(principal)
+        shared = await study_groups.shared_card_sets(session, group.id, limit=limit, before=cursor)
+        return GroupCardSetPage(
+            card_sets=await _group_card_sets(session, _card_sets(runtime), shared),
+            next_cursor=shared[-1].created_at if len(shared) == limit else None,
+        )
+
+
+@router.put("/study-groups/{group_id}/card-sets/{card_set_id}", summary="Share a card set")
+async def share_card_set(
+    request: Request, principal: ConsumingPrincipalDep, group_id: uuid.UUID, card_set_id: uuid.UUID
+) -> GroupCardSetResponse:
+    """Share one of the caller's own card sets with the group (§16.5.2). Idempotent.
+
+    Every member may read its cards and take a copy of their own. Only its owner may share it, and
+    only as a `contributor` or the group's owner.
+    """
+    runtime = runtime_of(request)
+    card_sets = _card_sets(runtime)
+    async with runtime.database.session() as session:
+        group = await _group_of(session, group_id, principal)
+        _participating(principal)
+        try:
+            shared = await study_groups.share_card_set(
+                session, group, card_set_id, user_id=principal.user_id, card_sets=card_sets
+            )
+        except study_groups.ReadOnlyMemberError as error:
+            raise errors.read_only() from error
+        [response] = await _group_card_sets(session, card_sets, [shared])
+        return response
+
+
+@router.delete(
+    "/study-groups/{group_id}/card-sets/{card_set_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Stop sharing a card set",
+)
+async def unshare_card_set(
+    request: Request, principal: ConsumingPrincipalDep, group_id: uuid.UUID, card_set_id: uuid.UUID
+) -> None:
+    """Take a card set out of the group: its owner's call, or the group owner's. Copies members
+    already took stay theirs."""
+    async with runtime_of(request).database.session() as session:
+        group = await _group_of(session, group_id, principal)
+        try:
+            await study_groups.unshare_card_set(
+                session, group, card_set_id, user_id=principal.user_id
+            )
+        except study_groups.NotGroupOwnerError as error:
+            raise errors.not_group_owner() from error
+
+
+@router.get(
+    "/study-groups/{group_id}/card-sets/{card_set_id}/cards", summary="A shared card set's cards"
+)
+async def list_group_cards(
+    request: Request, principal: PrincipalDep, group_id: uuid.UUID, card_set_id: uuid.UUID
+) -> list[GroupCardResponse]:
+    """The cards of a set shared with the group, in order, for any member to look through."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        group = await _group_of(session, group_id, principal)
+        _participating(principal)
+        await study_groups.shared_card_set(session, group.id, card_set_id)
+        found = await _card_sets(runtime).cards(session, card_set_id)
+        return [GroupCardResponse.model_validate(card) for card in found]
+
+
+@router.post(
+    "/study-groups/{group_id}/card-sets/{card_set_id}/copy",
+    status_code=status.HTTP_201_CREATED,
+    summary="Copy a shared card set to one's own",
+)
+async def copy_group_card_set(
+    request: Request,
+    principal: ConsumingPrincipalDep,
+    group_id: uuid.UUID,
+    card_set_id: uuid.UUID,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+) -> CopiedCardSetResponse:
+    """Take a copy of a shared set to study (§16.5.2): any member may, a `reader` included, since it
+    adds nothing to the group. The copy is the caller's own from then on, with its own schedule, and
+    follows neither the original's changes nor its removal. A repeat under one `Idempotency-Key` is
+    the same copy."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        group = await _group_of(session, group_id, principal)
+        _participating(principal)
+        await study_groups.shared_card_set(session, group.id, card_set_id)
+        copied = await _card_sets(runtime).copy(
+            session,
+            card_set_id,
+            new_owner_user_id=principal.user_id,
+            idempotency_key=idempotency_key,
+        )
+    return CopiedCardSetResponse(card_set_id=copied)
+
+
+@router.get("/card-sets/{card_set_id}/study-groups", summary="The groups a card set is shared with")
+async def list_groups_of_card_set(
+    request: Request, principal: PrincipalDep, card_set_id: uuid.UUID
+) -> list[uuid.UUID]:
+    """The groups the caller has shared this set of theirs with, for the choice of where to share it
+    next. Empty for a set that is not theirs, which says nothing about whether it exists."""
+    async with runtime_of(request).database.session() as session:
+        return await study_groups.groups_of_card_set(session, principal.user_id, card_set_id)
 
 
 @router.post("/study-groups/{group_id}/reports", summary="Report a message to the group's owner")

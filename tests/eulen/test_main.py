@@ -9,6 +9,14 @@ from fastapi.testclient import TestClient
 
 from config import Environment, load_settings
 from config.production import REQUIRED_IN_PRODUCTION
+from eulen.inference.client import (
+    CostCeilingReachedError,
+    CredentialError,
+    FreeAllowanceSpentError,
+    InferenceError,
+    ProviderServerError,
+    ProviderTimeoutError,
+)
 from eulen.main import API_VERSION, create_app
 from eulen.security.headers import DOCUMENTATION_PATHS
 
@@ -51,6 +59,17 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/me",
         "/v1/me/profile",
         "/v1/me/preferences",
+        # §26.2's Catalogue area: the profile's lists and the courses (§32.127).
+        "/v1/catalogue/countries",
+        "/v1/catalogue/universities",
+        "/v1/catalogue/universities/{university_id}/majors",
+        "/v1/courses",
+        "/v1/courses/mine",
+        "/v1/courses/{course_id}",
+        # The person's own exam dates, on every plan (§32.130).
+        "/v1/exams",
+        "/v1/exams/calendar.ics",
+        "/v1/exams/{exam_id}",
         # Phase 4 — §26.2's Capabilities, Usage & billing, and Institutional admin areas
         # (§18.8, §19.2, §19.3, §19.6).
         "/v1/capabilities",
@@ -130,6 +149,11 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/study-groups/{group_id}/members/{user_id}",
         "/v1/study-groups/{group_id}/threads",
         "/v1/study-groups/{group_id}/threads/{thread_id}",
+        "/v1/study-groups/{group_id}/card-sets",
+        "/v1/study-groups/{group_id}/card-sets/{card_set_id}",
+        "/v1/study-groups/{group_id}/card-sets/{card_set_id}/cards",
+        "/v1/study-groups/{group_id}/card-sets/{card_set_id}/copy",
+        "/v1/card-sets/{card_set_id}/study-groups",
         "/v1/study-groups/{group_id}/reports",
         "/v1/study-groups/{group_id}/reports/{report_id}/dismiss",
         # Phase 11 — §26.2's Library, Writer, cards and export areas (§16.1–§16.4).
@@ -137,6 +161,8 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/library/items/upload",
         "/v1/library/items/{item_id}",
         "/v1/library/items/{item_id}/references",
+        # §32.135 — an item put in one more course, or taken out of one.
+        "/v1/library/items/{item_id}/courses/{course_id}",
         "/v1/library/items/bookmark",
         "/v1/library/items/pin",
         # §16.1 — a removed item's undo, and the tags the Library's items carry.
@@ -147,12 +173,23 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         # The reader: a passage selected in the student's own file saved to the Library, and the
         # page they were last on in each of their files, on either door (§16.1).
         "/v1/library/items/passage",
+        # §32.137 — a reference looked up by its DOI or address, added, and corrected.
+        "/v1/references/lookup",
+        "/v1/library/items/reference",
+        "/v1/library/items/{item_id}/reference",
         "/v1/library/items/{item_id}/position",
         "/v1/attachments/{attachment_id}/position",
         # §16.1's bounds a client validates against before it asks: tags, notes, titles and
         # queries, EndNote's file limits, and the storage allowance with what is used of it.
         "/v1/capabilities/library",
         "/v1/documents",
+        "/v1/documents/from-message",
+        "/v1/documents/removed",
+        "/v1/documents/{document_id}/copy",
+        "/v1/documents/{document_id}/feedback",
+        "/v1/references/citations",
+        "/v1/library/removed",
+        "/v1/library/items/{item_id}/transcript",
         "/v1/documents/{document_id}",
         "/v1/documents/{document_id}/drafts",
         "/v1/documents/{document_id}/revisions",
@@ -178,8 +215,15 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/card-sets/{card_set_id}/attempts/{attempt_id}",
         # §16.3's schedule: one answer checked without recording it, and the due cards across
         # every set with the review that saves them.
+        "/v1/card-sets/{card_set_id}/cards/{card_id}",
         "/v1/card-sets/{card_set_id}/cards/{card_id}/check",
         "/v1/card-reviews/due",
+        "/v1/card-reviews/exam/{exam_id}",
+        "/v1/card-reviews/missed",
+        "/v1/card-reviews/session",
+        # §32.138 — what a conversation showed the student does not know yet: found, and kept.
+        "/v1/threads/{thread_id}/missed/review",
+        "/v1/threads/{thread_id}/missed",
         "/v1/card-reviews",
         "/v1/exports",
         "/v1/exports/{export_id}",
@@ -202,6 +246,12 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         # are what §17.4's "each category independently toggleable" needs, mounted inside
         # the Notifications area rather than as a surface of their own.
         "/v1/dashboard",
+        # §32.142 — every recap the student has, latest week first (§17.3).
+        "/v1/recaps",
+        # The courses a student has worked on (§32.131), and where they were reading in one
+        # (§32.134).
+        "/v1/courses/{course_id}/reading-position",
+        "/v1/course-activity",
         "/v1/notifications",
         "/v1/notifications/preferences",
         # The notification centre: the badge, and "mark read through what I saw".
@@ -307,3 +357,29 @@ def test_production_serves_neither_the_schema_nor_its_page(
     assert app.openapi()["info"]["title"] == "Eulen"
 
     logging.getLogger().handlers.clear()
+
+
+@pytest.mark.parametrize(
+    ("failure", "status_code", "code"),
+    [
+        (ProviderServerError("vendor says 503"), 503, "provider_unavailable"),
+        (ProviderTimeoutError("vendor timed out"), 503, "provider_unavailable"),
+        (CredentialError("INFERENCE_API_KEY", "is malformed"), 503, "provider_unavailable"),
+        (CostCeilingReachedError("internal words"), 429, "cost_ceiling_reached"),
+        (FreeAllowanceSpentError("internal words"), 403, "free_allowance_exhausted"),
+    ],
+)
+def test_a_model_call_that_fails_in_a_request_is_answered_with_its_own_code(
+    failure: InferenceError, status_code: int, code: str
+) -> None:
+    app = create_app()
+
+    @app.get("/fails")
+    async def fails() -> None:
+        raise failure
+
+    answered = TestClient(app).get("/fails")
+
+    assert answered.status_code == status_code, answered.text
+    assert answered.json()["error"]["code"] == code
+    assert str(failure) not in answered.text

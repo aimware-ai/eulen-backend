@@ -316,7 +316,7 @@ jobs:
       # This job commits its receipts to the authorized research branch, so the checkout's
       # token has to persist; nothing it uploads is or contains `.git`.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked]
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
@@ -497,7 +497,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
@@ -591,7 +591,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
@@ -615,7 +615,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
@@ -656,11 +656,19 @@ jobs:
       # (`torch 2.14.1+cpu` is "not found on PyPI") — so without `--strict` it skips `torch`
       # silently and with it fails. `--strict` here turns "could not be audited" into a
       # failure rather than a warning, which is what makes a pass mean the whole set.
+      # The ignore below is the only accepted advisory in the deployed set (founders, 2026-12-22;
+      # EULEN_BACKEND_ARCHITECTURE.md §32.129). Its code path is not one Eulen runs.
+      #   CVE-2026-137940  pillow 13.0.0 — integer division or modulo in `ImageMath` can raise a
+      #                    hardware exception; nothing installed but Pillow itself imports
+      #                    `ImageMath`, and no fixed release exists.
+      # Any other finding fails this job. Review it by 2027-01-22, and remove it as
+      # soon as a fixed release exists (move the lock to it).
       - name: pip-audit the deployed set
         run: |
           for requirements in "$RUNNER_TEMP"/audit-deployed-*.txt; do
             uvx --from "pip-audit==2.10.1" pip-audit --requirement "$requirements" \
-              --no-deps --disable-pip --strict -s osv
+              --no-deps --disable-pip --strict -s osv \
+              --ignore-vuln CVE-2026-137940
           done
 
       # The four ignores below are the only accepted advisories (founders, 2026-12-11;
@@ -679,8 +687,9 @@ jobs:
       #                    `memoryview`; development and evaluation only.
       #   PYSEC-2026-4406  orjson 3.12.0 — heap overflow in `dumps()` closing nested arrays;
       #                    development and evaluation only.
-      # Any other finding, and any new advisory against `orjson` or any other package, fails
-      # this job. Review all four by 2027-01-10, and remove them as soon as `orjson` publishes a
+      # The deployed set's accepted advisory (above) is in every group too, so it is ignored
+      # here by the same ID. Any other finding, and any new advisory against `orjson` or
+      # any other package, fails this job. Review all four by 2027-01-10, and remove them as soon as `orjson` publishes a
       # fixed release (move the lock to it), or as soon as `orjson` reaches the deployed set.
       - name: pip-audit every dependency group
         run: |
@@ -690,7 +699,8 @@ jobs:
               --ignore-vuln PYSEC-2026-4403 \
               --ignore-vuln PYSEC-2026-4404 \
               --ignore-vuln PYSEC-2026-4405 \
-              --ignore-vuln PYSEC-2026-4406
+              --ignore-vuln PYSEC-2026-4406 \
+              --ignore-vuln CVE-2026-137940
           done
 
   type-check:
@@ -702,7 +712,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
@@ -794,7 +804,7 @@ jobs:
           # leaves no token behind afterwards.
           fetch-depth: 0
 
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
@@ -1129,7 +1139,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0 # `surface_at_revision` recomputes a module at a named commit
 
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
@@ -1278,7 +1288,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
@@ -1335,7 +1345,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
@@ -1480,7 +1490,7 @@ jobs:
       # `.git`.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked]
 
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
@@ -1584,7 +1594,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked] -- this job commits its evidence
 
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
@@ -1631,7 +1641,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked] -- this job commits its evidence
 
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
@@ -1706,7 +1716,7 @@ jobs:
       # This job commits its evidence to a branch of its own, so the checkout's token has to
       # persist; nothing the job uploads is or contains the repository's git directory.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked] -- this job commits its evidence
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
@@ -1795,7 +1805,7 @@ jobs:
       # `.git`.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked]
 
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
@@ -1902,7 +1912,7 @@ jobs:
       # persist; nothing it uploads is or contains `.git`.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked]
 
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
@@ -2085,7 +2095,7 @@ jobs:
       # checkout's token has to persist; nothing it uploads is or contains `.git`.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked]
 
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
@@ -2144,7 +2154,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
@@ -2240,7 +2250,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: ${{ env.UV_VERSION }}
           enable-cache: true
@@ -2329,7 +2339,7 @@ jobs:
       # This job commits its receipts to the authorized research branch, so the checkout's
       # token has to persist; nothing it uploads is or contains `.git`.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked]
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.11.21"
           enable-cache: true

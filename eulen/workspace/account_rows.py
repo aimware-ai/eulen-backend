@@ -25,9 +25,11 @@ from eulen.workspace.models import (
     Document,
     DocumentCitation,
     DocumentEditRequest,
+    DocumentFeedback,
     DocumentRevision,
     Export,
     LibraryItem,
+    PageRead,
     ReadingPosition,
     ReferenceFileImport,
     ReferenceImportRecord,
@@ -56,6 +58,8 @@ class WorkspaceAccountRows:
             "reading_positions": select(ReadingPosition).where(
                 ReadingPosition.user_id == subject_user_id
             ),
+            # Every page of them it has read, and when it last did (§32.142).
+            "page_reads": select(PageRead).where(PageRead.user_id == subject_user_id),
             "reference_import_records": select(ReferenceImportRecord).where(
                 ReferenceImportRecord.user_id == subject_user_id
             ),
@@ -82,6 +86,9 @@ class WorkspaceAccountRows:
             # only the fact that the assistant wrote something.
             "document_edit_requests": select(DocumentEditRequest).where(
                 DocumentEditRequest.user_id == subject_user_id
+            ),
+            "document_feedback": select(DocumentFeedback).where(
+                DocumentFeedback.user_id == subject_user_id
             ),
             "card_sets": select(CardSet).where(CardSet.user_id == subject_user_id),
             "cards": select(Card).where(Card.card_set_id.in_(subject_sets)),

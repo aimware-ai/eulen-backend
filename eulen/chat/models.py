@@ -57,15 +57,19 @@ from sqlalchemy import (
     PrimaryKeyConstraint,
     Text,
     UniqueConstraint,
+    and_,
     func,
+    or_,
     text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.sql import ColumnElement
 
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import FailureCause
+from eulen.accounts.models import COURSE_LINKED
 from eulen.data.base import Base, UnknownEnumValue, UserScopedMixin, native_enum, read_tolerant_enum
 
 
@@ -124,12 +128,38 @@ ratios. One set, so a reader cannot forget the second member as each of them onc
 """
 
 
+def was_answered(status: GenerationStatus, content: str) -> bool:
+    """Whether a turn that ended in `status` with `content` stored was sent and answered (§17.2).
+
+    An answer that finished, or one the student stopped after its first words: they were shown
+    something and read it. One stopped before its first word has no answer, and a failed one never
+    counts. The one rule for the work that follows a turn and for the streak (§32.142);
+    `answered_turn` is the same rule for a query."""
+    return status in ANSWERED or (status is GenerationStatus.CANCELLED and content != "")
+
+
+def answered_turn() -> ColumnElement[bool]:
+    """`was_answered` as a condition on `Generation` joined to its own `Message`."""
+    return or_(
+        Generation.status.in_(ANSWERED),
+        and_(Generation.status == GenerationStatus.CANCELLED, Message.content != ""),
+    )
+
+
 class Thread(Base, UserScopedMixin):
     """§4.2's `threads`: one conversation."""
 
     __tablename__ = "threads"
     __table_args__ = (
         ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_threads_user_id_users"),
+        ForeignKeyConstraint(["course_id"], ["courses.id"], name="fk_threads_course_id_courses"),
+        # A course page's listing of one student's threads (`course_id`).
+        Index(
+            "ix_threads_user_id_course_id",
+            "user_id",
+            "course_id",
+            postgresql_where=text(COURSE_LINKED),
+        ),
         # "Mine, by when they were opened" — kept for every reader that still walks a student's
         # threads in that order, and for the application version before 0067 (§30.4).
         Index("ix_threads_user_id_created_at", "user_id", "created_at"),
@@ -151,6 +181,11 @@ class Thread(Base, UserScopedMixin):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
 
     title: Mapped[str | None] = mapped_column(default=None)
+
+    course_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The catalogue course this belongs to (`accounts.models.Course`), or null. Set by the
+    student, from a course's page or a picker; it changes what a course page lists and, for a
+    conversation, what its turns are about. Never anyone else's to read."""
     """What the thread is called, or null until the first turn names it.
 
     Null is a real state rather than a placeholder: a thread exists from its first

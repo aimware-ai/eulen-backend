@@ -108,9 +108,12 @@ class Branch:
     """The sibling one step newer, or null."""
 
 
-async def create_thread(session: AsyncSession, user_id: uuid.UUID) -> Thread:
-    """Open a thread. Untitled until its first turn names it (§7.1)."""
-    thread = Thread(user_id=user_id)
+async def create_thread(
+    session: AsyncSession, user_id: uuid.UUID, *, course_id: uuid.UUID | None = None
+) -> Thread:
+    """Open a thread. Untitled until its first turn names it (§7.1); filed under `course_id`, a
+    catalogue course the caller has checked, where one is given."""
+    thread = Thread(user_id=user_id, course_id=course_id)
     session.add(thread)
     await session.flush()
     return thread
@@ -1304,6 +1307,7 @@ async def threads_for(
     limit: int,
     after: pagination.Cursor | None = None,
     archived: bool = False,
+    course_id: uuid.UUID | None = None,
 ) -> list[Thread]:
     """A page of the student's threads, most recently active first (§26.2, §26.3; founder
     decision, 2026-12-05), archived ones left out.
@@ -1328,6 +1332,7 @@ async def threads_for(
         .where(
             Thread.user_id == user_id,
             Thread.archived_at.is_not(None) if archived else Thread.archived_at.is_(None),
+            *(() if course_id is None else (Thread.course_id == course_id,)),
             *pagination.after(Thread.last_activity_at, Thread.id, after),
         )
         .order_by(Thread.last_activity_at.desc(), Thread.id.desc())
@@ -1516,6 +1521,14 @@ async def rename(session: AsyncSession, thread: Thread, title: str) -> Thread:
     """
     thread.title = title
     thread.title_generated = True
+    await session.flush()
+    return thread
+
+
+async def file_under(session: AsyncSession, thread: Thread, course_id: uuid.UUID | None) -> Thread:
+    """File a conversation under a catalogue course the caller has checked, or under none. Its
+    later turns are about that course unless one names something else (`conductor`)."""
+    thread.course_id = course_id
     await session.flush()
     return thread
 

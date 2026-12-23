@@ -1,16 +1,17 @@
 """§17's background work: the streak roll, the weekly recap, and the schedules behind them.
 
-**Two jobs, on two of §24.1's classes, because they have opposite shapes.**
-`record_activity` is post-turn work measured in milliseconds that must not block a
-response (§24.1's post-turn class). `generate_weekly_recaps` is a scheduled sweep that
-makes one model call per eligible student (§24.4's scheduled class, dispatched from the
-one due-work table §32.8 gives the system).
+**Five jobs, on two of §24.1's classes, because they have opposite shapes.**
+`record_activity`, `record_card_review` and `record_reading` are work measured in milliseconds
+that must not block a response (§24.1's post-turn class). `generate_weekly_recaps` is a scheduled
+sweep that makes one model call per eligible student, and `send_study_reminders` one that makes
+none (§24.4's scheduled class, dispatched from the one due-work table §32.8 gives the system).
 
-**Both are idempotent, as §24.3 requires.** The roll *counts* rather than increments
+**All are idempotent, as §24.3 requires.** The roll *counts* rather than increments
 (§17.2's own reasoning is in `streak.py`), and a milestone notification is unique on the
 streak and rung it is for; a recap is unique per `(user_id, week_start)`, and its
 notification is recorded in the same transaction, so a retried sweep produces neither a
-second recap nor a second notification for the same seven days.
+second recap nor a second notification for the same seven days. A study reminder is unique on
+the student's local day.
 
 **The recap sweep never selects a student with nothing to report.** §17.3: "If a week had
 nothing genuinely worth reporting, no recap generates for it." That is implemented as the
@@ -18,7 +19,7 @@ eligibility query rather than as a check after the fact — a student with no ac
 the window is not selected, so there is no path on which the sweep spends a model call to
 discover it has nothing to say.
 
-**The sweep schedules its own successors before it does any work**, following
+**Each sweep schedules its own successors before it does any work**, following
 `security/jobs.py` and for the same reason: the dispatcher deletes a due-work row once it
 has been enqueued, so a job that scheduled its next run at the end would lose the schedule
 entirely on a failure that exhausted ARQ's retries. Its next page travels in the successor's
@@ -34,20 +35,21 @@ from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Final
 
-from sqlalchemy import distinct, select
+from sqlalchemy import distinct, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts.entitlements import entitlements_for
+from eulen.accounts.entitlements import DashboardAccess, entitlements_for
 from eulen.accounts.models import Language, User
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
-from eulen.chat.models import ANSWERED, Generation
+from eulen.chat.models import Generation, Message, was_answered
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWorkRepository, ensure_system_schedule
 from eulen.inference.client import InferenceError, answer_of
 from eulen.inference.metered import AdmissionDeadlineError, MeteredInference
 from eulen.retention import recap as recaps
 from eulen.retention import streak as streaks
+from eulen.retention.dashboard import DueCards
 from eulen.services.models import DailyActivity, NotificationCategory, Recap
 from eulen.services.notifications import Notifier
 
@@ -56,6 +58,18 @@ logger = logging.getLogger(__name__)
 GENERATE_WEEKLY_RECAPS: Final = "generate_weekly_recaps"
 """The sweep's job name: the same string in the ARQ registry, the `due_work.kind` column the
 dispatcher enqueues by, and the `reference` that makes its recurring row unique."""
+
+SEND_STUDY_REMINDERS: Final = "send_study_reminders"
+"""The reminder sweep's job name, for `GENERATE_WEEKLY_RECAPS`' reasons."""
+
+REMINDER_INTERVAL: Final = timedelta(minutes=5)
+"""How often the reminder sweep runs, on the clock's own five-minute marks: the step the client's
+time picker offers, so a chosen time is met by the sweep due at it."""
+
+REMINDER_GRACE: Final = timedelta(minutes=15)
+"""How long after the chosen time a reminder may still go out. Three sweeps, so one late or lost
+run costs nobody their reminder; past it the time has gone, and a reminder would be about nothing
+the student asked for."""
 
 CONTEXT_RETENTION: Final = "retention"
 """Key under which the worker parks the collaborators these jobs need."""
@@ -133,6 +147,15 @@ class RetentionJobs:
     turn, so it runs through `MeteredInference.platform` — reaching §25.2's per-call stream
     with a `purpose` and no student, and moving no bucket."""
 
+    cards: streaks.ReviewedCards
+    """`workspace`'s count of cards reviewed (`workspace.cards.ReviewedCards`), for the streak."""
+
+    pages: streaks.PagesRead
+    """`workspace`'s count of pages read (`workspace.reading.PagesRead`), for the streak."""
+
+    due: DueCards
+    """`workspace`'s count of cards due (`workspace.cards.DueCards`), for the study reminder."""
+
     page_budget: timedelta = RECAP_PAGE_BUDGET
     """How long one sweep page may spend before handing on (`RECAP_PAGE_BUDGET`). Set by the
     worker from its job ceiling (`page_budget`), so a page always hands on before its job is
@@ -164,8 +187,9 @@ async def record_activity(ctx: dict[str, Any], generation_id: str) -> str:
 
     Keyed on the **generation** rather than on the message, because §17.2's definition is
     "a message sent and answered" and a generation is the only row that knows whether the
-    second half happened. A generation that failed, was cancelled or is still streaming
-    counts for nothing, and this job says so rather than rolling the day anyway.
+    second half happened. A generation that failed, was stopped before its first word or is still
+    streaming counts for nothing (`chat.models.was_answered`), and this job says so rather than
+    rolling the day anyway.
 
     A milestone notification fires only where the streak *just* reached a rung today
     (§17.2's ladder is in `streak.py`), and **once for that streak and rung**: every answered
@@ -182,7 +206,8 @@ async def record_activity(ctx: dict[str, Any], generation_id: str) -> str:
         generation = await session.get(Generation, identifier)
         if generation is None:
             return "missing"
-        if generation.status not in ANSWERED:
+        answer = await session.get(Message, generation.message_id)
+        if answer is None or not was_answered(generation.status, answer.content):
             return "not_qualifying"
         user = await session.get(User, generation.user_id)
         if user is None or user.deleted_at is not None:
@@ -193,12 +218,69 @@ async def record_activity(ctx: dict[str, Any], generation_id: str) -> str:
 
     async with jobs.database.session() as session:
         rolled = await streaks.record_turn(session, user_id, at=at, timezone_name=timezone_name)
-        if rolled is None:  # pragma: no cover — the generation above is complete
+        if rolled is None:  # pragma: no cover — the generation above is answered
             return "not_qualifying"
         streak = await streaks.current(session, user_id, at=at, timezone_name=timezone_name)
+    return await _told(jobs, user_id, streak)
 
+
+async def record_card_review(ctx: dict[str, Any], user_id: str, reviewed_at: str) -> str:
+    """Roll the student's day forward after a card review was saved (§17.2, §32.135).
+
+    Keyed on the student and the review's own instant, not on an attempt, because one saved review
+    across several sets is one attempt per set. A retry, or a client repeating its request, counts
+    the same day again and finds the same number. A milestone is told as `record_activity` tells it.
+    """
+    jobs = _jobs(ctx)
+    at = datetime.fromisoformat(reviewed_at)
+    async with jobs.database.session() as session:
+        user = await session.get(User, uuid.UUID(user_id))
+        if user is None or user.deleted_at is not None:
+            return "missing"
+        rolled = await streaks.record_reviews(
+            session, user.id, jobs.cards, at=at, timezone_name=user.timezone
+        )
+        if rolled is None:
+            return "not_qualifying"
+        streak = await streaks.current(session, user.id, at=at, timezone_name=user.timezone)
+        identifier = user.id
+    return await _told(jobs, identifier, streak)
+
+
+async def record_reading(ctx: dict[str, Any], user_id: str, read_at: str) -> str:
+    """Roll the student's day forward after a page of theirs was read (§17.2, §32.142).
+
+    `record_card_review`'s shape, for its reasons. Below `streak.READING_PAGES` the day is not yet
+    one that counts, and the page that completes it queues this again.
+    """
+    jobs = _jobs(ctx)
+    at = datetime.fromisoformat(read_at)
+    async with jobs.database.session() as session:
+        user = await session.get(User, uuid.UUID(user_id))
+        if user is None or user.deleted_at is not None:
+            return "missing"
+        rolled = await streaks.record_reading(
+            session, user.id, jobs.pages, at=at, timezone_name=user.timezone
+        )
+        if rolled is None:
+            return "not_qualifying"
+        streak = await streaks.current(session, user.id, at=at, timezone_name=user.timezone)
+        identifier = user.id
+    return await _told(jobs, identifier, streak)
+
+
+async def _told(jobs: RetentionJobs, user_id: uuid.UUID, streak: streaks.Streak) -> str:
+    """Raise the milestone `streak` just reached, if any, once (`record_activity`).
+
+    **Not to a student whose plan has no Dashboard** (founder decision, 2026-12-23, §32.142): they
+    can neither open their streak nor find this category's switch. The day is still rolled, so the
+    streak is theirs, whole, on the day a plan that shows it begins."""
     milestone = streaks.milestone_reached(streak)
     if milestone is None or streak.started_on is None:
+        return "rolled"
+    async with jobs.database.session() as session:
+        plan = entitlements_for(await resolve_subscription(session, user_id))
+    if plan.dashboard is DashboardAccess.NONE:
         return "rolled"
 
     raised = await jobs.notifier.raise_for(
@@ -542,6 +624,9 @@ async def _generate_one(
         if not entitlements.weekly_recap:
             return False
 
+        # The summary is phrased in the account's language, and the week's courses are named in
+        # it too, so the paragraph and the facts it was phrased from read alike (§22.1).
+        language: Language = user.preferred_language
         facts = await recaps.collect(
             session,
             user_id,
@@ -550,8 +635,8 @@ async def _generate_one(
             # §17.3: task results are Max only, because Plus and Pro have no agent tasks
             # to report on. Read from the resolver, never re-derived here.
             include_tasks=entitlements.agent_tasks,
+            language=language,
         )
-        language: Language = user.preferred_language
         session.expunge_all()
 
     if facts is None:
@@ -615,6 +700,101 @@ async def _phrase(
     return recaps.clean(phrased)
 
 
+# ----------------------------------------------------------------- study reminders ---
+
+
+@dataclass(frozen=True, slots=True)
+class _Reminder:
+    """One student whose chosen time has just come, and the local day it came on."""
+
+    user_id: uuid.UUID
+    day: date
+
+
+async def reminders_due(session: AsyncSession, now: datetime) -> tuple[_Reminder, ...]:
+    """Everyone whose reminder time came within the last `REMINDER_GRACE`, on their own clock, and
+    who has not studied on that day.
+
+    Zone by zone, because the zone rules are the ones the streak's days are computed with
+    (`streak.resolve_zone`), not a second set the database holds. A time the clocks skipped that day
+    has no moment to be sent at and is not sent."""
+    asked = (User.study_reminder_time.is_not(None), User.deleted_at.is_(None))
+    zones = await session.scalars(select(distinct(User.timezone)).where(*asked))
+    found: list[_Reminder] = []
+    for name in zones.all():
+        local = now.astimezone(streaks.resolve_zone(name)).replace(tzinfo=None)
+        opened = local - REMINDER_GRACE
+        within = (
+            User.study_reminder_time > opened.time(),
+            User.study_reminder_time <= local.time(),
+        )
+        rows = await session.execute(
+            select(User.id, User.study_reminder_time)
+            .where(*asked, User.timezone.is_not_distinct_from(name))
+            # A window that spans midnight is the end of one day and the start of the next.
+            .where(or_(*within) if opened.date() < local.date() else within[0] & within[1])
+            .order_by(User.id)
+        )
+        for user_id, chosen in rows.tuples().all():
+            day = local.date() if chosen is not None and chosen <= local.time() else opened.date()
+            found.append(_Reminder(user_id=user_id, day=day))
+    if not found:
+        return ()
+    studied = await session.execute(
+        select(DailyActivity.user_id, DailyActivity.local_day).where(
+            DailyActivity.user_id.in_([entry.user_id for entry in found]),
+            DailyActivity.local_day.in_({entry.day for entry in found}),
+        )
+    )
+    done = set(studied.tuples().all())
+    return tuple(entry for entry in found if (entry.user_id, entry.day) not in done)
+
+
+async def send_study_reminders(ctx: dict[str, Any]) -> str:
+    """Remind each student at the time they chose, on a day they have not studied yet (§32.142).
+
+    **One a day at most**: the notification is unique on the student's local day, so an overlapping
+    or repeated sweep, or a time moved later the same day, finds it recorded. The next sweep is
+    scheduled before any work. One student's failure is logged and is theirs alone; the next sweep
+    tries them again while the time is still theirs (`REMINDER_GRACE`).
+    """
+    jobs = _jobs(ctx)
+    now = datetime.now(UTC)
+    async with jobs.database.session() as session:
+        await DueWorkRepository(session).ensure_scheduled(
+            SEND_STUDY_REMINDERS, _next_reminders(now), reference=SEND_STUDY_REMINDERS
+        )
+    async with jobs.database.session() as session:
+        due = await reminders_due(session, now)
+
+    sent = 0
+    for entry in due:
+        try:
+            async with jobs.database.session() as session:
+                cards = await jobs.due.due_total(session, entry.user_id, now=now)
+            raised = await jobs.notifier.raise_for(
+                entry.user_id,
+                category=NotificationCategory.STUDY_REMINDER,
+                payload={"cards_due": cards},
+                at=now,
+                occurrence=entry.day.isoformat(),
+            )
+        except Exception:
+            logger.warning("A study reminder could not be sent", exc_info=True)
+            continue
+        sent += raised is not None
+    return f"{sent}"
+
+
+def _next_reminders(now: datetime) -> datetime:
+    """The next five-minute mark strictly after `now`."""
+    hour = now.replace(minute=0, second=0, microsecond=0)
+    return hour + ((now - hour) // REMINDER_INTERVAL + 1) * REMINDER_INTERVAL
+
+
+# ---------------------------------------------------------------------- schedules ---
+
+
 def _next_monday(now: datetime) -> datetime:
     """The next weekly run: 00:00 UTC on the coming Monday (§17.3).
 
@@ -629,13 +809,14 @@ def _next_monday(now: datetime) -> datetime:
 
 
 async def ensure_retention_schedules(database: Database, now: datetime) -> None:
-    """Make sure §17.3's weekly sweep has a pending row (§24.4).
+    """Make sure the weekly recap sweep and the study-reminder sweep have a pending row (§24.4).
 
-    Called by the dispatcher at startup, like every other recurring schedule. Due at the
-    next Monday rather than immediately: a fresh deployment has no week of history to
+    Called by the dispatcher at startup, like every other recurring schedule. The recaps are due at
+    the next Monday rather than immediately: a fresh deployment has no week of history to
     summarise, and running the sweep at boot would only walk an empty eligibility query.
     """
     await ensure_system_schedule(database, GENERATE_WEEKLY_RECAPS, _next_monday(now))
+    await ensure_system_schedule(database, SEND_STUDY_REMINDERS, _next_reminders(now))
 
 
 __all__ = [
@@ -646,7 +827,10 @@ __all__ = [
     "RECAP_HORIZON",
     "RECAP_PAGE_BUDGET",
     "RECAP_PASSES",
+    "REMINDER_GRACE",
+    "REMINDER_INTERVAL",
     "RETRY_PASS_DELAY",
+    "SEND_STUDY_REMINDERS",
     "RecapPage",
     "RetentionJobs",
     "eligible_for_recap",
@@ -654,4 +838,8 @@ __all__ = [
     "generate_weekly_recaps",
     "page_budget",
     "record_activity",
+    "record_card_review",
+    "record_reading",
+    "reminders_due",
+    "send_study_reminders",
 ]

@@ -30,8 +30,13 @@ rather than by a bearer token.
    subscriptions, and every request to this surface is refused there.
 
 **The plaintext keys are returned exactly once**, in the provisioning response. They are
-stored hashed (§19.6) and there is no endpoint that reads them back — re-provisioning
-issues new seats rather than recovering old ones.
+stored hashed (§19.6) and there is no endpoint that reads them back — a lost list is answered
+with new keys for the seats nobody has redeemed, and the old ones stop working.
+
+**An institution writes in for more seats, or with a lost list, and an operator acts here**
+(founders, 2026-12-21). Sales are assisted, so its own admin has no route that mints a key.
+Adding states the pool's new total, so a repeated request mints nothing; added seats end with the
+rest. No route takes a seat back from a student: it is theirs until the term ends.
 
 **The lapse authority is this surface** (§32.100: founder, 2026-10-22), not the
 institution's own admin account — a customer must not be able to suspend its students
@@ -54,7 +59,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Final, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
@@ -70,12 +75,15 @@ from eulen.accounts.institutions import (
     InstitutionEventKind,
     InstitutionSeat,
     InstitutionStatus,
+    IssuedKeys,
     SeatStatus,
+    add_seats,
     designate_admin,
     discount_for,
     lapse,
     provision,
     renew,
+    replace_keys,
 )
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Tier
@@ -111,6 +119,9 @@ Operator = Annotated[str, Field(min_length=1, max_length=200)]
 """Who is acting, as the operator's tooling names them. Recorded on the institution's
 history (`institution_events.actor`); the signature is what attests it."""
 
+MAX_SEATS: Final = 10_000
+"""The largest pool one institution may hold: a bound on a typo, and on one request's work."""
+
 Evidence = Annotated[str, Field(min_length=1, max_length=2000)]
 """What the operator relied on — the contract, invoice, transfer reference or receipt, and
 why. Required on every change: it is the part of the record an audit most needs."""
@@ -125,7 +136,7 @@ class ProvisionRequest(BaseModel):
     tier: Tier
     """Plus, Pro or Max — one tier per institution, not a mix. Idle is refused."""
 
-    seats: int = Field(gt=0, le=10_000)
+    seats: int = Field(gt=0, le=MAX_SEATS)
     discount: float | None = Field(default=None, ge=0, lt=1)
     """A negotiated rate, or absent to take the schedule's band.
 
@@ -178,6 +189,37 @@ class RenewRequest(BaseModel):
     evidence: Evidence
 
 
+class SeatsRequest(BaseModel):
+    """Grow an institution's pool during its term (§19.6)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    seats: int = Field(gt=0, le=MAX_SEATS)
+    """How many seats the institution has in all once this is done — the new total, never the
+    number to add, so a repeated request cannot add them twice."""
+
+    discount: float | None = Field(default=None, ge=0, lt=1)
+    """What the added seats were sold at, or absent to take the schedule's band for the new
+    total. Bounded as a provisioning's is; seats already sold keep their own."""
+
+    operator: Operator
+    evidence: Evidence
+
+
+class ReplaceKeysRequest(BaseModel):
+    """Issue new keys for seats nobody has redeemed; their old keys stop working (§19.6)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    event_id: uuid.UUID | None = None
+    """Only the seats this provisioning or addition minted, by its `event_id` in the history —
+    for a list that never arrived, while keys from another are already with students. Absent for
+    every unredeemed seat."""
+
+    operator: Operator
+    evidence: Evidence
+
+
 class DesignateAdminRequest(BaseModel):
     """Make an account the institution's one admin, or move the role to it (§19.6)."""
 
@@ -196,6 +238,9 @@ class InstitutionEventResponse(BaseModel):
     """One row of an institution's history (`institution_events`)."""
 
     model_config = ConfigDict(frozen=True)
+
+    event_id: uuid.UUID
+    """The row's id: what a key replacement names to reach only the seats this event minted."""
 
     kind: InstitutionEventKind | Literal["unknown"]
     """What the row records, or `unknown` for a kind this release does not know: a row a later
@@ -244,6 +289,16 @@ class InstitutionEventResponse(BaseModel):
     """The stored status exactly as it is, when `to_status` is `unknown`; null otherwise."""
 
     paid_through: datetime | None
+
+    seats: int | None
+    """How many seats the event issued keys for: minted by a provisioning or an addition, or
+    given new keys by a replacement. Null on every other kind, and on a provisioning recorded
+    before the history carried it."""
+
+    discount: float | None
+    """What the seats a provisioning or an addition minted were sold at; null as `seats` is, and
+    on a replacement, which sells nothing."""
+
     actor: str | None
     evidence: str | None
     stripe_event_id: str | None
@@ -290,6 +345,22 @@ class LifecycleResponse(BaseModel):
 
     holders_resumed: int
     """Holders a renewal put back on their seat after its end had paused them."""
+
+    institution: InstitutionResponse
+
+
+class IssuedKeysResponse(BaseModel):
+    """What an addition or a replacement did: its new keys, returned once, and the institution as
+    it now stands."""
+
+    model_config = ConfigDict(frozen=True)
+
+    changed: bool
+    """False when there was nothing to do — the pool is already that size, or no seat in scope is
+    unredeemed — which issues and records nothing."""
+
+    activation_keys: tuple[str, ...]
+    """Plaintext, and returned only here, as a provisioning's are."""
 
     institution: InstitutionResponse
 
@@ -515,6 +586,70 @@ async def renew_institution(
 
 
 @router.put(
+    "/institutions/{institution_id}/seats",
+    summary="Add seats to an institution",
+    dependencies=[SignedRequest],
+)
+async def add_institution_seats(
+    request: Request, institution_id: uuid.UUID, body: SeatsRequest
+) -> IssuedKeysResponse:
+    """Grow the pool to `seats` in all and return the new seats' keys, once. They end on the same
+    date as the rest. `422` for a smaller pool, a discount outside its bounds, or an institution
+    whose term is not in force. Repeating it changes and records nothing."""
+    async with runtime_of(request).database.session() as session:
+        # The tier alone, not the row: a row read here, before `add_seats` locks it, would hand
+        # it a seat count another addition may have changed since. The tier never changes.
+        tier = await session.scalar(
+            select(Institution.tier).where(Institution.id == institution_id)
+        )
+        if tier is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+        try:
+            outcome = await add_seats(
+                session,
+                institution_id,
+                seats=body.seats,
+                actor=body.operator,
+                evidence=body.evidence,
+                at=datetime.now(UTC),
+                discount=None if body.discount is None else _decimal(body.discount),
+                discount_limit=_discount_limit(request, tier),
+            )
+        except ValueError as error:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)
+            ) from error
+        return await _issued(session, outcome)
+
+
+@router.post(
+    "/institutions/{institution_id}/keys",
+    summary="Replace an institution's unredeemed keys",
+    dependencies=[SignedRequest],
+)
+async def replace_institution_keys(
+    request: Request, institution_id: uuid.UUID, body: ReplaceKeysRequest
+) -> IssuedKeysResponse:
+    """Give unredeemed seats new keys, returned once; their old keys stop working at once, and
+    students already on a seat are untouched. `422` for an event that minted no seats here."""
+    async with runtime_of(request).database.session() as session:
+        try:
+            outcome = await replace_keys(
+                session,
+                institution_id,
+                issued_by=body.event_id,
+                actor=body.operator,
+                evidence=body.evidence,
+                at=datetime.now(UTC),
+            )
+        except ValueError as error:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)
+            ) from error
+        return await _issued(session, outcome)
+
+
+@router.put(
     "/institutions/{institution_id}/admin",
     summary="Designate the institution's admin account",
     dependencies=[SignedRequest],
@@ -549,6 +684,17 @@ async def designate_institution_admin(
             changed=outcome.changed, institution=await _view(session, outcome.institution)
         )
     return response
+
+
+async def _issued(session: AsyncSession, outcome: IssuedKeys | None) -> IssuedKeysResponse:
+    """The answer to an addition or a replacement; `404` for an unknown institution."""
+    if outcome is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND)
+    return IssuedKeysResponse(
+        changed=bool(outcome.keys),
+        activation_keys=outcome.keys,
+        institution=await _view(session, outcome.institution),
+    )
 
 
 async def _view(session: AsyncSession, institution: Institution) -> InstitutionResponse:
@@ -616,6 +762,7 @@ def _event_response(
     admin = _account(accounts, event.admin_user_id)
     previous = _account(accounts, event.previous_admin_user_id)
     return InstitutionEventResponse(
+        event_id=event.id,
         kind=shown(event.kind),
         unknown_kind=unknown_label(event.kind),
         admin_user_id=event.admin_user_id,
@@ -629,6 +776,8 @@ def _event_response(
         to_status=shown(event.to_status),
         unknown_to_status=unknown_label(event.to_status),
         paid_through=event.paid_through,
+        seats=event.seats,
+        discount=None if event.discount is None else float(event.discount),
         actor=event.actor,
         evidence=event.evidence,
         stripe_event_id=event.stripe_event_id,

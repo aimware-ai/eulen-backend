@@ -114,7 +114,7 @@ def test_an_error_is_never_described_as_empty() -> None:
 
     assert block is not None
     assert "could not be reached" in block
-    assert "Do not tell the student this material does not exist" in block
+    assert "Do not tell the person this material does not exist" in block
 
 
 def test_each_state_says_something_different() -> None:

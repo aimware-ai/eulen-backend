@@ -19,12 +19,11 @@ from typing import Any, Final
 
 import httpx2
 from arq.worker import Retry
-from sqlalchemy import and_, or_, select, text
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import DEFAULT_LANGUAGE, Language, User
 from eulen.accounts.subscriptions import resolve as resolve_subscription
-from eulen.chat.models import MessageCitation
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage, StoragePrefix, sha256_digest
 from eulen.data.redis import BROKER_UNAVAILABLE
@@ -38,6 +37,7 @@ from eulen.services import diagrams
 from eulen.workspace import bibliography, cards, exports, writer
 from eulen.workspace.export import (
     SheetExportError,
+    formulas,
     rasterise,
     references,
     render_doc_docx,
@@ -47,7 +47,7 @@ from eulen.workspace.export import (
     render_slides_pdf,
     render_slides_pptx,
 )
-from eulen.workspace.export.message_content import StoredCitation, document_from
+from eulen.workspace.export.message_content import document_from
 from eulen.workspace.indexing import LibraryIndexer
 from eulen.workspace.ingestion import LibraryIngestor
 from eulen.workspace.models import (
@@ -750,21 +750,6 @@ async def _finish_file_import(
         row.skipped = total.skipped_duplicates
 
 
-async def _one_import_at_a_time(session: AsyncSession, owner_id: uuid.UUID) -> None:
-    """Make a student's imports take turns, until this transaction ends.
-
-    Deduplication reads what is already there and then writes, so two imports for one student
-    that overlap — the sync a connection starts and one the student asks for, or a retry that
-    started while the first attempt was still working — each find nothing and each write the same
-    references. A transaction-scoped advisory lock keyed on the student orders them: the second
-    waits, then finds the first's rows and skips them. Other students are not delayed.
-    """
-    await session.execute(
-        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-        {"key": f"reference-import:{owner_id}"},
-    )
-
-
 def _summary(result: reference_service.ImportResult) -> str:
     return f"imported={result.imported} skipped={result.skipped_duplicates}"
 
@@ -840,7 +825,7 @@ async def _write_entries(
                 "Reference import written without indexing: the account has not verified its email"
             )
         async with jobs.database.session() as session:
-            await _one_import_at_a_time(session, owner_id)
+            await reference_service.one_import_at_a_time(session, owner_id)
             result = await reference_service.import_entries(
                 session,
                 owner_user_id=owner_id,
@@ -861,7 +846,7 @@ async def _write_entries(
             jobs.indexer.charging(subscription) as indexing,
             jobs.database.session() as session,
         ):
-            await _one_import_at_a_time(session, owner_id)
+            await reference_service.one_import_at_a_time(session, owner_id)
             result = await reference_service.import_entries(
                 session,
                 owner_user_id=owner_id,
@@ -1322,10 +1307,25 @@ async def _render_doc(
             language=language,
             sources=sources,
             diagrams=await _offload(_rasterised, rendered),
+            formulas=await _offload(_rasterised_formulas, content),
         )
     return await _offload(
-        render_doc_pdf, content, title=title, language=language, sources=sources, diagrams=rendered
+        render_doc_pdf,
+        content,
+        title=title,
+        language=language,
+        sources=sources,
+        diagrams=rendered,
+        formulas=await _offload(formulas.draw_all, content),
     )
+
+
+def _rasterised_formulas(content: DocContent) -> formulas.Formulas:
+    """Every formula's picture as PNG, for DOCX, which cannot hold SVG."""
+    return {
+        key: formulas.with_picture(formula, rasterise(formula.picture))
+        for key, formula in formulas.draw_all(content).items()
+    }
 
 
 def _rasterised(
@@ -1424,26 +1424,11 @@ async def _render_report(
         found = await exports.report(
             session, owner_id=owner_id, subject_kind=subject_kind, subject_id=subject_id
         )
-        stored: list[StoredCitation] = []
-        if found.message_id is not None:
-            rows = await session.execute(
-                select(MessageCitation)
-                .where(
-                    MessageCitation.message_id == found.message_id,
-                    MessageCitation.verified.is_(True),
-                )
-                # The export hands these out to the report's markers in list order, so it
-                # reads them in the answer's own citation order — the `ordinal` its writer
-                # stored, which is the order `chat.service`'s thread read gives them too.
-                # `created_at` cannot supply that order (every row of one answer shares its
-                # transaction instant), so it is only the tie-break for rows numbered by a
-                # writer that predates the column.
-                .order_by(MessageCitation.ordinal, MessageCitation.created_at, MessageCitation.id)
-            )
-            stored = [
-                StoredCitation(quote=row.quote, chunk_id=row.chunk_id, page=row.page)
-                for row in rows.scalars().all()
-            ]
+        stored = (
+            await exports.stored_citations(session, found.message_id)
+            if found.message_id is not None
+            else ()
+        )
     # Markdown parsing is CPU on a report that can be long, so it is offloaded with the
     # renderers rather than run on the job's loop.
     document = await _offload(document_from, found.text, stored)

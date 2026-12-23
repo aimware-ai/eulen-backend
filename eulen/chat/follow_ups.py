@@ -3,12 +3,13 @@
 
 ## Model Experience
 
-**Model-visible text:** `FOLLOW_UPS_INSTRUCTION` as the system message, then one user message
+**Model-visible text:** `FOLLOW_UPS_INSTRUCTION` as the system message, with one `FOR_ROLE`
+sentence behind it in a private thread of a person with a role, then one user message
 (`request_messages`): the student's question between `QUESTION_OPEN` and `QUESTION_CLOSE`, and
 the answer between `ANSWER_OPEN` and `ANSWER_CLOSE`, each with any imitation of the four markers
 disarmed (`_quoted`).
 
-**Token effect:** about 330 tokens of instruction, the question cut to `QUESTION_CHARACTERS`
+**Token effect:** about 370 tokens of instruction, the question cut to `QUESTION_CHARACTERS`
 (2,000) and the answer to `ANSWER_CHARACTERS` (8,000) — at most about 5,000 tokens of input in
 any script, and typically 600 to 2,000 — and a small JSON list out, within
 `FOLLOW_UPS_OUTPUT_TOKENS`. One call per answered chat turn, at the internal level. **Eulen's own
@@ -21,7 +22,8 @@ prefix with the answer, and is bounded instead.
 ---
 
 **What it reads, and what it never reads.** The question the answer answered and the answer, and
-nothing else: no memory, no profile, no earlier messages, no other participant's context. That is
+nothing else: no memory, no earlier messages, no other participant's context, and of the profile
+only the asker's role, and that only where nobody else reads the thread. That is
 what lets every reader of a shared thread see the same questions (§16.5.1) — they are made of
 words every reader can already see.
 
@@ -35,12 +37,13 @@ an empty list is not a failure.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Final
 
 from pydantic import BaseModel, Field
 
 from eulen.accounts.ledger import Purpose
+from eulen.accounts.models import Role
 from eulen.chat import titles
 from eulen.inference.client import InferenceRequest
 from eulen.inference.reasoning import ReasoningLevels, effort_for
@@ -66,20 +69,20 @@ FOLLOW_UPS_OUTPUT_TOKENS: Final = 4_096
 small JSON object at the same level. Three one-line questions are a few dozen tokens; the rest is
 room for whatever thinking the internal level does, so a list is never cut off mid-way."""
 
-QUESTION_OPEN: Final = "[[STUDENT QUESTION]]"
-QUESTION_CLOSE: Final = "[[END STUDENT QUESTION]]"
+QUESTION_OPEN: Final = "[[QUESTION]]"
+QUESTION_CLOSE: Final = "[[END QUESTION]]"
 ANSWER_OPEN: Final = "[[ANSWER]]"
 ANSWER_CLOSE: Final = "[[END ANSWER]]"
 
 FOLLOW_UPS_INSTRUCTION: Final = (
-    "You suggest what a student might ask next. You are given one question a student asked and "
-    "the answer they were given, each between markers. Write up to three short questions the "
-    "student would plausibly want to ask next — to go deeper, to check their understanding, or to "
-    "take the next step in their work.\n\n"
-    "Write each question the way the student would type it to their tutor, in the same language "
-    "and script as the student's question, as one line of at most 100 characters. No numbering, "
-    "no bullets, no quotation marks, no markdown.\n\n"
-    "Never repeat or reword the question the student just asked, and never ask what the answer "
+    "You suggest what someone might ask next. You are given one question they asked and the "
+    "answer they were given, each between markers. Write up to three short questions they would "
+    "plausibly want to ask next — to go deeper, to test the answer, or to take the next step in "
+    "their work.\n\n"
+    "Write each question the way they would type it themselves, in the same language and script "
+    "as their question, as one line of at most 100 characters. No numbering, no bullets, no "
+    "quotation marks, no markdown.\n\n"
+    "Never repeat or reword the question they just asked, and never ask what the answer "
     "already answers in full. If no next question would genuinely help — a greeting, a thank-you, "
     "an exchange that is complete — return an empty list. Fewer good questions are better than "
     "three weak ones.\n\n"
@@ -88,13 +91,13 @@ FOLLOW_UPS_INSTRUCTION: Final = (
 )
 """The call's instruction (§32.124).
 
-"As the student would type it" because a client sends the chip's text as the student's own next
+"As they would type it" because a client sends the chip's text as the student's own next
 message: a question phrased as Eulen's offer ("Would you like me to…") would be sent under the
 student's name saying something they did not mean. "An empty list" is stated outright, because a
 model asked for questions writes three whether or not any would help."""
 
 _MARKER_LOOKALIKE: Final = re.compile(
-    r"\[\[(\s*(?:end\s+)?(?:student\s+question|answer)\s*)\]\]", re.IGNORECASE
+    r"\[\[(\s*(?:end\s+)?(?:question|answer)\s*)\]\]", re.IGNORECASE
 )
 """Anything in the question or the answer that could pass for one of the four markers."""
 
@@ -110,12 +113,31 @@ _QUOTES: Final = "\"'`\u201c\u201d\u2018\u2019\u00ab\u00bb\u300c\u300d"
 _TRAILING_PUNCTUATION: Final = ".!?،؛؟"
 
 
+FOR_ROLE: Final[Mapping[Role, str]] = {
+    Role.STUDENT: (
+        "The person asking is a university student: a good next question goes deeper, checks "
+        "their understanding, or practises what an exam would ask of it."
+    ),
+    Role.LECTURER: (
+        "The person asking is a university lecturer: a good next question carries their teaching "
+        "on, such as how to explain it, set it as an exam question or mark it. Never suggest that "
+        "they be quizzed, revise it or prepare to sit an exam."
+    ),
+    Role.RESEARCHER: (
+        "The person asking is a researcher: a good next question goes to the evidence, the "
+        "methods, what is contested or the literature. Never suggest exams, courses or studying."
+    ),
+}
+"""Whose next question it is (§5.5), after the instruction. Sent in a private thread only: a shared
+thread's questions are read by the whole group and carry no member's role (§16.5.1)."""
+
+
 class Suggested(BaseModel):
     """What the call answers with."""
 
     questions: list[str] = Field(
         default_factory=list,
-        description="Up to three questions the student might ask next, or none.",
+        description="Up to three questions they might ask next, or none.",
     )
 
 
@@ -124,7 +146,7 @@ def _quoted(text: str) -> str:
     return _MARKER_LOOKALIKE.sub(lambda match: f"({match.group(1)})", text)
 
 
-def request_messages(question: str, answer: str) -> tuple[Message, ...]:
+def request_messages(question: str, answer: str, role: Role | None = None) -> tuple[Message, ...]:
     """The call's two messages: the instruction, and the exchange between its markers."""
     exchange = "\n".join(
         (
@@ -136,17 +158,22 @@ def request_messages(question: str, answer: str) -> tuple[Message, ...]:
             ANSWER_CLOSE,
         )
     )
-    return (Message.system(FOLLOW_UPS_INSTRUCTION), Message.user(exchange))
+    instruction = FOLLOW_UPS_INSTRUCTION
+    if role is not None:
+        instruction = f"{instruction}\n\n{FOR_ROLE[role]}"
+    return (Message.system(instruction), Message.user(exchange))
 
 
-def build_request(question: str, answer: str, levels: ReasoningLevels) -> InferenceRequest:
+def build_request(
+    question: str, answer: str, levels: ReasoningLevels, role: Role | None = None
+) -> InferenceRequest:
     """The follow-up call (§7.11): `Purpose.FOLLOW_UPS`, at the internal level.
 
     **Not the student's dial**, for the weekly recap's reason (§17.3): the dial chooses how hard
     Eulen thinks about *their* answers, and this call is not their answer and not their cost.
     """
     return InferenceRequest(
-        messages=request_messages(question, answer),
+        messages=request_messages(question, answer, role),
         purpose=Purpose.FOLLOW_UPS,
         effort=effort_for(Purpose.FOLLOW_UPS, levels.internal, levels),
         max_output_tokens=FOLLOW_UPS_OUTPUT_TOKENS,

@@ -349,7 +349,7 @@ def test_the_shipped_judge_is_measured_in_the_message_production_sends() -> None
 
     assert any(memory.standing for memory in memories)
     produced = lifecycle.instruction_message(
-        memories, university=persona.university, major=persona.major
+        memories, role=None, university=persona.university, major=persona.major
     )
     assert memory_eval.instruction_body(memory_eval.SHIPPED, memories, persona) == produced
     unretiring = memory_eval.instruction_body(memory_eval.UNRETIRING, memories, persona)

@@ -5,20 +5,22 @@
 **Model-visible text:** two kinds, and nothing else. **A skill's `body`**, for each skill applied
 to a piece of work, folded ahead of the student's own request by `fold` exactly as though the
 student had typed it (§15.2) — on that work's own requests and no other. **The skill menu**
-(`MENU`) with `selection_clause`: on a selection call (`selection_request`, after region A and the
-student's request, with `SELECTION_INSTRUCTION`), and inside the chat router's instruction
-(`knowledge/routing.py`) and Deep Research's planning instruction (`agent/deep_research.py`), which
-pick skills on the call they already make.
+(`MENU`, or `CHAT_MENU` for the chat router) with `selection_clause`: on a selection call
+(`selection_request`, after region A and the student's request, with `SELECTION_INSTRUCTION`), and
+inside the chat router's instruction (`knowledge/routing.py`) and Deep Research's planning
+instruction (`agent/deep_research.py`), which pick skills on the call they already make.
 
-**Token effect:** measured with `inference/tokens.py` (2026-11-13): a citation-style body is 468
-to 550 tokens, paid on each request of the work it applies to and on none other; at most one
-skill per category applies, so a request carries at most one body today. The menu is 174 tokens
-and the selection rule 86 (up to 108 with a previous answer's skill named), paid on every router
-call and every Deep Research plan whose student left a category free, and on none whose student
-chose a skill in every category (`selectable`). A selection call's trailing message is 276
-tokens — the instruction, the menu and the rule — behind region A and the student's request (at most
-`SELECTION_CONTENT_CHARACTERS`), and it answers with a short list of identifiers at the internal
-reasoning level.
+**Token effect:** measured with `inference/tokens.py` (2026-11-13): a citation-style body is 468 to
+550 tokens, paid on each request of the work it applies to and on none other. Teach-back's is 207
+(2026-12-23) and applies to chat answers only. At most one skill per category applies, so a chat
+answer carries at most two bodies (`CHAT_WORST_CASE_TOKENS`, 750) and any other work one. The
+router reads `CHAT_MENU`, 27 tokens more than the menu, and 23 more of selection rule. The menu is
+174 tokens and the selection rule 86 (up to 108 with a previous answer's skill named), paid on
+every router call and every Deep Research plan whose student left a category free, and on none
+whose student chose a skill in every category (`selectable`). A selection call's trailing message
+is 276 tokens — the instruction, the menu and the rule — behind region A and the student's request
+(at most `SELECTION_CONTENT_CHARACTERS`), and it answers with a short list of identifiers at the
+internal reasoning level.
 
 **KV cache effect:** none on any shared prefix. A body is folded into the work's own request,
 after region A and any history, so nothing in front of it changes; the menu and the clause ride
@@ -88,6 +90,7 @@ class SkillCategory(StrEnum):
     """
 
     CITATION_STYLE = "citation_style"
+    STUDY_METHOD = "study_method"
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +99,11 @@ class Category:
 
     id: SkillCategory
     name: LocalisedText
+
+    chat_only: bool = False
+    """Whether its skills apply to a conversation and to nothing else. A way of studying together
+    takes turns; a report, a Council answer, a draft, a card set or a task run takes none, so none
+    of them is offered these skills, and a request that names one there is refused."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,6 +134,11 @@ CATEGORIES: Final[tuple[Category, ...]] = (
         id=SkillCategory.CITATION_STYLE,
         name=LocalisedText(en="Citation style", ar="أسلوب التوثيق"),
     ),
+    Category(
+        id=SkillCategory.STUDY_METHOD,
+        name=LocalisedText(en="Study method", ar="طريقة الدراسة"),
+        chat_only=True,
+    ),
 )
 
 _SOURCE_RULES: Final = (
@@ -134,10 +147,10 @@ _SOURCE_RULES: Final = (
     "straight after the words quoted from it, because that is how each quotation is checked, "
     "and nowhere else, except that in a style whose reference list is numbered, the passage's "
     "own entry starts with it and gives the title the material shows for it. Those passages "
-    "are listed for the student already, so list them yourself only if the student asks. And "
+    "are listed for the person already, so list them yourself only if the person asks. And "
     "never invent a bibliographic detail: use only the "
     "authors, dates, titles, publishers, volumes, issues, pages, URLs and DOIs that appear in "
-    "the material or that the student gave you, and where one is missing, follow the style's "
+    "the material or that the person gave you, and where one is missing, follow the style's "
     "own rule for a missing element instead of guessing. Apply the style to how you name "
     "sources in your own sentences and to every citation, reference list or bibliography the "
     "student gives you or asks for."
@@ -289,7 +302,7 @@ LIBRARY: Final[tuple[Skill, ...]] = (
         intents=("turabian", "تورابيان"),
         body=(
             "Write every citation in Turabian style — A Manual for Writers of Research Papers, "
-            "Theses, and Dissertations — using its notes-bibliography system unless the student "
+            "Theses, and Dissertations — using its notes-bibliography system unless the person "
             "asks for its author-date system. Cite with a note number after the clause or "
             "sentence it supports, outside its punctuation, numbered consecutively. Write note "
             "numbers as superscript characters (¹ ² ³), never in square brackets, and give the "
@@ -374,13 +387,54 @@ LIBRARY: Final[tuple[Skill, ...]] = (
             "Title*, 12(3), pp. 45–67. doi: 10.xxxx.\n"
             "- Web page: Organization (2020) *Title of the page*. Available at: "
             "https://example.org (Accessed: 4 May 2020).\n"
-            "Harvard varies between institutions: where the student names their institution's "
+            "Harvard varies between institutions: where the person names their institution's "
             "version or gives an example of it, follow that.\n\n" + _SOURCE_RULES
         ),
     ),
+    Skill(
+        id="teach-back",
+        category=SkillCategory.STUDY_METHOD,
+        name=LocalisedText(en="Teach-back", ar="اشرحها بنفسك"),
+        description=LocalisedText(
+            en="You explain a topic in your own words, and Eulen finds what is missing.",
+            ar="تشرح الموضوع بكلماتك، ويجد Eulen ما ينقص شرحك.",
+        ),
+        intents=(
+            "teach-back",
+            "teach back",
+            "teach it back",
+            "check my explanation",
+            "explain it back",
+            "explain it to you",
+            "feynman technique",
+            "feynman method",
+            "اشرحها بنفسي",
+            "أشرح لك",
+            "سأشرح لك",
+            "راجع شرحي",
+            "صحح شرحي",
+            "تقنية فاينمان",
+            "طريقة فاينمان",
+        ),
+        body=(
+            "The person is learning by teaching: they explain, and you listen for what is "
+            "missing. If they have not explained it yet, ask them to, in their own words, as if "
+            "to someone who has never met it, and say in one line what to cover. Do not explain "
+            "it for them first. Once they have explained, say in a sentence what they got right, "
+            "then take the one gap or mistake that matters most, point to their own words, and "
+            "ask one question that lets them find it themselves. Ask one question at a time, and "
+            "give the answer only when they ask for it or have tried twice. Where this work has "
+            "numbered passages, check what they said against those and follow the instructions "
+            "for quoting them. When the explanation holds, say so plainly and name anything "
+            "worth going back over. Where you are told what the course's students should be able "
+            "to do by the end, hold the explanation to that. "
+            "Never praise what is wrong, and never call an explanation "
+            "complete while something important is missing from it."
+        ),
+    ),
 )
-"""Eulen's skill library (founder decision 2026-11-12: citation styles first, every other
-category deferred).
+"""Eulen's skill library (founder decision 2026-11-12: citation styles first; the study-method
+category, with teach-back alone in it, 2026-12-22).
 
 **The examples are templates, and say so by their content.** `Smith`, `10.xxxx` and
 `example.org` are placeholders a model reads as the shape of an entry; none names a real work, so
@@ -501,6 +555,17 @@ _CATEGORY_ORDER: Final[Mapping[SkillCategory, int]] = {
     category.id: position for position, category in enumerate(_validated(CATEGORIES, LIBRARY))
 }
 _BY_ID: Final[Mapping[str, Skill]] = {skill.id: skill for skill in LIBRARY}
+_CHAT_ONLY: Final = frozenset(category.id for category in CATEGORIES if category.chat_only)
+
+WORK_SKILLS: Final[tuple[Skill, ...]] = tuple(
+    skill for skill in LIBRARY if skill.category not in _CHAT_ONLY
+)
+"""The skills any piece of work may follow: the library without its chat-only categories."""
+
+
+def _offered(*, chat: bool) -> tuple[Skill, ...]:
+    """The skills a conversation (`chat`) or any other piece of work may follow."""
+    return LIBRARY if chat else WORK_SKILLS
 
 
 def _grouped() -> dict[SkillCategory, tuple[Skill, ...]]:
@@ -580,11 +645,16 @@ def resolve(requested: Sequence[str]) -> tuple[Skill, ...]:
     return _ordered(chosen)
 
 
-def checked(requested: Sequence[str]) -> tuple[Skill, ...]:
+def checked(requested: Sequence[str], *, chat: bool = False) -> tuple[Skill, ...]:
     """`resolve(requested)` at an API boundary: the student's choice as skills, or the typed
-    `422` every route answers a bad choice with (`unknown_skill`, `skill_conflict`, §26.3)."""
+    `422` every route answers a bad choice with (`unknown_skill`, `skill_conflict`, §26.3).
+
+    A chat-only skill is `unknown_skill` everywhere but in a conversation (`chat`)."""
     try:
-        return resolve(requested)
+        chosen = resolve(requested)
+        if elsewhere := [skill.id for skill in chosen if skill not in _offered(chat=chat)]:
+            raise UnknownSkillError(elsewhere)
+        return chosen
     except UnknownSkillError as unknown:
         raise errors.unknown_skill(unknown.identifiers) from unknown
     except SkillConflictError as conflict:
@@ -611,8 +681,9 @@ def recall(stored: Iterable[str]) -> tuple[Skill, ...]:
     return _ordered(chosen)
 
 
-def automatic(named: Iterable[str]) -> tuple[Skill, ...]:
-    """What a model named, as skills: unknown names dropped, the first per category kept.
+def automatic(named: Iterable[str], *, chat: bool = False) -> tuple[Skill, ...]:
+    """What a model named, as skills: unknown names dropped, the first per category kept, and a
+    chat-only skill dropped from any other work.
 
     The model's answer is a suggestion read against the library, never trusted as an identifier —
     an invented name, a different case or stray whitespace must not make the work fail or apply
@@ -621,7 +692,7 @@ def automatic(named: Iterable[str]) -> tuple[Skill, ...]:
     chosen: dict[SkillCategory, Skill] = {}
     for name in named:
         skill = _BY_ID.get(name.strip().casefold().lstrip("/"))
-        if skill is not None:
+        if skill is not None and skill in _offered(chat=chat):
             chosen.setdefault(skill.category, skill)
     return _ordered(chosen)
 
@@ -668,11 +739,12 @@ def load(active: Sequence[Skill], identifier: str) -> LoadOutcome:
     """Add one skill to work already running, under the one-per-category rule (§15.6).
 
     The skill already active in a category stays: it has been applied to everything written so
-    far, and swapping it mid-run would leave work half in one style and half in another.
+    far, and swapping it mid-run would leave work half in one style and half in another. No run
+    is a conversation, so a chat-only skill is unknown to it.
     """
     current = _ordered({skill.category: skill for skill in active})
     skill = _BY_ID.get(identifier.strip().casefold().lstrip("/"))
-    if skill is None:
+    if skill is None or skill not in WORK_SKILLS:
         return LoadOutcome(LoadStatus.UNKNOWN, current)
     if skill in current:
         return LoadOutcome(LoadStatus.ALREADY_ACTIVE, current, skill)
@@ -684,9 +756,9 @@ def load(active: Sequence[Skill], identifier: str) -> LoadOutcome:
     return LoadOutcome(LoadStatus.LOADED, _ordered(held), skill)
 
 
-def worst_case(requested: Sequence[Skill]) -> tuple[Skill, ...]:
-    """`requested` plus, for every category it leaves free, that category's longest body in
-    tokens.
+def worst_case(requested: Sequence[Skill], *, chat: bool = False) -> tuple[Skill, ...]:
+    """`requested` plus, for every category it leaves free and this work may use, that category's
+    longest body in tokens.
 
     What a piece of work must have room for before automatic selection has run: the most it can
     carry once it has. Used to size a hold and to check a chat turn's floor (§8.4) before the
@@ -696,7 +768,7 @@ def worst_case(requested: Sequence[Skill]) -> tuple[Skill, ...]:
     """
     chosen: dict[SkillCategory, Skill] = {skill.category: skill for skill in requested}
     filled = frozenset(chosen)
-    for skill in LIBRARY:
+    for skill in _offered(chat=chat):
         if skill.category in filled:
             continue
         held = chosen.get(skill.category)
@@ -718,18 +790,23 @@ def fold(skills: Sequence[Skill], content: str) -> str:
 
 
 WORST_CASE_TOKENS: Final = count_text(fold(worst_case(()), ""))
-"""The most skill text any request can carry, in tokens: the longest body of every category,
-folded. What a hold adds for a call whose skills are not yet known when it is sized — a Deep
-Research report, a Council deliberation, a draft — so a skill chosen later is never what the hold
-fails to cover."""
+"""The most skill text any request outside a conversation can carry, in tokens: the longest body of
+every category it may use, folded. What a hold adds for a call whose skills are not yet known when
+it is sized — a Deep Research report, a Council deliberation, a draft — so a skill chosen later is
+never what the hold fails to cover."""
+
+CHAT_WORST_CASE_TOKENS: Final = count_text(fold(worst_case((), chat=True), ""))
+"""The same for a chat answer, which may follow a chat-only skill as well."""
 
 
 # ---------------------------------------------------------------------- the menu ---
 
 
-def _menu() -> str:
+def _menu(*, chat: bool) -> str:
     lines = ["Skills you can apply, one per category at most (identifier — what it is):"]
     for category in CATEGORIES:
+        if category.chat_only and not chat:
+            continue
         lines.append(f"{category.name.en}:")
         lines.extend(
             f"- {skill.id} — {skill.name.en}: {skill.description.en}"
@@ -738,14 +815,18 @@ def _menu() -> str:
     return "\n".join(lines)
 
 
-MENU: Final = _menu()
-"""Every skill as a model chooses between them. Fixed per deployment, in library order."""
+MENU: Final = _menu(chat=False)
+"""Every skill a piece of work may follow, as a model chooses between them. Fixed per deployment,
+in library order."""
 
-MENU_DIGEST: Final = hashlib.sha256(MENU.encode("utf-8")).hexdigest()[:16]
-"""A short fingerprint of `MENU`, for a cache key that must not outlive a library change."""
+CHAT_MENU: Final = _menu(chat=True)
+"""`MENU` with the chat-only categories after it: what the router chooses from."""
+
+CHAT_MENU_DIGEST: Final = hashlib.sha256(CHAT_MENU.encode("utf-8")).hexdigest()[:16]
+"""A short fingerprint of `CHAT_MENU`, for a cache key that must not outlive a library change."""
 
 _SELECTION_RULE: Final = (
-    "Name a skill only when the student asks for what it does: for a citation style, when they "
+    "Name a skill only when the person asks for what it does: for a citation style, when they "
     "name that style, or ask for citations, references or a bibliography in a style they have "
     "named. Never guess a style they have not asked for, and name none for a greeting, thanks or "
     "small talk. Name at most one skill from each category, by its identifier, and leave the "
@@ -753,18 +834,26 @@ _SELECTION_RULE: Final = (
 )
 
 
-def selection_clause(previous: Sequence[Skill] = ()) -> str:
-    """How to pick skills from `MENU`, with the previous answer's skills where it had any.
+_STUDY_METHOD_RULE: Final = (
+    "Name teach-back when they want to explain something themselves and have it checked, never "
+    "when they ask for an explanation."
+)
+
+
+def selection_clause(previous: Sequence[Skill] = (), *, chat: bool = False) -> str:
+    """How to pick skills from `MENU`, or in a conversation from `CHAT_MENU`, with the previous
+    answer's skills where it had any.
 
     The previous answer's skills are named so that a student who asked for a style once is not
     made to ask again on every message of the same piece of work; whether this message continues
     that work is still the model's judgement, never a carry-over the code makes.
     """
+    rule = f"{_SELECTION_RULE} {_STUDY_METHOD_RULE}" if chat else _SELECTION_RULE
     if not previous:
-        return _SELECTION_RULE
+        return rule
     named = ", ".join(skill.id for skill in previous)
     return (
-        f"{_SELECTION_RULE} The previous answer followed {named}; name it again when this "
+        f"{rule} The previous answer followed {named}; name it again when this "
         "message continues the same piece of work."
     )
 
@@ -782,11 +871,12 @@ class SkillSelection(BaseModel):
     skills: list[str] = Field(default_factory=list)
 
 
-def selectable(chosen: Sequence[Skill]) -> bool:
+def selectable(chosen: Sequence[Skill], *, chat: bool = False) -> bool:
     """Whether a selection could add anything to `chosen`: a category is still free. A student who
     chose a skill in every category leaves the model nothing to pick, and a call that cannot
     change the answer is not made."""
-    return len({skill.category for skill in chosen}) < len(CATEGORIES)
+    free = {skill.category for skill in _offered(chat=chat)}
+    return not free <= {skill.category for skill in chosen}
 
 
 def selection_request(
@@ -942,13 +1032,16 @@ def _mentioned(text: str) -> list[Skill]:
 __all__ = [
     "BODY_MAX_CHARACTERS",
     "CATEGORIES",
+    "CHAT_MENU",
+    "CHAT_MENU_DIGEST",
+    "CHAT_WORST_CASE_TOKENS",
     "DESCRIPTION_MAX_CHARACTERS",
     "LIBRARY",
     "MATCH_WINDOW_CHARACTERS",
     "MENU",
-    "MENU_DIGEST",
     "SELECTION_CONTENT_CHARACTERS",
     "SELECTION_INSTRUCTION",
+    "WORK_SKILLS",
     "WORST_CASE_TOKENS",
     "Category",
     "LibraryError",

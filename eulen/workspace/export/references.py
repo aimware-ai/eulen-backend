@@ -20,7 +20,8 @@ from dataclasses import dataclass
 
 from eulen.accounts.copy import EXPORT_PAGE, EXPORT_SOURCE_REMOVED
 from eulen.accounts.models import Language
-from eulen.workspace.writer_content import Citation, DocContent, citations_in
+from eulen.workspace.citation_styles import CitationStyle
+from eulen.workspace.writer_content import Citation, DocContent, references_in, run_groups
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,17 +52,32 @@ class References:
 def collect(
     content: DocContent, *, sources: Mapping[uuid.UUID, Source], language: Language
 ) -> References:
-    """Number every cited passage by first appearance and describe each one."""
-    first: dict[uuid.UUID, Citation] = {}
-    for citation in citations_in(content):
-        first.setdefault(citation.chunk_id, citation)
+    """Number every cited passage by first appearance and describe each one.
 
-    numbers = {chunk_id: index for index, chunk_id in enumerate(first, start=1)}
+    They follow on from the document's own numbered references, where it has some: two sources
+    marked `[1]` would each be the wrong one."""
+    first: dict[uuid.UUID, Citation] = {}
+    for runs in run_groups(content):
+        for run in runs:
+            # A passage quoted from a reference is cited by that reference's own citation.
+            if run.citation is not None and run.reference is None:
+                first.setdefault(run.citation.chunk_id, run.citation)
+
+    numbers = {
+        chunk_id: index for index, chunk_id in enumerate(first, start=_numbered(content) + 1)
+    }
     lines = tuple(
         f"[{numbers[chunk_id]}] {describe(citation, sources.get(chunk_id), language)}"
         for chunk_id, citation in first.items()
     )
     return References(numbers=numbers, lines=lines)
+
+
+def _numbered(content: DocContent) -> int:
+    """How many references the document's own bibliography numbers."""
+    if content.citation_style is not CitationStyle.IEEE:
+        return 0
+    return len(references_in(content))
 
 
 def describe(citation: Citation, source: Source | None, language: Language) -> str:

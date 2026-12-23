@@ -12,7 +12,7 @@ is asserted here as three different responses rather than described.
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 
 import httpx2
 import pytest
@@ -152,6 +152,68 @@ async def test_the_dashboard_carries_the_streak_and_the_recap_the_student_alread
         "since": (today - timedelta(days=62)).isoformat(),
         "days": [today.isoformat()],
     }
+    assert body["study_record"] == {"longest_streak": 1, "study_days": 1, "milestones": []}
+
+
+async def test_the_dashboard_says_when_each_milestone_was_first_reached(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    user_id = await signed_in(api, identity)
+    await on_plan(api_app, user_id, Tier.PLUS)
+    runtime = getattr(api_app.state, ACCOUNTS_STATE)
+    async with runtime.database.session() as session:
+        for day in (1, 2, 3, 10):
+            session.add(DailyActivity(user_id=user_id, local_day=date(2026, 9, day), pages_read=3))
+        await session.commit()
+
+    body = (await api.get("/v1/dashboard", headers=bearer("student"))).json()
+
+    assert body["streak"]["days"] == 0
+    assert body["study_record"] == {
+        "longest_streak": 3,
+        "study_days": 4,
+        "milestones": [{"days": 3, "reached_on": "2026-09-03"}],
+    }
+
+
+async def test_every_recap_is_listed_latest_week_first_a_page_at_a_time(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    user_id = await signed_in(api, identity)
+    stranger = await signed_in(api, identity, token="stranger")
+    await on_plan(api_app, user_id, Tier.PLUS)
+    runtime = getattr(api_app.state, ACCOUNTS_STATE)
+    weeks = [date(2026, 9, 7) + timedelta(weeks=number) for number in range(3)]
+    async with runtime.database.session() as session:
+        for owner in (user_id, stranger):
+            for week in weeks:
+                session.add(
+                    Recap(user_id=owner, week_start=week, facts={"turns": 1}, summary=f"{owner}")
+                )
+        await session.commit()
+
+    first = await api.get("/v1/recaps", params={"limit": 2}, headers=bearer("student"))
+    second = await api.get(
+        "/v1/recaps",
+        params={"limit": 2, "cursor": first.headers["X-Next-Cursor"]},
+        headers=bearer("student"),
+    )
+
+    listed = [*first.json(), *second.json()]
+    assert [row["week_start"] for row in listed] == [w.isoformat() for w in reversed(weeks)]
+    assert {row["summary"] for row in listed} == {str(user_id)}
+    assert "X-Next-Cursor" not in second.headers
+
+
+async def test_recaps_are_refused_where_the_dashboard_is(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    await signed_in(api, identity)
+
+    response = await api.get("/v1/recaps", headers=bearer("student"))
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "not_entitled"
 
 
 async def test_a_recap_from_before_its_language_was_recorded_says_null(
@@ -255,6 +317,7 @@ async def test_notifications_list_newest_first_and_can_be_marked_read(
 ) -> None:
     """Durable rows, so a student who was offline sees them on return (§17.4)."""
     user_id = await signed_in(api, identity)
+    await on_plan(api_app, user_id, Tier.PLUS)
     runtime = getattr(api_app.state, ACCOUNTS_STATE)
     async with runtime.database.session() as session:
         session.add(
@@ -279,6 +342,39 @@ async def test_notifications_list_newest_first_and_can_be_marked_read(
         await api.get("/v1/notifications", params={"unread_only": True}, headers=bearer("student"))
     ).json()
     assert unread == []
+
+
+async def test_a_plan_without_a_dashboard_never_shows_a_milestone_it_kept(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """§32.142: a milestone from an earlier plan is in neither the list nor the badge, and is back
+    with the plan: hidden, never removed."""
+    user_id = await signed_in(api, identity)
+    runtime = getattr(api_app.state, ACCOUNTS_STATE)
+    billing = Notification(user_id=user_id, category=NotificationCategory.BILLING, payload={})
+    async with runtime.database.session() as session:
+        session.add(
+            Notification(
+                user_id=user_id, category=NotificationCategory.STREAK_MILESTONE, payload={"days": 7}
+            )
+        )
+        session.add(billing)
+        await session.commit()
+        through = str(billing.id)
+
+    async def shown() -> tuple[list[str], int]:
+        listed = (await api.get("/v1/notifications", headers=bearer("student"))).json()
+        count = (await api.get("/v1/notifications/unread-count", headers=bearer("student"))).json()
+        return sorted(row["category"] for row in listed), count["count"]
+
+    assert await shown() == (["billing"], 1)
+    read = await api.post(
+        "/v1/notifications/read", json={"through": through}, headers=bearer("student")
+    )
+    assert read.json()["count"] == 0
+
+    await on_plan(api_app, user_id, Tier.PLUS)
+    assert (await shown())[0] == ["billing", "streak_milestone"]
 
 
 async def test_another_students_notification_is_not_found(

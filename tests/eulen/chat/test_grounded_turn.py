@@ -1171,56 +1171,6 @@ async def test_an_ungrounded_turn_records_no_retrieval_events(
     assert await _events(runtime) == []
 
 
-async def test_a_course_specific_turn_signals_the_onboarding_nudge(
-    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
-) -> None:
-    """§10.2's `is_course_specific` reaching the client (§5.4).
-
-    The account in this test has no university or major on file — every profile field is
-    independently optional — so the nudge is actionable and the signal is sent.
-    """
-    install(
-        api_app,
-        responding(
-            routing=RoutingDecision(needs_retrieval=False, is_course_specific=True),
-            answers=["Here you go."],
-        ),
-    )
-    identity.issue("nudge", email="nudge@example.edu.jo")
-    thread = await _thread(api, "nudge")
-
-    answered = await api.post(
-        f"/v1/threads/{thread}/messages",
-        headers=bearer("nudge"),
-        json={"content": "what is on the syllabus for my course"},
-    )
-
-    assert "course_context_missing" in [kind for kind, _ in frames(answered.text)]
-
-
-async def test_a_general_question_signals_nothing(
-    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
-) -> None:
-    """A student asking a general academic question is not who the nudge is for."""
-    install(
-        api_app,
-        responding(
-            routing=RoutingDecision(needs_retrieval=False, is_course_specific=False),
-            answers=["Here you go."],
-        ),
-    )
-    identity.issue("no-nudge", email="nonudge@example.edu.jo")
-    thread = await _thread(api, "no-nudge")
-
-    answered = await api.post(
-        f"/v1/threads/{thread}/messages",
-        headers=bearer("no-nudge"),
-        json={"content": "what is mitosis"},
-    )
-
-    assert "course_context_missing" not in [kind for kind, _ in frames(answered.text)]
-
-
 # ------------------------------------------------------------------------ scope ---
 
 

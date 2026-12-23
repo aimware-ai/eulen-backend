@@ -71,7 +71,7 @@ from eulen.data.base import Base, UserScopedMixin, native_enum
 
 
 class NotificationCategory(StrEnum):
-    """§17.4's closed category vocabulary. Six members, and no seventh.
+    """§17.4's closed category vocabulary. Seven members, and no eighth.
 
     Each maps to something genuinely true happening, which is the standing test for
     whether a member belongs here at all. Adding one is a product decision reviewed
@@ -101,6 +101,14 @@ class NotificationCategory(StrEnum):
     WEEKLY_RECAP = "weekly_recap"
     """A recap generated — which, per §17.3, only happens in a week with something real
     to report."""
+
+    STUDY_REMINDER = "study_reminder"
+    """The time the student chose to be reminded to study has come (founder decision, 2026-12-23,
+    §32.142).
+
+    The one member that reports no event of Eulen's: what is true is that the student asked for
+    it, at this time. So it exists only while `users.study_reminder_time` is set, it is never
+    turned on for anybody, and it says nothing about a streak."""
 
     USAGE_WINDOW = "usage_window"
     """A usage window is approaching exhaustion, or has reset (§18.8, §17.4).
@@ -257,9 +265,9 @@ class DailyActivity(Base, UserScopedMixin):
     from `users.timezone`, and stored — so a student who later changes timezone does not
     retroactively rewrite which days they studied on.
 
-    **A row exists only for a day with a qualifying turn.** A streak is therefore a
-    question about consecutive present rows, and an absent row is an unambiguous "nothing
-    substantive happened", which is the honest thing to say.
+    **A row exists only for a day with a qualifying turn, a card review or enough pages read.**
+    A streak is therefore a question about consecutive present rows, and an absent row is an
+    unambiguous "nothing substantive happened", which is the honest thing to say.
     """
 
     __tablename__ = "daily_activity"
@@ -278,6 +286,15 @@ class DailyActivity(Base, UserScopedMixin):
     reads; it is what the recap's "what your week looked like" is assembled from (§17.3),
     which is the reason the roll counts rather than merely existing.
     """
+
+    cards_reviewed: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    """Cards answered in saved reviews on that day (§16.3, founder decision of 2026-12-22). Kept
+    apart from `turns`, so neither writer touches the other's count and the recap can say each."""
+
+    pages_read: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    """Pages of the student's own files read on that day, where there were enough for the day to
+    count (`retention.streak.READING_PAGES`), and zero below that. Kept apart for
+    `cards_reviewed`'s reason."""
 
     timezone: Mapped[str | None] = mapped_column(default=None)
     """The timezone `local_day` was computed in, or null where the account had none.

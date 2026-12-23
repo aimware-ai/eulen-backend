@@ -363,7 +363,7 @@ gates that permit go-live:
   **live** bucket state through the same `CreditService` a turn is admitted
   against — a stale remaining-credits number would defeat §18.8's whole purpose.
 - **The streak** (§17.2) — consecutive days with a message sent *and answered*,
-  computed in the **student's local day** from a stored timezone, because a UTC
+  a card review saved or three pages read, computed in the **student's local day** from a stored timezone, because a UTC
   boundary would fabricate a broken streak for a 1am session. The roll *counts*
   rather than increments, so §24.3's at-least-once execution cannot inflate a
   number the student is shown. **No notification exists for a broken streak**,
@@ -373,7 +373,7 @@ gates that permit go-live:
   notification**: silence is the default and there is no hollow "quiet week"
   path in the code. The measured facts are stored beside the one phrased
   paragraph, so "everything in it actually happened" is checkable afterwards.
-- **Notifications** (§17.4, §32.56) — the closed six-category enum, durable rows
+- **Notifications** (§17.4, §32.56) — the closed seven-category enum, durable rows
   so an offline student sees them on return, and two transport-agnostic
   channels: §7.5's SSE stream and email behind a `Mailer` interface. A muted
   category produces nothing at all, and an unreachable channel costs a delivery
@@ -672,7 +672,9 @@ install phase, the opt-in guard, and that the group contains the OCR SDK and the
 document parsers while the base set does not.
 
 Migrations run as a **release step, never at boot** (§30.4): `railway.json`
-sets `preDeployCommand` to `alembic upgrade head`. Every migration is
+sets `preDeployCommand` to `alembic upgrade head`, followed by
+`python -m eulen.accounts.catalogue sync`, which loads the academic catalogue this
+release carries, once (`OPERATIONS.md` §8a). Every migration is
 backward-compatible with the previous application version — expand, migrate,
 then contract in a later release — so rolling back the code never needs a
 down-migration against live data.

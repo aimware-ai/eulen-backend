@@ -35,11 +35,19 @@ def _command(job: str, name: str) -> str:
     return " ".join(str(_step(job, name)["run"]).replace("\\\n", " ").split())
 
 
-def test_the_deployed_set_is_audited_with_no_exception() -> None:
+DEPLOYED_ADVISORIES = ["CVE-2026-137940"]
+
+
+def test_the_deployed_set_carries_only_its_dated_exception() -> None:
+    """Accepted by the founders on 2026-12-22 (§32.129): Pillow's `ImageMath`, which Eulen does
+    not run. It has its reason beside it, a review date and the condition that removes it."""
     command = _command("audit", "pip-audit the deployed set")
+    text = WORKFLOW.read_text(encoding="utf-8")
 
     assert '"$RUNNER_TEMP"/audit-deployed-*.txt' in command
-    assert "--ignore-vuln" not in command
+    assert re.findall(r"--ignore-vuln (\S+)", command) == DEPLOYED_ADVISORIES
+    assert re.search(r"#   CVE-2026-137940  pillow ", text), "Pillow's has no reason beside it"
+    assert re.search(r"Review it by 20\d\d-\d\d-\d\d", text), "no review date"
 
 
 def test_the_deployed_set_is_what_the_images_install() -> None:
@@ -106,13 +114,14 @@ ORJSON_ADVISORIES = ["PYSEC-2026-4403", "PYSEC-2026-4404", "PYSEC-2026-4405", "P
 def test_the_exceptions_are_the_four_orjson_advisories_and_each_is_dated() -> None:
     """Accepted by the founders on 2026-12-11 (§32.119): `orjson` has no fixed release and is
     reachable only from the development group. Each ignore needs its reason beside it, and the
-    four need a review date and the condition that removes them."""
+    four need a review date and the condition that removes them. The deployed set's one (§32.129)
+    follow, since every group holds the deployed set."""
     command = _command("audit", "pip-audit every dependency group")
     ignored = re.findall(r"--ignore-vuln (\S+)", command)
     text = WORKFLOW.read_text(encoding="utf-8")
 
-    assert ignored == ORJSON_ADVISORIES
-    for advisory in ignored:
+    assert ignored == ORJSON_ADVISORIES + DEPLOYED_ADVISORIES
+    for advisory in ORJSON_ADVISORIES:
         assert re.search(rf"#   {advisory}  orjson ", text), f"{advisory} has no reason beside it"
     assert re.search(r"Review all four by 20\d\d-\d\d-\d\d", text), "no review date"
     assert re.search(r"as soon as `orjson` publishes a\s+#\s+fixed release", text), "no end"

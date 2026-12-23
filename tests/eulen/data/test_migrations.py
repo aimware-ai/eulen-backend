@@ -54,6 +54,7 @@ from eulen.workspace.models import (
     LibraryIngestStatus,
     LibraryItem,
     LibraryItemKind,
+    ReferenceImportRecord,
 )
 from tests.conftest import (
     AMBIENT_ENVIRONMENT,
@@ -64,6 +65,10 @@ from tests.conftest import (
 
 _CORPUS_DOCUMENTS = cast("Table", CorpusDocument.__table__)
 """The table, for the Core inserts that stage an old schema without asking for today's columns."""
+_LIBRARY_ITEMS = cast("Table", LibraryItem.__table__)
+"""The same for `library_items`, which gained courses (0089, 0095) after those staged here."""
+_REFERENCE_IMPORT_RECORDS = cast("Table", ReferenceImportRecord.__table__)
+"""The same for `reference_import_records`, which gained a citation's details from 0096 on."""
 
 
 def _old_schema_user(connection: Connection) -> SimpleNamespace:
@@ -353,6 +358,14 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "user_identities",
         "universities",
         "majors",
+        # The academic catalogue (0089): which university offers which major, its courses,
+        # and each programme's study plan.
+        "programmes",
+        "courses",
+        "programme_courses",
+        "catalogue_imports",
+        # The exam dates a person saves (0092, §32.130).
+        "exams",
         "device_signals",
         "disposable_domains",
         "outbound_events",
@@ -435,6 +448,7 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         # only the fact that the assistant wrote a change — and §16.3's own record of a pass
         # through a set, which is what makes "which ones did I get right" a query.
         "document_edit_requests",
+        "document_feedback",
         "card_set_attempts",
         "card_attempts",
         # Phase 12 — §17's retention surfaces, and §25.4's audit table.
@@ -492,6 +506,10 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "deep_research_trail_items",
         # 0088 — §13.2: a Council session's activity trail, one row per step.
         "council_trail_items",
+        # 0102 — §32.142: each page a student has read in their own files.
+        "page_reads",
+        # 0103 — §16.5.2: which card sets are shared with which study group.
+        "study_group_card_sets",
     }
 
 
@@ -1119,46 +1137,6 @@ async def test_duplicate_uploads_are_reconciled_before_the_constraint_lands(
             user = await connection.run_sync(_old_schema_user)
             user_id = user.id
 
-            session.add_all(
-                [
-                    LibraryItem(
-                        id=survivor_id,
-                        user_id=user_id,
-                        kind=LibraryItemKind.UPLOAD,
-                        title="Notes",
-                        tags=["biology"],
-                        mime="text/markdown",
-                        bytes=2048,
-                        sha256=digest,
-                        storage_key=f"att/{digest}",
-                        ingest_status=LibraryIngestStatus.READY,
-                        created_at=newer,
-                    ),
-                    LibraryItem(
-                        id=duplicate_id,
-                        user_id=user_id,
-                        kind=LibraryItemKind.UPLOAD,
-                        title="Notes",
-                        tags=["exam"],
-                        note="Revise this.",
-                        mime="text/markdown",
-                        bytes=2048,
-                        sha256=digest,
-                        storage_key=f"att/{digest}",
-                        ingest_status=LibraryIngestStatus.FAILED,
-                        created_at=older,
-                    ),
-                    # A bookmark and a finished export, both naming the *duplicate's* identity.
-                    LibraryItem(
-                        id=bookmark_id,
-                        user_id=user_id,
-                        kind=LibraryItemKind.BOOKMARK,
-                        title="Notes",
-                        bookmarked_document_id=duplicate_id,
-                        created_at=newer,
-                    ),
-                ]
-            )
             # Core, naming only these columns: `Export` describes head's, and `subject_ids` does
             # not exist at this revision.
             await session.execute(
@@ -1199,6 +1177,47 @@ async def test_duplicate_uploads_are_reconciled_before_the_constraint_lands(
                     )
                 ],
             )
+            # Core, naming only these columns: `LibraryItem` describes head's. After the documents,
+            # since the bookmark names one of them.
+            for row in (
+                {
+                    "id": survivor_id,
+                    "user_id": user_id,
+                    "kind": LibraryItemKind.UPLOAD,
+                    "title": "Notes",
+                    "tags": ["biology"],
+                    "mime": "text/markdown",
+                    "bytes": 2048,
+                    "sha256": digest,
+                    "storage_key": f"att/{digest}",
+                    "ingest_status": LibraryIngestStatus.READY,
+                    "created_at": newer,
+                },
+                {
+                    "id": duplicate_id,
+                    "user_id": user_id,
+                    "kind": LibraryItemKind.UPLOAD,
+                    "title": "Notes",
+                    "tags": ["exam"],
+                    "note": "Revise this.",
+                    "mime": "text/markdown",
+                    "bytes": 2048,
+                    "sha256": digest,
+                    "storage_key": f"att/{digest}",
+                    "ingest_status": LibraryIngestStatus.FAILED,
+                    "created_at": older,
+                },
+                # A bookmark and a finished export, both naming the *duplicate's* identity.
+                {
+                    "id": bookmark_id,
+                    "user_id": user_id,
+                    "kind": LibraryItemKind.BOOKMARK,
+                    "title": "Notes",
+                    "bookmarked_document_id": duplicate_id,
+                    "created_at": newer,
+                },
+            ):
+                await session.execute(insert(_LIBRARY_ITEMS).values(**row))
             # Written in dependency order rather than left to the unit of work. `corpus_chunks`'
             # foreign key is a table constraint that the flush does not order on, so without this
             # the chunk is inserted before the document it names and the whole test fails on a
@@ -1373,7 +1392,7 @@ async def test_existing_preprints_are_flagged_by_the_migration_and_nothing_else_
     import json
 
     from eulen.knowledge.external.models import document_identity
-    from eulen.workspace.models import ReferenceImportRecord, ReferenceManagerVendor
+    from eulen.workspace.models import ReferenceManagerVendor
 
     engine = create_async_engine(unmigrated_url)
     now = datetime.now(UTC)
@@ -1404,27 +1423,27 @@ async def test_existing_preprints_are_flagged_by_the_migration_and_nothing_else_
                 ("imported arXiv paper", "10.48550/arxiv.2403.00001", True),
                 ("imported journal article", "10.1016/j.cell.2024.01.001", False),
             ):
-                record = ReferenceImportRecord(
-                    id=uuid.uuid4(),
-                    user_id=user.id,
-                    vendor=ReferenceManagerVendor.ZOTERO,
-                    doi=doi,
-                    normalised_title=label,
-                    title=label,
+                record_id = uuid.uuid4()
+                await session.execute(
+                    insert(_REFERENCE_IMPORT_RECORDS).values(
+                        id=record_id,
+                        user_id=user.id,
+                        vendor=ReferenceManagerVendor.ZOTERO,
+                        doi=doi,
+                        normalised_title=label,
+                        title=label,
+                    )
                 )
-                session.add(record)
-                await session.flush()
                 item_id = uuid.uuid4()
-                session.add(
-                    LibraryItem(
+                await session.execute(
+                    insert(_LIBRARY_ITEMS).values(
                         id=item_id,
                         user_id=user.id,
                         kind=LibraryItemKind.REFERENCE_IMPORT,
                         title=label,
-                        source_record_id=record.id,
+                        source_record_id=record_id,
                     )
                 )
-                await session.flush()
                 rows.append(paper(label, item_id, preprint=preprint))
 
             # Papers an academic rung materialised, whose identity `source_records` still holds.
@@ -2230,3 +2249,68 @@ async def test_the_typed_task_results_migration_backfills_only_what_is_unambiguo
     assert kept == len(rows)
     assert not {"failure_code", "result_message_id", "research_run_id", "result_excerpt"} & columns
     assert not {"idempotency_key", "rescheduled_at"} & task_columns
+
+
+async def test_teachers_become_lecturers_and_no_major_is_left_without_a_university(
+    unmigrated_url: str,
+) -> None:
+    """0090: a profile that said it teaches reads as a lecturer and holds no major, a major typed
+    with no university is cleared, and one with a university stays. A cleared major is a change of
+    context (§11.7), so it is stamped as one. The label goes back on the way down."""
+    engine = create_async_engine(unmigrated_url)
+    university, major = uuid.uuid4(), uuid.uuid4()
+    accounts = {
+        "teaches": ("teacher", university),
+        "studies": ("student", university),
+        "adrift": ("student", None),
+        "nameless": (None, university),
+    }
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(_run, "0089")
+            for table, identifier in (("universities", university), ("majors", major)):
+                await connection.execute(
+                    text(
+                        f"INSERT INTO {table} (id, match_key, canonical_name_en) "
+                        "VALUES (:id, 'northfield', 'Northfield')"
+                    ),
+                    {"id": identifier},
+                )
+            for name, (role, at) in accounts.items():
+                await connection.execute(
+                    text(
+                        "INSERT INTO users (id, email, role, university_id, major_id) VALUES "
+                        "(:id, :email, CAST(:role AS user_role), :university, :major)"
+                    ),
+                    {
+                        "id": uuid.uuid4(),
+                        "email": f"{name}@example.edu",
+                        "role": role,
+                        "university": at,
+                        "major": major,
+                    },
+                )
+
+            await connection.run_sync(_run, "0090")
+            held = {
+                row.email.split("@")[0]: (row.role, row.major_id, row.context_changed_at is None)
+                for row in await connection.execute(
+                    text("SELECT email, role::text, major_id, context_changed_at FROM users")
+                )
+            }
+            await connection.run_sync(_run, "0089", downgrade=True)
+            back = await connection.scalar(
+                text("SELECT role::text FROM users WHERE email = 'teaches@example.edu'")
+            )
+            columns = await connection.run_sync(_columns, "users")
+    finally:
+        await engine.dispose()
+
+    assert held == {
+        "teaches": ("lecturer", None, False),
+        "studies": ("student", major, True),
+        "adrift": ("student", None, False),
+        "nameless": (None, major, True),
+    }
+    assert back == "teacher"
+    assert not {"country", "academic_year"} & columns

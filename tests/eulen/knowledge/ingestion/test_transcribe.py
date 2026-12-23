@@ -21,7 +21,8 @@ import httpx
 import pytest
 
 from eulen.inference.client import CredentialReference
-from eulen.knowledge.ingestion.parsers import DocumentParseError
+from eulen.knowledge.ingestion.chunking import chunk
+from eulen.knowledge.ingestion.parsers import DocumentParseError, ParsedDocument
 from eulen.knowledge.ingestion.transcribe import (
     TRANSCRIPTION_ATTEMPTS,
     TRANSCRIPTION_ENGINE,
@@ -86,9 +87,10 @@ def test_the_engine_names_itself_for_the_parse_engine_column() -> None:
 
 
 def _segments(text: str) -> tuple[str, ...]:
-    from eulen.knowledge.ingestion.transcribe import _segments as split
+    """How a transcript the provider sent without times is split."""
+    from eulen.knowledge.ingestion.transcribe import _timed
 
-    return split(text)
+    return tuple(block.text for block in _timed(text, None))
 
 
 def test_a_short_transcript_is_one_segment() -> None:
@@ -148,6 +150,58 @@ def test_the_billed_duration_is_read_from_the_provider_and_rounded_up() -> None:
     assert "verbose_json" in seen["body"]
     assert document.billed_audio_seconds == 62
     assert document.billed_model == "whisper-large-v3"
+
+
+def _spoken(*segments: tuple[float, str], text: str | None = None) -> ParsedDocument:
+    """What the engine makes of a `verbose_json` answer with these segments."""
+    body = {
+        "task": "transcribe",
+        "text": " ".join(words for _, words in segments) if text is None else text,
+        "duration": DURATION,
+        "segments": [
+            {"id": index, "start": start, "end": start + 4.0, "text": f" {words}"}
+            for index, (start, words) in enumerate(segments)
+        ],
+    }
+    return _transcribing(TRANSCRIPT, handler=lambda _: httpx.Response(200, json=body)).parse(
+        _recording(), language="en"
+    )
+
+
+def test_each_part_of_a_transcript_says_when_it_is_reached() -> None:
+    sentence = "The electron transport chain builds a gradient across the membrane."
+    parsed = _spoken(*((index * 5.9, sentence) for index in range(40)))
+
+    starts = [block.starts_at_seconds for block in parsed.blocks]
+    assert len(starts) > 1
+    # Each part opens with a sentence, and each sentence takes its text and a space.
+    offsets = [0]
+    for block in parsed.blocks[:-1]:
+        offsets.append(offsets[-1] + len(block.text) + 1)
+    assert starts == [math.floor(offset // (len(sentence) + 1) * 5.9) for offset in offsets]
+    # The times reach the chunks a citation names.
+    reached = [piece.starts_at_seconds for piece in chunk(parsed, language="en")]
+    assert reached[0] == 0
+    assert None not in reached
+
+
+@pytest.mark.parametrize(
+    "answered",
+    [
+        ((0.0, "Good morning."), (3.0, "Something else.")),
+        ((9.0, "Good morning."), (3.0, "Cells.")),
+        (),
+    ],
+)
+def test_times_that_do_not_fit_the_words_are_not_used(
+    answered: tuple[tuple[float, str], ...],
+) -> None:
+    """A time beside the wrong words would open a lecture at the wrong minute."""
+    parsed = _spoken(*answered, text="Good morning. Cells.")
+
+    assert [(block.text, block.starts_at_seconds) for block in parsed.blocks] == [
+        ("Good morning. Cells.", None)
+    ]
 
 
 def test_a_transcript_with_no_billable_duration_is_refused() -> None:

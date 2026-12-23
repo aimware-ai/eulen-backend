@@ -495,6 +495,10 @@ class ThreadResponse(BaseModel):
     archived_at: datetime | None
     created_at: datetime
 
+    course_id: uuid.UUID | None = None
+    """The catalogue course the conversation is filed under, or null. Its turns are about that
+    course unless one names something else."""
+
     last_activity_at: datetime
     """When a message was last written into this thread — by anyone, an answer included — or
     when it was opened, if none has been. What the student's thread list is ordered by. A rename,
@@ -513,6 +517,7 @@ class ThreadResponse(BaseModel):
             snapshot_at=thread.snapshot_at,
             archived_at=thread.archived_at,
             created_at=thread.created_at,
+            course_id=thread.course_id,
             last_activity_at=thread.last_activity_at,
         )
 
@@ -759,11 +764,24 @@ class ThreadDetail(BaseModel):
 
 
 class ThreadPatch(BaseModel):
-    """`PATCH /v1/threads/{id}` — renaming, and nothing else."""
+    """`PATCH /v1/threads/{id}` — renaming, filing under a course, or both. A body naming
+    neither is refused."""
 
     model_config = ConfigDict(extra="forbid")
 
-    title: ThreadTitle
+    title: ThreadTitle | None = None
+    course_id: uuid.UUID | None = None
+    """The catalogue course to file the conversation under; `null` takes it out of any, and an
+    absent field leaves it where it is."""
+
+
+class ThreadCreate(BaseModel):
+    """`POST /v1/threads` — optionally, the catalogue course the new conversation is about, as a
+    course page opens one."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    course_id: uuid.UUID | None = None
 
 
 class MessagePatch(BaseModel):
@@ -801,10 +819,10 @@ class TurnRequestPatch(BaseModel):
 class ScopeRequest(BaseModel):
     """§10.6's explicit per-turn narrowing — visible object identifiers only.
 
-    **`kind` is `ScopeKind`, which has three members and no fourth**, so a request naming a
+    **`kind` is `ScopeKind`, a closed set of visible kinds**, so a request naming a
     retrieval tier does not reach a check that rejects it — it fails to parse (§10.6,
     §26.3). That is the enforcement: a validation branch is something a later phase can
-    widen by accident, and an enum with three members is not.
+    widen by accident, and a closed enum is not.
 
     Absent `scope` on a turn means automatic scoping, which stays the default. This does
     not replace it (§10.6).
@@ -816,9 +834,9 @@ class ScopeRequest(BaseModel):
     ids: tuple[uuid.UUID, ...] = Field(default=(), max_length=MAX_SCOPE_IDS)
     """The objects this turn is narrowed to — at most `MAX_SCOPE_IDS`, `422` beyond.
 
-    Required for `library_item` and `attachment`, and refused for `course_context`, which
-    names the student's own declared university and major rather than an object. The two
-    refusals are `eulen/knowledge/scope.py`'s, applied once at this boundary.
+    Required for `library_item`, `attachment` and `document`, exactly one for `course`, and refused
+    for `course_context`, which names the student's own declared university and major rather than
+    an object. The refusals are `eulen/knowledge/scope.py`'s, applied once at this boundary.
     """
 
 

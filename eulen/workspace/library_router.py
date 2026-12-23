@@ -2,7 +2,7 @@
 exactly like an attachment's; bookmarking a source without copying it; pinning a passage
 out of a chat answer, or saving one selected while reading the student's own file; putting back
 what was removed; the student's own file a citation quotes; where the student is in each of their
-files; and the limits all of these enforce.
+files, and in each course; and the limits all of these enforce.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ from sqlalchemy import inspect, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts import errors
+from eulen.accounts import catalogue, errors
 from eulen.accounts.credits import refusal_error
 from eulen.accounts.dependencies import (
     ConsumingPrincipalDep,
@@ -29,11 +29,13 @@ from eulen.accounts.dependencies import (
 )
 from eulen.accounts.dependencies import runtime_of as accounts_runtime_of
 from eulen.accounts.metering import Action
+from eulen.accounts.models import Course
 from eulen.accounts.storage import require_room, stored_bytes
 from eulen.accounts.subscriptions import Subscription
 from eulen.data.locks import lock_content_address
 from eulen.data.objects import StoragePrefix, content_addressed_key
 from eulen.data.redis import BROKER_UNAVAILABLE
+from eulen.knowledge.external.works import LookupFailure, WorkLookupError
 from eulen.knowledge.ingestion.metering import one_page_hold
 from eulen.knowledge.ingestion.registry import by_mime
 from eulen.knowledge.ingestion.upload import IngestErrorReason
@@ -47,14 +49,19 @@ from eulen.workspace.reference_export import (
     render,
     stored_references,
 )
+from eulen.workspace.reference_fields import ReferenceFields, entry_of, fields_from_work
 from eulen.workspace.reference_manager import file_import
-from eulen.workspace.runtime import runtime_of
+from eulen.workspace.reference_manager import service as reference_service
+from eulen.workspace.runtime import WorkspaceRuntime, runtime_of
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1", tags=["library"])
 
 INGEST_LIBRARY_ITEM_JOB = "ingest_library_item"
+RECORD_READING_JOB: Final = "record_reading"
+"""`retention.jobs.record_reading`, by name: `workspace` may not import the block beside it."""
+
 _DIGEST_PATTERN = r"^[0-9a-f]{64}$"
 
 MAX_TAGS: Final = 20
@@ -154,6 +161,8 @@ class ReferenceResponse(BaseModel):
     url: str | None
     item_type: str | None
     """The reference manager's own type name (`journalArticle`, `book`, ...)."""
+    fields: ReferenceFields
+    """Every field of the record, in the shape `PUT /v1/library/items/{id}/reference` takes."""
 
 
 class LibraryItemResponse(BaseModel):
@@ -164,6 +173,8 @@ class LibraryItemResponse(BaseModel):
     title: str
     tags: tuple[str, ...]
     note: str | None = None
+    course_ids: tuple[uuid.UUID, ...] = ()
+    """The catalogue courses the student filed the item under, in the order they were added."""
     created_at: datetime
     ingest_status: str | None = None
     error_reason: str | None = None
@@ -206,6 +217,7 @@ def _response(
         title=item.title,
         tags=tuple(item.tags),
         note=item.note,
+        course_ids=tuple(item.course_ids),
         created_at=item.created_at,
         ingest_status=item.ingest_status.value if item.ingest_status is not None else None,
         error_reason=item.error_reason,
@@ -232,6 +244,7 @@ def _response(
             doi=reference.doi,
             url=reference.url,
             item_type=reference.item_type,
+            fields=reference.fields,
         ),
         has_references=details.has_references,
         existing=existing,
@@ -259,6 +272,8 @@ async def list_library_items(
     query: Annotated[str | None, Query(max_length=MAX_QUERY_CHARACTERS)] = None,
     tag: Annotated[str | None, Query(max_length=MAX_TAG_CHARACTERS)] = None,
     kind: Annotated[list[LibraryItemKind] | None, Query()] = None,
+    course_id: uuid.UUID | None = None,
+    recordings: bool = False,
     limit: pagination.Limit = pagination.DEFAULT_PAGE_SIZE,
     cursor: pagination.CursorParameter = None,
 ) -> list[LibraryItemResponse]:
@@ -266,8 +281,9 @@ async def list_library_items(
     the `Link` and `X-Next-Cursor` headers (`services/pagination.py`).
 
     `query` finds items whose title, note or any tag contains it, ignoring case; `tag` keeps
-    items carrying exactly that tag; `kind`, repeatable, keeps items of those kinds. All three
-    narrow together."""
+    items carrying exactly that tag; `kind`, repeatable, keeps items of those kinds; `course_id`
+    keeps items filed under that course, which is a course page's list; `recordings`
+    keeps recorded lectures. All of them narrow together."""
     position = pagination.parse(cursor)
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
@@ -277,6 +293,8 @@ async def list_library_items(
             query=query,
             tag=tag,
             kinds=kind or (),
+            course_id=course_id,
+            recordings=recordings,
             limit=limit,
             cursor=position,
         )
@@ -284,6 +302,27 @@ async def list_library_items(
         session.expunge_all()
     pagination.announce(request, response, page.next)
     return [_response(item, found[item.id]) for item in page.items]
+
+
+class RemovedItem(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    id: uuid.UUID
+    kind: LibraryItemKind
+    title: str
+    deleted_at: datetime
+
+
+@router.get("/library/removed", summary="Library items that were removed and can be restored")
+async def list_removed_items(request: Request, principal: PrincipalDep) -> list[RemovedItem]:
+    """The last removed first, at most 100. `POST /library/items/{id}/restore` brings one back."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        return [
+            RemovedItem(id=item.id, kind=item.kind, title=item.title, deleted_at=item.deleted_at)
+            for item in await library.removed_items(session, principal.user_id)
+            if item.deleted_at is not None
+        ]
 
 
 class TagCount(BaseModel):
@@ -376,6 +415,9 @@ class UploadRequest(BaseModel):
     bytes: int = Field(gt=0)
     sha256: str = Field(pattern=_DIGEST_PATTERN)
     tags: tuple[Tag, ...] = Field(default=(), max_length=MAX_TAGS)
+    course_id: uuid.UUID | None = None
+    """The catalogue course a new file is uploaded into — a course page's upload — or null. A file
+    already in the Library is answered as it is (`existing`), its courses unchanged."""
 
 
 @router.post(
@@ -411,6 +453,7 @@ async def create_upload(
     digest = body.sha256.casefold()
     retrying: uuid.UUID | None = None
     async with runtime.database.session() as session:
+        await catalogue.known_course(session, body.course_id, principal.user)
         # Serialised here as well as at the insert, so two simultaneous requests for one file
         # cannot both find a removed item and both restore it, and so the answer a client gets is
         # decided by the order the locks were taken rather than by the order the reads ran.
@@ -470,6 +513,7 @@ async def create_upload(
                     kind=LibraryItemKind.UPLOAD,
                     title=body.filename.strip()[:MAX_TITLE_CHARACTERS] or "Untitled upload",
                     tags=list(body.tags),
+                    course_ids=[] if body.course_id is None else [body.course_id],
                     mime=entry.mime,
                     bytes=body.bytes,
                     sha256=digest,
@@ -726,6 +770,40 @@ async def update_library_item(
     return _response(item, details)
 
 
+@router.put(
+    "/library/items/{item_id}/courses/{course_id}", summary="File a Library item under a course"
+)
+async def add_library_item_to_course(
+    request: Request, principal: PrincipalDep, item_id: uuid.UUID, course_id: uuid.UUID
+) -> LibraryItemResponse:
+    """Add the item to a course, beside any it is already in (§32.135). Repeating it changes
+    nothing. A course the catalogue does not hold is a `422`, as in every other filing."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        await catalogue.known_course(session, course_id, principal.user)
+        item = await library.add_course(session, principal.user_id, item_id, course_id)
+        details = await _detailed(session, item)
+        session.expunge_all()
+    return _response(item, details)
+
+
+@router.delete(
+    "/library/items/{item_id}/courses/{course_id}", summary="Take a Library item out of a course"
+)
+async def take_library_item_out_of_course(
+    request: Request, principal: PrincipalDep, item_id: uuid.UUID, course_id: uuid.UUID
+) -> LibraryItemResponse:
+    """Take the item out of one course. It stays in the Library and in its other courses, and
+    repeating it changes nothing. Any account may, whatever its role now: a role changed since must
+    not leave an item stuck where it was filed."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        item = await library.take_out_of_course(session, principal.user_id, item_id, course_id)
+        details = await _detailed(session, item)
+        session.expunge_all()
+    return _response(item, details)
+
+
 @router.delete(
     "/library/items/{item_id}",
     status_code=status.HTTP_204_NO_CONTENT,
@@ -840,6 +918,104 @@ class PinRequest(BaseModel):
     message_citation_id: uuid.UUID
     tags: tuple[Tag, ...] = Field(default=(), max_length=MAX_TAGS)
     note: Note | None = None
+
+
+class ReferenceLookupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    identifier: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2_000)
+    ]
+    """A DOI in any of the forms one is written in, or a web address."""
+
+
+class ReferenceLookupResponse(BaseModel):
+    """What was found, or why nothing was: one of the two is always null."""
+
+    model_config = ConfigDict(frozen=True)
+
+    reference: ReferenceFields | None
+    failure: LookupFailure | None
+
+
+@router.post("/references/lookup", summary="Look a reference up by its DOI or web address")
+async def look_up_reference(
+    request: Request, principal: PrincipalDep, body: ReferenceLookupRequest
+) -> ReferenceLookupResponse:
+    """What a DOI or a web address is, for the student to check. **Nothing is saved**: they add it
+    with `POST /v1/library/items/reference`, corrected or not. Looking up is free, and a lookup
+    that finds nothing is an answer with its reason, since the reference can still be typed in."""
+    try:
+        work = await runtime_of(request).works.find(body.identifier)
+    except WorkLookupError as error:
+        return ReferenceLookupResponse(reference=None, failure=error.reason)
+    return ReferenceLookupResponse(reference=fields_from_work(work), failure=None)
+
+
+@router.post(
+    "/library/items/reference", status_code=status.HTTP_201_CREATED, summary="Add a reference"
+)
+async def create_reference(
+    request: Request, response: Response, principal: PrincipalDep, body: ReferenceFields
+) -> LibraryItemResponse:
+    """Add a reference the student looked up or wrote: `201` for a new item; `200` with their own
+    item where they already have that work (`existing: true`, unchanged) or had removed it (then
+    put back). "Already" is the import's rule: the same DOI, or the same title and year."""
+    runtime = runtime_of(request)
+    entry = entry_of(body)
+    preprints = (
+        {body.doi: True}
+        if body.doi is not None
+        and (await runtime.preprints.resolve([f"doi:{body.doi}"])).get(f"doi:{body.doi}") is True
+        else {}
+    )
+
+    async def write(session: AsyncSession, indexing: Indexing | None) -> library.Saved:
+        await reference_service.one_import_at_a_time(session, principal.user_id)
+        saved = await reference_service.save_entry(
+            session,
+            owner_user_id=principal.user_id,
+            vendor=None,
+            entry=entry,
+            english_configuration=runtime.english_configuration,
+            arabic_configuration=runtime.arabic_configuration,
+            preprints=preprints,
+        )
+        if saved.item is None:
+            raise errors.not_found()
+        if saved.chunk is not None and indexing is not None:
+            await indexing.embed(session, [saved.chunk])
+        return library.Saved(item=saved.item, outcome=saved.outcome)
+
+    return await _save_passage_with(request, response, principal, write)
+
+
+@router.put("/library/items/{item_id}/reference", summary="Correct a reference's details")
+async def update_reference(
+    request: Request,
+    response: Response,
+    principal: PrincipalDep,
+    item_id: uuid.UUID,
+    body: ReferenceFields,
+) -> LibraryItemResponse:
+    """Replace a reference's fields with these; one left out is cleared. An imported reference
+    keeps the correction when its library is synced again. `not_found` for an item that is not a
+    reference."""
+    runtime = runtime_of(request)
+
+    async def write(session: AsyncSession, indexing: Indexing | None) -> library.Saved:
+        item = await reference_service.edit_entry(
+            session,
+            owner_user_id=principal.user_id,
+            item_id=item_id,
+            entry=entry_of(body),
+            english_configuration=runtime.english_configuration,
+            arabic_configuration=runtime.arabic_configuration,
+            indexing=indexing,
+        )
+        return library.Saved(item=item, outcome="restored")
+
+    return await _save_passage_with(request, response, principal, write)
 
 
 SaveWrite = Callable[[AsyncSession, Indexing | None], Awaitable[library.Saved]]
@@ -997,6 +1173,9 @@ class CitedSourceResponse(BaseModel):
     bbox: dict[str, float] | None
     """The passage's rectangle on `page`, as `CitationResponse.bbox` carries it: fractions of
     the visible, rotated page with a top-left origin. Null exactly where `page` is."""
+    starts_at_seconds: int | None
+    """When a recording reaches the passage; null for any other file, and for a recording whose
+    transcript has no times."""
     quote: str
     char_start: int
     char_end: int
@@ -1028,9 +1207,41 @@ async def read_cited_source(
         mime=found.mime,
         page=found.page,
         bbox=found.bbox,
+        starts_at_seconds=found.starts_at_seconds,
         quote=found.quote,
         char_start=found.char_start,
         char_end=found.char_end,
+    )
+
+
+class SpokenPassageResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    starts_at_seconds: int | None
+    text: str
+
+
+class TranscriptResponse(BaseModel):
+    """What is said in a recording, in order. Empty where the file is not a recording."""
+
+    model_config = ConfigDict(frozen=True)
+
+    passages: list[SpokenPassageResponse]
+
+
+@router.get("/library/items/{item_id}/transcript", summary="What is said in a recording")
+async def read_transcript(
+    request: Request, principal: PrincipalDep, item_id: uuid.UUID
+) -> TranscriptResponse:
+    """The transcript of one of the student's own recordings, so that a part of it can be read,
+    and played from where it is said (§16.1)."""
+    async with runtime_of(request).database.session() as session:
+        spoken = await library.transcript(session, principal.user_id, item_id)
+    return TranscriptResponse(
+        passages=[
+            SpokenPassageResponse(starts_at_seconds=part.starts_at_seconds, text=part.text)
+            for part in spoken
+        ]
     )
 
 
@@ -1071,7 +1282,9 @@ async def _write_position(
     file_id: uuid.UUID,
     body: PositionRequest,
 ) -> PositionResponse:
-    async with runtime_of(request).database.session() as session:
+    runtime = runtime_of(request)
+    now = datetime.now(UTC)
+    async with runtime.database.session() as session:
         stored = await reading.record(
             session,
             principal.user_id,
@@ -1079,9 +1292,31 @@ async def _write_position(
             file_id,
             page=body.page,
             read_at=body.read_at,
-            now=datetime.now(UTC),
+            now=now,
         )
+    await _count_towards_streak(runtime, principal.user_id, now)
     return _position(stored)
+
+
+async def _count_towards_streak(
+    runtime: WorkspaceRuntime, user_id: uuid.UUID, read_at: datetime
+) -> None:
+    """Have the page counted as study on its day (§17.2, §32.142), off the request.
+
+    By job name, and never an error, for the reasons a card review's count is neither
+    (`cards_router`): the page is already kept, and the next one read that day counts them all."""
+    if runtime.queue is None or runtime.queue_of is None:
+        logger.warning("No job queue is reachable; the page is not counted towards the streak")
+        return
+    try:
+        await runtime.queue.enqueue_job(
+            RECORD_READING_JOB,
+            str(user_id),
+            read_at.isoformat(),
+            _queue_name=runtime.queue_of(RECORD_READING_JOB),
+        )
+    except BROKER_UNAVAILABLE:
+        logger.warning("The page could not be counted towards the streak", exc_info=True)
 
 
 _POSITION_READ = """Where the student was last reading this file of theirs (§16.1): `page` and
@@ -1141,4 +1376,54 @@ async def write_attachment_position(
     return await _write_position(request, principal, "attachment", attachment_id, body)
 
 
-__all__ = ["INGEST_LIBRARY_ITEM_JOB", "router"]
+class ReadingPlaceResponse(BaseModel):
+    """The file to continue reading, and the page the student was on in it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    item_id: uuid.UUID
+    title: str
+    page: int
+    page_count: int | None
+    updated_at: datetime
+    """When the student was on `page`: the position's `read_at`."""
+
+    @classmethod
+    def of(cls, place: reading.ReadingPlace) -> ReadingPlaceResponse:
+        return cls(
+            item_id=place.item_id,
+            title=place.title,
+            page=place.page,
+            page_count=place.page_count,
+            updated_at=place.read_at,
+        )
+
+
+class CoursePositionResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    position: ReadingPlaceResponse | None
+    """Null where the student has no unfinished file open in the course."""
+
+
+@router.get(
+    "/courses/{course_id}/reading-position",
+    summary="Where the student was reading in a course",
+)
+async def read_course_position(
+    request: Request, principal: PrincipalDep, course_id: uuid.UUID
+) -> CoursePositionResponse:
+    """The student's own Library file, filed under the course, that they were reading most
+    recently and have not finished (`reading.unfinished`, §32.134). `404` where
+    `GET /v1/courses/{id}` answers one: an id the catalogue does not hold, or someone Courses are
+    not for."""
+    async with runtime_of(request).database.session() as session:
+        if not catalogue.open_to(principal.user) or await session.get(Course, course_id) is None:
+            raise errors.not_found()
+        place = await reading.unfinished(session, principal.user_id, course_id=course_id)
+    return CoursePositionResponse(
+        position=None if place is None else ReadingPlaceResponse.of(place)
+    )
+
+
+__all__ = ["INGEST_LIBRARY_ITEM_JOB", "ReadingPlaceResponse", "router"]

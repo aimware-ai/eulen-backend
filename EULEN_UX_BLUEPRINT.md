@@ -103,14 +103,20 @@ source material, at a specific point in a specific degree.
 | A question they'd never ask in a lecture hall | A place with zero social cost to ask | Looking stupid, being judged, being wrong in public | Eulen answers exactly what was asked, no judgment, no lecture |
 | Managing five courses at once | Something that remembers context so they don't re-explain themselves every time | Having to re-onboard the tool every session | The memory panel (§9.4) actually holds what matters |
 
-### 2.2 Secondary user: the educator
+### 2.2 Secondary users: the lecturer and the researcher
 
-Role = teacher affects tone/framing only, no access difference at MVP
-(`AIMWARE_CONCEPT.md` §4.6.3). A teacher's needs are structurally the same
-interaction shape as a student's — asking Eulen things, using Library/Writer — with
-answers framed for someone who already has domain command rather than someone
-learning it. No separate surfaces, no admin visibility, no class-management tooling
-at MVP (that's explicitly future scope, `AIMWARE_CONCEPT.md` §6.1).
+*Founder, 2026-12-21, replacing the single "teacher" role.* Three roles, because the same
+request means different things from each (`EULEN_BACKEND_ARCHITECTURE.md` §5.5):
+
+- A **lecturer** writes, sets and marks the exams a student sits. "Help me with the
+  midterm" asks for a paper, a marking scheme and model answers, never for a quiz. Their
+  Courses page is the courses they teach, and its main action writes an exam.
+- A **researcher** is met as a peer. No degree, course, exam or students are assumed, and
+  Courses is not shown to them at all: an empty student surface would say the product was
+  made for someone else.
+
+No admin visibility and no class-management tooling (that's explicitly future scope,
+`AIMWARE_CONCEPT.md` §6.1), and no difference in limits or price.
 
 ### 2.3 Tertiary user: the institutional buyer
 
@@ -281,6 +287,7 @@ elsewhere in this document:
 | Usage window remaining (§10.3) | — | ✓ | ✓ | ✓ |
 | Recent threads / continue where you left off | — | ✓ | ✓ | ✓ |
 | Weekly study recap (§11.4) | — | ✓ | ✓ | ✓ |
+| Cards due per course (founder, 2026-12-22; `EULEN_BACKEND_ARCHITECTURE.md` §32.131) | — | ✓ | ✓ | ✓ |
 | Upcoming deadlines (from deadline-prep agent tasks, §7.4) | — | — | — | ✓ |
 | Agent-task results — every surfaced task result, not recurring monitoring only (§7.4; founder decision D18, 2026-12-10) | — | — | — | ✓ |
 
@@ -344,23 +351,26 @@ gate or a badge the student has to notice. CAPTCHA and email verification
 (`AIMWARE_CONCEPT.md` §4.15) happen at this step; kept as unobtrusive as the
 abuse-prevention requirement allows.
 
-### 5.3 Onboarding
+### 5.3 Setup
 
-**Contextual, not a wizard.** Given every field is optional and non-blocking
-(`AIMWARE_CONCEPT.md` §4.6.2) and the product's own design principle is "the best
-interface is no interface" (`CLAUDE.md` §3), Eulen does not put the student through a
-multi-screen setup flow before they can start. It drops them straight into an empty
-Chat with a single inline nudge:
+*Founder, 2026-12-21, replacing the contextual nudge.* A new account answers a short,
+ordered set of questions before its first chat, one to a screen:
 
-> "Tell me what you're studying and I'll get sharper about it."
-> `[ Add it ]   [ Skip for now ]`
+1. Country (Jordan for now, with its flag)
+2. Display language
+3. Theme
+4. What to call them (optional)
+5. Role: student, lecturer or researcher
+6. University, then major, then academic year, as the role needs them
 
-`[ Add it ]` expands a lightweight inline form (university, major, role, name,
-residence — in that rough order of retrieval-value, per `AIMWARE_CONCEPT.md` §4.6.4)
-without leaving the chat. `[ Skip for now ]` dismisses it entirely and the student
-can just start typing. The nudge can resurface later, once, if the student asks a
-course-specific question with no university/major on file — a single well-timed
-second chance, never a recurring nag.
+A student's university, major and year are required. A lecturer is asked for a university
+and nothing after it. A researcher can skip both. University and major are searchable lists
+with the university's own logo and an icon for the field; nothing is typed freely.
+
+Three rules keep it from being a form to get through. **Each answer shows at once**: the
+language and theme change under the person's hands. **Nothing is asked twice**: an account
+that already holds some of the answers is asked only for the rest. **Nothing is asked that
+changes nothing**: every question is one whose answer the person will see in what Eulen does.
 
 ### 5.4 First session
 
@@ -833,16 +843,15 @@ badge, never a gate.
 ### 9.2 Onboarding fields, in order of retrieval value
 
 University and major matter most for retrieval quality (`AIMWARE_CONCEPT.md`
-§4.6.4), so the inline expansion (§5.3) leads with those, then role, then name,
-then residence — all in one lightweight inline form, all skippable individually,
-never a forced sequence of separate screens.
+§4.6.4). Setup (§5.3) asks for role first all the same, since the role decides whether
+either is asked for at all. Residence is not part of setup; it stays in Settings.
 
 ### 9.3 Role handling
 
-Teacher vs. student changes tone/framing only (`AIMWARE_CONCEPT.md` §4.6.3) — no
-separate UI, no admin view, no capability difference. Implementation-wise this is a
-single field read by the response-generation layer, not a branch in the product's
-information architecture.
+The role changes what help is, not only its tone (§2.2). It reaches every answer, and it
+decides three things in the interface: whether Courses exists (students and lecturers), what a
+course page's main action is (prepare for the exam, or write it), and which starting points an
+empty chat offers. It never changes a limit, a price or a permission.
 
 ### 9.4 Personalization surfaces
 
@@ -867,7 +876,11 @@ consistent with the same line Anara and Perplexity's memory controls draw
 
 Rare and factual by default (`EULEN_VOICE.md` §4.6), each independently toggleable:
 
-- **Streak** — a genuine milestone, not a daily nag.
+- **Streak** — a genuine milestone, not a daily nag. Only on a plan with a Dashboard,
+  where the streak and its switch are (founder, 2026-12-23).
+- **Study reminder** — at the time the student chose, off until they choose one, on
+  every plan; never on a day they have already studied, and never about the streak
+  (founder, 2026-12-23).
 - **Agent-task results** — a recurring-monitoring result, or a deadline-prep
   milestone, ready to view.
 - **Council session ready** — a Council deliberation (§7.6) has finished; it opens the
@@ -887,7 +900,12 @@ applied to the whole notification system, not just streak copy.
 
 Per the founder's decision: a real, usage-grounded streak. Definition,
 `[BEST-JUDGMENT]`: counts consecutive days with at least one substantive study
-interaction (a message sent and answered — not app opens, not idle sessions).
+interaction (a message sent and answered, a card review saved — the founder's
+decision of 2026-12-22 — or three pages read in the student's own files — the
+founder's decision of 2026-12-23 — not app opens, not idle sessions). An answer the
+student stopped counts where any of it was shown, everywhere the day is counted.
+The Dashboard also keeps their longest run, how many days they have studied and the
+milestones they reached.
 Surfaced on the Dashboard (§4.4) and in occasional, genuine notifications (§9.6),
 always in first-person, identity-affirming language per `EULEN_VOICE.md` §4.6's
 worked example ("12 days in a row. You've kept this up through two exams now.")
@@ -926,10 +944,11 @@ than introducing a second one.
 
 ### 10.1 Tier presentation
 
-Idle / Plus / Pro / Max shown together, Pro visually central as the decided middle plan
-(founder, 2026-11-11), per `CLAUDE.md` §6's anchor-and-compromise structure — the
-natural shape of four flat, decided plans (`EULEN_PLANS_AND_PRICING.md`, superseding
-`AIMWARE_CONCEPT.md` §4.9.1). Price shown with an honest
+Idle / Plus / Pro / Max, the four flat, decided plans (`EULEN_PLANS_AND_PRICING.md`,
+superseding `AIMWARE_CONCEPT.md` §4.9.1), shown together per `CLAUDE.md` §6, with Plus
+visually central (founders' decision, 2026-12-19, superseding the 2026-11-11 placement
+of Pro there): Plus is the plan most students can choose, with every feature Pro has at
+less than half its price. Price shown with an honest
 daily-equivalent figure beneath the sticker price (same section) — a unit
 conversion, not a discount framing. **Annual billing, per the founder's decision, is
 offered at launch alongside monthly** — per `CLAUDE.md` §6's own pricing-psychology
@@ -1137,7 +1156,12 @@ gated behind a share or invite action. A share action sits next to it — it
 generates a plain, shareable card version of the same content, with nothing
 added or dressed up for the shared version that isn't already in the recap the
 student already has — and is purely optional, per point 5's "desirability
-first, share prompt second."
+first, share prompt second." The card carries the week's dates and counts only: no
+conversation title, no summary, no course and nothing a task found (founder,
+2026-12-23).
+
+**Earlier weeks.** Every past recap stays readable, complete, under the latest one
+on the Dashboard (founder, 2026-12-23).
 
 > **Your week, Feb 2–8** *(a Max-tier recap)*
 >
@@ -1181,9 +1205,8 @@ must visibly do, even though the mechanism itself stays invisible per
 
 Retrieval prefers university+major silo, falls back to major-only, then global,
 gracefully (`AIMWARE_CONCEPT.md` §4.4.4). UX consequence: answer quality visibly
-improves as onboarding completeness increases, which is *why* the onboarding nudge
-(§5.3) can honestly say "I'll get sharper about it" without disclosing the
-retrieval mechanism behind that claim.
+improves with what setup (§5.3) learns, which is *why* its questions can honestly say
+they make Eulen more useful, without disclosing the retrieval mechanism behind that claim.
 
 ### 12.2 Context/memory precedence
 

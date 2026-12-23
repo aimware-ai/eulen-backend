@@ -66,7 +66,7 @@ class StripeCatalogue:
         """Every configured plan, priced from Stripe through the price cache (§19.3).
 
         Ordering follows the configured catalogue, which follows the tier ladder. The
-        *presentation* decision — three tiers shown together with Plus visually central
+        *presentation* decision — four plans shown together with Plus visually central
         (§19.3) — is the client's to make from a stable order, not the server's to encode
         in one.
         """

@@ -82,17 +82,33 @@ SIGN_UP_LOCALE_KEY: Final = "locale"
 """The key the client puts the interface language under at sign-up, `options.data.locale`, which
 the identity provider stores as `user_metadata.locale` (`AuthEmail.md` §6).
 
-For an account that signed in through an OAuth provider the same key may hold that provider's
+For an account that signed up through an OAuth provider the same key may hold that provider's
 `locale` claim instead: GoTrue merges the provider's claims into `user_metadata` when it links the
-identity (`internal/api/external.go:326`, `provider/provider.go:107`). That value is used under the
-same rule — exactly `ar` or `en`, or not at all — and only until the Eulen account exists, which
-for such a student is their first authenticated request.
+identity (`internal/api/external.go:326`, `provider/provider.go:107`). That is the language of the
+student's Google or Facebook account, not the one they chose on Eulen's screens, so it is not read
+as theirs (`signed_up_with_email`): such an account takes the language its first request was sent in
+(`dependencies._provision`).
 
 GoTrue puts `user_metadata` into every access token it issues (`internal/tokens/service.go:84`,
 `:724`; the custom access token hook in `sql/0002_email_verified_hook.sql` only adds
 `email_verified`), so the value reaches the backend twice: in the send-email hook's payload, and in
 the first authenticated request, where `create_account` saves it as the account's
 `preferred_language` (§32.115)."""
+
+
+EMAIL_SIGN_UP: Final = "email"
+"""`app_metadata.provider` for an account made with an email and password. GoTrue writes
+`app_metadata` itself and no client can, and `provider` names how the account was first made."""
+
+
+def signed_up_with_email(app_metadata: Mapping[str, object] | None) -> bool:
+    """Whether `user_metadata.locale` is Eulen's own client's value rather than an OAuth
+    provider's claim.
+
+    A token that names no provider is taken as the client's own: an identity provider that does
+    not publish the claim merges nobody else's `locale` in either.
+    """
+    return app_metadata is None or app_metadata.get("provider", EMAIL_SIGN_UP) == EMAIL_SIGN_UP
 
 
 def sign_up_language(user_metadata: Mapping[str, object] | None) -> Language | None:
@@ -181,8 +197,9 @@ class VerifiedIdentity:
     email: str
     email_verified: bool
     signed_up_in: Language | None = None
-    """The interface language the student signed up in (`sign_up_language`), or `None`. Read only
-    when the account is created, to seed its saved preference."""
+    """The interface language the student signed up in with an email (`sign_up_language`), or
+    `None` — always `None` for an OAuth sign-up, whose token carries only its provider's locale.
+    Read only when the account is created, to seed its saved preference."""
 
     picture_url: str | None = None
     """The address of the account's picture at its identity provider (`provider_picture`), or
@@ -369,6 +386,8 @@ class OidcIdentityProvider:
 
         claimed = claims.get("user_metadata")
         metadata = claimed if isinstance(claimed, Mapping) else None
+        stated = claims.get("app_metadata")
+        app_metadata = stated if isinstance(stated, Mapping) else None
         return VerifiedIdentity(
             provider=self._provider,
             subject=subject,
@@ -377,7 +396,9 @@ class OidcIdentityProvider:
             # missing claim resolving to "verified" would open it for every provider
             # that does not publish the claim at all.
             email_verified=claims.get("email_verified") is True,
-            signed_up_in=sign_up_language(metadata),
+            signed_up_in=(
+                sign_up_language(metadata) if signed_up_with_email(app_metadata) else None
+            ),
             picture_url=provider_picture(metadata),
             name=provider_name(metadata),
         )

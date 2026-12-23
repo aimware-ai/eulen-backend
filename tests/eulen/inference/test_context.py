@@ -29,8 +29,9 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from eulen.accounts.models import Language
+from eulen.accounts.models import Language, Role
 from eulen.chat.schemas import MAX_MESSAGE_CHARACTERS
+from eulen.inference.audience import Audience
 from eulen.inference.context import (
     BYTES_PER_TOKEN_CEILING,
     CLOCK_OPEN,
@@ -113,7 +114,9 @@ ADVERSARIAL: tuple[tuple[str, dict[str, object]], ...] = (
         {
             "history_messages": _long_history(),
             "memories": tuple(f"fact {i}" for i in range(500)),
-            "profile": Profile(display_name="Layla", university="JUST", major="Engineering"),
+            "profile": Profile(
+                display_name="Layla", audience=Audience(university="JUST", major="Engineering")
+            ),
         },
     ),
     ("a compaction summary that is itself vast", {"summary": "s " * 100_000}),
@@ -253,9 +256,12 @@ def _generated(draw: st.DrawFn) -> _Generated:
             st.builds(
                 Profile,
                 display_name=st.one_of(st.none(), _generated_text(30)),
-                role=st.one_of(st.none(), st.sampled_from(["student", "teacher", "researcher"])),
-                university=st.one_of(st.none(), _generated_text(30)),
-                major=st.one_of(st.none(), _generated_text(30)),
+                audience=st.builds(
+                    Audience,
+                    role=st.one_of(st.none(), st.sampled_from(Role)),
+                    university=st.one_of(st.none(), _generated_text(30)),
+                    major=st.one_of(st.none(), _generated_text(30)),
+                ),
                 residence=st.one_of(st.none(), _generated_text(30)),
             )
         ),
@@ -610,18 +616,64 @@ def test_region_b_is_byte_identical_when_its_inputs_are() -> None:
     investigation actually compares — a prefix-cache regression shows up as this value
     changing between consecutive turns of one thread.
     """
-    first = _assemble(profile=Profile(major="Engineering"), memories=("a", "b"))
-    second = _assemble(profile=Profile(major="Engineering"), memories=("a", "b"))
+    first = _assemble(profile=Profile(audience=Audience(major="Engineering")), memories=("a", "b"))
+    second = _assemble(profile=Profile(audience=Audience(major="Engineering")), memories=("a", "b"))
 
     assert first.context_hash == second.context_hash
 
-    changed = _assemble(profile=Profile(major="Engineering"), memories=("a", "c"))
+    changed = _assemble(
+        profile=Profile(audience=Audience(major="Engineering")), memories=("a", "c")
+    )
     assert changed.context_hash != first.context_hash
+
+
+def test_what_the_conversation_is_about_comes_after_who_they_are() -> None:
+    """The course changes per conversation and the rest of the profile does not, so it comes
+    after the rest, and a conversation about no course has no line for it."""
+    audience = Audience(university="JUST")
+    about = Profile(
+        audience=audience,
+        course=("This conversation is about the course Physics 1 (PHY 101), JUST.",),
+        mentioned=("Calculus I (MTH 101)",),
+        grading="At JUST, a course is passed at 50 out of 100.",
+        exams="Exams they have coming up.",
+    )
+
+    assert about.lines() == (
+        "They are at JUST.",
+        "This conversation is about the course Physics 1 (PHY 101), JUST.",
+        "Their message names a course of theirs: Calculus I (MTH 101).",
+        "At JUST, a course is passed at 50 out of 100.",
+        "Exams they have coming up.",
+    )
+    assert Profile(audience=audience).lines() == ("They are at JUST.",)
+
+
+def test_guidance_sits_directly_before_the_question_and_only_where_given() -> None:
+    """What the model reads last before the question is how to answer this kind of it. It varies by
+    message, so it sits behind everything a prefix cache could reuse, and region B's own digest
+    does not move with it."""
+    plain = _assemble(
+        profile=Profile(display_name="Layla"), grounding=_passages(3), passage_count=3
+    )
+    guided = _assemble(
+        profile=Profile(display_name="Layla"),
+        grounding=_passages(3),
+        passage_count=3,
+        guidance="[how to help them with this message]",
+    )
+
+    assert guided.messages[-2].content == "[how to help them with this message]"
+    assert guided.messages[:-2] + guided.messages[-1:] == plain.messages
+    assert guided.context_hash == plain.context_hash
 
 
 def test_the_profile_renders_in_a_fixed_order() -> None:
     """A stable order is what makes an unchanged profile produce unchanged bytes."""
-    profile = Profile(display_name="Layla", role="student", university="JUST", major="Engineering")
+    profile = Profile(
+        display_name="Layla",
+        audience=Audience(role=Role.STUDENT, university="JUST", major="Engineering"),
+    )
 
     first = region_b(profile, ())
     second = region_b(profile, ())
@@ -1105,7 +1157,7 @@ def test_a_passage_drops_only_once_memory_cannot_cover_the_shortfall() -> None:
 def test_the_profile_survives_a_budget_that_drops_every_passage() -> None:
     """Priority 3 is never dropped and is reserved before anything evictable competes for
     it — a student is recognised on a turn where everything else had to give."""
-    profile = Profile(display_name="Layla", university="University of Jordan")
+    profile = Profile(display_name="Layla", audience=Audience(university="University of Jordan"))
     reference = _assemble(profile=profile, grounding=_passages(8), passage_count=8)
     cramped = _assemble(
         profile=profile,
@@ -1195,18 +1247,24 @@ def test_a_shared_region_b_names_the_group_its_people_and_who_is_asking() -> Non
 def test_the_askers_profile_is_kept_private_to_them_in_a_shared_thread() -> None:
     """Used, not dropped — a better answer for knowing it — and fenced off from the
     conversation block with the instruction to keep it so."""
-    shown = _text(region_b(Profile(major="Pharmacy", residence="Irbid"), (), _GROUP))
+    shown = _text(
+        region_b(Profile(audience=Audience(major="Pharmacy"), residence="Irbid"), (), _GROUP)
+    )
 
     private = shown.index(PRIVATE_OPEN.format(name="Lina"))
     assert shown.index(SHARED_CLOSE) < private
-    assert private < shown.index("Studying Pharmacy.") < shown.index(PRIVACY_INSTRUCTION)
+    assert private < shown.index("They study Pharmacy.") < shown.index(PRIVACY_INSTRUCTION)
     assert shown.index(PRIVACY_INSTRUCTION) < shown.index(PRIVATE_CLOSE.format(name="Lina"))
 
 
 def test_memory_never_reaches_a_shared_region_b() -> None:
     """What Eulen concluded about a student over time is not the group's, whatever a
     caller passes."""
-    shown = _text(region_b(Profile(major="Pharmacy"), ("Resitting organic chemistry",), _GROUP))
+    shown = _text(
+        region_b(
+            Profile(audience=Audience(major="Pharmacy")), ("Resitting organic chemistry",), _GROUP
+        )
+    )
 
     assert "Resitting organic chemistry" not in shown
     assert REMEMBERED not in shown
@@ -1237,8 +1295,8 @@ def test_a_redirected_answer_is_said_once_in_either_kind_of_thread() -> None:
 
 
 def test_a_shared_region_b_is_byte_identical_when_its_inputs_are() -> None:
-    assert region_b(Profile(major="Pharmacy"), (), _GROUP) == region_b(
-        Profile(major="Pharmacy"), (), _GROUP
+    assert region_b(Profile(audience=Audience(major="Pharmacy")), (), _GROUP) == region_b(
+        Profile(audience=Audience(major="Pharmacy")), (), _GROUP
     )
 
 

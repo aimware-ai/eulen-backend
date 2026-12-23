@@ -1,0 +1,140 @@
+{"id": "about-001", "about": true, "language": "en", "text": "How many classes can I miss before I'm barred from the final?", "topics": ["attendance"], "dated": false}
+{"id": "about-002", "about": true, "language": "en", "text": "what's the absence limit in my uni", "topics": ["attendance"], "dated": false}
+{"id": "about-003", "about": true, "language": "en", "text": "I have 6 absences in one course, am I in trouble?", "topics": ["attendance"], "dated": false}
+{"id": "about-004", "about": true, "language": "en", "text": "I was sick and missed the final exam, what do I do?", "topics": ["exams"], "dated": false}
+{"id": "about-005", "about": true, "language": "en", "text": "Is there a makeup exam if I missed my midterm because of a funeral?", "topics": ["exams"], "dated": false}
+{"id": "about-006", "about": true, "language": "en", "text": "when do finals start", "topics": [], "dated": true}
+{"id": "about-007", "about": true, "language": "en", "text": "When is the last day to withdraw from a course this semester?", "topics": ["withdrawal"], "dated": true}
+{"id": "about-008", "about": true, "language": "en", "text": "can I still drop a class?", "topics": ["withdrawal"], "dated": true}
+{"id": "about-009", "about": true, "language": "en", "text": "How do I postpone the semester?", "topics": ["withdrawal"], "dated": true}
+{"id": "about-010", "about": true, "language": "en", "text": "what GPA puts me on academic probation", "topics": ["marks", "standing"], "dated": false}
+{"id": "about-011", "about": true, "language": "en", "text": "I got an academic warning, what happens next?", "topics": ["standing"], "dated": false}
+{"id": "about-012", "about": true, "language": "en", "text": "Can I retake a course I passed to raise my GPA?", "topics": ["marks", "repeat"], "dated": false}
+{"id": "about-013", "about": true, "language": "en", "text": "does a repeated course replace the old grade in my GPA", "topics": ["marks"], "dated": false}
+{"id": "about-014", "about": true, "language": "en", "text": "what's the pass mark at my university", "topics": ["marks"], "dated": false}
+{"id": "about-015", "about": true, "language": "en", "text": "What is the maximum number of credit hours I can take in the summer semester?", "topics": ["load"], "dated": false}
+{"id": "about-016", "about": true, "language": "en", "text": "how many credits can I register for if my average is 85", "topics": ["load"], "dated": false}
+{"id": "about-017", "about": true, "language": "en", "text": "How do I appeal my grade in calculus?", "topics": ["appeals"], "dated": false}
+{"id": "about-018", "about": true, "language": "en", "text": "how do I change my major from civil to software engineering", "topics": ["transfer"], "dated": false}
+{"id": "about-019", "about": true, "language": "en", "text": "How many credit hours can be transferred from another university?", "topics": ["load"], "dated": false}
+{"id": "about-020", "about": true, "language": "en", "text": "What are the graduation requirements?", "topics": ["graduation"], "dated": false}
+{"id": "about-021", "about": true, "language": "en", "text": "what average do I need to be on the dean's list", "topics": ["graduation"], "dated": false}
+{"id": "about-022", "about": true, "language": "en", "text": "When does the second semester start?", "topics": [], "dated": true}
+{"id": "about-023", "about": true, "language": "en", "text": "when is the semester break", "topics": [], "dated": true}
+{"id": "about-024", "about": true, "language": "en", "text": "is the university library open on Fridays?", "topics": ["library"], "dated": false}
+{"id": "about-025", "about": true, "language": "en", "text": "how do I borrow books from the library at my university", "topics": ["library"], "dated": false}
+{"id": "about-026", "about": true, "language": "en", "text": "does my university have a clinic", "topics": ["health"], "dated": false}
+{"id": "about-027", "about": true, "language": "en", "text": "Where do I pay my tuition fees and can I pay in instalments?", "topics": ["finance"], "dated": false}
+{"id": "about-028", "about": true, "language": "en", "text": "how do I reset my university email password", "topics": ["systems"], "dated": false}
+{"id": "about-029", "about": true, "language": "en", "text": "what happens if you're caught cheating in an exam", "topics": ["conduct"], "dated": false}
+{"id": "about-030", "about": true, "language": "en", "text": "What is the penalty for plagiarism in my graduation project at my university?", "topics": ["conduct"], "dated": false}
+{"id": "about-031", "about": true, "language": "en", "text": "Does the university have student housing for girls?", "topics": ["housing"], "dated": false}
+{"id": "about-032", "about": true, "language": "en", "text": "are there buses from Irbid to the campus", "topics": ["transport"], "dated": false}
+{"id": "about-033", "about": true, "language": "en", "text": "Do I have to do military science?", "topics": ["placement"], "dated": false}
+{"id": "about-034", "about": true, "language": "en", "text": "how do I get out of remedial English", "topics": ["placement"], "dated": false}
+{"id": "about-035", "about": true, "language": "en", "text": "How many hours of field training do I need?", "topics": ["training"], "dated": false}
+{"id": "about-036", "about": true, "language": "en", "text": "who is my academic advisor and how do I find them", "topics": ["support"], "dated": false}
+{"id": "about-037", "about": true, "language": "en", "text": "make me a study plan for my finals", "topics": [], "dated": true}
+{"id": "about-038", "about": true, "language": "en", "text": "what's the minimum average to stay in the master's program at my university", "topics": ["marks"], "dated": false}
+{"id": "about-039", "about": true, "language": "en", "text": "Is a 67 a pass in graduate studies at Yarmouk University?", "topics": [], "dated": false}
+{"id": "about-040", "about": true, "language": "en", "text": "When is add/drop?", "topics": ["registration"], "dated": true}
+{"id": "about-041", "about": true, "language": "en", "text": "academic calendar", "topics": ["registration"], "dated": true}
+{"id": "about-042", "about": true, "language": "en", "text": "What clubs can I join on campus?", "topics": ["campus"], "dated": false}
+{"id": "about-043", "about": true, "language": "en", "text": "What's the phone number of the registrar?", "topics": ["contact"], "dated": false}
+{"id": "about-044", "about": true, "language": "en", "text": "Can I use ChatGPT for assignments according to my university?", "topics": ["conduct"], "dated": false}
+{"id": "about-045", "about": true, "language": "en", "text": "how long can I stay enrolled before the university dismisses me", "topics": [], "dated": false}
+{"id": "about-046", "about": true, "language": "en", "text": "and for the second semester?", "topics": ["withdrawal"], "dated": true, "previous": "when is the last day to withdraw from a course?"}
+{"id": "about-047", "about": true, "language": "ar", "text": "كم غياب مسموحلي قبل ما انحرم؟", "topics": ["attendance"], "dated": false}
+{"id": "about-048", "about": true, "language": "ar", "text": "شو نسبة الغياب المسموحة بالمادة", "topics": ["attendance"], "dated": false}
+{"id": "about-049", "about": true, "language": "ar", "text": "غبت عن الفاينل بسبب المرض شو أعمل؟", "topics": ["exams"], "dated": false}
+{"id": "about-050", "about": true, "language": "ar", "text": "كيف أقدم طلب امتحان غير مكتمل", "topics": ["exams"], "dated": false}
+{"id": "about-051", "about": true, "language": "ar", "text": "متى تبدأ الامتحانات النهائية؟", "topics": [], "dated": true}
+{"id": "about-052", "about": true, "language": "ar", "text": "متى آخر موعد للانسحاب من مادة؟", "topics": ["withdrawal"], "dated": true}
+{"id": "about-053", "about": true, "language": "ar", "text": "بدي أسحب المادة، لسا في وقت؟", "topics": ["withdrawal"], "dated": true}
+{"id": "about-054", "about": true, "language": "ar", "text": "كيف أؤجل الفصل؟", "topics": ["withdrawal"], "dated": true}
+{"id": "about-055", "about": true, "language": "ar", "text": "كم لازم يكون معدلي التراكمي عشان ما آخذ إنذار؟", "topics": ["marks", "standing"], "dated": false}
+{"id": "about-056", "about": true, "language": "ar", "text": "أخذت إنذار أول، شو بصير إذا ما رفعت معدلي؟", "topics": ["marks", "standing"], "dated": false}
+{"id": "about-057", "about": true, "language": "ar", "text": "إذا عدت المادة بتنحسب العلامة الجديدة ولا القديمة بالمعدل؟", "topics": [], "dated": false}
+{"id": "about-058", "about": true, "language": "ar", "text": "كيف أعيد مادة رسبت فيها؟", "topics": ["repeat"], "dated": false}
+{"id": "about-059", "about": true, "language": "ar", "text": "كم علامة النجاح بالجامعة؟", "topics": ["marks"], "dated": false}
+{"id": "about-060", "about": true, "language": "ar", "text": "كم ساعة بقدر أنزل بالفصل الصيفي؟", "topics": ["load"], "dated": false}
+{"id": "about-061", "about": true, "language": "ar", "text": "ما الحد الأعلى للساعات المعتمدة في الفصل؟", "topics": ["load"], "dated": false}
+{"id": "about-062", "about": true, "language": "ar", "text": "كيف أعترض على علامتي؟", "topics": ["appeals"], "dated": false}
+{"id": "about-063", "about": true, "language": "ar", "text": "بدي أحول تخصصي من محاسبة لإدارة أعمال", "topics": ["transfer"], "dated": false}
+{"id": "about-064", "about": true, "language": "ar", "text": "شو شروط التخرج؟", "topics": ["graduation"], "dated": false}
+{"id": "about-065", "about": true, "language": "ar", "text": "كم المعدل المطلوب للوحة الشرف", "topics": ["graduation"], "dated": false}
+{"id": "about-066", "about": true, "language": "ar", "text": "متى بداية الفصل الثاني؟", "topics": [], "dated": true}
+{"id": "about-067", "about": true, "language": "ar", "text": "إيمتى عطلة بين الفصلين؟", "topics": [], "dated": true}
+{"id": "about-068", "about": true, "language": "ar", "text": "متى السحب والإضافة؟", "topics": ["registration"], "dated": true}
+{"id": "about-069", "about": true, "language": "ar", "text": "وين مكتبة الجامعة وإيمتى بتفتح؟", "topics": ["library"], "dated": false}
+{"id": "about-070", "about": true, "language": "ar", "text": "في عيادة بالجامعة؟", "topics": ["health"], "dated": false}
+{"id": "about-071", "about": true, "language": "ar", "text": "كم سعر الساعة وكيف أقسط الرسوم الجامعية؟", "topics": ["finance"], "dated": false}
+{"id": "about-072", "about": true, "language": "ar", "text": "نسيت كلمة مرور بوابة الطالب", "topics": ["systems"], "dated": false}
+{"id": "about-073", "about": true, "language": "ar", "text": "شو عقوبة الغش بالامتحان؟", "topics": ["conduct"], "dated": false}
+{"id": "about-074", "about": true, "language": "ar", "text": "هل يوجد سكن طالبات في الجامعة؟", "topics": ["housing"], "dated": false}
+{"id": "about-075", "about": true, "language": "ar", "text": "في باصات من الزرقاء للجامعة؟", "topics": ["transport"], "dated": false}
+{"id": "about-076", "about": true, "language": "ar", "text": "لازم أقدم امتحان المستوى؟", "topics": ["placement"], "dated": false}
+{"id": "about-077", "about": true, "language": "ar", "text": "كم ساعة التدريب الميداني؟", "topics": ["training"], "dated": false}
+{"id": "about-078", "about": true, "language": "ar", "text": "مين مرشدي الأكاديمي", "topics": ["support"], "dated": false}
+{"id": "about-079", "about": true, "language": "ar", "text": "اعمللي خطة دراسة للفاينل", "topics": [], "dated": true}
+{"id": "about-080", "about": true, "language": "ar", "text": "كم معدل النجاح في الماجستير بالجامعة؟", "topics": ["marks"], "dated": false}
+{"id": "about-081", "about": true, "language": "ar", "text": "التقويم الجامعي", "topics": ["registration"], "dated": true}
+{"id": "about-082", "about": true, "language": "ar", "text": "شو رقم القبول والتسجيل؟", "topics": ["registration"], "dated": false}
+{"id": "about-083", "about": true, "language": "ar", "text": "هل مسموح أستخدم الذكاء الاصطناعي بالواجبات حسب تعليمات الجامعة؟", "topics": ["conduct"], "dated": false}
+{"id": "about-084", "about": true, "language": "ar", "text": "كم سنة أقصى مدة للبكالوريوس بالجامعة", "topics": [], "dated": false}
+{"id": "other-001", "about": false, "language": "en", "text": "Which Python library should I use for plotting?"}
+{"id": "other-002", "about": false, "language": "en", "text": "Explain how attendance affects crime rates in this study"}
+{"id": "other-003", "about": false, "language": "en", "text": "What is the credit multiplier in economics?"}
+{"id": "other-004", "about": false, "language": "en", "text": "Write me an exam on sorting algorithms"}
+{"id": "other-005", "about": false, "language": "en", "text": "Quiz me on chapter 3"}
+{"id": "other-006", "about": false, "language": "en", "text": "Explain withdrawal symptoms of opioids"}
+{"id": "other-007", "about": false, "language": "en", "text": "What does probation mean in criminal law?"}
+{"id": "other-008", "about": false, "language": "en", "text": "When did the French Revolution start?"}
+{"id": "other-009", "about": false, "language": "en", "text": "When does mitosis begin?"}
+{"id": "other-010", "about": false, "language": "en", "text": "Mark my answer out of 10: the cell divides in two"}
+{"id": "other-011", "about": false, "language": "en", "text": "What is a conduct disorder?"}
+{"id": "other-012", "about": false, "language": "en", "text": "Explain linear regression step by step"}
+{"id": "other-013", "about": false, "language": "en", "text": "How does housing policy affect inflation?"}
+{"id": "other-014", "about": false, "language": "en", "text": "What is the average of 3, 5 and 10?"}
+{"id": "other-015", "about": false, "language": "en", "text": "Summarise this article on bus rapid transit"}
+{"id": "other-016", "about": false, "language": "en", "text": "What is the transfer function of an RC circuit?"}
+{"id": "other-017", "about": false, "language": "en", "text": "How do you calculate heat transfer through a wall?"}
+{"id": "other-018", "about": false, "language": "en", "text": "define registration in medical imaging"}
+{"id": "other-019", "about": false, "language": "en", "text": "What happens when a drug's dose is repeated?"}
+{"id": "other-020", "about": false, "language": "en", "text": "Translate this paragraph into Arabic"}
+{"id": "other-021", "about": false, "language": "en", "text": "The final chapter of the novel"}
+{"id": "other-022", "about": false, "language": "en", "text": "What is a medical history?"}
+{"id": "other-023", "about": false, "language": "en", "text": "Explain insurance contracts in civil law"}
+{"id": "other-024", "about": false, "language": "en", "text": "How do I cite a website in APA?"}
+{"id": "other-025", "about": false, "language": "en", "text": "what are the parts of a business plan"}
+{"id": "other-026", "about": false, "language": "en", "text": "Help me schedule tasks with a priority queue"}
+{"id": "other-027", "about": false, "language": "en", "text": "when was calculus invented"}
+{"id": "other-028", "about": false, "language": "en", "text": "What is electronic health record interoperability?"}
+{"id": "other-029", "about": false, "language": "en", "text": "Explain Gauss's law just for revision"}
+{"id": "other-030", "about": false, "language": "en", "text": "is it wise to use recursion here"}
+{"id": "other-031", "about": false, "language": "en", "text": "my average velocity answer is wrong, why?"}
+{"id": "other-032", "about": false, "language": "en", "text": "How do antidepressants help patients at late stages?"}
+{"id": "other-033", "about": false, "language": "en", "text": "explain the term elasticity and when it starts to fall"}
+{"id": "other-034", "about": false, "language": "en", "text": "What are the start and stop codons?"}
+{"id": "other-035", "about": false, "language": "en", "text": "prove that the last term of the series converges"}
+{"id": "other-036", "about": false, "language": "en", "text": "how many hours are in a leap year"}
+{"id": "other-037", "about": false, "language": "ar", "text": "اشرحلي الانقسام المتساوي"}
+{"id": "other-038", "about": false, "language": "ar", "text": "شو أعراض انسحاب المخدرات؟"}
+{"id": "other-039", "about": false, "language": "ar", "text": "ما هو معدل النمو السكاني؟"}
+{"id": "other-040", "about": false, "language": "ar", "text": "اكتبلي امتحان عن الجاذبية"}
+{"id": "other-041", "about": false, "language": "ar", "text": "لخص هذا الفصل من الكتاب"}
+{"id": "other-042", "about": false, "language": "ar", "text": "متى بدأت الثورة العربية الكبرى؟"}
+{"id": "other-043", "about": false, "language": "ar", "text": "ما هو نقل الحرارة؟"}
+{"id": "other-044", "about": false, "language": "ar", "text": "احسب المتوسط الحسابي للأرقام التالية"}
+{"id": "other-045", "about": false, "language": "ar", "text": "ما معنى التسجيل العقاري في القانون؟"}
+{"id": "other-046", "about": false, "language": "ar", "text": "اشرح نظام المعادلات الخطية"}
+{"id": "other-047", "about": false, "language": "ar", "text": "ما هي عقوبة السرقة في القانون الأردني؟"}
+{"id": "other-048", "about": false, "language": "ar", "text": "شو الفرق بين الصحي والمرضي في الأنسجة؟"}
+{"id": "other-049", "about": false, "language": "ar", "text": "ما هي وظيفة موقع الارتباط في الإنزيم؟"}
+{"id": "other-050", "about": false, "language": "ar", "text": "صحح إجابتي"}
+{"id": "other-051", "about": false, "language": "ar", "text": "أعطني خمسة أسئلة على الدرس"}
+{"id": "other-052", "about": false, "language": "ar", "text": "متى يبدأ التفاعل الكيميائي؟"}
+{"id": "other-053", "about": false, "language": "ar", "text": "رتب لي أفكار المقال"}
+{"id": "other-054", "about": false, "language": "ar", "text": "اشرح قانون نيوتن الثاني"}
+{"id": "other-055", "about": false, "language": "ar", "text": "ما هو الفصل بين السلطات؟"}
+{"id": "other-056", "about": false, "language": "ar", "text": "ما هو تأمين المسؤولية؟"}

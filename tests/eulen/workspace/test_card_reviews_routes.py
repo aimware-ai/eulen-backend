@@ -24,10 +24,10 @@ from sqlalchemy import func, select, update
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.chat import service as chat_service
 from eulen.chat.models import MessageRole, Thread
-from eulen.workspace.models import CardAttempt, CardSchedule, CardSetAttempt
+from eulen.workspace.models import CardAttempt, CardSchedule, CardSet, CardSetAttempt
 from eulen.workspace.runtime import WorkspaceRuntime
-from tests.conftest import StubIdentityProvider, bearer
-from tests.eulen.agent.conftest import Provider, answer, signed_in_fresh
+from tests.conftest import StubIdentityProvider, bearer, catalogue_course
+from tests.eulen.agent.conftest import Provider, RecordingQueue, answer, signed_in_fresh
 
 Subscribe = Callable[..., Awaitable[Subscription]]
 
@@ -574,7 +574,37 @@ async def test_the_due_queue_is_empty_with_nothing_due(
 ) -> None:
     await _set(api, _flashcards(2))
     queue = await api.get("/v1/card-reviews/due", headers=bearer(TOKEN))
-    assert queue.json() == {"cards": [], "total_due": 0}
+    assert queue.json() == {"cards": [], "total_due": 0, "total_new": 2}
+
+
+async def test_the_queue_counts_the_cards_never_studied_of_the_students_own_sets(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    student: uuid.UUID,
+    workspace: WorkspaceRuntime,
+) -> None:
+    """Item by item what the sets' own `new_count` says, narrowed to a course as `total_due` is,
+    and never another student's."""
+    course = await catalogue_course(workspace.database)
+    studied, ids = await _set(api, _flashcards(3))
+    await _review(api, studied, [{"card_id": ids[0], "correct": True}], scope="cards")
+    filed, _ = await _set(api, _flashcards(4, prefix="Filed"), title="Filed")
+    async with workspace.database.session() as session:
+        await session.execute(
+            update(CardSet).where(CardSet.id == uuid.UUID(filed)).values(course_id=course)
+        )
+    await signed_in_fresh(api, identity, OTHER)
+    await _set(api, _flashcards(5), token=OTHER)
+
+    every = await api.get("/v1/card-reviews/due", headers=bearer(TOKEN))
+    of_course = await api.get(
+        "/v1/card-reviews/due", params={"course_id": str(course)}, headers=bearer(TOKEN)
+    )
+
+    assert every.json()["total_new"] == 6
+    assert of_course.json()["total_new"] == 4
+    listed = await api.get("/v1/card-sets", headers=bearer(TOKEN))
+    assert sum(card_set["new_count"] for card_set in listed.json()) == 6
 
 
 async def test_a_review_across_sets_writes_one_attempt_per_set_in_one_transaction(
@@ -814,6 +844,8 @@ async def test_a_set_generated_from_an_answer_records_its_source(
         "kind": "message",
         "id": str(message_id),
         "thread_id": str(thread_id),
+        "first_page": None,
+        "last_page": None,
     }
     assert (generated.json()["card_count"], generated.json()["new_count"]) == (1, 1)
     request = json.dumps(answering.bodies("agent_task")[0])
@@ -877,6 +909,8 @@ async def test_the_list_filters_by_one_source_and_keeps_its_cursor(
             "kind": "document",
             "id": document_id,
             "thread_id": None,
+            "first_page": None,
+            "last_page": None,
         }
         made.append(generated.json()["id"])
     await _set(api, _flashcards(1), title="By hand")
@@ -920,3 +954,28 @@ async def test_an_idle_student_is_told_generation_is_not_theirs_as_capabilities_
     assert refused.status_code == status.HTTP_403_FORBIDDEN, refused.text
     assert refused.json()["error"]["code"] == "not_entitled"
     assert answering.bodies("agent_task") == []
+
+
+async def test_every_saved_review_is_handed_to_the_streak_once_at_its_own_instant(
+    api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime, queue: RecordingQueue
+) -> None:
+    """§32.135: a review of one set and one across sets each queue one count; a refused one none."""
+    made = [await _set(api, _flashcards(1), title=title) for title in ("Waves", "Optics")]
+    first, cards = made[0][0], [card for _, [card] in made]
+
+    one = await _review(api, first, [{"card_id": cards[0], "correct": True}], scope="cards")
+    across = await api.post(
+        "/v1/card-reviews",
+        json={"results": [{"card_id": card, "correct": False} for card in cards]},
+        headers=bearer(TOKEN),
+    )
+    refused = await _review(api, first, [{"card_id": cards[1], "correct": True}], scope="cards")
+
+    assert one.status_code == across.status_code == status.HTTP_201_CREATED
+    assert refused.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    counted = [arguments for name, arguments in queue.jobs if name == "record_card_review"]
+    assert [user for user, _ in counted] == [str(student)] * 2
+    assert [datetime.fromisoformat(at) for _, at in counted] == [
+        datetime.fromisoformat(one.json()["created_at"]),
+        datetime.fromisoformat(across.json()["attempts"][0]["created_at"]),
+    ]

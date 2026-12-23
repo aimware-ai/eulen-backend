@@ -37,6 +37,7 @@ from sqlalchemy import (
     Index,
     Integer,
     Numeric,
+    PrimaryKeyConstraint,
     Text,
     UniqueConstraint,
     text,
@@ -44,6 +45,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
+from eulen.accounts.models import COURSE_LINKED
 from eulen.chat.agent_reads import CouncilStatus, DeepResearchStatus, DeepResearchStopReason
 from eulen.data.base import Base, UnknownEnumValue, UserScopedMixin, native_enum, read_tolerant_enum
 
@@ -475,6 +477,16 @@ class ScheduledTask(Base, UserScopedMixin):
     __tablename__ = "scheduled_tasks"
     __table_args__ = (
         ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_scheduled_tasks_user_id_users"),
+        ForeignKeyConstraint(
+            ["course_id"], ["courses.id"], name="fk_scheduled_tasks_course_id_courses"
+        ),
+        # A course page's listing of one student's scheduled tasks (`course_id`).
+        Index(
+            "ix_scheduled_tasks_user_id_course_id",
+            "user_id",
+            "course_id",
+            postgresql_where=text(COURSE_LINKED),
+        ),
         UniqueConstraint(
             "user_id", "idempotency_key", name="uq_scheduled_tasks_user_id_idempotency_key"
         ),
@@ -498,6 +510,11 @@ class ScheduledTask(Base, UserScopedMixin):
     task created outside any conversation, never having had one at all."""
 
     kind: Mapped[TaskKind] = mapped_column(native_enum(TaskKind, "task_kind"), nullable=False)
+
+    course_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The catalogue course this belongs to (`accounts.models.Course`), or null. Set by the
+    student, from a course's page or a picker; it changes what a course page lists and, for a
+    conversation, what its turns are about. Never anyone else's to read."""
 
     instruction: Mapped[str] = mapped_column(nullable=False)
     """The standing instruction, in the student's own words."""
@@ -528,15 +545,17 @@ class ScheduledTask(Base, UserScopedMixin):
     prepare_before_minutes: Mapped[int] = mapped_column(
         Integer, server_default=text("1440"), nullable=False
     )
-    """How far ahead of `deadline_at` this task prepares, in minutes (§14.1).
+    """How far ahead of `deadline_at` this task starts preparing, in minutes (§14.1).
 
-    A one-shot `deadline` task's occurrence is `deadline_at - prepare_before_minutes`, not
+    A one-shot `deadline` task's first occurrence is `deadline_at - prepare_before_minutes`, not
     `deadline_at` — the preparation is meant to be read and acted on *before* the date, not
-    on it. `0` prepares at the deadline. Ignored for a recurring task, whose occurrences come
-    from its rule. The subtraction is an absolute offset from an aware instant, so a DST
-    transition between now and the deadline moves nothing.
+    on it. A deadline-prep task runs again at each later rung (`tasks.PREPARATION_RUNGS`), which
+    is computed and never stored. `0` prepares at the deadline. Ignored for a recurring task,
+    whose occurrences come from its rule. The subtraction is an absolute offset from an aware
+    instant, so a DST transition between now and the deadline moves nothing.
 
-    The default is one day, and it is a `server_default` so a task created before this column
+    The column's default is one day — the API's own is its caller's (`schemas.lead_minutes`) —
+    and it is a `server_default` so a task created before this column
     existed carries it too — **its already-scheduled occurrence is left where it was**, since
     moving a pending deadline task could fire it immediately; only occurrences computed after
     the migration apply the lead."""
@@ -561,8 +580,9 @@ class ScheduledTask(Base, UserScopedMixin):
     ephemeral container (§14.3, §32.48)."""
 
     rescheduled_at: Mapped[datetime | None] = mapped_column(default=None)
-    """When the student last changed this task's rule or timezone (`PUT /v1/tasks/{id}`), or
-    null for a task whose rule is the one it was created with.
+    """When the student last changed when this task runs (`PUT /v1/tasks/{id}`) — its rule or
+    timezone, or a one-shot task's deadline or lead — or null for a task whose schedule is the
+    one it was created with.
 
     The instant its recurrence is walked from (`anchor`). A rule's `DTSTART` fills in whatever
     the rule leaves unsaid and is where `COUNT` starts counting (`scheduling._anchor`), so an
@@ -877,7 +897,7 @@ class StudyGroupReport(Base):
 
     The owner is the group's only moderator, so a report is a durable row the owner reads
     from `GET /v1/study-groups/{id}/reports` and resolves by removing the member or
-    dismissing it. **It raises no notification**: §17.4's six categories are decided, and
+    dismissing it. **It raises no notification**: §17.4's categories are decided, and
     none of them is this — the owner learns of an open report from the count their own
     group listing carries.
 
@@ -928,9 +948,45 @@ class StudyGroupReport(Base):
     """Both null while the report is open; both set, together, when the owner closes it."""
 
 
+class StudyGroupCardSet(Base):
+    """One card set shared with one group (§16.5.2).
+
+    A row beside the set, where a thread carries its group on itself: a set stays its owner's alone
+    to study and change, so it may be shared with several groups, and nothing about the set changes
+    when it is. Deleting the set takes the row with it (`ON DELETE CASCADE`), since the block that
+    owns card sets does not know of groups.
+    """
+
+    __tablename__ = "study_group_card_sets"
+    __table_args__ = (
+        PrimaryKeyConstraint("group_id", "card_set_id", name="pk_study_group_card_sets"),
+        ForeignKeyConstraint(
+            ["group_id"],
+            ["study_groups.id"],
+            name="fk_study_group_card_sets_group_id_study_groups",
+        ),
+        ForeignKeyConstraint(
+            ["card_set_id"],
+            ["card_sets.id"],
+            name="fk_study_group_card_sets_card_set_id_card_sets",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["shared_by"], ["users.id"], name="fk_study_group_card_sets_shared_by_users"
+        ),
+        Index("ix_study_group_card_sets_card_set_id", "card_set_id"),
+        Index("ix_study_group_card_sets_shared_by", "shared_by"),
+    )
+
+    group_id: Mapped[uuid.UUID] = mapped_column()
+    card_set_id: Mapped[uuid.UUID] = mapped_column()
+    shared_by: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    """The set's owner, who shared it: only they can."""
+
+
 class StudyGroupEventKind(StrEnum):
     """What happened to a group (§16.5): the changes to who is in it and what is shared
-    into it. Nothing here is a notification (§17.4's six categories are decided)."""
+    into it. Nothing here is a notification (§17.4's categories are decided)."""
 
     CREATED = "created"
     INVITED = "invited"
@@ -940,6 +996,8 @@ class StudyGroupEventKind(StrEnum):
     REMOVED = "removed"
     THREAD_SHARED = "thread_shared"
     THREAD_UNSHARED = "thread_unshared"
+    CARD_SET_SHARED = "card_set_shared"
+    CARD_SET_UNSHARED = "card_set_unshared"
     DELETED = "deleted"
 
 
@@ -997,6 +1055,10 @@ class StudyGroupEvent(Base):
     thread_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     """The thread a share or unshare concerned."""
 
+    card_set_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The card set a share or unshare concerned. Not a foreign key: a student may delete a set, and
+    the history of its having been shared stays."""
+
     role: Mapped[GroupRole | UnknownEnumValue | None] = mapped_column(
         read_tolerant_enum(GroupRole, "study_group_role"), default=None
     )
@@ -1018,6 +1080,7 @@ __all__ = [
     "ScheduleKind",
     "ScheduledTask",
     "StudyGroup",
+    "StudyGroupCardSet",
     "StudyGroupEvent",
     "StudyGroupEventKind",
     "StudyGroupInvite",

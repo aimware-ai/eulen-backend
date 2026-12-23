@@ -893,11 +893,14 @@ async def test_a_message_the_window_cannot_hold_waits_for_it_and_then_runs(
     assert waits and "resume_at" in waits[0]
     assert events[-1][0] == EventKind.DONE.value
     assert await _asked(api, thread_id) == [ALPHA]
-    async with runtime.database.session() as session:
-        closed = await session.get(TurnRequest, waiting.id)
-        assert closed is not None
-        assert closed.status is TurnRequestStatus.DONE
-        assert closed.resume_at is None
+
+    # The answer's last event goes out before `conclude` closes the submission.
+    async def closed() -> TurnRequest | None:
+        async with runtime.database.session() as session:
+            found = await session.get(TurnRequest, waiting.id)
+            return found if found and found.status is TurnRequestStatus.DONE else None
+
+    assert (await _until(closed, "the submission was closed")).resume_at is None
 
 
 async def test_a_waiting_message_holds_back_only_its_own_authors_later_ones(

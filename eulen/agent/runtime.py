@@ -18,6 +18,7 @@ from config.base import AppSettings
 from eulen.accounts.credits import CreditService
 from eulen.agent.presence import PresenceService
 from eulen.agent.research_tools import EmbedFn
+from eulen.agent.study_groups import GroupCardSets
 from eulen.chat.streaming import (
     GenerationStream,
     NotificationStream,
@@ -62,7 +63,7 @@ class AgentRuntime:
     """§17.4's two-channel deliverer (Phase 12).
 
     A Council session becoming ready and an agent task producing a result are two of
-    §17.4's six categories, so both are **durable rows** rather than stream events that a
+    §17.4's categories, so both are **durable rows** rather than stream events that a
     closed laptop deletes — §17.4 requires a student who was offline to see them on
     return."""
 
@@ -100,6 +101,10 @@ class AgentRuntime:
     """Object storage, for serving profile pictures to the people who may see them (§16.6). Absent
     where the application was assembled without it, and the picture route then says so."""
 
+    card_sets: GroupCardSets | None = None
+    """How a study group reaches the card sets shared with it (§16.5.2): `workspace`'s, handed over
+    by the composition root. Absent in a worker, which serves no group."""
+
 
 def runtime_of(request: Request) -> AgentRuntime:
     """The runtime this application was built with."""
@@ -129,6 +134,7 @@ def build_agent_runtime(
     embed: EmbedFn | None = None,
     presence: PresenceService | None = None,
     storage: ObjectStorage | None = None,
+    card_sets: GroupCardSets | None = None,
 ) -> AgentRuntime:
     """Assemble Phase 10's collaborators from the settings surface and the runtimes
     Phases 4/5/7/8 already built — nothing here duplicates a provider client, an
@@ -153,6 +159,7 @@ def build_agent_runtime(
         embed=embed,
         presence=presence,
         storage=storage,
+        card_sets=card_sets,
     )
 
 

@@ -86,7 +86,7 @@ RECALL_NOTE: Final = (
     "These are the original words of messages the summary above stands in for, brought back "
     "because they bear on the message below. Where the two differ, these are right."
 )
-STUDENT_LINE: Final = "Message {number}, from the student:"
+STUDENT_LINE: Final = "Message {number}, from the person:"
 ANSWER_LINE: Final = "Message {number}, your answer:"
 
 RECALL_TOKENS: Final = 1_200
@@ -109,14 +109,14 @@ that name their subject in passing find nothing."""
 QUESTION_WEIGHT: Final = 0.5
 """How much the question an excerpt answered counts beside the excerpt's own words."""
 
-ACROSS_OPEN: Final = "[from the student's earlier conversations]"
+ACROSS_OPEN: Final = "[from the person's earlier conversations]"
 ACROSS_CLOSE: Final = "[end of earlier conversations]"
 ACROSS_NOTE: Final = (
-    "These are the original words of other, earlier conversations with this student, brought "
-    "back because they bear on the message below. They may be out of date: where the student "
+    "These are the original words of other, earlier conversations with this person, brought "
+    "back because they bear on the message below. They may be out of date: where the person "
     "says otherwise now, what they say now is right."
 )
-ACROSS_STUDENT_LINE: Final = "In {conversation}, the student wrote:"
+ACROSS_STUDENT_LINE: Final = "In {conversation}, the person wrote:"
 ACROSS_ANSWER_LINE: Final = "In {conversation}, you answered:"
 UNTITLED: Final = "an untitled conversation"
 
@@ -153,7 +153,7 @@ _SENT_BY: Final = re.compile(r"\A\[from [^\]\n]*\]\n")
 """`inference.context.attributed`'s mark on a shared thread's student messages."""
 
 _DELIMITER_LOOKALIKE: Final = re.compile(
-    r"\[(\s*(?:from\s+earlier\s+in\s+this|from\s+the\s+student\W{1,3}s\s+earlier"
+    r"\[(\s*(?:from\s+earlier\s+in\s+this|from\s+the\s+person\W{1,3}s\s+earlier"
     r"|end\s+of\s+earlier)[^\]\n]{0,80})\]",
     re.IGNORECASE,
 )

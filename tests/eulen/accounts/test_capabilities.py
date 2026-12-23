@@ -6,8 +6,8 @@ what is asserted here is agreement rather than shape:
 
 - **The published matrix is the matrix the server gates on.** Every tier's row is
   compared field by field against `MATRIX` — not only the caller's own row, because
-  §10.1 shows all three tiers together and a client that had to assemble the comparison
-  itself would be carrying the copy this endpoint exists to prevent.
+  §10.1 of the blueprint shows all four plans together and a client that had to assemble
+  the comparison itself would be carrying the copy this endpoint exists to prevent.
 - **A paused subscriber is described, not erased** (§19.5, §32.58). `tier` and
   `held_tier` differ, `dormant` says why, and nothing had to be deleted to produce that.
 - **Two budgets, never one bar** (§18.2). The general pool and the web-search quota are
@@ -184,7 +184,7 @@ async def test_the_callers_own_row_is_their_tiers_row(
 async def test_every_tier_is_published_not_only_the_callers(
     api: httpx2.AsyncClient, student: uuid.UUID
 ) -> None:
-    """§10.1 shows the three tiers together with Plus visually central, so a client
+    """§10.1 of the blueprint shows the four plans together with Plus visually central, so a client
     rendering that comparison needs every row.
 
     Serving them is what stops it keeping its own copy — which is the exact failure
@@ -791,6 +791,7 @@ async def test_a_fresh_account_has_spent_nothing_and_holds_no_overage(
     assert body["general"]["near"] is False
     assert body["web_search"]["near"] is False
     assert Decimal(body["overage_credits"]) == Decimal(0)
+    assert body["message_block"] is None
 
 
 def _budget(remaining_5h: str, remaining_5d: str, capacity: str = "100") -> Budget:

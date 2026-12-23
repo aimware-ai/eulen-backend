@@ -131,22 +131,6 @@ class EventKind(StrEnum):
     a filter, so a trace is model-generated text like any other.
     """
 
-    COURSE_CONTEXT_MISSING = "course_context_missing"
-    """This turn was about a specific course, and Eulen does not know which (§10.2, §5.4).
-
-    §10.2 names `is_course_specific` "the single fact that lets the client decide whether to
-    resurface the onboarding nudge", and this is that fact reaching the client. Emitted at
-    most once per turn, and **only when it is actionable**: the turn is course-specific
-    *and* the account has no university or major on file. A student who filled their profile
-    in has nothing to be nudged about, and a student asking a general question is not who the
-    nudge is for — sending it to either would be the blocking onboarding §4.6.2 rules out,
-    arriving as a suggestion.
-
-    Carries an empty payload. What to say and whether to say it now is the client's
-    (§5.4's nudge is never a block), and a field naming the missing profile keys would be
-    Eulen deciding the copy from the wrong side of the API.
-    """
-
     DEEP_RESEARCH_SUGGESTED = "deep_research_suggested"
     """This turn reads as one that would benefit from a Deep Research pass, and the account's
     tier can act on it (§12.2, `EULEN_UX_BLUEPRINT.md` §6.3).
@@ -886,11 +870,6 @@ def merged(events: Sequence[Event]) -> list[Event]:
 def attachments_pending(count: int) -> Event:
     """The turn is waiting on `count` files still being read (`EventKind.ATTACHMENTS_PENDING`)."""
     return Event(kind=EventKind.ATTACHMENTS_PENDING, data={"count": count})
-
-
-def course_context_missing() -> Event:
-    """§10.2's onboarding-nudge signal. See `EventKind.COURSE_CONTEXT_MISSING`."""
-    return Event(kind=EventKind.COURSE_CONTEXT_MISSING, data={})
 
 
 def deep_research_suggested() -> Event:

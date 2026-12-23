@@ -37,6 +37,11 @@ creator — a `contributor` or the `owner` — decides to share it, and may unsh
 the owner may unshare any of them. The column is `chat`'s (`threads.shared_thread_id`), so
 this module decides and `eulen/chat/service.py` writes (§4.2).
 
+**A shared card set stays its owner's.** Members read its cards and take a copy of their own to
+study (§16.5.2): every schedule and answer belongs to whoever's set the card is in, so nobody
+studies in another person's. The row naming what is shared is this module's; the sets are
+`workspace`'s, reached through the `GroupCardSets` port.
+
 **Whoever loses access to a shared thread keeps what they put into it** (§16.5.1). Every
 departure — a member removed or leaving, a thread unshared, a group deleted — goes through
 `_depart`, which gives each departing participant who took part in a thread an exact
@@ -57,11 +62,12 @@ from __future__ import annotations
 import hashlib
 import secrets
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Protocol
 
-from sqlalchemy import ColumnElement, Select, func, select, update
+from sqlalchemy import ColumnElement, Select, delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -77,6 +83,7 @@ from eulen.agent.models import (
     GroupRole,
     ReportResolution,
     StudyGroup,
+    StudyGroupCardSet,
     StudyGroupEvent,
     StudyGroupEventKind,
     StudyGroupInvite,
@@ -131,6 +138,7 @@ def _record(
     actor: uuid.UUID,
     subject: uuid.UUID | None = None,
     thread_id: uuid.UUID | None = None,
+    card_set_id: uuid.UUID | None = None,
     role: GroupRole | None = None,
 ) -> None:
     """Add one entry to the group's history, in the transaction that made the change.
@@ -145,6 +153,7 @@ def _record(
             actor_user_id=actor,
             subject_user_id=subject,
             thread_id=thread_id,
+            card_set_id=card_set_id,
             role=role,
         )
     )
@@ -551,7 +560,8 @@ async def remove_member(
     post in it, so a removed member whose thread stayed shared would keep speaking to the
     group they were removed from. The threads themselves stay theirs, and private — and
     everyone else who took part in one keeps their copy of it (`_depart`). The departing
-    member keeps a copy of every other shared thread they took part in, the same way.
+    member keeps a copy of every other shared thread they took part in, the same way. The card
+    sets they shared leave too; a copy a member already took is that member's own.
 
     An owner's removal also closes every open report against the member, as
     `member_removed` — the remedy §16.5 names, taken. Leaving closes nothing: the reports
@@ -588,6 +598,11 @@ async def remove_member(
         subject=target_user_id,
     )
     await chat_service.unshare_group(session, group.id, created_by=target_user_id)
+    await session.execute(
+        delete(StudyGroupCardSet).where(
+            StudyGroupCardSet.group_id == group.id, StudyGroupCardSet.shared_by == target_user_id
+        )
+    )
     if not leaving:
         await session.execute(
             update(StudyGroupReport)
@@ -611,7 +626,8 @@ async def delete_group(
 ) -> list[uuid.UUID]:
     """The owner's "delete" (§16.5): the group disappears and every thread shared through
     it becomes private to its creator again — and every other participant keeps their copy
-    of each thread they took part in (`_depart`). Returns the threads it touched.
+    of each thread they took part in (`_depart`). No card set stays shared with it either.
+    Returns the threads it touched.
 
     A flag rather than a row deletion (`StudyGroup.deleted_at`). Idempotent — a retried
     delete is the same request, not a second decision — which is why it accepts a group
@@ -631,6 +647,7 @@ async def delete_group(
     group.deleted_at = moment
     _record(session, group.id, StudyGroupEventKind.DELETED, actor=requesting_user_id)
     await chat_service.unshare_group(session, group.id)
+    await session.execute(delete(StudyGroupCardSet).where(StudyGroupCardSet.group_id == group.id))
     await session.flush()
     return affected
 
@@ -899,6 +916,157 @@ async def unshare_thread(
     return unshared
 
 
+# ----------------------------------------------------------------- shared card sets ---
+
+
+class SharedCardSet(Protocol):
+    """What a group is shown of a card set, in the words of the block that owns it."""
+
+    @property
+    def title(self) -> str: ...
+    @property
+    def kind(self) -> str: ...
+    @property
+    def card_count(self) -> int: ...
+
+
+class SharedCard(Protocol):
+    """What a group is shown of one card. Never where it came from: the words it rests on and the
+    file they are in are its owner's private material."""
+
+    @property
+    def id(self) -> uuid.UUID: ...
+    @property
+    def kind(self) -> str: ...
+    @property
+    def prompt(self) -> str: ...
+    @property
+    def answer(self) -> str: ...
+    @property
+    def choices(self) -> Sequence[str] | None: ...
+    @property
+    def explanation(self) -> str | None: ...
+
+
+class GroupCardSets(Protocol):
+    """The card-set operations a group needs (§16.5.2), stated here because `workspace` owns card
+    sets and this block may not import it (D3(a)). `workspace.cards.SharedCardSets` satisfies it,
+    and the composition root hands one to `AgentRuntime`."""
+
+    async def hold(
+        self, session: AsyncSession, owner_user_id: uuid.UUID, card_set_id: uuid.UUID
+    ) -> bool:
+        """Whether the set is this person's, kept from being deleted until the transaction ends."""
+        ...
+
+    async def described(
+        self, session: AsyncSession, card_set_ids: Collection[uuid.UUID]
+    ) -> Mapping[uuid.UUID, SharedCardSet]: ...
+
+    async def cards(self, session: AsyncSession, card_set_id: uuid.UUID) -> Sequence[SharedCard]:
+        """The set's cards, in order."""
+        ...
+
+    async def copy(
+        self,
+        session: AsyncSession,
+        card_set_id: uuid.UUID,
+        *,
+        new_owner_user_id: uuid.UUID,
+        idempotency_key: str | None,
+    ) -> uuid.UUID:
+        """Write the set again as `new_owner_user_id`'s own, never studied, and name it."""
+        ...
+
+
+async def shared_card_set(
+    session: AsyncSession, group_id: uuid.UUID, card_set_id: uuid.UUID
+) -> StudyGroupCardSet:
+    """The set as shared with this group, or `not_found`."""
+    shared = await session.get(StudyGroupCardSet, (group_id, card_set_id))
+    if shared is None:
+        raise errors.not_found()
+    return shared
+
+
+async def shared_card_sets(
+    session: AsyncSession, group_id: uuid.UUID, *, limit: int, before: datetime | None = None
+) -> list[StudyGroupCardSet]:
+    """A page of the card sets shared with a group, the latest shared first."""
+    query = select(StudyGroupCardSet).where(StudyGroupCardSet.group_id == group_id)
+    if before is not None:
+        query = query.where(StudyGroupCardSet.created_at < before)
+    found = await session.execute(query.order_by(StudyGroupCardSet.created_at.desc()).limit(limit))
+    return list(found.scalars().all())
+
+
+async def groups_of_card_set(
+    session: AsyncSession, user_id: uuid.UUID, card_set_id: uuid.UUID
+) -> list[uuid.UUID]:
+    """The groups `user_id` has shared this set of theirs with; none for anyone else's set."""
+    found = await session.execute(
+        select(StudyGroupCardSet.group_id)
+        .where(StudyGroupCardSet.card_set_id == card_set_id, StudyGroupCardSet.shared_by == user_id)
+        .order_by(StudyGroupCardSet.created_at)
+    )
+    return list(found.scalars().all())
+
+
+async def share_card_set(
+    session: AsyncSession,
+    group: StudyGroup,
+    card_set_id: uuid.UUID,
+    *,
+    user_id: uuid.UUID,
+    card_sets: GroupCardSets,
+) -> StudyGroupCardSet:
+    """Share one of `user_id`'s own card sets with `group`, on the terms a thread is shared on: by a
+    `contributor` or the owner, under the group's lock. Idempotent."""
+    await _locked(session, group)
+    member = await membership(session, group.id, user_id)
+    if member is None:
+        raise errors.not_found()
+    if member.role is GroupRole.READER:
+        raise ReadOnlyMemberError
+    if not await card_sets.hold(session, user_id, card_set_id):
+        raise errors.not_found()
+    existing = await session.get(StudyGroupCardSet, (group.id, card_set_id))
+    if existing is not None:
+        return existing
+    shared = StudyGroupCardSet(group_id=group.id, card_set_id=card_set_id, shared_by=user_id)
+    session.add(shared)
+    _record(
+        session,
+        group.id,
+        StudyGroupEventKind.CARD_SET_SHARED,
+        actor=user_id,
+        card_set_id=card_set_id,
+    )
+    await session.flush()
+    await session.refresh(shared)
+    return shared
+
+
+async def unshare_card_set(
+    session: AsyncSession, group: StudyGroup, card_set_id: uuid.UUID, *, user_id: uuid.UUID
+) -> None:
+    """Take a card set out of `group`: whoever shared it may, and so may the group's owner. The set
+    itself, and every copy a member already took, stay as they are."""
+    await _locked(session, group)
+    shared = await shared_card_set(session, group.id, card_set_id)
+    if user_id not in (shared.shared_by, group.owner_user_id):
+        raise NotGroupOwnerError
+    await session.delete(shared)
+    _record(
+        session,
+        group.id,
+        StudyGroupEventKind.CARD_SET_UNSHARED,
+        actor=user_id,
+        card_set_id=card_set_id,
+    )
+    await session.flush()
+
+
 # ------------------------------------------------------------------------- reports ---
 
 
@@ -1065,6 +1233,7 @@ async def dismiss_report(
 
 
 __all__ = [
+    "GroupCardSets",
     "GroupConflictError",
     "GroupListing",
     "InviteInvalidError",
@@ -1072,12 +1241,15 @@ __all__ = [
     "NotGroupOwnerError",
     "ReadOnlyMemberError",
     "ReportListing",
+    "SharedCard",
+    "SharedCardSet",
     "create_group",
     "create_invite",
     "delete_group",
     "departure",
     "dismiss_report",
     "groups_of",
+    "groups_of_card_set",
     "leave_all",
     "live_group",
     "members_of",
@@ -1089,7 +1261,11 @@ __all__ = [
     "report",
     "reports_of",
     "revoke_invite",
+    "share_card_set",
     "share_thread",
+    "shared_card_set",
+    "shared_card_sets",
+    "unshare_card_set",
     "unshare_thread",
     "update_group",
 ]

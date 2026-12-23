@@ -81,7 +81,7 @@ import uuid
 import zipfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum
 from typing import Any, Final, Protocol
@@ -99,7 +99,7 @@ from eulen.accounts.metering import (
     OverageBalance,
     WebSearchQuota,
 )
-from eulen.accounts.models import PictureModeration, ProfilePicture, User, UserIdentity
+from eulen.accounts.models import Exam, PictureModeration, ProfilePicture, User, UserIdentity
 from eulen.accounts.subscriptions import EntitlementSnapshot, Subscription
 from eulen.analytics.models import AccountExport, AccountExportStatus
 from eulen.chat.attachments import Attachment, MessageAttachment
@@ -186,7 +186,9 @@ it is text-search machinery rather than a record and is not JSON at all.
 """
 
 OMITTED_COLUMNS: Final[dict[str, frozenset[str]]] = {
-    "institution_events": frozenset({"actor", "evidence", "stripe_event_id", "stripe_invoice_id"}),
+    "institution_events": frozenset(
+        {"actor", "evidence", "seats", "discount", "stripe_event_id", "stripe_invoice_id"}
+    ),
 }
 """Columns of a carried table that are someone else's record rather than the subject's, by table.
 
@@ -195,8 +197,9 @@ name the subject as an institution's admin, and what concerns the subject in the
 was (`kind`), when (`at`), the two accounts it named, the standing it moved the licence between
 (`from_status`, `to_status`) and the term a provisioning set (`paid_through`, the event's own term,
 so part of what the event was). Left out is the operator's own record of the act: who acted
-(`actor`) and what they relied on (`evidence`), and the processor's identifiers, which only a
-Stripe report carries and no carried row is. Omitted rather than redacted: the field is not a
+(`actor`) and what they relied on (`evidence`), the institution's contract terms (`seats` and
+`discount`), and the processor's identifiers, which only a Stripe report carries and no carried
+row is. Omitted rather than redacted: the field is not a
 credential hidden from the reader, it is not part of this record at all.
 
 A name, never a pattern: a column a later migration adds to one of these tables is carried until
@@ -264,7 +267,7 @@ def _serialise(value: object) -> Any:
     the credit and dollar columns are exact, and an archive that rounded them would be an
     archive a reconciliation cannot be run against.
     """
-    if isinstance(value, datetime | date):
+    if isinstance(value, datetime | date | time):
         return value.isoformat()
     if isinstance(value, uuid.UUID):
         return str(value)
@@ -327,6 +330,14 @@ OUT_OF_SCOPE: Final[dict[str, str]] = {
     ),
     "universities": "Reference data: the institution lookup, with no account in it.",
     "majors": "Reference data: the field-of-study lookup, with no account in it.",
+    "programmes": "Reference data: which university offers which major, with no account in it.",
+    "courses": (
+        "Reference data: the course catalogue, with no account in it. Which course each of the "
+        "account's files, card sets, conversations and tasks belongs to is in those rows' own "
+        "`course_id`, or `course_ids` for files."
+    ),
+    "programme_courses": "Reference data: each programme's study plan, with no account in it.",
+    "catalogue_imports": "Which release of the course catalogue is loaded, with no account in it.",
     "institutions": (
         "Reference data: the institutional customer, which is not the subject. A seat the "
         "account *holds* is exported (`institution_seats`)."
@@ -521,6 +532,8 @@ def extracts(
             "picture_moderations",
             select(PictureModeration).where(PictureModeration.user_id == subject_user_id),
         ),
+        # The exam dates the account saved (§32.130).
+        ("exams", select(Exam).where(Exam.user_id == subject_user_id).order_by(Exam.on_date)),
         ("subscriptions", select(Subscription).where(Subscription.user_id == subject_user_id)),
         (
             "entitlement_snapshots",
@@ -622,6 +635,7 @@ def extracts(
         ),
         contributed.take("library_items"),
         contributed.take("reading_positions"),
+        contributed.take("page_reads"),
         # The Library's own material: the document a Library item points at, the passages a turn
         # was allowed to ground on, and the bibliography read out of it.
         (
@@ -642,6 +656,7 @@ def extracts(
         contributed.take("document_revisions"),
         contributed.take("document_citations"),
         contributed.take("document_edit_requests"),
+        contributed.take("document_feedback"),
         contributed.take("card_sets"),
         contributed.take("cards"),
         contributed.take("card_set_attempts"),
@@ -672,6 +687,7 @@ def extracts(
         contributed.take("study_group_members"),
         contributed.take("study_group_invites"),
         contributed.take("study_group_reports"),
+        contributed.take("study_group_card_sets"),
         contributed.take("study_group_events"),
         # Who assembled this person's record, and why. Included because it is a fact about the
         # account's own record — and because an investigation that finds a previous archive wants

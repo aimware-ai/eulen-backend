@@ -1,9 +1,8 @@
 """Request and response bodies for §26.2's Session routes.
 
-**Every profile field is independently optional, and absence is distinguished from
-null.** `PATCH /v1/me/profile` with one field succeeds with all others absent (§5.4), and
-a field explicitly sent as `null` is cleared. Both are needed: without the distinction a
-field would be write-once, and a student who set a major could never remove it.
+**In a profile edit, absence is distinguished from null.** `PATCH /v1/me/profile` leaves alone a
+field it does not carry and clears one sent as `null`. Without the distinction a field would be
+write-once, and a researcher who picked a major could never remove it.
 
 **`institutional_email_detected` appears nowhere in this module.** §5.1 is explicit that
 detection unlocks nothing, grants no status, and is never surfaced as a badge or a gate.
@@ -14,21 +13,28 @@ The column exists solely for Track A's `user.registered` event (§23.2), and
 no silo identity. What a client gets here is the student's own account, and the
 `profile.context_changed` signal §5.6 asks it to render.
 
-**Absence is the onboarding surface.** §5.4's nudge is client behaviour driven by which
-profile fields are absent, and those are simply the null fields of `MeResponse`. There is
-no completion flag and no progress field, because the product has no such concept
-(§32.24) and adding one to a response is how it acquires one.
+**What setup still has to ask is worked out, never stored** (§5.4, §32.24):
+`MeResponse.profile_missing` lists the fields this person's role needs and the profile does not
+hold. No completion flag exists to disagree with the profile, so a role that later needs another
+field simply has it asked.
 """
 
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import datetime, time
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StringConstraints,
+)
 
-from eulen.accounts.models import Language, PictureSource, PresenceMode, Role
+from eulen.accounts.models import Language, PictureSource, PresenceMode, ProfileField, Role
 from eulen.accounts.reference import MAX_NAME_LENGTH
 
 FreeText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -40,19 +46,22 @@ thing — the empty string is neither, and silently storing it would produce a d
 name that renders as nothing.
 """
 
-ReferenceName = Annotated[FreeText, StringConstraints(max_length=MAX_NAME_LENGTH)]
-"""A university or major name, bounded (see `reference.MAX_NAME_LENGTH`)."""
-
 ProfileName = Annotated[FreeText, StringConstraints(max_length=MAX_NAME_LENGTH)]
-"""A display name or residence, bounded like `ReferenceName` — one ceiling for every free-text
-field in the profile body.
+"""A display name or residence, bounded — one ceiling for every free-text field in the profile
+body.
 
 `MAX_NAME_LENGTH` is the profile's own number (`reference.MAX_NAME_LENGTH`): a student's name
-and where they live are the same kind of text a university or major is — typed by the student
-about themselves, rendered back, and summarised into region B (§4.6) — and one ceiling for all
-four is what keeps a five-field `PATCH` uniformly bounded. Two hundred characters is longer
-than any real name of either kind, so a bound this size refuses what is not a name without
-ever refusing one."""
+and where they live are the same kind of text a catalogue name is — rendered back and summarised
+into region B (§4.6) — and one ceiling for both is what keeps the `PATCH` uniformly bounded.
+Two hundred characters is longer than any real name of either kind, so a bound this size refuses
+what is not a name without ever refusing one."""
+
+
+def wall_clock(value: time) -> time:
+    """A time of day to the minute, on the clock of the timezone given beside it."""
+    if value.tzinfo is not None:
+        raise ValueError("This is a wall-clock time; `timezone` names its zone.")
+    return value.replace(second=0, microsecond=0)
 
 
 class ReferenceEntityResponse(BaseModel):
@@ -143,8 +152,18 @@ class MeResponse(BaseModel):
     as they last set it with `PUT /v1/me/presence`."""
 
     residence: str | None
+    country: str | None
     university: ReferenceEntityResponse | None
     major: ReferenceEntityResponse | None
+    academic_year: int | None
+    university_unlisted: bool
+    """Whether this student or lecturer said their university is not in the catalogue (§32.24):
+    then `university` and `major` are null and not owed."""
+
+    profile_missing: tuple[ProfileField, ...]
+    """What setup still has to ask, in the order it asks it (§5.4): empty once the profile holds
+    everything this person's role needs. Worked out from the profile as it stands, never stored."""
+
     preferred_language: Language
     web_search_enabled: bool
     """§10.9's toggle, as the student last set it.
@@ -214,6 +233,10 @@ class MeResponse(BaseModel):
     would be whichever happened to be consulted.
     """
 
+    study_reminder_time: time | None
+    """The time of day the student asked to be reminded to study, on `timezone`'s clock, or null for
+    no reminder (§32.142)."""
+
     institution_admin: bool
     """Whether this account is an institution's one designated admin (§19.6) — whether
     `GET /v1/institution/seats`, `GET /v1/institution/usage` and its export answer it.
@@ -254,7 +277,7 @@ class ProfileResponse(BaseModel):
 
 
 class ProfilePatch(BaseModel):
-    """`PATCH /v1/me/profile` — §5.4's optional, non-blocking fields.
+    """`PATCH /v1/me/profile` — who the person is and where they study, teach or research (§5.4).
 
     `extra="forbid"` so a misspelled field is a `422` rather than a silent no-op. A
     profile edit that appears to succeed and changes nothing is the worst available
@@ -263,14 +286,25 @@ class ProfilePatch(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    country: Annotated[str, StringConstraints(pattern=r"^[A-Z]{2}$")] | None = Field(default=None)
+    """One of `GET /v1/catalogue/countries`, by its code."""
+
     role: Role | None = Field(default=None)
     display_name: ProfileName | None = Field(default=None)
     residence: ProfileName | None = Field(default=None)
-    university: ReferenceName | None = Field(default=None)
-    major: ReferenceName | None = Field(default=None)
-    """Free text, resolved onto a reference entity by alias, or stored as an uncurated
-    entity when nothing matches (§4.2). A client sends what the student typed; it does
-    not send an id, because the client has no way to know one."""
+    university_id: uuid.UUID | None = Field(default=None)
+    major_id: uuid.UUID | None = Field(default=None)
+    """Picked from the catalogue's lists (`GET /v1/catalogue/universities` and a university's
+    `majors`), never typed: the profile only names what the catalogue holds. A major must be one the
+    university offers, and is refused without a university."""
+
+    academic_year: int | None = Field(default=None, ge=1, le=6)
+    """The year of study a student is in."""
+
+    university_unlisted: StrictBool | None = Field(default=None)
+    """`true` when a student or lecturer's university is not in the catalogue: the university and
+    major are cleared and no longer owed. Picking a university takes it back. `null` reads as
+    `false`."""
 
 
 class PreferencesPatch(BaseModel):
@@ -357,4 +391,12 @@ class PreferencesPatch(BaseModel):
     Validated as a real IANA name in the route: an unrecognised zone is refused rather than
     stored, because §14.2 already refuses a *task* whose timezone is unknown and a stored
     value that only fails later would move that refusal somewhere nobody is looking.
+    """
+
+    study_reminder_time: Annotated[time, AfterValidator(wall_clock)] | None = Field(default=None)
+    """The time of day to be reminded to study, to the minute, on `timezone`'s clock (§32.142).
+
+    The one preference here a `null` clears: sent as null it turns the reminder off, and left out it
+    changes nothing. Refused where the account has no timezone and the request carries none, because
+    a time on no clock never comes.
     """

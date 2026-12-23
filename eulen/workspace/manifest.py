@@ -68,11 +68,17 @@ MANIFEST: Final = BlockManifest(
     ),
     # D7: declared, and not yet in `[tool.eulen.model_experience].paths`, which waits for D9's
     # one calibration run at the end of Phase 1 so the hold record is measured once.
-    prompts=("eulen/workspace/card_generation.py", "eulen/workspace/drafting.py"),
+    prompts=(
+        "eulen/workspace/card_generation.py",
+        "eulen/workspace/conversation_review.py",
+        "eulen/workspace/drafting.py",
+        "eulen/workspace/feedback.py",
+        "eulen/workspace/writer_sources.py",
+    ),
     actions=frozenset({Action.LIBRARY_INDEXING, Action.WRITER_DRAFT}),
     # Imported: attachments and the agent query interface, the ingestion pipeline and the
-    # Library's corpus.
-    needs=frozenset({"chat", "knowledge"}),
+    # Library's corpus. Dispatched by name: a card review counted towards the streak.
+    needs=frozenset({"chat", "knowledge", "retention"}),
     # §3.3's reference managers. Each degrades (D5 (b)): a vendor without its application or
     # an encryption key is not offered, and a student's token is never stored in the clear.
     extensions=(

@@ -23,6 +23,7 @@ from eulen.agent.models import (
     DeepResearchTrailItem,
     ScheduledTask,
     StudyGroup,
+    StudyGroupCardSet,
     StudyGroupEvent,
     StudyGroupInvite,
     StudyGroupMember,
@@ -110,6 +111,9 @@ class AgentAccountRows:
                 )
             )
             .order_by(StudyGroupReport.created_at),
+            "study_group_card_sets": select(StudyGroupCardSet)
+            .where(StudyGroupCardSet.shared_by == subject_user_id)
+            .order_by(StudyGroupCardSet.created_at),
             "study_group_events": select(StudyGroupEvent)
             .where(took_part)
             .order_by(StudyGroupEvent.created_at),

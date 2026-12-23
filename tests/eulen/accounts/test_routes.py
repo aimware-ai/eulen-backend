@@ -21,14 +21,16 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Awaitable, Callable
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, Final
 
 import httpx2
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts import countries
 from eulen.accounts.copy import (
     CONTEXT_CHANGED_BOTH,
     CONTEXT_CHANGED_SIGNAL,
@@ -37,8 +39,10 @@ from eulen.accounts.copy import (
 )
 from eulen.accounts.dependencies import ConsumingPrincipalDep
 from eulen.accounts.errors import ErrorCode
-from eulen.accounts.models import Language, University, User
+from eulen.accounts.models import Language, Major, Programme, University, User
+from eulen.accounts.reference import normalise
 from eulen.accounts.subscriptions import Subscription, Tier
+from eulen.memory.models import MemoryCategory, MemoryStatus, UserMemory
 from tests.conftest import StubIdentityProvider, bearer
 
 
@@ -148,35 +152,262 @@ async def test_the_response_carries_no_internal_mechanics(
 # --------------------------------------------------------- PATCH /v1/me/profile ---
 
 
-@pytest.mark.parametrize(
-    ("field", "value"),
-    [
-        ("role", "teacher"),
-        ("display_name", "Layla"),
-        ("residence", "Amman"),
-        ("university", "Jordan University of Science and Technology"),
-        ("major", "Mechanical Engineering"),
-    ],
-)
-async def test_each_profile_field_can_be_set_on_its_own(
+RESEARCHER: Final = {"country": "JO", "role": "researcher"}
+"""What a profile edit that moves a university or a major carries here: the one role that needs
+neither (§5.4), so each test changes only what it is about."""
+
+
+@pytest.mark.parametrize(("field", "value"), [("display_name", "Layla"), ("residence", "Amman")])
+async def test_a_field_that_is_not_a_study_can_be_set_on_its_own(
     api: httpx2.AsyncClient, identity: StubIdentityProvider, field: str, value: str
 ) -> None:
-    """The Phase 3 verification item: every field independently optional (§5.4).
-
-    No step order, no required predecessor, no completion flag. A body with one key
-    succeeds with every other key absent — which is what "optional and non-blocking"
-    means once it reaches the wire (§32.24).
-    """
+    """A name or a residence is never refused for what setup has not asked yet (§5.4)."""
     await _signed_in(api, identity)
 
     response = await api.patch("/v1/me/profile", headers=bearer("token"), json={field: value})
 
-    assert response.status_code == 200
+    assert response.status_code == 200, response.text
+    assert response.json()["me"][field] == value
+
+
+async def test_a_new_account_is_told_what_setup_still_asks(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """The country and the role first: the role decides what follows, so nothing past it is
+    named until it is known."""
+    me = await _signed_in(api, identity)
+
+    assert me["profile_missing"] == ["country", "role"]
+    assert (me["country"], me["role"], me["academic_year"]) == (None, None, None)
+
+
+async def test_each_role_needs_what_it_needs_and_no_more(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
+) -> None:
+    """A student needs a university, a major and a year; a lecturer a university; a researcher
+    none of them. An edit that leaves one out is refused with its name and changes nothing."""
+    picked = await _catalogue(session)
+    await _signed_in(api, identity)
+    just = str(picked.just)
+
+    for body, missing in (
+        ({"role": "student"}, ["country", "university", "major", "academic_year"]),
+        ({"country": "JO", "role": "student", "university_id": just}, ["major", "academic_year"]),
+        ({"country": "JO", "role": "lecturer"}, ["university"]),
+        ({"role": "researcher"}, ["country"]),
+        ({"country": "JO"}, ["role"]),
+    ):
+        refused = await api.patch("/v1/me/profile", headers=bearer("token"), json=body)
+        assert refused.status_code == 422, body
+        details = refused.json()["error"]["details"]
+        assert details["code"] == "profile_incomplete"
+        assert details["reason"] == f"The profile still needs: {', '.join(missing)}.", body
+    assert (await api.get("/v1/me", headers=bearer("token"))).json()["role"] is None
+
+    complete: tuple[dict[str, Any], ...] = (
+        {"country": "JO", "role": "researcher"},
+        {"role": "lecturer", "university_id": just},
+        {"role": "student", "major_id": str(picked.physics), "academic_year": 3},
+    )
+    for edit in complete:
+        accepted = await api.patch("/v1/me/profile", headers=bearer("token"), json=edit)
+        assert accepted.status_code == 200, accepted.text
+        assert accepted.json()["me"]["profile_missing"] == []
+
+
+async def test_what_a_new_role_does_not_have_is_cleared(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
+) -> None:
+    """A student who becomes a lecturer keeps the university and holds no major or year."""
+    picked = await _catalogue(session)
+    await _signed_in(api, identity)
+    await api.patch(
+        "/v1/me/profile",
+        headers=bearer("token"),
+        json={
+            "country": "JO",
+            "role": "student",
+            "university_id": str(picked.just),
+            "major_id": str(picked.physics),
+            "academic_year": 3,
+        },
+    )
+
+    response = await api.patch("/v1/me/profile", headers=bearer("token"), json={"role": "lecturer"})
+
     me = response.json()["me"]
-    if field in {"university", "major"}:
-        assert me[field]["name"] == value
-    else:
-        assert me[field] == value
+    assert me["university"]["id"] == str(picked.just)
+    assert (me["major"], me["academic_year"]) == (None, None)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"role": "lecturer", "major": True},
+        {"role": "lecturer", "academic_year": 2},
+        {"role": "researcher", "academic_year": 2},
+        {"role": "researcher", "major": True, "university": False},
+        {"role": "researcher", "country": "ZZ"},
+        {"role": "teacher"},
+        {"role": "student", "major": True, "academic_year": 7},
+    ],
+)
+async def test_what_a_role_cannot_hold_is_refused(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    session: AsyncSession,
+    body: dict[str, Any],
+) -> None:
+    """A lecturer's major, a year for anyone but a student, a major with no university (§32.24),
+    a country Eulen is not in, a role that no longer exists and a year past the sixth."""
+    picked = await _catalogue(session)
+    await _signed_in(api, identity)
+    sent = {"country": "JO", **body}
+    if sent.pop("university", True):
+        sent["university_id"] = str(picked.just)
+    if sent.pop("major", False):
+        sent["major_id"] = str(picked.physics)
+
+    response = await api.patch("/v1/me/profile", headers=bearer("token"), json=sent)
+
+    assert response.status_code == 422, response.text
+    me = (await api.get("/v1/me", headers=bearer("token"))).json()
+    assert (me["role"], me["university"], me["major"]) == (None, None, None)
+
+
+async def test_a_university_the_catalogue_does_not_hold_still_finishes_setup(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """A student or lecturer whose university is not listed says so, and then owes neither the
+    university nor a major (founder decision of 2026-12-22); a student still owes the year."""
+    await _signed_in(api, identity)
+    unlisted = {"country": "JO", "role": "student", "university_unlisted": True}
+
+    refused = await api.patch("/v1/me/profile", headers=bearer("token"), json=unlisted)
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["error"]["details"]["reason"] == "The profile still needs: academic_year."
+
+    student = await api.patch(
+        "/v1/me/profile", headers=bearer("token"), json={**unlisted, "academic_year": 2}
+    )
+    assert student.status_code == 200, student.text
+    me = student.json()["me"]
+    assert (me["university"], me["major"], me["academic_year"]) == (None, None, 2)
+    assert (me["university_unlisted"], me["profile_missing"]) == (True, [])
+
+    lecturer = await api.patch("/v1/me/profile", headers=bearer("token"), json={"role": "lecturer"})
+    assert lecturer.status_code == 200, lecturer.text
+    me = lecturer.json()["me"]
+    assert (me["university_unlisted"], me["academic_year"], me["profile_missing"]) == (
+        True,
+        None,
+        [],
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"role": "student", "academic_year": 2, "university": True},
+        {"role": "lecturer", "university": True},
+        {"role": "student", "academic_year": 2, "university": True, "major": True},
+        {"role": "researcher"},
+    ],
+)
+async def test_an_unlisted_university_beside_a_pick_or_for_a_researcher_is_refused(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    session: AsyncSession,
+    body: dict[str, Any],
+) -> None:
+    """Not listed and picked from the list at once says two opposite things, and a researcher owes
+    no university to be missing from it."""
+    picked = await _catalogue(session)
+    await _signed_in(api, identity)
+    sent = {"country": "JO", "university_unlisted": True, **body}
+    if sent.pop("university", False):
+        sent["university_id"] = str(picked.just)
+    if sent.pop("major", False):
+        sent["major_id"] = str(picked.physics)
+
+    response = await api.patch("/v1/me/profile", headers=bearer("token"), json=sent)
+
+    assert response.status_code == 422, response.text
+    me = (await api.get("/v1/me", headers=bearer("token"))).json()
+    assert (me["role"], me["university"], me["university_unlisted"]) == (None, None, False)
+
+
+async def test_saying_the_university_is_unlisted_clears_the_one_held(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
+) -> None:
+    """The university and the major go with it, and that is a change of context (§11.7)."""
+    picked = await _catalogue(session)
+    await _signed_in(api, identity)
+    await api.patch(
+        "/v1/me/profile",
+        headers=bearer("token"),
+        json={
+            "country": "JO",
+            "role": "student",
+            "university_id": str(picked.just),
+            "major_id": str(picked.physics),
+            "academic_year": 3,
+        },
+    )
+
+    response = await api.patch(
+        "/v1/me/profile", headers=bearer("token"), json={"university_unlisted": True}
+    )
+
+    assert response.status_code == 200, response.text
+    me = response.json()["me"]
+    assert (me["university"], me["major"], me["academic_year"]) == (None, None, 3)
+    assert (me["university_unlisted"], me["profile_missing"]) == (True, [])
+    stored = (await session.execute(select(User))).scalars().one()
+    await session.refresh(stored)
+    assert stored.context_changed_at is not None
+
+
+async def test_a_pick_a_new_role_or_a_new_country_takes_an_unlisted_university_back(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Picking the university, becoming a researcher (who owes none) or moving to a country with its
+    own list each end "not listed": in that country, the list is asked again."""
+    picked = await _catalogue(session)
+    await _signed_in(api, identity)
+    unlisted = {"country": "JO", "role": "student", "university_unlisted": True, "academic_year": 1}
+
+    await api.patch("/v1/me/profile", headers=bearer("token"), json=unlisted)
+    chosen = await api.patch(
+        "/v1/me/profile",
+        headers=bearer("token"),
+        json={"university_id": str(picked.just), "major_id": str(picked.physics)},
+    )
+    assert chosen.status_code == 200, chosen.text
+    assert chosen.json()["me"]["university_unlisted"] is False
+
+    await api.patch("/v1/me/profile", headers=bearer("token"), json=unlisted)
+    researcher = await api.patch(
+        "/v1/me/profile", headers=bearer("token"), json={"role": "researcher"}
+    )
+    assert researcher.status_code == 200, researcher.text
+    me = researcher.json()["me"]
+    assert (me["university_unlisted"], me["profile_missing"]) == (False, [])
+
+    monkeypatch.setitem(
+        countries.BY_CODE,
+        "XN",
+        countries.Country(code="XN", name_en="Northland", name_ar="نورثلاند"),
+    )
+    await api.patch("/v1/me/profile", headers=bearer("token"), json=unlisted)
+    moved = await api.patch("/v1/me/profile", headers=bearer("token"), json={"country": "XN"})
+    assert moved.status_code == 422, moved.text
+    assert moved.json()["error"]["details"]["reason"] == (
+        "The profile still needs: university, major."
+    )
 
 
 async def test_an_empty_patch_succeeds_and_changes_nothing(
@@ -214,14 +445,21 @@ async def test_setting_one_field_leaves_the_others_alone(
 
 
 async def test_an_explicit_null_clears_a_field(
-    api: httpx2.AsyncClient, identity: StubIdentityProvider
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
 ) -> None:
     """The other half. Without it a field would be write-once, and a student who set a
     major could never remove it."""
+    picked = await _catalogue(session)
     await _signed_in(api, identity)
-    await api.patch("/v1/me/profile", headers=bearer("token"), json={"major": "Physics"})
+    await api.patch(
+        "/v1/me/profile",
+        headers=bearer("token"),
+        json={**RESEARCHER, "university_id": str(picked.just), "major_id": str(picked.physics)},
+    )
 
-    response = await api.patch("/v1/me/profile", headers=bearer("token"), json={"major": None})
+    response = await api.patch(
+        "/v1/me/profile", headers=bearer("token"), json={**RESEARCHER, "major_id": None}
+    )
 
     assert response.json()["me"]["major"] is None
 
@@ -255,18 +493,53 @@ async def test_an_unknown_field_is_rejected(
     assert response.status_code == 422
 
 
-async def test_an_overlong_reference_name_is_rejected(
-    api: httpx2.AsyncClient, identity: StubIdentityProvider
+async def test_only_what_the_catalogue_offers_can_be_picked(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
 ) -> None:
-    """An uncurated row is student-authored text in a shared reference table, so the
-    input is bounded even though the column is `TEXT`."""
+    """The profile names only what the catalogue holds: an id it does not hold, an uncurated row
+    nobody picked, and a major the university does not teach are refused and change nothing."""
+    picked = await _catalogue(session)
     await _signed_in(api, identity)
+    stray = University(match_key="a college nobody curated", canonical_name_en="A College")
+    session.add(stray)
+    await session.commit()
 
-    response = await api.patch(
-        "/v1/me/profile", headers=bearer("token"), json={"university": "x" * 500}
+    for body in (
+        {"university_id": str(uuid.uuid4())},
+        {"university_id": str(stray.id)},
+        {"major_id": str(uuid.uuid4())},
+        {"university_id": str(picked.yarmouk), "major_id": str(picked.law)},
+    ):
+        response = await api.patch(
+            "/v1/me/profile", headers=bearer("token"), json={**RESEARCHER, **body}
+        )
+        assert response.status_code == 422, body
+
+    me = (await api.get("/v1/me", headers=bearer("token"))).json()
+    assert (me["university"], me["major"]) == (None, None)
+
+
+async def test_moving_to_a_university_without_the_major_clears_it(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
+) -> None:
+    """The student could not have picked Law at Yarmouk, so moving there leaves no major."""
+    picked = await _catalogue(session)
+    await _signed_in(api, identity)
+    await api.patch(
+        "/v1/me/profile",
+        headers=bearer("token"),
+        json={**RESEARCHER, "university_id": str(picked.just), "major_id": str(picked.law)},
     )
 
-    assert response.status_code == 422
+    response = await api.patch(
+        "/v1/me/profile",
+        headers=bearer("token"),
+        json={**RESEARCHER, "university_id": str(picked.yarmouk)},
+    )
+
+    me = response.json()["me"]
+    assert me["university"]["id"] == str(picked.yarmouk)
+    assert me["major"] is None
 
 
 async def test_an_overlong_display_name_or_residence_is_rejected(
@@ -285,19 +558,98 @@ async def test_an_overlong_display_name_or_residence_is_rejected(
         assert response.status_code == 422, field
 
 
+@dataclass(frozen=True)
+class Catalogue:
+    """The curated rows a profile test picks from, by name."""
+
+    just: uuid.UUID
+    yarmouk: uuid.UUID
+    physics: uuid.UUID
+    mechanical: uuid.UUID
+    law: uuid.UUID
+
+
+async def _catalogue(session: AsyncSession) -> Catalogue:
+    """Two universities and three majors, as an import leaves them (`accounts.catalogue`):
+    JUST teaches all three, Yarmouk teaches Physics and Mechanical Engineering. Committed, because
+    the application reads through its own connection."""
+
+    def university(name_en: str, name_ar: str, *aliases: str) -> University:
+        return University(
+            match_key=normalise(name_en),
+            canonical_name_en=name_en,
+            canonical_name_ar=name_ar,
+            aliases=[normalise(name_ar), *aliases],
+            country="JO",
+            curated=True,
+        )
+
+    def major(name_en: str, name_ar: str) -> Major:
+        return Major(
+            match_key=normalise(name_en),
+            canonical_name_en=name_en,
+            canonical_name_ar=name_ar,
+            aliases=[normalise(name_ar)],
+            curated=True,
+        )
+
+    just = university(
+        "Jordan University of Science and Technology", "جامعة العلوم والتكنولوجيا الأردنية", "just"
+    )
+    yarmouk = university("Yarmouk University", "جامعة اليرموك")
+    physics = major("Physics", "الفيزياء")
+    mechanical = major("Mechanical Engineering", "الهندسة الميكانيكية")
+    law = major("Law", "القانون")
+    session.add_all([just, yarmouk, physics, mechanical, law])
+    await session.flush()
+    session.add_all(
+        [
+            Programme(university_id=just.id, major_id=physics.id),
+            Programme(university_id=just.id, major_id=mechanical.id),
+            Programme(university_id=just.id, major_id=law.id),
+            Programme(university_id=yarmouk.id, major_id=physics.id),
+            Programme(university_id=yarmouk.id, major_id=mechanical.id),
+        ]
+    )
+    await session.commit()
+    return Catalogue(just.id, yarmouk.id, physics.id, mechanical.id, law.id)
+
+
+async def _typed_before_the_catalogue(
+    session: AsyncSession, *, university: str | None = None, major: str | None = None
+) -> tuple[uuid.UUID | None, uuid.UUID | None]:
+    """Put the one student on uncurated rows, as a profile typed before the catalogue existed
+    left them, and return those rows' ids."""
+    ids: list[uuid.UUID | None] = []
+    for entity, name in ((University, university), (Major, major)):
+        if name is None:
+            ids.append(None)
+            continue
+        row = entity(match_key=normalise(name), canonical_name_en=name, curated=False)
+        session.add(row)
+        await session.flush()
+        ids.append(row.id)
+    await session.execute(update(User).values(university_id=ids[0], major_id=ids[1]))
+    await session.commit()
+    return ids[0], ids[1]
+
+
 # -------------------------------------------------- §5.6's context-changed signal ---
 
 
 async def test_changing_the_university_emits_the_context_signal(
-    api: httpx2.AsyncClient, identity: StubIdentityProvider
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
 ) -> None:
     """§5.6: Eulen acknowledges the change conversationally, and the client renders it
     in-thread. Fixed copy, never a model call — generating it would spend a student's
     credits on a settings edit (§32.25)."""
+    picked = await _catalogue(session)
     await _signed_in(api, identity)
 
     response = await api.patch(
-        "/v1/me/profile", headers=bearer("token"), json={"university": "Yarmouk University"}
+        "/v1/me/profile",
+        headers=bearer("token"),
+        json={**RESEARCHER, "university_id": str(picked.yarmouk)},
     )
 
     signals = response.json()["signals"]
@@ -307,15 +659,20 @@ async def test_changing_the_university_emits_the_context_signal(
 
 
 async def test_changing_both_fields_emits_one_combined_signal(
-    api: httpx2.AsyncClient, identity: StubIdentityProvider
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
 ) -> None:
     """One edit is one moment, so it gets one acknowledgement rather than two."""
+    picked = await _catalogue(session)
     await _signed_in(api, identity)
 
     response = await api.patch(
         "/v1/me/profile",
         headers=bearer("token"),
-        json={"university": "Yarmouk University", "major": "Mechanical Engineering"},
+        json={
+            **RESEARCHER,
+            "university_id": str(picked.yarmouk),
+            "major_id": str(picked.mechanical),
+        },
     )
 
     signals = response.json()["signals"]
@@ -339,17 +696,17 @@ async def test_an_unrelated_edit_emits_no_signal(
 
 
 async def test_resubmitting_the_same_university_emits_no_signal(
-    api: httpx2.AsyncClient, identity: StubIdentityProvider
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
 ) -> None:
     """A client that resends the whole form on every edit must not make Eulen announce a
     change that did not happen — which would be the same dishonesty as a fabricated
     insight, one surface over."""
+    picked = await _catalogue(session)
     await _signed_in(api, identity)
-    await api.patch("/v1/me/profile", headers=bearer("token"), json={"university": "JUST"})
+    just = {**RESEARCHER, "university_id": str(picked.just)}
+    await api.patch("/v1/me/profile", headers=bearer("token"), json=just)
 
-    response = await api.patch(
-        "/v1/me/profile", headers=bearer("token"), json={"university": "JUST"}
-    )
+    response = await api.patch("/v1/me/profile", headers=bearer("token"), json=just)
 
     assert response.json()["signals"] == []
 
@@ -366,15 +723,22 @@ async def test_a_change_of_university_or_major_is_stamped(
     """§11.7: the memory extraction job compares this instant with a message's own, to tell
     a turn written before the move from one written after it. Set by the database's clock,
     the one `messages.created_at` is stamped by."""
+    picked = await _catalogue(session)
     await _signed_in(api, identity)
     assert (await _placement(session))[1] is None, "a student who never moved has no instant"
 
-    await api.patch("/v1/me/profile", headers=bearer("token"), json={"university": "JUST"})
+    await api.patch(
+        "/v1/me/profile",
+        headers=bearer("token"),
+        json={**RESEARCHER, "university_id": str(picked.just)},
+    )
     first = (await _placement(session))[1]
     assert first is not None
 
     await api.patch(
-        "/v1/me/profile", headers=bearer("token"), json={"major": "Mechanical Engineering"}
+        "/v1/me/profile",
+        headers=bearer("token"),
+        json={**RESEARCHER, "major_id": str(picked.mechanical)},
     )
     second = (await _placement(session))[1]
     assert second is not None
@@ -386,11 +750,18 @@ async def test_clearing_the_university_is_a_change_too(
 ) -> None:
     """A student who removes their university is no longer at it, and facts that depend on
     it stop applying — so the extraction job must know the profile moved."""
+    picked = await _catalogue(session)
     await _signed_in(api, identity)
-    await api.patch("/v1/me/profile", headers=bearer("token"), json={"university": "JUST"})
+    await api.patch(
+        "/v1/me/profile",
+        headers=bearer("token"),
+        json={**RESEARCHER, "university_id": str(picked.just)},
+    )
     set_at = (await _placement(session))[1]
 
-    await api.patch("/v1/me/profile", headers=bearer("token"), json={"university": None})
+    await api.patch(
+        "/v1/me/profile", headers=bearer("token"), json={**RESEARCHER, "university_id": None}
+    )
 
     university_id, cleared_at = await _placement(session)
     assert university_id is None
@@ -404,17 +775,22 @@ async def test_an_edit_that_moves_nothing_leaves_the_instant_alone(
 ) -> None:
     """Otherwise every unrelated edit, or a client resending the whole form, would make the
     extraction job decline turns that were written under the context still in force."""
+    picked = await _catalogue(session)
     await _signed_in(api, identity)
     await api.patch("/v1/me/profile", headers=bearer("token"), json={"display_name": "Layla"})
     assert (await _placement(session))[1] is None
 
-    await api.patch("/v1/me/profile", headers=bearer("token"), json={"university": "JUST"})
+    await api.patch(
+        "/v1/me/profile",
+        headers=bearer("token"),
+        json={**RESEARCHER, "university_id": str(picked.just)},
+    )
     stamped = (await _placement(session))[1]
 
     await api.patch(
         "/v1/me/profile",
         headers=bearer("token"),
-        json={"university": "JUST", "display_name": "Layla K."},
+        json={**RESEARCHER, "university_id": str(picked.just), "display_name": "Layla K."},
     )
 
     assert (await _placement(session))[1] == stamped
@@ -423,44 +799,114 @@ async def test_an_edit_that_moves_nothing_leaves_the_instant_alone(
 async def test_the_same_institution_under_another_name_is_not_a_change(
     api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
 ) -> None:
-    """Curation folds an uncurated row into a canonical one by aliasing its key (`reference.py`),
-    and a student keeps the id they had. Re-saving what they typed a year ago then reaches the
-    curated row — and reading that as a move to a new university would announce a change that
-    did not happen and set aside everything their memory ties to the old one (§11.7)."""
+    """A student who typed "JUST" before the catalogue existed, and picks it from the catalogue
+    now, has not moved: no acknowledgement and no new instant (§11.7). They end on the curated
+    id, which is the one their university's books are filed under, with the facts tied to the
+    old one moved beside them (`reference.fold`)."""
     await _signed_in(api, identity)
-    await api.patch("/v1/me/profile", headers=bearer("token"), json={"university": "JUST"})
-    held, stamped = await _placement(session)
-    session.add(
-        University(
-            match_key="jordan university of science and technology",
-            canonical_name_en="Jordan University of Science and Technology",
-            aliases=["just"],
-            curated=True,
-        )
+    held, _ = await _typed_before_the_catalogue(session, university="JUST")
+    user_id = (await session.execute(select(User.id))).scalar_one()
+    fact = UserMemory(
+        user_id=user_id,
+        content="Their physics labs are on Tuesdays",
+        category=MemoryCategory.PREFERENCE,
+        status=MemoryStatus.ACTIVE,
+        university_id=held,
     )
+    session.add(fact)
     await session.commit()
+    picked = await _catalogue(session)
 
-    for spelling in ("JUST", "Jordan University of Science and Technology"):
-        response = await api.patch(
-            "/v1/me/profile", headers=bearer("token"), json={"university": spelling}
-        )
+    response = await api.patch(
+        "/v1/me/profile",
+        headers=bearer("token"),
+        json={**RESEARCHER, "university_id": str(picked.just)},
+    )
 
-        assert response.json()["signals"] == [], spelling
-        assert await _placement(session) == (held, stamped), spelling
+    assert response.json()["signals"] == []
+    assert await _placement(session) == (picked.just, None)
+    tied_to = await session.scalar(select(UserMemory.university_id).where(UserMemory.id == fact.id))
+    assert tied_to == picked.just
+
+
+async def test_a_real_move_beside_a_folded_row_is_still_announced(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
+) -> None:
+    """Moving a student onto the curated row for their university must not swallow the change of
+    major the same edit makes."""
+    await _signed_in(api, identity)
+    await _typed_before_the_catalogue(session, university="JUST", major="Law School")
+    picked = await _catalogue(session)
+
+    response = await api.patch(
+        "/v1/me/profile",
+        headers=bearer("token"),
+        json={**RESEARCHER, "university_id": str(picked.just), "major_id": str(picked.physics)},
+    )
+
+    assert "Physics" in response.json()["signals"][0]["message"]
+    held, moved = await _placement(session)
+    assert held == picked.just
+    assert moved is not None
+
+
+async def test_resaving_a_university_typed_before_the_catalogue_is_accepted(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
+) -> None:
+    """A client resending the whole profile must not be refused for what the profile already
+    says, even though the catalogue would not offer it."""
+    await _signed_in(api, identity)
+    held, _ = await _typed_before_the_catalogue(session, university="A College Nobody Curated")
+
+    response = await api.patch(
+        "/v1/me/profile",
+        headers=bearer("token"),
+        json={**RESEARCHER, "university_id": str(held), "display_name": "Layla"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["signals"] == []
+
+
+@pytest.mark.parametrize(
+    ("sent", "saved"), [("ar", "ar"), ("ar-JO,ar;q=0.9", "ar"), ("en", "en"), (None, "en")]
+)
+async def test_an_account_with_no_sign_up_language_starts_in_its_first_requests(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, sent: str | None, saved: str
+) -> None:
+    """A Google or Facebook sign-up names no language of Eulen's, so the interface language the
+    client sends with its first request is the one kept — and a later request in another
+    language does not change it."""
+    identity.issue("token")
+    headers = bearer("token") if sent is None else {**bearer("token"), "Accept-Language": sent}
+
+    first = await api.get("/v1/me", headers=headers)
+    later = await api.get("/v1/me", headers={**bearer("token"), "Accept-Language": "en"})
+
+    assert first.json()["preferred_language"] == saved
+    assert later.json()["preferred_language"] == saved
 
 
 async def test_the_signal_is_emitted_in_the_students_language(
-    api: httpx2.AsyncClient, identity: StubIdentityProvider
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
 ) -> None:
     """§22.1: every user-visible string this backend emits is resolved by
     `users.preferred_language`. There is no English-only path, including this one."""
+    picked = await _catalogue(session)
     await _signed_in(api, identity)
+    await api.patch(
+        "/v1/me/profile",
+        headers=bearer("token"),
+        json={**RESEARCHER, "university_id": str(picked.just)},
+    )
     await api.patch(
         "/v1/me/preferences", headers=bearer("token"), json={"preferred_language": "ar"}
     )
 
     response = await api.patch(
-        "/v1/me/profile", headers=bearer("token"), json={"major": "الهندسة الميكانيكية"}
+        "/v1/me/profile",
+        headers=bearer("token"),
+        json={**RESEARCHER, "major_id": str(picked.mechanical)},
     )
 
     message = response.json()["signals"][0]["message"]
@@ -651,6 +1097,31 @@ async def test_reduce_motion_is_off_by_default_and_round_trips(
     assert stored.reduce_motion is False
 
 
+async def test_the_study_reminder_is_set_kept_and_turned_off(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """§32.142: none until they choose a time; `null` turns it off and absence leaves it. On an
+    account with no paid plan, because no plan gates it."""
+    body = await _signed_in(api, identity)
+    assert body["study_reminder_time"] is None
+
+    async def patched(json: dict[str, object]) -> httpx2.Response:
+        return await api.patch("/v1/me/preferences", headers=bearer("token"), json=json)
+
+    homeless = await patched({"study_reminder_time": "18:30"})
+    assert homeless.status_code == 422
+    assert homeless.json()["error"]["code"] == "invalid_scope"
+
+    chosen = await patched({"study_reminder_time": "18:30:45", "timezone": "Asia/Amman"})
+    assert chosen.json()["study_reminder_time"] == "18:30:00"
+    assert (await patched({"sounds_enabled": False})).json()["study_reminder_time"] == "18:30:00"
+    assert (await patched({"study_reminder_time": "19:00"})).json()[
+        "study_reminder_time"
+    ] == "19:00:00"
+    assert (await patched({"study_reminder_time": "19:00+03:00"})).status_code == 422
+    assert (await patched({"study_reminder_time": None})).json()["study_reminder_time"] is None
+
+
 async def test_a_body_without_reduce_motion_leaves_it_unchanged(
     api: httpx2.AsyncClient, identity: StubIdentityProvider
 ) -> None:
@@ -689,49 +1160,19 @@ async def test_reduce_motion_validates_exactly_as_sounds_enabled_does(
 # ------------------------------------------------------- reference-entity display ---
 
 
-async def test_an_unrecognised_university_becomes_an_uncurated_entity(
-    api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
-) -> None:
-    """§4.2: free-text input resolves to one entity, or is stored unresolved.
-
-    Unresolved is a real row, so `users.university_id` is always a real foreign key —
-    and the student is never told their university was unrecognised.
-    """
-    await _signed_in(api, identity)
-
-    response = await api.patch(
-        "/v1/me/profile", headers=bearer("token"), json={"university": "A College Nobody Curated"}
-    )
-
-    stored = (await session.execute(select(University))).scalars().one()
-    assert stored.curated is False
-    assert stored.canonical_name_en == "A College Nobody Curated"
-    assert "curated" not in response.text
-
-
 async def test_a_curated_entity_displays_its_arabic_name_to_an_arabic_reader(
     api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
 ) -> None:
     """§22.1: equal polish in both languages, resolved from the reader's own preference."""
-    session.add(
-        University(
-            match_key="jordan university of science and technology",
-            canonical_name_en="Jordan University of Science and Technology",
-            canonical_name_ar="جامعة العلوم والتكنولوجيا الأردنية",
-            aliases=["just"],
-            curated=True,
-        )
-    )
-    # Committed rather than flushed: the application reads through its own connection,
-    # so a row still inside this test's transaction is a row it cannot see.
-    await session.commit()
-
+    picked = await _catalogue(session)
     await _signed_in(api, identity)
     await api.patch(
         "/v1/me/preferences", headers=bearer("token"), json={"preferred_language": "ar"}
     )
     response = await api.patch(
-        "/v1/me/profile", headers=bearer("token"), json={"university": "JUST"}
+        "/v1/me/profile",
+        headers=bearer("token"),
+        json={**RESEARCHER, "university_id": str(picked.just)},
     )
 
     assert response.json()["me"]["university"]["name"] == "جامعة العلوم والتكنولوجيا الأردنية"
@@ -740,24 +1181,23 @@ async def test_a_curated_entity_displays_its_arabic_name_to_an_arabic_reader(
 
 
 async def test_an_uncurated_entity_falls_back_to_its_english_name(
-    api: httpx2.AsyncClient, identity: StubIdentityProvider
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
 ) -> None:
-    """Showing the English name is the honest fallback. A blank loses the fact and a
-    machine translation invents one."""
+    """A major typed before the catalogue existed has only the English its student typed, and
+    showing it is the honest fallback: a blank loses the fact and a machine translation invents
+    one."""
     await _signed_in(api, identity)
     await api.patch(
         "/v1/me/preferences", headers=bearer("token"), json={"preferred_language": "ar"}
     )
-
-    response = await api.patch(
-        "/v1/me/profile", headers=bearer("token"), json={"major": "Underwater Basket Weaving"}
+    await _typed_before_the_catalogue(
+        session, university="A College Nobody Curated", major="Underwater Basket Weaving"
     )
 
-    assert response.json()["me"]["major"]["name"] == "Underwater Basket Weaving"
-    # The acknowledgement is Arabic, and the name it carries fell back to English: both named.
-    assert response.headers["content-language"] == "ar, en"
     me = await api.get("/v1/me", headers=bearer("token"))
-    # The account alone names only the English fallback, so that is all it says.
+
+    assert me.json()["major"]["name"] == "Underwater Basket Weaving"
+    # The account names only the English fallback, so that is all it says.
     assert me.headers["content-language"] == "en"
 
 

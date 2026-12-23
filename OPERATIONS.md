@@ -633,6 +633,7 @@ to a job that exhausted its retries comes back on the next restart.
 | `snapshot_health` | 15m | Immediately | §25.3's metrics + §23.2's health event |
 | `roll_usage_windows` | 1h | Immediately | §4.5's usage rollups + §23.2's window summary |
 | `generate_weekly_recaps` | Weekly | Next Monday 00:00 UTC | §17.3's recap sweep |
+| `send_study_reminders` | 5m | At the next five-minute mark | §32.142: reminds each student at the time they chose, on a day they have not studied yet; a sweep missed for more than 15 minutes sends nothing late |
 | `sweep_stalled_turns` | 1m | Immediately | §7.9's repair: closes, free, a turn whose worker went silent or never came, and starts what waited behind it |
 | `sweep_exports` | 5m | In 5m | §16.4's recovery: redispatches an export left `pending` (never dispatched — no queue, a broker outage) past 2 minutes or `processing` (its worker died) past 20, fails one that has killed its worker 5 times with a reason, and marks a `ready` export past its `expires_at` as `expired` and removes its file. Logs `exports_redispatched` / `exports_failed` / `exports_expired`. Rows are kept; only the file goes |
 | `sweep_reference_connections` | 6h | In 6h | §16.1/§4.6: removes (and, for Zotero, revokes at the vendor) the reference-manager connections of accounts that have been deleted — the account-deletion hook does this at the time; this catches accounts deleted before it existed and deletions whose hook failed |
@@ -895,6 +896,8 @@ GET  /internal/v1/admin/institutions/{id}                  # standing, seats, pa
 POST /internal/v1/admin/institutions/{id}/lapse            # {"operator", "evidence"}
 POST /internal/v1/admin/institutions/{id}/renew            # {"paid_through", "operator", "evidence"}
 PUT  /internal/v1/admin/institutions/{id}/admin            # {"email", "operator", "evidence"}
+PUT  /internal/v1/admin/institutions/{id}/seats            # {"seats": <new total>, "operator", "evidence", "discount"?}
+POST /internal/v1/admin/institutions/{id}/keys             # {"operator", "evidence", "event_id"?}
 ```
 
 - **`paid_through` is the contract's term end** and applies to every seat. A redeemed seat stops
@@ -915,6 +918,16 @@ PUT  /internal/v1/admin/institutions/{id}/admin            # {"email", "operator
   their own, or they withdraw their consent.
 - The `stripe_customer_id` is unique across institutions and may not be a student's: events for
   it are recorded against the institution and never reach a student's plan.
+- **Add seats** when an institution writes in for more: `seats` is the pool's **new total**, not
+  the number to add, so repeating the request adds nothing. The answer carries the new seats' keys,
+  once; they end on the same date as the rest. `discount` is what the added seats were sold at
+  (absent, the schedule's band for the new total), and the history keeps it beside their count. A
+  smaller total, or an institution that has lapsed or whose term has ended, is a `422`: renew first.
+- **Replace keys** when an institution has lost its list: every seat nobody has redeemed gets a new
+  key, returned once, and **its old key stops working at once**, so ask whether some are already
+  with students. If only one list was lost, or an answer with keys never reached you, send the
+  `event_id` of the provisioning or addition it came from (in the history) and only those seats
+  change. Students already on a seat are untouched, and no route takes a seat back from one.
 - **Designate the institution's admin** by the address they sign in with, once they have an
   account: `404` when no account uses it, `409` when two do or it already administers another
   institution, and a repeat changes nothing. The role moves in one write, and the history row names
@@ -1245,7 +1258,7 @@ the vendors whose spend the dollar total omits.
 | §10.2 router decision | `uv run --env-file <env> python -m tools.router_eval --label <arm>` | Whether the router retrieves where it must and not where it must not: 211 gold, 500 C4 and 100 conversational cases (`eval/router/`); about $0.09 an arm. Needs a local Redis ("A Redis for harness runs") |
 | §32.45 generation pass | `uv run python -m tools.gold_answers` | Writes `answers.jsonl` — the answers Tier 2 judges |
 | §32.45 judge validation | `uv run python -m tools.judge_validation emit` then `agree` | The Arabic judge's agreement rate |
-| §10.13 Tier 2 | `uv run python -m tools.retrieval_eval --tier 2` | Release gate; **refuses Arabic until the judge is validated** (today it is: 0.8438 on the answers regenerated 2026-10-22, re-measured 2026-10-24 on the fitted relevancy grade after a pre-registered audit; every metric agrees at 0.70 or above), and exits `1` when a metric scored under 0.90 of its eligible samples in either language (`tier2_min_coverage`) or fewer than 0.78 of a language's samples retrieved a passage (`tier2_min_retrieval`); exits `2` for an unreadable `answers.jsonl` or a judge validated on another configuration |
+| §10.13 Tier 2 | `uv run python -m tools.retrieval_eval --tier 2` | Release gate; **refuses Arabic until the judge is validated** (today it is not: the last rate, 0.8438, was measured on the 2026-10-22 answers and archived with them), and exits `1` when a metric scored under 0.90 of its eligible samples in either language (`tier2_min_coverage`) or fewer than 0.78 of a language's samples retrieved a passage (`tier2_min_retrieval`); exits `2` for an unreadable `answers.jsonl` or a judge validated on another configuration |
 | §10.13 comparison | `uv run python -m tools.retrieval_eval --compare BEFORE.json AFTER.json` | Two saved reports (Tier 2 or the evidence judgments), metric by metric, as the paired difference over the samples both scored with its 95% interval and the runs' correlation. Network-free. Reports written before per-sample scores were kept (2026-12-12) are refused rather than compared on means |
 | §10.13 evidence judgments | `uv run python -m tools.evidence_judge judge --language en` | Citation alignment: whether each verified citation's sentence claims what its passage says, three verdicts per citation, clustered by answer, with figure-bearing claims as their own stratum. Claim support: the share of each answer's claims fully supported by a citation in their own sentence, three trials per answer. Exits 1 under `claims_citation_alignment` (0.90) or `claims_claim_support` (0.80), on a missing floor, or under `tier2_min_coverage`. **Refuses Arabic until a human rater has validated both.** Spends provider credit (`activity = retrieval_eval_tier2`): three calls per citation and three per answer |
 | §32.45 evidence-judgment validation | `uv run python -m tools.evidence_judge emit`, then a person writes `validation/claims/rater_verdicts.json` from the blind `rater_sheet.json` with `"rater_kind": "human"`, then `... agree` | Writes `claims_agreement.json` only for a human rater, at 0.70 or above for both judgments, with neither side degenerate; Cohen's kappa is reported beside it. `emit` spends provider credit |
@@ -2709,6 +2722,11 @@ prefixed twice, to `ck_institution_events_operator_attributed` and `…_stripe_a
 `alembic downgrade` drops the check, the keys and the columns, names those checks back, and keeps
 every row.
 
+**0104 (seats added, keys replaced)** adds `institution_events.seats` and `.discount`, both
+nullable, two event kinds and two checks. Nothing is backfilled. The previous version writes none of
+it, reads the two kinds as `unknown`, and still redeems an added seat. `alembic downgrade` drops the
+columns and checks and keeps every event, seat and key.
+
 **An institution's history survives a rollback past a new event kind, from this release on.**
 Postgres cannot drop an enum value, so a kind a later release adds to `institution_event_kind` stays
 after its code is rolled back. This release reads such a row as `kind: "unknown"`, with the stored
@@ -2753,6 +2771,78 @@ with this: the Postgres types and labels are unchanged.
 every one of these columns strictly, as before.
 
 ---
+
+## 8a. Loading the academic catalogue
+
+The universities, majors and courses people pick from (§5.4, §32.127, §32.128) ship with the
+backend, one file per university under `eulen/accounts/assets/catalogue/<country>/`. Nothing is
+ever typed into the tables by hand, and nothing a file does not say is filled in.
+
+**A deploy loads it by itself.** The pre-deploy command runs the migrations, then:
+
+```
+python -m eulen.accounts.catalogue sync
+```
+
+It loads the bundled catalogue where the database holds a different one, and does nothing where it
+already holds this one (`catalogue_imports` keeps the digest of what was loaded). The first load
+writes about 45,000 courses. A refused catalogue fails the pre-deploy step, so the running release
+stays up; the log line `Catalogue refused` lists every reason.
+
+**To change it**, rebuild the files from the collected datasets, review the diff, and deploy:
+
+```
+uv run --frozen python -m tools.jordan_catalogue datasets --logos <folder of logos>
+```
+
+`datasets/` is not in the repository. A university's own file can also be edited by hand; the tests
+validate every bundled file.
+
+**To load a file without a release:**
+
+```
+uv run python -m eulen.accounts.catalogue import catalogue.json --check   # validate; write nothing
+uv run python -m eulen.accounts.catalogue import catalogue.json           # import
+```
+
+**The file** is JSON: `universities`, each with `name_en` or `name_ar` or both, a two-letter
+`country`, optional `aliases`, `logo` (the client's file under `public/universities/`) and
+`grading`; its `courses`, each with a name, and where the source has them `code`, `other_codes`,
+`credit_hours`, `prerequisites` and `outline`; and its `programmes`, each with `major_en` or
+`major_ar`, optional `major_aliases`, `faculty_en` and `faculty_ar`, and a `plan` of the courses in
+it, by code or by name, with `year` (1–7), `semester` (1–3) and `elective` where known.
+
+**The handbook** (`handbook`, optional, §8.3.2) is what the university publishes about studying
+there, for the model to answer from: `site`; `sources`, each with an `id`, `title`, `url`, the day it
+was `opened_on` and when it was `issued`; `facts`, each with a `topic`, what it `says` in one or two
+plain sentences, its `source`, the `quote` it rests on in the source's own words, and `applies_to`
+(`bachelor` or `graduate`) where it is not for all; `dates`, each with `what`, `kind`, `term`,
+`starts`, optional `ends`, `source` and `quote`; and `pages`, the official pages worth linking. The
+kinds and topics are in `eulen/accounts/handbook.py`. It is edited by hand in the bundled file, and
+rebuilding the files from the datasets keeps it.
+
+**It goes out of date, so the developers refresh it every year** (founder, 2026-12-22), when universities publish the next calendar
+(usually July to September), and whenever one changes its regulations. For each university: open its
+`sources`; replace `dates` with the new calendar's; correct any fact the page no longer says, with
+its new `quote` and `opened_on`; request every link. Write down only what the page says, and leave
+out what it does not. A person can open the University of Jordan's and Jordan University of Science
+and Technology's regulations in a browser, which refuse automated requests. Then deploy. A date that
+has passed is told as passed, so an old calendar never gives a wrong deadline as a coming one.
+
+**Run `--check` first.** It applies the file inside a transaction it then rolls back, so it
+reports exactly what the import would change. A file that contradicts itself (one code for two
+courses, one name for two universities) or what is already curated is refused, with every
+reason printed and nothing written; fix the file and run it again.
+
+**Each university in the file is replaced as a whole**, and a university the file does not
+mention is left alone. A programme it no longer lists is removed; a course it no longer lists is
+withdrawn, never deleted, so what students filed under it stays and it can be listed again.
+Every import then moves each account that typed a university or major before the catalogue
+existed onto the curated row that claims that name; the report's `references_moved` counts the
+references moved. Running the same file twice changes nothing the second time.
+
+**Rollback** is importing the previous file. A withdrawn course comes back when it is listed
+again; a removed programme comes back with its study plan.
 
 ## 9. What this backend deliberately does not do
 

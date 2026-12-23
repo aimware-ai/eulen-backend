@@ -23,6 +23,8 @@ from __future__ import annotations
 from typing import Final
 
 from eulen.accounts.capabilities import router as capabilities_router
+from eulen.accounts.catalogue_router import router as catalogue_router
+from eulen.accounts.exams_router import router as exams_router
 from eulen.accounts.institution_admin import router as institution_router
 from eulen.accounts.jobs import ensure_accounts_schedules, sweep_holds, watch_identity_provider
 from eulen.accounts.router import router as session_router
@@ -45,8 +47,16 @@ KERNEL: Final = BlockManifest(
     name="kernel",
     kind=BlockKind.KERNEL,
     # The health probes sit outside `/v1` because they are the platform's, not the product's
-    # (§25.5); the session, capabilities and institution routes are the authorization boundary's.
-    routes=(health_router, session_router, capabilities_router, institution_router),
+    # (§25.5); the session, capabilities and institution routes are the authorization boundary's,
+    # and the catalogue's reads are what the profile is picked from.
+    routes=(
+        health_router,
+        session_router,
+        capabilities_router,
+        institution_router,
+        catalogue_router,
+        exams_router,
+    ),
     # The identity provider's send-email hook (§32.115): its caller is the identity provider,
     # authenticated by a Standard Webhooks signature rather than a bearer token, so it is a machine
     # route outside `/v1` and the schema, like billing's Stripe webhook.
@@ -67,7 +77,10 @@ KERNEL: Final = BlockManifest(
         ensure_accounts_schedules,
     ),
     prompts=(
+        "eulen/inference/audience.py",
+        "eulen/inference/campus.py",
         "eulen/inference/context.py",
+        "eulen/inference/guide.py",
         "eulen/inference/prompt.py",
         "eulen/inference/structured.py",
         "eulen/inference/tools.py",

@@ -110,7 +110,7 @@ COMPACTION_INSTRUCTION: Final = (
     "Write working notes on the conversation above for your own future reference. You will "
     "continue from these notes and the last few messages alone, so keep what would change how "
     "you answer later. Use these headings, leaving out any that has nothing under it:\n"
-    "Working on: what the student is trying to produce or understand, and how far they have got.\n"
+    "Working on: what the person is trying to produce or understand, and how far they have got.\n"
     "Asked of you: how they want you to work, and anything to do or avoid.\n"
     "Decided: each choice made, and the reason given for it.\n"
     "Established: the facts, figures, names, dates, definitions and wording that later work "
@@ -119,7 +119,7 @@ COMPACTION_INSTRUCTION: Final = (
     "Set aside: what was tried or considered and rejected, and why, so it is not proposed again.\n"
     "Still open: unanswered questions and the next step.\n"
     "Write compact notes, not prose. Drop pleasantries and anything already superseded, and add "
-    "nothing the conversation does not say. Do not address the student — they will never see this."
+    "nothing the conversation does not say. Do not address the person — they will never see this."
 )
 """§8.6's instruction.
 

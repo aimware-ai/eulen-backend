@@ -318,6 +318,15 @@ def _selection_folded(value: str) -> tuple[str, tuple[int, ...]]:
             if not (piece.isspace() or piece in _SELECTION_DROPPED or _INVISIBLE.match(piece)):
                 folded.append(piece)
                 origins.append(index)
+    # Marks on one letter in canonical order: written in either order, they are the same text.
+    start = 0
+    while start < len(folded):
+        end = start
+        while end < len(folded) and unicodedata.combining(folded[end]):
+            end += 1
+        if end - start > 1:
+            folded[start:end] = sorted(folded[start:end], key=unicodedata.combining)
+        start = end + 1
     return "".join(folded), tuple(origins)
 
 
@@ -343,10 +352,11 @@ def selection_form(value: str) -> str:
     - **the tatweel and the invisible characters** a layout inserts and a reader cannot see.
 
     So the form drops every white-space character, every hyphen (`-`, U+2010, U+2011, the soft
-    hyphen) and those invisible marks, decomposes each character by NFKD and reads the curly
-    quotation marks as straight ones. **Nothing else is equated**: letters, digits, case, the
-    dashes and every other punctuation mark must agree, so what matches is the same characters
-    in the same order — the selection is in the file, which is the whole claim.
+    hyphen) and those invisible marks, decomposes each character by NFKD, puts the marks on one
+    letter in their canonical order and reads the curly quotation marks as straight ones.
+    **Nothing else is equated**: letters, digits, case, the dashes and every other punctuation
+    mark must agree, so what matches is the same characters in the same order — the selection
+    is in the file, which is the whole claim.
     """
     return _selection_folded(value)[0]
 
@@ -361,16 +371,29 @@ def selection_spans(haystack: str, needle: str) -> tuple[tuple[int, int], ...]:
     needle — or one that is only white space and hyphens — occurs nowhere: a match at every
     position would make anything "in the file".
     """
-    target = selection_form(needle)
-    if not target:
-        return ()
-    folded, origins = _selection_folded(haystack)
-    spans: list[tuple[int, int]] = []
-    found = folded.find(target)
-    while found >= 0:
-        spans.append((origins[found], origins[found + len(target) - 1] + 1))
-        found = folded.find(target, found + 1)
-    return tuple(spans)
+    return SelectionIndex(haystack).spans(needle)
+
+
+class SelectionIndex:
+    """One text folded to `selection_form` once, for looking several strings up in it
+    (`selection_spans`): folding is a walk of the whole text, and a set of cards looks up fifty."""
+
+    __slots__ = ("_folded", "_origins")
+
+    def __init__(self, text: str) -> None:
+        self._folded, self._origins = _selection_folded(text)
+
+    def spans(self, needle: str) -> tuple[tuple[int, int], ...]:
+        """`selection_spans` of `needle` in this text."""
+        target = selection_form(needle)
+        if not target:
+            return ()
+        spans: list[tuple[int, int]] = []
+        found = self._folded.find(target)
+        while found >= 0:
+            spans.append((self._origins[found], self._origins[found + len(target) - 1] + 1))
+            found = self._folded.find(target, found + 1)
+        return tuple(spans)
 
 
 def word_boundaries(value: str) -> tuple[int, ...]:

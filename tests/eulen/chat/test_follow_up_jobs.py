@@ -23,13 +23,14 @@ from sqlalchemy import func, select, update
 
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import CreditLedgerEntry, LedgerLine
+from eulen.accounts.models import Role
 from eulen.chat import follow_ups, jobs
 from eulen.chat import service as chat_service
 from eulen.chat.models import Generation, GenerationStatus, Message, MessageRole, Thread
 from eulen.chat.runtime import ChatRuntime
 from eulen.chat.streaming import Event, EventKind
 from eulen.inference import structured
-from tests.conftest import StubIdentityProvider, bearer
+from tests.conftest import StubIdentityProvider, bearer, become
 from tests.eulen.chat.conftest import install
 from tests.eulen.chat.test_jobs import TOKEN, _cost_events, _ctx, _sign_in
 from tests.eulen.inference.conftest import (
@@ -139,6 +140,27 @@ async def test_the_questions_are_written_beneath_the_answer_and_read_with_it(
     assert system["content"] == follow_ups.FOLLOW_UPS_INSTRUCTION
     assert QUESTION in user["content"]
     assert ANSWERED in user["content"]
+
+
+async def test_the_questions_are_asked_for_in_the_words_of_what_the_person_does(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """A lecturer's next question is not a student's (§8.3.1), in their own conversation."""
+    respond, sent = _provider()
+    runtime = install(api_app, respond)
+    thread_id, _, answer_id = await _answered(api, identity)
+    async with runtime.database.session() as session:
+        thread = await session.get(Thread, thread_id)
+        assert thread is not None
+        owner = thread.user_id
+    await become(runtime.database, owner, Role.LECTURER)
+
+    assert await jobs.generate_follow_ups(_ctx(runtime), str(answer_id)) == "written"
+
+    [call] = _calls(sent)
+    instruction = call["messages"][0]["content"]
+    assert follow_ups.FOR_ROLE[Role.LECTURER] in instruction
+    assert follow_ups.FOR_ROLE[Role.STUDENT] not in instruction
 
 
 async def test_the_call_is_eulens_cost_and_never_the_students(

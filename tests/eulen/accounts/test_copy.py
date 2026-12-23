@@ -92,7 +92,8 @@ the point of these checks is that they cover the *set*.
 COUNTED: Final[dict[str, CountedText]] = {
     name: value for name, value in vars(notification_copy).items() if isinstance(value, CountedText)
 }
-"""Every authored instance of the count-bearing type: §17.2's streak heading and sentence. The
+"""Every authored instance of the count-bearing type: §17.2's streak heading and sentence, and
+§17.4's cards due in a study reminder. The
 rung-by-rung agreement checks, which need the milestone ladder, live beside the copy that uses
 it, in `tests/eulen/services/test_notification_email.py`.
 """
@@ -113,7 +114,7 @@ def test_the_set_is_not_empty() -> None:
     an empty mapping."""
     assert len(AUTHORED) >= 5
     assert len(_notification_strings()) >= 20
-    assert len(COUNTED) == 2
+    assert len(COUNTED) == 3
 
 
 @pytest.mark.parametrize("name", sorted(AUTHORED), ids=sorted(AUTHORED))
