@@ -9,7 +9,7 @@
 
 | Document | Remains authoritative for |
 |---|---|
-| `AIMWARE_CONCEPT.md` §4 — verbatim snapshot pinned in this repository; the authoritative copy is `aimware-ai/aimware-backend`'s, and `AIMWARE_CONCEPT.provenance.md` pins the revision taken | Every `[DECIDED]` product/architecture constraint it carries, until a newer founder decision supersedes one. Never relitigated here. |
+| `AIMWARE_CONCEPT.md` §4 — the founders' text, whose original is this repository's copy since 2026-12-23; `AIMWARE_CONCEPT.provenance.md` records where it came from and what has superseded it | Every `[DECIDED]` product/architecture constraint it carries, until a newer founder decision supersedes one. Never relitigated here. |
 | `EULEN_UX_BLUEPRINT.md` | Product/UX behaviour, surfaces, journeys, entitlement *shape* |
 | `EULEN_MEMORY_ARCHITECTURE.md` | The memory layer's storage model and lifecycle (§11 restates and never supersedes it; a newer founder decision may) |
 | `EULEN_UNIT_ECONOMICS.md` + `economics/` | Every credit value, cost figure, margin and discount number (§18, §19 read from them) |
@@ -2288,8 +2288,8 @@ Limits operate on a **dual rolling-window structure: 5 hours and 5 days.** **[DE
 | Tier | 5-hour window | 5-day window | Web search, 5h / 5d (§18.2) | Absorbed budget per 5 days (§18.9) | Was (peg-era credits) |
 |---|---|---|---|---|---|
 | Idle | one free session (§32.110) | | | | 123 / 400 until 2026-11-07; 69 / 225 until 2026-11-08; one-time allowance until 2026-11-11 |
-| Plus | **88** | **289** | 14 / 48 | 48 | 203 / 660 as Mach until 2026-11-08; 225 / 734 until 2026-11-10 |
-| Pro | **200** | **653** | 28 / 97 | 48 | new on 2026-11-10 (§32.109) |
+| Plus | **124** | **405** | 14 / 48 | 48 | 203 / 660 as Mach until 2026-11-08; 225 / 734 until 2026-11-10; 88 / 289 until 2026-12-15 |
+| Pro | **281** | **914** | 28 / 97 | 48 | new on 2026-11-10 (§32.109); 200 / 653 until 2026-12-15 |
 | Max | **422** | **1,374** | 54 / 181 | 68.7 | 627 / 2,040 as Escape until 2026-11-08; 710 / 2,308 as Pro until 2026-11-10 |
 
 **The governing bound is a strict ceiling: over any 31 days, one paying student costs at most their plan's ceiling of its lowest monthly revenue — 62% for Plus and Pro, 49% for Max**, everything included: their usage, the card processor's fee, their weekly recaps, and a fixed share of revenue toward shared costs. Each paid plan has its own ceiling setting, so one plan's moves nothing for another. The windows are sized so that emptying them from a full start (7.2 five-day windows in 31 days) stays inside it: Plus 60.07%, Pro 61.53%, Max 48.98% (§32.109). **[DECIDED — founder, 2026-12-15]** Plus's and Pro's general windows grew 1.40×, the measured rise in a turn's mean cost on DeepSeek-V4.1-Flash-1214, and their ceiling rose from 49% to 62% to hold them; Max, Idle, every price and every web-search window are unchanged. Windows cannot be the guarantee, because a failed call touches none of them; the guarantee is the check each provider call passes before it leaves (`CreditService.open_call`, §32.108), which counts real cost, charged and absorbed alike, plus the worst case of everything in flight. `tests/config/test_worst_case.py` and `tests/eulen/accounts/test_cost_ceiling.py` hold it. **[DECIDED — founder, 2026-11-08, §32.107]**
@@ -4068,7 +4068,7 @@ No other document required an edit, and none was made to one.
 
 | Document | Says | Status |
 |---|---|---|
-| `AIMWARE_CONCEPT.md` §4.13 | "**shadcn/ui** as the exclusive component library — **no native/raw HTML elements**; every UI element is a customized shadcn/ui component" | **Stale — superseded 2026-12-04.** The pin is verbatim and not this repository's to edit; the supersession is recorded in `AIMWARE_CONCEPT.provenance.md` |
+| `AIMWARE_CONCEPT.md` §4.13 | "**shadcn/ui** as the exclusive component library — **no native/raw HTML elements**; every UI element is a customized shadcn/ui component" | **Stale — superseded 2026-12-04.** The founders' text is left as written; the supersession is recorded in `AIMWARE_CONCEPT.provenance.md` |
 | `AIMWARE_CONCEPT.md` §4.12 | Stage 1: "TypeScript + Vite + shadcn/ui" | **Stale in "shadcn/ui" only** — same record |
 | `EULEN_BACKEND_ARCHITECTURE.md` §1 (platform scope), §10.4 | Restate the stage-1 stack and the shadcn/ui-exclusivity constraint | Marked superseded in place, 2026-12-04 |
 | `EULEN_REPO_RESEARCH_SYNTHESIS.md` §2.1, §4.4; `docs/evaluations/diligence/GROUP4_PDFCN_OPENDATALOADER.md` §3.2 | Assess frontend packages against the shadcn/ui-exclusivity constraint | Stale as a criterion; the evidence on each package stands — unchanged |
