@@ -11,9 +11,9 @@ inside the chat router's instruction (`knowledge/routing.py`) and Deep Research'
 instruction (`agent/deep_research.py`), which pick skills on the call they already make.
 
 **Token effect:** measured with `inference/tokens.py` (2026-11-13): a citation-style body is 468 to
-550 tokens, paid on each request of the work it applies to and on none other. Teach-back's is 183
-(2026-12-22) and applies to chat answers only. At most one skill per category applies, so a chat
-answer carries at most two bodies (`CHAT_WORST_CASE_TOKENS`, 726) and any other work one. The
+550 tokens, paid on each request of the work it applies to and on none other. Teach-back's is 207
+(2026-12-23) and applies to chat answers only. At most one skill per category applies, so a chat
+answer carries at most two bodies (`CHAT_WORST_CASE_TOKENS`, 750) and any other work one. The
 router reads `CHAT_MENU`, 27 tokens more than the menu, and 23 more of selection rule. The menu is
 174 tokens and the selection rule 86 (up to 108 with a previous answer's skill named), paid on
 every router call and every Deep Research plan whose student left a category free, and on none
@@ -426,7 +426,9 @@ LIBRARY: Final[tuple[Skill, ...]] = (
             "give the answer only when they ask for it or have tried twice. Where this work has "
             "numbered passages, check what they said against those and follow the instructions "
             "for quoting them. When the explanation holds, say so plainly and name anything "
-            "worth going back over. Never praise what is wrong, and never call an explanation "
+            "worth going back over. Where you are told what the course's students should be able "
+            "to do by the end, hold the explanation to that. "
+            "Never praise what is wrong, and never call an explanation "
             "complete while something important is missing from it."
         ),
     ),

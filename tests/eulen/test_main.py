@@ -201,6 +201,9 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/card-reviews/due",
         "/v1/card-reviews/exam/{exam_id}",
         "/v1/card-reviews/missed",
+        # §32.138 — what a conversation showed the student does not know yet: found, and kept.
+        "/v1/threads/{thread_id}/missed/review",
+        "/v1/threads/{thread_id}/missed",
         "/v1/card-reviews",
         "/v1/exports",
         "/v1/exports/{export_id}",

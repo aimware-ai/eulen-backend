@@ -11,11 +11,13 @@ from datetime import UTC, datetime
 from typing import Annotated, Final, Literal
 
 from fastapi import APIRouter, Header, Query, Request, Response, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import catalogue, errors, exams
-from eulen.accounts.dependencies import ConsumingPrincipalDep, PrincipalDep
+from eulen.accounts.dependencies import ConsumingPrincipalDep, Principal, PrincipalDep
+from eulen.chat import service as chat_service
+from eulen.chat.models import Message, MessageRole, Thread
 from eulen.data.base import shown, unknown_label
 from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.inference.audience import audience_of
@@ -23,7 +25,7 @@ from eulen.knowledge.models import CorpusChunk, CorpusDocument
 from eulen.services import pagination
 from eulen.services import skills as skill_library
 from eulen.services.skills import SkillChoice
-from eulen.workspace import card_generation, cards, library, writer
+from eulen.workspace import card_generation, cards, conversation_review, library, writer
 from eulen.workspace.card_material import Evidence, Pages, whole
 from eulen.workspace.models import (
     Card,
@@ -230,7 +232,8 @@ class CardSetSourceResponse(BaseModel):
     kind: CardSetSourceKind
     id: uuid.UUID
     thread_id: uuid.UUID | None = None
-    """The answer's thread, for a `message` source; null otherwise."""
+    """The answer's thread for a `message` source, and the conversation itself for a `thread` one;
+    null otherwise."""
     first_page: int | None = None
     last_page: int | None = None
     """The pages the student chose to make the set from, both ends included, or null for all of
@@ -292,7 +295,11 @@ async def _set_responses(
                     else CardSetSourceResponse(
                         kind=card_set.source_kind,
                         id=card_set.source_id,
-                        thread_id=card_set.source_thread_id,
+                        thread_id=(
+                            card_set.source_id
+                            if card_set.source_kind is CardSetSourceKind.THREAD
+                            else card_set.source_thread_id
+                        ),
                         first_page=card_set.source_first_page,
                         last_page=card_set.source_last_page,
                     )
@@ -1101,6 +1108,179 @@ class MissedCardsResponse(BaseModel):
     cards: tuple[MissedCardResponse, ...]
     total: int
     """How many cards were last answered wrong, however many this page holds."""
+
+
+async def _own_conversation(
+    session: AsyncSession, principal: Principal, thread_id: uuid.UUID
+) -> tuple[Thread, list[Message]]:
+    """A private conversation of the student's own, and its messages as they read them. A shared one
+    does not exist here: its answers are several people's."""
+    thread = await chat_service.thread_for_participant(session, thread_id, principal.user_id)
+    if thread is None or thread.user_id != principal.user_id or thread.shared_thread_id is not None:
+        raise errors.not_found()
+    path = await chat_service.active_path(session, thread_id)
+    return thread, [message for message in path if message.content.strip()]
+
+
+class ProposedMissResponse(BaseModel):
+    """One thing the student could not answer or explain in a conversation, for them to check."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: Literal["question", "concept"]
+    prompt: str
+    answer: str
+    said: str
+    """What they wrote, in their own words."""
+
+    card_id: uuid.UUID | None = None
+    """The card they already have for it, or null for one not saved before."""
+
+    times_missed: int = 0
+    """How often they had missed it before this conversation."""
+
+
+class ConversationReviewResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    missed: tuple[ProposedMissResponse, ...]
+    reviewed_through: uuid.UUID | None = None
+    """The last message read, to send back with what is saved; null where there was nothing new."""
+
+    complete: bool = True
+    """Whether all that is new was read. A very long conversation is read from its newest part."""
+
+
+@router.post(
+    "/threads/{thread_id}/missed/review", summary="Find what a conversation shows is not known yet"
+)
+async def review_conversation(
+    request: Request, principal: ConsumingPrincipalDep, thread_id: uuid.UUID
+) -> ConversationReviewResponse:
+    """Read what is new in one of the student's private conversations, and propose the questions
+    they missed and the concepts they could not explain (§32.138). Saves nothing. One model call,
+    charged as making cards is; none where they answered nothing since the last saved review."""
+    runtime = runtime_of(request)
+    async with _claimed(runtime, principal.user_id, f"conversation-review:{thread_id}") as held:
+        if not held:
+            raise errors.too_many_actions()
+        async with runtime.database.session() as session:
+            thread, messages = await _own_conversation(session, principal, thread_id)
+            done = await cards.reviewed_messages(
+                session, principal.user_id, [message.id for message in messages]
+            )
+            last = max((n for n, message in enumerate(messages) if message.id in done), default=-1)
+            # The message a saved review ended at is read again where it is Eulen's, because it may
+            # hold the question the student has answered since.
+            start = last if last >= 0 and messages[last].role is MessageRole.ASSISTANT else last + 1
+            read = conversation_review.excerpt(messages[start:])
+            if not conversation_review.answered(read.messages):
+                return ConversationReviewResponse(missed=())
+            known = await cards.known_misses(
+                session,
+                principal.user_id,
+                thread_id=thread.id,
+                course_id=thread.course_id,
+                limit=conversation_review.KNOWN_LIMIT,
+            )
+        found = await conversation_review.review(
+            runtime.metered,
+            principal.entitlements.subscription,
+            read.messages,
+            known,
+            language=principal.user.preferred_language,
+        )
+    return ConversationReviewResponse(
+        missed=tuple(
+            ProposedMissResponse(
+                kind=entry.kind,
+                prompt=entry.prompt,
+                answer=entry.answer,
+                said=entry.said,
+                card_id=entry.known.card_id if entry.known is not None else None,
+                times_missed=entry.known.times_missed if entry.known is not None else 0,
+            )
+            for entry in found
+        ),
+        reviewed_through=read.messages[-1].id,
+        complete=read.complete,
+    )
+
+
+class MissedRequest(BaseModel):
+    """One mistake the student agreed to keep: `card_id` for a card they have, or the `prompt` and
+    `answer` of a new one, as they left them."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    said: str = Field(min_length=1, max_length=card_generation.MAX_CARD_TEXT_CHARACTERS)
+    card_id: uuid.UUID | None = None
+    prompt: str | None = Field(
+        default=None, min_length=1, max_length=card_generation.MAX_CARD_TEXT_CHARACTERS
+    )
+    answer: str | None = Field(
+        default=None, min_length=1, max_length=card_generation.MAX_CARD_TEXT_CHARACTERS
+    )
+
+    @model_validator(mode="after")
+    def _one_card(self) -> MissedRequest:
+        new = self.prompt is not None and self.answer is not None
+        named = self.prompt is not None or self.answer is not None
+        if (self.card_id is None and not new) or (self.card_id is not None and named):
+            raise ValueError("send `card_id`, or `prompt` and `answer`")
+        return self
+
+
+class SaveMissedRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reviewed_through: uuid.UUID
+    missed: list[MissedRequest] = Field(min_length=1, max_length=conversation_review.MAX_FOUND)
+
+
+class SavedMissedResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    card_set: CardSetResponse | None = None
+    """The conversation's set, or null where every mistake was a card of another set."""
+
+
+@router.post(
+    "/threads/{thread_id}/missed", summary="Keep what a conversation showed is not known yet"
+)
+async def save_conversation_missed(
+    request: Request, principal: PrincipalDep, thread_id: uuid.UUID, body: SaveMissedRequest
+) -> SavedMissedResponse:
+    """Save the mistakes the student agreed with as flashcards answered wrong once
+    (`cards.save_missed`). Nothing is spent, and sending the same review again changes nothing."""
+    runtime = runtime_of(request)
+    try:
+        async with runtime.database.session() as session:
+            thread, messages = await _own_conversation(session, principal, thread_id)
+            if body.reviewed_through not in {message.id for message in messages}:
+                raise errors.not_found()
+            card_set = await cards.save_missed(
+                session,
+                principal.user_id,
+                [
+                    cards.MissedInConversation(
+                        said=entry.said,
+                        card_id=entry.card_id,
+                        prompt=entry.prompt or "",
+                        answer=entry.answer or "",
+                    )
+                    for entry in body.missed
+                ],
+                thread_id=thread.id,
+                through=body.reviewed_through,
+                title=thread.title or "Study set",
+                course_id=thread.course_id if catalogue.open_to(principal.user) else None,
+            )
+            return SavedMissedResponse(
+                card_set=await _set_response(session, card_set) if card_set is not None else None
+            )
+    except (cards.CardShapeError, cards.AttemptError) as error:
+        raise errors.invalid_scope(str(error)) from error
 
 
 @router.get("/card-reviews/missed", summary="Cards last answered wrong, across every set")

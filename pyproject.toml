@@ -1111,6 +1111,9 @@ paths = [
     # this list in D9's calibration run, for the reason the seven above did.
     "eulen/agent/tasks.py",
     "eulen/workspace/card_generation.py",
+    # What a student could not answer in a conversation: one call over the part not reviewed yet
+    # (§32.138).
+    "eulen/workspace/conversation_review.py",
     "eulen/workspace/drafting.py",
     # The skills redesign (§32.112): every skill's instruction, the menu the router, the Deep
     # Research plan and the selection call choose from, and the selection call's own text.
