@@ -150,7 +150,7 @@ def test_an_edited_books_editors_are_not_listed_twice() -> None:
 
 
 @pytest.mark.parametrize(
-    ("value", "written"),
+    ("value", "read"),
     [
         ("2024", "2024"),
         ("2024-5-7", "2024-05-07"),
@@ -162,8 +162,8 @@ def test_an_edited_books_editors_are_not_listed_twice() -> None:
         (None, None),
     ],
 )
-def test_only_a_date_written_year_first_is_read(value: object, written: str | None) -> None:
-    assert iso_date(value) == written
+def test_only_a_date_written_year_first_is_read(value: object, read: str | None) -> None:
+    assert iso_date(value) == read
 
 
 def test_a_day_that_does_not_exist_is_no_day() -> None:
