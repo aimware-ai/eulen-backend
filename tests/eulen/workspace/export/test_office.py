@@ -65,7 +65,9 @@ def test_docx_export_produces_a_reopenable_document() -> None:
             ParagraphBlock(runs=(Run(text=ENGLISH_PARAGRAPH),)),
         )
     )
-    data = render_doc_docx(content, title="My Essay", language=Language.EN, sources={}, diagrams={})
+    data = render_doc_docx(
+        content, title="My Essay", language=Language.EN, sources={}, diagrams={}, formulas={}
+    )
     reopened = DocxDocument(io.BytesIO(data))
     paragraphs = [paragraph.text for paragraph in reopened.paragraphs]
     assert "Introduction" in paragraphs
@@ -80,7 +82,9 @@ def test_docx_export_sets_bidi_on_arabic_paragraphs_and_not_on_english_ones() ->
             ParagraphBlock(runs=(Run(text=ENGLISH_PARAGRAPH),)),
         )
     )
-    data = render_doc_docx(content, title="Mixed", language=Language.EN, sources={}, diagrams={})
+    data = render_doc_docx(
+        content, title="Mixed", language=Language.EN, sources={}, diagrams={}, formulas={}
+    )
     reopened = DocxDocument(io.BytesIO(data))
 
     by_text = {paragraph.text: paragraph for paragraph in reopened.paragraphs}
@@ -117,7 +121,9 @@ def test_docx_directs_a_latin_span_inside_an_arabic_paragraph_from_its_own_text(
         blocks=(ParagraphBlock(runs=(Run(text=ARABIC_HEADING), Run(text=" DNA replication"))),)
     )
 
-    data = render_doc_docx(content, title="t", language=Language.AR, sources={}, diagrams={})
+    data = render_doc_docx(
+        content, title="t", language=Language.AR, sources={}, diagrams={}, formulas={}
+    )
     paragraph = next(
         p for p in DocxDocument(io.BytesIO(data)).paragraphs if ARABIC_HEADING in p.text
     )
@@ -138,6 +144,7 @@ def test_arabic_content_is_stored_in_logical_order_and_never_pre_shaped() -> Non
         language=Language.AR,
         sources={},
         diagrams={},
+        formulas={},
     )
     docx_paragraphs = _text(docx)
     assert ARABIC_PARAGRAPH in docx_paragraphs
@@ -205,6 +212,7 @@ def test_docx_export_lists_each_cited_passage_by_its_source_and_page() -> None:
         language=Language.EN,
         sources={first: Source(title="Cell Biology", page=41), second: Source(title="Genetics")},
         diagrams={},
+        formulas={},
     )
 
     text = _text(data)
@@ -240,6 +248,7 @@ def test_a_citation_page_overrides_the_passages_own_and_a_lost_source_shows_its_
             lost: Source(title="Cell Biology", page=41, removed=True),
         },
         diagrams={},
+        formulas={},
     )
 
     assert _text(data)[-3:] == [
@@ -267,6 +276,7 @@ def test_an_arabic_students_export_heads_its_sources_in_arabic() -> None:
         language=Language.AR,
         sources={chunk: Source(title="علم الأحياء", page=12)},
         diagrams={},
+        formulas={},
     )
 
     reopened = DocxDocument(io.BytesIO(data))
@@ -298,6 +308,7 @@ def test_citations_in_a_list_are_numbered_like_any_other() -> None:
             language=Language.EN,
             sources={chunk: Source(title="Source")},
             diagrams={},
+            formulas={},
         )
     )
 
@@ -315,7 +326,9 @@ def test_a_diagram_with_no_picture_is_carried_as_its_source_rather_than_a_placeh
 
     reopened = DocxDocument(
         io.BytesIO(
-            render_doc_docx(content, title="t", language=Language.EN, sources={}, diagrams={})
+            render_doc_docx(
+                content, title="t", language=Language.EN, sources={}, diagrams={}, formulas={}
+            )
         )
     )
 
@@ -355,7 +368,12 @@ def test_a_rendered_diagram_is_embedded_as_its_picture_at_its_own_size() -> None
     reopened = DocxDocument(
         io.BytesIO(
             render_doc_docx(
-                content, title="t", language=Language.EN, sources={}, diagrams={0: picture}
+                content,
+                title="t",
+                language=Language.EN,
+                sources={},
+                diagrams={0: picture},
+                formulas={},
             )
         )
     )
@@ -380,7 +398,12 @@ def test_a_diagram_wider_than_the_page_is_scaled_to_the_text_width() -> None:
     reopened = DocxDocument(
         io.BytesIO(
             render_doc_docx(
-                content, title="t", language=Language.EN, sources={}, diagrams={0: picture}
+                content,
+                title="t",
+                language=Language.EN,
+                sources={},
+                diagrams={0: picture},
+                formulas={},
             )
         )
     )
@@ -673,6 +696,7 @@ def test_docx_export_names_eulen_and_not_its_library() -> None:
         language=Language.EN,
         sources={},
         diagrams={},
+        formulas={},
     )
     properties = DocxDocument(io.BytesIO(data)).core_properties
     assert properties.title == "My Essay"
@@ -720,6 +744,7 @@ def test_a_bold_arabic_run_carries_complex_script_emphasis() -> None:
         language=Language.AR,
         sources={},
         diagrams={},
+        formulas={},
     )
     reopened = DocxDocument(io.BytesIO(data))
     paragraph = next(p for p in reopened.paragraphs if p.text == ARABIC_PARAGRAPH)
@@ -741,7 +766,9 @@ def test_a_latin_sentence_holding_one_arabic_word_is_not_reversed() -> None:
     mixed = f"The word {ARABIC_HEADING} appears in an English sentence."
     content = DocContent(blocks=(ParagraphBlock(runs=(Run(text=mixed),)),))
 
-    data = render_doc_docx(content, title="t", language=Language.EN, sources={}, diagrams={})
+    data = render_doc_docx(
+        content, title="t", language=Language.EN, sources={}, diagrams={}, formulas={}
+    )
     paragraph = DocxDocument(io.BytesIO(data)).paragraphs[1]
 
     assert not _bidi_present(paragraph._p.xml)
@@ -788,7 +815,9 @@ def test_two_numbered_lists_count_independently() -> None:
 
     reopened = DocxDocument(
         io.BytesIO(
-            render_doc_docx(content, title="t", language=Language.EN, sources={}, diagrams={})
+            render_doc_docx(
+                content, title="t", language=Language.EN, sources={}, diagrams={}, formulas={}
+            )
         )
     )
     by_text = {paragraph.text: paragraph for paragraph in reopened.paragraphs}
@@ -887,7 +916,9 @@ def test_a_link_in_a_report_is_a_link_in_the_docx() -> None:
         )
     )
 
-    data = render_doc_docx(content, title="t", language=Language.EN, sources={}, diagrams={})
+    data = render_doc_docx(
+        content, title="t", language=Language.EN, sources={}, diagrams={}, formulas={}
+    )
     reopened = DocxDocument(io.BytesIO(data))
     paragraph = next(p for p in reopened.paragraphs if "the paper" in p.text)
 
@@ -914,7 +945,9 @@ def test_run_properties_are_written_in_the_order_their_schema_declares() -> None
 
     reopened = DocxDocument(
         io.BytesIO(
-            render_doc_docx(content, title="t", language=Language.AR, sources={}, diagrams={})
+            render_doc_docx(
+                content, title="t", language=Language.AR, sources={}, diagrams={}, formulas={}
+            )
         )
     )
     by_text = {paragraph.text: paragraph for paragraph in reopened.paragraphs}

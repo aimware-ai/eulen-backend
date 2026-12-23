@@ -9,10 +9,12 @@ earned.
 **A diagram is embedded as the PNG the export job rendered** (§16.4.1): a chart always,
 rasterised by `pdf_export.rasterise` so it matches the PDF's; a Mermaid diagram wherever the
 deployment configured its renderer. It is laid out at its own size, scaled down only to fit
-the page's text width. **Where there is no picture** — Mermaid with no renderer, or a
-specification that fails validation — the diagram is carried as its specification, labelled
-as such and set in a monospaced face. Writing a placeholder in its place would drop what the
-student wrote from the one copy they hand in.
+the page's text width. A formula is a picture too (`formulas.py`), standing on the line of the
+words beside it, with its TeX as its description. **Where there is no picture** — Mermaid
+with no renderer, or a specification that fails validation — the diagram is carried as its
+specification, labelled as such and set in a monospaced face. Writing a placeholder in its
+place would drop what the student wrote from the one copy they hand in. A formula that could not
+be set is its TeX, in the same face.
 """
 
 from __future__ import annotations
@@ -24,10 +26,12 @@ from typing import Final
 
 from docx import Document as DocxDocument
 from docx.document import Document as DocxDocumentType
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Emu, RGBColor
+from docx.table import Table as DocxTable
 from docx.text.paragraph import Paragraph as DocxParagraph
 from docx.text.run import Run as DocxRun
 
@@ -40,16 +44,21 @@ from eulen.workspace.export.bidi import (
     apply_docx_run_direction,
     is_rtl,
 )
+from eulen.workspace.export.formulas import FormulaPicture, Formulas
 from eulen.workspace.export.layout import EMU_PER_CSS_PIXEL, MONOSPACE
 from eulen.workspace.export.metadata import rewrite_application, stamp_docx
 from eulen.workspace.export.references import References, Source, collect
 from eulen.workspace.writer_content import (
+    CodeBlock,
     DiagramBlock,
     DocContent,
     HeadingBlock,
     ListBlock,
+    MathBlock,
     ParagraphBlock,
     Run,
+    TableBlock,
+    words_of,
 )
 
 _HYPERLINK_COLOUR: Final = RGBColor(0x05, 0x63, 0xC1)
@@ -63,8 +72,10 @@ def render_doc_docx(
     language: Language,
     sources: Mapping[uuid.UUID, Source],
     diagrams: Mapping[int, RenderedDiagram],
+    formulas: Formulas,
 ) -> bytes:
-    """`diagrams` maps a diagram block's index in `content.blocks` to its rendered PNG."""
+    """`diagrams` maps a diagram block's index in `content.blocks` to its rendered PNG;
+    `formulas` holds the formulas' PNGs."""
     document = DocxDocument()
     # The metadata part is XML too: a title the body may carry is a title `docProps/core.xml`
     # cannot, and one illegal character there fails the save exactly as it does in a run.
@@ -82,7 +93,7 @@ def render_doc_docx(
             heading = document.add_heading(block_text, level=block.level)
             apply_docx_paragraph_direction(heading, rtl=is_rtl(block_text))
         elif isinstance(block, ParagraphBlock):
-            _add_runs(document.add_paragraph(), block.runs, references)
+            _add_runs(document.add_paragraph(), block.runs, references, formulas)
         elif isinstance(block, ListBlock):
             style = "List Bullet" if block.type == "bullet_list" else "List Number"
             numbered = numbering.new_list(block.start) if block.type == "numbered_list" else None
@@ -90,7 +101,15 @@ def render_doc_docx(
                 paragraph = document.add_paragraph(style=style)
                 if numbered is not None:
                     _number_item(paragraph, numbered)
-                _add_runs(paragraph, item, references)
+                _add_runs(paragraph, item, references, formulas)
+        elif isinstance(block, TableBlock):
+            _add_table(document, block, references, formulas)
+        elif isinstance(block, CodeBlock):
+            document.add_paragraph().add_run(xml_safe(block.text)).font.name = MONOSPACE
+        elif isinstance(block, MathBlock):
+            paragraph = document.add_paragraph()
+            paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            _add_formula(paragraph, block.tex, formulas.get((block.tex, True)), width=text_width)
         elif isinstance(block, DiagramBlock):
             rendered = diagrams.get(index)
             if rendered is not None:
@@ -129,11 +148,67 @@ def _text_width(document: DocxDocumentType) -> int:
     return page - left - right
 
 
-def _add_runs(paragraph: DocxParagraph, runs: tuple[Run, ...], references: References) -> None:
-    """One paragraph's or list item's runs: direction, emphasis, links and citation numbers."""
+def _add_table(
+    document: DocxDocumentType, block: TableBlock, references: References, formulas: Formulas
+) -> None:
+    """A ruled table whose header row is bold and repeats on every page it runs over.
+
+    Its columns run from the right where its words do: `w:bidiVisual` is the table's own
+    direction, which the direction of the paragraphs inside it does not set.
+    """
+    table: DocxTable = document.add_table(len(block.rows), len(block.rows[0]), style="Table Grid")
+    if is_rtl(words_of(run for row in block.rows for cell in row for run in cell)):
+        properties = table._tbl.tblPr
+        style = properties.find(qn("w:tblStyle"))
+        assert style is not None, "the table was just given a style"
+        style.addnext(properties.makeelement(qn("w:bidiVisual"), {}))
+    for number, cells in enumerate(block.rows):
+        header = block.header and number == 0
+        row = table.rows[number]
+        if header:
+            row._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
+        for cell, runs in zip(row.cells, cells, strict=True):
+            shown = tuple(run.model_copy(update={"bold": True}) for run in runs) if header else runs
+            _add_runs(cell.paragraphs[0], shown, references, formulas)
+    # Word joins a table to the next one unless something stands between them, and a document may
+    # not end in a table.
+    document.add_paragraph()
+
+
+def _add_formula(
+    paragraph: DocxParagraph, tex: str, formula: FormulaPicture | None, *, width: int | None = None
+) -> None:
+    """A formula as its picture on the text's own baseline, or as its TeX where it has none."""
+    run = paragraph.add_run()
+    if formula is None:
+        run.text = xml_safe(tex)
+        run.font.name = MONOSPACE
+        return
+    laid_out = round(formula.picture.width * EMU_PER_CSS_PIXEL)
+    shape = run.add_picture(
+        io.BytesIO(formula.picture.data),
+        width=Emu(laid_out if width is None else min(laid_out, width)),
+    )
+    shape._inline.docPr.set("descr", xml_safe(tex))
+    if width is None:
+        # In half-points, as the format counts: 96 pixels are 72 points.
+        position = OxmlElement("w:position")
+        position.set(qn("w:val"), str(-round(formula.descent * 1.5)))
+        run._r.get_or_add_rPr().append(position)
+
+
+def _add_runs(
+    paragraph: DocxParagraph, runs: tuple[Run, ...], references: References, formulas: Formulas
+) -> None:
+    """One paragraph's, list item's or cell's runs: direction, emphasis, links, formulas and
+    citation numbers."""
     texts = tuple(xml_safe(block_run.text) for block_run in runs)
-    apply_docx_paragraph_direction(paragraph, rtl=is_rtl("".join(texts)))
+    apply_docx_paragraph_direction(paragraph, rtl=is_rtl(xml_safe(words_of(runs))))
     for block_run, text in zip(runs, texts, strict=True):
+        if block_run.math:
+            _add_formula(paragraph, block_run.text, formulas.get((block_run.text, False)))
+            _add_citation(paragraph, block_run, references)
+            continue
         run = (
             _hyperlink(paragraph, text, xml_safe(block_run.link))
             if block_run.link is not None
@@ -144,8 +219,12 @@ def _add_runs(paragraph: DocxParagraph, runs: tuple[Run, ...], references: Refer
         apply_docx_run_direction(
             run, rtl=is_rtl(text), bold=block_run.bold, italic=block_run.italic
         )
-        if block_run.citation is not None:
-            paragraph.add_run(f" [{references.number(block_run.citation)}]")
+        _add_citation(paragraph, block_run, references)
+
+
+def _add_citation(paragraph: DocxParagraph, run: Run, references: References) -> None:
+    if run.citation is not None:
+        paragraph.add_run(f" [{references.number(run.citation)}]")
 
 
 class _Numbering:

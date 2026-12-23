@@ -26,12 +26,15 @@ from eulen.workspace.writer_content import (
     MAX_DOC_BLOCKS,
     MAX_LIST_ITEMS,
     Citation,
+    CodeBlock,
     DiagramBlock,
     DocContent,
     HeadingBlock,
     ListBlock,
+    MathBlock,
     ParagraphBlock,
     Run,
+    TableBlock,
     run_groups,
     validate,
 )
@@ -116,14 +119,12 @@ def test_a_fenced_diagram_becomes_a_diagram_block() -> None:
     assert isinstance(blocks[0], ParagraphBlock) and isinstance(blocks[3], ParagraphBlock)
 
 
-def test_a_diagram_the_answer_never_closed_stays_text() -> None:
+def test_a_diagram_the_answer_never_closed_stays_source() -> None:
     """Cut short — a stopped answer — it would draw as a different diagram than it meant."""
     blocks = document_from("Look:\n\n```mermaid\nflowchart TD\n  A --> B", []).blocks
 
     assert not any(isinstance(block, DiagramBlock) for block in blocks)
-    assert "flowchart TD" in "".join(
-        run.text for block in blocks if isinstance(block, ParagraphBlock) for run in block.runs
-    )
+    assert blocks[1] == CodeBlock(language="mermaid", text="flowchart TD\n  A --> B")
 
 
 @pytest.mark.parametrize(
@@ -141,7 +142,7 @@ def test_a_separator_that_is_not_a_line_ending_still_draws_the_diagram(separator
     assert DiagramBlock(format="mermaid", spec="flowchart TD\n  A --> B") in blocks
 
 
-def test_a_diagram_longer_than_a_block_holds_stays_text() -> None:
+def test_a_diagram_longer_than_a_block_holds_stays_source() -> None:
     spec = "flowchart TD\n" + "  A --> B\n" * (DIAGRAM_SPEC_CHARACTERS // 10)
 
     blocks = document_from(f"```mermaid\n{spec}```\n", []).blocks
@@ -149,10 +150,120 @@ def test_a_diagram_longer_than_a_block_holds_stays_text() -> None:
     assert not any(isinstance(block, DiagramBlock) for block in blocks)
 
 
-def test_a_code_block_is_kept_as_its_text() -> None:
-    content = document_from("```\nx = 1\n```", [])
+def test_code_stays_code_with_its_language_and_its_spacing() -> None:
+    content = document_from("```python title=a.py\nif x:\n    y = 1\n```\n\n    indented", [])
 
-    assert content.blocks == (ParagraphBlock(runs=(Run(text="x = 1"),)),)
+    assert content.blocks == (
+        CodeBlock(language="python", text="if x:\n    y = 1"),
+        CodeBlock(text="indented"),
+    )
+
+
+def test_code_longer_than_a_block_goes_on_in_another_without_losing_a_line() -> None:
+    lines = [f"line {number}" for number in range(4_000)]
+
+    blocks = document_from("```\n" + "\n".join(lines) + "\n```", []).blocks
+
+    assert len(blocks) == 2
+    assert "\n".join(block.text for block in blocks if isinstance(block, CodeBlock)) == "\n".join(
+        lines
+    )
+
+
+def test_a_table_keeps_its_cells_their_formatting_and_their_citations() -> None:
+    text = (
+        "| Step | What happens |\n|---|:-:|\n"
+        '| **One** | It "separates the chromosomes" [1, p. 41] |\n| Two | |\n\nAfter.'
+    )
+
+    table, after = document_from(text, [VERIFIED]).blocks
+
+    assert table == TableBlock(
+        rows=(
+            ((Run(text="Step"),), (Run(text="What happens"),)),
+            (
+                (Run(text="One", bold=True),),
+                (
+                    Run(
+                        text='It "separates the chromosomes"',
+                        citation=Citation(
+                            chunk_id=CHUNK, quote="separates the chromosomes", page=41
+                        ),
+                    ),
+                ),
+            ),
+            ((Run(text="Two"),), ()),
+        )
+    )
+    assert after == ParagraphBlock(runs=(Run(text="After."),))
+
+
+def test_a_table_past_a_blocks_bounds_keeps_every_row_and_word() -> None:
+    long = "| a | b |\n|---|---|\n" + "".join(f"| {n} | x |\n" for n in range(500))
+    wide = "|" + " c |" * 30 + "\n|" + "---|" * 30 + "\n|" + " d |" * 30
+
+    tables = document_from(long, []).blocks
+    [paragraph] = document_from(wide, []).blocks
+
+    assert all(isinstance(block, TableBlock) for block in tables)
+    assert [
+        row[0][0].text
+        for block in tables
+        if isinstance(block, TableBlock)
+        for row in block.rows[1:]
+    ] == [str(n) for n in range(500)]
+    assert isinstance(paragraph, ParagraphBlock)
+    assert paragraph.runs[0].text.count("d") == 30
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "$$\\int_0^1 x\\,dx$$",
+        "$$\n\\int_0^1 x\\,dx\n$$",
+        "\\[\\int_0^1 x\\,dx\\]",
+        "\\[\n\\int_0^1 x\\,dx\n\\]",
+        "\\(\\int_0^1 x\\,dx\\)",
+    ],
+)
+def test_a_formula_on_its_own_line_is_a_formula_however_it_was_delimited(text: str) -> None:
+    """Markdown read a formula's own `\\,` as an escaped comma, and `\\(` as a bracket."""
+    assert document_from(text, []).blocks == (MathBlock(tex="\\int_0^1 x\\,dx"),)
+
+
+def test_a_formula_in_a_sentence_and_in_a_cell_keeps_its_tex() -> None:
+    [paragraph, table] = document_from(
+        "So $$a_1 * b * c$$ and \\(x\\) hold.\n\n| f |\n|---|\n| $$\\{1\\}$$ |", []
+    ).blocks
+
+    assert paragraph == ParagraphBlock(
+        runs=(
+            Run(text="So "),
+            Run(text="a_1 * b * c", math=True),
+            Run(text=" and "),
+            Run(text="x", math=True),
+            Run(text=" hold."),
+        )
+    )
+    assert isinstance(table, TableBlock)
+    assert table.rows[1] == ((Run(text="\\{1\\}", math=True),),)
+
+
+@pytest.mark.parametrize(
+    ("text", "shown"),
+    [
+        ("It costs $5 and $10.", "It costs $5 and $10."),
+        ("As said \\[see note\\] and \\(2\\).", "As said [see note] and (2)."),
+        ("Write `\\(x^2\\)` or `$$x$$`.", "Write \\(x^2\\) or $$x$$."),
+        ("Unfinished $$x^2", "Unfinished $$x^2"),
+    ],
+)
+def test_what_is_not_a_formula_stays_words(text: str, shown: str) -> None:
+    [paragraph] = document_from(text, []).blocks
+
+    assert isinstance(paragraph, ParagraphBlock)
+    assert not any(run.math for run in paragraph.runs)
+    assert "".join(run.text for run in paragraph.runs) == shown
 
 
 def test_a_line_break_inside_a_paragraph_reads_as_a_space() -> None:
@@ -541,7 +652,8 @@ def test_writer_accepts_every_part_of_an_answer_unchanged() -> None:
     text = (
         '# Findings\n\nMitosis "separates the chromosomes" [1, p. 41], with **bold**, '
         "*leaning* and [a link](https://example.com).\n\n- one\n- two\n\n3. three\n\n"
-        "```mermaid\ngraph TD; A-->B\n```"
+        "```mermaid\ngraph TD; A-->B\n```\n\n| a | b |\n|---|---|\n| $$x$$ | |\n\n$$y$$\n\n"
+        "```\nz\n```"
     )
     content = document_from(text, [VERIFIED])
     assert {block.type for block in content.blocks} == {
@@ -550,22 +662,25 @@ def test_writer_accepts_every_part_of_an_answer_unchanged() -> None:
         "bullet_list",
         "numbered_list",
         "diagram",
+        "table",
+        "math",
+        "code",
     }
 
     assert _accepted(content) == content
 
 
-def test_a_document_keeps_a_diagram_that_does_not_parse_as_its_text() -> None:
+def test_a_document_keeps_a_diagram_that_does_not_parse_as_its_source() -> None:
     """Writer refuses a write holding an invalid diagram, and an answer the student wants to keep
-    must not be refused for one: the conversation showed its text, and so does the document."""
+    must not be refused for one: the conversation showed its source, and so does the document."""
     text = "Before\n\n```mermaid\nnonsense\n```\n\n```mermaid\ngraph TD; A-->B\n```\n\nAfter"
 
     content = _accepted(document_from(text, ()))
 
     assert [block.type for block in content.blocks] == [
         "paragraph",
-        "paragraph",
+        "code",
         "diagram",
         "paragraph",
     ]
-    assert _lines(content)[1] == "nonsense"
+    assert content.blocks[1] == CodeBlock(language="mermaid", text="nonsense")

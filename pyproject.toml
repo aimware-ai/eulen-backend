@@ -220,6 +220,15 @@ dependencies = [
     # hand-written splitter, for the reason every other parser here is adopted (§8.3).
     # Licence: MIT (§28's standing check).
     "markdown-it-py>=4.0",
+    # The `$$…$$` formulas an answer writes, read by `markdown-it-py`'s own plugin package rather
+    # than by a pattern over the text: a formula inside code is code, and Markdown's escapes must
+    # not eat a formula's backslashes. Licence: MIT (§28's standing check).
+    "mdit-py-plugins>=0.6",
+    # A formula in a PDF or DOCX export (§16.4). `ziamath` sets TeX as SVG in pure Python, with the
+    # maths font it carries, so an export needs no TeX installation and no browser. Licences: MIT,
+    # as is the `latex2mathml` it reads TeX with (§28's standing check); its bundled STIX Two Math
+    # font is SIL OFL 1.1.
+    "ziamath>=0.13",
     # Reference-manager import (§16.1, §32.53, Phase 11). `rispy` reads a `.ris` export
     # (EndNote, and any vendor's RIS interchange); BibTeX import for `.bib` uses
     # `bibtexparser`. Both are read-only here — export back to BibTeX/RIS is hand-written
