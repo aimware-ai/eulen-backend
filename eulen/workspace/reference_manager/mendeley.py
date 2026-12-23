@@ -15,7 +15,15 @@ from urllib.parse import urlencode
 import httpx2
 
 from eulen.services.backoff import retry_after_delay
-from eulen.workspace.reference_manager.entries import UNTITLED, Author, ImportedEntry
+from eulen.workspace.reference_manager.entries import (
+    UNTITLED,
+    Author,
+    ImportedEntry,
+    iso_date,
+    page_range,
+    stated,
+    whole_date,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -264,20 +272,17 @@ def _next_marker(link_header: str) -> str | None:
     return None
 
 
-def _from_mendeley_document(document: dict[str, object]) -> ImportedEntry:
-    authors_field = document.get("authors")
-    authors = (
-        tuple(
-            Author(
-                given=str(author.get("first_name", "")),
-                family=str(author.get("last_name", "")),
-            )
-            for author in authors_field
-            if isinstance(author, dict)
-        )
-        if isinstance(authors_field, list)
-        else ()
+def _people(value: object) -> tuple[Author, ...]:
+    if not isinstance(value, list):
+        return ()
+    return tuple(
+        Author(given=str(person.get("first_name", "")), family=str(person.get("last_name", "")))
+        for person in value
+        if isinstance(person, dict)
     )
+
+
+def _from_mendeley_document(document: dict[str, object]) -> ImportedEntry:
     identifiers = document.get("identifiers")
     doi = None
     if isinstance(identifiers, dict):
@@ -288,12 +293,23 @@ def _from_mendeley_document(document: dict[str, object]) -> ImportedEntry:
     url = str(websites[0]) if isinstance(websites, list) and websites else None
     return ImportedEntry(
         title=str(document.get("title") or UNTITLED),
-        authors=authors,
+        authors=_people(document.get("authors")),
         year=year,
         doi=str(doi) if doi else None,
         venue=str(document.get("source")) if document.get("source") else None,
         url=url,
         abstract=str(document["abstract"]) if document.get("abstract") else None,
+        volume=stated(document.get("volume")),
+        issue=stated(document.get("issue")),
+        pages=page_range(document.get("pages")),
+        publisher=stated(document.get("publisher")),
+        place=stated(document.get("city")),
+        edition=stated(document.get("edition")),
+        editors=_people(document.get("editors")),
+        published_on=iso_date(
+            "-".join(str(document.get(part) or 0) for part in ("year", "month", "day"))
+        ),
+        accessed_on=whole_date(document.get("accessed")),
         item_type=str(document.get("type") or "") or None,
         vendor_item_id=str(document.get("id")) if document.get("id") else None,
         raw=document,

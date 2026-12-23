@@ -19,7 +19,7 @@ from typing import Any, Final
 
 import httpx2
 from arq.worker import Retry
-from sqlalchemy import and_, or_, select, text
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import DEFAULT_LANGUAGE, Language, User
@@ -749,21 +749,6 @@ async def _finish_file_import(
         row.skipped = total.skipped_duplicates
 
 
-async def _one_import_at_a_time(session: AsyncSession, owner_id: uuid.UUID) -> None:
-    """Make a student's imports take turns, until this transaction ends.
-
-    Deduplication reads what is already there and then writes, so two imports for one student
-    that overlap — the sync a connection starts and one the student asks for, or a retry that
-    started while the first attempt was still working — each find nothing and each write the same
-    references. A transaction-scoped advisory lock keyed on the student orders them: the second
-    waits, then finds the first's rows and skips them. Other students are not delayed.
-    """
-    await session.execute(
-        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-        {"key": f"reference-import:{owner_id}"},
-    )
-
-
 def _summary(result: reference_service.ImportResult) -> str:
     return f"imported={result.imported} skipped={result.skipped_duplicates}"
 
@@ -839,7 +824,7 @@ async def _write_entries(
                 "Reference import written without indexing: the account has not verified its email"
             )
         async with jobs.database.session() as session:
-            await _one_import_at_a_time(session, owner_id)
+            await reference_service.one_import_at_a_time(session, owner_id)
             result = await reference_service.import_entries(
                 session,
                 owner_user_id=owner_id,
@@ -860,7 +845,7 @@ async def _write_entries(
             jobs.indexer.charging(subscription) as indexing,
             jobs.database.session() as session,
         ):
-            await _one_import_at_a_time(session, owner_id)
+            await reference_service.one_import_at_a_time(session, owner_id)
             result = await reference_service.import_entries(
                 session,
                 owner_user_id=owner_id,

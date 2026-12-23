@@ -16,7 +16,9 @@ every chat turn of a person with a role. Guidance is 50 to 95 tokens on the turn
 A course's outline is at most `COURSE_CHARACTERS` characters, about 350 tokens, on turns about
 that course alone. The marking scale is about 40 tokens (a letter scale about 130), on turns
 about marks alone. Exam dates are about 25 tokens each and 25 of framing, at most `MAX_EXAMS_TOLD`
-of them, so at most about 150; none for a person who saved none.
+of them, so at most about 150; what the person said an exam covers adds at most
+`_COVERS_CHARACTERS` characters to it, about 40 tokens (60 in Arabic); none for a person who saved
+none.
 
 **KV cache effect:** none of it is in region A or in front of the history. The stance and the
 studies change only when the profile does; the rest is chosen for the message.
@@ -327,10 +329,12 @@ _LIST_CHARACTERS: Final = 520
 def course_lines(course: CourseContext, role: Role | None, *, arabic: bool) -> tuple[str, ...]:
     """The course this conversation is about, and what its university publishes of it.
 
-    What is said follows the role. Both need what it covers and how it is assessed; a student
-    also what it builds on, which is where a gap usually is, and a lecturer what it must teach,
-    which is what an exam has to test. Its reading list stays out: it is on the course's page,
-    and a title the model has not read invites claims about it.
+    What is said follows the role. Both need what it covers, how it is assessed and what its
+    students must be able to do by the end, which is what an exam tests and what an explanation is
+    held to; a student also what it builds on, which is where a gap usually is. A student's
+    objectives come last, so where the lines are cut short it is they that go. Its reading list
+    stays out: it is on the course's page, and a title the model has not read invites claims about
+    it.
     """
     lines = [f"This conversation is about the course {course.label}."]
     outline = course.outline or Outline()
@@ -351,6 +355,8 @@ def course_lines(course: CourseContext, role: Role | None, *, arabic: bool) -> t
     if outline.assessment:
         parts = _joined([f"{part.name} {_number(part.percent)}%" for part in outline.assessment])
         lines.append(f"One published syllabus assesses it by: {parts}. This term's may differ.")
+    if role is Role.STUDENT and outline.outcomes:
+        lines.append(f"By the end they should: {_joined(outline.outcomes)}.")
     kept: list[str] = []
     for line in lines:
         if kept and sum(map(len, kept)) + len(line) > COURSE_CHARACTERS:
@@ -361,6 +367,9 @@ def course_lines(course: CourseContext, role: Role | None, *, arabic: bool) -> t
 
 MAX_EXAMS_TOLD: Final = 5
 """How many exams one turn is told of, the soonest."""
+
+_COVERS_CHARACTERS: Final = 160
+"""How much of what an exam covers one line carries: a chapter list, not a syllabus."""
 
 _WEEKDAYS: Final = (
     "Monday",
@@ -413,9 +422,10 @@ def _exam(entry: exams.SavedExam, now: datetime, arabic: bool) -> str:
     left = exams.days_left(exam, now)
     when = {0: "today", 1: "tomorrow"}.get(left, f"in {left} days")
     at = f" at {exam.at_time:%H:%M}" if exam.at_time is not None else ""
+    covers = f", covering {_cut(exam.covers, _COVERS_CHARACTERS)}" if exam.covers else ""
     return (
         f'"{exam.title}"{f" in {course}" if course else ""}, {_WEEKDAYS[day.weekday()]} '
-        f"{day.day} {_MONTHS[day.month - 1]} {day.year}{at} ({when})"
+        f"{day.day} {_MONTHS[day.month - 1]} {day.year}{at} ({when}){covers}"
     )
 
 

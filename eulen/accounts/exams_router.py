@@ -18,11 +18,18 @@ from eulen.accounts.router import is_known_timezone
 router = APIRouter(prefix="/v1", tags=["exams"])
 
 MAX_TITLE: Final = 120
+MAX_COVERS: Final = 300
+"""Room for a chapter list. Every exam ahead is told to chat, so it stays short."""
 
 
 def _one_line(title: str) -> str:
     """A title is one line wherever it is shown, and wherever a model reads it."""
     return " ".join(title.split())
+
+
+def _said(covers: str) -> str | None:
+    """Left blank is not said."""
+    return _one_line(covers) or None
 
 
 def _wall_clock(at_time: time) -> time:
@@ -56,6 +63,9 @@ class ExamResponse(BaseModel):
     timezone: str
     """The IANA zone `on_date` and `at_time` are in."""
 
+    covers: str | None
+    """What it covers, in the person's own words, or null where they did not say."""
+
     days_left: int
     """Calendar days from today to the exam, in its own zone: `0` on its day, negative after."""
 
@@ -74,6 +84,9 @@ class ExamRequest(BaseModel):
     on_date: date
     at_time: Annotated[time, AfterValidator(_wall_clock)] | None = None
     timezone: Annotated[str, StringConstraints(max_length=64)]
+    covers: (
+        Annotated[str, StringConstraints(max_length=MAX_COVERS), AfterValidator(_said)] | None
+    ) = None
 
     def fields(self) -> exams.ExamFields:
         if not is_known_timezone(self.timezone):
@@ -84,6 +97,7 @@ class ExamRequest(BaseModel):
             on_date=self.on_date,
             at_time=self.at_time,
             timezone=self.timezone,
+            covers=self.covers,
         )
 
 
@@ -105,6 +119,7 @@ def response_of(entry: exams.SavedExam, now: datetime) -> ExamResponse:
         on_date=exam.on_date,
         at_time=exam.at_time,
         timezone=exam.timezone,
+        covers=exam.covers,
         days_left=exams.days_left(exam, now),
     )
 

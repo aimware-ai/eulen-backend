@@ -35,6 +35,7 @@ from eulen.accounts.subscriptions import Subscription
 from eulen.data.locks import lock_content_address
 from eulen.data.objects import StoragePrefix, content_addressed_key
 from eulen.data.redis import BROKER_UNAVAILABLE
+from eulen.knowledge.external.works import LookupFailure, WorkLookupError
 from eulen.knowledge.ingestion.metering import one_page_hold
 from eulen.knowledge.ingestion.registry import by_mime
 from eulen.knowledge.ingestion.upload import IngestErrorReason
@@ -48,7 +49,9 @@ from eulen.workspace.reference_export import (
     render,
     stored_references,
 )
+from eulen.workspace.reference_fields import ReferenceFields, entry_of, fields_from_work
 from eulen.workspace.reference_manager import file_import
+from eulen.workspace.reference_manager import service as reference_service
 from eulen.workspace.runtime import runtime_of
 
 logger = logging.getLogger(__name__)
@@ -155,6 +158,8 @@ class ReferenceResponse(BaseModel):
     url: str | None
     item_type: str | None
     """The reference manager's own type name (`journalArticle`, `book`, ...)."""
+    fields: ReferenceFields
+    """Every field of the record, in the shape `PUT /v1/library/items/{id}/reference` takes."""
 
 
 class LibraryItemResponse(BaseModel):
@@ -236,6 +241,7 @@ def _response(
             doi=reference.doi,
             url=reference.url,
             item_type=reference.item_type,
+            fields=reference.fields,
         ),
         has_references=details.has_references,
         existing=existing,
@@ -886,6 +892,104 @@ class PinRequest(BaseModel):
     message_citation_id: uuid.UUID
     tags: tuple[Tag, ...] = Field(default=(), max_length=MAX_TAGS)
     note: Note | None = None
+
+
+class ReferenceLookupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    identifier: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2_000)
+    ]
+    """A DOI in any of the forms one is written in, or a web address."""
+
+
+class ReferenceLookupResponse(BaseModel):
+    """What was found, or why nothing was: one of the two is always null."""
+
+    model_config = ConfigDict(frozen=True)
+
+    reference: ReferenceFields | None
+    failure: LookupFailure | None
+
+
+@router.post("/references/lookup", summary="Look a reference up by its DOI or web address")
+async def look_up_reference(
+    request: Request, principal: PrincipalDep, body: ReferenceLookupRequest
+) -> ReferenceLookupResponse:
+    """What a DOI or a web address is, for the student to check. **Nothing is saved**: they add it
+    with `POST /v1/library/items/reference`, corrected or not. Looking up is free, and a lookup
+    that finds nothing is an answer with its reason, since the reference can still be typed in."""
+    try:
+        work = await runtime_of(request).works.find(body.identifier)
+    except WorkLookupError as error:
+        return ReferenceLookupResponse(reference=None, failure=error.reason)
+    return ReferenceLookupResponse(reference=fields_from_work(work), failure=None)
+
+
+@router.post(
+    "/library/items/reference", status_code=status.HTTP_201_CREATED, summary="Add a reference"
+)
+async def create_reference(
+    request: Request, response: Response, principal: PrincipalDep, body: ReferenceFields
+) -> LibraryItemResponse:
+    """Add a reference the student looked up or wrote: `201` for a new item; `200` with their own
+    item where they already have that work (`existing: true`, unchanged) or had removed it (then
+    put back). "Already" is the import's rule: the same DOI, or the same title and year."""
+    runtime = runtime_of(request)
+    entry = entry_of(body)
+    preprints = (
+        {body.doi: True}
+        if body.doi is not None
+        and (await runtime.preprints.resolve([f"doi:{body.doi}"])).get(f"doi:{body.doi}") is True
+        else {}
+    )
+
+    async def write(session: AsyncSession, indexing: Indexing | None) -> library.Saved:
+        await reference_service.one_import_at_a_time(session, principal.user_id)
+        saved = await reference_service.save_entry(
+            session,
+            owner_user_id=principal.user_id,
+            vendor=None,
+            entry=entry,
+            english_configuration=runtime.english_configuration,
+            arabic_configuration=runtime.arabic_configuration,
+            preprints=preprints,
+        )
+        if saved.item is None:
+            raise errors.not_found()
+        if saved.chunk is not None and indexing is not None:
+            await indexing.embed(session, [saved.chunk])
+        return library.Saved(item=saved.item, outcome=saved.outcome)
+
+    return await _save_passage_with(request, response, principal, write)
+
+
+@router.put("/library/items/{item_id}/reference", summary="Correct a reference's details")
+async def update_reference(
+    request: Request,
+    response: Response,
+    principal: PrincipalDep,
+    item_id: uuid.UUID,
+    body: ReferenceFields,
+) -> LibraryItemResponse:
+    """Replace a reference's fields with these; one left out is cleared. An imported reference
+    keeps the correction when its library is synced again. `not_found` for an item that is not a
+    reference."""
+    runtime = runtime_of(request)
+
+    async def write(session: AsyncSession, indexing: Indexing | None) -> library.Saved:
+        item = await reference_service.edit_entry(
+            session,
+            owner_user_id=principal.user_id,
+            item_id=item_id,
+            entry=entry_of(body),
+            english_configuration=runtime.english_configuration,
+            arabic_configuration=runtime.arabic_configuration,
+            indexing=indexing,
+        )
+        return library.Saved(item=item, outcome="restored")
+
+    return await _save_passage_with(request, response, principal, write)
 
 
 SaveWrite = Callable[[AsyncSession, Indexing | None], Awaitable[library.Saved]]

@@ -358,6 +358,10 @@ class Exam(Base, UserScopedMixin):
     """When it starts, or null where the person gave no time."""
 
     timezone: Mapped[str] = mapped_column(Text(), nullable=False)
+    covers: Mapped[str | None] = mapped_column(Text(), default=None)
+    """What it covers, in the person's own words, or null where they did not say. The catalogue
+    knows a course's topics and never which of them an exam is on."""
+
     updated_at: Mapped[datetime] = mapped_column(nullable=False)
     """When it was last saved: what tells a calendar which copy of the event is newer."""
 

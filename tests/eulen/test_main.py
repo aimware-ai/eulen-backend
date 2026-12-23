@@ -160,6 +160,10 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         # The reader: a passage selected in the student's own file saved to the Library, and the
         # page they were last on in each of their files, on either door (§16.1).
         "/v1/library/items/passage",
+        # §32.137 — a reference looked up by its DOI or address, added, and corrected.
+        "/v1/references/lookup",
+        "/v1/library/items/reference",
+        "/v1/library/items/{item_id}/reference",
         "/v1/library/items/{item_id}/position",
         "/v1/attachments/{attachment_id}/position",
         # §16.1's bounds a client validates against before it asks: tags, notes, titles and
@@ -197,6 +201,9 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/card-reviews/due",
         "/v1/card-reviews/exam/{exam_id}",
         "/v1/card-reviews/missed",
+        # §32.138 — what a conversation showed the student does not know yet: found, and kept.
+        "/v1/threads/{thread_id}/missed/review",
+        "/v1/threads/{thread_id}/missed",
         "/v1/card-reviews",
         "/v1/exports",
         "/v1/exports/{export_id}",
