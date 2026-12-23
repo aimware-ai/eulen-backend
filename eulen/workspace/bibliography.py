@@ -19,8 +19,8 @@ thesis's degree, which no column holds and which decides between `@mastersthesis
 `@phdthesis` (`_thesis_degree`).
 
 **Two inputs, both defensible degradations of the same shape.** A `reference_import`
-Library item has a real `ReferenceImportRecord` behind it — full author/year/venue/DOI/abstract
-— and exports as a complete entry. Every other kind (`upload`, `pinned_passage`,
+Library item has a real `ReferenceImportRecord` behind it — full author/year/venue/volume/issue/
+pages/DOI/abstract — and exports as a complete entry. Every other kind (`upload`, `pinned_passage`,
 `bookmark`) exports as a minimal `@misc`/`GEN` entry carrying only a title, because
 that is honestly all Eulen knows about it — no author or year is fabricated to fill a
 field a citation manager would otherwise expect.
@@ -54,6 +54,11 @@ class Citable:
     doi: str | None = None
     url: str | None = None
     abstract: str | None = None
+    volume: str | None = None
+    issue: str | None = None
+    pages: str | None = None
+    """One page or a range written with a single hyphen (`entries.page_range`)."""
+    publisher: str | None = None
     item_type: str = "misc"
     """A canonical `ItemType` value (`entries.canonical_type`), whatever the vendor called it."""
 
@@ -128,6 +133,9 @@ again — `\textbackslash{}`'s own braces are the reason a `str.replace` chain w
 here.
 """
 
+_PAGE_SPAN: Final = re.compile(r"([^\W_]*\d[^\W_]*)-([^\W_]*\d[^\W_]*)")
+"""A first and a last page: a number on both sides, which `A-12` does not have."""
+
 _KEY_SAFE_PATTERN = re.compile(r"[^A-Za-z0-9]+")
 
 
@@ -150,6 +158,10 @@ def citable_from(item: LibraryItem, record: ReferenceImportRecord | None) -> Cit
             doi=record.doi,
             url=record.url,
             abstract=record.abstract,
+            volume=record.volume,
+            issue=record.issue,
+            pages=record.pages,
+            publisher=record.publisher,
             item_type=item_type.value,
             degree=degree,
             degree_level=level,
@@ -223,6 +235,15 @@ def to_bibtex(citable: Citable) -> str:
         fields.append(("year", str(citable.year)))
     if citable.venue:
         fields.append((_BIBTEX_VENUE_FIELD.get(entry_type, "howpublished"), citable.venue))
+    if citable.volume:
+        fields.append(("volume", citable.volume))
+    if citable.issue:
+        fields.append(("number", citable.issue))
+    if citable.pages:
+        # BibTeX sets a range with an en dash, which it writes as two hyphens.
+        fields.append(("pages", _PAGE_SPAN.sub(r"\1--\2", citable.pages)))
+    if publisher := _other_publisher(citable):
+        fields.append(("publisher", publisher))
     if citable.abstract:
         fields.append(("abstract", citable.abstract))
     if citable.doi:
@@ -231,6 +252,11 @@ def to_bibtex(citable: Citable) -> str:
         fields.append(("url", citable.url))
     body = ",\n".join(f"  {name} = {{{_escape(value)}}}" for name, value in fields)
     return f"@{entry_type}{{{citable.key},\n{body}\n}}\n"
+
+
+def _other_publisher(citable: Citable) -> str | None:
+    """The publisher, where the venue is not already that same body."""
+    return None if citable.publisher == citable.venue else citable.publisher
 
 
 def _escape(value: str) -> str:
@@ -259,6 +285,19 @@ def to_ris(citable: Citable) -> str:
         lines.append(f"PY  - {citable.year}")
     if citable.venue:
         lines.append(f"{_RIS_VENUE_TAG.get(ris_type, 'T2')}  - {_single_line(citable.venue)}")
+    if citable.volume:
+        lines.append(f"VL  - {_single_line(citable.volume)}")
+    if citable.issue:
+        lines.append(f"IS  - {_single_line(citable.issue)}")
+    if citable.pages:
+        pages = _single_line(citable.pages)
+        # Only a plain range has an end: `1-3, 7-9` and the single page `A-12` are kept whole.
+        if span := _PAGE_SPAN.fullmatch(pages):
+            lines.extend((f"SP  - {span[1]}", f"EP  - {span[2]}"))
+        else:
+            lines.append(f"SP  - {pages}")
+    if publisher := _other_publisher(citable):
+        lines.append(f"PB  - {_single_line(publisher)}")
     if ris_type == "THES" and citable.degree:
         # `M3`, RIS's type of work, is where a thesis's degree goes.
         lines.append(f"M3  - {_single_line(citable.degree)}")

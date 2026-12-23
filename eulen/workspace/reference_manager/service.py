@@ -277,6 +277,10 @@ async def import_entries(
             venue=entry.venue,
             url=entry.url,
             abstract=entry.abstract,
+            volume=entry.volume,
+            issue=entry.issue,
+            pages=entry.pages,
+            publisher=entry.publisher,
             item_type=entry.item_type,
             raw_metadata=entry.raw,
         )

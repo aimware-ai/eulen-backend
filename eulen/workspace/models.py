@@ -377,6 +377,12 @@ class ReferenceImportRecord(Base, UserScopedMixin):
     """The record's abstract, where the vendor supplied one. Carried to BibTeX/RIS export and
     into the item's metadata chunk, so an imported paper is retrievable by what it is about
     (§16.1, §16.4)."""
+    volume: Mapped[str | None] = mapped_column(default=None)
+    issue: Mapped[str | None] = mapped_column(default=None)
+    pages: Mapped[str | None] = mapped_column(default=None)
+    """One page or a range written with a single hyphen (`entries.page_range`)."""
+    publisher: Mapped[str | None] = mapped_column(default=None)
+    """Who published it, where the source says so apart from `venue`."""
     item_type: Mapped[str | None] = mapped_column(default=None)
     """The vendor's own item-type string (`journalArticle`, `book`, ...), kept as text
     rather than an enum for the reason `corpus_documents.parse_engine` is: three vendors

@@ -6,8 +6,14 @@ from __future__ import annotations
 
 import uuid
 
+import pytest
+
 from eulen.workspace import bibliography
 from eulen.workspace.models import LibraryItem, LibraryItemKind, ReferenceImportRecord
+from eulen.workspace.reference_manager import file_import
+from eulen.workspace.reference_manager.entries import ImportedEntry, page_range
+from eulen.workspace.reference_manager.mendeley import _from_mendeley_document
+from eulen.workspace.reference_manager.zotero import _from_zotero_item
 
 
 def _library_item(**overrides: object) -> LibraryItem:
@@ -203,3 +209,120 @@ def test_a_thesis_degree_is_exported_to_ris() -> None:
 
     assert "TY  - THES" in ris
     assert "M3  - Master's Thesis" in ris
+
+
+_RIS = b"""TY  - JOUR
+TI  - How the mind hurts and heals the body
+JO  - American Psychologist
+VL  - 59
+IS  - 1
+SP  - 29
+EP  - 40
+PB  - APA
+ER  -
+"""
+_BIBTEX = b"""@article{ray,
+  title = {How the mind hurts and heals the body},
+  journal = {American Psychologist},
+  volume = {59}, number = {1}, pages = {29--40}, publisher = {APA}
+}
+"""
+_ENDNOTE = b"""<xml><records><record><ref-type name="Journal Article">17</ref-type>
+<titles><title>How the mind hurts and heals the body</title>
+<secondary-title>American Psychologist</secondary-title></titles>
+<pages><style>29-40</style></pages><volume>59</volume><number>1</number>
+<publisher>APA</publisher></record></records></xml>
+"""
+_FIELDS = {"volume": "59", "issue": "1", "pages": "29\N{EN DASH}40", "publisher": "APA"}
+
+
+def _imported(source: str) -> ImportedEntry:
+    match source:
+        case "ris":
+            return file_import.parse_ris(_RIS)[0]
+        case "bibtex":
+            return file_import.parse_bibtex(_BIBTEX)[0]
+        case "endnote":
+            return file_import.parse_endnote_xml(_ENDNOTE)[0]
+        case "zotero":
+            return _from_zotero_item(
+                {
+                    "data": {
+                        "itemType": "journalArticle",
+                        "title": "How the mind hurts and heals the body",
+                        "publicationTitle": "American Psychologist",
+                        **_FIELDS,
+                    }
+                }
+            )
+        case _:
+            return _from_mendeley_document(
+                {
+                    "type": "journal",
+                    "title": "How the mind hurts and heals the body",
+                    "source": "American Psychologist",
+                    **_FIELDS,
+                }
+            )
+
+
+@pytest.mark.parametrize("source", ["ris", "bibtex", "endnote", "zotero", "mendeley"])
+def test_volume_issue_and_pages_survive_import_and_export(source: str) -> None:
+    """The defect: every source supplied them, and no exported file held them."""
+    entry = _imported(source)
+    citable = bibliography.citable_from(
+        _library_item(kind=LibraryItemKind.REFERENCE_IMPORT),
+        _record(
+            item_type=entry.item_type,
+            title=entry.title,
+            venue=entry.venue,
+            volume=entry.volume,
+            issue=entry.issue,
+            pages=entry.pages,
+            publisher=entry.publisher,
+        ),
+    )
+    bibtex, ris = bibliography.to_bibtex(citable), bibliography.to_ris(citable)
+
+    for line in ("volume = {59}", "number = {1}", "pages = {29--40}", "publisher = {APA}"):
+        assert line in bibtex
+    for line in ("VL  - 59", "IS  - 1", "SP  - 29", "EP  - 40", "PB  - APA"):
+        assert line in ris.splitlines()
+    for back in (
+        file_import.parse_bibtex(bibtex.encode())[0],
+        file_import.parse_ris(ris.encode())[0],
+    ):
+        assert (back.volume, back.issue, back.pages, back.publisher) == ("59", "1", "29-40", "APA")
+
+
+def test_a_books_publisher_is_written_once() -> None:
+    citable = bibliography.citable_from(
+        _library_item(kind=LibraryItemKind.REFERENCE_IMPORT),
+        _record(publisher="University of Chicago Press"),
+    )
+
+    assert bibliography.to_bibtex(citable).count("University of Chicago Press") == 1
+    assert bibliography.to_ris(citable).count("University of Chicago Press") == 1
+
+
+@pytest.mark.parametrize("pages", ["A-12", "1-3, 7-9", "e1234"])
+def test_pages_that_are_not_one_range_are_kept_whole(pages: str) -> None:
+    citable = bibliography.citable_from(
+        _library_item(kind=LibraryItemKind.REFERENCE_IMPORT), _record(pages=pages)
+    )
+
+    assert f"SP  - {pages}" in bibliography.to_ris(citable).splitlines()
+    assert "EP  - " not in bibliography.to_ris(citable)
+
+
+def test_a_books_page_count_is_not_where_it_starts() -> None:
+    book = file_import.parse_ris(b"TY  - BOOK\nTI  - T\nSP  - 320\nER  - \n")[0]
+
+    assert book.pages is None
+
+
+@pytest.mark.parametrize(
+    ("written", "kept"), [("29 -- 40", "29-40"), ("  ", None), (None, None), (7, "7")]
+)
+def test_pages_are_kept_in_one_form(written: object, kept: str | None) -> None:
+    assert page_range(written) == kept

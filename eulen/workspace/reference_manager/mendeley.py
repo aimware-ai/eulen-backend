@@ -15,7 +15,13 @@ from urllib.parse import urlencode
 import httpx2
 
 from eulen.services.backoff import retry_after_delay
-from eulen.workspace.reference_manager.entries import UNTITLED, Author, ImportedEntry
+from eulen.workspace.reference_manager.entries import (
+    UNTITLED,
+    Author,
+    ImportedEntry,
+    page_range,
+    stated,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -294,6 +300,10 @@ def _from_mendeley_document(document: dict[str, object]) -> ImportedEntry:
         venue=str(document.get("source")) if document.get("source") else None,
         url=url,
         abstract=str(document["abstract"]) if document.get("abstract") else None,
+        volume=stated(document.get("volume")),
+        issue=stated(document.get("issue")),
+        pages=page_range(document.get("pages")),
+        publisher=stated(document.get("publisher")),
         item_type=str(document.get("type") or "") or None,
         vendor_item_id=str(document.get("id")) if document.get("id") else None,
         raw=document,

@@ -31,6 +31,8 @@ from eulen.workspace.reference_manager.entries import (
     UNTITLED,
     Author,
     ImportedEntry,
+    page_range,
+    stated,
     year_from_date,
 )
 
@@ -495,6 +497,10 @@ def _from_zotero_item(item: dict[str, object]) -> ImportedEntry:
         venue=venue,
         url=str(fields.get("url")) if fields.get("url") else None,
         abstract=str(fields["abstractNote"]) if fields.get("abstractNote") else None,
+        volume=stated(fields.get("volume")),
+        issue=stated(fields.get("issue")),
+        pages=page_range(fields.get("pages")),
+        publisher=stated(fields.get("publisher")),
         item_type=item_type or None,
         vendor_item_id=str(item.get("key")) if item.get("key") else None,
         raw=dict(fields),
