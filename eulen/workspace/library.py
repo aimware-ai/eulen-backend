@@ -59,6 +59,7 @@ from eulen.workspace.models import (
     ReadingPosition,
     ReferenceImportRecord,
 )
+from eulen.workspace.reference_fields import ReferenceFields, fields_of
 
 MAX_COURSES: Final = 20
 """How many courses one item can be filed under: more than any student takes at once, and few
@@ -1123,7 +1124,8 @@ class Passage:
 
 @dataclass(frozen=True, slots=True)
 class Reference:
-    """An imported entry's bibliographic record, as the student's reference manager gave it."""
+    """A reference's bibliographic record: as the student's reference manager gave it, as a
+    registrant or a page did, or as they wrote or corrected it."""
 
     authors: tuple[str, ...]
     year: int | None
@@ -1131,6 +1133,8 @@ class Reference:
     doi: str | None
     url: str | None
     item_type: str | None
+    fields: ReferenceFields
+    """Every field of it, as the student may correct them."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1216,6 +1220,7 @@ async def details(session: AsyncSession, items: Sequence[LibraryItem]) -> dict[u
                 doi=record.doi,
                 url=record.url,
                 item_type=record.item_type,
+                fields=fields_of(record),
             )
 
     with_references: set[uuid.UUID] = set()

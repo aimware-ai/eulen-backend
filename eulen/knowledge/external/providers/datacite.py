@@ -131,6 +131,17 @@ class DataCiteProvider:
                 found[doi] = _types(record)
         return found
 
+    async def work(self, doi: str, *, timeout: float) -> dict[str, object] | None:
+        """DataCite's whole record of one work, or `None` where it holds none."""
+        payload = await get_json(
+            self._client,
+            NAME,
+            f"{DOIS_ENDPOINT}/{quote(doi, safe='')}",
+            timeout=timeout,
+            empty_when=_absent,
+        )
+        return _record(payload)
+
     async def _query(self, dois: Sequence[str], *, timeout: float) -> dict[str, DataCiteTypes]:
         """One batched ask: a page of the list route, read down to the type fields only."""
         if not dois:

@@ -54,6 +54,7 @@ from eulen.workspace.models import (
     LibraryIngestStatus,
     LibraryItem,
     LibraryItemKind,
+    ReferenceImportRecord,
 )
 from tests.conftest import (
     AMBIENT_ENVIRONMENT,
@@ -66,6 +67,8 @@ _CORPUS_DOCUMENTS = cast("Table", CorpusDocument.__table__)
 """The table, for the Core inserts that stage an old schema without asking for today's columns."""
 _LIBRARY_ITEMS = cast("Table", LibraryItem.__table__)
 """The same for `library_items`, which gained courses (0089, 0095) after those staged here."""
+_REFERENCE_IMPORT_RECORDS = cast("Table", ReferenceImportRecord.__table__)
+"""The same for `reference_import_records`, which gained a citation's details from 0096 on."""
 
 
 def _old_schema_user(connection: Connection) -> SimpleNamespace:
@@ -1386,7 +1389,7 @@ async def test_existing_preprints_are_flagged_by_the_migration_and_nothing_else_
     import json
 
     from eulen.knowledge.external.models import document_identity
-    from eulen.workspace.models import ReferenceImportRecord, ReferenceManagerVendor
+    from eulen.workspace.models import ReferenceManagerVendor
 
     engine = create_async_engine(unmigrated_url)
     now = datetime.now(UTC)
@@ -1417,16 +1420,17 @@ async def test_existing_preprints_are_flagged_by_the_migration_and_nothing_else_
                 ("imported arXiv paper", "10.48550/arxiv.2403.00001", True),
                 ("imported journal article", "10.1016/j.cell.2024.01.001", False),
             ):
-                record = ReferenceImportRecord(
-                    id=uuid.uuid4(),
-                    user_id=user.id,
-                    vendor=ReferenceManagerVendor.ZOTERO,
-                    doi=doi,
-                    normalised_title=label,
-                    title=label,
+                record_id = uuid.uuid4()
+                await session.execute(
+                    insert(_REFERENCE_IMPORT_RECORDS).values(
+                        id=record_id,
+                        user_id=user.id,
+                        vendor=ReferenceManagerVendor.ZOTERO,
+                        doi=doi,
+                        normalised_title=label,
+                        title=label,
+                    )
                 )
-                session.add(record)
-                await session.flush()
                 item_id = uuid.uuid4()
                 await session.execute(
                     insert(_LIBRARY_ITEMS).values(
@@ -1434,7 +1438,7 @@ async def test_existing_preprints_are_flagged_by_the_migration_and_nothing_else_
                         user_id=user.id,
                         kind=LibraryItemKind.REFERENCE_IMPORT,
                         title=label,
-                        source_record_id=record.id,
+                        source_record_id=record_id,
                     )
                 )
                 rows.append(paper(label, item_id, preprint=preprint))

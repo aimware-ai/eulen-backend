@@ -409,6 +409,44 @@ class TestMissed:
         assert [entry["card"]["id"] for entry in in_course["cards"]] == [kept]
         assert (len(one["cards"]), one["total"]) == (1, 2)
 
+    async def test_a_miss_comes_with_what_was_answered_and_how_often(
+        self, api: httpx2.AsyncClient, student: uuid.UUID
+    ) -> None:
+        made = await api.post(
+            "/v1/card-sets",
+            json={
+                "title": "Cells",
+                "kind": "quiz",
+                "cards": [
+                    {"kind": "short_answer", "prompt": "What divides?", "answer": "The cell"},
+                    {"kind": "flashcard", "prompt": "Mitosis?", "answer": "Division"},
+                ],
+            },
+            headers=AUTH,
+        )
+        assert made.status_code == status.HTTP_201_CREATED, made.text
+        typed, marked = [card["id"] for card in await _cards(api, made.json()["id"])]
+        for given in ("The atom", "The cell", "The nucleus"):
+            saved = await api.post(
+                "/v1/card-reviews",
+                json={
+                    "results": [
+                        {"card_id": typed, "answer": given},
+                        {"card_id": marked, "correct": False},
+                    ]
+                },
+                headers=AUTH,
+            )
+            assert saved.status_code == status.HTTP_201_CREATED, saved.text
+
+        missed = (await api.get("/v1/card-reviews/missed", headers=AUTH)).json()
+
+        assert {
+            entry["card"]["id"]: (entry["last_answer"], entry["times_missed"])
+            for entry in missed["cards"]
+        } == {typed: ("The nucleus", 2), marked: (None, 3)}
+        assert all(entry["answered_at"] for entry in missed["cards"])
+
     async def test_a_saved_review_is_returned_again_after_one_of_its_cards_was_removed(
         self, api: httpx2.AsyncClient, workspace: WorkspaceRuntime, student: uuid.UUID
     ) -> None:

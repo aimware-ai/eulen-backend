@@ -25,7 +25,7 @@ async def test_past_days_are_unchanged_and_the_rollback_keeps_what_the_older_rul
     engine = create_async_engine(unmigrated_url)
     try:
         async with engine.begin() as connection:
-            await connection.run_sync(_run, "0095")
+            await connection.run_sync(_run, "0099")
             user = await connection.run_sync(_old_schema_user)
             await connection.execute(
                 text(
@@ -56,7 +56,7 @@ async def test_past_days_are_unchanged_and_the_rollback_keeps_what_the_older_rul
                 {"one": uuid.uuid4(), "two": uuid.uuid4(), "user": user.id},
             )
         async with engine.begin() as connection:
-            await connection.run_sync(_run, "0095", downgrade=True)
+            await connection.run_sync(_run, "0099", downgrade=True)
             days = (
                 await connection.execute(
                     text("SELECT turns, cards_reviewed FROM daily_activity ORDER BY local_day")

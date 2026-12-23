@@ -1,7 +1,7 @@
 """Expand: pages read, and the study reminder (§32.142)
 
 Revision ID: 0102
-Revises: 0095
+Revises: 0099
 Created: 2026-12-23
 
 **`page_reads`** holds each page a student has read in one of their own files and when they last
@@ -13,8 +13,8 @@ nothing of how many were read, and days before this keep the rule they were coun
 every account until its owner chooses one; its partial index serves the sweep that sends them.
 **`notification_category` gains `study_reminder`**, the category it is sent as.
 
-**The parent is main's head when this was written.** 0096 to 0101 belong to branches not yet merged;
-whichever of them lands first, `down_revision` here becomes the head at that moment.
+**The parent is main's head when this was written.** 0100 and 0101 belong to a branch not yet
+merged; if it lands first, `down_revision` here becomes the head at that moment.
 
 **Expand-migrate-contract (§30.4).** A new table, columns the previous version neither reads nor
 writes, and an enum value it never raises.
@@ -36,7 +36,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "0102"
-down_revision: str | None = "0095"
+down_revision: str | None = "0099"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

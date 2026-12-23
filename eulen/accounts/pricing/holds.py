@@ -129,7 +129,7 @@ TURN_AUXILIARY_CALLS: Final = 3
 otherwise: the router before it, the memory judge and the title after it (§11.3, §9.5).
 Compaction runs at the student's level and is bounded with the answer."""
 
-TURN_SKILL_TOKENS: Final = 726
+TURN_SKILL_TOKENS: Final = 750
 """The most skill text one chat answer can read on top of what the student wrote (§15.6): the
 longest instruction of every category, as `services.skills.CHAT_WORST_CASE_TOKENS` counts it.
 

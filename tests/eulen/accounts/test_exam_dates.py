@@ -8,10 +8,14 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, date, datetime, time
 
+import pytest
 from icalendar import Calendar
+from pydantic import ValidationError
 
 from eulen.accounts import exams
-from eulen.accounts.models import Course, Exam
+from eulen.accounts.exams_router import MAX_COVERS, ExamRequest
+from eulen.accounts.models import Course, Exam, Role
+from eulen.inference.audience import exam_line
 
 AMMAN = "Asia/Amman"
 
@@ -65,6 +69,45 @@ def test_a_calendar_reads_back_the_day_or_the_instant_and_the_exams_own_id() -> 
     assert instant.decoded("dtstart") == datetime(2027, 1, 14, 6, tzinfo=UTC)
     assert str(instant["summary"]) == "Final, part 1"
     assert "dtend" not in instant
+
+
+def test_what_an_exam_covers_is_told_to_chat_and_to_the_calendar_only_where_said() -> None:
+    said, unsaid = _saved(), _saved("Final")
+    said.exam.covers = "Chapters 1 to 4, not 3"
+
+    told = exam_line(
+        (said, unsaid), Role.STUDENT, now=datetime(2027, 1, 10, 9, tzinfo=UTC), arabic=False
+    )
+    events = Calendar.from_ical(exams.to_ical((said, unsaid), arabic=False)).walk("VEVENT")
+
+    assert told is not None
+    assert (
+        '"Midterm", Thursday 14 January 2027 (in 4 days), covering Chapters 1 to 4, not 3;' in told
+    )
+    assert told.count("covering") == 1
+    assert [str(event.get("description", "")) for event in events] == ["Chapters 1 to 4, not 3", ""]
+
+
+def test_a_long_account_of_what_an_exam_covers_is_cut_for_chat() -> None:
+    entry = _saved()
+    entry.exam.covers = "chapter " * 37
+
+    told = exam_line((entry,), Role.STUDENT, now=datetime(2027, 1, 10, tzinfo=UTC), arabic=False)
+
+    assert told is not None
+    assert "…" in told
+    assert len(told) < 400
+
+
+def test_what_an_exam_covers_is_one_line_and_blank_is_unsaid() -> None:
+    def covers(text: str) -> str | None:
+        body = {"title": "Midterm", "on_date": "2027-01-14", "timezone": AMMAN, "covers": text}
+        return ExamRequest.model_validate(body).fields().covers
+
+    assert covers(" Chapters 1\n to 4 ") == "Chapters 1 to 4"
+    assert covers("  ") is None
+    with pytest.raises(ValidationError):
+        covers("x" * (MAX_COVERS + 1))
 
 
 def test_a_title_cannot_write_calendar_lines_and_arabic_survives_folding() -> None:
