@@ -14,6 +14,7 @@ from eulen.accounts import errors, exams
 from eulen.accounts.dependencies import PrincipalDep, runtime_of
 from eulen.accounts.models import Language
 from eulen.accounts.router import is_known_timezone
+from eulen.accounts.schemas import wall_clock
 
 router = APIRouter(prefix="/v1", tags=["exams"])
 
@@ -23,13 +24,6 @@ MAX_TITLE: Final = 120
 def _one_line(title: str) -> str:
     """A title is one line wherever it is shown, and wherever a model reads it."""
     return " ".join(title.split())
-
-
-def _wall_clock(at_time: time) -> time:
-    """To the minute, in the exam's own zone: `timezone` says which."""
-    if at_time.tzinfo is not None:
-        raise ValueError("`at_time` is a wall-clock time; `timezone` names its zone.")
-    return at_time.replace(second=0, microsecond=0)
 
 
 class ExamCourse(BaseModel):
@@ -72,7 +66,7 @@ class ExamRequest(BaseModel):
     ]
     course_id: uuid.UUID | None = None
     on_date: date
-    at_time: Annotated[time, AfterValidator(_wall_clock)] | None = None
+    at_time: Annotated[time, AfterValidator(wall_clock)] | None = None
     timezone: Annotated[str, StringConstraints(max_length=64)]
 
     def fields(self) -> exams.ExamFields:

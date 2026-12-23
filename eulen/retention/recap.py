@@ -33,8 +33,8 @@ section for a Plus student would be a heading with nothing honest under it.
 ## Model Experience
 
 **Model-visible text:** One trailing user message per generated recap, carrying the
-already-measured facts as a compact list (days studied, messages exchanged and study cards
-reviewed where there were any, streak length, up to
+already-measured facts as a compact list (days studied; messages exchanged, study cards
+reviewed and pages read, each where there were any; streak length, up to
 `MAX_COURSES` course names, up to `MAX_TOPICS` thread titles, up to `MAX_TASK_RESULTS`
 surfaced task results) plus a
 fixed instruction to phrase them in the student's language without adding anything. No
@@ -59,7 +59,6 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Final
@@ -76,6 +75,7 @@ from eulen.inference.client import InferenceRequest
 from eulen.inference.reasoning import ReasoningLevels, effort_for
 from eulen.inference.wire import Message as WireMessage
 from eulen.retention.streak import active_days, as_of, milestones_reached
+from eulen.services import pagination
 from eulen.services.labels import label
 from eulen.services.models import Recap
 
@@ -177,6 +177,10 @@ class Facts:
     """Cards answered in the week's saved reviews (§16.3), from the same roll as `turns`. A week
     can be studied on cards alone (§17.2), and then this is what there is to say of it."""
 
+    pages_read: int = 0
+    """Pages of their own files read on the week's days that had enough to count (§17.2, §32.142),
+    from the same roll. A week can be studied by reading alone, for `cards_reviewed`'s reason."""
+
     def as_json(self) -> dict[str, Any]:
         """The stored `facts` column — what the summary must be checkable against."""
         return {
@@ -190,6 +194,7 @@ class Facts:
             "milestones": list(self.milestones),
             "courses": list(self.courses),
             "cards_reviewed": self.cards_reviewed,
+            "pages_read": self.pages_read,
         }
 
 
@@ -250,6 +255,7 @@ async def collect(
         milestones=await milestones_reached(session, user_id, since=week_start, until=week_end),
         courses=courses,
         cards_reviewed=sum(day.cards_reviewed for day in days),
+        pages_read=sum(day.pages_read for day in days),
     )
 
 
@@ -396,6 +402,8 @@ def request_messages(facts: Facts, language: Language) -> tuple[WireMessage, ...
         lines.append(f"Messages exchanged: {facts.turns}")
     if facts.cards_reviewed:
         lines.append(f"Study cards reviewed: {facts.cards_reviewed}")
+    if facts.pages_read:
+        lines.append(f"Pages read: {facts.pages_read}")
     lines.append(f"Current streak: {facts.streak_days} days")
     if facts.courses:
         lines.append("Courses: " + "; ".join(facts.courses))
@@ -505,12 +513,33 @@ async def latest(session: AsyncSession, user_id: uuid.UUID) -> Recap | None:
     return found.scalars().first()
 
 
-async def listing(session: AsyncSession, user_id: uuid.UUID, *, limit: int = 12) -> Sequence[Recap]:
-    """A student's recaps, newest first."""
-    found = await session.execute(
-        select(Recap).where(Recap.user_id == user_id).order_by(Recap.week_start.desc()).limit(limit)
+async def listing(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    *,
+    limit: int,
+    cursor: pagination.Cursor | None = None,
+) -> pagination.Page[Recap]:
+    """A page of a student's recaps, the latest week first (§17.3, §32.142).
+
+    Keyset on the week alone, which is unique to a student; the platform's cursor carries it as
+    that day's first instant."""
+    statement = (
+        select(Recap)
+        .where(Recap.user_id == user_id)
+        .order_by(Recap.week_start.desc())
+        .limit(limit + 1)
     )
-    return found.scalars().all()
+    if cursor is not None:
+        statement = statement.where(Recap.week_start < cursor.at.astimezone(UTC).date())
+    found = await session.scalars(statement)
+    return pagination.paged(
+        found.all(),
+        limit,
+        lambda row: pagination.Cursor(
+            datetime.combine(row.week_start, time.min, tzinfo=UTC), row.id
+        ),
+    )
 
 
 __all__ = [

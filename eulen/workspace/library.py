@@ -55,6 +55,7 @@ from eulen.workspace.models import (
     LibraryIngestStatus,
     LibraryItem,
     LibraryItemKind,
+    PageRead,
     ReadingPosition,
     ReferenceImportRecord,
 )
@@ -400,7 +401,7 @@ async def erase_item(
     are nulled by the foreign key (the citation row and the student's own quotation survive —
     they are their content, not the source's), `message_citations` to the purged chunks go,
     chunks, chunk vectors, page vectors, page-address rows and the OCR checkpoint go, the
-    student's place in the file (`reading_positions`) goes, the document row goes, the
+    student's place in the file and the pages they read go, the document row goes, the
     bibliographic record backing a `reference_import` goes (so the entry can be imported again,
     §16.1), and the item row goes.
 
@@ -421,6 +422,7 @@ async def erase_item(
         orphaned.extend(await lifecycle.forget_pages(session, item.id))
         await lifecycle.purge(session, item.id)
         await session.execute(delete(ReadingPosition).where(ReadingPosition.document_id == item.id))
+        await session.execute(delete(PageRead).where(PageRead.document_id == item.id))
         await session.execute(delete(CorpusDocument).where(CorpusDocument.id == item.id))
     record_id = item.source_record_id
     upload_key = item.storage_key

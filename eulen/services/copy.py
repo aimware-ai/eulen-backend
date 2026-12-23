@@ -263,6 +263,45 @@ def _council(language: Language, _values: Mapping[str, object]) -> _Content:
     )
 
 
+# ------------------------------------------------------------- study reminder (§32.142) ---
+
+STUDY_REMINDER_SUBJECT: Final = LocalisedText(en="Time to study", ar="حان وقت الدراسة")
+STUDY_REMINDER: Final = LocalisedText(
+    en="This is the study time you asked me to remind you of.",
+    ar="هذا وقت الدراسة الذي طلبت مني تذكيرك به.",
+)
+STUDY_REMINDER_CARDS: Final = CountedText(
+    en={
+        "one": "You have {cards} card due for review.",
+        "other": "You have {cards} cards due for review.",
+    },
+    ar={
+        "one": "لديك بطاقة واحدة حان وقت مراجعتها.",
+        "two": "لديك بطاقتان حان وقت مراجعتهما.",
+        "few": "لديك {cards} بطاقات حان وقت مراجعتها.",
+        "many": "لديك {cards} بطاقة حان وقت مراجعتها.",
+        "other": "لديك {cards} بطاقة حان وقت مراجعتها.",
+    },
+)
+"""The reminder a student set for themselves: that it is their time, and what is waiting if anything
+is. It mentions no streak and nothing to lose; they asked for a time, not for pressure."""
+
+
+def _reminder(language: Language, values: Mapping[str, object]) -> _Content:
+    cards = cast(int, values["cards_due"])
+    paragraphs = [Sentence(STUDY_REMINDER.resolve(language))]
+    if cards:
+        authored = STUDY_REMINDER_CARDS.select(language, cards)
+        # The Arabic singular and dual are the noun itself and carry no digit.
+        named = {"cards": count_text(cards, language)} if "{cards}" in authored else {}
+        paragraphs.append(Sentence(authored, named))
+    return _Content(
+        subject=STUDY_REMINDER_SUBJECT.resolve(language),
+        heading=Sentence(STUDY_REMINDER_SUBJECT.resolve(language)),
+        paragraphs=tuple(paragraphs),
+    )
+
+
 # --------------------------------------------------------------- weekly recap (§17.3) ---
 
 WEEKLY_RECAP_SUBJECT: Final = LocalisedText(en="Your week, summed up", ar="ملخّص أسبوعك")
@@ -437,6 +476,7 @@ CATEGORY_NAMES: Final[Mapping[NotificationCategory, LocalisedText]] = {
     NotificationCategory.AGENT_TASK_RESULT: LocalisedText(en="Task results", ar="نتائج المهام"),
     NotificationCategory.COUNCIL_READY: LocalisedText(en="Council sessions", ar="جلسات المجلس"),
     NotificationCategory.WEEKLY_RECAP: LocalisedText(en="Weekly recap", ar="الملخّص الأسبوعي"),
+    NotificationCategory.STUDY_REMINDER: LocalisedText(en="Study reminder", ar="تذكير الدراسة"),
     NotificationCategory.USAGE_WINDOW: LocalisedText(en="Usage window", ar="رصيد الاستخدام"),
     NotificationCategory.BILLING: LocalisedText(en="Billing", ar="الفوترة"),
 }
@@ -479,6 +519,13 @@ FOOTERS: Final[Mapping[NotificationCategory, LocalisedText]] = {
             "notification settings."
         ),
         ar="وصلتك هذه الرسالة لأن رسائل الملخّص الأسبوعي مفعّلة في إعدادات الإشعارات في Eulen.",
+    ),
+    NotificationCategory.STUDY_REMINDER: LocalisedText(
+        en=(
+            "You're getting this email because email for Study reminder is on in Eulen's "
+            "notification settings."
+        ),
+        ar="وصلتك هذه الرسالة لأن رسائل تذكير الدراسة مفعّلة في إعدادات الإشعارات في Eulen.",
     ),
     NotificationCategory.USAGE_WINDOW: LocalisedText(
         en=(
@@ -603,6 +650,7 @@ _WRITERS: Final[Mapping[NotificationCategory, _Writer]] = {
     NotificationCategory.AGENT_TASK_RESULT: _task,
     NotificationCategory.COUNCIL_READY: _council,
     NotificationCategory.WEEKLY_RECAP: _recap,
+    NotificationCategory.STUDY_REMINDER: _reminder,
     NotificationCategory.USAGE_WINDOW: _usage,
     NotificationCategory.BILLING: _billing,
 }
@@ -672,6 +720,9 @@ __all__ = [
     "SEAT_ENDING_SUBJECT",
     "STREAK_HEADING",
     "STREAK_MILESTONE",
+    "STUDY_REMINDER",
+    "STUDY_REMINDER_CARDS",
+    "STUDY_REMINDER_SUBJECT",
     "TURN_OFF_THESE_EMAILS",
     "USAGE_APPROACHING",
     "USAGE_REFILLED",

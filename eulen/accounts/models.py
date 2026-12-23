@@ -428,6 +428,13 @@ class User(Base):
             "AND role IS NOT NULL AND role IN ('student', 'lecturer'))",
             name="unlisted_university_alone",
         ),
+        # The study-reminder sweep's own reads: the zones asked for, and the times in one (§32.142).
+        Index(
+            "ix_users_timezone_study_reminder_time",
+            "timezone",
+            "study_reminder_time",
+            postgresql_where=text("study_reminder_time IS NOT NULL"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -611,6 +618,14 @@ class User(Base):
     column exists. Not null: the setting is either on or following the device, and there is no
     third state for a null to mean. No tier gate: it changes nothing about what a plan includes.
     """
+
+    study_reminder_time: Mapped[time | None] = mapped_column(default=None)
+    """The time of day the student asked to be reminded to study, on the clock of `timezone`; null
+    where they asked for none (founder decision, 2026-12-23, §32.142).
+
+    **Null until they choose one**: nobody is reminded who did not ask. A wall-clock time, not an
+    instant, so it stays 18:00 when the clocks change and moves with the student when their zone
+    does. No tier gate: it is a time of theirs, not a thing a plan includes."""
 
     auto_resume: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), nullable=False)
     """Whether work the student's usage window could not hold waits and continues by itself when

@@ -261,7 +261,7 @@ def _build_lifespan(
         )
 
         # §17.4's deliverer, built before the agent runtime because Council and agent
-        # tasks raise two of its six categories (§17.4) and both need durable rows rather
+        # tasks raise two of its categories (§17.4) and both need durable rows rather
         # than stream events a closed laptop deletes.
         notifier = build_notifier(
             database,

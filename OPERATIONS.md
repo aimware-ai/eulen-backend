@@ -633,6 +633,7 @@ to a job that exhausted its retries comes back on the next restart.
 | `snapshot_health` | 15m | Immediately | §25.3's metrics + §23.2's health event |
 | `roll_usage_windows` | 1h | Immediately | §4.5's usage rollups + §23.2's window summary |
 | `generate_weekly_recaps` | Weekly | Next Monday 00:00 UTC | §17.3's recap sweep |
+| `send_study_reminders` | 5m | At the next five-minute mark | §32.142: reminds each student at the time they chose, on a day they have not studied yet; a sweep missed for more than 15 minutes sends nothing late |
 | `sweep_stalled_turns` | 1m | Immediately | §7.9's repair: closes, free, a turn whose worker went silent or never came, and starts what waited behind it |
 | `sweep_exports` | 5m | In 5m | §16.4's recovery: redispatches an export left `pending` (never dispatched — no queue, a broker outage) past 2 minutes or `processing` (its worker died) past 20, fails one that has killed its worker 5 times with a reason, and marks a `ready` export past its `expires_at` as `expired` and removes its file. Logs `exports_redispatched` / `exports_failed` / `exports_expired`. Rows are kept; only the file goes |
 | `sweep_reference_connections` | 6h | In 6h | §16.1/§4.6: removes (and, for Zotero, revokes at the vendor) the reference-manager connections of accounts that have been deleted — the account-deletion hook does this at the time; this catches accounts deleted before it existed and deletions whose hook failed |

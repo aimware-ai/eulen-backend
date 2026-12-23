@@ -72,6 +72,7 @@ from eulen.chat.models import (
     TurnRequestKind,
     TurnRequestMode,
     TurnRequestStatus,
+    was_answered,
 )
 from eulen.chat.runtime import ChatRuntime
 from eulen.chat.schemas import Refusal, TurnRequestResponse, TurnsSnapshot
@@ -1372,7 +1373,11 @@ async def conclude(runtime: ChatRuntime, generation_id: uuid.UUID, *, advance: b
             await session.flush()
         generation = await session.get(Generation, generation_id)
         assistant = await session.get(Message, generation.message_id) if generation else None
-        if generation is not None and assistant is not None and _answered(generation, assistant):
+        if (
+            generation is not None
+            and assistant is not None
+            and was_answered(generation.status, assistant.content)
+        ):
             follow_up = [
                 ("extract_memory", str(assistant.parent_message_id)),
                 ("maintain_work_record", str(assistant.id)),
@@ -1397,12 +1402,6 @@ async def conclude(runtime: ChatRuntime, generation_id: uuid.UUID, *, advance: b
         await _close_failed(runtime, started.generation_id, errors.ErrorCode.PROVIDER_UNAVAILABLE)
         await conclude(runtime, started.generation_id, advance=False)
     await publish_turns(runtime.database, runtime.activity, thread_id)
-
-
-def _answered(generation: Generation, assistant: Message) -> bool:
-    if generation.status in ANSWERED:
-        return True
-    return generation.status is GenerationStatus.CANCELLED and bool(assistant.content)
 
 
 async def _follow_up(runtime: ChatRuntime, jobs: list[tuple[str, str]]) -> None:

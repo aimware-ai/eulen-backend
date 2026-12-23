@@ -28,6 +28,7 @@ from eulen.workspace.models import (
     DocumentRevision,
     Export,
     LibraryItem,
+    PageRead,
     ReadingPosition,
     ReferenceFileImport,
     ReferenceImportRecord,
@@ -56,6 +57,8 @@ class WorkspaceAccountRows:
             "reading_positions": select(ReadingPosition).where(
                 ReadingPosition.user_id == subject_user_id
             ),
+            # Every page of them it has read, and when it last did (§32.142).
+            "page_reads": select(PageRead).where(PageRead.user_id == subject_user_id),
             "reference_import_records": select(ReferenceImportRecord).where(
                 ReferenceImportRecord.user_id == subject_user_id
             ),

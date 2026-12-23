@@ -18,6 +18,7 @@ nor a second notification for the same seven days.
 from __future__ import annotations
 
 import uuid
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -533,6 +534,37 @@ def test_a_week_studied_on_cards_alone_says_so_and_mentions_no_messages() -> Non
     assert "Study cards reviewed: 48" in message.content
     assert "Messages exchanged" not in message.content
     assert facts.as_json()["cards_reviewed"] == 48
+
+
+async def test_a_week_studied_by_reading_alone_says_how_many_pages(session: AsyncSession) -> None:
+    """§32.142: the week's pages come from the roll and are named to the phrasing call, and a week
+    without any says nothing of them."""
+    user = await account(session)
+    for offset in (1, 4):
+        session.add(
+            DailyActivity(
+                user_id=user.id, local_day=WEEK_START + timedelta(days=offset), pages_read=9
+            )
+        )
+    await session.flush()
+
+    facts = await recaps.collect(
+        session,
+        user.id,
+        week_start=WEEK_START,
+        week_end=WEEK_END,
+        include_tasks=False,
+        language=Language.EN,
+    )
+
+    assert facts is not None
+    assert (facts.days_studied, facts.pages_read) == (2, 18)
+    assert facts.as_json()["pages_read"] == 18
+    [message] = recaps.request_messages(facts, Language.EN)
+    assert "Pages read: 18" in message.content
+    assert "Messages exchanged" not in message.content
+    [without] = recaps.request_messages(replace(facts, pages_read=0), Language.EN)
+    assert "Pages read" not in without.content
 
 
 async def test_the_weeks_reviewed_cards_are_the_sum_of_its_days(session: AsyncSession) -> None:

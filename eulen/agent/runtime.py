@@ -62,7 +62,7 @@ class AgentRuntime:
     """§17.4's two-channel deliverer (Phase 12).
 
     A Council session becoming ready and an agent task producing a result are two of
-    §17.4's six categories, so both are **durable rows** rather than stream events that a
+    §17.4's categories, so both are **durable rows** rather than stream events that a
     closed laptop deletes — §17.4 requires a student who was offline to see them on
     return."""
 

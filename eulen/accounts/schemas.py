@@ -22,10 +22,17 @@ field simply has it asked.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import datetime, time
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StringConstraints,
+)
 
 from eulen.accounts.models import Language, PictureSource, PresenceMode, ProfileField, Role
 from eulen.accounts.reference import MAX_NAME_LENGTH
@@ -48,6 +55,13 @@ and where they live are the same kind of text a catalogue name is — rendered b
 into region B (§4.6) — and one ceiling for both is what keeps the `PATCH` uniformly bounded.
 Two hundred characters is longer than any real name of either kind, so a bound this size refuses
 what is not a name without ever refusing one."""
+
+
+def wall_clock(value: time) -> time:
+    """A time of day to the minute, on the clock of the timezone given beside it."""
+    if value.tzinfo is not None:
+        raise ValueError("This is a wall-clock time; `timezone` names its zone.")
+    return value.replace(second=0, microsecond=0)
 
 
 class ReferenceEntityResponse(BaseModel):
@@ -219,6 +233,10 @@ class MeResponse(BaseModel):
     would be whichever happened to be consulted.
     """
 
+    study_reminder_time: time | None
+    """The time of day the student asked to be reminded to study, on `timezone`'s clock, or null for
+    no reminder (§32.142)."""
+
     institution_admin: bool
     """Whether this account is an institution's one designated admin (§19.6) — whether
     `GET /v1/institution/seats`, `GET /v1/institution/usage` and its export answer it.
@@ -373,4 +391,12 @@ class PreferencesPatch(BaseModel):
     Validated as a real IANA name in the route: an unrecognised zone is refused rather than
     stored, because §14.2 already refuses a *task* whose timezone is unknown and a stored
     value that only fails later would move that refusal somewhere nobody is looking.
+    """
+
+    study_reminder_time: Annotated[time, AfterValidator(wall_clock)] | None = Field(default=None)
+    """The time of day to be reminded to study, to the minute, on `timezone`'s clock (§32.142).
+
+    The one preference here a `null` clears: sent as null it turns the reminder off, and left out it
+    changes nothing. Refused where the account has no timezone and the request carries none, because
+    a time on no clock never comes.
     """

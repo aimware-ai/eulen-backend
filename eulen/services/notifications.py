@@ -199,6 +199,7 @@ async def listing(
     limit: int = pagination.DEFAULT_PAGE_SIZE,
     unread_only: bool = False,
     cursor: pagination.Cursor | None = None,
+    hidden: frozenset[NotificationCategory] = frozenset(),
 ) -> pagination.Page[Notification]:
     """A page of a student's in-app notifications, newest first, and where the next starts
     (§26.2, §26.3).
@@ -206,13 +207,15 @@ async def listing(
     **Keyset on `(created_at, id)`**, the platform's cursor (`pagination`): a notification
     recorded while the student pages arrives at the head, above their cursor, so no row is
     skipped or shown twice, and rows recorded in one transaction share `created_at` and are
-    still totally ordered by `id`. `unread_only` narrows the same order to unread rows.
+    still totally ordered by `id`. `unread_only` narrows the same order to unread rows. `hidden`
+    leaves out the categories the student's plan does not show them.
     """
     statement = (
         select(Notification)
         .where(
             Notification.user_id == user_id,
             Notification.in_app.is_(True),
+            Notification.category.not_in(hidden),
             *pagination.after(Notification.created_at, Notification.id, cursor),
         )
         .order_by(Notification.created_at.desc(), Notification.id.desc())
@@ -226,13 +229,19 @@ async def listing(
     )
 
 
-async def unread_count(session: AsyncSession, user_id: uuid.UUID) -> int:
+async def unread_count(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    *,
+    hidden: frozenset[NotificationCategory] = frozenset(),
+) -> int:
     """How many in-app notifications the student has not read: the number a badge shows.
 
     A count on the server, because the client counting would mean fetching every
     notification a student has ever received to render one number. Answered from the partial
     index `ix_notifications_user_id_unread`, which holds only unread in-app rows, so its cost
-    follows what is unread rather than everything ever received.
+    follows what is unread rather than everything ever received. `hidden` is `listing`'s, so the
+    badge never counts a row the list does not show.
     """
     found = await session.execute(
         select(func.count())
@@ -241,6 +250,7 @@ async def unread_count(session: AsyncSession, user_id: uuid.UUID) -> int:
             Notification.user_id == user_id,
             Notification.in_app.is_(True),
             Notification.read_at.is_(None),
+            Notification.category.not_in(hidden),
         )
     )
     return int(found.scalar_one())
@@ -259,7 +269,12 @@ class ReadThrough:
 
 
 async def mark_read_through(
-    session: AsyncSession, user_id: uuid.UUID, notification_id: uuid.UUID, *, at: datetime
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    notification_id: uuid.UUID,
+    *,
+    at: datetime,
+    hidden: frozenset[NotificationCategory] = frozenset(),
 ) -> ReadThrough | None:
     """Mark read every in-app notification at or before `notification_id` in the list's own
     `(created_at, id)` order; `None` where that row is not one of this student's in-app
@@ -310,7 +325,8 @@ async def mark_read_through(
     )
     any_marked = marked.first() is not None
     return ReadThrough(
-        remaining=await unread_count(session, user_id), read_at=at if any_marked else None
+        remaining=await unread_count(session, user_id, hidden=hidden),
+        read_at=at if any_marked else None,
     )
 
 
