@@ -108,11 +108,6 @@ happened to appear.
 """
 
 
-def _segments(text: str) -> tuple[str, ...]:
-    """A transcript split at sentence boundaries near `_SEGMENT_CHARACTERS` (`_placed`)."""
-    return tuple(piece for _, piece in _placed(" ".join(text.split())))
-
-
 def _timed(text: str, segments: Sequence[Any] | None) -> tuple[ParsedBlock, ...]:
     """The transcript's blocks, each with the time of the segment its first word is in.
 

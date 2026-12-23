@@ -14,6 +14,7 @@ from eulen.workspace.citation_styles import (
     CitationStyle,
     Name,
     Reference,
+    Span,
     reference_of,
     write,
 )
@@ -44,6 +45,11 @@ ARABIC_BOOK = Reference(
     place="عمان",
     edition="3",
 )
+
+
+def said(spans: tuple[Span, ...]) -> str:
+    """What a reference's line, or its citation, reads as."""
+    return "".join(span.text for span in spans)
 
 
 def test_the_styles_are_the_ones_the_skills_offer() -> None:
@@ -100,7 +106,7 @@ def test_the_styles_are_the_ones_the_skills_offer() -> None:
 )
 def test_an_article_in_each_style(style: CitationStyle, entry: str, in_text: str) -> None:
     (written,) = write([ARTICLE], style, language=Language.EN)
-    assert (written.entry_text, written.in_text_text) == (entry, in_text)
+    assert (said(written.entry), said(written.in_text)) == (entry, in_text)
 
 
 @pytest.mark.parametrize(
@@ -143,7 +149,7 @@ def test_an_arabic_book_keeps_arabic_terms_whatever_the_document_is_in(
     language: Language, style: CitationStyle, entry: str, in_text: str
 ) -> None:
     (written,) = write([ARABIC_BOOK], style, language=language)
-    assert (written.entry_text, written.in_text_text) == (entry, in_text)
+    assert (said(written.entry), said(written.in_text)) == (entry, in_text)
 
 
 def test_a_title_that_looks_like_code_is_printed_and_never_run() -> None:
@@ -166,13 +172,13 @@ def test_a_title_that_looks_like_code_is_printed_and_never_run() -> None:
     )
     for style in (CitationStyle.APA, CitationStyle.IEEE, CitationStyle.HARVARD):
         (written,) = write([every], style, language=Language.EN)
-        assert hostile in written.entry_text
+        assert hostile in said(written.entry)
 
 
 def test_two_works_of_one_year_are_told_apart_by_title() -> None:
     other = replace(ARTICLE, key="other", title="Attention", doi=None)
     written = write([ARTICLE, other], CitationStyle.APA, language=Language.EN)
-    assert [(each.key, each.in_text_text) for each in written] == [
+    assert [(each.key, said(each.in_text)) for each in written] == [
         ("other", "(Smith & Lee, 2020a)"),
         ("article", "(Smith & Lee, 2020b)"),
     ]
@@ -182,12 +188,12 @@ def test_a_repeated_author_is_written_out_each_time() -> None:
     other = replace(ARTICLE, key="other", title="Attention")
     for style in (CitationStyle.MLA, CitationStyle.CHICAGO):
         for each in write([ARTICLE, other], style, language=Language.EN):
-            assert each.entry_text.startswith("Smith, Jane A., and Bo Lee.")
+            assert said(each.entry).startswith("Smith, Jane A., and Bo Lee.")
 
 
 def test_a_numbered_style_keeps_the_order_of_first_citation() -> None:
     written = write([ARABIC_BOOK, ARTICLE], CitationStyle.IEEE, language=Language.EN)
-    assert [(each.key, each.number, each.in_text_text) for each in written] == [
+    assert [(each.key, each.number, said(each.in_text)) for each in written] == [
         ("book", 1, "[1]"),
         ("article", 2, "[2]"),
     ]
@@ -199,7 +205,7 @@ def test_the_document_s_language_lists_its_own_references_first() -> None:
     arabic = write(references, CitationStyle.APA, language=Language.AR)
     assert [each.key for each in english] == ["article", "book"]
     assert [each.key for each in arabic] == ["book", "article"]
-    assert {each.entry_text for each in english} == {each.entry_text for each in arabic}
+    assert {said(each.entry) for each in english} == {said(each.entry) for each in arabic}
 
 
 def test_the_list_is_alphabetical_by_name_then_year() -> None:
@@ -225,14 +231,14 @@ def test_the_list_is_alphabetical_by_name_then_year() -> None:
 @pytest.mark.parametrize("style", list(CitationStyle))
 def test_nothing_is_invented_for_a_reference_that_is_only_a_title(style: CitationStyle) -> None:
     (written,) = write([Reference(key="t", title="Notes")], style, language=Language.EN)
-    said = written.entry_text.replace("Notes", "").strip(" .()")
-    assert said in ("", "n.d", "no date")
+    left = said(written.entry).replace("Notes", "").strip(" .()")
+    assert left in ("", "n.d", "no date")
 
 
 def test_an_article_without_a_volume_is_not_called_a_preprint() -> None:
     bare = replace(ARTICLE, volume=None, issue=None, pages=None, doi=None)
     (written,) = write([bare], CitationStyle.HARVARD, language=Language.EN)
-    assert written.entry_text == "Smith, J.A. and Lee, B. (2020) “Sleep and memory,” PLoS ONE."
+    assert said(written.entry) == "Smith, J.A. and Lee, B. (2020) “Sleep and memory,” PLoS ONE."
 
 
 def test_a_web_page_says_when_it_was_opened() -> None:
@@ -244,7 +250,7 @@ def test_a_web_page_says_when_it_was_opened() -> None:
         accessed_on=date(2026, 12, 1),
     )
     (written,) = write([page], CitationStyle.APA, language=Language.AR)
-    assert written.entry_text == "صفحة. (د.ت). استرجع في 1 ديسمبر 2026، من https://example.com/x"
+    assert said(written.entry) == "صفحة. (د.ت). استرجع في 1 ديسمبر 2026، من https://example.com/x"
 
 
 @pytest.mark.parametrize(
@@ -256,7 +262,7 @@ def test_a_date_that_is_not_one_does_not_stop_the_list(stored: str, year: str) -
         key="p", title="Page", kind=ItemType.WEBPAGE, authors=(SMITH,), published_on=stored
     )
     (written,) = write([page], CitationStyle.APA, language=Language.EN)
-    assert f"({year})" in written.entry_text
+    assert f"({year})" in said(written.entry)
 
 
 def test_a_stored_record_is_cited_from_its_own_fields() -> None:
@@ -273,7 +279,7 @@ def test_a_stored_record_is_cited_from_its_own_fields() -> None:
         raw_metadata={"ENTRYTYPE": "mastersthesis", "type": "Master's thesis"},
     )
     (written,) = write([reference_of(item, record)], CitationStyle.APA, language=Language.EN)
-    assert written.entry_text == (
+    assert said(written.entry) == (
         "Kuhn, T. S., & World Health Organization. (1962). On theses [Master's thesis]. Univ. of X."
     )
 

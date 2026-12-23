@@ -87,9 +87,10 @@ def test_the_engine_names_itself_for_the_parse_engine_column() -> None:
 
 
 def _segments(text: str) -> tuple[str, ...]:
-    from eulen.knowledge.ingestion.transcribe import _segments as split
+    """How a transcript the provider sent without times is split."""
+    from eulen.knowledge.ingestion.transcribe import _timed
 
-    return split(text)
+    return tuple(block.text for block in _timed(text, None))
 
 
 def test_a_short_transcript_is_one_segment() -> None:

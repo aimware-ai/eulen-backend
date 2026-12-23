@@ -129,14 +129,6 @@ class Written:
     """Its number, in a style that numbers its list."""
     language: Language = Language.EN
 
-    @property
-    def entry_text(self) -> str:
-        return "".join(span.text for span in self.entry)
-
-    @property
-    def in_text_text(self) -> str:
-        return "".join(span.text for span in self.in_text)
-
 
 def cites_in_notes(style: CitationStyle) -> bool:
     return style in _NOTES
