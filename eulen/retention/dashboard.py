@@ -38,7 +38,7 @@ import logging
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Final, Protocol
 from zoneinfo import ZoneInfo
 
@@ -88,12 +88,12 @@ they want the whole list.
 STUDY_DAYS: Final = 63
 """How many of the student's own days the study-days widget covers, today included.
 
-Nine weeks of room: the window holds the week in progress and the eight whole weeks before it,
-whichever day a client's week starts on — the locale decides that, and a client buckets the days
-itself. A client may chart fewer weeks (the web app charts the week in progress and the seven
-before it). The week in progress reaches back at most 6 days and eight whole weeks 8 × 7 more,
-so at most 62 days before today, and 63 days is the smallest window that holds them for every
-starting day.
+Nine weeks of room: the window holds the week in progress and the eight whole weeks before it.
+A client buckets the days itself, into weeks from Monday to Sunday as the recap's are, so the
+chart and the recap give one week one number. A client may chart fewer weeks (the web app charts
+the week in progress and the seven before it). The week in progress reaches back at most 6 days
+and eight whole weeks 8 × 7 more, so at most 62 days before today, and 63 days holds them on
+every day of the week.
 """
 
 
@@ -210,6 +210,9 @@ class Dashboard:
     imply live data everywhere."""
 
     streak: streaks.Streak
+    study_record: streaks.StudyRecord
+    """Their longest streak, every day they studied and the milestones they reached (§17.2)."""
+
     usage: Usage
     """Read live from the buckets, never from a rollup (§17.1, §32.23, §18.8)."""
 
@@ -269,6 +272,7 @@ async def build(
         generated_at=now,
         staleness_bound_seconds=int(STALENESS_BOUND.total_seconds()),
         streak=await streaks.as_of(session, user.id, day=today),
+        study_record=await streaks.study_record(session, user.id),
         usage=await metering.usage(session, subscription, now),
         recent_threads=await _recent_threads(session, user.id),
         latest_recap=await recaps.latest(session, user.id),
@@ -485,20 +489,6 @@ async def _monitoring(
     return tuple(cards)
 
 
-async def recap_weeks(session: AsyncSession, user_id: uuid.UUID) -> Sequence[date]:
-    """Which weeks this student already has a recap for.
-
-    Used by the weekly job to skip a student whose week is already written, so a re-run
-    reads one small query rather than re-measuring a week it would then decline to store.
-    """
-    rows = await session.execute(select(Recap.week_start).where(Recap.user_id == user_id))
-    return list(rows.scalars().all())
-
-
-def now() -> datetime:
-    return datetime.now(UTC)
-
-
 __all__ = [
     "MONITORING_RESULTS",
     "RECENT_THREADS",
@@ -513,7 +503,5 @@ __all__ = [
     "StudyDays",
     "ThreadCard",
     "build",
-    "now",
-    "recap_weeks",
     "result_message",
 ]

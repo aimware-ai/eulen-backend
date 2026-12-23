@@ -21,7 +21,7 @@ from datetime import UTC, date, datetime, time, timedelta
 from typing import Final
 from zoneinfo import ZoneInfo
 
-from icalendar import Calendar, Event
+from icalendar import Alarm, Calendar, Event
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -34,6 +34,13 @@ bounds every read here."""
 
 MAX_AHEAD: Final = timedelta(days=3 * 366)
 """How far ahead an exam may be. Past it a date is a typing mistake."""
+
+REMIND_DAYS_BEFORE: Final = (7, 1)
+"""How long before an exam the calendar file reminds: while there is a week left to study in, and
+the day before."""
+
+REMIND_AT: Final = time(9)
+"""When those days' reminders ring for an exam saved without a time."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,13 +194,31 @@ def _write(exam: Exam, fields: ExamFields) -> None:
     exam.covers = fields.covers
 
 
-def to_ical(entries: Sequence[SavedExam], *, arabic: bool) -> bytes:
+def _reminders(exam: Exam, summary: str, *, now: datetime) -> list[Alarm]:
+    """An alarm for each of `REMIND_DAYS_BEFORE` that has not passed: at the exam's own time, or at
+    `REMIND_AT` where it has none, since its day starts at midnight."""
+    at = timedelta() if exam.at_time is not None else timedelta(hours=REMIND_AT.hour)
+    alarms = []
+    for days in REMIND_DAYS_BEFORE:
+        trigger = at - timedelta(days=days)
+        if starts_at(exam) + trigger <= now:
+            continue
+        alarm = Alarm()
+        alarm.add("action", "DISPLAY")
+        alarm.add("description", summary)
+        alarm.add("trigger", trigger)
+        alarms.append(alarm)
+    return alarms
+
+
+def to_ical(entries: Sequence[SavedExam], *, arabic: bool, now: datetime) -> bytes:
     """`entries` as an iCalendar file (RFC 5545), for the calendar on the person's phone.
 
     An exam with no time is an all-day event. One with a time starts at that instant, in UTC, so
     every calendar places it without needing the zone's rules; it carries no end, since nobody
     said one. **Its `UID` is the exam's own id**, which is what lets a calendar that is given the
-    file again recognise the event rather than add another.
+    file again recognise the event rather than add another. Each carries its reminders
+    (`_reminders`), which the calendar gives with no need of Eulen.
     """
     calendar = Calendar()
     calendar.add("prodid", "-//Aimware Labs//Eulen//EN")
@@ -205,10 +230,13 @@ def to_ical(entries: Sequence[SavedExam], *, arabic: bool) -> bytes:
         event.add("uid", f"exam-{exam.id}@eulen")
         event.add("dtstamp", exam.updated_at.astimezone(UTC))
         event.add("last-modified", exam.updated_at.astimezone(UTC))
-        event.add("summary", f"{course}: {exam.title}" if course else exam.title)
+        summary = f"{course}: {exam.title}" if course else exam.title
+        event.add("summary", summary)
         if exam.covers is not None:
             event.add("description", exam.covers)
         event.add("dtstart", exam.on_date if exam.at_time is None else starts_at(exam))
+        for alarm in _reminders(exam, summary, now=now):
+            event.add_component(alarm)
         calendar.add_component(event)
     content: bytes = calendar.to_ical()
     return content

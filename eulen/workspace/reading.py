@@ -16,6 +16,11 @@ reader repeats every few seconds is one statement on one primary-key row.
 the server is stored as the moment it arrived: left as it was, it would win against every honest
 write that followed until the real clock caught up with it, pinning the student to one page.
 
+**Every page the student was on is kept too** (`page_reads`), because the place is one page and
+reading is many: it is what "read three pages today" is counted from (§17.2, §32.142). Stamped with
+the server's own instant rather than the device's `read_at`: a place may honestly be reported late,
+but a day of study is never made in the past by a clock that is wrong.
+
 **Within the default per-student request limit, by the client's own throttle.** The reader
 sends at most one position write every ten seconds, plus one when the page is hidden, so a
 student reading steadily spends about six of `rate_limit_per_user_per_minute`'s 120 requests a
@@ -37,7 +42,7 @@ from sqlalchemy.sql import func
 
 from eulen.knowledge.models import CorpusDocument
 from eulen.workspace import library
-from eulen.workspace.models import LibraryItem, ReadingPosition
+from eulen.workspace.models import LibraryItem, PageRead, ReadingPosition
 
 CLOCK_SKEW: Final = timedelta(minutes=2)
 """How far ahead of the server a device's clock may run before its `read_at` is not believed:
@@ -74,8 +79,8 @@ async def position(
 
 
 @dataclass(frozen=True, slots=True)
-class CoursePlace:
-    """Where a student can pick up again in one course: a file of theirs, and their page in it."""
+class ReadingPlace:
+    """Where a student can pick up again: a file of theirs, and their page in it."""
 
     item_id: uuid.UUID
     title: str
@@ -84,11 +89,12 @@ class CoursePlace:
     read_at: datetime
 
 
-async def in_course(
-    session: AsyncSession, viewer_id: uuid.UUID, course_id: uuid.UUID
-) -> CoursePlace | None:
-    """The file filed under the course that the student was reading most recently and has not
-    finished, with the page they were on, or `None` (§32.134). One statement.
+async def unfinished(
+    session: AsyncSession, viewer_id: uuid.UUID, *, course_id: uuid.UUID | None = None
+) -> ReadingPlace | None:
+    """The Library file the student was reading most recently and has not finished, with the page
+    they were on, or `None` (§32.134): of those filed under the course, where one is named. One
+    statement.
 
     Only a file they can open now (`library.openable_upload`). **A file last left on its last page
     is finished, so it is passed over** for the one read before it: "continue" there would open a
@@ -106,7 +112,7 @@ async def in_course(
         .join(CorpusDocument, CorpusDocument.id == LibraryItem.id)
         .where(
             ReadingPosition.user_id == viewer_id,
-            LibraryItem.course_ids.contains([course_id]),
+            *(() if course_id is None else (LibraryItem.course_ids.contains([course_id]),)),
             or_(LibraryItem.page_count.is_(None), ReadingPosition.page < LibraryItem.page_count),
             *library.openable_upload(viewer_id),
         )
@@ -116,7 +122,7 @@ async def in_course(
     row = found.first()
     if row is None:
         return None
-    return CoursePlace(
+    return ReadingPlace(
         item_id=row.id,
         title=row.title,
         page=row.page,
@@ -136,7 +142,7 @@ async def record(
     now: datetime,
 ) -> Position:
     """Store that the student was on `page` at `read_at`, unless they have been somewhere
-    since, and answer with the place stored after the write.
+    since, and that they read it now; answer with the place stored after the write.
 
     `page` must be one of the file's pages where their number is known (`library.require_page`).
     A `read_at` beyond `now` by more than `CLOCK_SKEW` is taken as `now`.
@@ -158,15 +164,41 @@ async def record(
             where=ReadingPosition.read_at < statement.excluded.read_at,
         )
     )
+    seen = pg_insert(PageRead).values(
+        user_id=viewer_id, document_id=file.id, page=page, read_at=now
+    )
+    await session.execute(
+        seen.on_conflict_do_update(
+            index_elements=[PageRead.document_id, PageRead.user_id, PageRead.page],
+            set_={"read_at": seen.excluded.read_at},
+        )
+    )
     return await _stored(session, viewer_id, file.id)
+
+
+class PagesRead:
+    """`retention.streak.PagesRead`, as `workspace` fills it (§17.2, D3(a)): the different pages a
+    student read in a window, across every one of their files. A page read again later is counted
+    where it was last read."""
+
+    async def between(
+        self, session: AsyncSession, user_id: uuid.UUID, *, since: datetime, until: datetime
+    ) -> int:
+        read = await session.scalar(
+            select(func.count())
+            .select_from(PageRead)
+            .where(PageRead.user_id == user_id, PageRead.read_at >= since, PageRead.read_at < until)
+        )
+        return int(read or 0)
 
 
 __all__ = [
     "CLOCK_SKEW",
     "NOWHERE",
-    "CoursePlace",
+    "PagesRead",
     "Position",
-    "in_course",
+    "ReadingPlace",
     "position",
     "record",
+    "unfinished",
 ]

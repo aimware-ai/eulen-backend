@@ -35,21 +35,19 @@ def _command(job: str, name: str) -> str:
     return " ".join(str(_step(job, name)["run"]).replace("\\\n", " ").split())
 
 
-DEPLOYED_ADVISORIES = ["CVE-2026-137940", "CVE-2026-145808"]
+DEPLOYED_ADVISORIES = ["CVE-2026-137940"]
 
 
-def test_the_deployed_set_carries_only_its_two_dated_exceptions() -> None:
-    """Accepted by the founders on 2026-12-22 (§32.129): Pillow's `ImageMath` and the
-    `transformers serve` command, neither run by Eulen. Each has its reason beside it, a review
-    date and the condition that removes it."""
+def test_the_deployed_set_carries_only_its_dated_exception() -> None:
+    """Accepted by the founders on 2026-12-22 (§32.129): Pillow's `ImageMath`, which Eulen does
+    not run. It has its reason beside it, a review date and the condition that removes it."""
     command = _command("audit", "pip-audit the deployed set")
     text = WORKFLOW.read_text(encoding="utf-8")
 
     assert '"$RUNNER_TEMP"/audit-deployed-*.txt' in command
     assert re.findall(r"--ignore-vuln (\S+)", command) == DEPLOYED_ADVISORIES
     assert re.search(r"#   CVE-2026-137940  pillow ", text), "Pillow's has no reason beside it"
-    assert re.search(r"#   CVE-2026-145808  transformers ", text), "transformers' has no reason"
-    assert re.search(r"Review both by 20\d\d-\d\d-\d\d", text), "no review date"
+    assert re.search(r"Review it by 20\d\d-\d\d-\d\d", text), "no review date"
 
 
 def test_the_deployed_set_is_what_the_images_install() -> None:
@@ -116,7 +114,7 @@ ORJSON_ADVISORIES = ["PYSEC-2026-4403", "PYSEC-2026-4404", "PYSEC-2026-4405", "P
 def test_the_exceptions_are_the_four_orjson_advisories_and_each_is_dated() -> None:
     """Accepted by the founders on 2026-12-11 (§32.119): `orjson` has no fixed release and is
     reachable only from the development group. Each ignore needs its reason beside it, and the
-    four need a review date and the condition that removes them. The deployed set's two (§32.129)
+    four need a review date and the condition that removes them. The deployed set's one (§32.129)
     follow, since every group holds the deployed set."""
     command = _command("audit", "pip-audit every dependency group")
     ignored = re.findall(r"--ignore-vuln (\S+)", command)

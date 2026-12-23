@@ -27,6 +27,7 @@ from tools.paths import REPOSITORY_ROOT
         ("Is there a dark mode?", "Settings > Look and sound > Display"),
         ("turn off the sounds", "Settings > Look and sound > Sounds and motion"),
         ("can you stop sending me emails", "Settings > Notifications"),
+        ("Can you remind me to study every evening?", "daily study reminder"),
         ("What do you remember about me?", "Settings > Eulen > Memory"),
         ("how do I change my profile picture in eulen", "Settings > Profile"),
         ("can I get my old conversations back", "Archived conversations"),

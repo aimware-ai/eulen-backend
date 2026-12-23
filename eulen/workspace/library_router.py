@@ -52,13 +52,16 @@ from eulen.workspace.reference_export import (
 from eulen.workspace.reference_fields import ReferenceFields, entry_of, fields_from_work
 from eulen.workspace.reference_manager import file_import
 from eulen.workspace.reference_manager import service as reference_service
-from eulen.workspace.runtime import runtime_of
+from eulen.workspace.runtime import WorkspaceRuntime, runtime_of
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1", tags=["library"])
 
 INGEST_LIBRARY_ITEM_JOB = "ingest_library_item"
+RECORD_READING_JOB: Final = "record_reading"
+"""`retention.jobs.record_reading`, by name: `workspace` may not import the block beside it."""
+
 _DIGEST_PATTERN = r"^[0-9a-f]{64}$"
 
 MAX_TAGS: Final = 20
@@ -1279,7 +1282,9 @@ async def _write_position(
     file_id: uuid.UUID,
     body: PositionRequest,
 ) -> PositionResponse:
-    async with runtime_of(request).database.session() as session:
+    runtime = runtime_of(request)
+    now = datetime.now(UTC)
+    async with runtime.database.session() as session:
         stored = await reading.record(
             session,
             principal.user_id,
@@ -1287,9 +1292,31 @@ async def _write_position(
             file_id,
             page=body.page,
             read_at=body.read_at,
-            now=datetime.now(UTC),
+            now=now,
         )
+    await _count_towards_streak(runtime, principal.user_id, now)
     return _position(stored)
+
+
+async def _count_towards_streak(
+    runtime: WorkspaceRuntime, user_id: uuid.UUID, read_at: datetime
+) -> None:
+    """Have the page counted as study on its day (§17.2, §32.142), off the request.
+
+    By job name, and never an error, for the reasons a card review's count is neither
+    (`cards_router`): the page is already kept, and the next one read that day counts them all."""
+    if runtime.queue is None or runtime.queue_of is None:
+        logger.warning("No job queue is reachable; the page is not counted towards the streak")
+        return
+    try:
+        await runtime.queue.enqueue_job(
+            RECORD_READING_JOB,
+            str(user_id),
+            read_at.isoformat(),
+            _queue_name=runtime.queue_of(RECORD_READING_JOB),
+        )
+    except BROKER_UNAVAILABLE:
+        logger.warning("The page could not be counted towards the streak", exc_info=True)
 
 
 _POSITION_READ = """Where the student was last reading this file of theirs (§16.1): `page` and
@@ -1349,8 +1376,8 @@ async def write_attachment_position(
     return await _write_position(request, principal, "attachment", attachment_id, body)
 
 
-class CoursePlaceResponse(BaseModel):
-    """The file of a course to continue, and the page the student was on in it."""
+class ReadingPlaceResponse(BaseModel):
+    """The file to continue reading, and the page the student was on in it."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -1361,11 +1388,21 @@ class CoursePlaceResponse(BaseModel):
     updated_at: datetime
     """When the student was on `page`: the position's `read_at`."""
 
+    @classmethod
+    def of(cls, place: reading.ReadingPlace) -> ReadingPlaceResponse:
+        return cls(
+            item_id=place.item_id,
+            title=place.title,
+            page=place.page,
+            page_count=place.page_count,
+            updated_at=place.read_at,
+        )
+
 
 class CoursePositionResponse(BaseModel):
     model_config = ConfigDict(frozen=True)
 
-    position: CoursePlaceResponse | None
+    position: ReadingPlaceResponse | None
     """Null where the student has no unfinished file open in the course."""
 
 
@@ -1377,24 +1414,16 @@ async def read_course_position(
     request: Request, principal: PrincipalDep, course_id: uuid.UUID
 ) -> CoursePositionResponse:
     """The student's own Library file, filed under the course, that they were reading most
-    recently and have not finished (`reading.in_course`, §32.134). `404` where
+    recently and have not finished (`reading.unfinished`, §32.134). `404` where
     `GET /v1/courses/{id}` answers one: an id the catalogue does not hold, or someone Courses are
     not for."""
     async with runtime_of(request).database.session() as session:
         if not catalogue.open_to(principal.user) or await session.get(Course, course_id) is None:
             raise errors.not_found()
-        place = await reading.in_course(session, principal.user_id, course_id)
+        place = await reading.unfinished(session, principal.user_id, course_id=course_id)
     return CoursePositionResponse(
-        position=CoursePlaceResponse(
-            item_id=place.item_id,
-            title=place.title,
-            page=place.page,
-            page_count=place.page_count,
-            updated_at=place.read_at,
-        )
-        if place is not None
-        else None
+        position=None if place is None else ReadingPlaceResponse.of(place)
     )
 
 
-__all__ = ["INGEST_LIBRARY_ITEM_JOB", "router"]
+__all__ = ["INGEST_LIBRARY_ITEM_JOB", "ReadingPlaceResponse", "router"]

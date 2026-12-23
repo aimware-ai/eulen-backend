@@ -34,7 +34,7 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, time
 from typing import Final, NamedTuple
 
 from sqlalchemy import func, select, update
@@ -533,12 +533,14 @@ async def apply_preference_edit(
     timezone_name: str | None = None,
     council_reasoning_default: str | None = None,
     auto_resume: bool | None = None,
+    study_reminder_time: time | UnsetType | None = UNSET,
 ) -> User:
     """Apply whichever preferences the request actually carried (§22.1, §9.5, §10.9).
 
-    `None` means absent, not cleared. No preference here has an unset state — every string
-    is emitted in some language, every turn is generated at some intensity, and every turn
-    either may reach the open web or may not, the client either plays its interface sounds or
+    `None` means absent, not cleared, except in `study_reminder_time`, where null is "no
+    reminder" and absent is `UNSET` (§32.142). No other preference here has an unset state —
+    every string is emitted in some language, every turn is generated at some intensity, and every
+    turn either may reach the open web or may not, the client either plays its interface sounds or
     does not (D4), it either reduces motion or follows the device (D10), and work the window could
     not hold either waits for it or is refused (2026-12-13) — so there is
     nothing for a `null` to mean, and a body that omits a field is a body that is not talking
@@ -568,6 +570,8 @@ async def apply_preference_edit(
         user.reduce_motion = reduce_motion
     if auto_resume is not None:
         user.auto_resume = auto_resume
+    if not isinstance(study_reminder_time, UnsetType):
+        user.study_reminder_time = study_reminder_time
     if timezone_name is not None:
         # §14.2's stored default and §17.2's local-day source, one column. Validated in
         # the route rather than here, so an unrecognised zone is a typed refusal rather

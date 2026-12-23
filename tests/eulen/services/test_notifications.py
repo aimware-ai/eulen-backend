@@ -77,14 +77,16 @@ async def account(session: AsyncSession, *, language: Language = Language.EN) ->
 # ------------------------------------------------------------------ the closed enum ---
 
 
-def test_the_category_enum_is_exactly_section_17_4s_six() -> None:
-    """§17.4 names six, and the enum being closed is what enforces "no notification
-    category exists purely to drive re-engagement"."""
+def test_the_category_enum_is_exactly_section_17_4s_seven() -> None:
+    """§17.4 names seven (the reminder a student sets for themselves is the seventh, §32.142),
+    and the enum being closed is what enforces "no notification category exists purely to drive
+    re-engagement"."""
     assert {category.value for category in NotificationCategory} == {
         "streak_milestone",
         "agent_task_result",
         "council_ready",
         "weekly_recap",
+        "study_reminder",
         "usage_window",
         "billing",
     }

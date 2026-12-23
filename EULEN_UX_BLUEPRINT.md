@@ -876,7 +876,11 @@ consistent with the same line Anara and Perplexity's memory controls draw
 
 Rare and factual by default (`EULEN_VOICE.md` §4.6), each independently toggleable:
 
-- **Streak** — a genuine milestone, not a daily nag.
+- **Streak** — a genuine milestone, not a daily nag. Only on a plan with a Dashboard,
+  where the streak and its switch are (founder, 2026-12-23).
+- **Study reminder** — at the time the student chose, off until they choose one, on
+  every plan; never on a day they have already studied, and never about the streak
+  (founder, 2026-12-23).
 - **Agent-task results** — a recurring-monitoring result, or a deadline-prep
   milestone, ready to view.
 - **Council session ready** — a Council deliberation (§7.6) has finished; it opens the
@@ -896,8 +900,12 @@ applied to the whole notification system, not just streak copy.
 
 Per the founder's decision: a real, usage-grounded streak. Definition,
 `[BEST-JUDGMENT]`: counts consecutive days with at least one substantive study
-interaction (a message sent and answered, or a card review saved — the founder's
-decision of 2026-12-22 — not app opens, not idle sessions).
+interaction (a message sent and answered, a card review saved — the founder's
+decision of 2026-12-22 — or three pages read in the student's own files — the
+founder's decision of 2026-12-23 — not app opens, not idle sessions). An answer the
+student stopped counts where any of it was shown, everywhere the day is counted.
+The Dashboard also keeps their longest run, how many days they have studied and the
+milestones they reached.
 Surfaced on the Dashboard (§4.4) and in occasional, genuine notifications (§9.6),
 always in first-person, identity-affirming language per `EULEN_VOICE.md` §4.6's
 worked example ("12 days in a row. You've kept this up through two exams now.")
@@ -1148,7 +1156,12 @@ gated behind a share or invite action. A share action sits next to it — it
 generates a plain, shareable card version of the same content, with nothing
 added or dressed up for the shared version that isn't already in the recap the
 student already has — and is purely optional, per point 5's "desirability
-first, share prompt second."
+first, share prompt second." The card carries the week's dates and counts only: no
+conversation title, no summary, no course and nothing a task found (founder,
+2026-12-23).
+
+**Earlier weeks.** Every past recap stays readable, complete, under the latest one
+on the Dashboard (founder, 2026-12-23).
 
 > **Your week, Feb 2–8** *(a Max-tier recap)*
 >

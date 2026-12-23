@@ -153,6 +153,7 @@ async def _me(
         reasoning_default=levels.resolve(user.reasoning_default),
         council_reasoning_default=levels.resolve(user.council_reasoning_default),
         timezone=user.timezone,
+        study_reminder_time=user.study_reminder_time,
         institution_admin=institution_admin,
         created_at=user.created_at,
     ), languages
@@ -286,6 +287,12 @@ async def update_preferences(
             raise errors.not_entitled()
     if patch.timezone is not None and not is_known_timezone(patch.timezone):
         raise errors.invalid_scope(f"{patch.timezone!r} is not a known IANA timezone.")
+    if (
+        patch.study_reminder_time is not None
+        and patch.timezone is None
+        and principal.user.timezone is None
+    ):
+        raise errors.invalid_scope("`study_reminder_time` needs the account's `timezone`.")
 
     database = runtime_of(request).database
     async with database.session() as session:
@@ -301,6 +308,11 @@ async def update_preferences(
             auto_resume=patch.auto_resume,
             timezone_name=patch.timezone,
             council_reasoning_default=patch.council_reasoning_default,
+            study_reminder_time=(
+                patch.study_reminder_time
+                if "study_reminder_time" in patch.model_fields_set
+                else UNSET
+            ),
         )
         session.expunge(merged)
 

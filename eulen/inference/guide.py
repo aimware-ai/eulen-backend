@@ -193,13 +193,13 @@ _GUIDE: Final[tuple[_Line, ...]] = (
         _words(
             r"(?:turn off|stop|mute|disable|turn on|change|manage) (?:the |your |my |all |these |"
             r"getting |sending me |eulen )*(?:e ?mails?|notifications?|reminders?)"
-            r"|stop e ?mailing me",
+            r"|stop e ?mailing me|remind me (?:to study|(?:every|each) day)|study reminders?",
             r"(?:اطفي|ايقاف|اوقف|وقف|الغي) (?:ال)?(?:اشعارات|ايميلات"
             r"|رسا(?:ي|ئ)ل (?:ال)?بريد|تذكير\w*)",
         ),
         "Each kind of notification is turned on or off, in Eulen and by email, at "
-        "{notifications}. Emails the account itself needs, such as confirmation links, are always "
-        "sent.",
+        "{notifications}, and so is a daily study reminder at a time they choose. Emails the "
+        "account itself needs, such as confirmation links, are always sent.",
     ),
     _Line(
         _words(

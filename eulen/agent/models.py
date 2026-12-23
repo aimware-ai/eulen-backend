@@ -37,6 +37,7 @@ from sqlalchemy import (
     Index,
     Integer,
     Numeric,
+    PrimaryKeyConstraint,
     Text,
     UniqueConstraint,
     text,
@@ -896,7 +897,7 @@ class StudyGroupReport(Base):
 
     The owner is the group's only moderator, so a report is a durable row the owner reads
     from `GET /v1/study-groups/{id}/reports` and resolves by removing the member or
-    dismissing it. **It raises no notification**: §17.4's six categories are decided, and
+    dismissing it. **It raises no notification**: §17.4's categories are decided, and
     none of them is this — the owner learns of an open report from the count their own
     group listing carries.
 
@@ -947,9 +948,45 @@ class StudyGroupReport(Base):
     """Both null while the report is open; both set, together, when the owner closes it."""
 
 
+class StudyGroupCardSet(Base):
+    """One card set shared with one group (§16.5.2).
+
+    A row beside the set, where a thread carries its group on itself: a set stays its owner's alone
+    to study and change, so it may be shared with several groups, and nothing about the set changes
+    when it is. Deleting the set takes the row with it (`ON DELETE CASCADE`), since the block that
+    owns card sets does not know of groups.
+    """
+
+    __tablename__ = "study_group_card_sets"
+    __table_args__ = (
+        PrimaryKeyConstraint("group_id", "card_set_id", name="pk_study_group_card_sets"),
+        ForeignKeyConstraint(
+            ["group_id"],
+            ["study_groups.id"],
+            name="fk_study_group_card_sets_group_id_study_groups",
+        ),
+        ForeignKeyConstraint(
+            ["card_set_id"],
+            ["card_sets.id"],
+            name="fk_study_group_card_sets_card_set_id_card_sets",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["shared_by"], ["users.id"], name="fk_study_group_card_sets_shared_by_users"
+        ),
+        Index("ix_study_group_card_sets_card_set_id", "card_set_id"),
+        Index("ix_study_group_card_sets_shared_by", "shared_by"),
+    )
+
+    group_id: Mapped[uuid.UUID] = mapped_column()
+    card_set_id: Mapped[uuid.UUID] = mapped_column()
+    shared_by: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    """The set's owner, who shared it: only they can."""
+
+
 class StudyGroupEventKind(StrEnum):
     """What happened to a group (§16.5): the changes to who is in it and what is shared
-    into it. Nothing here is a notification (§17.4's six categories are decided)."""
+    into it. Nothing here is a notification (§17.4's categories are decided)."""
 
     CREATED = "created"
     INVITED = "invited"
@@ -959,6 +996,8 @@ class StudyGroupEventKind(StrEnum):
     REMOVED = "removed"
     THREAD_SHARED = "thread_shared"
     THREAD_UNSHARED = "thread_unshared"
+    CARD_SET_SHARED = "card_set_shared"
+    CARD_SET_UNSHARED = "card_set_unshared"
     DELETED = "deleted"
 
 
@@ -1016,6 +1055,10 @@ class StudyGroupEvent(Base):
     thread_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     """The thread a share or unshare concerned."""
 
+    card_set_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The card set a share or unshare concerned. Not a foreign key: a student may delete a set, and
+    the history of its having been shared stays."""
+
     role: Mapped[GroupRole | UnknownEnumValue | None] = mapped_column(
         read_tolerant_enum(GroupRole, "study_group_role"), default=None
     )
@@ -1037,6 +1080,7 @@ __all__ = [
     "ScheduleKind",
     "ScheduledTask",
     "StudyGroup",
+    "StudyGroupCardSet",
     "StudyGroupEvent",
     "StudyGroupEventKind",
     "StudyGroupInvite",

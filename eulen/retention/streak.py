@@ -1,10 +1,14 @@
 """§17.2's streak: consecutive days with a real study interaction, in the student's own day.
 
-**A message sent and answered, or a card review saved** (founder decision, 2026-12-22, §32.135).
-**Not app opens, not idle sessions.** That is the whole definition, and it is why the roll is
-written from a *completed* generation or a *stored* review rather than from a request arriving: a
-turn that was refused, failed or cancelled is not a study interaction, and neither is opening a
-deck, and counting either would inflate a number a student is shown.
+**A message sent and answered, a card review saved, or `READING_PAGES` pages of their files read**
+(founder decisions, 2026-12-22, §32.135, and 2026-12-23, §32.142). **Not app opens, not idle
+sessions.** That is the whole definition, and it is why the roll is written from an *answered*
+generation, a *stored* review or *stored* pages rather than from a request arriving: a turn that was
+refused, failed or stopped before its first word is not a study interaction, and neither is opening
+a deck or a file, and counting any of them would inflate a number a student is shown.
+
+**A stopped answer counts if any of it was shown** (`chat.models.was_answered`), here, in the job
+and in the conductor that queues it: one rule, so a day never depends on which of them was asked.
 
 **The day boundary is the student's, not UTC's.** §17.2 is explicit that "a day boundary
 computed in UTC would break a streak for a student studying at 1am local time, which
@@ -49,7 +53,7 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.chat.models import ANSWERED, Generation
+from eulen.chat.models import Generation, Message, answered_turn
 from eulen.services.models import DailyActivity
 
 logger = logging.getLogger(__name__)
@@ -68,12 +72,13 @@ streak gets longer. A student on day 400 has proved the habit; telling them so w
 would be re-engagement pressure wearing a milestone's clothes, which §17.4 forecloses.
 """
 
-MAX_STREAK_LOOKBACK: Final = 400
-"""How many days back `current` reads before it stops counting.
+READING_PAGES: Final = 3
+"""How many different pages of their own files a student reads in a day for it to count (§17.2).
 
-A bound on one query, not a cap on a streak: the longest rung on the ladder is a year, so
-a lookback slightly beyond it answers every question the product asks. Without a bound
-this is an unbounded scan over a table that grows one row per active student per day.
+**Delegated engineering, stated once** (§32.142): the founder decided that reading counts and named
+no amount. A page counts once the reader has rested on it (`workspace.reading.record`), so opening a
+file is none and three is past a look at where it left off. The Dashboard states the number, so a
+student can check their own day against it.
 """
 
 
@@ -115,7 +120,7 @@ class Streak:
     broken."""
 
     last_active_day: date | None
-    """The most recent day with a qualifying turn or review, or `None` for an account that has
+    """The most recent day that counted, or `None` for an account that has
     never had one. What lets a client say "you last studied on Thursday" instead of
     nothing."""
 
@@ -144,18 +149,18 @@ async def qualifying_turns(
 ) -> int:
     """How many messages this student sent and had answered in a window (§17.2).
 
-    An answered `generations` row is exactly §17.2's "a message sent and answered": one
-    row per user-visible model invocation (§4.2), reaching `complete` — or `truncated`, an
-    answer delivered and charged that ran out of room (`chat.models.ANSWERED`) — only once
-    the answer has been written to `messages`. A queued, failed or cancelled generation is
-    not a study interaction and is not counted — which is the difference between a streak
-    and an app-open counter.
+    An answered `generations` row is exactly §17.2's "a message sent and answered": one row per
+    user-visible model invocation (§4.2), counted by `chat.models.answered_turn`, the rule the
+    conductor queued this work by: an answer that finished, ran out of room, or was stopped
+    after its first words. A queued or failed generation, or one stopped before its first word,
+    is not a study interaction — which is the difference between a streak and an app-open counter.
     """
     total = await session.scalar(
         select(func.count())
         .select_from(Generation)
+        .join(Message, Message.id == Generation.message_id)
         .where(Generation.user_id == user_id)
-        .where(Generation.status.in_(ANSWERED))
+        .where(answered_turn())
         .where(Generation.created_at >= since)
         .where(Generation.created_at < until)
     )
@@ -174,14 +179,14 @@ async def record_turn(
     **It counts rather than increments, and that is what makes it idempotent.** §24.3
     assumes at-least-once execution, so this job runs twice sooner or later; an increment
     would then fabricate a turn, and §17.3's recap reports the figure to the student. The
-    roll is therefore set to the count of completed generations in the local day, which is
+    roll is therefore set to the count of answered generations in the local day, which is
     the same number however many times it is computed.
 
     An upsert rather than a read-then-write, because two turns finishing at the same
     instant on two replicas must produce one row rather than a unique violation.
 
     Returns `None` when the day holds no qualifying turn — which happens when the
-    triggering generation did not complete. No row is written for such a day, so an absent
+    triggering generation was not answered. No row is written for such a day, so an absent
     row keeps meaning exactly "nothing substantive happened".
 
     Does not commit; the caller owns the transaction.
@@ -263,6 +268,57 @@ async def record_reviews(
     return row
 
 
+class PagesRead(Protocol):
+    """How many pages of their own files a student read, in `workspace`'s words (§16.1): the port
+    `workspace.reading.PagesRead` fills, for `ReviewedCards`' reason."""
+
+    async def between(
+        self, session: AsyncSession, user_id: uuid.UUID, *, since: datetime, until: datetime
+    ) -> int:
+        """Different pages last read at or after `since` and before `until`."""
+        ...
+
+
+async def record_reading(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    pages: PagesRead,
+    *,
+    at: datetime,
+    timezone_name: str | None,
+) -> DailyActivity | None:
+    """Roll the student's local day forward to the pages they read on it (§17.2, §32.142).
+
+    `record_reviews`' counterpart, and it never lowers the count for a reason of its own: a page
+    read again on a later day is that day's page from then on, and the earlier day keeps what it
+    held. Returns `None`, writing nothing, below `READING_PAGES`.
+
+    Does not commit; the caller owns the transaction.
+    """
+    zone = resolve_zone(timezone_name)
+    day = local_day(at, zone)
+    start = datetime.combine(day, time.min, tzinfo=zone)
+    read = await pages.between(session, user_id, since=start, until=start + timedelta(days=1))
+    if read < READING_PAGES:
+        return None
+
+    statement = (
+        pg_insert(DailyActivity)
+        .values(user_id=user_id, local_day=day, pages_read=read, timezone=timezone_name)
+        .on_conflict_do_update(
+            index_elements=["user_id", "local_day"],
+            set_={
+                "pages_read": func.greatest(DailyActivity.pages_read, read),
+                "timezone": timezone_name,
+            },
+        )
+        .returning(DailyActivity)
+    )
+    row = (await session.execute(statement)).scalars().one()
+    await session.flush()
+    return row
+
+
 async def current(
     session: AsyncSession, user_id: uuid.UUID, *, at: datetime, timezone_name: str | None
 ) -> Streak:
@@ -284,15 +340,15 @@ async def as_of(session: AsyncSession, user_id: uuid.UUID, *, day: date) -> Stre
 
     Reads the roll rather than recomputing from `messages`: the roll is what §17.2
     specifies, and deriving a streak from the message DAG on every Dashboard read would
-    make a cheap widget a join across two tables per view.
+    make a cheap widget a join across two tables per view. The whole roll up to `day`, one row
+    a day at most, because a run has no longest length and a bound would misstate the first one
+    to pass it.
     """
     today = day
-    earliest = today - timedelta(days=MAX_STREAK_LOOKBACK)
 
     rows = await session.execute(
         select(DailyActivity.local_day)
         .where(DailyActivity.user_id == user_id)
-        .where(DailyActivity.local_day >= earliest)
         .where(DailyActivity.local_day <= today)
         .order_by(DailyActivity.local_day.desc())
     )
@@ -362,6 +418,53 @@ async def milestones_reached(
     return tuple(reached)
 
 
+@dataclass(frozen=True, slots=True)
+class Reached:
+    """A rung of `MILESTONES`, and the first day the student ever reached it."""
+
+    days: int
+    on: date
+
+
+@dataclass(frozen=True, slots=True)
+class StudyRecord:
+    """What a student has done since they began (§17.2, §32.142). None of it is ever lost: a break
+    ends the current streak and leaves all three as they were."""
+
+    longest_streak: int
+    study_days: int
+    milestones: tuple[Reached, ...]
+
+
+async def study_record(session: AsyncSession, user_id: uuid.UUID) -> StudyRecord:
+    """The student's longest streak, every day they studied, and each rung with the day it was first
+    reached.
+
+    **Read from the roll, not stored beside it.** `daily_activity` keeps every day that counted and
+    nothing removes one, so it already is the record; a second copy could only come to disagree
+    with the days it was made from."""
+    rows = await session.execute(
+        select(DailyActivity.local_day)
+        .where(DailyActivity.user_id == user_id)
+        .order_by(DailyActivity.local_day)
+    )
+    longest = run = total = 0
+    reached: dict[int, date] = {}
+    previous: date | None = None
+    for day in rows.scalars().all():
+        run = run + 1 if previous is not None and day == previous + timedelta(days=1) else 1
+        previous = day
+        total += 1
+        longest = max(longest, run)
+        if run in MILESTONES:
+            reached.setdefault(run, day)
+    return StudyRecord(
+        longest_streak=longest,
+        study_days=total,
+        milestones=tuple(Reached(days=rung, on=on) for rung, on in sorted(reached.items())),
+    )
+
+
 async def active_days(
     session: AsyncSession, user_id: uuid.UUID, *, since: date, until: date
 ) -> tuple[DailyActivity, ...]:
@@ -381,10 +484,13 @@ async def active_days(
 
 
 __all__ = [
-    "MAX_STREAK_LOOKBACK",
     "MILESTONES",
+    "READING_PAGES",
+    "PagesRead",
+    "Reached",
     "ReviewedCards",
     "Streak",
+    "StudyRecord",
     "active_days",
     "as_of",
     "current",
@@ -392,7 +498,9 @@ __all__ = [
     "milestone_reached",
     "milestones_reached",
     "qualifying_turns",
+    "record_reading",
     "record_reviews",
     "record_turn",
     "resolve_zone",
+    "study_record",
 ]

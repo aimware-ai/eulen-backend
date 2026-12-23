@@ -1283,8 +1283,8 @@ class TaskCollaborators:
     notifier: Notifier
     """§17.4's two-channel deliverer (Phase 12).
 
-    A task result is one of §17.4's six categories, and §14.3's degraded state is the same
-    category carrying a different fact — deliberately not a seventh, because a student's
+    A task result is one of §17.4's categories, and §14.3's degraded state is the same
+    category carrying a different fact — deliberately not one of its own, because a student's
     preference is about hearing from their tasks at all, and splitting it would let
     somebody silence the failures while keeping the successes."""
 

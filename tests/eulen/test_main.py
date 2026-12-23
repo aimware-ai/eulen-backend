@@ -149,6 +149,11 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/study-groups/{group_id}/members/{user_id}",
         "/v1/study-groups/{group_id}/threads",
         "/v1/study-groups/{group_id}/threads/{thread_id}",
+        "/v1/study-groups/{group_id}/card-sets",
+        "/v1/study-groups/{group_id}/card-sets/{card_set_id}",
+        "/v1/study-groups/{group_id}/card-sets/{card_set_id}/cards",
+        "/v1/study-groups/{group_id}/card-sets/{card_set_id}/copy",
+        "/v1/card-sets/{card_set_id}/study-groups",
         "/v1/study-groups/{group_id}/reports",
         "/v1/study-groups/{group_id}/reports/{report_id}/dismiss",
         # Phase 11 — §26.2's Library, Writer, cards and export areas (§16.1–§16.4).
@@ -215,6 +220,7 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/card-reviews/due",
         "/v1/card-reviews/exam/{exam_id}",
         "/v1/card-reviews/missed",
+        "/v1/card-reviews/session",
         # §32.138 — what a conversation showed the student does not know yet: found, and kept.
         "/v1/threads/{thread_id}/missed/review",
         "/v1/threads/{thread_id}/missed",
@@ -240,6 +246,8 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         # are what §17.4's "each category independently toggleable" needs, mounted inside
         # the Notifications area rather than as a surface of their own.
         "/v1/dashboard",
+        # §32.142 — every recap the student has, latest week first (§17.3).
+        "/v1/recaps",
         # The courses a student has worked on (§32.131), and where they were reading in one
         # (§32.134).
         "/v1/courses/{course_id}/reading-position",

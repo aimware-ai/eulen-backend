@@ -434,7 +434,7 @@ class StudyGroupResponse(BaseModel):
 
     open_reports: int | None
     """Reports awaiting the owner's decision — for the owner only, `null` for everyone
-    else. How an owner learns a report is waiting (§16.5), since §17.4's six notification
+    else. How an owner learns a report is waiting (§16.5), since §17.4's notification
     categories are decided and none of them is this."""
 
     members_may_steer_others: bool
@@ -592,6 +592,49 @@ class MemberResponse(BaseModel):
     `GET /v1/presence/stream`, whose changes carry a higher `version`."""
 
 
+class GroupCardSetResponse(BaseModel):
+    """One card set shared with a group (§16.5.2)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    card_set_id: uuid.UUID
+    title: str
+    kind: str
+    """`flashcards`, `quiz` or `terms`, as the set's owner is told it."""
+
+    card_count: int
+    shared_by_user_id: uuid.UUID
+    shared_at: datetime
+
+
+class GroupCardSetPage(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    card_sets: tuple[GroupCardSetResponse, ...]
+    next_cursor: datetime | None
+    """The last set's `shared_at` when another page may follow, else null."""
+
+
+class GroupCardResponse(BaseModel):
+    """One card of a shared set: what it asks and answers, and nothing of where its owner got it."""
+
+    model_config = ConfigDict(frozen=True, from_attributes=True)
+
+    id: uuid.UUID
+    kind: str
+    prompt: str
+    answer: str
+    choices: tuple[str, ...] | None
+    explanation: str | None
+
+
+class CopiedCardSetResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    card_set_id: uuid.UUID
+    """The caller's own new set, read and studied through the card-set routes like any other."""
+
+
 class ReportRequest(BaseModel):
     """`POST /v1/study-groups/{id}/reports` (§16.5)."""
 
@@ -642,11 +685,15 @@ class ReportResponse(BaseModel):
 
 __all__ = [
     "MAX_REQUEST_CHARACTERS",
+    "CopiedCardSetResponse",
     "CouncilRequest",
     "CouncilResponse",
     "CouncilTakeResponse",
     "DeepResearchRequest",
     "DeepResearchResponse",
+    "GroupCardResponse",
+    "GroupCardSetPage",
+    "GroupCardSetResponse",
     "InvitePreviewRequest",
     "InvitePreviewResponse",
     "InviteRequest",

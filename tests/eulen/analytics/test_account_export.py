@@ -21,7 +21,7 @@ import io
 import json
 import uuid
 import zipfile
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -88,6 +88,7 @@ from eulen.workspace.models import (
     DocumentEditRequest,
     EditorKind,
     EditRequestStatus,
+    PageRead,
     ReadingPosition,
     ReferenceImportRecord,
     ReferenceManagerConnection,
@@ -132,6 +133,7 @@ EXPECTED_TABLES = {
     "user_memories",
     "library_items",
     "reading_positions",
+    "page_reads",
     "corpus_documents",
     "corpus_chunks",
     "corpus_document_references",
@@ -171,6 +173,7 @@ EXPECTED_TABLES = {
     "study_group_members",
     "study_group_invites",
     "study_group_reports",
+    "study_group_card_sets",
     "study_group_events",
     # Who assembled this record.
     "account_exports",
@@ -983,12 +986,17 @@ async def test_a_students_reading_positions_are_theirs_and_nobody_elses(
                 user_id=owner, document_id=document.id, page=page, read_at=datetime.now(UTC)
             )
         )
+        session.add(
+            PageRead(user_id=owner, document_id=document.id, page=page, read_at=datetime.now(UTC))
+        )
     await session.commit()
 
     files = entries((await account_export.assemble(session, subject_id, ACCOUNT_ROWS)).as_zip())
 
     [position] = rows(files["reading_positions.jsonl"])
     assert (position["page"], position["user_id"]) == (12, str(subject_id))
+    [read] = rows(files["page_reads.jsonl"])
+    assert (read["page"], read["user_id"]) == (12, str(subject_id))
 
 
 async def test_a_students_ratings_of_answers_are_theirs_and_nobody_elses(
@@ -1098,6 +1106,7 @@ async def test_the_account_row_carries_the_students_preferences(session: AsyncSe
     assert user is not None
     user.sounds_enabled = False
     user.reduce_motion = True
+    user.study_reminder_time = time(18, 30)
     await session.flush()
 
     archive = await account_export.assemble(session, user_id, ACCOUNT_ROWS)
@@ -1106,6 +1115,7 @@ async def test_the_account_row_carries_the_students_preferences(session: AsyncSe
     assert account["sounds_enabled"] is False
     assert account["reduce_motion"] is True
     assert account["web_search_enabled"] is False
+    assert account["study_reminder_time"] == "18:30:00"
 
 
 # --------------------------------------------------------------- artifact retention ---

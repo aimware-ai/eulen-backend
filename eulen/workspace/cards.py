@@ -449,6 +449,114 @@ async def delete_set(
     await session.flush()
 
 
+@dataclass(frozen=True, slots=True)
+class DescribedSet:
+    """A set as a study group is told of it: never the course it is filed under, nor its source."""
+
+    title: str
+    kind: str
+    card_count: int
+
+
+@dataclass(frozen=True, slots=True)
+class DescribedCard:
+    """A card as a study group is told of it: what it asks and answers, and never the words it rests
+    on or the file they are in, which are its owner's."""
+
+    id: uuid.UUID
+    kind: str
+    prompt: str
+    answer: str
+    choices: tuple[str, ...] | None
+    explanation: str | None
+
+
+class SharedCardSets:
+    """`agent.study_groups.GroupCardSets`, as `workspace` fills it (§16.5.2, D3(a)). Who may ask is
+    decided before any of it is called, by the block that owns groups."""
+
+    async def hold(
+        self, session: AsyncSession, owner_user_id: uuid.UUID, card_set_id: uuid.UUID
+    ) -> bool:
+        held = await session.scalar(
+            select(CardSet.id)
+            .where(CardSet.id == card_set_id, CardSet.user_id == owner_user_id)
+            .with_for_update(key_share=True)
+        )
+        return held is not None
+
+    async def described(
+        self, session: AsyncSession, card_set_ids: Collection[uuid.UUID]
+    ) -> dict[uuid.UUID, DescribedSet]:
+        found = await session.execute(
+            select(CardSet.id, CardSet.title, CardSet.kind, func.count(Card.id))
+            .outerjoin(Card, Card.card_set_id == CardSet.id)
+            .where(CardSet.id.in_(tuple(card_set_ids)))
+            .group_by(CardSet.id)
+        )
+        return {
+            card_set_id: DescribedSet(title=title, kind=kind.value, card_count=count)
+            for card_set_id, title, kind, count in found.tuples()
+        }
+
+    async def cards(
+        self, session: AsyncSession, card_set_id: uuid.UUID
+    ) -> tuple[DescribedCard, ...]:
+        found = await session.execute(
+            select(Card).where(Card.card_set_id == card_set_id).order_by(Card.order_index)
+        )
+        return tuple(
+            DescribedCard(
+                id=card.id,
+                kind=card.kind.value,
+                prompt=card.prompt,
+                answer=card.answer,
+                choices=None if card.choices is None else tuple(card.choices),
+                explanation=card.explanation,
+            )
+            for card in found.scalars()
+        )
+
+    async def copy(
+        self,
+        session: AsyncSession,
+        card_set_id: uuid.UUID,
+        *,
+        new_owner_user_id: uuid.UUID,
+        idempotency_key: str | None,
+    ) -> uuid.UUID:
+        """The set again, as `new_owner_user_id`'s own: its title and its cards' questions, answers,
+        options and explanations. Not the words a card rests on, which are from the first owner's
+        file, nor any schedule or answer. A repeat under one key is the same copy."""
+        earlier = await by_idempotency_key(session, new_owner_user_id, idempotency_key)
+        if earlier is not None:
+            return earlier.id
+        original = await session.get(CardSet, card_set_id)
+        if original is None:
+            raise errors.not_found()
+        try:
+            copied = await create_set(
+                session,
+                new_owner_user_id,
+                title=original.title,
+                kind=original.kind,
+                cards=[
+                    NewCard(
+                        kind=CardKind(card.kind),
+                        prompt=card.prompt,
+                        answer=card.answer,
+                        choices=None if card.choices is None else list(card.choices),
+                        explanation=card.explanation,
+                    )
+                    for card in await self.cards(session, card_set_id)
+                ],
+                idempotency_key=idempotency_key,
+            )
+        except DuplicateSetError as lost:
+            return lost.existing.id
+        return copied.id
+
+
 async def rename_set(
     session: AsyncSession, owner_user_id: uuid.UUID, card_set_id: uuid.UUID, title: str
 ) -> CardSet:
@@ -1501,6 +1609,8 @@ __all__ = [
     "MAX_SET_CARDS",
     "AttemptError",
     "CardShapeError",
+    "DescribedCard",
+    "DescribedSet",
     "DueCard",
     "DueCards",
     "DuplicateSetError",
@@ -1511,6 +1621,7 @@ __all__ = [
     "QueuedCard",
     "ReviewedCards",
     "SetStatus",
+    "SharedCardSets",
     "Source",
     "Submitted",
     "Verdict",

@@ -25,8 +25,16 @@ from eulen.knowledge.models import CorpusChunk, CorpusDocument
 from eulen.services import pagination
 from eulen.services import skills as skill_library
 from eulen.services.skills import SkillChoice
-from eulen.workspace import card_generation, cards, conversation_review, library, writer
+from eulen.workspace import (
+    card_generation,
+    cards,
+    conversation_review,
+    library,
+    study_session,
+    writer,
+)
 from eulen.workspace.card_material import Evidence, Pages, whole
+from eulen.workspace.library_router import ReadingPlaceResponse
 from eulen.workspace.models import (
     Card,
     CardAttempt,
@@ -1317,6 +1325,45 @@ async def missed_cards(
         ),
         total=total,
     )
+
+
+class StudySessionResponse(BaseModel):
+    """What to study in the next few minutes (`study_session.compose`)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    cards: tuple[DueCardResponse, ...]
+    """In the order to go through, each card once."""
+
+    for_exams: int
+    due: int
+    missed: int
+    """How many of `cards` are for an exam in the next two weeks, are due, and were last answered
+    wrong. A card that is more than one of these is counted under the first."""
+
+    reading: ReadingPlaceResponse | None
+    """Where to read on once the cards are done, or null with no unfinished file."""
+
+
+@router.get("/card-reviews/session", summary="What to study in the next few minutes")
+async def study_session_now(
+    request: Request,
+    principal: PrincipalDep,
+    limit: Annotated[int, Query(ge=1, le=MAX_DUE_QUEUE)] = 50,
+) -> StudySessionResponse:
+    """One session across every set (§32.143), on every plan: the cards of the exams in the next two
+    weeks, then those due, then those last answered wrong, and the page to go on reading from.
+    Saved like any review across sets (`POST /v1/card-reviews`)."""
+    now = datetime.now(UTC)
+    async with runtime_of(request).database.session() as session:
+        found = await study_session.compose(session, principal.user, limit=limit, now=now)
+        return StudySessionResponse(
+            cards=await _queue_responses(session, principal.user_id, found.cards, now=now),
+            for_exams=found.for_exams,
+            due=found.due,
+            missed=found.missed,
+            reading=None if found.reading is None else ReadingPlaceResponse.of(found.reading),
+        )
 
 
 class ExamReviewResponse(BaseModel):

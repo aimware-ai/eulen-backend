@@ -1097,6 +1097,31 @@ async def test_reduce_motion_is_off_by_default_and_round_trips(
     assert stored.reduce_motion is False
 
 
+async def test_the_study_reminder_is_set_kept_and_turned_off(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """§32.142: none until they choose a time; `null` turns it off and absence leaves it. On an
+    account with no paid plan, because no plan gates it."""
+    body = await _signed_in(api, identity)
+    assert body["study_reminder_time"] is None
+
+    async def patched(json: dict[str, object]) -> httpx2.Response:
+        return await api.patch("/v1/me/preferences", headers=bearer("token"), json=json)
+
+    homeless = await patched({"study_reminder_time": "18:30"})
+    assert homeless.status_code == 422
+    assert homeless.json()["error"]["code"] == "invalid_scope"
+
+    chosen = await patched({"study_reminder_time": "18:30:45", "timezone": "Asia/Amman"})
+    assert chosen.json()["study_reminder_time"] == "18:30:00"
+    assert (await patched({"sounds_enabled": False})).json()["study_reminder_time"] == "18:30:00"
+    assert (await patched({"study_reminder_time": "19:00"})).json()[
+        "study_reminder_time"
+    ] == "19:00:00"
+    assert (await patched({"study_reminder_time": "19:00+03:00"})).status_code == 422
+    assert (await patched({"study_reminder_time": None})).json()["study_reminder_time"] is None
+
+
 async def test_a_body_without_reduce_motion_leaves_it_unchanged(
     api: httpx2.AsyncClient, identity: StubIdentityProvider
 ) -> None:
