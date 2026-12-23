@@ -157,12 +157,12 @@ STATE_NOTES: Final[dict[CapabilityState, str]] = {
     CapabilityState.OK: "{source}: searched, and what it returned is listed above.",
     CapabilityState.EMPTY: "{source}: searched, and it genuinely had nothing on this.",
     CapabilityState.ABSENT: (
-        "{source}: there is no such material for this student at all — not that it was "
+        "{source}: there is no such material for this person at all — not that it was "
         "searched and came back empty."
     ),
     CapabilityState.ERROR: (
         "{source}: could not be reached, so it is unknown whether it had anything. Do not "
-        "tell the student this material does not exist."
+        "tell the person this material does not exist."
     ),
     CapabilityState.NOT_CHECKED: "{source}: not searched for this question.",
 }

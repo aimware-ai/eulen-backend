@@ -79,6 +79,7 @@ from eulen.knowledge.external.providers.semanticscholar import SemanticScholarPr
 from eulen.knowledge.external.providers.springer import SpringerProvider
 from eulen.knowledge.external.reader import MarkupReader
 from eulen.knowledge.external.throttle import HostThrottle
+from eulen.knowledge.external.works import WorkFinder
 from eulen.knowledge.models import VISUAL_EMBEDDING_DIMENSIONS
 from eulen.knowledge.rerank import Reranker
 from eulen.knowledge.routing import Router
@@ -118,6 +119,10 @@ class KnowledgeRuntime:
     pacer: pacing.ProviderPacer
     """§32.73's gate, held so §32.40's sweep paces its walk through the same object the
     request path uses rather than through a second one with a second set of counters."""
+
+    works: WorkFinder
+    """What a DOI or a web address a student gives is, for a reference they add themselves (§16.1):
+    the same registrants, pacing gate and fetch ladder as everything else here."""
 
     preprints: PreprintResolver
     """§22.4's record rung — what the registrants say each work is — held so both rungs that
@@ -422,7 +427,8 @@ def build_knowledge_runtime(
     # §22.4's record rung, over the same client and the same pacing gate as everything above.
     # DataCite is keyless and free, which is what makes a registrant lookup affordable on a
     # student's request path rather than something that has to be deferred to a sweep (§10.7).
-    preprints = PreprintResolver(crossref=crossref, datacite=DataCiteProvider(client), pacer=pacer)
+    datacite = DataCiteProvider(client)
+    preprints = PreprintResolver(crossref=crossref, datacite=datacite, pacer=pacer)
     academic = build_academic_providers(settings, client)
     openalex = next(provider for provider in academic if isinstance(provider, OpenAlexProvider))
     searches = websearch.build_providers(settings, client=client, policy=policy)
@@ -591,6 +597,9 @@ def build_knowledge_runtime(
         firecrawl=firecrawl,
         pacer=pacer,
         preprints=preprints,
+        works=WorkFinder(
+            crossref=crossref, datacite=datacite, ladder=ladder, reader=reader, pacer=pacer
+        ),
         ladder=ladder,
         reader=reader,
         # Every answer is the implementation's own, read when a role reports (§5.3): nothing

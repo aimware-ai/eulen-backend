@@ -20,7 +20,7 @@ from sqlalchemy import select
 
 from eulen.accounts.entitlements import effective_tier, entitlements_for, is_dormant
 from eulen.accounts.events.outbox import EventType, OutboundEvent
-from eulen.accounts.models import User
+from eulen.accounts.models import Role, User
 from eulen.accounts.subscriptions import (
     EntitlementSnapshot,
     Subscription,
@@ -171,6 +171,21 @@ def test_the_published_plan_names_are_exactly_the_plans_eulen_sends() -> None:
     assert plans(shape["new"]) == sent
     assert "null" in shape["previous"]
     assert "null" not in shape["new"]
+
+
+def test_the_published_roles_are_exactly_the_roles_eulen_has() -> None:
+    """`user.registered` carries the account's role (§32.128), so the pinned contract Track A reads
+    must list exactly `Role`'s values, and null for an account that has not chosen one yet."""
+    (row,) = [
+        line
+        for line in CONTRACT.read_text(encoding="utf-8").splitlines()
+        if line.startswith("| `user.registered` |")
+    ]
+    shape = re.search(r'"role": (?P<role>[^,]+),', row)
+    assert shape is not None, row
+
+    assert set(re.findall(r'"([a-z]+)"', shape["role"])) == {role.value for role in Role}
+    assert "null" in shape["role"]
 
 
 async def test_a_redelivered_transition_records_once(

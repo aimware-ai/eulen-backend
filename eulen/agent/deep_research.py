@@ -273,7 +273,7 @@ TASK_FIELDS: Final = (
     "Give each task:\n"
     "- `angle`: the number of the sub-question it serves, counting from 1 in the order listed.\n"
     "- `question`: the one thing it must find out, precise enough that someone who has read only "
-    "the student's question could do it.\n"
+    "the person's question could do it.\n"
     "- `look_for`: what to search for — the terms, names, works, kinds of study, periods or "
     "places — and which kind of source would settle it: the original study or review, the text "
     "itself and the scholarship on it, the official document.\n"
@@ -284,7 +284,7 @@ TASK_FIELDS: Final = (
 )
 
 PLANNING_INSTRUCTION: Final = (
-    "The student wants a deep, multi-source research pass on the question above. "
+    "The person wants a deep, multi-source research pass on the question above. "
     "Before searching anything, break it down into a small number of distinct angles "
     "or sub-questions worth investigating separately — the kind of breakdown a "
     "thorough researcher would sketch before starting. Do not answer the question "
@@ -321,7 +321,7 @@ NOTE_INSTRUCTION: Final = (
     "and after it the exact words that support it, copied from a passage, in quotation marks. A "
     "finding without such a quotation is discarded. After the findings, write a line starting "
     "with Missing: that says what you could not establish, or Missing: nothing. The note's last "
-    "line, on its own, starts with Summary: and is one short sentence for the student, in the "
+    "line, on its own, starts with Summary: and is one short sentence for the person, in the "
     "language of their question, on what this part of the research established, or that it found "
     "nothing usable. Say only what your quoted findings show, and nothing about how you worked."
 )
@@ -331,14 +331,14 @@ student rather than for the research: it is shown on the run's activity trail (`
 where the quotation check took nothing from the note (`_sentence`), and passed to no other call."""
 
 BATCH_INSTRUCTION_TEMPLATE: Final = (
-    "Continue researching the student's question using the search tool. "
+    "Continue researching the person's question using the search tool. "
     "The angles worth covering are: {angles}. "
     "Search for what is still missing rather than repeating earlier searches."
 )
 """The question as a whole, as one task: what a run does when its plan set none."""
 
 TASK_INSTRUCTION: Final = (
-    "Research one part of the student's question above, using the search tool. Others are working "
+    "Research one part of the person's question above, using the search tool. Others are working "
     "on the other parts at the same time, so stay within yours."
 )
 
@@ -349,7 +349,7 @@ RECORD_LEAD: Final = (
 SEARCHES_LEAD: Final = "Searches already made"
 
 SYNTHESIS_INSTRUCTION: Final = (
-    "Write the final research answer to the student's original question, using "
+    "Write the final research answer to the person's original question, using "
     "everything found across every search above. Be thorough and well-organised, "
     "and honest about where the material is thinner than the question deserves — "
     "present this as well-evidenced rather than as an exhaustive literature review. "
@@ -704,7 +704,7 @@ async def start(
     # on the checkpoint, so what the run sends is what was held for. The caller has already
     # proved the student may post in this thread.
     context = await agent_context.conversation(
-        session, thread_id, limit=settings.agent_context_max_messages
+        session, thread_id, user=user, limit=settings.agent_context_max_messages
     )
     admission = await credit_service.reserve(
         subscription,

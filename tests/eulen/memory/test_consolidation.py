@@ -93,7 +93,7 @@ def test_the_review_reads_each_fact_with_its_id_its_day_and_whose_it_is() -> Non
 
     shown = consolidation.render_review([ours, theirs], date(2026, 12, 12))
 
-    assert shown.startswith("Today is 2026-12-12 for the student.")
+    assert shown.startswith("Today is 2026-12-12 for the person.")
     assert f"- ({ours.id}) [said 2026-11-22; eulen] has a statics exam on 2026-12-01" in shown
     assert f"- ({theirs.id}) [said 2026-12-09; student] prefers worked examples" in shown
 

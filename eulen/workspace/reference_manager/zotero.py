@@ -31,6 +31,10 @@ from eulen.workspace.reference_manager.entries import (
     UNTITLED,
     Author,
     ImportedEntry,
+    iso_date,
+    page_range,
+    stated,
+    whole_date,
     year_from_date,
 )
 
@@ -455,6 +459,21 @@ conference paper `proceedingsTitle` and no `publicationTitle`; reading only the 
 names left every book, thesis, report and conference paper without a venue."""
 
 
+def _creators(creators: object, wanted: str, primary: str) -> tuple[Author, ...]:
+    """The creators of one type; one with no stated type is of the item's `primary` type."""
+    if not isinstance(creators, list):
+        return ()
+    return tuple(
+        Author(
+            given=str(creator.get("firstName", "")),
+            family=str(creator.get("lastName", "")),
+            literal=str(creator.get("name", "")),
+        )
+        for creator in creators
+        if isinstance(creator, dict) and creator.get("creatorType", primary) == wanted
+    )
+
+
 def _from_zotero_item(item: dict[str, object]) -> ImportedEntry:
     data = item.get("data")
     fields = data if isinstance(data, dict) else {}
@@ -464,21 +483,10 @@ def _from_zotero_item(item: dict[str, object]) -> ImportedEntry:
     # **Only the item's primary creators are its authors.** Zotero lists every contributor in
     # one array with a `creatorType` — an edited book's editors, a translation's translator, a
     # chapter's book editors beside its author — and taking all of them made each an author of
-    # the work in the bibliography a student hands in. The rest stay in `raw`, where Zotero put
-    # them. A creator with no stated type is the primary one: that is Zotero's default.
-    authors = (
-        tuple(
-            Author(
-                given=str(creator.get("firstName", "")),
-                family=str(creator.get("lastName", "")),
-                literal=str(creator.get("name", "")),
-            )
-            for creator in creators
-            if isinstance(creator, dict) and creator.get("creatorType", primary) == primary
-        )
-        if isinstance(creators, list)
-        else ()
-    )
+    # the work in the bibliography a student hands in. Its editors are kept as editors, and the
+    # rest stay in `raw`, where Zotero put them. A creator with no stated type is the primary
+    # one: that is Zotero's default.
+    authors = _creators(creators, primary, primary)
     meta = item.get("meta")
     # `meta.parsedDate` is Zotero's own reading of the free-text `date` (`2019-05-01`, `2019`);
     # the text is read only where Zotero could not parse it.
@@ -495,6 +503,15 @@ def _from_zotero_item(item: dict[str, object]) -> ImportedEntry:
         venue=venue,
         url=str(fields.get("url")) if fields.get("url") else None,
         abstract=str(fields["abstractNote"]) if fields.get("abstractNote") else None,
+        volume=stated(fields.get("volume")),
+        issue=stated(fields.get("issue")),
+        pages=page_range(fields.get("pages")),
+        publisher=stated(fields.get("publisher")),
+        place=stated(fields.get("place")),
+        edition=stated(fields.get("edition")),
+        editors=() if primary == "editor" else _creators(creators, "editor", primary),
+        published_on=iso_date(parsed) or iso_date(fields.get("date")),
+        accessed_on=whole_date(fields.get("accessDate")),
         item_type=item_type or None,
         vendor_item_id=str(item.get("key")) if item.get("key") else None,
         raw=dict(fields),

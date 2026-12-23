@@ -99,7 +99,7 @@ from eulen.accounts.metering import (
     OverageBalance,
     WebSearchQuota,
 )
-from eulen.accounts.models import PictureModeration, ProfilePicture, User, UserIdentity
+from eulen.accounts.models import Exam, PictureModeration, ProfilePicture, User, UserIdentity
 from eulen.accounts.subscriptions import EntitlementSnapshot, Subscription
 from eulen.analytics.models import AccountExport, AccountExportStatus
 from eulen.chat.attachments import Attachment, MessageAttachment
@@ -327,6 +327,14 @@ OUT_OF_SCOPE: Final[dict[str, str]] = {
     ),
     "universities": "Reference data: the institution lookup, with no account in it.",
     "majors": "Reference data: the field-of-study lookup, with no account in it.",
+    "programmes": "Reference data: which university offers which major, with no account in it.",
+    "courses": (
+        "Reference data: the course catalogue, with no account in it. Which course each of the "
+        "account's files, card sets, conversations and tasks belongs to is in those rows' own "
+        "`course_id`, or `course_ids` for files."
+    ),
+    "programme_courses": "Reference data: each programme's study plan, with no account in it.",
+    "catalogue_imports": "Which release of the course catalogue is loaded, with no account in it.",
     "institutions": (
         "Reference data: the institutional customer, which is not the subject. A seat the "
         "account *holds* is exported (`institution_seats`)."
@@ -521,6 +529,8 @@ def extracts(
             "picture_moderations",
             select(PictureModeration).where(PictureModeration.user_id == subject_user_id),
         ),
+        # The exam dates the account saved (§32.130).
+        ("exams", select(Exam).where(Exam.user_id == subject_user_id).order_by(Exam.on_date)),
         ("subscriptions", select(Subscription).where(Subscription.user_id == subject_user_id)),
         (
             "entitlement_snapshots",
@@ -642,6 +652,7 @@ def extracts(
         contributed.take("document_revisions"),
         contributed.take("document_citations"),
         contributed.take("document_edit_requests"),
+        contributed.take("document_feedback"),
         contributed.take("card_sets"),
         contributed.take("cards"),
         contributed.take("card_set_attempts"),

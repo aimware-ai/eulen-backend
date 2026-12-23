@@ -709,6 +709,7 @@ async def test_a_fresh_account_has_spent_nothing_and_holds_no_overage(
     assert body["general"]["near"] is False
     assert body["web_search"]["near"] is False
     assert Decimal(body["overage_credits"]) == Decimal(0)
+    assert body["message_block"] is None
 
 
 def _budget(remaining_5h: str, remaining_5d: str, capacity: str = "100") -> Budget:

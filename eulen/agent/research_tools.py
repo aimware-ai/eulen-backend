@@ -112,7 +112,7 @@ SEARCH_TOOL_NAME: Final = "search"
 SEARCH_TOOL_DEFINITION: Final = ToolDefinition(
     name=SEARCH_TOOL_NAME,
     description=(
-        "Search course material, the student's own uploads, and academic and web "
+        "Search course material, the person's own uploads, and academic and web "
         "sources for information relevant to the research task. Call this as many "
         "times as you need with different, specific queries. Returns the passages "
         "found, each labelled with what kind of source it came from."
@@ -672,7 +672,7 @@ LOAD_SKILL_TOOL_DEFINITION: Final = ToolDefinition(
     name=LOAD_SKILL_TOOL_NAME,
     description=(
         "Apply one of Eulen's skills to the report you will write — for example a citation style "
-        "the student asked for. Load a skill only when the student's request calls for it, never "
+        "the person asked for. Load a skill only when the person's request calls for it, never "
         "on a guess. One skill per category can be active, and one already active stays.\n\n"
         + skill_library.MENU
     ),
@@ -681,7 +681,7 @@ LOAD_SKILL_TOOL_DEFINITION: Final = ToolDefinition(
         "properties": {
             "skill": {
                 "type": "string",
-                "enum": [skill.id for skill in skill_library.LIBRARY],
+                "enum": [skill.id for skill in skill_library.WORK_SKILLS],
                 "description": "The skill's identifier.",
             }
         },

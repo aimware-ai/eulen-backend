@@ -44,6 +44,7 @@ from eulen.inference.structured import StructuredOutput
 from eulen.knowledge.external.pacing import KNOWN_VENDORS
 from eulen.knowledge.routing import RoutingDecision
 from eulen.worker import queue_of
+from eulen.workspace.chat_reads import ChatReads
 from tests.eulen.inference.conftest import (
     API_KEY,
     CONTEXT_WINDOW,
@@ -362,6 +363,7 @@ def install(
             summaries=summaries_of(runtime),
             embed=None,
             storage=storage,
+            workspace=ChatReads(),
         ),
         # Turns run in-process; a turn's post-turn jobs are recorded and exercised
         # directly in `test_jobs`-shaped tests.

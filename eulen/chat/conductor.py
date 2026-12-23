@@ -46,13 +46,13 @@ from typing import Any, Final
 
 import sqlalchemy as sa
 from arq.constants import job_key_prefix
-from sqlalchemy import case, func, or_, select, update
+from sqlalchemy import case, exists, func, or_, select, update
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from eulen.accounts import errors
-from eulen.accounts.credits import Refusal as AdmissionRefusal
+from eulen.accounts import catalogue, errors
+from eulen.accounts.catalogue import CourseContext
 from eulen.accounts.credits import refusal_error
 from eulen.accounts.entitlements import entitlements_for
 from eulen.accounts.ledger import Purpose, Reservation, reservation_for
@@ -83,13 +83,13 @@ from eulen.chat.streaming import (
     GenerationStream,
     ThreadActivity,
 )
-from eulen.chat.turn import Interrupt, Opened, remaining_budget
+from eulen.chat.turn import Interrupt, Opened, course_of, remaining_budget
 from eulen.data.engine import Database
 from eulen.data.redis import BROKER_UNAVAILABLE, KeyRole, RedisConnection, namespaced_key
 from eulen.data.scheduling import DueWorkRepository, ensure_system_schedule
 from eulen.inference import context as assembly
 from eulen.knowledge import scope as scoping
-from eulen.knowledge.scope import Scope
+from eulen.knowledge.scope import Scope, ScopeKind
 from eulen.services import skills as skill_library
 from eulen.services.skills import Skill
 
@@ -468,6 +468,23 @@ async def submit(
             raise errors.not_found()
         if unavailable := await scoping.unavailable_scope_ids(session, scope, user_id=user.id):
             raise errors.scope_unavailable(unavailable)
+        if (
+            scope is not None
+            and thread.course_id is None
+            and thread.user_id == user.id
+            and thread.shared_thread_id is None
+        ):
+            # The student's own conversation, about the course they picked: it is filed under it,
+            # so it is on the course's page and later turns are about it too. One that opens on
+            # Library items filed under a course is about that course as well. A shared thread is
+            # the group's, and stays where its owner filed it.
+            thread.course_id = scope.course_id
+            if (
+                thread.course_id is None
+                and catalogue.open_to(user)
+                and await _unopened(session, thread.id)
+            ):
+                thread.course_id = await scoping.course_filed_under(session, scope, user_id=user.id)
         running = await _running(session, thread.id)
         if mode is TurnRequestMode.STEER and running is not None:
             if running.author_user_id != user.id:
@@ -482,7 +499,7 @@ async def submit(
             raise errors.queue_full()
         try:
             await runtime.runner.ensure_fits(
-                user, skill_library.fold(skill_library.worst_case(skills), content)
+                user, skill_library.fold(skill_library.worst_case(skills, chat=True), content)
             )
         except assembly.ContextTooLargeError as too_large:
             raise errors.context_too_large() from too_large
@@ -518,6 +535,18 @@ async def submit(
             own_refusal = errors.provider_unavailable()
     await publish_turns(runtime.database, runtime.activity, thread_id)
     return Submitted(request_id=request_id, thread_id=thread_id, refused=own_refusal)
+
+
+async def _unopened(session: AsyncSession, thread_id: uuid.UUID) -> bool:
+    """Whether nothing has been asked in this conversation yet, waiting messages included."""
+    return not await session.scalar(
+        select(
+            or_(
+                exists().where(Message.thread_id == thread_id),
+                exists().where(TurnRequest.thread_id == thread_id),
+            )
+        )
+    )
 
 
 async def _require_steer_permission(session: AsyncSession, thread: Thread) -> None:
@@ -641,11 +670,7 @@ async def _start(
         reasoning_level=level,
     )
     if admission.reservation is None:
-        if (
-            admission.refusal is AdmissionRefusal.WINDOW_EXHAUSTED
-            and admission.reset_at is not None
-            and author.auto_resume
-        ):
+        if admission.waits_for_reset and admission.reset_at is not None and author.auto_resume:
             return _Waiting(until=admission.reset_at)
         return refusal_error(admission)
 
@@ -816,7 +841,8 @@ async def edit(
             await runtime.runner.ensure_fits(
                 user,
                 skill_library.fold(
-                    skill_library.worst_case(skill_library.recall(request.skills)), content
+                    skill_library.worst_case(skill_library.recall(request.skills), chat=True),
+                    content,
                 ),
             )
         except assembly.ContextTooLargeError as too_large:
@@ -960,6 +986,7 @@ class _Loaded:
     university: str | None
     major: str | None
     scope: Scope | None
+    course: CourseContext | None
     skills: tuple[Skill, ...]
     situation: assembly.Situation | None
     label: Callable[[Message], str] | None
@@ -1075,6 +1102,7 @@ async def _run_within(
                 situation=loaded.situation,
                 label=loaded.label,
                 reservation_id=reservation.id,
+                course=loaded.course,
             )
             async for _ in runtime.runner.run(
                 prepared,
@@ -1151,6 +1179,15 @@ async def _load(runtime: ChatRuntime, session: AsyncSession, generation_id: uuid
         session, author, arabic=author.preferred_language.value == "ar"
     )
     scope = _stored_scope(request.scope)
+    if scope is not None and scope.course_id is not None and not catalogue.open_to(author):
+        # Asked with before the person became someone Courses are not for (§5.5): the question is
+        # still theirs to ask again, and is no longer about a course.
+        scope = None
+    if scope is None and thread.course_id is not None and catalogue.open_to(author):
+        # A conversation filed under a course is about it: a turn that named nothing else is
+        # scoped to it, as if the student had picked it in the composer.
+        scope = Scope(kind=ScopeKind.COURSE, ids=(thread.course_id,))
+    course = await course_of(session, scope, thread, author)
     # Read back leniently: a skill Eulen retired after this message was sent is skipped rather
     # than failing a turn the student already asked for (§15.6).
     requested = skill_library.recall(request.skills)
@@ -1171,6 +1208,7 @@ async def _load(runtime: ChatRuntime, session: AsyncSession, generation_id: uuid
         university=university[1] if university is not None else None,
         major=major[1] if major is not None else None,
         scope=scope,
+        course=course,
         skills=requested,
         situation=situation,
         label=label,

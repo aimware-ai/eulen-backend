@@ -672,7 +672,9 @@ install phase, the opt-in guard, and that the group contains the OCR SDK and the
 document parsers while the base set does not.
 
 Migrations run as a **release step, never at boot** (§30.4): `railway.json`
-sets `preDeployCommand` to `alembic upgrade head`. Every migration is
+sets `preDeployCommand` to `alembic upgrade head`, followed by
+`python -m eulen.accounts.catalogue sync`, which loads the academic catalogue this
+release carries, once (`OPERATIONS.md` §8a). Every migration is
 backward-compatible with the previous application version — expand, migrate,
 then contract in a later release — so rolling back the code never needs a
 down-migration against live data.

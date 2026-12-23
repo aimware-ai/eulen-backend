@@ -1388,7 +1388,7 @@ def instruction_body(
     rendered them; every revision marks standing facts, and `MARKED` the `contradicted` ones."""
     if prompt == "P0":
         return (
-            f"{lifecycle.render_profile(case_persona.university, case_persona.major)}"
+            f"{lifecycle.render_profile(None, case_persona.university, case_persona.major)}"
             + chr(10) * 2
             + render_incumbent(memories)
             + chr(10) * 2
@@ -1398,7 +1398,7 @@ def instruction_body(
     if instruction is None:
         raise ValueError(f"{prompt} has not been written")
     return (
-        f"{lifecycle.render_profile(case_persona.university, case_persona.major)}\n\n"
+        f"{lifecycle.render_profile(None, case_persona.university, case_persona.major)}\n\n"
         f"{render_marked(memories, contradicted if prompt == MARKED else frozenset())}"
         f"\n\n{instruction}"
     )
@@ -1428,7 +1428,7 @@ def render_marked(
     answer, so an update can keep the mark deliberately rather than by not knowing it — and,
     for `MARKED`, which name a university or major the profile does not hold (D10)."""
     if not memories:
-        return "Nothing is remembered about this student yet."
+        return "Nothing is remembered about this person yet."
     lines = [
         f"- ({memory.id}) [{memory.category.value}; "
         f"{MemoryAnchor.of(memory.university_id, memory.major_id).value}"
@@ -1437,7 +1437,7 @@ def render_marked(
         f"] {memory.content}"
         for memory in memories
     ]
-    return "Already remembered about this student:\n" + "\n".join(lines)
+    return "Already remembered about this person:\n" + "\n".join(lines)
 
 
 async def _judge_once(

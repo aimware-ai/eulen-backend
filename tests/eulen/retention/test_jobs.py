@@ -22,7 +22,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import Environment, load_settings
@@ -42,9 +42,11 @@ from eulen.inference.metered import AdmissionDeadlineError
 from eulen.inference.wire import Message as WireMessage
 from eulen.retention import jobs as retention_jobs
 from eulen.retention import recap as recaps
-from eulen.retention.streak import MILESTONES, local_day, resolve_zone
+from eulen.retention.streak import MILESTONES, current, local_day, resolve_zone
 from eulen.services.models import DailyActivity, Notification, NotificationCategory, Recap
 from eulen.services.notifications import Notifier
+from eulen.workspace.cards import ReviewedCards
+from eulen.workspace.models import CardSet, CardSetAttempt, CardSetCreator, CardSetKind
 from tests.conftest import until_waiting_on_a_lock
 from tests.eulen.services.written import CLIENT_ORIGIN, UNSUBSCRIBE, WritingMailer, written
 
@@ -146,6 +148,7 @@ class RefusingInference:
 def jobs(database: Database, notifier: Any, metered: Any = None) -> retention_jobs.RetentionJobs:
     return retention_jobs.RetentionJobs(
         database=database,
+        cards=ReviewedCards(),
         notifier=notifier,
         metered=metered or RefusingInference(),  # type: ignore[arg-type]
     )
@@ -278,6 +281,131 @@ async def test_a_retried_roll_does_not_inflate_the_turn_count(
     async with database.session() as reread:
         [row] = list((await reread.execute(select(DailyActivity))).scalars().all())
     assert row.turns == 1
+
+
+async def reviewed(session: AsyncSession, user: User, *, at: datetime, total: int) -> CardSet:
+    """A saved review of `total` cards at `at`."""
+    card_set = CardSet(
+        user_id=user.id,
+        title="Waves",
+        kind=CardSetKind.FLASHCARDS,
+        created_by=CardSetCreator.USER,
+    )
+    session.add(card_set)
+    await session.flush()
+    session.add(
+        CardSetAttempt(
+            user_id=user.id, card_set_id=card_set.id, score=0, total=total, created_at=at
+        )
+    )
+    await session.flush()
+    return card_set
+
+
+async def test_a_card_review_alone_counts_its_day_and_a_repeat_adds_nothing(
+    database: Database, session: AsyncSession
+) -> None:
+    """§32.135: no message that day, every review of it counted together, whatever the score."""
+    user = await account(session)
+    at = datetime.now(UTC)
+    await reviewed(session, user, at=at, total=3)
+    await reviewed(session, user, at=at, total=2)
+    await session.commit()
+    built = context(jobs(database, RecordingNotifier()))
+
+    for _ in range(2):
+        result = await retention_jobs.record_card_review(built, str(user.id), at.isoformat())
+        assert result == "rolled"
+
+    async with database.session() as reread:
+        [row] = (await reread.execute(select(DailyActivity))).scalars().all()
+        streak = await current(reread, user.id, at=at, timezone_name=AMMAN)
+    assert (row.local_day, row.turns, row.cards_reviewed) == (
+        local_day(at, resolve_zone(AMMAN)),
+        0,
+        5,
+    )
+    assert (streak.days, streak.active_today) == (1, True)
+
+
+async def test_messages_and_reviews_on_one_day_are_one_day_and_keep_both_counts(
+    database: Database, session: AsyncSession
+) -> None:
+    user = await account(session)
+    at = datetime.now(UTC)
+    generation = await answered_turn(session, user, at=at)
+    await reviewed(session, user, at=at, total=4)
+    await session.commit()
+    built = context(jobs(database, RecordingNotifier()))
+
+    await asyncio.gather(
+        retention_jobs.record_activity(built, str(generation.id)),
+        retention_jobs.record_card_review(built, str(user.id), at.isoformat()),
+    )
+
+    async with database.session() as reread:
+        [row] = (await reread.execute(select(DailyActivity))).scalars().all()
+    assert (row.turns, row.cards_reviewed) == (1, 4)
+
+
+async def test_a_deleted_sets_reviews_still_count_the_day_they_were_studied(
+    database: Database, session: AsyncSession
+) -> None:
+    user = await account(session)
+    at = datetime.now(UTC)
+    deleted = await reviewed(session, user, at=at, total=9)
+    await reviewed(session, user, at=at, total=1)
+    await session.commit()
+    built = context(jobs(database, RecordingNotifier()))
+    await retention_jobs.record_card_review(built, str(user.id), at.isoformat())
+    await session.execute(delete(CardSetAttempt).where(CardSetAttempt.card_set_id == deleted.id))
+    await session.commit()
+
+    await retention_jobs.record_card_review(built, str(user.id), at.isoformat())
+
+    async with database.session() as reread:
+        [row] = (await reread.execute(select(DailyActivity))).scalars().all()
+    assert row.cards_reviewed == 10
+
+
+async def test_a_review_job_with_nothing_to_count_writes_nothing(
+    database: Database, session: AsyncSession
+) -> None:
+    """Another day's review is not today's, and an account that is gone has no day."""
+    user = await account(session)
+    now = datetime.now(UTC)
+    await reviewed(session, user, at=now - timedelta(days=2), total=3)
+    await session.commit()
+    built = context(jobs(database, RecordingNotifier()))
+
+    today = await retention_jobs.record_card_review(built, str(user.id), now.isoformat())
+    gone = await retention_jobs.record_card_review(built, str(uuid.uuid4()), now.isoformat())
+
+    assert (today, gone) == ("not_qualifying", "missing")
+    async with database.session() as reread:
+        assert (await reread.execute(select(DailyActivity))).scalars().all() == []
+
+
+async def test_a_card_review_reaches_a_milestone(database: Database, session: AsyncSession) -> None:
+    user = await account(session)
+    at = datetime.now(UTC)
+    today = local_day(at, resolve_zone(AMMAN))
+    for offset in range(1, MILESTONES[0]):
+        session.add(
+            DailyActivity(user_id=user.id, local_day=today - timedelta(days=offset), turns=1)
+        )
+    await reviewed(session, user, at=at, total=1)
+    await session.commit()
+    notifier = RecordingNotifier()
+
+    result = await retention_jobs.record_card_review(
+        context(jobs(database, notifier)), str(user.id), at.isoformat()
+    )
+
+    assert result == "milestone"
+    assert notifier.raised == [
+        (user.id, NotificationCategory.STREAK_MILESTONE, {"days": MILESTONES[0]})
+    ]
 
 
 async def test_a_milestone_raises_exactly_one_notification(
@@ -1228,6 +1356,7 @@ class TimingOutOnce(PhrasingInference):
 def budgeted(database: Database, metered: Any, budget: timedelta) -> retention_jobs.RetentionJobs:
     return retention_jobs.RetentionJobs(
         database=database,
+        cards=ReviewedCards(),
         notifier=RecordingNotifier(),  # type: ignore[arg-type]
         metered=metered,
         page_budget=budget,

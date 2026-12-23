@@ -18,8 +18,10 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 import httpx2
+import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -28,7 +30,7 @@ from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
 from eulen.accounts.entitlements import DashboardAccess
 from eulen.accounts.events.tinybird import CostLedgerStream
-from eulen.accounts.models import User
+from eulen.accounts.models import Exam, User
 from eulen.accounts.subscriptions import (
     BillingInterval,
     Subscription,
@@ -58,6 +60,7 @@ from eulen.services.models import DailyActivity, Recap
 from eulen.workspace import cards
 from eulen.workspace.cards import DueCards
 from eulen.workspace.models import Card, CardKind, CardSchedule, CardScheduleState, CardSetKind
+from tests.conftest import catalogue_course
 from tests.eulen.retention.test_streak import turn
 
 AMMAN = "Asia/Amman"
@@ -550,7 +553,8 @@ async def _scheduled(session: AsyncSession, user: User, due: list[datetime]) -> 
         title="Cells",
         kind=CardSetKind.FLASHCARDS,
         cards=[
-            (CardKind.FLASHCARD, f"Prompt {index}", "Answer", None) for index in range(len(due))
+            cards.NewCard(CardKind.FLASHCARD, f"Prompt {index}", "Answer")
+            for index in range(len(due))
         ],
     )
     stored = (
@@ -781,3 +785,86 @@ def test_a_result_reference_names_a_message_only_when_it_is_an_id() -> None:
     assert dashboards.result_message("The page now lists the exam date.") is None
     assert dashboards.result_message(None) is None
     assert dashboards.result_message(42) is None
+
+
+async def _prep(
+    session: AsyncSession, user: User, state: TaskStatus, *, days: int, course: uuid.UUID | None
+) -> ScheduledTask:
+    task = ScheduledTask(
+        user_id=user.id,
+        kind=TaskKind.DEADLINE_PREP,
+        instruction="Prepare me for the midterm",
+        schedule_kind=ScheduleKind.DEADLINE,
+        timezone=AMMAN,
+        next_run_at=NOW + timedelta(days=days - 1),
+        deadline_at=NOW + timedelta(days=days),
+        course_id=course,
+        status=state,
+    )
+    session.add(task)
+    await session.flush()
+    return task
+
+
+async def test_an_exam_stays_until_it_happens_though_its_preparation_has_run(
+    session: AsyncSession, api_settings: AppSettings
+) -> None:
+    """A one-off preparation runs a day ahead and completes, and the exam is still tomorrow. One
+    the student paused or ended is not listed, nor one whose deadline has passed."""
+    user = await account(session, Tier.MAX, status=SubscriptionStatus.ACTIVE)
+    done = await _prep(session, user, TaskStatus.COMPLETED, days=1, course=None)
+    for state, days in (
+        (TaskStatus.COMPLETED, -1),
+        (TaskStatus.PAUSED, 2),
+        (TaskStatus.CANCELLED, 2),
+    ):
+        await _prep(session, user, state, days=days, course=None)
+
+    built = await dashboards.build(
+        session,
+        metering(api_settings),
+        DueCards(),
+        user=user,
+        subscription=await subscription_of(session, user),
+        now=NOW,
+    )
+
+    assert built is not None
+    assert [card.task_id for card in built.upcoming_deadlines] == [done.id]
+
+
+@pytest.mark.parametrize("tier", [Tier.PLUS, Tier.PRO, Tier.MAX])
+async def test_saved_exams_are_listed_once_on_every_plan_with_a_dashboard(
+    session: AsyncSession, api_settings: AppSettings, database: Database, tier: Tier
+) -> None:
+    """The preparation for the same course on the same day is that exam, not a second one."""
+    course = await catalogue_course(database)
+    user = await account(session, tier, status=SubscriptionStatus.ACTIVE)
+    day = (NOW + timedelta(days=5)).astimezone(ZoneInfo(AMMAN)).date()
+    for title, on in (("Midterm", day), ("Over", day - timedelta(days=30))):
+        session.add(
+            Exam(
+                user_id=user.id,
+                course_id=course,
+                title=title,
+                on_date=on,
+                timezone=AMMAN,
+                updated_at=NOW,
+            )
+        )
+    await _prep(session, user, TaskStatus.ACTIVE, days=5, course=course)
+    other = await _prep(session, user, TaskStatus.ACTIVE, days=6, course=course)
+
+    built = await dashboards.build(
+        session,
+        metering(api_settings),
+        DueCards(),
+        user=user,
+        subscription=await subscription_of(session, user),
+        now=NOW,
+    )
+
+    assert built is not None
+    assert [entry.exam.title for entry in built.upcoming_exams] == ["Midterm"]
+    expected = [other.id] if tier is Tier.MAX else []
+    assert [card.task_id for card in built.upcoming_deadlines] == expected

@@ -104,6 +104,9 @@ class TaskDeadline:
     task_id: uuid.UUID
     instruction: str
     due_at: datetime
+    course_id: uuid.UUID | None = None
+    """The catalogue course the task is filed under (`scheduled_tasks.course_id`, exam
+    preparation for that course), or `None` for a task filed under none (§32.127)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,7 +199,14 @@ class AgentReads(Protocol):
         now: datetime,
         limit: int,
     ) -> tuple[TaskDeadline, ...]:
-        """Active tasks whose deadline is still ahead, soonest first (§14.1, §17.1)."""
+        """Tasks whose deadline is still ahead, soonest first (§14.1, §17.1): active ones, and
+        those that have done their work before it."""
+
+    async def last_scheduled_by_course(
+        self, session: AsyncSession, *, user_id: uuid.UUID
+    ) -> dict[uuid.UUID, datetime]:
+        """When this student last set or rescheduled a task for each course they have one for
+        (§32.134) — their own act, never a run of the task's. A cancelled task is left out."""
 
     async def monitored_results(
         self,

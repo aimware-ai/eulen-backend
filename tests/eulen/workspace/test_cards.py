@@ -62,16 +62,16 @@ def test_to_csv_produces_question_answer_pairs() -> None:
         _card(CardKind.FLASHCARD, "What is the capital of Jordan?", "Amman"),
     )
     lines = cards.to_csv(rows).strip().splitlines()
-    assert lines[0] == "question,answer,choices"
-    assert lines[1] == "What is 2+2?,4,"
-    assert lines[2] == "What is the capital of Jordan?,Amman,"
+    assert lines[0] == "question,answer,choices,explanation,source,page"
+    assert lines[1] == "What is 2+2?,4,,,,"
+    assert lines[2] == "What is the capital of Jordan?,Amman,,,,"
 
 
 def test_a_multiple_choice_cards_options_are_exported() -> None:
     """Dropping `choices` left the exported quiz impossible to sit (§16.3)."""
     row = _card(CardKind.MULTIPLE_CHOICE, "Which is closest to Earth?", "Venus", ["Venus", "Mars"])
     line = cards.to_csv((row,)).strip().splitlines()[1]
-    assert line == "Which is closest to Earth?,Venus,Venus | Mars"
+    assert line == "Which is closest to Earth?,Venus,Venus | Mars,,,"
 
 
 def test_a_formula_shaped_field_is_neutralised_and_a_number_is_not() -> None:
@@ -81,5 +81,15 @@ def test_a_formula_shaped_field_is_neutralised_and_a_number_is_not() -> None:
         _card(CardKind.FLASHCARD, "What is 3-5?", "-2"),
     )
     lines = cards.to_csv(rows).strip().splitlines()
-    assert lines[1] == "'=1+1,2,"
-    assert lines[2] == "What is 3-5?,-2,"
+    assert lines[1] == "'=1+1,2,,,,"
+    assert lines[2] == "What is 3-5?,-2,,,,"
+
+
+def test_why_an_answer_is_right_and_where_it_is_written_are_exported() -> None:
+    row = _card(CardKind.FLASHCARD, "What divides?", "The cell")
+    row.explanation = "=Only cells divide."
+    row.source_title = "Cells, chapter 7"
+    row.source_page = 42
+    assert cards.to_csv((row,)).strip().splitlines()[1] == (
+        'What divides?,The cell,,\'=Only cells divide.,"Cells, chapter 7",42'
+    )

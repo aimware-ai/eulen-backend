@@ -15,8 +15,6 @@ fixes its position:**
 4. **Classify the turn** (§10.2) — one structured call at `purpose = router`, inside the
    hold, charged to the turn at what it cost (§18.3) and admitted by §20.2 like every other
    request.
-   Its `is_course_specific` reaches the client as §5.4's nudge signal, and only where the
-   nudge is actually actionable.
 5. **Walk the source hierarchy** (§10.1.1), recording what every rung said (§10.11).
 6. **Retrieve memory, degrading rather than failing** (§11.6). A memory-store timeout
    answers the turn without memory; it never fails it.
@@ -73,7 +71,10 @@ from typing import Any, Final, cast
 from sqlalchemy import update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts import catalogue
+from eulen.accounts import exams as exam_dates
 from eulen.accounts.capabilities import usage_snapshot
+from eulen.accounts.catalogue import CourseContext, Grading
 from eulen.accounts.credits import CallClearance, CreditService
 from eulen.accounts.entitlements import DeepResearchAccess, entitlements_for, permitted_level
 from eulen.accounts.errors import ErrorCode
@@ -82,7 +83,14 @@ from eulen.accounts.metering import AbsorbedCause, Action, FailureCause
 from eulen.accounts.models import Language, Role, User
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
-from eulen.chat import attachment_context, compaction, recall, service, streaming
+from eulen.chat import (
+    attachment_context,
+    compaction,
+    recall,
+    service,
+    streaming,
+    workspace_reads,
+)
 from eulen.chat import work as work_record
 from eulen.chat.models import Generation, GenerationStatus, MessageRole, Thread
 from eulen.chat.models import Message as MessageRow
@@ -90,6 +98,7 @@ from eulen.chat.service import wire_history
 from eulen.chat.streaming import Event, GenerationStream
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
+from eulen.inference import audience, campus
 from eulen.inference import context as assembly
 from eulen.inference.client import (
     ContentDelta,
@@ -116,7 +125,7 @@ from eulen.knowledge import citations as citation_rules
 from eulen.knowledge import corpus, events, passages, retrieval, routing
 from eulen.knowledge.corpus import Embedded
 from eulen.knowledge.runtime import KnowledgeRuntime
-from eulen.knowledge.scope import Scope
+from eulen.knowledge.scope import Scope, ScopeKind
 from eulen.knowledge.silos import Silo
 from eulen.knowledge.sources import SourceRequest
 from eulen.memory import service as memory_service
@@ -239,12 +248,25 @@ class Prepared:
     generation_id: uuid.UUID
     language: Language
     profile: assembly.Profile
+    guidance: str | None
+    """What a good answer to this message is for this person (`audience.guidance`), and what they
+    recently got wrong where it is about an exam (`workspace_reads.practice_block`)."""
+
     history: tuple[WireMessage, ...]
     content: str
     memories: tuple[str, ...]
     embedding: tuple[float, ...] | None
     silo: Silo
     scope: Scope | None
+    campus: str | None
+    """What the university publishes that bears on this message (`campus.told`)."""
+
+    place: str | None
+    """The university the message asks about, for the web search (`SourceRequest.place`)."""
+
+    course_terms: str | None
+    """The names and code of the course the turn is about, or `None` (`CourseContext.terms`)."""
+
     user_id: uuid.UUID
     dial: str
     """The reasoning level the student's turn is held for and sent at — their stored
@@ -403,38 +425,190 @@ def language_of(user: User) -> Language:
     return user.preferred_language
 
 
-def profile_of(user: User, university: str | None, major: str | None) -> assembly.Profile:
-    """§8.3's user-specific prompt inputs, assembled from the account (§32.30).
-
-    Deterministic and absence-tolerant: every profile field is independently optional
-    (§5.4), and a student who entered nothing produces no region B rather than an empty
-    one.
-    """
-    return assembly.Profile(
-        display_name=user.display_name,
-        role=user.role.value if isinstance(user.role, Role) else None,
-        university=university,
-        major=major,
-        residence=user.residence,
+async def course_of(
+    session: AsyncSession, scope: Scope | None, thread: Thread, user: User
+) -> CourseContext | None:
+    """The catalogue course a turn is about — the course its scope names, or else the one its
+    conversation is filed under — or `None`, as for anyone Courses are not for (§5.5)."""
+    course_id = (scope.course_id if scope is not None else None) or thread.course_id
+    if course_id is None or not catalogue.open_to(user):
+        return None
+    return await catalogue.context_of(
+        session, course_id, arabic=user.preferred_language is Language.AR
     )
 
 
-def nudge_applies(decision: routing.RoutingDecision, profile: assembly.Profile) -> bool:
-    """Whether §5.4's onboarding nudge is worth resurfacing on this turn (§10.2).
+@dataclass(frozen=True, slots=True)
+class About:
+    """What one message is about, as far as the catalogue and the person's role know."""
 
-    Both halves are required, and each rules out a different wrong audience. **The turn has
-    to be course-specific**, because a student asking a general academic question is not who
-    the nudge is for. **The profile has to be missing the scope**, because a student who
-    already told Eulen where they study has nothing to be asked. Emitting it without either
-    condition would turn an optional, non-blocking profile (§4.6.2) into a recurring prompt,
-    which is the failure the decision to make onboarding optional exists to prevent.
+    course: CourseContext | None = None
+    mentioned: tuple[str, ...] = ()
+    grading: Grading | None = None
+    purposes: frozenset[audience.Purpose] = frozenset()
+    exams: tuple[exam_dates.SavedExam, ...] = ()
+    """The exam dates they saved that bear on it, soonest first (§32.130)."""
 
-    Only the two fields §10.5's silo boost actually reads are consulted — a nudge about a
-    field that changes no retrieval would be asking for data to no end.
+
+def profile_of(
+    user: User,
+    university: str | None,
+    major: str | None,
+    about: About,
+    *,
+    at: datetime,
+) -> assembly.Profile:
+    """§8.3's user-specific prompt inputs, assembled from the account (§32.30).
+
+    Deterministic and absence-tolerant: a person who entered nothing produces no region B rather
+    than an empty one. `about` is what this message adds: the course the conversation is about,
+    the courses it names, how their university marks where it asks about marks, and the exam dates
+    they saved that bear on it, counted from `at`.
     """
-    if not decision.is_course_specific:
-        return False
-    return profile.university is None or profile.major is None
+    told = audience.audience_from(user, university, major)
+    return assembly.Profile(
+        display_name=user.display_name,
+        audience=told,
+        residence=user.residence,
+        course=(
+            audience.course_lines(
+                about.course, told.role, arabic=user.preferred_language is Language.AR
+            )
+            if about.course is not None
+            else ()
+        ),
+        mentioned=about.mentioned,
+        grading=(
+            audience.grading_line(about.grading, university)
+            if about.grading is not None and university is not None
+            else None
+        ),
+        exams=audience.exam_line(
+            about.exams, told.role, now=at, arabic=user.preferred_language is Language.AR
+        ),
+    )
+
+
+async def about_of(
+    session: AsyncSession,
+    user: User,
+    message: str,
+    *,
+    previous: str | None,
+    course: CourseContext | None,
+    shared: bool,
+    at: datetime,
+) -> About:
+    """What `message` is about: read by rules from its own words and the one before it.
+
+    The courses it names are looked for only where the conversation is not already about one, and
+    the marking scale only where it is about marks: each is there on the turn it bears on.
+    """
+    purposes = audience.purposes_of(message, previous)
+    mentioned = (
+        await catalogue.mentioned(
+            session, user, message, arabic=user.preferred_language is Language.AR
+        )
+        if course is None
+        else ()
+    )
+    return About(
+        course=course,
+        mentioned=mentioned,
+        exams=(
+            await exams_for(
+                session,
+                user,
+                course=course,
+                mentioned=mentioned,
+                every=audience.plans_study(message)
+                or (course is None and not mentioned and audience.Purpose.EXAM in purposes),
+                at=at,
+            )
+            if not shared
+            else ()
+        ),
+        grading=(
+            await catalogue.grading_of(session, user.university_id)
+            if audience.Purpose.MARKS in purposes and catalogue.open_to(user)
+            else None
+        ),
+        purposes=purposes,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class Published:
+    """What the universities a message asks about publish on it."""
+
+    place: str
+    """Which they are, by name."""
+
+    told: str | None
+
+
+MAX_UNIVERSITIES: Final = 2
+"""How many universities one answer is told of: enough to compare two."""
+
+
+async def campus_of(
+    session: AsyncSession, user: User, message: str, *, previous: str | None, at: assembly.Moment
+) -> Published | None:
+    """What a university publishes on what `message` asks of it, or `None` where it asks nothing.
+
+    The university it names, or the person's own. Nothing is read from the database for a message
+    that could not be about one, which is nearly every message.
+    """
+    if not campus.may_ask(message, previous):
+        return None
+    known = await catalogue.universities_known(
+        session, arabic=user.preferred_language is Language.AR
+    )
+    named = [one for one in known if campus.names_it(message, one.known_by)]
+    if not named and previous is not None and len(message) <= campus.FOLLOW_UP_CHARACTERS:
+        named = [one for one in known if campus.names_it(previous, one.known_by)]
+    ask = campus.asked(message, previous, named=bool(named))
+    if ask is None:
+        return None
+    today = at.local().date()
+    about = named[:MAX_UNIVERSITIES] or [one for one in known if one.id == user.university_id]
+    blocks = []
+    for one in about:
+        book = await catalogue.handbook_of(session, one.id)
+        block = campus.told(book, one.label, ask, today) if book is not None else None
+        if block is not None:
+            blocks.append(block)
+    if not about:
+        return None
+    return Published(place=" ".join(one.label for one in about), told="\n\n".join(blocks) or None)
+
+
+async def exams_for(
+    session: AsyncSession,
+    user: User,
+    *,
+    course: CourseContext | None,
+    mentioned: Sequence[str],
+    every: bool,
+    at: datetime,
+) -> tuple[exam_dates.SavedExam, ...]:
+    """The exam dates a message bears on (§8.3.1, §32.130): `every` one ahead where it plans study
+    or asks about exams in general, else those of the course it is about or names, else none.
+
+    Never read for a thread a group shares: when someone sits an exam is theirs to tell (§16.5.1).
+    """
+    if not every and course is None and not mentioned:
+        return ()
+    ahead = await exam_dates.ahead(session, user.id, now=at)
+    if every:
+        return ahead
+    arabic = user.preferred_language is Language.AR
+    return tuple(
+        entry
+        for entry in ahead
+        if (course is not None and entry.exam.course_id == course.id)
+        or entry.course_label(arabic=arabic) in mentioned
+    )
 
 
 def research_suggestion_applies(
@@ -511,8 +685,12 @@ class TurnRunner:
         attachment_byte_budget: int = 262_144,
         summaries: compaction.SummaryCache | None = None,
         storage: ObjectStorage | None = None,
+        workspace: workspace_reads.WorkspaceReads | None = None,
     ) -> None:
         self._database = database
+        self._workspace = workspace
+        """The student's own documents and practice (`workspace_reads`). `None` for the evaluation
+        harnesses, whose accounts have neither."""
         self._metered = metered
         self._stream = stream
         self._knowledge = knowledge
@@ -777,6 +955,7 @@ class TurnRunner:
         situation: assembly.Situation | None = None,
         label: Callable[[MessageRow], str] | None = None,
         reservation_id: uuid.UUID | None = None,
+        course: CourseContext | None = None,
     ) -> Prepared:
         """Everything the turn reads, gathered once its rows exist, after §8.4's floor check.
 
@@ -838,7 +1017,7 @@ class TurnRunner:
             effective_content = assembly.attributed(effective_content, situation.asker)
         language = language_of(user)
         await self.ensure_fits(
-            user, skill_library.fold(skill_library.worst_case(skills), effective_content)
+            user, skill_library.fold(skill_library.worst_case(skills, chat=True), effective_content)
         )
 
         summary, summarised, pending = await self._compaction_plan(
@@ -857,8 +1036,59 @@ class TurnRunner:
         if not shared:
             async with self._database.session() as session:
                 selected = await self.memories(session, user.id, content, embedding)
+        at = now()
+        moment = assembly.Moment(at=at, timezone_name=user.timezone)
         async with self._database.session() as session:
             work_block = await work_record.for_turn(session, thread.id, path)
+            asked = [row for row in history if row.role is MessageRole.USER]
+            about = await about_of(
+                session,
+                user,
+                content,
+                previous=asked[-1].content if asked else None,
+                course=course,
+                shared=shared,
+                at=at,
+            )
+            # A group's conversation is told none of it: which university's rules an answer rests
+            # on says where the person asking studies (§16.5.1).
+            published = (
+                await campus_of(
+                    session,
+                    user,
+                    content,
+                    previous=asked[-1].content if asked else None,
+                    at=moment,
+                )
+                if not shared
+                else None
+            )
+            practice = None
+            documents: tuple[WireAttachment, ...] = ()
+            if self._workspace is not None:
+                # What they got wrong is theirs alone, so never in a shared thread (§16.5.1); a
+                # document they named themselves is one they chose to bring.
+                if (
+                    not shared
+                    and course is not None
+                    and user.role is Role.STUDENT
+                    and audience.Purpose.EXAM in about.purposes
+                ):
+                    practice = workspace_reads.practice_block(
+                        await self._workspace.recent_misses(
+                            session,
+                            user_id=user.id,
+                            course_id=course.id,
+                            limit=workspace_reads.MISSES,
+                        )
+                    )
+                if scope is not None and scope.kind is ScopeKind.DOCUMENT:
+                    documents = workspace_reads.attached(
+                        scope.ids,
+                        await self._workspace.documents(
+                            session, user_id=user.id, document_ids=scope.ids
+                        ),
+                    )
 
         return Prepared(
             thread=thread,
@@ -866,15 +1096,38 @@ class TurnRunner:
             assistant_message_id=opened.assistant_message_id,
             generation_id=opened.generation_id,
             language=language,
-            profile=profile_of(user, university, major),
+            profile=profile_of(user, university, major, about, at=at),
+            guidance="\n\n".join(
+                part
+                for part in (
+                    practice,
+                    audience.guidance(
+                        user.role if isinstance(user.role, Role) else None, about.purposes
+                    ),
+                )
+                if part is not None
+            )
+            or None,
             history=wire_history(history, label=label, attachments=carried),
-            attachments=carried.get(written.id, ()),
+            attachments=(*carried.get(written.id, ()), *documents),
             content=effective_content,
             memories=tuple(entry.content for entry in selected),
             memory_selection=selected,
             embedding=embedding,
-            silo=Silo(university_id=user.university_id, major_id=user.major_id),
+            # A turn about a course ranks the books of the course's university, whichever
+            # university the student is at: any course can be studied (`Scope.course_id`).
+            silo=Silo(
+                university_id=(
+                    course.university_id
+                    if course is not None and scope is not None and scope.course_id is not None
+                    else user.university_id
+                ),
+                major_id=user.major_id,
+            ),
             scope=scope,
+            campus=published.told if published is not None else None,
+            place=published.place if published is not None else None,
+            course_terms=course.terms if course is not None else None,
             user_id=user.id,
             dial=dial,
             depth=depth,
@@ -883,7 +1136,7 @@ class TurnRunner:
             previous_skills=previous_skills,
             situation=situation,
             embedding_calls=embedding_calls,
-            moment=assembly.Moment(at=now(), timezone_name=user.timezone),
+            moment=moment,
             summary=summary,
             summarised_prefix=summarised,
             compaction=pending,
@@ -1067,7 +1320,7 @@ class TurnRunner:
 
         Degrades, never fails: a turn that cannot read its old evidence answers without it.
         """
-        if not prepared.answers or prepared.scope is not None:
+        if not prepared.answers or (prepared.scope is not None and prepared.scope.names_sources):
             return ()
         try:
             async with self._database.session() as session:
@@ -1126,7 +1379,7 @@ class TurnRunner:
         """
         if (
             prepared.shared
-            or prepared.scope is not None
+            or (prepared.scope is not None and prepared.scope.names_sources)
             or len(prepared.history) >= recall.ACROSS_OPENING
         ):
             return None
@@ -1167,6 +1420,8 @@ class TurnRunner:
         request = SourceRequest(
             query=prepared.content,
             hint=decision.scope_hint,
+            about=prepared.course_terms,
+            place=prepared.place,
             language=decision.detected_language or prepared.language.value,
             translated_terms=(
                 *decision.retrieval_phrases,
@@ -1234,6 +1489,8 @@ class TurnRunner:
             summary=prepared.summary,
             recalled=prepared.recalled,
             work=prepared.work,
+            guidance=prepared.guidance,
+            campus=prepared.campus,
         )
 
     # ------------------------------------------------------------------ compaction ---
@@ -1466,7 +1723,7 @@ class TurnRunner:
                     # The student's skills, then the router's for any category they left empty
                     # (§15.6) — applied to this answer's own call and to nothing else.
                     applied = skill_library.combine(
-                        prepared.skills, skill_library.automatic(decision.skills)
+                        prepared.skills, skill_library.automatic(decision.skills, chat=True)
                     )
                     record.skills = skill_library.identifiers(applied)
                     prepared = replace(prepared, recalled=await self._recalled(prepared, decision))
@@ -1485,8 +1742,6 @@ class TurnRunner:
 
                     if record.skills:
                         yield await self._publish(generation_id, streaming.skills(record.skills))
-                    if nudge_applies(decision, prepared.profile):
-                        yield await self._publish(generation_id, streaming.course_context_missing())
                     if research_suggestion_applies(
                         decision,
                         entitlements_for(subscription).deep_research,

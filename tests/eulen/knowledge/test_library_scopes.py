@@ -34,6 +34,8 @@ from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReas
 from eulen.knowledge.rerank import NoReranker
 from eulen.knowledge.scope import Scope, ScopeKind, unavailable_scope_ids
 from eulen.knowledge.sources import SourceRequest
+from eulen.workspace.models import LibraryItem, LibraryItemKind
+from tests.conftest import catalogue_course
 
 pytestmark = pytest.mark.usefixtures("database")
 
@@ -258,3 +260,86 @@ async def test_the_book_library_rung_is_still_excluded_by_an_object_scope(
     )
 
     assert outcome.state is CapabilityState.NOT_CHECKED
+
+
+# ---------------------------------------------------------------- a course's turn ---
+
+
+async def _filed(
+    session: AsyncSession, owner: uuid.UUID, courses: list[uuid.UUID], title: str
+) -> None:
+    """An upload, and its Library item filed under `courses` (the item has its document's id)."""
+    document = await _document(session, kind=DocumentKind.USER_UPLOAD, owner=owner, title=title)
+    session.add(
+        LibraryItem(
+            id=document, user_id=owner, kind=LibraryItemKind.UPLOAD, title=title, course_ids=courses
+        )
+    )
+    await session.flush()
+
+
+async def test_a_course_turn_reads_only_the_students_files_filed_under_it(
+    database: Database,
+) -> None:
+    course = await catalogue_course(database)
+    async with database.session() as session:
+        owner = await _user(session)
+        await _filed(session, owner, [course], "Filed notes")
+        await _filed(session, owner, [uuid.uuid4(), course], "Shared notes")
+        await _filed(session, owner, [], "Loose notes")
+
+    outcome = await _rung(database, owned=True).search(
+        _request(user_id=owner, scope=Scope(kind=ScopeKind.COURSE, ids=(course,)))
+    )
+
+    assert outcome.state is CapabilityState.OK
+    assert {passage.document_title for passage in outcome.passages} == {
+        "Filed notes",
+        "Shared notes",
+    }
+
+
+async def test_a_course_with_nothing_filed_is_empty_for_the_students_own_rung(
+    database: Database,
+) -> None:
+    course = await catalogue_course(database)
+    async with database.session() as session:
+        owner = await _user(session)
+        await _filed(session, owner, [], "Loose notes")
+
+    outcome = await _rung(database, owned=True).search(
+        _request(user_id=owner, scope=Scope(kind=ScopeKind.COURSE, ids=(course,)))
+    )
+
+    assert outcome.state is CapabilityState.EMPTY
+    assert outcome.passages == ()
+
+
+async def test_a_course_turn_leaves_the_book_library_in_reach(database: Database) -> None:
+    """A course is what the conversation is about, not a list of sources: the books are still
+    read, ranked for the course's university by the turn's silo."""
+    course = await catalogue_course(database)
+    async with database.session() as session:
+        await _document(session, kind=DocumentKind.BOOK, owner=None, title="A textbook")
+
+    outcome = await _rung(database).search(
+        _request(scope=Scope(kind=ScopeKind.COURSE, ids=(course,)))
+    )
+
+    assert outcome.state is CapabilityState.OK
+    assert outcome.passages[0].document_title == "A textbook"
+
+
+async def test_a_course_the_catalogue_does_not_hold_is_unavailable(database: Database) -> None:
+    course = await catalogue_course(database)
+    unknown = uuid.uuid4()
+    async with database.session() as session:
+        owner = await _user(session)
+        held = await unavailable_scope_ids(
+            session, Scope(kind=ScopeKind.COURSE, ids=(course,)), user_id=owner
+        )
+        missing = await unavailable_scope_ids(
+            session, Scope(kind=ScopeKind.COURSE, ids=(unknown,)), user_id=owner
+        )
+
+    assert (held, missing) == ((), (unknown,))

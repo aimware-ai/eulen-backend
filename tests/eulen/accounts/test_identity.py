@@ -77,6 +77,7 @@ def _token(
     expires_in: int = 900,
     omit: tuple[str, ...] = (),
     user_metadata: object = None,
+    app_metadata: object = None,
 ) -> str:
     claims: dict[str, Any] = {
         "iss": issuer,
@@ -90,6 +91,8 @@ def _token(
         claims["email_verified"] = email_verified
     if user_metadata is not None:
         claims["user_metadata"] = user_metadata
+    if app_metadata is not None:
+        claims["app_metadata"] = app_metadata
     for name in omit:
         claims.pop(name, None)
     return jwt.encode(claims, key, algorithm="RS256", headers={"kid": kid})
@@ -228,6 +231,31 @@ async def test_the_sign_up_language_is_read_from_user_metadata_only_when_exactly
     provider = _provider(_jwks((KEY_ID, key)))
 
     identity = await provider.verify(_token(key, user_metadata=user_metadata))
+
+    assert identity.signed_up_in is expected
+
+
+@pytest.mark.parametrize(
+    ("app_metadata", "expected"),
+    [
+        ({"provider": "email", "providers": ["email"]}, Language.EN),
+        # Signed up by email, Google linked since: the language is still the one they chose.
+        ({"provider": "email", "providers": ["email", "google"]}, Language.EN),
+        ({"provider": "google", "providers": ["google"]}, None),
+        ({"provider": "facebook", "providers": ["facebook"]}, None),
+    ],
+)
+async def test_an_oauth_providers_locale_is_not_the_students_choice(
+    app_metadata: object, expected: Language | None
+) -> None:
+    """GoTrue merges Google's own `locale` into `user_metadata`. Read as Eulen's, it opened an
+    Arabic student's account in English because their Google account is."""
+    key = _keypair()
+    provider = _provider(_jwks((KEY_ID, key)))
+
+    identity = await provider.verify(
+        _token(key, user_metadata={"locale": "en"}, app_metadata=app_metadata)
+    )
 
     assert identity.signed_up_in is expected
 

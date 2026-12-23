@@ -1560,7 +1560,7 @@ async def test_the_model_knows_whose_conversation_it_is_and_keeps_the_asker_priv
     assert "[from Omar]\nHow does mitosis work?" in members_turn
     assert "[from Lina]\nAnd meiosis?" in members_turn
     private = members_turn.index(assembly.PRIVATE_OPEN.format(name="Lina"))
-    assert members_turn.index("Based in Irbid.") > private
+    assert members_turn.index("They are based in Irbid.") > private
     assert members_turn.index(assembly.PRIVACY_INSTRUCTION) > private
     assert "- Omar (owner; started this conversation; asking now)" in owners_turn
     assert "Irbid" not in owners_turn

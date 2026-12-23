@@ -38,12 +38,15 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import content_language, errors
+from eulen.accounts.catalogue import open_to
 from eulen.accounts.copy import language_from_accept
 from eulen.accounts.dependencies import Principal, PrincipalDep
 from eulen.accounts.dependencies import runtime_of as accounts_runtime_of
 from eulen.accounts.entitlements import DashboardAccess
-from eulen.accounts.models import Language, User
+from eulen.accounts.exams_router import ExamResponse, response_of
+from eulen.accounts.models import Course, Language, User
 from eulen.chat import service as chat_service
+from eulen.retention import activity as activities
 from eulen.retention import announcements
 from eulen.retention import dashboard as dashboards
 from eulen.retention.runtime import runtime_of
@@ -115,12 +118,47 @@ class ThreadCardResponse(BaseModel):
     `GET /v1/threads` is."""
 
 
+class CourseRefResponse(BaseModel):
+    """A catalogue course as a Dashboard or course-activity row names it: enough to say which
+    course and to link to its page (`GET /v1/courses/{id}` has the rest). Both names are always
+    set, a course published in one language named in it for both readers, as `GET /v1/courses`
+    names it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: uuid.UUID
+    code: str | None
+    name_en: str
+    name_ar: str
+
+
+def _course_ref(course: Course) -> CourseRefResponse:
+    return CourseRefResponse(
+        id=course.id,
+        code=course.code,
+        name_en=course.name(arabic=False),
+        name_ar=course.name(arabic=True),
+    )
+
+
 class DeadlineCardResponse(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     task_id: uuid.UUID
     instruction: str
     due_at: datetime
+    course: CourseRefResponse | None
+    """The course the task prepares for, where it is filed under one (§32.127); null otherwise."""
+
+
+class CourseDueResponse(BaseModel):
+    """The cards due now in one course's sets (§32.131). `due` is at least one."""
+
+    model_config = ConfigDict(frozen=True)
+
+    course: CourseRefResponse
+    due: int
+    """`GET /v1/card-reviews/due?course_id=`'s `total_due` at the same instant."""
 
 
 class MonitoringCardResponse(BaseModel):
@@ -191,6 +229,14 @@ class DashboardResponse(BaseModel):
     `total_due` at the same instant. `0` when nothing is due."""
 
     activity: ActivityResponse
+    courses_due: list[CourseDueResponse]
+    """The courses whose filed sets have cards due now, the most due first (§32.131). Their `due`
+    sum to at most `cards_due`: a set filed under no course is counted there and in no course
+    here. `[]` where nothing filed under a course is due, and for someone Courses are not for."""
+
+    upcoming_exams: list[ExamResponse]
+    """The exam dates the student saved that are still ahead, soonest first (§32.130)."""
+
     upcoming_deadlines: list[DeadlineCardResponse]
     monitoring_results: list[MonitoringCardResponse]
 
@@ -273,9 +319,17 @@ async def read_dashboard(request: Request, principal: PrincipalDep) -> Dashboard
             since=built.activity.since,
             days=list(built.activity.days),
         ),
+        courses_due=[
+            CourseDueResponse(course=_course_ref(entry.course), due=entry.due)
+            for entry in built.courses_due
+        ],
+        upcoming_exams=[response_of(entry, built.generated_at) for entry in built.upcoming_exams],
         upcoming_deadlines=[
             DeadlineCardResponse(
-                task_id=card.task_id, instruction=card.instruction, due_at=card.due_at
+                task_id=card.task_id,
+                instruction=card.instruction,
+                due_at=card.due_at,
+                course=_course_ref(card.course) if card.course is not None else None,
             )
             for card in built.upcoming_deadlines
         ],
@@ -291,6 +345,41 @@ async def read_dashboard(request: Request, principal: PrincipalDep) -> Dashboard
             for card in built.monitoring_results
         ],
     )
+
+
+# ------------------------------------------------------------- courses: activity ---
+
+
+class CourseActivityResponse(BaseModel):
+    """One course the student has worked on, and when they last did (§32.127)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    course: CourseRefResponse
+    last_activity_at: datetime
+    """The latest of: a conversation filed under it last active, a file added to it, a card set
+    made in it, a review of one of its sets, a task set or rescheduled for it."""
+
+
+@router.get("/course-activity", summary="The courses the student has worked on, latest first")
+async def list_course_activity(
+    request: Request, principal: PrincipalDep
+) -> list[CourseActivityResponse]:
+    """Every course the student has filed work under or talked about, the most recently worked on
+    first, at most 50 (§32.127). Any course, the study plan's or not; a course with no work in it
+    is not listed, so a client puts these first and the rest of the plan after them. Every plan;
+    `404` for someone Courses are not for, as `GET /v1/courses/mine` answers them."""
+    if not open_to(principal.user):
+        raise errors.not_found()
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        worked = await activities.courses_worked_on(session, runtime.filed_work, principal.user_id)
+    return [
+        CourseActivityResponse(
+            course=_course_ref(entry.course), last_activity_at=entry.last_activity_at
+        )
+        for entry in worked
+    ]
 
 
 # ------------------------------------------------------------------- notifications ---

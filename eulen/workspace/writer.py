@@ -22,21 +22,29 @@ from __future__ import annotations
 
 import asyncio
 import difflib
+import re
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from enum import Enum
+from typing import Any, Final, Literal
 
 from pydantic import BaseModel
-from sqlalchemy import or_, select
+from sqlalchemy import ColumnElement, func, literal_column, or_, select
+from sqlalchemy import text as sql_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts import errors
+from eulen.accounts import catalogue, errors
+from eulen.accounts.copy import SAVED_ANSWER_TITLE
+from eulen.accounts.models import User
+from eulen.chat import service as chat_service
+from eulen.chat.models import Message, MessageRole
 from eulen.knowledge import corpus
 from eulen.knowledge import text as text_tools
 from eulen.services import pagination
-from eulen.workspace import writer_content
+from eulen.workspace import exports, writer_content
+from eulen.workspace.export.message_content import document_from, editable
 from eulen.workspace.models import (
     Document,
     DocumentCitation,
@@ -44,9 +52,25 @@ from eulen.workspace.models import (
     DocumentRevision,
     EditorKind,
     EditRequestStatus,
+    LibraryItem,
     RevisionOrigin,
 )
-from eulen.workspace.writer_content import Citation, DocContent
+from eulen.workspace.writer_content import Citation, DocContent, HeadingBlock
+
+TITLE_MAX_CHARACTERS: Final = 300
+"""The longest title a document may carry."""
+
+REMOVED_LIMIT: Final = 100
+"""The most deleted documents listed at once, the last deleted first."""
+
+
+class _Unchanged(Enum):
+    """The one value that means "leave this alone", where `None` means "clear it"."""
+
+    UNCHANGED = "unchanged"
+
+
+UNCHANGED: Final = _Unchanged.UNCHANGED
 
 
 class CitationVerificationError(ValueError):
@@ -193,30 +217,75 @@ async def list_documents(
     session: AsyncSession,
     owner_user_id: uuid.UUID,
     *,
+    query: str | None = None,
+    course_id: uuid.UUID | None = None,
     limit: int = pagination.DEFAULT_PAGE_SIZE,
     cursor: pagination.Cursor | None = None,
 ) -> pagination.Page[Document]:
     """A page of this student's documents, most recently edited first, and where the next
-    starts.
+    starts. `query` keeps those whose title or words hold it, `course_id` those for that course.
 
     Ordered by `(updated_at, id)`: a document edited while the student pages through moves to
     the head of the list, which is where they would look for it, and no other row is skipped or
     repeated by that."""
+    statement = select(Document).where(
+        Document.user_id == owner_user_id,
+        Document.deleted_at.is_(None),
+        *pagination.after(Document.updated_at, Document.id, cursor),
+    )
+    if query:
+        pattern = f"%{re.sub(r'([\\%_])', r'\\\1', query)}%"
+        statement = statement.where(or_(Document.title.ilike(pattern, escape="\\"), _says(pattern)))
+    if course_id is not None:
+        statement = statement.where(Document.course_id == course_id)
     found = await session.execute(
-        select(Document)
-        .where(
-            Document.user_id == owner_user_id,
-            Document.deleted_at.is_(None),
-            *pagination.after(Document.updated_at, Document.id, cursor),
-        )
-        .order_by(Document.updated_at.desc(), Document.id.desc())
-        .limit(limit + 1)
+        statement.order_by(Document.updated_at.desc(), Document.id.desc()).limit(limit + 1)
     )
     return pagination.paged(
         found.scalars().all(),
         limit,
         lambda document: pagination.Cursor(document.updated_at, document.id),
     )
+
+
+_WORDS: Final = (
+    "strict $.**.text",
+    "$.slides[*].title",
+    "$.slides[*].bullets[*]",
+    "$.slides[*].notes",
+    "$.sheets[*].cells.*.value",
+)
+"""Where the words of a document, a deck and a spreadsheet are, as JSON paths. The first is `strict`
+because `.**` in the lax default gives what is inside an array twice."""
+
+
+def _says(pattern: str) -> ColumnElement[bool]:
+    """Whether a document's words hold `pattern`.
+
+    The pieces a path finds are run together before they are matched: a phrase that is half bold
+    is two runs, and is still one phrase to whoever searches for it."""
+    matches = []
+    for path in _WORDS:
+        found = func.jsonb_path_query(Document.content, literal_column(f"'{path}'::jsonpath"))
+        pieces = found.table_valued("piece").render_derived()
+        together = select(
+            func.string_agg(pieces.c.piece.op("#>>")(sql_text("'{}'")), "")
+        ).select_from(pieces)
+        matches.append(together.scalar_subquery().ilike(pattern, escape="\\"))
+    return or_(*matches)
+
+
+async def removed_documents(
+    session: AsyncSession, owner_user_id: uuid.UUID, *, limit: int = REMOVED_LIMIT
+) -> Sequence[Document]:
+    """The documents this student deleted and can bring back, the last deleted first."""
+    found = await session.execute(
+        select(Document)
+        .where(Document.user_id == owner_user_id, Document.deleted_at.is_not(None))
+        .order_by(Document.deleted_at.desc(), Document.id.desc())
+        .limit(limit)
+    )
+    return found.scalars().all()
 
 
 async def get_document(
@@ -252,8 +321,13 @@ async def create_document(
     content: dict[str, Any],
     diagram_max_characters: int,
     max_content_bytes: int,
+    course_id: uuid.UUID | None = None,
+    copied_from: DocumentRevision | None = None,
 ) -> Document:
     """Create a document and its first revision, from validated content.
+
+    `copied_from` is the revision a copy is made of, whose citations come with it as they were
+    verified (`_write_revision`).
 
     `stored` is what the schema accepted, never the client's own dict, so a key the model
     dropped is what neither the row nor any later revision holds (§16.2).
@@ -266,8 +340,15 @@ async def create_document(
     )
     stored = _stored(parsed, max_content_bytes)
     document = Document(
-        id=uuid.uuid4(), user_id=owner_user_id, kind=kind, title=title, content=stored
+        id=uuid.uuid4(),
+        user_id=owner_user_id,
+        kind=kind,
+        title=title,
+        content=stored,
+        course_id=course_id,
     )
+    if copied_from is None:
+        await _check_references(session, owner_user_id, parsed, before=None)
     session.add(document)
     await session.flush()
     await _write_revision(
@@ -277,8 +358,131 @@ async def create_document(
         parsed=parsed,
         origin=RevisionOrigin.USER,
         owner_user_id=owner_user_id,
+        verify=copied_from is None,
+        citations_from=copied_from,
     )
     return document
+
+
+async def copy_document(
+    session: AsyncSession,
+    owner_user_id: uuid.UUID,
+    document_id: uuid.UUID,
+    *,
+    title: str,
+    diagram_max_characters: int,
+    max_content_bytes: int,
+) -> Document:
+    """A second document with the first one's content, course and citations, and a history of its
+    own."""
+    original = await get_document(session, owner_user_id, document_id)
+    latest = await latest_revision_id(session, original.id)
+    assert latest is not None  # a document is written with its first revision
+    return await create_document(
+        session,
+        owner_user_id,
+        kind=original.kind,
+        title=title,
+        content=original.content,
+        diagram_max_characters=diagram_max_characters,
+        max_content_bytes=max_content_bytes,
+        course_id=original.course_id,
+        copied_from=await _revision_of(session, original.id, latest),
+    )
+
+
+async def _check_references(
+    session: AsyncSession,
+    owner_user_id: uuid.UUID,
+    parsed: BaseModel,
+    *,
+    before: dict[str, Any] | None,
+) -> None:
+    """Refuse a reference this document did not have before and that is not in the student's
+    Library: a citation asserts a source they hold, as `_resolved_citations` says of a passage.
+
+    One the document already had is kept when its Library item is gone, as a passage's citation is:
+    removing a source must not make the document that cites it uneditable."""
+    if not isinstance(parsed, DocContent):
+        return
+    named = writer_content.references_in(parsed)
+    if named and before is not None:
+        named -= writer_content.references_in(DocContent.model_validate(before))
+    if not named:
+        return
+    held = await session.scalars(
+        select(LibraryItem.id).where(
+            LibraryItem.id.in_(named),
+            LibraryItem.user_id == owner_user_id,
+            LibraryItem.deleted_at.is_(None),
+        )
+    )
+    missing = named - set(held)
+    if missing:
+        raise CitationVerificationError(f"reference {min(missing)} is not in the Library")
+
+
+async def document_from_answer(
+    session: AsyncSession,
+    user: User,
+    message_id: uuid.UUID,
+    *,
+    entitled: bool,
+    diagram_max_characters: int,
+    max_content_bytes: int,
+) -> Document:
+    """A new document holding one of Eulen's answers, for the student to go on with (§16.2).
+
+    **Whoever may read the answer may keep a copy of it** (`chat.service.readable`), as with an
+    export: `not_found` for an answer that is not there for them, was hidden, or has no text yet.
+    The answer's structure and its verified citations become the document's
+    (`export.message_content`). A citation to a source this student may not cite themselves,
+    such as another member's own file in a shared conversation, or to one since deleted, keeps
+    its quoted words and loses its claim of a source, as an export's does.
+    """
+    message = await session.get(Message, message_id)
+    if (
+        message is None
+        or message.role is not MessageRole.ASSISTANT
+        or message.deleted_at is not None
+        or not message.content.strip()
+    ):
+        raise errors.not_found()
+    thread = await chat_service.readable(session, message.thread_id, user.id, entitled=entitled)
+    stored = await exports.stored_citations(session, message.id)
+    citable = await corpus.chunk_texts_readable(
+        session, user_id=user.id, chunk_ids=[citation.chunk_id for citation in stored]
+    )
+    content = await asyncio.to_thread(
+        document_from,
+        message.content,
+        [
+            citation
+            for citation in stored
+            if (source := citable.get(citation.chunk_id)) is not None
+            and text_tools.contains(source.text, citation.quote) >= 0
+            and (citation.page is None or citation.page == source.page)
+        ],
+    )
+    course_id = (
+        thread.course_id
+        if thread.user_id == user.id and thread.shared_thread_id is None and catalogue.open_to(user)
+        else None
+    )
+    heading = next(
+        (block.text for block in content.blocks if isinstance(block, HeadingBlock)), None
+    )
+    title = heading or thread.title or SAVED_ANSWER_TITLE.resolve(user.preferred_language)
+    return await create_document(
+        session,
+        user.id,
+        kind=EditorKind.DOC,
+        title=title[:TITLE_MAX_CHARACTERS],
+        content=editable(content, diagram_max_characters=diagram_max_characters),
+        diagram_max_characters=diagram_max_characters,
+        max_content_bytes=max_content_bytes,
+        course_id=course_id,
+    )
 
 
 async def update_document(
@@ -288,6 +492,7 @@ async def update_document(
     *,
     title: str | None = None,
     content: dict[str, Any] | None = None,
+    course_id: uuid.UUID | Literal[_Unchanged.UNCHANGED] | None = UNCHANGED,
     origin: RevisionOrigin = RevisionOrigin.USER,
     generation_id: uuid.UUID | None = None,
     diagram_max_characters: int,
@@ -295,7 +500,7 @@ async def update_document(
     expected_version: int | None = None,
 ) -> Document:
     """Apply one edit — a student's own, or an assistant-authored suggestion — as a new
-    revision (§16.2, §32.54).
+    revision (§16.2, §32.54). `course_id` files the document under a course, or under none.
 
     **An edit that changes nothing writes no revision.** A `PATCH` that re-sends the content
     it already had is the same document, and recording it would put a duplicate snapshot in
@@ -320,6 +525,8 @@ async def update_document(
         raise VersionConflictError(document.id, expected_version, document.version)
     if title is not None:
         document.title = title
+    if course_id is not UNCHANGED:
+        document.course_id = course_id
     if content is not None:
         parsed = await _gate(
             document.kind,
@@ -330,6 +537,7 @@ async def update_document(
         )
         stored = _stored(parsed, max_content_bytes)
         if stored != document.content:
+            await _check_references(session, owner_user_id, parsed, before=document.content)
             document.content = stored
             document.version += 1
             await _write_revision(
@@ -772,6 +980,7 @@ async def checked_content(
     )
     stored = _stored(parsed, max_content_bytes)
     if isinstance(parsed, DocContent):
+        await _check_references(session, owner_user_id, parsed, before=document.content)
         await _check_citations(
             session, owner_user_id, document.id, writer_content.citations_in(parsed)
         )
@@ -813,10 +1022,12 @@ async def restore_document(
 
 
 __all__ = [
+    "UNCHANGED",
     "CitationVerificationError",
     "RevisionEntry",
     "VersionConflictError",
     "checked_content",
+    "copy_document",
     "create_document",
     "delete_document",
     "diff",
@@ -825,6 +1036,7 @@ __all__ = [
     "latest_revision_id",
     "list_documents",
     "list_revisions",
+    "removed_documents",
     "restore_document",
     "revert_to",
     "update_document",

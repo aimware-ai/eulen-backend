@@ -102,6 +102,8 @@ EXPECTED_TABLES = {
     # operators did to them.
     "profile_pictures",
     "picture_moderations",
+    # The exam dates it saved.
+    "exams",
     "subscriptions",
     "entitlement_snapshots",
     "institution_seats",
@@ -141,6 +143,7 @@ EXPECTED_TABLES = {
     "document_revisions",
     "document_citations",
     "document_edit_requests",
+    "document_feedback",
     "card_sets",
     "cards",
     "card_set_attempts",

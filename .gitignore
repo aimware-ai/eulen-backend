@@ -86,3 +86,7 @@ eval/papers/free-stack-v2/scratch/
 .stopping-workload-pool/
 .stopping-family-pool/
 .stopping-family-prior/
+
+# The academic data a catalogue is built from (`tools/jordan_catalogue.py`): 49 MB collected from
+# public pages. What it is turned into is committed (`eulen/accounts/assets/catalogue`), it is not.
+/datasets/

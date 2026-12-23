@@ -519,6 +519,7 @@ class CorpusChunk(Base):
             "carried_characters >= 0 AND carried_characters <= char_length(text)",
             name="carried_within_text",
         ),
+        CheckConstraint("starts_at_seconds >= 0", name="starts_at_seconds_not_negative"),
         # Reading a document back in order — what a citation renderer and the ingestion
         # pipeline's own idempotency both do.
         Index("ix_corpus_chunks_document_id_order_index", "document_id", "order_index"),
@@ -606,6 +607,10 @@ class CorpusChunk(Base):
     fragment matches no whole paragraph, and a line like `}` recurs all through source code.
     Zero for a chunk that repeats nothing, and for every chunk not written by that chunker.
     """
+
+    starts_at_seconds: Mapped[int | None] = mapped_column(Integer, default=None)
+    """When a recording reaches this chunk's own words, in whole seconds from its start (§16.1).
+    Null for a source that is not a recording, and for one whose transcript came without times."""
 
     quality_flags: Mapped[list[str]] = mapped_column(
         ARRAY(Text), server_default=sql_text("'{}'"), nullable=False

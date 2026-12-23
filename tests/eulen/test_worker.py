@@ -81,7 +81,7 @@ from eulen.knowledge.ingestion.jobs import (
 )
 from eulen.knowledge.jobs import sweep_stalled_ingestions, sweep_superseded_chunks
 from eulen.registry import MANIFESTS
-from eulen.retention.jobs import generate_weekly_recaps, record_activity
+from eulen.retention.jobs import generate_weekly_recaps, record_activity, record_card_review
 from eulen.security.jobs import (
     CONTEXT_DATABASE,
     CONTEXT_HTTP,
@@ -294,6 +294,7 @@ def test_the_post_turn_queue_carries_the_work_that_follows_an_answer() -> None:
         # §7.11: the questions beneath a finished answer, at Eulen's own cost.
         generate_follow_ups,
         record_activity,
+        record_card_review,
         # §16.6: an identity provider's picture, fetched after the request that noticed it.
         ingest_provider_picture,
     }
@@ -1129,6 +1130,7 @@ DISPATCHING_MODULES: frozenset[str] = frozenset(
         "eulen/scheduler.py",
         "eulen/workspace/export_router.py",
         "eulen/workspace/jobs.py",
+        "eulen/workspace/cards_router.py",
         "eulen/workspace/library_router.py",
         "eulen/workspace/reference_manager_router.py",
     }

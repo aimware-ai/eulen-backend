@@ -227,9 +227,9 @@ class Record(BaseModel):
 class ProposedObjective(BaseModel):
     text: str = Field(
         max_length=OBJECTIVE_CHARACTERS,
-        description="What the student is trying to produce or achieve, in one sentence.",
+        description="What the person is trying to produce or achieve, in one sentence.",
     )
-    message: int = Field(description="The number of the student's message that states it.")
+    message: int = Field(description="The number of the person's message that states it.")
     quote: str = Field(
         max_length=QUOTE_CHARACTERS,
         description="Words copied exactly from that message that state the goal.",
@@ -239,7 +239,7 @@ class ProposedObjective(BaseModel):
 class ProposedCriterion(BaseModel):
     text: str = Field(max_length=CRITERION_CHARACTERS, description="One requirement, briefly.")
     origin: Origin = Field(
-        description="student if the student stated it; eulen if you derived it from the work."
+        description="student if the person stated it; eulen if you derived it from the work."
     )
     message: int | None = Field(
         default=None, description="For student: the number of the message that states it."
@@ -293,7 +293,7 @@ class WorkUpdate(BaseModel):
 
 
 MAINTENANCE_INSTRUCTION: Final = (
-    "You keep the record of a piece of work a student is doing in a conversation: what they are "
+    "You keep the record of a piece of work someone is doing in a conversation: what they are "
     "producing, what it must satisfy, how far it has got, what was decided and what was ruled "
     "out. The record is how this work continues in a later session that cannot see the whole "
     "conversation, so it must be exact. Below are the record as it stands and the newest "
@@ -302,21 +302,21 @@ MAINTENANCE_INSTRUCTION: Final = (
     "If the conversation is a string of separate questions with no larger piece of work behind "
     "them, change nothing: leave every field empty. That is the right answer for most casual "
     "conversations.\n\n"
-    "objective: set it only when the student states what they are producing or trying to "
+    "objective: set it only when the person states what they are producing or trying to "
     "achieve — an essay, a thesis chapter, a report, a problem set, revision toward an exam, an "
     "experiment, a study plan — or restates it differently from the record. Give the message "
     "number and copy the words that state it exactly into quote. Never set it from your own "
     "answer.\n\n"
     "add_criteria: what the finished work must satisfy — a length, a deadline, a format, a "
     "citation style, the questions it must answer, what their instructor requires. origin "
-    "student, with message and an exact quote, for what the student said; origin eulen for a "
+    "student, with message and an exact quote, for what the person said; origin eulen for a "
     "requirement that plainly follows from the work but was not stated. Never repeat one already "
     "recorded.\n\n"
     "criteria_status: met only when one of your own numbered answers delivered it — give that "
     "answer's number and copy the words of the answer that show it. Be strict: a plan, an outline "
-    "or a promise to do it is not delivering it, and neither is the student asking for it. "
-    "dropped only when the student says it no longer applies, with their message and words. "
-    "open again only when the student says something recorded as met is not done. You can never "
+    "or a promise to do it is not delivering it, and neither is the person asking for it. "
+    "dropped only when the person says it no longer applies, with their message and words. "
+    "open again only when the person says something recorded as met is not done. You can never "
     "change a requirement's words or remove one.\n\n"
     "add_milestones: the next stages of the work, in order, when the work has stages and they "
     "are not recorded yet. milestone_status: active for the stage under way; done only with the "
@@ -344,24 +344,24 @@ RECORD_OPEN: Final = "[the work in progress in this conversation]"
 RECORD_CLOSE: Final = "[end of the work in progress]"
 
 TURN_GUIDANCE: Final = (
-    "This is the record of the work the student is doing in this conversation, kept across "
-    "sessions. The objective and the requirements are the student's own; hold them as what the "
-    "work is for. Unless the student asks for something else, move the work toward the "
+    "This is the record of the work the person is doing in this conversation, kept across "
+    "sessions. The objective and the requirements are the person's own; hold them as what the "
+    "work is for. Unless the person asks for something else, move the work toward the "
     "objective from where the record says it stands: take the next step, build on what is "
     "already delivered, and keep to what was decided. Do not propose again what was set aside. "
     "Check what you write against the requirements still open, and say plainly what is still "
-    "left. Never tell the student the work is finished unless every requirement here is met. "
-    "When the student changes the goal, follow them."
+    "left. Never tell the person the work is finished unless every requirement here is met. "
+    "When the person changes the goal, follow them."
 )
 AGENT_GUIDANCE: Final = (
-    "This is the record of the work the student is doing in the conversation this was asked "
+    "This is the record of the work the person is doing in the conversation this was asked "
     "from, kept across sessions. Do this so that it serves the objective and the requirements "
     "still open: build on what is already delivered rather than repeating it, keep to what was "
     "decided, and do not pursue what was set aside."
 )
 
 _COMPLETE: Final = "Every requirement recorded is met."
-_DERIVED: Final = " (inferred, not stated by the student)"
+_DERIVED: Final = " (inferred, not stated by the person)"
 
 
 def render(record: Record, *, guidance: str) -> str | None:
@@ -516,7 +516,7 @@ def maintenance_message(
         if item.row.role is MessageRole.USER:
             author = (label or {}).get(item.row.id)
             heading = f"Message {item.number}, from " + (
-                author if author is not None else "the student"
+                author if author is not None else "the person"
             )
         else:
             heading = f"Message {item.number}, your answer"

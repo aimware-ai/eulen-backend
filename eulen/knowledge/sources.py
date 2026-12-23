@@ -98,7 +98,7 @@ class SourceKind(StrEnum):
 
 _DISCLOSURE: Final[dict[SourceKind, str]] = {
     SourceKind.BOOK_LIBRARY: "course material",
-    SourceKind.PERSONAL_MATERIAL: "the student's own material",
+    SourceKind.PERSONAL_MATERIAL: "the person's own material",
     SourceKind.ACADEMIC: "peer-reviewed or preprint literature",
     SourceKind.PAPER_PASSAGES: "a passage from an academic paper",
     SourceKind.WEB_SEARCH: "a general web page, not an academic source",
@@ -402,6 +402,14 @@ class SourceRequest:
     the reranker is unaffected because what it scores relevance *against* is the question
     the student actually asked.
     """
+
+    about: str | None = None
+    """The course a turn is about, by every name it has: added to whatever is asked, never asked
+    alone. A bare course name in place of the question finds pages about the course's title."""
+
+    place: str | None = None
+    """The university a message asks about, by name (`inference.campus`), for the web rung alone:
+    its own pages are on the web, and in no book or paper."""
 
     translated_terms: tuple[str, ...] = ()
     """§10.2's retrieval terms: the English representation of the question.

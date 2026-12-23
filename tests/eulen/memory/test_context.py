@@ -19,6 +19,7 @@ import uuid
 import pytest
 from pydantic import ValidationError
 
+from eulen.accounts.models import Role
 from eulen.memory import lifecycle, service
 from eulen.memory.models import (
     MemoryAnchor,
@@ -202,10 +203,12 @@ def test_the_judge_reads_the_profile_before_the_facts_before_the_instruction() -
     """The instruction says "shown above" and "listed above"; the order makes that true."""
     fact = _fact(JUST, None, text="the library at JUST closes at ten")
 
-    message = lifecycle.instruction_message([fact], university="JUST", major=None)
+    message = lifecycle.instruction_message(
+        [fact], role=Role.LECTURER, university="JUST", major=None
+    )
 
     assert (
-        message.index("University: JUST")
+        message.index("Role: lecturer. University: JUST")
         < message.index("the library at JUST closes at ten")
         < message.index(lifecycle.EXTRACTION_INSTRUCTION)
     )
@@ -231,8 +234,9 @@ def test_the_judge_sees_what_each_fact_depends_on() -> None:
 
 def test_the_profile_states_absence_rather_than_omitting_it() -> None:
     """ "Not set" is information: there is nothing to compare a remembered fact against."""
-    assert lifecycle.render_profile(None, None) == (
-        "Their profile (kept by the student, not by you): University: not set. Major: not set."
+    assert lifecycle.render_profile(None, None, None) == (
+        "Their profile (kept by the person, not by you): Role: not set. University: not set. "
+        "Major: not set."
     )
 
 

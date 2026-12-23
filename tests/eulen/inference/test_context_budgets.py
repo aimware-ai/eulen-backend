@@ -7,7 +7,8 @@ the lowest rank, and history from the oldest — never region A and never the tu
 
 from __future__ import annotations
 
-from eulen.accounts.models import Language
+from eulen.accounts.models import Language, Role
+from eulen.inference.audience import STANCES, Audience
 from eulen.inference.context import (
     Assembly,
     Profile,
@@ -38,13 +39,18 @@ def _assemble(budget: int, **overrides: object) -> Assembly:
 
 
 def test_the_profile_states_what_was_given_in_a_fixed_order() -> None:
-    assert Profile(role="student", major="Biology", university="JU", residence="Amman").lines() == (
-        "They are a student.",
-        "Studying Biology at JU.",
-        "Based in Amman.",
+    stated = Profile(
+        display_name="Layla",
+        audience=Audience(role=Role.STUDENT, major="Biology", university="JU"),
+        residence="Amman",
+    ).lines()
+
+    assert stated == (
+        "They want to be called Layla. Use it where a person would, not in every answer.",
+        STANCES[Role.STUDENT],
+        "They are in Biology at JU.",
+        "They are based in Amman.",
     )
-    assert Profile(major="Biology").lines() == ("Studying Biology.",)
-    assert Profile(university="JU").lines() == ("At JU.",)
 
 
 def test_at_the_floor_everything_evictable_gives_way() -> None:
@@ -52,7 +58,7 @@ def test_at_the_floor_everything_evictable_gives_way() -> None:
 
     assembled = _assemble(
         _floor(),
-        profile=Profile(display_name="Layla", major="Biology"),
+        profile=Profile(display_name="Layla", audience=Audience(major="Biology")),
         memories=("prefers worked examples",),
         history_messages=history,
         grounding=lambda count: "[passages] " + "evidence " * 50 * count,

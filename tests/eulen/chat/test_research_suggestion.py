@@ -3,9 +3,9 @@
 The router's second threshold was computed on every entitled turn and then thrown away — the
 `deep_research_score` reached `RoutingProvider.classify` and no reader, so the auto-suggested
 door the blueprint decides on could not exist. It now crosses into the turn's own stream as
-`deep_research_suggested`, the same shape as the course-context nudge: an event the client turns
-into the prompt. It fires only where the tier can act on it (§12.4) — an Idle turn never carries
-it, because the score is not even asked for there.
+`deep_research_suggested`: an event the client turns into the prompt. It fires only where the tier
+can act on it (§12.4) — an Idle turn never carries it, because the score is
+not even asked for there.
 """
 
 from __future__ import annotations

@@ -506,7 +506,7 @@ def test_the_block_carries_the_objective_the_requirements_and_the_next_step() ->
     assert work.TURN_GUIDANCE in block
     assert "Objective: A 3,000-word essay on the 1929 crash" in block
     assert "- [open] 3,000 words with Chicago footnotes" in block
-    assert "- [open] Cover three causes (inferred, not stated by the student)" in block
+    assert "- [open] Cover three causes (inferred, not stated by the person)" in block
     assert "Next step: Write the outline" in block
     assert "- [pending] Outline" in block
     assert "- A Marxist framing — out of scope" in block
@@ -643,7 +643,7 @@ def test_the_evaluator_reads_the_record_the_numbered_messages_and_who_wrote_each
     assert message.startswith(work.MAINTENANCE_INSTRUCTION)
     assert "requirement 1 [open, student]: 3,000 words with Chicago footnotes" in message
     assert "Message 1, from Noor:" in message
-    assert "Message 3, from the student:" in message
+    assert "Message 3, from the person:" in message
     assert "Message 4, your answer:" in message
     assert "(empty: nothing has been recorded yet)" in work.maintenance_message(Record(), shown)
 

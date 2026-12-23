@@ -61,14 +61,14 @@ on one line.
 """
 
 TITLE_INSTRUCTION: Final = (
-    "Give this conversation a short title — at most six words, in the language the "
-    "student is writing in. Describe what they are working on, not what you did. No "
+    "Give this conversation a short title — at most six words, in the language they "
+    "are writing in. Describe what they are working on, not what you did. No "
     "quotation marks, no trailing punctuation, no prefix like 'Title:'. Reply with the "
     "title alone."
 )
 """§18.3's title call, as its instruction.
 
-"In the language the student is writing in" rather than the interface language: §22.3
+"In the language they are writing in" rather than the interface language: §22.3
 keeps two registers apart, and a thread about Arabic coursework titled in English would
 be the interface leaking into the student's own content.
 
