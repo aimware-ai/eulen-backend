@@ -98,7 +98,7 @@ from eulen.chat.service import wire_history
 from eulen.chat.streaming import Event, GenerationStream
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
-from eulen.inference import audience, campus
+from eulen.inference import audience, campus, guide
 from eulen.inference import context as assembly
 from eulen.inference.client import (
     ContentDelta,
@@ -1104,6 +1104,8 @@ class TurnRunner:
                     audience.guidance(
                         user.role if isinstance(user.role, Role) else None, about.purposes
                     ),
+                    # A place is named as their own screen names it, whatever they write in.
+                    guide.told(content, user.preferred_language),
                 )
                 if part is not None
             )

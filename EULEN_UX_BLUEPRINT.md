@@ -936,10 +936,11 @@ than introducing a second one.
 
 ### 10.1 Tier presentation
 
-Idle / Plus / Pro / Max shown together, Pro visually central as the decided middle plan
-(founder, 2026-11-11), per `CLAUDE.md` §6's anchor-and-compromise structure — the
-natural shape of four flat, decided plans (`EULEN_PLANS_AND_PRICING.md`, superseding
-`AIMWARE_CONCEPT.md` §4.9.1). Price shown with an honest
+Idle / Plus / Pro / Max, the four flat, decided plans (`EULEN_PLANS_AND_PRICING.md`,
+superseding `AIMWARE_CONCEPT.md` §4.9.1), shown together per `CLAUDE.md` §6, with Plus
+visually central (founders' decision, 2026-12-19, superseding the 2026-11-11 placement
+of Pro there): Plus is the plan most students can choose, with every feature Pro has at
+less than half its price. Price shown with an honest
 daily-equivalent figure beneath the sticker price (same section) — a unit
 conversion, not a discount framing. **Annual billing, per the founder's decision, is
 offered at launch alongside monthly** — per `CLAUDE.md` §6's own pricing-psychology

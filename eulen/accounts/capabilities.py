@@ -294,7 +294,7 @@ class PlansResponse(BaseModel):
     tiers: dict[Tier, CapabilityMatrix]
     """The whole matrix, not only this account's row.
 
-    §10.1 of the blueprint shows all three tiers together with Plus visually central, so
+    §10.1 of the blueprint shows all four plans together with Plus visually central, so
     a client rendering the comparison needs every row — and serving them is what stops it
     keeping its own copy, which is the failure this endpoint exists to prevent.
     """

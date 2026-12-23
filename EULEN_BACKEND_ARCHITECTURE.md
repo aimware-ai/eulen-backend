@@ -747,6 +747,18 @@ A message the first choice misses is answered without the block, as before it ex
 
 **The search follows the question.** The web search on such a message leads with the university's name (`SourceRequest.place`), and a turn in a course adds the course's names to the question (`SourceRequest.about`). Before this, a course turn whose classification gave no hint searched the web and the open papers for the course's name alone.
 
+#### 8.3.3 How Eulen itself is used: the place, on the message that asks for it
+
+**[ARCHITECTURE — §32.144]** Asked how to delete an account or turn on dark mode, a model answers from what other apps have, and names buttons that do not exist. `eulen/inference/guide.py` holds what is true of using Eulen, a line for each thing a person asks of an app, and puts at most three beside the question. Each place is named as the person's own screen names it, in their interface's language.
+
+| | |
+|---|---|
+| Size | nothing on an ordinary message; 130 to 220 tokens for one line, with what to do with it |
+| Whose | anyone's, a shared thread too: it says nothing about a person |
+| When Eulen is named and no line answers | one instruction: say you are not sure, invent no button, give `support@eulen.ai` |
+
+It is matched by phrases about an account or an app ("my password", "dark mode"), never by a subject's own word ("memory", "language"), and not at all in a message over 400 characters. **It describes the client**, so a place renamed or moved in `eulen-frontend` is changed here in the same release.
+
 ### 8.4 Priority and truncation
 
 Allocation runs as a strict priority order. Anything that does not fit is dropped from the lowest-priority end, and **what was dropped is recorded on the generation row** so the cost ledger and any later quality investigation can see it.
@@ -2535,7 +2547,7 @@ Stripe integration follows the same discipline Track A applies to its own Stripe
 
 ### 19.3 Tier presentation
 
-Three tiers shown together with Plus visually central, an honest daily-equivalent figure beneath the sticker price, and annual defaulted. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §10.1]** The backend's part is exposing prices, intervals and the daily-equivalent as computed values rather than hardcoded client strings, so a price change never requires a client release. They are served twice from one builder: to a signed-in student inside `GET /v1/capabilities`, and to anyone — the marketing site's pricing page — by the public `GET /v1/plans` (§32.126).
+The four plans (Idle, Plus, Pro, Max) shown together with Plus visually central, an honest daily-equivalent figure beneath the sticker price, and annual defaulted. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §10.1]** The backend's part is exposing prices, intervals and the daily-equivalent as computed values rather than hardcoded client strings, so a price change never requires a client release. They are served twice from one builder: to a signed-in student inside `GET /v1/capabilities`, and to anyone — the marketing site's pricing page — by the public `GET /v1/plans` (§32.126).
 
 ### 19.4 Upgrade triggers
 
@@ -4802,6 +4814,14 @@ And Deep Research wrote its report from passages alone, without its plan or its 
 - **One search.** Chats, Library items, documents and card sets each answer `query`; the client asks all four and shows them together. No fifth index is kept.
 **Ruled out.** A folder tree (§16.1's decision), and a document in several courses: an essay is written for one.
 **Governs.** §7.6, §16.1, §16.2, §16.3, `eulen/knowledge/ingestion/transcribe.py`, `eulen/workspace/library.py`, `eulen/workspace/writer.py`, `eulen/workspace/filed_work.py`, migrations 0100 and 0101.
+
+### 32.144 Eulen can say how Eulen is used
+**Decision** (2026-12-23, engineering's under the founder's instruction to close what a comparison with another product's help page showed).
+- **The answer is in the conversation.** A question about using Eulen is answered where it is asked, from §8.3.3, not from a help centre a person has to find.
+- **A person can be reached.** The words "contact support" were shown with no address anywhere in the product. The address is `support@eulen.ai`, in Settings (`eulen-frontend`, `23-settings-account.md` §4.8) and in what the model is told.
+**Rejected.** *A line in the system prompt*: every turn would carry what one in hundreds asks, and the cached prefix would change with each renamed button. *A page of questions and answers*: a second copy of the interface to keep true, for what one sentence in the conversation answers. *A chat with a person, a feedback board*: each is a promise of someone's time that no one has made.
+**Cost.** No call is added. `eval/economics/holds/deferred_remeasurement.json` lists the module; nothing was measured, and how much better the answers are has not been measured either. What is tested is which messages are told what, in both languages.
+**Governs.** §8.3.3, `eulen/inference/guide.py`, `eulen/chat/turn.py`.
 
 ---
 
