@@ -1084,10 +1084,21 @@ async def _queue_responses(
     )
 
 
+class MissedCardResponse(DueCardResponse):
+    """A card last answered wrong, with what the student's own attempts say of it."""
+
+    last_answer: str | None
+    """What they answered then, or null for a flashcard, which they mark themselves. A client shows
+    it once the card is answered again: before that it gives away one wrong option."""
+    answered_at: datetime
+    times_missed: int
+    """How many times they have answered it wrong in all."""
+
+
 class MissedCardsResponse(BaseModel):
     model_config = ConfigDict(frozen=True)
 
-    cards: tuple[DueCardResponse, ...]
+    cards: tuple[MissedCardResponse, ...]
     total: int
     """How many cards were last answered wrong, however many this page holds."""
 
@@ -1109,7 +1120,18 @@ async def missed_cards(
             session, principal.user_id, limit=limit, course_id=course_id
         )
         entries = await _queue_responses(session, principal.user_id, queue, now=now)
-    return MissedCardsResponse(cards=entries, total=total)
+    return MissedCardsResponse(
+        cards=tuple(
+            MissedCardResponse(
+                **dict(response),
+                last_answer=entry.last_answer,
+                answered_at=entry.answered_at,
+                times_missed=entry.times_missed,
+            )
+            for entry, response in zip(queue, entries, strict=True)
+        ),
+        total=total,
+    )
 
 
 class ExamReviewResponse(BaseModel):

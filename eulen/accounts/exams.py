@@ -45,6 +45,8 @@ class ExamFields:
     on_date: date
     at_time: time | None
     timezone: str
+    covers: str | None = None
+    """What the exam covers, in the person's own words."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,6 +174,7 @@ def _fields_of(exam: Exam) -> ExamFields:
         on_date=exam.on_date,
         at_time=exam.at_time,
         timezone=exam.timezone,
+        covers=exam.covers,
     )
 
 
@@ -181,6 +184,7 @@ def _write(exam: Exam, fields: ExamFields) -> None:
     exam.on_date = fields.on_date
     exam.at_time = fields.at_time
     exam.timezone = fields.timezone
+    exam.covers = fields.covers
 
 
 def to_ical(entries: Sequence[SavedExam], *, arabic: bool) -> bytes:
@@ -202,6 +206,8 @@ def to_ical(entries: Sequence[SavedExam], *, arabic: bool) -> bytes:
         event.add("dtstamp", exam.updated_at.astimezone(UTC))
         event.add("last-modified", exam.updated_at.astimezone(UTC))
         event.add("summary", f"{course}: {exam.title}" if course else exam.title)
+        if exam.covers is not None:
+            event.add("description", exam.covers)
         event.add("dtstart", exam.on_date if exam.at_time is None else starts_at(exam))
         calendar.add_component(event)
     content: bytes = calendar.to_ical()

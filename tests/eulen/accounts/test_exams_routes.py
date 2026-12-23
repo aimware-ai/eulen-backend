@@ -63,8 +63,15 @@ async def test_an_exam_is_saved_changed_and_removed_on_the_free_plan(
 ) -> None:
     course = await catalogue_course(app_database)
 
-    saved = await _save(api, title="  Midterm \n one ", course_id=str(course), at_time="09:00")
+    saved = await _save(
+        api,
+        title="  Midterm \n one ",
+        course_id=str(course),
+        at_time="09:00",
+        covers="Chapters 1 to 4",
+    )
 
+    assert saved["covers"] == "Chapters 1 to 4"
     assert (saved["title"], saved["at_time"], saved["days_left"]) == ("Midterm one", "09:00:00", 9)
     assert saved["course"]["name_en"] == "Wave Mechanics"
     changed = await api.put(
@@ -74,7 +81,7 @@ async def test_an_exam_is_saved_changed_and_removed_on_the_free_plan(
     )
     assert changed.status_code == status.HTTP_200_OK, changed.text
     # What the body leaves out is cleared.
-    assert (changed.json()["at_time"], changed.json()["course"]) == (None, None)
+    assert [changed.json()[name] for name in ("at_time", "course", "covers")] == [None] * 3
     assert [(each["title"], each["days_left"]) for each in await _list(api)] == [("Final", 30)]
     removed = await api.delete(f"/v1/exams/{saved['id']}", headers=bearer(TOKEN))
     assert removed.status_code == status.HTTP_204_NO_CONTENT
