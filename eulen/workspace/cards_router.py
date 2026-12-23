@@ -42,6 +42,8 @@ from eulen.workspace.models import (
 )
 from eulen.workspace.runtime import WorkspaceRuntime, runtime_of
 
+MAX_QUERY_CHARACTERS: Final = 200
+
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1", tags=["cards"])
@@ -829,11 +831,13 @@ async def list_card_sets(
     source_kind: CardSetSourceKind | None = None,
     source_id: uuid.UUID | None = None,
     course_id: uuid.UUID | None = None,
+    query: Annotated[str | None, Query(max_length=MAX_QUERY_CHARACTERS)] = None,
 ) -> list[CardSetResponse]:
     """A page of card sets, newest first — every set, or with `source_kind` and `source_id`
     together, only those generated from that one source; `course_id` keeps those filed under that
-    course. The next page, if there is one, is
-    announced on the `Link` and `X-Next-Cursor` headers (`services/pagination.py`)."""
+    course, and `query` those holding it in their title or in a card. The next page, if
+    there is one, is announced on the `Link` and `X-Next-Cursor` headers
+    (`services/pagination.py`)."""
     if (source_kind is None) != (source_id is None):
         raise errors.invalid_scope("`source_kind` and `source_id` filter together, or not at all.")
     position = pagination.parse(cursor)
@@ -846,6 +850,7 @@ async def list_card_sets(
             cursor=position,
             source=None if source_kind is None or source_id is None else (source_kind, source_id),
             course_id=course_id,
+            query=query,
         )
         responses = await _set_responses(session, page.items)
     pagination.announce(request, response, page.next)

@@ -37,6 +37,7 @@ from eulen.services import diagrams
 from eulen.workspace import bibliography, cards, exports, writer
 from eulen.workspace.export import (
     SheetExportError,
+    formulas,
     rasterise,
     references,
     render_doc_docx,
@@ -1306,10 +1307,25 @@ async def _render_doc(
             language=language,
             sources=sources,
             diagrams=await _offload(_rasterised, rendered),
+            formulas=await _offload(_rasterised_formulas, content),
         )
     return await _offload(
-        render_doc_pdf, content, title=title, language=language, sources=sources, diagrams=rendered
+        render_doc_pdf,
+        content,
+        title=title,
+        language=language,
+        sources=sources,
+        diagrams=rendered,
+        formulas=await _offload(formulas.draw_all, content),
     )
+
+
+def _rasterised_formulas(content: DocContent) -> formulas.Formulas:
+    """Every formula's picture as PNG, for DOCX, which cannot hold SVG."""
+    return {
+        key: formulas.with_picture(formula, rasterise(formula.picture))
+        for key, formula in formulas.draw_all(content).items()
+    }
 
 
 def _rasterised(

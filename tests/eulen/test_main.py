@@ -9,6 +9,14 @@ from fastapi.testclient import TestClient
 
 from config import Environment, load_settings
 from config.production import REQUIRED_IN_PRODUCTION
+from eulen.inference.client import (
+    CostCeilingReachedError,
+    CredentialError,
+    FreeAllowanceSpentError,
+    InferenceError,
+    ProviderServerError,
+    ProviderTimeoutError,
+)
 from eulen.main import API_VERSION, create_app
 from eulen.security.headers import DOCUMENTATION_PATHS
 
@@ -171,6 +179,12 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/capabilities/library",
         "/v1/documents",
         "/v1/documents/from-message",
+        "/v1/documents/removed",
+        "/v1/documents/{document_id}/copy",
+        "/v1/documents/{document_id}/feedback",
+        "/v1/references/citations",
+        "/v1/library/removed",
+        "/v1/library/items/{item_id}/transcript",
         "/v1/documents/{document_id}",
         "/v1/documents/{document_id}/drafts",
         "/v1/documents/{document_id}/revisions",
@@ -335,3 +349,29 @@ def test_production_serves_neither_the_schema_nor_its_page(
     assert app.openapi()["info"]["title"] == "Eulen"
 
     logging.getLogger().handlers.clear()
+
+
+@pytest.mark.parametrize(
+    ("failure", "status_code", "code"),
+    [
+        (ProviderServerError("vendor says 503"), 503, "provider_unavailable"),
+        (ProviderTimeoutError("vendor timed out"), 503, "provider_unavailable"),
+        (CredentialError("INFERENCE_API_KEY", "is malformed"), 503, "provider_unavailable"),
+        (CostCeilingReachedError("internal words"), 429, "cost_ceiling_reached"),
+        (FreeAllowanceSpentError("internal words"), 403, "free_allowance_exhausted"),
+    ],
+)
+def test_a_model_call_that_fails_in_a_request_is_answered_with_its_own_code(
+    failure: InferenceError, status_code: int, code: str
+) -> None:
+    app = create_app()
+
+    @app.get("/fails")
+    async def fails() -> None:
+        raise failure
+
+    answered = TestClient(app).get("/fails")
+
+    assert answered.status_code == status_code, answered.text
+    assert answered.json()["error"]["code"] == code
+    assert str(failure) not in answered.text

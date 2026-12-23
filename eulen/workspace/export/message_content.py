@@ -12,7 +12,7 @@ in.
 
 **Nothing the report said is dropped, and nothing it did not say is invented.** Every
 inline this parser produces becomes runs: emphasis, code, link text *and its address*, an
-image's alternative text, and the specification of a fenced block that is not a diagram.
+image's alternative text, a table's cells, a formula's TeX, and a fenced block as the code it is.
 The document is bounded — `DocContent` refuses a report larger than its schema allows — so
 every bound is met by *splitting* to it rather than by refusing: a long paragraph becomes
 consecutive paragraphs, a long list consecutive lists that continue each other's numbering,
@@ -47,6 +47,12 @@ same rule chat uses (`diagrams.fence_format`, `diagrams.fence_closed`), so the e
 what the student saw drawn and carries as source what they saw as source. A block the
 answer never closed stays text: it was cut short, and drawing what survived would show a
 different diagram than the one the answer meant.
+
+**A formula is what is written between `$$` and `$$`, or `\\(` and `\\)`, or `\\[` and `\\]`**, the
+rule chat typesets by (`eulen-frontend`'s `features/answer/math.ts`): a single dollar is a price.
+Markdown reads `\\(` as an escaped bracket and a formula's own `\\,` as an escaped comma, so the
+delimiters are made one kind first (`_one_delimiter`) and a formula is lifted out before
+Markdown's escapes are read.
 """
 
 from __future__ import annotations
@@ -58,7 +64,9 @@ from dataclasses import dataclass, field
 from typing import Any, Final, Literal
 
 from markdown_it import MarkdownIt
+from markdown_it.rules_inline import StateInline
 from markdown_it.token import Token
+from mdit_py_plugins.dollarmath.index import math_block_dollar, math_inline_dollar
 
 from eulen.knowledge import text as text_tools
 from eulen.knowledge.citations import CITATION_PATTERN, REFERENCE_LABEL, extract
@@ -66,27 +74,84 @@ from eulen.services import diagrams
 from eulen.workspace.writer_content import (
     DIAGRAM_SPEC_CHARACTERS,
     MAX_CITATION_QUOTE,
+    MAX_CODE_LANGUAGE,
+    MAX_CODE_TEXT,
     MAX_DOC_BLOCKS,
+    MAX_FORMULA,
     MAX_HEADING_TEXT,
     MAX_LIST_ITEMS,
     MAX_PARAGRAPH_RUNS,
     MAX_RUN_TEXT,
+    MAX_TABLE_COLUMNS,
+    MAX_TABLE_ROWS,
+    BibliographyBlock,
     Block,
     Citation,
+    CodeBlock,
     DiagramBlock,
     DocContent,
     HeadingBlock,
     ListBlock,
+    MathBlock,
     ParagraphBlock,
+    Row,
     Run,
+    TableBlock,
     citations_in,
     link_destination,
+    table_text,
 )
 
 RUN_CHARACTERS: Final = MAX_RUN_TEXT
 """`Run.text`'s own bound: longer text is split across runs rather than refused."""
 
-_PARSER: Final = MarkdownIt("commonmark")
+_dollar_math: Final = math_inline_dollar(allow_double=True)
+
+
+def _inline_formula(state: StateInline, silent: bool) -> bool:
+    """`$$…$$` within a line. A single dollar is text, so prices are never read as a formula."""
+    return state.src.startswith("$$", state.pos) and _dollar_math(state, silent)
+
+
+def _parser() -> MarkdownIt:
+    """CommonMark, with the tables and formulas an answer is written with."""
+    parser = MarkdownIt("commonmark").enable("table")
+    parser.inline.ruler.before("escape", "math_inline", _inline_formula)
+    parser.block.ruler.before("fence", "math_block", math_block_dollar(allow_labels=False))
+    return parser
+
+
+_PARSER: Final = _parser()
+
+_WITHIN: Final = r"(?:(?!\n[ \t]*\n)[\s\S])+?"
+"""Anything up to the end of the paragraph, which no formula or inline code crosses."""
+
+_DELIMITED: Final = re.compile(
+    r"^ {0,3}(?P<fence>`{3,}|~{3,})[\s\S]*?(?:^ {0,3}(?P=fence)[`~]*[ \t]*$|\Z)"
+    rf"|(?<!`)(?P<ticks>`+)(?!`){_WITHIN}(?<!`)(?P=ticks)(?!`)"
+    rf"|\$\${_WITHIN}\$\$"
+    r"|\\\\"
+    rf"|\\\((?P<inline>{_WITHIN})\\\)"
+    rf"|\\\[(?P<display>{_WITHIN})\\\]",
+    re.MULTILINE,
+)
+"""Code, `$$` formulas and an escaped backslash, each read past, and then the two bracketed
+forms of a formula. The first alternative that matches wins, so a bracket in code is code."""
+
+_FORMULA_SIGN: Final = re.compile(r"[\\^_={}+<>*/]|^\s*[A-Za-z]\s*$")
+"""What tells `\\(x^2\\)` from an escaped bracket around words, `\\[see note\\]`, or a number."""
+
+
+def _one_delimiter(text: str) -> str:
+    """`text` with its bracketed formulas written between `$$`, at the same length."""
+
+    def written(match: re.Match[str]) -> str:
+        tex = match["inline"] or match["display"]
+        if tex is None or "$$" in tex or _FORMULA_SIGN.search(tex) is None:
+            return match[0]
+        return f"$${tex}$$"
+
+    return _DELIMITED.sub(written, text)
 
 
 @dataclass(frozen=True, slots=True)
@@ -157,11 +222,14 @@ class _Piece:
     breaks: bool = False
     """Whether this is a soft line break: a space as rendered, the start of a line as written."""
     literal: bool = False
-    """Whether this is inline code, where a bracketed number is the code's own."""
+    """Whether this is inline code or a formula, where a bracketed number is its own."""
+    math: bool = False
+    """Whether this is a formula's TeX."""
 
 
 def document_from(text: str, citations: Sequence[StoredCitation]) -> DocContent:
     """`text`'s structure as blocks, its verified citations as citation runs."""
+    text = _one_delimiter(text)
     verified = _Verified.of(citations, text)
     lines = diagrams.markdown_lines(text)
     blocks: list[Block] = []
@@ -180,7 +248,11 @@ def document_from(text: str, citations: Sequence[StoredCitation]) -> DocContent:
                 blocks.extend(_paragraphs(_plain_runs(heading)))
             index += 3
         elif token.type == "paragraph_open":
-            blocks.extend(_paragraphs(_runs(tokens[index + 1], verified)))
+            runs = _runs(tokens[index + 1], verified)
+            if len(runs) == 1 and runs[0].math and runs[0].citation is None:
+                blocks.append(MathBlock(tex=runs[0].text))
+            else:
+                blocks.extend(_paragraphs(runs))
             index += 3
         elif token.type in ("bullet_list_open", "ordered_list_open"):
             kind: Literal["bullet_list", "numbered_list"] = (
@@ -193,8 +265,11 @@ def document_from(text: str, citations: Sequence[StoredCitation]) -> DocContent:
             index, items, nested = _list_items(tokens, index, verified, lines)
             blocks.extend(_lists(kind, items, start=first))
             blocks.extend(nested)
-        elif token.type in ("fence", "code_block", "html_block"):
-            blocks.extend(_code_blocks(token, lines))
+        elif token.type == "table_open":
+            index, table = _table(tokens, index, verified)
+            blocks.extend(table)
+        elif token.type in _WHOLE:
+            blocks.extend(_whole_blocks(token, lines))
             index += 1
         else:
             index += 1
@@ -216,9 +291,9 @@ def _list_items(
     paragraphs joined by the line break that separated them, rather than becoming bullets
     the report never wrote.
 
-    **A fenced block inside an item is not an item.** It carries no text a bullet could
-    hold — a diagram's specification is not a sentence — so it is returned as its own block
-    to follow the list, where it is drawn, instead of being dropped with the token.
+    **A fenced block, a table or a formula of its own inside an item is not an item.** It
+    carries no text a bullet could hold — a diagram's specification is not a sentence — so it is
+    returned as its own block to follow the list instead of being dropped with the token.
     """
     depth = 0
     items: list[tuple[Run, ...]] = []
@@ -250,8 +325,12 @@ def _list_items(
                 if current:
                     current.append(Run(text="\n"))
                 current.extend(runs)
-        elif token.type in ("fence", "code_block", "html_block"):
-            inside.extend(_code_blocks(token, lines))
+        elif token.type == "table_open":
+            index, table = _table(tokens, index, verified)
+            inside.extend(table)
+            continue
+        elif token.type in _WHOLE:
+            inside.extend(_whole_blocks(token, lines))
         index += 1
     flush()
     return index, tuple(items), inside
@@ -260,7 +339,7 @@ def _list_items(
 def editable(content: DocContent, *, diagram_max_characters: int) -> dict[str, Any]:
     """`content` in the form Writer accepts from a client, for `writer.create_document`.
 
-    A diagram whose specification is not valid becomes its own text, as the conversation shows it,
+    A diagram whose specification is not valid becomes its source, as the conversation shows it,
     rather than refusing the whole document. Dumped here, not by `writer_content.serialise`: that
     keeps only the fields a client sent, and a block built in code never set its `type`.
     """
@@ -270,17 +349,58 @@ def editable(content: DocContent, *, diagram_max_characters: int) -> dict[str, A
             try:
                 diagrams.validate(block.format, block.spec, max_characters=diagram_max_characters)
             except diagrams.DiagramValidationError:
-                blocks.extend(_paragraphs(_plain_runs(block.spec)))
+                blocks.append(CodeBlock(language=block.format, text=block.spec))
                 continue
         blocks.append(block)
     return DocContent(blocks=tuple(_bounded(blocks))).model_dump(mode="json", exclude_none=True)
 
 
-def _code_blocks(token: Token, lines: Sequence[str]) -> list[Block]:
-    """A fenced or indented block: the diagram it names, or its text as paragraphs."""
-    content = token.content.rstrip("\n")
+def _table(tokens: list[Token], start: int, verified: _Verified) -> tuple[int, list[Block]]:
+    """The table opening at `start`, and the index after it.
+
+    Longer than a block holds, it goes on in another under the same header. Wider than one holds,
+    it is kept as its words, a row to a line.
+    """
+    rows: list[list[tuple[Run, ...]]] = []
+    index = start
+    while tokens[index].type != "table_close":
+        if tokens[index].type == "tr_open":
+            rows.append([])
+        elif tokens[index].type == "inline":
+            rows[-1].append(_cell(_runs(tokens[index], verified)))
+        index += 1
+    header, *body = [tuple(row) for row in rows]
+    if len(header) > MAX_TABLE_COLUMNS:
+        text = "\n".join("\t".join("".join(r.text for r in cell) for cell in row) for row in rows)
+        return index + 1, _paragraphs(_plain_runs(text))
+    size = MAX_TABLE_ROWS - 1
+    return index + 1, [
+        TableBlock(rows=(header, *body[at : at + size])) for at in range(0, max(len(body), 1), size)
+    ]
+
+
+def _cell(runs: tuple[Run, ...]) -> tuple[Run, ...]:
+    """`runs` as a cell, whose words are kept without their formatting past a cell's bound."""
+    if len(runs) <= MAX_PARAGRAPH_RUNS:
+        return runs
+    return _plain_runs("".join(run.text for run in runs))
+
+
+_WHOLE: Final = frozenset({"fence", "code_block", "html_block", "math_block"})
+"""The tokens that are a whole block on their own."""
+
+
+def _whole_blocks(token: Token, lines: Sequence[str]) -> list[Block]:
+    """A block written whole: a formula, a diagram, or code. Raw HTML is its text."""
+    content = token.content.strip() if token.type == "math_block" else token.content.rstrip("\n")
     if not content:
         return []
+    if token.type == "math_block":
+        if len(content) <= MAX_FORMULA:
+            return [MathBlock(tex=content)]
+        return _code(content, "tex")
+    if token.type == "html_block":
+        return _paragraphs(_plain_runs(content))
     diagram_format = diagrams.fence_format(token.info) if token.type == "fence" else None
     if (
         diagram_format is not None
@@ -288,12 +408,28 @@ def _code_blocks(token: Token, lines: Sequence[str]) -> list[Block]:
         and len(content) <= DIAGRAM_SPEC_CHARACTERS
     ):
         return [DiagramBlock(format=diagram_format, spec=content)]
-    return _paragraphs(_plain_runs(content))
+    language = next(iter(token.info.split()), "")
+    return _code(content, language if len(language) <= MAX_CODE_LANGUAGE else "")
+
+
+def _code(text: str, language: str) -> list[Block]:
+    """`text` as code, in as many blocks as its length needs, each ending at a line's end where
+    one is in reach."""
+    blocks: list[Block] = []
+    while text:
+        end = len(text)
+        if end > MAX_CODE_TEXT:
+            end = text.rfind("\n", 1, MAX_CODE_TEXT) + 1 or MAX_CODE_TEXT
+        blocks.append(CodeBlock(language=language or None, text=text[:end].removesuffix("\n")))
+        text = text[end:]
+    return blocks
 
 
 def _plain(inline: Token) -> str:
     """An inline token's text without its formatting — a heading's own words."""
-    return "".join(piece.text for piece in _inline_pieces(inline)).strip()
+    return "".join(
+        f"$${piece.text}$$" if piece.math else piece.text for piece in _inline_pieces(inline)
+    ).strip()
 
 
 def _inline_pieces(inline: Token) -> list[_Piece]:
@@ -331,6 +467,13 @@ def _inline_pieces(inline: Token) -> list[_Piece]:
                 literal = child.type == "code_inline"
                 pieces.append(_Piece(child.content, bold, italic, link, literal=literal))
                 unshown = None
+        elif child.type == "math_inline_double":
+            tex = child.content.strip()
+            if 0 < len(tex) <= MAX_FORMULA:
+                pieces.append(_Piece(tex, bold, italic, None, literal=True, math=True))
+            else:
+                pieces.append(_Piece(f"$${child.content}$$", bold, italic, link, literal=True))
+            unshown = None
         elif child.type == "softbreak":
             pieces.append(_Piece(" ", bold, italic, link, breaks=True))
             unshown = None
@@ -464,6 +607,11 @@ def _relabelled(blocks: Sequence[Block], numbers: Mapping[int, int]) -> list[Blo
             result.append(
                 block.model_copy(update={"items": tuple(written(item) for item in block.items)})
             )
+        elif isinstance(block, TableBlock):
+            rows: tuple[Row, ...] = tuple(
+                tuple(written(cell) for cell in row) for row in block.rows
+            )
+            result.append(block.model_copy(update={"rows": rows}))
         else:
             result.append(block)
     return result
@@ -525,6 +673,7 @@ def _runs_between(pieces: Sequence[_Piece], start: int, end: int) -> list[Run]:
                     bold=piece.bold,
                     italic=piece.italic,
                     link=piece.link,
+                    math=piece.math,
                 )
                 for at in range(0, len(text), RUN_CHARACTERS)
             )
@@ -558,6 +707,7 @@ def _merged(runs: Sequence[Run]) -> list[Run]:
             previous is not None
             and previous.citation is None
             and run.citation is None
+            and not (previous.math or run.math)
             and previous.link == run.link
             and (previous.bold, previous.italic) == (run.bold, run.italic)
             and len(previous.text) + len(run.text) <= RUN_CHARACTERS
@@ -672,6 +822,14 @@ def _block_text(block: Block) -> str:
         return "".join(run.text for run in block.runs)
     if isinstance(block, ListBlock):
         return "\n".join("".join(run.text for run in item) for item in block.items)
+    if isinstance(block, TableBlock):
+        return table_text(block)
+    if isinstance(block, CodeBlock):
+        return block.text
+    if isinstance(block, MathBlock):
+        return block.tex
+    if isinstance(block, BibliographyBlock):
+        return "\n".join("".join(run.text for run in entry.runs) for entry in block.entries)
     return block.spec
 
 

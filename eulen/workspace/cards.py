@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Final
 
-from sqlalchemy import ColumnElement, and_, delete, func, not_, or_, select
+from sqlalchemy import ColumnElement, and_, delete, func, literal, not_, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -289,12 +289,30 @@ async def list_sets(
     cursor: pagination.Cursor | None = None,
     source: tuple[CardSetSourceKind, uuid.UUID] | None = None,
     course_id: uuid.UUID | None = None,
+    query: str | None = None,
 ) -> pagination.Page[CardSet]:
     """A newest-first page of this student's card sets, and where the next starts — every set,
-    or only those generated from one source, or filed under one course."""
+    or only those generated from one source, filed under one course, or holding `query` in their
+    title or in a card's question or answer."""
     narrowed = (
         () if source is None else (CardSet.source_kind == source[0], CardSet.source_id == source[1])
     ) + (() if course_id is None else (CardSet.course_id == course_id,))
+    if query:
+        narrowed += (
+            or_(
+                CardSet.title.icontains(query, autoescape=True),
+                select(literal(1))
+                .where(
+                    Card.card_set_id == CardSet.id,
+                    or_(
+                        Card.prompt.icontains(query, autoescape=True),
+                        Card.answer.icontains(query, autoescape=True),
+                    ),
+                )
+                .correlate(CardSet)
+                .exists(),
+            ),
+        )
     found = await session.execute(
         select(CardSet)
         .where(

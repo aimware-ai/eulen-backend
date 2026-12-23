@@ -24,9 +24,12 @@ engine reports unavailable, the accepted-type registry stops offering audio, and
 §7.6's property 1 doing exactly what it exists to do rather than a student discovering it on
 a 200 MB upload.
 
-**No pages, no rectangles.** Audio has no page 3, and §10.4's rectangle addressing belongs to
-the paginated corpus. What a citation to a transcript carries is the verbatim span, which
-§10.12's substring check verifies against the chunk exactly as it does for a web page.
+**No pages, no rectangles, and a time where the provider gave one.** Audio has no page 3, and
+§10.4's rectangle addressing belongs to the paginated corpus. What a citation to a transcript
+carries is the verbatim span, which §10.12's substring check verifies against the chunk exactly as
+it does for a web page. A block also says when the recording reaches it, from the segments
+`verbose_json` answers with (§16.1). The gateway sends them only where the provider it routed to
+does, so a transcript without them is kept without times rather than refused.
 """
 
 from __future__ import annotations
@@ -36,6 +39,8 @@ import io
 import json
 import logging
 import math
+from bisect import bisect_right
+from collections.abc import Sequence
 from typing import Any, Final
 
 import httpx
@@ -103,32 +108,72 @@ happened to appear.
 """
 
 
-def _segments(text: str) -> tuple[str, ...]:
-    """A transcript split at sentence boundaries near `_SEGMENT_CHARACTERS`.
+def _timed(text: str, segments: Sequence[Any] | None) -> tuple[ParsedBlock, ...]:
+    """The transcript's blocks, each with the time of the segment its first word is in.
+
+    The provider's segments are found in the transcript in order. Where one is not there, or the
+    times run backwards, none of them is believed: a time beside the wrong words sends a student to
+    the wrong minute of a lecture.
+    """
+    body = " ".join(text.split())
+    offsets: list[int] = []
+    starts: list[float] = []
+    cursor = 0
+    for segment in segments or ():
+        words = " ".join(str(getattr(segment, "text", "")).split())
+        if not words:
+            continue
+        start = getattr(segment, "start", None)
+        found = body.find(words, cursor)
+        if (
+            found < 0
+            or not isinstance(start, (int, float))
+            or not math.isfinite(start)
+            or start < (starts[-1] if starts else 0)
+        ):
+            offsets, starts = [], []
+            break
+        offsets.append(found)
+        starts.append(start)
+        cursor = found + len(words)
+    return tuple(
+        ParsedBlock(
+            text=piece,
+            kind=BlockKind.TEXT,
+            starts_at_seconds=(
+                math.floor(starts[max(bisect_right(offsets, position) - 1, 0)]) if starts else None
+            ),
+        )
+        for position, piece in _placed(body)
+    )
+
+
+def _placed(body: str) -> tuple[tuple[int, str], ...]:
+    """`body` in pieces near `_SEGMENT_CHARACTERS`, each with where it begins.
 
     Splits at the last sentence ending inside the window rather than at the window's edge:
     §10.12 verifies a quotation as a literal substring of one chunk, and a boundary through
     the middle of a sentence is a sentence no quotation can be proved against.
     """
-    body = " ".join(text.split())
-    if not body:
-        return ()
-
-    pieces: list[str] = []
+    pieces: list[tuple[int, str]] = []
     start = 0
     while start < len(body):
         end = start + _SEGMENT_CHARACTERS
         if end >= len(body):
-            pieces.append(body[start:].strip())
+            pieces.append((start, body[start:]))
             break
         window = body[start:end]
         cut = max(window.rfind(character) for character in _SENTENCE_ENDINGS)
         # A window with no sentence ending is a speaker who has not paused; splitting at the
         # window's edge is then the only option, and it is better than one unbounded block.
         boundary = start + cut + 1 if cut > 0 else end
-        pieces.append(body[start:boundary].strip())
+        pieces.append((start, body[start:boundary]))
         start = boundary
-    return tuple(piece for piece in pieces if piece)
+    return tuple(
+        (start + len(piece) - len(piece.lstrip()), piece.strip())
+        for start, piece in pieces
+        if piece.strip()
+    )
 
 
 class TranscriptionEngine:
@@ -242,11 +287,8 @@ class TranscriptionEngine:
                 "the provider reported no billable duration",
                 estimated_units=(unconfirmed + 1) * recording_seconds(data),
             )
-        blocks = tuple(
-            ParsedBlock(text=segment, kind=BlockKind.TEXT) for segment in _segments(response.text)
-        )
         return ParsedDocument(
-            blocks=blocks,
+            blocks=_timed(response.text, getattr(response, "segments", None)),
             engine=TRANSCRIPTION_ENGINE,
             born_digital=False,
             billed_audio_seconds=math.ceil(duration),
@@ -266,9 +308,9 @@ class TranscriptionEngine:
         return await client.audio.transcriptions.create(
             model=self._model or "",
             file=stream,
-            # `verbose_json` rather than `text`, because only it reports the duration the
-            # provider bills on — the gateway documents it as `duration` in seconds, present
-            # under `verbose_json` (`eval/launch/openrouter_pricing.json`).
+            # `verbose_json` rather than `text`, because only it reports the segments' times and
+            # the duration the provider bills on — the gateway documents it as `duration` in
+            # seconds, present under `verbose_json` (`eval/launch/openrouter_pricing.json`).
             response_format="verbose_json",
             language=subtag if subtag else omit,
             # One field holding JSON: this is a form, and the route validates the policy in
