@@ -1376,8 +1376,8 @@ async def write_attachment_position(
     return await _write_position(request, principal, "attachment", attachment_id, body)
 
 
-class CoursePlaceResponse(BaseModel):
-    """The file of a course to continue, and the page the student was on in it."""
+class ReadingPlaceResponse(BaseModel):
+    """The file to continue reading, and the page the student was on in it."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -1388,11 +1388,21 @@ class CoursePlaceResponse(BaseModel):
     updated_at: datetime
     """When the student was on `page`: the position's `read_at`."""
 
+    @classmethod
+    def of(cls, place: reading.ReadingPlace) -> ReadingPlaceResponse:
+        return cls(
+            item_id=place.item_id,
+            title=place.title,
+            page=place.page,
+            page_count=place.page_count,
+            updated_at=place.read_at,
+        )
+
 
 class CoursePositionResponse(BaseModel):
     model_config = ConfigDict(frozen=True)
 
-    position: CoursePlaceResponse | None
+    position: ReadingPlaceResponse | None
     """Null where the student has no unfinished file open in the course."""
 
 
@@ -1404,24 +1414,16 @@ async def read_course_position(
     request: Request, principal: PrincipalDep, course_id: uuid.UUID
 ) -> CoursePositionResponse:
     """The student's own Library file, filed under the course, that they were reading most
-    recently and have not finished (`reading.in_course`, §32.134). `404` where
+    recently and have not finished (`reading.unfinished`, §32.134). `404` where
     `GET /v1/courses/{id}` answers one: an id the catalogue does not hold, or someone Courses are
     not for."""
     async with runtime_of(request).database.session() as session:
         if not catalogue.open_to(principal.user) or await session.get(Course, course_id) is None:
             raise errors.not_found()
-        place = await reading.in_course(session, principal.user_id, course_id)
+        place = await reading.unfinished(session, principal.user_id, course_id=course_id)
     return CoursePositionResponse(
-        position=CoursePlaceResponse(
-            item_id=place.item_id,
-            title=place.title,
-            page=place.page,
-            page_count=place.page_count,
-            updated_at=place.read_at,
-        )
-        if place is not None
-        else None
+        position=None if place is None else ReadingPlaceResponse.of(place)
     )
 
 
-__all__ = ["INGEST_LIBRARY_ITEM_JOB", "router"]
+__all__ = ["INGEST_LIBRARY_ITEM_JOB", "ReadingPlaceResponse", "router"]

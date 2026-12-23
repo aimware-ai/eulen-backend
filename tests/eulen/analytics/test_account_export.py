@@ -173,6 +173,7 @@ EXPECTED_TABLES = {
     "study_group_members",
     "study_group_invites",
     "study_group_reports",
+    "study_group_card_sets",
     "study_group_events",
     # Who assembled this record.
     "account_exports",

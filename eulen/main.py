@@ -126,7 +126,7 @@ from eulen.services.diagrams import PictureRenderer
 from eulen.services.mail import build_mailer
 from eulen.services.notifications import UnsubscribeLinks, build_notifier
 from eulen.worker import MAX_TRIES, queue_of, redis_settings
-from eulen.workspace.cards import DueCards
+from eulen.workspace.cards import DueCards, SharedCardSets
 from eulen.workspace.chat_reads import ChatReads
 from eulen.workspace.filed_work import FiledWork
 from eulen.workspace.reference_export import StoredReferences
@@ -346,6 +346,7 @@ def _build_lifespan(
                 max_tries=MAX_TRIES,
                 presence=presence,
                 storage=storage,
+                card_sets=SharedCardSets(),
             ),
         )
 

@@ -6,7 +6,7 @@ No database: how far off an exam is, when it starts, and what a phone's calendar
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 
 import pytest
 from icalendar import Calendar
@@ -18,6 +18,7 @@ from eulen.accounts.models import Course, Exam, Role
 from eulen.inference.audience import exam_line
 
 AMMAN = "Asia/Amman"
+LONG_BEFORE = datetime(2026, 12, 22, 9, tzinfo=UTC)
 
 
 def _saved(
@@ -60,7 +61,7 @@ def test_a_calendar_reads_back_the_day_or_the_instant_and_the_exams_own_id() -> 
     course = Course(name_en="Wave Mechanics", name_ar="ميكانيكا الموجات", code="WAV 210")
     undated, timed = _saved(course=course), _saved("Final, part 1", at=time(9))
 
-    read = Calendar.from_ical(exams.to_ical((undated, timed), arabic=False))
+    read = Calendar.from_ical(exams.to_ical((undated, timed), arabic=False, now=LONG_BEFORE))
 
     whole_day, instant = read.walk("VEVENT")
     assert whole_day.decoded("dtstart") == date(2027, 1, 14)
@@ -71,6 +72,28 @@ def test_a_calendar_reads_back_the_day_or_the_instant_and_the_exams_own_id() -> 
     assert "dtend" not in instant
 
 
+def _rings(entry: exams.SavedExam, *, now: datetime) -> list[timedelta]:
+    read = Calendar.from_ical(exams.to_ical((entry,), arabic=False, now=now))
+    alarms = read.walk("VALARM")
+    assert all(str(alarm["description"]) == entry.exam.title for alarm in alarms)
+    return [alarm.decoded("trigger") for alarm in alarms]
+
+
+def test_an_exam_reminds_a_week_and_a_day_before_at_its_time_or_in_the_morning() -> None:
+    """With no time the event starts at midnight, so 09:00 the day before is fifteen hours early."""
+    timed, undated = _saved(at=time(9)), _saved()
+
+    assert _rings(timed, now=LONG_BEFORE) == [-timedelta(days=7), -timedelta(days=1)]
+    assert _rings(undated, now=LONG_BEFORE) == [-timedelta(days=6, hours=15), -timedelta(hours=15)]
+
+
+def test_a_reminder_already_past_is_left_out() -> None:
+    timed = _saved(at=time(9))
+
+    assert _rings(timed, now=datetime(2027, 1, 7, 6, tzinfo=UTC)) == [-timedelta(days=1)]
+    assert _rings(timed, now=datetime(2027, 1, 13, 7, tzinfo=UTC)) == []
+
+
 def test_what_an_exam_covers_is_told_to_chat_and_to_the_calendar_only_where_said() -> None:
     said, unsaid = _saved(), _saved("Final")
     said.exam.covers = "Chapters 1 to 4, not 3"
@@ -78,7 +101,9 @@ def test_what_an_exam_covers_is_told_to_chat_and_to_the_calendar_only_where_said
     told = exam_line(
         (said, unsaid), Role.STUDENT, now=datetime(2027, 1, 10, 9, tzinfo=UTC), arabic=False
     )
-    events = Calendar.from_ical(exams.to_ical((said, unsaid), arabic=False)).walk("VEVENT")
+    events = Calendar.from_ical(exams.to_ical((said, unsaid), arabic=False, now=LONG_BEFORE)).walk(
+        "VEVENT"
+    )
 
     assert told is not None
     assert (
@@ -116,9 +141,10 @@ def test_a_title_cannot_write_calendar_lines_and_arabic_survives_folding() -> No
     title = "امتحان نهائي في الميكانيكا؛ " * 6 + "\r\nBEGIN:VALARM"
     course = Course(name_en=None, name_ar="ميكانيكا الموجات")
 
-    written = exams.to_ical((_saved(title, course=course),), arabic=True)
+    written = exams.to_ical((_saved(title, course=course),), arabic=True, now=LONG_BEFORE)
 
     assert all(len(line) <= 75 for line in written.split(b"\r\n"))
-    assert b"\r\nBEGIN:VALARM" not in written
+    # The two alarms are the reminders; the title added none.
+    assert written.count(b"\r\nBEGIN:VALARM") == len(exams.REMIND_DAYS_BEFORE)
     [event] = Calendar.from_ical(written).walk("VEVENT")
     assert str(event["summary"]).startswith("ميكانيكا الموجات: امتحان نهائي في الميكانيكا؛")
