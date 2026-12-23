@@ -351,6 +351,21 @@ class CrossrefProvider:
                 found[doi] = text_field(message, "type").casefold()
         return found
 
+    async def work(self, doi: str, *, timeout: float) -> dict[str, Any] | None:
+        """Crossref's whole record of one work, or `None` where it holds none.
+
+        The DOI is encoded whole, for the reason `content_types` gives."""
+        payload = await get_json(
+            self._client,
+            NAME,
+            f"{WORKS_ENDPOINT}/{quote(doi, safe='')}",
+            params=self._params(),
+            timeout=timeout,
+            empty_when=_absent,
+        )
+        message = payload.get("message") if isinstance(payload, dict) else None
+        return message if isinstance(message, dict) else None
+
     async def retraction_page(
         self, *, cursor: str, since: str | None, timeout: float
     ) -> tuple[tuple[str, ...], str | None]:

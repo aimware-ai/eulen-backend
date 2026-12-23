@@ -1103,13 +1103,24 @@ class QueuedCard:
     """Null for a card never studied, or last answered before scheduling began."""
 
 
+@dataclass(frozen=True, slots=True)
+class MissedCard(QueuedCard):
+    """One card last answered wrong, with what the student's own attempts say of it."""
+
+    last_answer: str | None
+    """What they answered then, or null for a flashcard, which they mark themselves."""
+    answered_at: datetime
+    times_missed: int
+    """How many times they have answered it wrong in all, this one included."""
+
+
 async def missed_cards(
     session: AsyncSession,
     owner_user_id: uuid.UUID,
     *,
     limit: int,
     course_id: uuid.UUID | None = None,
-) -> tuple[tuple[QueuedCard, ...], int]:
+) -> tuple[tuple[MissedCard, ...], int]:
     """The cards the student got wrong the last time they answered them, most recent first, across
     every set — or every set filed under `course_id` — and how many there are in all (§16.3).
 
@@ -1120,7 +1131,12 @@ async def missed_cards(
         select(
             CardAttempt.card_id,
             CardAttempt.correct,
+            CardAttempt.answer,
             CardSetAttempt.created_at.label("answered_at"),
+            func.count()
+            .filter(CardAttempt.correct.is_(False))
+            .over(partition_by=CardAttempt.card_id)
+            .label("times_missed"),
             func.row_number()
             .over(
                 partition_by=CardAttempt.card_id,
@@ -1133,7 +1149,15 @@ async def missed_cards(
         .subquery()
     )
     found = await session.execute(
-        select(CardSet, Card, CardSchedule, func.count().over())
+        select(
+            CardSet,
+            Card,
+            CardSchedule,
+            latest.c.answer,
+            latest.c.answered_at,
+            latest.c.times_missed,
+            func.count().over(),
+        )
         .select_from(Card)
         .join(latest, latest.c.card_id == Card.id)
         .join(CardSet, CardSet.id == Card.card_set_id)
@@ -1150,10 +1174,17 @@ async def missed_cards(
     rows = found.tuples().all()
     return (
         tuple(
-            QueuedCard(card_set=card_set, card=card, schedule=schedule)
-            for card_set, card, schedule, _ in rows
+            MissedCard(
+                card_set=card_set,
+                card=card,
+                schedule=schedule,
+                last_answer=answer,
+                answered_at=answered_at,
+                times_missed=times_missed,
+            )
+            for card_set, card, schedule, answer, answered_at, times_missed, _ in rows
         ),
-        rows[0][3] if rows else 0,
+        rows[0][6] if rows else 0,
     )
 
 

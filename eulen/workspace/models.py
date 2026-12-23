@@ -61,7 +61,7 @@ that introduced it rather than to the document as a whole — the same reason
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from enum import StrEnum
 from typing import Any
 
@@ -351,9 +351,10 @@ class ReferenceImportRecord(Base, UserScopedMixin):
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
 
-    vendor: Mapped[ReferenceManagerVendor] = mapped_column(
-        native_enum(ReferenceManagerVendor, "reference_manager_vendor"), nullable=False
+    vendor: Mapped[ReferenceManagerVendor | None] = mapped_column(
+        native_enum(ReferenceManagerVendor, "reference_manager_vendor"), default=None
     )
+    """Which reference manager it came from; null for one the student added themselves."""
     vendor_item_id: Mapped[str | None] = mapped_column(default=None)
     """The vendor's own identifier for this record, for diagnostics and re-sync. Not
     Eulen's dedup key — §16.1 specifies DOI then normalised title+year, not a vendor id,
@@ -377,6 +378,24 @@ class ReferenceImportRecord(Base, UserScopedMixin):
     """The record's abstract, where the vendor supplied one. Carried to BibTeX/RIS export and
     into the item's metadata chunk, so an imported paper is retrievable by what it is about
     (§16.1, §16.4)."""
+    volume: Mapped[str | None] = mapped_column(default=None)
+    issue: Mapped[str | None] = mapped_column(default=None)
+    pages: Mapped[str | None] = mapped_column(default=None)
+    """One page or a range written with a single hyphen (`entries.page_range`)."""
+    publisher: Mapped[str | None] = mapped_column(default=None)
+    """Who published it, where the source says so apart from `venue`."""
+    place: Mapped[str | None] = mapped_column(default=None)
+    """Where the publisher is."""
+    edition: Mapped[str | None] = mapped_column(default=None)
+    editors: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB(none_as_null=True), server_default=sql_text("'[]'"), nullable=False
+    )
+    """In the shape `authors` has."""
+    published_on: Mapped[str | None] = mapped_column(default=None)
+    """The publication date as far as it is stated: `2024`, `2024-05` or `2024-05-17`. `year` stays
+    the column dedup and search read."""
+    accessed_on: Mapped[date | None] = mapped_column(default=None)
+    """When the student opened it, which styles cite for a web page."""
     item_type: Mapped[str | None] = mapped_column(default=None)
     """The vendor's own item-type string (`journalArticle`, `book`, ...), kept as text
     rather than an enum for the reason `corpus_documents.parse_engine` is: three vendors

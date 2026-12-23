@@ -1863,6 +1863,8 @@ ignore_imports = [
     "eulen.agent.** -> eulen.knowledge.external.guard",
     "eulen.workspace.** -> eulen.knowledge.external.preprint_resolution",
     "eulen.workspace.** -> eulen.knowledge.external.preprints",
+    # A reference a student adds by its DOI or address: `WorkspaceRuntime` holds the finder.
+    "eulen.workspace.** -> eulen.knowledge.external.works",
     "eulen.chat.** -> eulen.knowledge.external.sanitize",
     "eulen.chat.** -> eulen.knowledge.ingestion.metering",
     "eulen.workspace.** -> eulen.knowledge.ingestion.metering",
