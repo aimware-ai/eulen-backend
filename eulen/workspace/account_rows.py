@@ -25,6 +25,7 @@ from eulen.workspace.models import (
     Document,
     DocumentCitation,
     DocumentEditRequest,
+    DocumentFeedback,
     DocumentRevision,
     Export,
     LibraryItem,
@@ -85,6 +86,9 @@ class WorkspaceAccountRows:
             # only the fact that the assistant wrote something.
             "document_edit_requests": select(DocumentEditRequest).where(
                 DocumentEditRequest.user_id == subject_user_id
+            ),
+            "document_feedback": select(DocumentFeedback).where(
+                DocumentFeedback.user_id == subject_user_id
             ),
             "card_sets": select(CardSet).where(CardSet.user_id == subject_user_id),
             "cards": select(Card).where(Card.card_set_id.in_(subject_sets)),

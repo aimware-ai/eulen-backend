@@ -42,17 +42,23 @@ from eulen.knowledge.ingestion.render import render_pages
 from eulen.services.diagrams import RASTER_SCALE, RenderedDiagram, scale_to_fit
 from eulen.services.xml_text import xml_safe
 from eulen.workspace.export.bidi import is_rtl
+from eulen.workspace.export.formulas import FormulaPicture, Formulas
 from eulen.workspace.export.metadata import EXPORT_AUTHOR
 from eulen.workspace.export.references import References, Source, collect
 from eulen.workspace.writer_content import (
+    BibliographyBlock,
+    CodeBlock,
     DiagramBlock,
     DocContent,
     HeadingBlock,
     ListBlock,
+    MathBlock,
     ParagraphBlock,
     Run,
     Slide,
     SlidesContent,
+    TableBlock,
+    words_of,
 )
 
 
@@ -108,8 +114,16 @@ h1, h2, h3 { margin-top: 1em; }
 .slide-notes p { margin: 0; }
 .slide-body figure.diagram { text-align: center; }
 .citation { font-size: 0.8em; vertical-align: super; }
+.bibliography p { padding-inline-start: 2em; text-indent: -2em; }
 .references { font-size: 0.9em; margin-top: 2em; border-top: 1px solid #ccc; }
 pre { font-family: "Noto Sans Mono", monospace; font-size: 0.85em; white-space: pre-wrap; }
+table { border-collapse: collapse; margin: 1em 0; width: 100%; }
+thead { display: table-header-group; }
+tr { break-inside: avoid; }
+th, td { border: 1px solid #999; padding: 0.3em 0.5em; text-align: start; vertical-align: top; }
+p.formula { text-align: center; }
+p.formula img { max-width: 100%; }
+code { font-family: "Noto Sans Mono", monospace; font-size: 0.85em; }
 figure.diagram { margin: 1em 0; }
 figure.diagram img { max-width: 100%; }
 """
@@ -139,6 +153,7 @@ def _doc_html(
     language: Language,
     sources: Mapping[uuid.UUID, Source],
     diagrams: Mapping[int, RenderedDiagram],
+    formulas: Formulas,
 ) -> str:
     """`diagrams` maps a diagram block's index in `content.blocks` to its rendered picture."""
     parts: list[str] = [f"<h1{_direction_attr(title)}>{escape(title)}</h1>"]
@@ -149,15 +164,27 @@ def _doc_html(
             level = min(block.level + 1, 6)
             parts.append(f"<h{level}{_direction_attr(block.text)}>{escape(block.text)}</h{level}>")
         elif isinstance(block, ParagraphBlock):
-            parts.append(_runs_html("p", block.runs, references))
+            parts.append(_runs_html("p", block.runs, references, formulas))
         elif isinstance(block, ListBlock):
             tag = "ul" if block.type == "bullet_list" else "ol"
-            items = "".join(_runs_html("li", item, references) for item in block.items)
+            items = "".join(_runs_html("li", item, references, formulas) for item in block.items)
             # A numbered list keeps the number it starts at — the guarantee DOCX makes with
             # `w:startOverride`. Without it a report's list written from 3 prints 1, 2, and
             # the second block of a split list restarts at 1 in the middle of the count.
             start = f' start="{block.start}"' if tag == "ol" and block.start != 1 else ""
             parts.append(f"<{tag}{start}>{items}</{tag}>")
+        elif isinstance(block, TableBlock):
+            parts.append(_table_html(block, references, formulas))
+        elif isinstance(block, CodeBlock):
+            parts.append(f'<pre dir="ltr">{escape(block.text)}</pre>')
+        elif isinstance(block, MathBlock):
+            shown = _formula_html(block.tex, formulas.get((block.tex, True)), inline=False)
+            parts.append(f'<p class="formula" dir="ltr">{shown}</p>')
+        elif isinstance(block, BibliographyBlock):
+            entries = "".join(
+                _runs_html("p", entry.runs, references, formulas) for entry in block.entries
+            )
+            parts.append(f'<div class="bibliography">{entries}</div>')
         elif isinstance(block, DiagramBlock):
             rendered = diagrams.get(index)
             if rendered is not None:
@@ -196,12 +223,42 @@ def _image_html(rendered: RenderedDiagram, *, width: float | None = None) -> str
     )
 
 
-def _runs_html(tag: str, runs: tuple[Run, ...], references: References) -> str:
-    """One paragraph's or list item's runs: direction, emphasis, and each citation's number."""
-    text = "".join(run.text for run in runs)
+def _table_html(block: TableBlock, references: References, formulas: Formulas) -> str:
+    """A table whose header repeats on every page it runs over, its columns from the right where
+    its words run from the right."""
+    words = words_of(run for row in block.rows for cell in row for run in cell)
+
+    def row_html(row: tuple[tuple[Run, ...], ...], tag: str) -> str:
+        return f"<tr>{''.join(_runs_html(tag, cell, references, formulas) for cell in row)}</tr>"
+
+    head = f"<thead>{row_html(block.rows[0], 'th')}</thead>" if block.header else ""
+    body = "".join(row_html(row, "td") for row in block.rows[1 if block.header else 0 :])
+    return f"<table{_direction_attr(words)}>{head}<tbody>{body}</tbody></table>"
+
+
+def _formula_html(tex: str, formula: FormulaPicture | None, *, inline: bool) -> str:
+    """A formula's picture on the text's own baseline, or its TeX where it has none."""
+    if formula is None:
+        return f'<code dir="ltr">{escape(tex)}</code>'
+    encoded = base64.b64encode(formula.picture.data).decode("ascii")
+    place = f"; vertical-align: {-formula.descent:g}px" if inline else ""
+    return (
+        f'<img alt="{escape(tex)}" style="width: {formula.picture.width:g}px{place}" '
+        f'src="data:{formula.picture.media_type};base64,{encoded}">'
+    )
+
+
+def _runs_html(tag: str, runs: tuple[Run, ...], references: References, formulas: Formulas) -> str:
+    """One paragraph's, list item's or cell's runs: direction, emphasis, formulas, and each
+    citation's number."""
+    text = words_of(runs)
     spans: list[str] = []
     for run in runs:
-        run_html = escape(run.text)
+        run_html = (
+            _formula_html(run.text, formulas.get((run.text, False)), inline=True)
+            if run.math
+            else escape(run.text)
+        )
         if run.bold:
             run_html = f"<b>{run_html}</b>"
         if run.italic:
@@ -211,7 +268,7 @@ def _runs_html(tag: str, runs: tuple[Run, ...], references: References) -> str:
             # validates it), so this cannot carry markup — it is still escaped as an
             # attribute, because the text beside it is.
             run_html = f'<a href="{escape(run.link)}">{run_html}</a>'
-        if run.citation is not None:
+        if run.citation is not None and run.reference is None:
             run_html += f'<span class="citation">[{references.number(run.citation)}]</span>'
         spans.append(run_html)
     return f"<{tag}{_direction_attr(text)}>{''.join(spans)}</{tag}>"
@@ -224,8 +281,16 @@ def render_doc_pdf(
     language: Language,
     sources: Mapping[uuid.UUID, Source],
     diagrams: Mapping[int, RenderedDiagram],
+    formulas: Formulas,
 ) -> bytes:
-    html = _doc_html(content, title=title, language=language, sources=sources, diagrams=diagrams)
+    html = _doc_html(
+        content,
+        title=title,
+        language=language,
+        sources=sources,
+        diagrams=diagrams,
+        formulas=formulas,
+    )
     return bytes(_weasyprint_html()(string=html).write_pdf())
 
 

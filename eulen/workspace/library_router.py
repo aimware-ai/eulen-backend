@@ -273,6 +273,7 @@ async def list_library_items(
     tag: Annotated[str | None, Query(max_length=MAX_TAG_CHARACTERS)] = None,
     kind: Annotated[list[LibraryItemKind] | None, Query()] = None,
     course_id: uuid.UUID | None = None,
+    recordings: bool = False,
     limit: pagination.Limit = pagination.DEFAULT_PAGE_SIZE,
     cursor: pagination.CursorParameter = None,
 ) -> list[LibraryItemResponse]:
@@ -281,8 +282,8 @@ async def list_library_items(
 
     `query` finds items whose title, note or any tag contains it, ignoring case; `tag` keeps
     items carrying exactly that tag; `kind`, repeatable, keeps items of those kinds; `course_id`
-    keeps items filed under that course, which is a course page's list. All of them narrow
-    together."""
+    keeps items filed under that course, which is a course page's list; `recordings`
+    keeps recorded lectures. All of them narrow together."""
     position = pagination.parse(cursor)
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
@@ -293,6 +294,7 @@ async def list_library_items(
             tag=tag,
             kinds=kind or (),
             course_id=course_id,
+            recordings=recordings,
             limit=limit,
             cursor=position,
         )
@@ -300,6 +302,27 @@ async def list_library_items(
         session.expunge_all()
     pagination.announce(request, response, page.next)
     return [_response(item, found[item.id]) for item in page.items]
+
+
+class RemovedItem(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    id: uuid.UUID
+    kind: LibraryItemKind
+    title: str
+    deleted_at: datetime
+
+
+@router.get("/library/removed", summary="Library items that were removed and can be restored")
+async def list_removed_items(request: Request, principal: PrincipalDep) -> list[RemovedItem]:
+    """The last removed first, at most 100. `POST /library/items/{id}/restore` brings one back."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        return [
+            RemovedItem(id=item.id, kind=item.kind, title=item.title, deleted_at=item.deleted_at)
+            for item in await library.removed_items(session, principal.user_id)
+            if item.deleted_at is not None
+        ]
 
 
 class TagCount(BaseModel):
@@ -1150,6 +1173,9 @@ class CitedSourceResponse(BaseModel):
     bbox: dict[str, float] | None
     """The passage's rectangle on `page`, as `CitationResponse.bbox` carries it: fractions of
     the visible, rotated page with a top-left origin. Null exactly where `page` is."""
+    starts_at_seconds: int | None
+    """When a recording reaches the passage; null for any other file, and for a recording whose
+    transcript has no times."""
     quote: str
     char_start: int
     char_end: int
@@ -1181,9 +1207,41 @@ async def read_cited_source(
         mime=found.mime,
         page=found.page,
         bbox=found.bbox,
+        starts_at_seconds=found.starts_at_seconds,
         quote=found.quote,
         char_start=found.char_start,
         char_end=found.char_end,
+    )
+
+
+class SpokenPassageResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    starts_at_seconds: int | None
+    text: str
+
+
+class TranscriptResponse(BaseModel):
+    """What is said in a recording, in order. Empty where the file is not a recording."""
+
+    model_config = ConfigDict(frozen=True)
+
+    passages: list[SpokenPassageResponse]
+
+
+@router.get("/library/items/{item_id}/transcript", summary="What is said in a recording")
+async def read_transcript(
+    request: Request, principal: PrincipalDep, item_id: uuid.UUID
+) -> TranscriptResponse:
+    """The transcript of one of the student's own recordings, so that a part of it can be read,
+    and played from where it is said (§16.1)."""
+    async with runtime_of(request).database.session() as session:
+        spoken = await library.transcript(session, principal.user_id, item_id)
+    return TranscriptResponse(
+        passages=[
+            SpokenPassageResponse(starts_at_seconds=part.starts_at_seconds, text=part.text)
+            for part in spoken
+        ]
     )
 
 

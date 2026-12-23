@@ -145,6 +145,7 @@ EXPECTED_TABLES = {
     "document_revisions",
     "document_citations",
     "document_edit_requests",
+    "document_feedback",
     "card_sets",
     "cards",
     "card_set_attempts",

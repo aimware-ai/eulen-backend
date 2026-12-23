@@ -653,6 +653,7 @@ def extracts(
         contributed.take("document_revisions"),
         contributed.take("document_citations"),
         contributed.take("document_edit_requests"),
+        contributed.take("document_feedback"),
         contributed.take("card_sets"),
         contributed.take("cards"),
         contributed.take("card_set_attempts"),
