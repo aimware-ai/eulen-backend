@@ -24,6 +24,8 @@ from eulen.data.redis import Cache, Claims, RedisConnection
 from eulen.inference.metered import MeteredInference
 from eulen.inference.runtime import InferenceRuntime
 from eulen.knowledge.corpus import EmbedManyFn, build_embedder
+from eulen.knowledge.external.preprint_resolution import PreprintResolver
+from eulen.knowledge.external.works import WorkFinder
 from eulen.knowledge.ingestion.metering import UploadMetering
 from eulen.knowledge.ingestion.runtime import IngestionRuntime
 from eulen.security.secretbox import SecretBox, SecretBoxError, parse_keys
@@ -79,6 +81,17 @@ class WorkspaceRuntime:
     """What draws the pictures `POST /v1/diagrams/preview` answers with (§16.4.1): the
     process's one connection to the diagram browser, built and closed by the composition root,
     which hands it the browser and timeout the platform tier's settings name."""
+
+    works: WorkFinder
+    """What a DOI or a web address a student gives is, for a reference they add (§16.1)."""
+
+    preprints: PreprintResolver
+    """What the registrants say a reference's work is (§22.4), asked for one the student adds as
+    the import job asks it for theirs."""
+
+    english_configuration: str
+    arabic_configuration: str
+    """The text search configurations a reference's passage is lexed under."""
 
     queue: ArqRedis | None = None
     """Where Library ingestion, reference-manager import and export-render jobs are
@@ -174,6 +187,8 @@ def build_workspace_runtime(
     metering: CreditService,
     http: httpx2.AsyncClient,
     pictures: PictureRenderer,
+    works: WorkFinder,
+    preprints: PreprintResolver,
 ) -> WorkspaceRuntime:
     """Assemble §16's workspace layer.
 
@@ -215,6 +230,10 @@ def build_workspace_runtime(
         http=http,
         claims=Claims(redis),
         pictures=pictures,
+        works=works,
+        preprints=preprints,
+        english_configuration=settings.retrieval_text_search_config_en,
+        arabic_configuration=settings.retrieval_text_search_config_ar,
         queue=queue,
         queue_of=queue_of,
         zotero_client_id=settings.zotero_client_id,

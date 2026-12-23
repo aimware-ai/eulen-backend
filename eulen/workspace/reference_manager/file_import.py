@@ -36,9 +36,11 @@ from eulen.workspace.reference_manager.entries import (
     ImportedEntry,
     ItemType,
     canonical_type,
+    iso_date,
     normalise_doi,
     page_range,
     stated,
+    whole_date,
     year_from_date,
 )
 
@@ -135,6 +137,15 @@ def _from_ris(record: dict[str, object]) -> ImportedEntry:
         issue=stated(record.get("number")),
         pages=_ris_pages(record),
         publisher=stated(record.get("publisher")),
+        place=stated(record.get("place_published")),
+        edition=stated(record.get("edition")),
+        editors=tuple(
+            Author(literal=name)
+            for editor in _as_list(record.get("secondary_authors"))
+            if (name := str(editor).strip())
+        ),
+        published_on=iso_date(record.get("date")) or iso_date(year_raw),
+        accessed_on=whole_date(record.get("access_date")),
         item_type=str(record.get("type_of_reference") or "") or None,
         raw=dict(record.items()),
     )
@@ -276,6 +287,35 @@ def _closes_at_end(value: str) -> bool:
     return False
 
 
+_MONTHS: Final = (
+    "jan",
+    "feb",
+    "mar",
+    "apr",
+    "may",
+    "jun",
+    "jul",
+    "aug",
+    "sep",
+    "oct",
+    "nov",
+    "dec",
+)
+
+
+def _bibtex_date(entry: dict[str, str]) -> str | None:
+    """biblatex's `date`, or BibTeX's `year` with its `month` (a number, or an English name)."""
+    if written := iso_date(entry.get("date")):
+        return written
+    year = iso_date(entry.get("year"))
+    month = entry.get("month", "").strip().casefold()
+    if year is None or len(year) != 4 or not month:
+        return year
+    if month[:3] in _MONTHS:
+        month = str(_MONTHS.index(month[:3]) + 1)
+    return iso_date(f"{year}-{month}")
+
+
 def _from_bibtex(entry: dict[str, str]) -> ImportedEntry:
     return ImportedEntry(
         # A title the file leaves empty (`title = {}`) is a record with no title, as one with no
@@ -304,6 +344,11 @@ def _from_bibtex(entry: dict[str, str]) -> ImportedEntry:
         issue=stated(entry.get("number") or entry.get("issue")),
         pages=page_range(entry.get("pages")),
         publisher=stated(entry.get("publisher")),
+        place=stated(entry.get("address") or entry.get("location")),
+        edition=stated(entry.get("edition")),
+        editors=_bibtex_names(entry.get("editor", "")),
+        published_on=_bibtex_date(entry),
+        accessed_on=whole_date(entry.get("urldate")),
         item_type=entry.get("ENTRYTYPE") or None,
         vendor_item_id=entry.get("ID") or None,
         raw=dict(entry),
@@ -364,6 +409,14 @@ def _from_endnote_record(record: Element) -> ImportedEntry:
     issue = _text(record.find("./number"))
     pages = _text(record.find("./pages"))
     publisher = _text(record.find("./publisher"))
+    place = _text(record.find("./pub-location"))
+    edition = _text(record.find("./edition"))
+    accessed = _text(record.find("./access-date"))
+    editors = tuple(
+        Author(literal=name)
+        for editor in record.findall("./contributors/secondary-authors/author")
+        if (name := _text(editor))
+    )
 
     authors = tuple(
         Author(literal=name)
@@ -383,6 +436,11 @@ def _from_endnote_record(record: Element) -> ImportedEntry:
         issue=issue or None,
         pages=page_range(pages),
         publisher=publisher or None,
+        place=place or None,
+        edition=edition or None,
+        editors=editors,
+        published_on=iso_date(year),
+        accessed_on=whole_date(accessed),
         item_type=item_type,
         vendor_item_id=rec_number or None,
         # Every field read, not a few of them: a re-uploaded record with nothing else to be
@@ -403,6 +461,10 @@ def _from_endnote_record(record: Element) -> ImportedEntry:
             "issue": issue,
             "pages": pages,
             "publisher": publisher,
+            "place": place,
+            "edition": edition,
+            "editors": [editor.literal for editor in editors],
+            "accessed": accessed,
         },
     )
 

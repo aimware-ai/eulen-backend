@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass, field
+from datetime import date
 from enum import StrEnum
 from typing import Any, Final
 
@@ -35,6 +36,7 @@ class ItemType(StrEnum):
     THESIS = "thesis"
     REPORT = "report"
     DATASET = "dataset"
+    WEBPAGE = "webpage"
     MISC = "misc"
 
 
@@ -81,6 +83,13 @@ _TYPE_ALIASES: Final[dict[str, ItemType]] = {
     # A dataset.
     "dataset": ItemType.DATASET,
     "data": ItemType.DATASET,
+    # A web page.
+    "webpage": ItemType.WEBPAGE,
+    "website": ItemType.WEBPAGE,
+    "blogpost": ItemType.WEBPAGE,
+    "online": ItemType.WEBPAGE,
+    "electronic": ItemType.WEBPAGE,
+    "elec": ItemType.WEBPAGE,
 }
 
 _TYPE_NORMALISER: Final = re.compile(r"[^a-z0-9]")
@@ -115,6 +124,32 @@ def year_from_date(value: str | None) -> int | None:
         return None
     found = _YEAR_PATTERN.search(value)
     return int(found.group(1)) if found else None
+
+
+_ISO_DATE: Final = re.compile(r"(\d{4})(?:[-/](\d{1,2})(?:[-/](\d{1,2}))?)?(?!\d)")
+
+
+def iso_date(value: object) -> str | None:
+    """A date written year first, as `2024`, `2024-05` or `2024-05-17`, as far as it is stated.
+
+    Any other order is `None`: `5/1/2019` is May in one country and January in another."""
+    found = _ISO_DATE.match(stated(value) or "")
+    if found is None:
+        return None
+    written = found[1]
+    for part, highest in ((found[2], 12), (found[3], 31)):
+        if part is None or not 0 < int(part) <= highest:
+            break
+        written += f"-{int(part):02d}"
+    return written
+
+
+def whole_date(value: object) -> date | None:
+    """A date stated to its day, or `None`."""
+    try:
+        return date.fromisoformat(iso_date(value) or "")
+    except ValueError:
+        return None
 
 
 UNTITLED: Final = "Untitled"
@@ -179,6 +214,12 @@ class ImportedEntry:
     publisher: str | None = None
     """Who published it, where the source says so apart from `venue`: a book's `venue` already is
     its publisher, and a chapter has both."""
+    place: str | None = None
+    edition: str | None = None
+    editors: tuple[Author, ...] = ()
+    published_on: str | None = None
+    """The date as far as it is stated, as `iso_date` writes it."""
+    accessed_on: date | None = None
     item_type: str | None = None
     vendor_item_id: str | None = None
     raw: dict[str, Any] = field(default_factory=dict)
@@ -247,9 +288,11 @@ __all__ = [
     "ImportedEntry",
     "ItemType",
     "canonical_type",
+    "iso_date",
     "normalise_doi",
     "normalise_title",
     "page_range",
     "stated",
+    "whole_date",
     "year_from_date",
 ]

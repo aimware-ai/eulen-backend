@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from datetime import date
 from typing import Final
 
 from eulen.workspace.models import LibraryItem, ReferenceImportRecord
@@ -59,6 +60,12 @@ class Citable:
     pages: str | None = None
     """One page or a range written with a single hyphen (`entries.page_range`)."""
     publisher: str | None = None
+    place: str | None = None
+    edition: str | None = None
+    editors: tuple[str, ...] = ()
+    published_on: str | None = None
+    """The date as far as it is stated (`entries.iso_date`)."""
+    accessed_on: date | None = None
     item_type: str = "misc"
     """A canonical `ItemType` value (`entries.canonical_type`), whatever the vendor called it."""
 
@@ -77,6 +84,7 @@ _BIBTEX_TYPES: Final[dict[str, str]] = {
     "thesis": "phdthesis",
     "report": "techreport",
     "dataset": "misc",
+    "webpage": "misc",
     "misc": "misc",
 }
 """`ItemType` value → BibTeX entry type."""
@@ -89,6 +97,7 @@ _RIS_TYPES: Final[dict[str, str]] = {
     "thesis": "THES",
     "report": "RPRT",
     "dataset": "DATA",
+    "webpage": "ELEC",
     "misc": "GEN",
 }
 """`ItemType` value → RIS `TY` tag."""
@@ -162,6 +171,11 @@ def citable_from(item: LibraryItem, record: ReferenceImportRecord | None) -> Cit
             issue=record.issue,
             pages=record.pages,
             publisher=record.publisher,
+            place=record.place,
+            edition=record.edition,
+            editors=tuple(name for editor in record.editors or () if (name := author_name(editor))),
+            published_on=record.published_on,
+            accessed_on=record.accessed_on,
             item_type=item_type.value,
             degree=degree,
             degree_level=level,
@@ -244,12 +258,22 @@ def to_bibtex(citable: Citable) -> str:
         fields.append(("pages", _PAGE_SPAN.sub(r"\1--\2", citable.pages)))
     if publisher := _other_publisher(citable):
         fields.append(("publisher", publisher))
+    if citable.place:
+        fields.append(("address", citable.place))
+    if citable.edition:
+        fields.append(("edition", citable.edition))
+    if citable.editors:
+        fields.append(("editor", " and ".join(citable.editors)))
+    if citable.published_on and len(citable.published_on) > 4:
+        fields.append(("month", str(int(citable.published_on[5:7]))))
     if citable.abstract:
         fields.append(("abstract", citable.abstract))
     if citable.doi:
         fields.append(("doi", citable.doi))
     if citable.url:
         fields.append(("url", citable.url))
+    if citable.accessed_on:
+        fields.append(("urldate", citable.accessed_on.isoformat()))
     body = ",\n".join(f"  {name} = {{{_escape(value)}}}" for name, value in fields)
     return f"@{entry_type}{{{citable.key},\n{body}\n}}\n"
 
@@ -298,6 +322,16 @@ def to_ris(citable: Citable) -> str:
             lines.append(f"SP  - {pages}")
     if publisher := _other_publisher(citable):
         lines.append(f"PB  - {_single_line(publisher)}")
+    if citable.place:
+        lines.append(f"CY  - {_single_line(citable.place)}")
+    if citable.edition:
+        lines.append(f"ET  - {_single_line(citable.edition)}")
+    lines.extend(f"A2  - {_single_line(editor)}" for editor in citable.editors)
+    if citable.published_on and len(citable.published_on) > 4:
+        # RIS writes a date with its slashes whether or not the day is known.
+        # `YYYY/MM/DD/`: RIS keeps its slashes whether or not the day is known.
+        parts = [*citable.published_on.split("-"), "", ""][:4]
+        lines.append(f"DA  - {'/'.join(parts)}")
     if ris_type == "THES" and citable.degree:
         # `M3`, RIS's type of work, is where a thesis's degree goes.
         lines.append(f"M3  - {_single_line(citable.degree)}")
@@ -307,6 +341,8 @@ def to_ris(citable: Citable) -> str:
         lines.append(f"DO  - {_single_line(citable.doi)}")
     if citable.url:
         lines.append(f"UR  - {_single_line(citable.url)}")
+    if citable.accessed_on:
+        lines.append(f"Y2  - {citable.accessed_on:%Y/%m/%d}")
     lines.append("ER  - ")
     return "\n".join(lines) + "\n"
 
