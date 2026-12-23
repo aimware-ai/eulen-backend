@@ -39,7 +39,10 @@ stops: the seat sweep (`eulen.billing.seats`) moves an account whose seat has ru
 §19.5's pause, or to the student's own card where they consented. An operator moves the
 institution, never Eulen on its own: `lapse` stops new redemptions at once, and `renew`
 extends every seat, returns a lapsed institution to `active`, and resumes the holders the
-end of their seat had paused. Institutional money may arrive by invoice, transfer or cash,
+end of their seat had paused. `add_seats` grows the pool during a term, on the same end date
+(founders, 2026-12-21), and `replace_keys` issues new keys for seats nobody has redeemed when an
+institution has lost its list; a redeemed seat stays its student's until the term ends, so
+nothing here takes one back. Institutional money may arrive by invoice, transfer or cash,
 so what the processor reports about the institution's own invoice is recorded for the
 operator (`record_signal`) and moves nothing. Every one of these changes writes an
 append-only `institution_events` row in the same transaction, naming who acted and on what
@@ -155,6 +158,13 @@ class InstitutionEventKind(StrEnum):
     (`designate_admin`). An operator's kind: it names who acted and on what evidence, because
     it grants an account sight of every seat holder's address and usage (§19.6)."""
 
+    SEATS_ADDED = "seats_added"
+    """The pool grew during a term (`add_seats`); the row's `seats` says by how many."""
+
+    KEYS_REPLACED = "keys_replaced"
+    """Unredeemed seats were given new keys and their old ones stopped working
+    (`replace_keys`); the row's `seats` says how many."""
+
     INVOICE_PAID = "invoice_paid"
     INVOICE_PAYMENT_FAILED = "invoice_payment_failed"
     """Stripe's report on the institution's lump invoice (§19.6). Recorded for the operator,
@@ -253,12 +263,13 @@ class Institution(Base):
     reconciled against something."""
 
     seat_count: Mapped[int] = mapped_column(Integer, nullable=False)
-    """Seats purchased. The number the invoice was written against, and the number
-    `discount_for` was applied to — kept even as seats are redeemed, because it is a
-    contract term rather than a running total."""
+    """Seats purchased: the provisioning's count and every addition since (`add_seats`), each
+    recorded with its own count and discount in `institution_events`. Kept even as seats are
+    redeemed, because it is a contract term rather than a count of what is left."""
 
     discount: Mapped[Decimal] = mapped_column(Numeric(5, 4), nullable=False)
-    """The discount actually applied, as a fraction.
+    """The discount the first seats were sold at, as a fraction. Seats added later carry their
+    own, on their `institution_events` row.
 
     Recorded per institution rather than recomputed from `seat_count`, because §19.6's
     top band is negotiable: a 500-seat deal that closed at 38% must reconcile against
@@ -409,6 +420,12 @@ class InstitutionEvent(Base):
             "OR (admin_user_id IS NULL AND previous_admin_user_id IS NULL)",
             name="admins_only_on_designation",
         ),
+        CheckConstraint(
+            "(seats IS NULL OR seats > 0) AND (seats IS NULL OR kind NOT IN ('lapsed', 'renewed', "
+            "'admin_designated', 'invoice_paid', 'invoice_payment_failed'))",
+            name="seats_only_where_keys_were_issued",
+        ),
+        CheckConstraint("discount IS NULL OR seats IS NOT NULL", name="discount_is_of_seats"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
@@ -436,6 +453,15 @@ class InstitutionEvent(Base):
 
     paid_through: Mapped[datetime | None] = mapped_column(default=None)
     """The term end a provisioning or a renewal set every seat to; null otherwise."""
+
+    seats: Mapped[int | None] = mapped_column(Integer, default=None)
+    """How many seats the event issued keys for: the seats a provisioning or an addition minted,
+    or the unredeemed ones a replacement gave new keys. Null on every other kind, and on a
+    provisioning recorded before migration 0104, which was not backfilled."""
+
+    discount: Mapped[Decimal | None] = mapped_column(Numeric(5, 4), default=None)
+    """The discount the seats a provisioning or an addition minted were sold at, so each part of
+    a pool reconciles against its own invoice. Null otherwise."""
 
     actor: Mapped[str | None] = mapped_column(default=None)
     """The operator the signed request named, or null on a Stripe report.
@@ -563,8 +589,54 @@ class ProvisionedSeats:
 
     institution: Institution
     keys: tuple[str, ...]
-    """Returned to the operator and never stored. There is no second chance to read
-    them; re-provisioning issues new seats rather than recovering old ones."""
+    """Returned to the operator and never stored. There is no second chance to read them; a
+    lost list is answered with new keys (`replace_keys`), never with the old ones."""
+
+
+def _discount_applied(
+    tier: Tier, seats: int, *, discount: Decimal | None, discount_limit: Decimal | None
+) -> Decimal:
+    """The discount seats are sold at in a pool of `seats`: the one agreed, or the schedule's band.
+
+    An agreed rate is validated against the band's floor, so a typo cannot record a discount the
+    schedule would not have offered — a deal can be better than the schedule, and recording one
+    that is worse is almost always a mistake rather than a negotiation — and against the plan's
+    cost ceiling (`discount_limit`, §32.107), which holds the band itself down too.
+    """
+    band = discount_for(seats)
+    floor = band.discount if discount_limit is None else min(band.discount, discount_limit)
+    applied = floor if discount is None else discount
+    if discount_limit is not None and applied > discount_limit:
+        raise ValueError(
+            f"A {tier.value} seat can be discounted by at most {discount_limit:.2%}: it keeps "
+            "its plan's windows whatever it sold for (§32.107)."
+        )
+    if applied < floor:
+        raise ValueError(
+            f"A {seats}-seat institution qualifies for at least "
+            f"{band.discount:.0%}; {applied:.0%} was supplied."
+        )
+    if applied >= 1:
+        raise ValueError("A 100% discount is a free seat pool, not a licence.")
+    return applied
+
+
+async def _mint(
+    session: AsyncSession, institution: Institution, count: int, *, paid_through: datetime
+) -> tuple[str, ...]:
+    """`count` new unredeemed seats of the institution, and their keys in plaintext."""
+    keys = tuple(mint_key() for _ in range(count))
+    session.add_all(
+        InstitutionSeat(
+            institution_id=institution.id,
+            activation_key_hash=hash_key(key),
+            status=SeatStatus.AVAILABLE,
+            paid_through=paid_through,
+        )
+        for key in keys
+    )
+    await session.flush()
+    return keys
 
 
 async def provision(
@@ -585,10 +657,7 @@ async def provision(
     """Create an institution and mint its seats (§19.6). Does not commit.
 
     `discount` overrides the schedule, which is what a negotiated 500+ deal needs; when
-    it is absent the schedule's band applies. The override is validated against the
-    band's floor so a typo cannot record a discount the schedule would not have offered
-    — a deal can be better than the schedule, and recording one that is worse is almost
-    always a mistake rather than a negotiation.
+    it is absent the schedule's band applies (`_discount_applied` bounds both).
 
     **`paid_through` is the contract's term end, stated rather than assumed** (§32.101).
     Every seat carries it, and it is the date a redeemed seat stops; an institutional term
@@ -608,21 +677,7 @@ async def provision(
     if paid_through <= at:
         raise ValueError("A seat must be paid through a date that has not yet passed.")
 
-    band = discount_for(seats)
-    floor = band.discount if discount_limit is None else min(band.discount, discount_limit)
-    applied = floor if discount is None else discount
-    if discount_limit is not None and applied > discount_limit:
-        raise ValueError(
-            f"A {tier.value} seat can be discounted by at most {discount_limit:.2%}: it keeps "
-            "its plan's windows whatever it sold for (§32.107)."
-        )
-    if applied < floor:
-        raise ValueError(
-            f"A {seats}-seat institution qualifies for at least "
-            f"{band.discount:.0%}; {applied:.0%} was supplied."
-        )
-    if applied >= 1:
-        raise ValueError("A 100% discount is a free seat pool, not a licence.")
+    applied = _discount_applied(tier, seats, discount=discount, discount_limit=discount_limit)
 
     if stripe_customer_id is not None:
         if await institution_for_customer(session, stripe_customer_id) is not None:
@@ -650,19 +705,7 @@ async def provision(
     session.add(institution)
     await session.flush()
 
-    keys: list[str] = []
-    for _ in range(seats):
-        key = mint_key()
-        keys.append(key)
-        session.add(
-            InstitutionSeat(
-                institution_id=institution.id,
-                activation_key_hash=hash_key(key),
-                status=SeatStatus.AVAILABLE,
-                paid_through=paid_through,
-            )
-        )
-    await session.flush()
+    keys = await _mint(session, institution, seats, paid_through=paid_through)
     await _record(
         session,
         institution,
@@ -671,6 +714,8 @@ async def provision(
         paid_through=paid_through,
         actor=actor,
         evidence=evidence,
+        seats=seats,
+        discount=applied,
         # Naming the admin here is the institution's first designation; there is no previous one.
         admin_user_id=admin_user_id,
         at=at,
@@ -684,7 +729,176 @@ async def provision(
             "institution_tier": tier.value,
         },
     )
-    return ProvisionedSeats(institution=institution, keys=tuple(keys))
+    return ProvisionedSeats(institution=institution, keys=keys)
+
+
+async def _term_end(session: AsyncSession, institution: Institution) -> datetime | None:
+    """The latest `paid_through` of the institution's seats — the end of its term."""
+    latest: datetime | None = await session.scalar(
+        select(func.max(InstitutionSeat.paid_through)).where(
+            InstitutionSeat.institution_id == institution.id
+        )
+    )
+    return latest
+
+
+@dataclass(frozen=True, slots=True)
+class IssuedKeys:
+    """What an addition or a replacement did, carrying the new plaintext keys exactly once."""
+
+    institution: Institution
+    keys: tuple[str, ...]
+    """Empty when there was nothing to do, which records nothing either."""
+
+
+async def add_seats(
+    session: AsyncSession,
+    institution_id: uuid.UUID,
+    *,
+    seats: int,
+    actor: str,
+    evidence: str,
+    at: datetime,
+    discount: Decimal | None = None,
+    discount_limit: Decimal | None = None,
+) -> IssuedKeys | None:
+    """Grow the institution's pool to `seats` in all, on an operator's word. Does not commit.
+
+    **New keys, ending on the same date as the rest** (founders, 2026-12-21). Every seat of an
+    institution shares one term end — the seat sweep, the renewal and the usage view all rest on
+    it — so an added seat takes the term in force rather than a date of its own.
+
+    **The new total, never the number to add.** A request repeated after a timeout, or replayed,
+    finds the pool already that size and mints nothing, where "add twenty" twice would be forty
+    paid seats. The keys of a first answer that never arrived are then replaced, by its event
+    (`replace_keys`).
+
+    **Priced for the pool it makes**: `discount` is what the added seats were sold at, or the
+    schedule's band for the new total, inside the same bounds as a provisioning's. It is recorded
+    with the addition; the seats already sold keep the discount they were sold at.
+
+    **Refused, as a `ValueError`**, for a smaller pool (a seat sold is not taken back), and for an
+    institution that has lapsed or whose term has ended, where a new key could not be redeemed:
+    it is renewed first. `None` for an institution that does not exist.
+
+    Locks the institution, as a renewal does, so the two cannot leave seats on two dates.
+    """
+    institution = await session.get(Institution, institution_id, with_for_update=True)
+    if institution is None:
+        return None
+    if seats < institution.seat_count:
+        raise ValueError(
+            f"This institution has {institution.seat_count} seats, and a pool only grows. "
+            "Send the new total, not the number to add."
+        )
+    if seats == institution.seat_count:
+        return IssuedKeys(institution=institution, keys=())
+    paid_through = await _term_end(session, institution)
+    if institution.status is InstitutionStatus.LAPSED or paid_through is None or paid_through <= at:
+        raise ValueError("This institution's term is not in force. Renew it before adding seats.")
+    applied = _discount_applied(
+        institution.tier, seats, discount=discount, discount_limit=discount_limit
+    )
+
+    added = seats - institution.seat_count
+    keys = await _mint(session, institution, added, paid_through=paid_through)
+    institution.seat_count = seats
+    await _record(
+        session,
+        institution,
+        InstitutionEventKind.SEATS_ADDED,
+        from_status=institution.status,
+        seats=added,
+        discount=applied,
+        actor=actor,
+        evidence=evidence,
+        at=at,
+    )
+    logger.info(
+        "Institution seats added",
+        extra={
+            "institution_id": str(institution.id),
+            "seats_added": added,
+            "seat_count": seats,
+        },
+    )
+    return IssuedKeys(institution=institution, keys=keys)
+
+
+async def replace_keys(
+    session: AsyncSession,
+    institution_id: uuid.UUID,
+    *,
+    issued_by: uuid.UUID | None,
+    actor: str,
+    evidence: str,
+    at: datetime,
+) -> IssuedKeys | None:
+    """Give unredeemed seats new keys, for an institution that lost its list. Does not commit.
+
+    **The old keys stop working in the same write**, which is what makes this safe to do on a
+    lost list: whoever finds it holds nothing, and the pool is the size it was. No key is ever
+    read back — only its hash was kept (§19.6).
+
+    **Every unredeemed seat, or only those one event minted** (`issued_by`, the `id` of a
+    provisioning or an addition). The second is for a list that never arrived: replacing every
+    key would also stop the ones the institution has already given to students. The seats an event
+    minted are the ones created in its transaction, which Postgres gives one `created_at`.
+
+    **A redeemed seat is never touched**: it stays its student's to the term's end (founders,
+    2026-12-21). A redemption under way either finishes first, and its seat is skipped, or waits
+    on the row and is refused as any key that is no longer valid.
+
+    **Refused, as a `ValueError`**, for an event that is not this institution's or minted no
+    seats. `None` for an institution that does not exist.
+    """
+    institution = await session.get(Institution, institution_id, with_for_update=True)
+    if institution is None:
+        return None
+    unredeemed = (
+        select(InstitutionSeat)
+        .where(InstitutionSeat.institution_id == institution.id)
+        .where(InstitutionSeat.status == SeatStatus.AVAILABLE)
+        .order_by(InstitutionSeat.id)
+        .with_for_update()
+    )
+    if issued_by is not None:
+        minted_at = await session.scalar(
+            select(InstitutionEvent.created_at)
+            .where(InstitutionEvent.id == issued_by)
+            .where(InstitutionEvent.institution_id == institution.id)
+            .where(
+                InstitutionEvent.kind.in_(
+                    (InstitutionEventKind.PROVISIONED, InstitutionEventKind.SEATS_ADDED)
+                )
+            )
+        )
+        if minted_at is None:
+            raise ValueError("That event did not add seats to this institution.")
+        unredeemed = unredeemed.where(InstitutionSeat.created_at == minted_at)
+
+    keys: list[str] = []
+    for seat in (await session.scalars(unredeemed)).all():
+        key = mint_key()
+        seat.activation_key_hash = hash_key(key)
+        keys.append(key)
+    if not keys:
+        return IssuedKeys(institution=institution, keys=())
+    await _record(
+        session,
+        institution,
+        InstitutionEventKind.KEYS_REPLACED,
+        from_status=institution.status,
+        seats=len(keys),
+        actor=actor,
+        evidence=evidence,
+        at=at,
+    )
+    logger.info(
+        "Institution keys replaced",
+        extra={"institution_id": str(institution.id), "keys_replaced": len(keys)},
+    )
+    return IssuedKeys(institution=institution, keys=tuple(keys))
 
 
 async def redeem(
@@ -961,11 +1175,7 @@ async def renew(
     if institution is None:
         return None
 
-    latest = await session.scalar(
-        select(func.max(InstitutionSeat.paid_through)).where(
-            InstitutionSeat.institution_id == institution.id
-        )
-    )
+    latest = await _term_end(session, institution)
     if latest is not None and paid_through < latest:
         raise ValueError(
             f"A renewal extends the term; this one would end it before {latest.isoformat()}."
@@ -1227,6 +1437,8 @@ async def _record(
     from_status: InstitutionStatus | None,
     at: datetime,
     paid_through: datetime | None = None,
+    seats: int | None = None,
+    discount: Decimal | None = None,
     actor: str | None = None,
     evidence: str | None = None,
     stripe_event_id: str | None = None,
@@ -1242,6 +1454,8 @@ async def _record(
             from_status=from_status,
             to_status=institution.status,
             paid_through=paid_through,
+            seats=seats,
+            discount=discount,
             actor=actor,
             evidence=evidence,
             stripe_event_id=stripe_event_id,

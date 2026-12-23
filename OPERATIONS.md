@@ -896,6 +896,8 @@ GET  /internal/v1/admin/institutions/{id}                  # standing, seats, pa
 POST /internal/v1/admin/institutions/{id}/lapse            # {"operator", "evidence"}
 POST /internal/v1/admin/institutions/{id}/renew            # {"paid_through", "operator", "evidence"}
 PUT  /internal/v1/admin/institutions/{id}/admin            # {"email", "operator", "evidence"}
+PUT  /internal/v1/admin/institutions/{id}/seats            # {"seats": <new total>, "operator", "evidence", "discount"?}
+POST /internal/v1/admin/institutions/{id}/keys             # {"operator", "evidence", "event_id"?}
 ```
 
 - **`paid_through` is the contract's term end** and applies to every seat. A redeemed seat stops
@@ -916,6 +918,16 @@ PUT  /internal/v1/admin/institutions/{id}/admin            # {"email", "operator
   their own, or they withdraw their consent.
 - The `stripe_customer_id` is unique across institutions and may not be a student's: events for
   it are recorded against the institution and never reach a student's plan.
+- **Add seats** when an institution writes in for more: `seats` is the pool's **new total**, not
+  the number to add, so repeating the request adds nothing. The answer carries the new seats' keys,
+  once; they end on the same date as the rest. `discount` is what the added seats were sold at
+  (absent, the schedule's band for the new total), and the history keeps it beside their count. A
+  smaller total, or an institution that has lapsed or whose term has ended, is a `422`: renew first.
+- **Replace keys** when an institution has lost its list: every seat nobody has redeemed gets a new
+  key, returned once, and **its old key stops working at once**, so ask whether some are already
+  with students. If only one list was lost, or an answer with keys never reached you, send the
+  `event_id` of the provisioning or addition it came from (in the history) and only those seats
+  change. Students already on a seat are untouched, and no route takes a seat back from one.
 - **Designate the institution's admin** by the address they sign in with, once they have an
   account: `404` when no account uses it, `409` when two do or it already administers another
   institution, and a repeat changes nothing. The role moves in one write, and the history row names
@@ -2709,6 +2721,11 @@ leaves the columns unread. It also renames 0050's two checks, which the naming c
 prefixed twice, to `ck_institution_events_operator_attributed` and `…_stripe_attributed`.
 `alembic downgrade` drops the check, the keys and the columns, names those checks back, and keeps
 every row.
+
+**0104 (seats added, keys replaced)** adds `institution_events.seats` and `.discount`, both
+nullable, two event kinds and two checks. Nothing is backfilled. The previous version writes none of
+it, reads the two kinds as `unknown`, and still redeems an added seat. `alembic downgrade` drops the
+columns and checks and keeps every event, seat and key.
 
 **An institution's history survives a rollback past a new event kind, from this release on.**
 Postgres cannot drop an enum value, so a kind a later release adds to `institution_event_kind` stays

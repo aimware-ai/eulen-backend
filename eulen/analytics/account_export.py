@@ -186,7 +186,9 @@ it is text-search machinery rather than a record and is not JSON at all.
 """
 
 OMITTED_COLUMNS: Final[dict[str, frozenset[str]]] = {
-    "institution_events": frozenset({"actor", "evidence", "stripe_event_id", "stripe_invoice_id"}),
+    "institution_events": frozenset(
+        {"actor", "evidence", "seats", "discount", "stripe_event_id", "stripe_invoice_id"}
+    ),
 }
 """Columns of a carried table that are someone else's record rather than the subject's, by table.
 
@@ -195,8 +197,9 @@ name the subject as an institution's admin, and what concerns the subject in the
 was (`kind`), when (`at`), the two accounts it named, the standing it moved the licence between
 (`from_status`, `to_status`) and the term a provisioning set (`paid_through`, the event's own term,
 so part of what the event was). Left out is the operator's own record of the act: who acted
-(`actor`) and what they relied on (`evidence`), and the processor's identifiers, which only a
-Stripe report carries and no carried row is. Omitted rather than redacted: the field is not a
+(`actor`) and what they relied on (`evidence`), the institution's contract terms (`seats` and
+`discount`), and the processor's identifiers, which only a Stripe report carries and no carried
+row is. Omitted rather than redacted: the field is not a
 credential hidden from the reader, it is not part of this record at all.
 
 A name, never a pattern: a column a later migration adds to one of these tables is carried until
