@@ -46,7 +46,8 @@ from datetime import timedelta
 
 import httpx2
 from arq import ArqRedis, create_pool
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 
 from config import get_settings
 from config.base import AppSettings, Environment
@@ -54,7 +55,13 @@ from eulen.accounts import pictures as account_pictures
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
 from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
-from eulen.accounts.errors import ApiError, handle_api_error
+from eulen.accounts.errors import (
+    ApiError,
+    cost_ceiling_reached,
+    free_allowance_exhausted,
+    handle_api_error,
+    provider_unavailable,
+)
 from eulen.accounts.events.streams import build_streams, register_streams
 from eulen.accounts.events.tinybird import build_cost_ledger_stream
 from eulen.accounts.identity import LAUNCH_PROVIDER, OidcIdentityProvider
@@ -86,6 +93,13 @@ from eulen.chat.runtime import build_chat_runtime
 from eulen.chat.streaming import GenerationStream, NotificationStream
 from eulen.data import Database, ObjectStorage, RedisConnection, register_dependencies
 from eulen.data.redis import BROKER_UNAVAILABLE
+from eulen.inference.client import (
+    CostCeilingReachedError,
+    FreeAllowanceSpentError,
+    InferenceError,
+    failure_facts,
+    failure_of,
+)
 from eulen.inference.runtime import STATE_ATTRIBUTE as INFERENCE_STATE_ATTRIBUTE
 from eulen.inference.runtime import (
     build_inference_runtime,
@@ -518,6 +532,29 @@ def build_accounts_runtime(
     )
 
 
+async def handle_inference_error(request: Request, exc: Exception) -> JSONResponse:
+    """A model call that failed inside a request, answered as §20.5 says: honestly, with nothing
+    charged, and as something to try again unless what stopped it is the student's own limit.
+
+    A streamed turn writes its failure to its stream (`eulen/chat/turn.py`). This is for the routes
+    that wait for a model's answer: a draft, feedback, flashcards.
+    """
+    if not isinstance(exc, InferenceError):  # pragma: no cover — registered for these only
+        raise exc
+    code, cause = failure_of(exc)
+    logger.warning(
+        "A model call failed inside a request",
+        extra={"error_code": code.value, "failure_cause": cause.value} | failure_facts(exc),
+    )
+    if isinstance(exc, FreeAllowanceSpentError):
+        refusal = free_allowance_exhausted()
+    elif isinstance(exc, CostCeilingReachedError):
+        refusal = cost_ceiling_reached(reset_at=None)
+    else:
+        refusal = provider_unavailable()
+    return await handle_api_error(request, refusal)
+
+
 def create_app(settings: AppSettings | None = None) -> FastAPI:
     """Build the application. Pass `settings` to build against a specific profile."""
     resolved = settings if settings is not None else get_settings()
@@ -560,6 +597,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
         origin_regex=resolved.cors_allowed_origin_regex,
     )
     app.add_exception_handler(ApiError, handle_api_error)
+    app.add_exception_handler(InferenceError, handle_inference_error)
     # Every enabled block's routers, the kernel's first (`eulen/registry.py`): the published ones,
     # then the machine-only ones outside `/v1` and the schema, authenticated by signed request
     # rather than bearer token (§19.6).

@@ -2625,7 +2625,7 @@ Two risks this sizing carries, both stated rather than smoothed:
 
 ### 20.5 Provider failure
 
-Distinct from saturation. On provider error or timeout, the turn fails honestly with a retryable state and **the credit reservation is released** — a student is never charged for a failure. Repeated failures trip a circuit breaker that shifts the whole admission layer into a queued posture rather than failing every request individually.
+Distinct from saturation. On provider error or timeout, the turn fails honestly with a retryable state and **the credit reservation is released** — a student is never charged for a failure. A route that waits for a model's answer rather than streaming it (a draft, feedback, flashcards) says so with the same code, `provider_unavailable`, as a `503`. Repeated failures trip a circuit breaker that shifts the whole admission layer into a queued posture rather than failing every request individually.
 
 ---
 

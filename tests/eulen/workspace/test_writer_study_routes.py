@@ -396,7 +396,8 @@ async def test_a_draft_that_got_no_answer_can_be_asked_for_again_under_its_key(
     }
     answering.fail(PURPOSE)
     failed = await api.post(**ask)
-    assert failed.status_code >= status.HTTP_500_INTERNAL_SERVER_ERROR, failed.text
+    assert failed.status_code == status.HTTP_503_SERVICE_UNAVAILABLE, failed.text
+    assert failed.json()["error"]["code"] == "provider_unavailable"
 
     answering.failing.clear()
     answering.say(PURPOSE, answer(json.dumps(_doc("Cells divide in two."))))
@@ -529,7 +530,8 @@ async def test_feedback_that_never_came_leaves_nothing_and_can_be_asked_again(
     document = await _create(api)
     answering.fail(PURPOSE)
     failed = await _ask(api, document["id"], key="k")
-    assert failed.status_code >= status.HTTP_500_INTERNAL_SERVER_ERROR, failed.text
+    assert failed.status_code == status.HTTP_503_SERVICE_UNAVAILABLE, failed.text
+    assert failed.json()["error"]["code"] == "provider_unavailable"
     async with workspace.database.session() as session:
         assert (await session.scalars(select(DocumentFeedback))).all() == []
 
