@@ -254,12 +254,12 @@ def test_a_web_page_says_when_it_was_opened() -> None:
 
 
 @pytest.mark.parametrize(
-    ("stored", "year"),
+    ("published", "year"),
     [("2020-13-45", "2020"), ("2020-02-31", "2020, February"), ("soon", "n.d."), ("", "n.d.")],
 )
-def test_a_date_that_is_not_one_does_not_stop_the_list(stored: str, year: str) -> None:
+def test_a_date_that_is_not_one_does_not_stop_the_list(published: str, year: str) -> None:
     page = Reference(
-        key="p", title="Page", kind=ItemType.WEBPAGE, authors=(SMITH,), published_on=stored
+        key="p", title="Page", kind=ItemType.WEBPAGE, authors=(SMITH,), published_on=published
     )
     (written,) = write([page], CitationStyle.APA, language=Language.EN)
     assert f"({year})" in said(written.entry)
