@@ -508,6 +508,8 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "council_trail_items",
         # 0102 — §32.142: each page a student has read in their own files.
         "page_reads",
+        # 0103 — §16.5.2: which card sets are shared with which study group.
+        "study_group_card_sets",
     }
 
 

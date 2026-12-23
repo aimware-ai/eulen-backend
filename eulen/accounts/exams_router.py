@@ -149,16 +149,19 @@ async def export_exams(
 ) -> Response:
     """One exam, or every one still ahead, as an iCalendar file. Nothing to put in it is a
     `404`: a calendar refuses an empty file."""
+    now = datetime.now(UTC)
     async with runtime_of(request).database.session() as session:
         if exam_id is not None:
             entries: tuple[exams.SavedExam, ...] = (
                 await exams.get(session, principal.user_id, exam_id),
             )
         else:
-            entries = await exams.ahead(session, principal.user_id, now=datetime.now(UTC))
+            entries = await exams.ahead(session, principal.user_id, now=now)
         if not entries:
             raise errors.not_found()
-        content = exams.to_ical(entries, arabic=principal.user.preferred_language is Language.AR)
+        content = exams.to_ical(
+            entries, arabic=principal.user.preferred_language is Language.AR, now=now
+        )
     return Response(
         content=content,
         media_type="text/calendar; charset=utf-8",

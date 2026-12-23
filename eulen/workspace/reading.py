@@ -79,8 +79,8 @@ async def position(
 
 
 @dataclass(frozen=True, slots=True)
-class CoursePlace:
-    """Where a student can pick up again in one course: a file of theirs, and their page in it."""
+class ReadingPlace:
+    """Where a student can pick up again: a file of theirs, and their page in it."""
 
     item_id: uuid.UUID
     title: str
@@ -89,11 +89,12 @@ class CoursePlace:
     read_at: datetime
 
 
-async def in_course(
-    session: AsyncSession, viewer_id: uuid.UUID, course_id: uuid.UUID
-) -> CoursePlace | None:
-    """The file filed under the course that the student was reading most recently and has not
-    finished, with the page they were on, or `None` (§32.134). One statement.
+async def unfinished(
+    session: AsyncSession, viewer_id: uuid.UUID, *, course_id: uuid.UUID | None = None
+) -> ReadingPlace | None:
+    """The Library file the student was reading most recently and has not finished, with the page
+    they were on, or `None` (§32.134): of those filed under the course, where one is named. One
+    statement.
 
     Only a file they can open now (`library.openable_upload`). **A file last left on its last page
     is finished, so it is passed over** for the one read before it: "continue" there would open a
@@ -111,7 +112,7 @@ async def in_course(
         .join(CorpusDocument, CorpusDocument.id == LibraryItem.id)
         .where(
             ReadingPosition.user_id == viewer_id,
-            LibraryItem.course_ids.contains([course_id]),
+            *(() if course_id is None else (LibraryItem.course_ids.contains([course_id]),)),
             or_(LibraryItem.page_count.is_(None), ReadingPosition.page < LibraryItem.page_count),
             *library.openable_upload(viewer_id),
         )
@@ -121,7 +122,7 @@ async def in_course(
     row = found.first()
     if row is None:
         return None
-    return CoursePlace(
+    return ReadingPlace(
         item_id=row.id,
         title=row.title,
         page=row.page,
@@ -194,10 +195,10 @@ class PagesRead:
 __all__ = [
     "CLOCK_SKEW",
     "NOWHERE",
-    "CoursePlace",
     "PagesRead",
     "Position",
-    "in_course",
+    "ReadingPlace",
     "position",
     "record",
+    "unfinished",
 ]

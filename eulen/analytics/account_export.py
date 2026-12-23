@@ -684,6 +684,7 @@ def extracts(
         contributed.take("study_group_members"),
         contributed.take("study_group_invites"),
         contributed.take("study_group_reports"),
+        contributed.take("study_group_card_sets"),
         contributed.take("study_group_events"),
         # Who assembled this person's record, and why. Included because it is a fact about the
         # account's own record — and because an investigation that finds a previous archive wants

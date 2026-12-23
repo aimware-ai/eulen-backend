@@ -16,7 +16,7 @@ import asyncio
 import logging
 import time
 import uuid
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Annotated, Any
@@ -58,6 +58,7 @@ from eulen.agent.models import (
     GroupRole,
     ScheduledTask,
     StudyGroup,
+    StudyGroupCardSet,
     StudyGroupMember,
     TaskKind,
     TaskRun,
@@ -67,11 +68,15 @@ from eulen.agent.models import (
 from eulen.agent.queries import describe_run
 from eulen.agent.runtime import AgentRuntime, runtime_of
 from eulen.agent.schemas import (
+    CopiedCardSetResponse,
     CouncilRequest,
     CouncilResponse,
     CouncilTakeResponse,
     DeepResearchRequest,
     DeepResearchResponse,
+    GroupCardResponse,
+    GroupCardSetPage,
+    GroupCardSetResponse,
     InvitePreviewRequest,
     InvitePreviewResponse,
     InviteRequest,
@@ -1513,6 +1518,153 @@ async def unshare_thread(
         except study_groups.NotGroupOwnerError as error:
             raise errors.not_group_owner() from error
     await _publish_turns(runtime, [thread_id])
+
+
+def _card_sets(runtime: AgentRuntime) -> study_groups.GroupCardSets:
+    if runtime.card_sets is None:  # pragma: no cover — wiring defect
+        raise RuntimeError("The application was assembled without the card sets groups share.")
+    return runtime.card_sets
+
+
+async def _group_card_sets(
+    session: AsyncSession,
+    card_sets: study_groups.GroupCardSets,
+    shared: Sequence[StudyGroupCardSet],
+) -> tuple[GroupCardSetResponse, ...]:
+    described = await card_sets.described(session, [row.card_set_id for row in shared])
+    return tuple(
+        GroupCardSetResponse(
+            card_set_id=row.card_set_id,
+            title=about.title,
+            kind=about.kind,
+            card_count=about.card_count,
+            shared_by_user_id=row.shared_by,
+            shared_at=row.created_at,
+        )
+        for row in shared
+        # A set its owner deleted between the two reads is gone from the group too.
+        if (about := described.get(row.card_set_id)) is not None
+    )
+
+
+@router.get("/study-groups/{group_id}/card-sets", summary="A group's shared card sets")
+async def list_group_card_sets(
+    request: Request,
+    principal: PrincipalDep,
+    group_id: uuid.UUID,
+    limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = THREAD_PAGE_SIZE,
+    cursor: datetime | None = None,
+) -> GroupCardSetPage:
+    """The card sets shared with this group, the latest first, cursor-paginated (§16.5.2)."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        group = await _group_of(session, group_id, principal)
+        _participating(principal)
+        shared = await study_groups.shared_card_sets(session, group.id, limit=limit, before=cursor)
+        return GroupCardSetPage(
+            card_sets=await _group_card_sets(session, _card_sets(runtime), shared),
+            next_cursor=shared[-1].created_at if len(shared) == limit else None,
+        )
+
+
+@router.put("/study-groups/{group_id}/card-sets/{card_set_id}", summary="Share a card set")
+async def share_card_set(
+    request: Request, principal: ConsumingPrincipalDep, group_id: uuid.UUID, card_set_id: uuid.UUID
+) -> GroupCardSetResponse:
+    """Share one of the caller's own card sets with the group (§16.5.2). Idempotent.
+
+    Every member may read its cards and take a copy of their own. Only its owner may share it, and
+    only as a `contributor` or the group's owner.
+    """
+    runtime = runtime_of(request)
+    card_sets = _card_sets(runtime)
+    async with runtime.database.session() as session:
+        group = await _group_of(session, group_id, principal)
+        _participating(principal)
+        try:
+            shared = await study_groups.share_card_set(
+                session, group, card_set_id, user_id=principal.user_id, card_sets=card_sets
+            )
+        except study_groups.ReadOnlyMemberError as error:
+            raise errors.read_only() from error
+        [response] = await _group_card_sets(session, card_sets, [shared])
+        return response
+
+
+@router.delete(
+    "/study-groups/{group_id}/card-sets/{card_set_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Stop sharing a card set",
+)
+async def unshare_card_set(
+    request: Request, principal: ConsumingPrincipalDep, group_id: uuid.UUID, card_set_id: uuid.UUID
+) -> None:
+    """Take a card set out of the group: its owner's call, or the group owner's. Copies members
+    already took stay theirs."""
+    async with runtime_of(request).database.session() as session:
+        group = await _group_of(session, group_id, principal)
+        try:
+            await study_groups.unshare_card_set(
+                session, group, card_set_id, user_id=principal.user_id
+            )
+        except study_groups.NotGroupOwnerError as error:
+            raise errors.not_group_owner() from error
+
+
+@router.get(
+    "/study-groups/{group_id}/card-sets/{card_set_id}/cards", summary="A shared card set's cards"
+)
+async def list_group_cards(
+    request: Request, principal: PrincipalDep, group_id: uuid.UUID, card_set_id: uuid.UUID
+) -> list[GroupCardResponse]:
+    """The cards of a set shared with the group, in order, for any member to look through."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        group = await _group_of(session, group_id, principal)
+        _participating(principal)
+        await study_groups.shared_card_set(session, group.id, card_set_id)
+        found = await _card_sets(runtime).cards(session, card_set_id)
+        return [GroupCardResponse.model_validate(card) for card in found]
+
+
+@router.post(
+    "/study-groups/{group_id}/card-sets/{card_set_id}/copy",
+    status_code=status.HTTP_201_CREATED,
+    summary="Copy a shared card set to one's own",
+)
+async def copy_group_card_set(
+    request: Request,
+    principal: ConsumingPrincipalDep,
+    group_id: uuid.UUID,
+    card_set_id: uuid.UUID,
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+) -> CopiedCardSetResponse:
+    """Take a copy of a shared set to study (§16.5.2): any member may, a `reader` included, since it
+    adds nothing to the group. The copy is the caller's own from then on, with its own schedule, and
+    follows neither the original's changes nor its removal. A repeat under one `Idempotency-Key` is
+    the same copy."""
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        group = await _group_of(session, group_id, principal)
+        _participating(principal)
+        await study_groups.shared_card_set(session, group.id, card_set_id)
+        copied = await _card_sets(runtime).copy(
+            session,
+            card_set_id,
+            new_owner_user_id=principal.user_id,
+            idempotency_key=idempotency_key,
+        )
+    return CopiedCardSetResponse(card_set_id=copied)
+
+
+@router.get("/card-sets/{card_set_id}/study-groups", summary="The groups a card set is shared with")
+async def list_groups_of_card_set(
+    request: Request, principal: PrincipalDep, card_set_id: uuid.UUID
+) -> list[uuid.UUID]:
+    """The groups the caller has shared this set of theirs with, for the choice of where to share it
+    next. Empty for a set that is not theirs, which says nothing about whether it exists."""
+    async with runtime_of(request).database.session() as session:
+        return await study_groups.groups_of_card_set(session, principal.user_id, card_set_id)
 
 
 @router.post("/study-groups/{group_id}/reports", summary="Report a message to the group's owner")
