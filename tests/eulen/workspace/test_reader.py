@@ -44,11 +44,13 @@ from eulen.workspace.models import (
     LibraryIngestStatus,
     LibraryItem,
     LibraryItemKind,
+    PageRead,
     ReadingPosition,
 )
+from eulen.workspace.reading import PagesRead
 from eulen.workspace.runtime import STATE_ATTRIBUTE, WorkspaceRuntime
 from tests.conftest import StubIdentityProvider, bearer, become, catalogue_course
-from tests.eulen.agent.conftest import signed_in_fresh
+from tests.eulen.agent.conftest import RecordingQueue, signed_in_fresh
 
 TOKEN = "reader-student"
 OTHER = "reader-stranger"
@@ -993,6 +995,33 @@ class TestAReadingPlace:
             theirs = await api.get(path, headers=bearer(OTHER))
             assert theirs.json()["page"] == 8
 
+    async def test_each_page_is_kept_once_on_the_servers_clock_and_counted_towards_the_streak(
+        self,
+        api: httpx2.AsyncClient,
+        workspace: WorkspaceRuntime,
+        student: uuid.UUID,
+        queue: RecordingQueue,
+    ) -> None:
+        """§32.142. A device that reports a page from last week moves neither the place nor a day
+        in the past: the page is kept as read now. A refused write keeps and queues nothing."""
+        path = _position_path("library_item", await _upload(workspace, student))
+        began = datetime.now(UTC)
+        for page, read_at in ((2, began), (3, began), (2, began - timedelta(days=7))):
+            assert (await _put(api, path, page, read_at)).status_code == status.HTTP_200_OK
+        await _put(api, _position_path("library_item", uuid.uuid4()), 1, began)
+
+        async with workspace.database.session() as session:
+            kept = (await session.execute(select(PageRead).order_by(PageRead.page))).scalars().all()
+            read = await PagesRead().between(
+                session, student, since=began, until=datetime.now(UTC) + timedelta(seconds=1)
+            )
+        assert [row.page for row in kept] == [2, 3]
+        assert all(row.read_at >= began for row in kept)
+        assert read == 2
+        counted = [arguments for name, arguments in queue.jobs if name == "record_reading"]
+        assert [user for user, _ in counted] == [str(student)] * 3
+        assert all(datetime.fromisoformat(at) >= began for _, at in counted)
+
     async def test_erasing_the_file_erases_the_place(
         self, api: httpx2.AsyncClient, workspace: WorkspaceRuntime, student: uuid.UUID
     ) -> None:
@@ -1008,7 +1037,8 @@ class TestAReadingPlace:
 
         async with workspace.database.session() as session:
             remaining = (await session.execute(select(ReadingPosition.document_id))).scalars().all()
-        assert remaining == [kept]
+            pages = (await session.execute(select(PageRead.document_id))).scalars().all()
+        assert remaining == pages == [kept]
 
     async def test_a_deleted_account_keeps_its_places_and_reads_none_of_them(
         self, api: httpx2.AsyncClient, workspace: WorkspaceRuntime, student: uuid.UUID

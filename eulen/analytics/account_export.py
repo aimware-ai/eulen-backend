@@ -81,7 +81,7 @@ import uuid
 import zipfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from enum import Enum
 from typing import Any, Final, Protocol
@@ -264,7 +264,7 @@ def _serialise(value: object) -> Any:
     the credit and dollar columns are exact, and an archive that rounded them would be an
     archive a reconciliation cannot be run against.
     """
-    if isinstance(value, datetime | date):
+    if isinstance(value, datetime | date | time):
         return value.isoformat()
     if isinstance(value, uuid.UUID):
         return str(value)
@@ -632,6 +632,7 @@ def extracts(
         ),
         contributed.take("library_items"),
         contributed.take("reading_positions"),
+        contributed.take("page_reads"),
         # The Library's own material: the document a Library item points at, the passages a turn
         # was allowed to ground on, and the bibliography read out of it.
         (

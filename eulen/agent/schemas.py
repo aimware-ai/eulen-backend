@@ -434,7 +434,7 @@ class StudyGroupResponse(BaseModel):
 
     open_reports: int | None
     """Reports awaiting the owner's decision — for the owner only, `null` for everyone
-    else. How an owner learns a report is waiting (§16.5), since §17.4's six notification
+    else. How an owner learns a report is waiting (§16.5), since §17.4's notification
     categories are decided and none of them is this."""
 
     members_may_steer_others: bool

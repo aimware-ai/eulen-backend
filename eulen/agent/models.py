@@ -896,7 +896,7 @@ class StudyGroupReport(Base):
 
     The owner is the group's only moderator, so a report is a durable row the owner reads
     from `GET /v1/study-groups/{id}/reports` and resolves by removing the member or
-    dismissing it. **It raises no notification**: §17.4's six categories are decided, and
+    dismissing it. **It raises no notification**: §17.4's categories are decided, and
     none of them is this — the owner learns of an open report from the count their own
     group listing carries.
 
@@ -949,7 +949,7 @@ class StudyGroupReport(Base):
 
 class StudyGroupEventKind(StrEnum):
     """What happened to a group (§16.5): the changes to who is in it and what is shared
-    into it. Nothing here is a notification (§17.4's six categories are decided)."""
+    into it. Nothing here is a notification (§17.4's categories are decided)."""
 
     CREATED = "created"
     INVITED = "invited"

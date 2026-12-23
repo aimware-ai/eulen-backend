@@ -153,7 +153,7 @@ from eulen.services.mail import build_mailer
 from eulen.services.notifications import UnsubscribeLinks, build_notifier
 from eulen.workspace.account_rows import WorkspaceAccountRows
 from eulen.workspace.card_generation import TaskCards
-from eulen.workspace.cards import ReviewedCards
+from eulen.workspace.cards import DueCards, ReviewedCards
 from eulen.workspace.chat_reads import ChatReads
 from eulen.workspace.indexing import LibraryIndexer
 from eulen.workspace.ingestion import LibraryIngestor, LibraryStore
@@ -162,6 +162,7 @@ from eulen.workspace.jobs import (
     WorkspaceJobs,
     ingest_library_item,
 )
+from eulen.workspace.reading import PagesRead
 from eulen.workspace.runtime import build_secret_box
 
 logger = logging.getLogger(__name__)
@@ -939,8 +940,10 @@ async def on_startup(
         # triggering turn, so it goes through `MeteredInference.platform` on the same
         # metered layer everything else uses (§0.3).
         metered=inference.metered,
-        # `workspace`'s count, which `retention` may not import (D3(a)).
+        # `workspace`'s counts, which `retention` may not import (D3(a)).
         cards=ReviewedCards(),
+        pages=PagesRead(),
+        due=DueCards(),
         # Inside the ceiling `worker_functions` cuts the sweep off at, so a page hands its
         # unfinished students on before its job could be cancelled.
         page_budget=page_budget(admitted_work_ceiling(settings)),

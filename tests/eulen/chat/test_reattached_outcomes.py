@@ -16,8 +16,15 @@ import pytest
 
 from eulen.accounts.errors import ErrorCode
 from eulen.accounts.ledger import Purpose
-from eulen.chat.conductor import _ENDED, _answered, _terminal
-from eulen.chat.models import ANSWERED, Generation, GenerationStatus, Message, MessageRole
+from eulen.chat.conductor import _ENDED, _terminal
+from eulen.chat.models import (
+    ANSWERED,
+    Generation,
+    GenerationStatus,
+    Message,
+    MessageRole,
+    was_answered,
+)
 from eulen.chat.streaming import EventKind
 
 
@@ -91,5 +98,5 @@ def test_a_truncated_turn_was_answered_so_its_follow_up_jobs_run() -> None:
     )
 
     assert GenerationStatus.TRUNCATED in ANSWERED
-    assert _answered(_generation(GenerationStatus.TRUNCATED), assistant)
-    assert not _answered(_generation(GenerationStatus.FAILED), assistant)
+    assert was_answered(GenerationStatus.TRUNCATED, assistant.content)
+    assert not was_answered(GenerationStatus.FAILED, assistant.content)

@@ -62,6 +62,10 @@ VARIANTS: Final[dict[str, tuple[NotificationCategory, dict[str, object]]]] = {
     ),
     "council": (NotificationCategory.COUNCIL_READY, {"council_session_id": "c"}),
     "recap": (NotificationCategory.WEEKLY_RECAP, {"recap_id": "r", "week_start": "2026-11-23"}),
+    "reminder": (NotificationCategory.STUDY_REMINDER, {"cards_due": 0}),
+    "reminder-one-card": (NotificationCategory.STUDY_REMINDER, {"cards_due": 1}),
+    "reminder-two-cards": (NotificationCategory.STUDY_REMINDER, {"cards_due": 2}),
+    "reminder-cards": (NotificationCategory.STUDY_REMINDER, {"cards_due": 12}),
     "usage-low-messages": (
         NotificationCategory.USAGE_WINDOW,
         {"pool": "general", "window": "5h", "reset": False, "windows": ["5h"]},

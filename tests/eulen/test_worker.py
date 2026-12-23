@@ -81,7 +81,13 @@ from eulen.knowledge.ingestion.jobs import (
 )
 from eulen.knowledge.jobs import sweep_stalled_ingestions, sweep_superseded_chunks
 from eulen.registry import MANIFESTS
-from eulen.retention.jobs import generate_weekly_recaps, record_activity, record_card_review
+from eulen.retention.jobs import (
+    generate_weekly_recaps,
+    record_activity,
+    record_card_review,
+    record_reading,
+    send_study_reminders,
+)
 from eulen.security.jobs import (
     CONTEXT_DATABASE,
     CONTEXT_HTTP,
@@ -256,6 +262,7 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
         refresh_retractions,
         run_scheduled_task,
         generate_weekly_recaps,
+        send_study_reminders,
         deliver_outbound_events,
         deliver_memory_events,
         snapshot_health,
@@ -295,6 +302,7 @@ def test_the_post_turn_queue_carries_the_work_that_follows_an_answer() -> None:
         generate_follow_ups,
         record_activity,
         record_card_review,
+        record_reading,
         # §16.6: an identity provider's picture, fetched after the request that noticed it.
         ingest_provider_picture,
     }

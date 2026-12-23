@@ -506,6 +506,8 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "deep_research_trail_items",
         # 0088 — §13.2: a Council session's activity trail, one row per step.
         "council_trail_items",
+        # 0102 — §32.142: each page a student has read in their own files.
+        "page_reads",
     }
 
 

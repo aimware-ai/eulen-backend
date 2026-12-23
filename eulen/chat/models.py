@@ -57,12 +57,15 @@ from sqlalchemy import (
     PrimaryKeyConstraint,
     Text,
     UniqueConstraint,
+    and_,
     func,
+    or_,
     text,
 )
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.sql import ColumnElement
 
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import FailureCause
@@ -123,6 +126,24 @@ delivered, stored and charged (founder, 2026-10-17). So it counts wherever *a me
 answered* is the question — the follow-up jobs (§11.3), the streak (§17.2), §25.3's usage
 ratios. One set, so a reader cannot forget the second member as each of them once did.
 """
+
+
+def was_answered(status: GenerationStatus, content: str) -> bool:
+    """Whether a turn that ended in `status` with `content` stored was sent and answered (§17.2).
+
+    An answer that finished, or one the student stopped after its first words: they were shown
+    something and read it. One stopped before its first word has no answer, and a failed one never
+    counts. The one rule for the work that follows a turn and for the streak (§32.142);
+    `answered_turn` is the same rule for a query."""
+    return status in ANSWERED or (status is GenerationStatus.CANCELLED and content != "")
+
+
+def answered_turn() -> ColumnElement[bool]:
+    """`was_answered` as a condition on `Generation` joined to its own `Message`."""
+    return or_(
+        Generation.status.in_(ANSWERED),
+        and_(Generation.status == GenerationStatus.CANCELLED, Message.content != ""),
+    )
 
 
 class Thread(Base, UserScopedMixin):

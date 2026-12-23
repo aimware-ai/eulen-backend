@@ -2,9 +2,9 @@
 
 Three properties carry the whole surface and each would fail silently if it broke:
 
-1. **A message sent *and answered*.** A generation that failed, was cancelled or is still
-   streaming is not a study interaction, and counting one would inflate a number the
-   student is shown.
+1. **A message sent *and answered*.** A generation that failed, was stopped before its first
+   word or is still streaming is not a study interaction, and counting one would inflate a
+   number the student is shown.
 2. **The student's local day, not UTC's.** §17.2: "a day boundary computed in UTC would
    break a streak for a student studying at 1am local time, which would be a fabricated
    loss."
@@ -22,10 +22,18 @@ import uuid
 from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import User
-from eulen.chat.models import Generation, GenerationStatus, Message, MessageRole, Thread
+from eulen.chat.models import (
+    Generation,
+    GenerationStatus,
+    Message,
+    MessageRole,
+    Thread,
+    was_answered,
+)
 from eulen.retention import streak as streaks
 from eulen.services.models import DailyActivity, NotificationCategory
 
@@ -49,15 +57,16 @@ async def turn(
     *,
     at: datetime,
     status: GenerationStatus = GenerationStatus.COMPLETE,
+    content: str = "An answer",
 ) -> Generation:
-    """One turn whose generation reached `status` at `at`."""
+    """One turn whose generation reached `status` at `at`, with `content` stored."""
     thread = Thread(user_id=user.id)
     session.add(thread)
     await session.flush()
     message = Message(
         thread_id=thread.id,
         role=MessageRole.ASSISTANT,
-        content="An answer",
+        content=content,
         branch_root_id=uuid.uuid4(),
         sequence=1,
     )
@@ -133,6 +142,26 @@ async def test_an_answer_that_ran_out_of_room_still_rolls_the_day(session: Async
 
     assert rolled is not None
     assert rolled.turns == 1
+
+
+@pytest.mark.parametrize("status", list(GenerationStatus))
+@pytest.mark.parametrize("content", ["", "A first sentence"])
+async def test_a_stopped_answer_counts_where_some_of_it_was_shown(
+    session: AsyncSession, status: GenerationStatus, content: str
+) -> None:
+    """§32.142's one rule, held against every status: the roll's query and the predicate the
+    conductor and the job read say the same of the same turn."""
+    user = await account(session)
+    at = datetime.now(UTC)
+    await turn(session, user, at=at, status=status, content=content)
+
+    rolled = await streaks.record_turn(session, user.id, at=at, timezone_name=AMMAN)
+
+    answered = status in (GenerationStatus.COMPLETE, GenerationStatus.TRUNCATED) or (
+        status is GenerationStatus.CANCELLED and content != ""
+    )
+    assert was_answered(status, content) is answered
+    assert (rolled is not None) is answered
 
 
 async def test_the_roll_counts_rather_than_increments_so_a_retry_cannot_inflate_it(
@@ -244,6 +273,79 @@ async def test_an_account_that_has_never_studied_has_no_last_active_day(
 
     assert current.days == 0
     assert current.last_active_day is None
+
+
+class Pages:
+    """`streak.PagesRead` with a fixed answer."""
+
+    def __init__(self, read: int) -> None:
+        self.read = read
+
+    async def between(self, *_: object, **__: object) -> int:
+        return self.read
+
+
+async def test_reading_counts_from_three_pages_and_never_lowers_the_day(
+    session: AsyncSession,
+) -> None:
+    user = await account(session)
+    at = datetime.now(UTC)
+
+    async def read(pages: int) -> DailyActivity | None:
+        return await streaks.record_reading(
+            session, user.id, Pages(pages), at=at, timezone_name=AMMAN
+        )
+
+    assert await read(streaks.READING_PAGES - 1) is None
+    day = await read(streaks.READING_PAGES + 2)
+    assert day is not None
+    assert (day.pages_read, day.turns, day.cards_reviewed) == (5, 0, 0)
+    # Two of those pages were read again on a later day, so they are no longer this day's.
+    again = await read(streaks.READING_PAGES)
+    assert again is not None
+    await session.refresh(again)
+    assert again.pages_read == 5
+    assert (await streaks.current(session, user.id, at=at, timezone_name=AMMAN)).days == 1
+
+
+async def test_the_record_keeps_what_a_break_ends(session: AsyncSession) -> None:
+    """Longest run, every day, and each rung on the first day it was reached: a second run through
+    the same rung does not move it, and today's shorter run does not lower the longest."""
+    user = await account(session)
+    first, second = date(2026, 9, 1), date(2026, 10, 1)
+    await roll(session, user, *(first + timedelta(days=offset) for offset in range(8)))
+    await roll(session, user, *(second + timedelta(days=offset) for offset in range(4)))
+
+    record = await streaks.study_record(session, user.id)
+
+    assert (record.longest_streak, record.study_days) == (8, 12)
+    assert record.milestones == (
+        streaks.Reached(days=3, on=date(2026, 9, 3)),
+        streaks.Reached(days=7, on=date(2026, 9, 7)),
+    )
+
+
+async def test_a_run_of_any_length_is_counted_whole_and_agrees_with_the_record(
+    session: AsyncSession,
+) -> None:
+    """A bound on the look back would make the current streak shorter than the longest."""
+    user = await account(session)
+    last = date(2026, 12, 23)
+    await roll(session, user, *(last - timedelta(days=offset) for offset in range(450)))
+
+    current = await streaks.as_of(session, user.id, day=last)
+    record = await streaks.study_record(session, user.id)
+
+    assert (current.days, record.longest_streak) == (450, 450)
+    assert [reached.days for reached in record.milestones] == list(streaks.MILESTONES)
+
+
+async def test_an_account_that_has_never_studied_has_an_empty_record(
+    session: AsyncSession,
+) -> None:
+    user = await account(session)
+
+    assert await streaks.study_record(session, user.id) == streaks.StudyRecord(0, 0, ())
 
 
 async def test_a_past_days_streak_is_what_it_was_that_day_whatever_came_after(

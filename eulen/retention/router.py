@@ -49,6 +49,7 @@ from eulen.chat import service as chat_service
 from eulen.retention import activity as activities
 from eulen.retention import announcements
 from eulen.retention import dashboard as dashboards
+from eulen.retention import recap as recaps
 from eulen.retention.runtime import runtime_of
 from eulen.security.abuse import attributable_address
 from eulen.services import notifications as notifier_service
@@ -74,6 +75,32 @@ class StreakResponse(BaseModel):
     days: int
     last_active_day: date | None
     active_today: bool
+
+
+class MilestoneResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    days: int
+    """The rung: this many days in a row."""
+
+    reached_on: date
+    """The first day the student ever reached it."""
+
+
+class StudyRecordResponse(BaseModel):
+    """What the student has done since they began (§17.2, §32.142). None of it is lost when a streak
+    ends."""
+
+    model_config = ConfigDict(frozen=True)
+
+    longest_streak: int
+    """The most days in a row they ever studied, the current run included."""
+
+    study_days: int
+    """Every day they studied."""
+
+    milestones: list[MilestoneResponse]
+    """The milestones they have reached, shortest first; `[]` for none."""
 
 
 class BudgetResponse(BaseModel):
@@ -186,8 +213,8 @@ class ActivityResponse(BaseModel):
 
     since: date
     """The first day covered: `today` minus 62 days, so the window holds the week in progress
-    and the eight whole weeks before it, whichever day a client's week starts on. A client may
-    chart fewer."""
+    and the eight whole weeks before it. A week is Monday to Sunday, the weekly recap's own week
+    (§32.142). A client may chart fewer."""
 
     days: list[date]
     """The days in `[since, today]` with a study interaction, oldest first; `[]` for none. Days
@@ -221,6 +248,7 @@ class DashboardResponse(BaseModel):
     generated_at: datetime
     staleness_bound_seconds: int
     streak: StreakResponse
+    study_record: StudyRecordResponse
     usage: UsageResponse
     recent_threads: list[ThreadCardResponse]
     latest_recap: RecapResponse | None
@@ -241,9 +269,7 @@ class DashboardResponse(BaseModel):
     monitoring_results: list[MonitoringCardResponse]
 
 
-def _recap(recap: Recap | None) -> RecapResponse | None:
-    if recap is None:
-        return None
+def _recap(recap: Recap) -> RecapResponse:
     return RecapResponse(
         id=recap.id,
         week_start=recap.week_start,
@@ -274,7 +300,7 @@ async def read_dashboard(request: Request, principal: PrincipalDep) -> Dashboard
         )
         if built is None:
             raise errors.not_entitled()
-        latest = _recap(built.latest_recap)
+        latest = None if built.latest_recap is None else _recap(built.latest_recap)
         session.expunge_all()
 
     return DashboardResponse(
@@ -285,6 +311,14 @@ async def read_dashboard(request: Request, principal: PrincipalDep) -> Dashboard
             days=built.streak.days,
             last_active_day=built.streak.last_active_day,
             active_today=built.streak.active_today,
+        ),
+        study_record=StudyRecordResponse(
+            longest_streak=built.study_record.longest_streak,
+            study_days=built.study_record.study_days,
+            milestones=[
+                MilestoneResponse(days=reached.days, reached_on=reached.on)
+                for reached in built.study_record.milestones
+            ],
         ),
         usage=UsageResponse(
             general=BudgetResponse(
@@ -345,6 +379,29 @@ async def read_dashboard(request: Request, principal: PrincipalDep) -> Dashboard
             for card in built.monitoring_results
         ],
     )
+
+
+@router.get("/recaps", summary="The weekly recaps, latest week first")
+async def list_recaps(
+    request: Request,
+    response: Response,
+    principal: PrincipalDep,
+    limit: pagination.Limit = pagination.DEFAULT_PAGE_SIZE,
+    cursor: pagination.CursorParameter = None,
+) -> list[RecapResponse]:
+    """Every weekly recap the student has, the Dashboard's `latest_recap` among them (§17.3).
+
+    Paged as `GET /v1/notifications` is. A week with nothing to report has no recap and is not
+    listed. `403 not_entitled` where the plan has no Dashboard, as the Dashboard answers it.
+    """
+    if principal.entitlements.capabilities.dashboard is DashboardAccess.NONE:
+        raise errors.not_entitled()
+    position = pagination.parse(cursor)
+    async with runtime_of(request).database.session() as session:
+        page = await recaps.listing(session, principal.user_id, limit=limit, cursor=position)
+        responses = [_recap(row) for row in page.items]
+    pagination.announce(request, response, page.next)
+    return responses
 
 
 # ------------------------------------------------------------- courses: activity ---
@@ -442,6 +499,15 @@ class MarkReadThrough(BaseModel):
     in `GET /v1/notifications` become read; any recorded after it stay unread."""
 
 
+def _hidden(principal: Principal) -> frozenset[NotificationCategory]:
+    """What this plan's student is never shown: streak milestones where the plan has no Dashboard
+    (founder decision, 2026-12-23, §32.142). None is raised on such a plan; these are the ones kept
+    from an earlier plan, hidden from the list and the badge alike and back with the plan."""
+    if principal.entitlements.capabilities.dashboard is DashboardAccess.NONE:
+        return frozenset({NotificationCategory.STREAK_MILESTONE})
+    return frozenset()
+
+
 def _result_message(row: Notification) -> uuid.UUID | None:
     """The message a notification names as its result, if it names one: an
     `agent_task_result`'s `result_ref`, or a `council_ready`'s `message_id`.
@@ -504,7 +570,12 @@ async def list_notifications(
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
         page = await notifier_service.listing(
-            session, principal.user_id, limit=limit, unread_only=unread_only, cursor=position
+            session,
+            principal.user_id,
+            limit=limit,
+            unread_only=unread_only,
+            cursor=position,
+            hidden=_hidden(principal),
         )
         responses = await _notifications(session, principal, page.items)
     pagination.announce(request, response, page.next)
@@ -518,7 +589,9 @@ async def count_unread_notifications(
     """How many in-app notifications are unread — the badge, without fetching the list."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        count = await notifier_service.unread_count(session, principal.user_id)
+        count = await notifier_service.unread_count(
+            session, principal.user_id, hidden=_hidden(principal)
+        )
     return UnreadCountResponse(count=count)
 
 
@@ -537,7 +610,11 @@ async def read_notifications_through(
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
         done = await notifier_service.mark_read_through(
-            session, principal.user_id, body.through, at=datetime.now(UTC)
+            session,
+            principal.user_id,
+            body.through,
+            at=datetime.now(UTC),
+            hidden=_hidden(principal),
         )
     if done is None:
         raise errors.not_found()

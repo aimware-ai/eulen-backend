@@ -1,6 +1,7 @@
-"""The workspace schema of §4.2: `library_items`, `reading_positions`, `reference_import_records`,
-`reference_manager_connections`, `reference_file_imports`, `documents`, `document_revisions`,
-`document_citations`, `card_sets`, `cards`, `card_schedules`, `exports` (§16.1–§16.4).
+"""The workspace schema of §4.2: `library_items`, `reading_positions`, `page_reads`,
+`reference_import_records`, `reference_manager_connections`, `reference_file_imports`,
+`documents`, `document_revisions`, `document_citations`, `card_sets`, `cards`,
+`card_schedules`, `exports` (§16.1–§16.4).
 
 **`reference_import_records`, not `source_records`.** `eulen/knowledge/external/models.py`
 already owns a `source_records` table — a shared, DOI-keyed cache of credibility and
@@ -322,6 +323,36 @@ class ReadingPosition(Base, UserScopedMixin):
 
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), nullable=False)
     """When this row was last written."""
+
+
+class PageRead(Base, UserScopedMixin):
+    """`page_reads`: each page a student has read in one of their own files, and when they last did
+    (§16.1, §32.142).
+
+    `reading_positions` holds the one page to come back to; this holds all of them, because whether
+    a day was studied by reading is a question about how many (§17.2). Written beside the position
+    (`reading.record`), keyed and scoped as it is, and gone with the file as it is."""
+
+    __tablename__ = "page_reads"
+    __table_args__ = (
+        PrimaryKeyConstraint("document_id", "user_id", "page", name="pk_page_reads"),
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_page_reads_user_id_users"),
+        ForeignKeyConstraint(
+            ["document_id"],
+            ["corpus_documents.id"],
+            name="fk_page_reads_document_id_corpus_documents",
+        ),
+        CheckConstraint("page >= 1", name="page_is_positive"),
+    )
+
+    document_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    """The file's corpus document, as `ReadingPosition.document_id` is."""
+
+    page: Mapped[int] = mapped_column(Integer, nullable=False)
+    """The 1-based page read."""
+
+    read_at: Mapped[datetime] = mapped_column(nullable=False)
+    """When the student was last on it, by the server's clock."""
 
 
 class ReferenceImportRecord(Base, UserScopedMixin):
@@ -1342,6 +1373,7 @@ __all__ = [
     "LibraryIngestStatus",
     "LibraryItem",
     "LibraryItemKind",
+    "PageRead",
     "ReadingPosition",
     "ReferenceFileImport",
     "ReferenceFileImportReason",

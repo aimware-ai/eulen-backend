@@ -14,6 +14,7 @@ from eulen.accounts import errors, exams
 from eulen.accounts.dependencies import PrincipalDep, runtime_of
 from eulen.accounts.models import Language
 from eulen.accounts.router import is_known_timezone
+from eulen.accounts.schemas import wall_clock
 
 router = APIRouter(prefix="/v1", tags=["exams"])
 
@@ -30,13 +31,6 @@ def _one_line(title: str) -> str:
 def _said(covers: str) -> str | None:
     """Left blank is not said."""
     return _one_line(covers) or None
-
-
-def _wall_clock(at_time: time) -> time:
-    """To the minute, in the exam's own zone: `timezone` says which."""
-    if at_time.tzinfo is not None:
-        raise ValueError("`at_time` is a wall-clock time; `timezone` names its zone.")
-    return at_time.replace(second=0, microsecond=0)
 
 
 class ExamCourse(BaseModel):
@@ -82,7 +76,7 @@ class ExamRequest(BaseModel):
     ]
     course_id: uuid.UUID | None = None
     on_date: date
-    at_time: Annotated[time, AfterValidator(_wall_clock)] | None = None
+    at_time: Annotated[time, AfterValidator(wall_clock)] | None = None
     timezone: Annotated[str, StringConstraints(max_length=64)]
     covers: (
         Annotated[str, StringConstraints(max_length=MAX_COVERS), AfterValidator(_said)] | None
