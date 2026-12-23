@@ -89,7 +89,7 @@ async def test_a_lookup_answers_with_fields_and_saves_nothing(
     assert (body["failure"], body["reference"]["doi"]) == (None, "10.1000/abc")
     assert finder.asked == ["10.1000/abc"]
     listed = await api.get("/v1/library/items", headers=bearer(TOKEN))
-    assert listed.json()["items"] == []
+    assert listed.json() == []
 
 
 async def test_a_lookup_that_finds_nothing_says_why(

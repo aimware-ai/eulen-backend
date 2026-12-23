@@ -322,10 +322,10 @@ def test_a_books_page_count_is_not_where_it_starts() -> None:
 
 
 @pytest.mark.parametrize(
-    ("written", "kept"), [("29 -- 40", "29-40"), ("  ", None), (None, None), (7, "7")]
+    ("given", "kept"), [("29 -- 40", "29-40"), ("  ", None), (None, None), (7, "7")]
 )
-def test_pages_are_kept_in_one_form(written: object, kept: str | None) -> None:
-    assert page_range(written) == kept
+def test_pages_are_kept_in_one_form(given: object, kept: str | None) -> None:
+    assert page_range(given) == kept
 
 
 def test_a_long_run_of_digits_as_pages_is_exported_promptly() -> None:

@@ -115,11 +115,11 @@ def crossref(record: dict[str, Any]) -> dict[str, httpx2.Response]:
 
 
 @pytest.mark.parametrize(
-    "written", ["10.1000/ABC", "https://doi.org/10.1000/abc", "doi: 10.1000/abc"]
+    "identifier", ["10.1000/ABC", "https://doi.org/10.1000/abc", "doi: 10.1000/abc"]
 )
-async def test_a_doi_is_answered_by_its_registrant(written: str) -> None:
+async def test_a_doi_is_answered_by_its_registrant(identifier: str) -> None:
     find, asked = finder(crossref(ARTICLE))
-    work = await find.find(written)
+    work = await find.find(identifier)
 
     assert asked == ["api.crossref.org"]
     assert work.title == "The role of Escherichia coli"
@@ -275,11 +275,13 @@ async def test_a_page_that_cannot_be_read_says_so(ladder: Ladder) -> None:
     assert refused.value.reason is LookupFailure.UNAVAILABLE
 
 
-@pytest.mark.parametrize("written", ["not a link", "http://127.0.0.1/admin", "file:///etc/passwd"])
-async def test_what_is_neither_a_doi_nor_an_open_address_is_refused(written: str) -> None:
+@pytest.mark.parametrize(
+    "identifier", ["not a link", "http://127.0.0.1/admin", "file:///etc/passwd"]
+)
+async def test_what_is_neither_a_doi_nor_an_open_address_is_refused(identifier: str) -> None:
     ladder = Ladder(page())
     find, _ = finder(ladder=ladder)
     with pytest.raises(works.WorkLookupError) as refused:
-        await find.find(written)
+        await find.find(identifier)
 
     assert (refused.value.reason, ladder.fetched) == (LookupFailure.NOT_RECOGNISED, [])
