@@ -1051,6 +1051,7 @@ paths = [
     "eulen/inference/context.py",
     "eulen/inference/audience.py",
     "eulen/inference/campus.py",
+    "eulen/inference/guide.py",
     "eulen/memory/lifecycle.py",
     # The store's occasional review (founder decision, 2026-12-12): one call that reads every
     # fact that applies and may retire some, charged to the turn that made it due.
@@ -1580,6 +1581,8 @@ ignore_imports = [
     # What the university publishes, chosen for the message (§8.3.2).
     "eulen.inference.campus -> eulen.accounts.handbook",
     "eulen.inference.campus -> eulen.accounts.reference",
+    # How Eulen itself is used, matched on folded text (§8.3.3).
+    "eulen.inference.guide -> eulen.accounts.reference",
     "eulen.workspace.** -> eulen.accounts.catalogue",
     # `Content-Language`, set by each route on the text it resolved into a language.
     "eulen.agent.** -> eulen.accounts.content_language",
@@ -1746,6 +1749,7 @@ ignore_imports = [
     "eulen.chat.** -> eulen.inference.audience",
     "eulen.workspace.** -> eulen.inference.audience",
     "eulen.chat.** -> eulen.inference.campus",
+    "eulen.chat.** -> eulen.inference.guide",
     "eulen.analytics.** -> eulen.inference.admission",
     "eulen.knowledge.** -> eulen.inference.admission",
     "eulen.agent.** -> eulen.inference.client",

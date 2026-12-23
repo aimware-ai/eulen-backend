@@ -80,6 +80,7 @@ KERNEL: Final = BlockManifest(
         "eulen/inference/audience.py",
         "eulen/inference/campus.py",
         "eulen/inference/context.py",
+        "eulen/inference/guide.py",
         "eulen/inference/prompt.py",
         "eulen/inference/structured.py",
         "eulen/inference/tools.py",

@@ -747,6 +747,18 @@ A message the first choice misses is answered without the block, as before it ex
 
 **The search follows the question.** The web search on such a message leads with the university's name (`SourceRequest.place`), and a turn in a course adds the course's names to the question (`SourceRequest.about`). Before this, a course turn whose classification gave no hint searched the web and the open papers for the course's name alone.
 
+#### 8.3.3 How Eulen itself is used: the place, on the message that asks for it
+
+**[ARCHITECTURE — §32.144]** Asked how to delete an account or turn on dark mode, a model answers from what other apps have, and names buttons that do not exist. `eulen/inference/guide.py` holds what is true of using Eulen, a line for each thing a person asks of an app, and puts at most three beside the question. Each place is named as the person's own screen names it, in their interface's language.
+
+| | |
+|---|---|
+| Size | nothing on an ordinary message; 130 to 220 tokens for one line, with what to do with it |
+| Whose | anyone's, a shared thread too: it says nothing about a person |
+| When Eulen is named and no line answers | one instruction: say you are not sure, invent no button, give `support@eulen.ai` |
+
+It is matched by phrases about an account or an app ("my password", "dark mode"), never by a subject's own word ("memory", "language"), and not at all in a message over 400 characters. **It describes the client**, so a place renamed or moved in `eulen-frontend` is changed here in the same release.
+
 ### 8.4 Priority and truncation
 
 Allocation runs as a strict priority order. Anything that does not fit is dropped from the lowest-priority end, and **what was dropped is recorded on the generation row** so the cost ledger and any later quality investigation can see it.
@@ -2561,7 +2573,7 @@ Stripe integration follows the same discipline Track A applies to its own Stripe
 
 ### 19.3 Tier presentation
 
-Three tiers shown together with Plus visually central, an honest daily-equivalent figure beneath the sticker price, and annual defaulted. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §10.1]** The backend's part is exposing prices, intervals and the daily-equivalent as computed values rather than hardcoded client strings, so a price change never requires a client release. They are served twice from one builder: to a signed-in student inside `GET /v1/capabilities`, and to anyone — the marketing site's pricing page — by the public `GET /v1/plans` (§32.126).
+The four plans (Idle, Plus, Pro, Max) shown together with Plus visually central, an honest daily-equivalent figure beneath the sticker price, and annual defaulted. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §10.1]** The backend's part is exposing prices, intervals and the daily-equivalent as computed values rather than hardcoded client strings, so a price change never requires a client release. They are served twice from one builder: to a signed-in student inside `GET /v1/capabilities`, and to anyone — the marketing site's pricing page — by the public `GET /v1/plans` (§32.126).
 
 ### 19.4 Upgrade triggers
 
@@ -4696,6 +4708,7 @@ And Deep Research wrote its report from passages alone, without its plan or its 
 
 ### 32.129 Two advisories are accepted in the deployed-set audit until they can be removed
 **Decision.** `ci.yml`'s deployed-set audit, and the audit of every group, ignore exactly CVE-2026-137940 (Pillow 13.0.0) and CVE-2026-145808 (transformers 5.16.1), each with its reason beside it. This amends §32.95's "no exceptions at all" for these two alone. Review by **2027-01-22**. Remove Pillow's when a fixed release exists (move the lock to it), and transformers' when the lock moves to 5.25.0 or later. **[DECIDED — founders, 2026-12-22]**
+**Update, 2026-12-23.** The lock is at transformers 5.25.0 (PR #202), so its exception is gone and only Pillow's is left.
 **Evidence.** OSV published both on 2026-12-22, turning the audit red on an unchanged `main`. CVE-2026-137940: integer division or modulo in Pillow's `ImageMath` can raise a hardware exception, with no fixed release; no installed package but Pillow itself imports `ImageMath`, and nothing under `eulen/` does. CVE-2026-145808: the `transformers serve` command can load a model its pin did not name, fixed in 5.25.0; Eulen never runs that server. The lock reaches 5.25.0 only by moving `huggingface-hub` from 1.33 to 2.8 and `docling-ibm-models` with it, and adding `kernels` and `tomlkit` (`uv lock --dry-run --upgrade-package transformers==5.25.0`), which touches ingestion and is its own change.
 **Implementation.** `tests/eulen/test_ci_audit.py` pins both ignores in each audit, their reasons and the review date.
 **Ruled out.** (a) Holding the academic-catalogue merge until both are fixed: other work depends on it and neither path is reachable. (b) Ignoring by package: a later advisory would pass unread.
@@ -4852,6 +4865,13 @@ And Deep Research wrote its report from passages alone, without its plan or its 
 **Migration.** 0103: `study_group_card_sets`, `study_group_events.card_set_id`, and two `study_group_event_kind` values.
 **Governs.** §4.2, §16.3, §16.5.2, §26.2, `eulen/workspace/study_session.py`, `cards.py`, `cards_router.py`, `reading.py`, `eulen/accounts/exams.py`, `eulen/agent/study_groups.py`, `router.py`, `runtime.py`.
 
+### 32.144 Eulen can say how Eulen is used
+**Decision** (2026-12-23, engineering's under the founder's instruction to close what a comparison with another product's help page showed).
+- **The answer is in the conversation.** A question about using Eulen is answered where it is asked, from §8.3.3, not from a help centre a person has to find.
+- **A person can be reached.** The words "contact support" were shown with no address anywhere in the product. The address is `support@eulen.ai`, in Settings (`eulen-frontend`, `23-settings-account.md` §4.8) and in what the model is told.
+**Rejected.** *A line in the system prompt*: every turn would carry what one in hundreds asks, and the cached prefix would change with each renamed button. *A page of questions and answers*: a second copy of the interface to keep true, for what one sentence in the conversation answers. *A chat with a person, a feedback board*: each is a promise of someone's time that no one has made.
+**Cost.** No call is added. `eval/economics/holds/deferred_remeasurement.json` lists the module; nothing was measured, and how much better the answers are has not been measured either. What is tested is which messages are told what, in both languages.
+**Governs.** §8.3.3, `eulen/inference/guide.py`, `eulen/chat/turn.py`.
 
 ---
 
