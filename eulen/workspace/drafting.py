@@ -52,9 +52,10 @@ region; the student's instruction (at most `MAX_INSTRUCTION_CHARACTERS`); and th
 keeps. The response model's schema rides in `response_format`, or in a trailing user message on the
 structured-call fallback (`inference/structured.py`).
 
-**Token effect:** measured with `inference/tokens.py`: 88 tokens of scaffolding for a
-whole-document draft and 122 for a targeted one, around the document or region and the
-instruction, which dominate. Targeting sends the outline and one region instead of the document,
+**Token effect:** measured with `inference/tokens.py`: 96 tokens of scaffolding for a
+whole-document draft and 130 for a targeted one, around the document or region and the
+instruction, which dominate. The student's sources add 78 tokens, and about 30 for each passage
+beside its text. Targeting sends the outline and one region instead of the document,
 which is what makes a small edit cost little. One call per draft, charged to the student
 (`WRITER_DRAFT`), plus each followed skill's body (468 to 550 tokens) and, where a skill category
 is free, one selection call before it — region A, the instruction and 276 tokens of menu, at the

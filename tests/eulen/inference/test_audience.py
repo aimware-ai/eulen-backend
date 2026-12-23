@@ -190,7 +190,7 @@ def test_a_course_is_described_by_what_each_role_needs_of_it() -> None:
 
     assert "It covers: Superposition; Doppler effect." in student
     assert "It builds on: Calculus I." in student
-    assert "Solve the wave equation" not in student
+    assert student.endswith("By the end they should: Solve the wave equation.")
     assert "Final exam 50%" in student and "This term's may differ" in student
     assert "By the end its students should: Solve the wave equation." in lecturer
     assert "builds on" not in lecturer

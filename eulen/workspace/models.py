@@ -875,12 +875,13 @@ class CardKind(StrEnum):
 
 
 class CardSetSourceKind(StrEnum):
-    """What a generated set was made from (§16.3): a Writer document, a Library item, or one
-    answer in a conversation."""
+    """What a generated set was made from (§16.3): a Writer document, a Library item, one answer in
+    a conversation, or a whole conversation, for what the student could not answer in it."""
 
     DOCUMENT = "document"
     LIBRARY_ITEM = "library_item"
     MESSAGE = "message"
+    THREAD = "thread"
 
 
 class CardSet(Base, UserScopedMixin):
@@ -955,8 +956,8 @@ class CardSet(Base, UserScopedMixin):
     produced. What lets an item's page list the sets made from it."""
 
     source_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
-    """The document, Library item or message the set was made from. Not a foreign key: the three
-    live in three tables, and a source the student later removes must not take their set with
+    """The document, Library item, message or thread the set was made from. Not a foreign key: they
+    live in different tables, and a source the student later removes must not take their set with
     it — the set is theirs whatever happened to its material."""
 
     source_thread_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
@@ -1137,7 +1138,8 @@ class CardAttempt(Base):
     card_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
     answer: Mapped[str | None] = mapped_column(default=None)
     """What the student answered, or null where the card is a flashcard and the verdict is
-    their own self-report rather than a string to compare."""
+    their own self-report rather than a string to compare. A flashcard saved from a conversation
+    has one here, from its first answer: what they wrote there (`cards.save_missed`)."""
     correct: Mapped[bool] = mapped_column(Boolean, nullable=False)
     confident: Mapped[bool | None] = mapped_column(Boolean, default=None)
     """`false` where the student marked a right answer as a guess, which schedules the card

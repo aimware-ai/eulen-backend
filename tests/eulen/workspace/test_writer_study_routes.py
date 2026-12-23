@@ -21,6 +21,7 @@ from sqlalchemy import select
 from eulen.accounts.metering import Action, CreditLedgerEntry
 from eulen.accounts.models import Role
 from eulen.accounts.subscriptions import Subscription, Tier
+from eulen.knowledge.models import CorpusChunk
 from eulen.workspace import filed_work
 from eulen.workspace.models import DocumentFeedback, LibraryItem
 from eulen.workspace.runtime import WorkspaceRuntime
@@ -211,6 +212,63 @@ async def test_only_recordings_are_kept_by_the_recordings_filter(
 
     assert len(every.json()) == 2
     assert [item["id"] for item in recordings.json()] == [str(lecture)]
+
+
+async def test_a_recording_says_what_is_said_and_when(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    student: uuid.UUID,
+    workspace: WorkspaceRuntime,
+) -> None:
+    lecture = await _upload(workspace, student, ((None, "Good morning."), (None, "ng. Cells.")))
+    book = await _upload(workspace, student)
+    async with workspace.database.session() as session:
+        (await session.get_one(LibraryItem, lecture)).mime = "audio/mpeg"
+        [_, second] = await session.scalars(
+            select(CorpusChunk)
+            .where(CorpusChunk.document_id == lecture)
+            .order_by(CorpusChunk.order_index)
+        )
+        second.starts_at_seconds, second.carried_characters = 75, 3
+
+    said = await api.get(f"/v1/library/items/{lecture}/transcript", headers=AUTH)
+
+    assert said.json() == {
+        "passages": [
+            {"starts_at_seconds": None, "text": "Good morning."},
+            {"starts_at_seconds": 75, "text": "Cells."},
+        ]
+    }
+    written = await api.get(f"/v1/library/items/{book}/transcript", headers=AUTH)
+    assert written.json() == {"passages": []}
+    await signed_in_fresh(api, identity, OTHER)
+    refused = await api.get(f"/v1/library/items/{lecture}/transcript", headers=bearer(OTHER))
+    assert refused.status_code == status.HTTP_404_NOT_FOUND
+
+
+async def test_card_sets_are_found_by_their_title_and_their_cards(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    for title, prompt in (("Unit 1", "What marks a protein?"), ("Proteins", "100% of what?")):
+        made = await api.post(
+            "/v1/card-sets",
+            json={
+                "title": title,
+                "kind": "flashcards",
+                "cards": [{"kind": "flashcard", "prompt": prompt, "answer": "Ubiquitin"}],
+            },
+            headers=AUTH,
+        )
+        assert made.status_code == status.HTTP_201_CREATED, made.text
+
+    async def titles(query: str) -> list[str]:
+        listed = await api.get("/v1/card-sets", params={"query": query}, headers=AUTH)
+        return [card_set["title"] for card_set in listed.json()]
+
+    assert await titles("protein") == ["Proteins", "Unit 1"]
+    assert await titles("UBIQUITIN") == ["Proteins", "Unit 1"]
+    assert await titles("100%") == ["Proteins"]
+    assert await titles("%what") == []
 
 
 # --------------------------------------------------------------------------- references ---

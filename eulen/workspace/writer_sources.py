@@ -11,6 +11,19 @@ So a citation can only be of a passage that was shown.
 **A quotation that is not in its passage is taken off, and the sentence stays.** A draft is long
 and one misquoted passage should not cost the student the rest of it: the claim is left without a
 source, as a chat answer's is (§10.12), and is plainly uncited in the review.
+
+## Model Experience
+
+**Model-visible text:** the block `drafting` puts in a draft's user message (`block`): each passage
+under its stand-in `chunk_id`, its document's title and page and its text, inside the markers chat
+puts around retrieved material, with any copy of those markers in the text defused. The request
+says what the block is and how to cite it (`drafting._SOURCES`, `drafting._CITE_SOURCES`).
+
+**Token effect:** measured with `inference/tokens.py`: 17 tokens of markers and about 30 for each
+passage beside its text. At most `retrieval_top_k` passages, and none unless the student names a
+source.
+
+**KV cache effect:** none on the shared prefix. The block is in the trailing user message.
 """
 
 from __future__ import annotations

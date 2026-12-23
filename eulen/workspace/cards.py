@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Final
 
-from sqlalchemy import ColumnElement, delete, func, not_, or_, select
+from sqlalchemy import ColumnElement, and_, delete, func, literal, not_, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -289,12 +289,30 @@ async def list_sets(
     cursor: pagination.Cursor | None = None,
     source: tuple[CardSetSourceKind, uuid.UUID] | None = None,
     course_id: uuid.UUID | None = None,
+    query: str | None = None,
 ) -> pagination.Page[CardSet]:
     """A newest-first page of this student's card sets, and where the next starts — every set,
-    or only those generated from one source, or filed under one course."""
+    or only those generated from one source, filed under one course, or holding `query` in their
+    title or in a card's question or answer."""
     narrowed = (
         () if source is None else (CardSet.source_kind == source[0], CardSet.source_id == source[1])
     ) + (() if course_id is None else (CardSet.course_id == course_id,))
+    if query:
+        narrowed += (
+            or_(
+                CardSet.title.icontains(query, autoescape=True),
+                select(literal(1))
+                .where(
+                    Card.card_set_id == CardSet.id,
+                    or_(
+                        Card.prompt.icontains(query, autoescape=True),
+                        Card.answer.icontains(query, autoescape=True),
+                    ),
+                )
+                .correlate(CardSet)
+                .exists(),
+            ),
+        )
     found = await session.execute(
         select(CardSet)
         .where(
@@ -556,11 +574,15 @@ class Submitted:
     is the text a quiz card is graded from. Which applies is the *card's* kind, not the client's
     choice: a multiple-choice card cannot be self-reported correct, and a flashcard has no answer
     to send. `confident: false` marks a right answer as a guess.
+
+    `said` is never a client's: it is what the student wrote in a conversation where they missed
+    this (`save_missed`), and a card of any kind is recorded as wrong with it.
     """
 
     answer: str | None = None
     correct: bool | None = None
     confident: bool | None = None
+    said: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -598,6 +620,10 @@ def verdict(card: Card, submitted: Submitted) -> Verdict:
     so the record never passes their call off as Eulen's. A multiple-choice card has no near
     miss: its options are the card's own, so it is always graded here.
     """
+    if submitted.said is not None:
+        return Verdict(
+            answer=submitted.said, correct=False, self_graded=card.kind is not CardKind.FLASHCARD
+        )
     if card.kind is CardKind.FLASHCARD:
         if submitted.correct is None or submitted.answer is not None:
             raise AttemptError(
@@ -1189,6 +1215,142 @@ async def missed_cards(
 
 
 @dataclass(frozen=True, slots=True)
+class KnownMiss:
+    """A card the student has answered wrong at least once."""
+
+    card_id: uuid.UUID
+    prompt: str
+    answer: str
+    times_missed: int
+
+
+async def known_misses(
+    session: AsyncSession,
+    owner_user_id: uuid.UUID,
+    *,
+    thread_id: uuid.UUID,
+    course_id: uuid.UUID | None,
+    limit: int,
+) -> tuple[KnownMiss, ...]:
+    """The cards the student has ever answered wrong that a conversation could come back to: those
+    of its course, and those saved from it. The most recently missed first."""
+    about = [and_(CardSet.source_kind == CardSetSourceKind.THREAD, CardSet.source_id == thread_id)]
+    if course_id is not None:
+        about.append(CardSet.course_id == course_id)
+    missed = func.count(CardAttempt.id)
+    found = await session.execute(
+        select(Card.id, Card.prompt, Card.answer, missed)
+        .join(CardSet, CardSet.id == Card.card_set_id)
+        .join(CardAttempt, CardAttempt.card_id == Card.id)
+        .join(CardSetAttempt, CardSetAttempt.id == CardAttempt.attempt_id)
+        .where(CardSet.user_id == owner_user_id, CardAttempt.correct.is_(False), or_(*about))
+        .group_by(Card.id)
+        .order_by(func.max(CardSetAttempt.created_at).desc(), Card.id)
+        .limit(limit)
+    )
+    return tuple(KnownMiss(*row) for row in found.tuples())
+
+
+def _review_key(message_id: uuid.UUID) -> str:
+    """What the answers saved from a review of a conversation up to one message are kept under."""
+    return f"conversation:{message_id}"
+
+
+async def reviewed_messages(
+    session: AsyncSession, owner_user_id: uuid.UUID, message_ids: Collection[uuid.UUID]
+) -> frozenset[uuid.UUID]:
+    """The messages among `message_ids` a saved review of their conversation ended at. A later
+    review starts after the last of them, so one mistake is never counted twice."""
+    keys = {_review_key(message_id): message_id for message_id in message_ids}
+    found = await session.scalars(
+        select(CardSetAttempt.idempotency_key).where(
+            CardSetAttempt.user_id == owner_user_id,
+            CardSetAttempt.idempotency_key.in_(tuple(keys)),
+        )
+    )
+    return frozenset(keys[key] for key in found if key is not None)
+
+
+@dataclass(frozen=True, slots=True)
+class MissedInConversation:
+    """One thing the student agreed they missed in a conversation: a card they already have, or
+    the prompt and answer of a new one."""
+
+    said: str
+    card_id: uuid.UUID | None = None
+    prompt: str = ""
+    answer: str = ""
+
+
+async def save_missed(
+    session: AsyncSession,
+    owner_user_id: uuid.UUID,
+    missed: Sequence[MissedInConversation],
+    *,
+    thread_id: uuid.UUID,
+    through: uuid.UUID,
+    title: str,
+    course_id: uuid.UUID | None,
+) -> CardSet | None:
+    """Keep what the student missed in a conversation, up to the message `through` (§16.3, §32.138).
+
+    **A mistake is a card whose latest answer was wrong**, here as in a review, so there is one
+    record of them: it is in the missed list, in the count of how often, in the course's next step,
+    in exam preparation and in what a conversation about an exam is told, with no second table to
+    keep in step. A new one becomes a flashcard in the conversation's own set, made the first time
+    and filed under `course_id`; one the student already has a card for is answered wrong once more.
+
+    Returns the conversation's set, or `None` where it has none because every mistake was already a
+    card. Saving the same review again changes nothing."""
+    known = [entry.card_id for entry in missed if entry.card_id is not None]
+    if len(set(known)) != len(known):
+        raise AttemptError("the same card is named more than once.")
+    held = await session.execute(
+        select(Card.id, Card.card_set_id)
+        .join(CardSet, CardSet.id == Card.card_set_id)
+        .where(Card.id.in_(known), CardSet.user_id == owner_user_id)
+    )
+    set_of = dict(held.tuples().all())
+    key = f"conversation:{thread_id}"
+    card_set = await by_idempotency_key(session, owner_user_id, key)
+    if card_set is None and len(known) < len(missed):
+        try:
+            card_set = await create_set(
+                session,
+                owner_user_id,
+                title=title,
+                kind=CardSetKind.FLASHCARDS,
+                created_by=CardSetCreator.GENERATED,
+                idempotency_key=key,
+                source=Source(kind=CardSetSourceKind.THREAD, id=thread_id),
+                course_id=course_id,
+            )
+        except DuplicateSetError as lost:
+            card_set = lost.existing
+    # Every set at once and in one order, as `_lock_sets` asks, before any is written to.
+    own = () if card_set is None else (card_set.id,)
+    await _lock_sets(session, owner_user_id, {*set_of.values(), *own})
+    if await _stored(session, owner_user_id, _review_key(through)):
+        return card_set
+    answers: dict[uuid.UUID, Submitted] = {}
+    for index, entry in enumerate(missed):
+        card_id = entry.card_id
+        if card_id is None:
+            assert card_set is not None  # made above for any entry without a card
+            card = await add_card(
+                session,
+                owner_user_id,
+                card_set.id,
+                NewCard(kind=CardKind.FLASHCARD, prompt=entry.prompt, answer=entry.answer),
+                idempotency_key=f"{through}:{index}",
+            )
+            card_id = card.id
+        answers[card_id] = Submitted(said=entry.said)
+    await record_reviews(session, owner_user_id, answers, idempotency_key=_review_key(through))
+    return card_set
+
+
+@dataclass(frozen=True, slots=True)
 class ExamQueue:
     """The cards to go through before an exam (§16.3, §32.130)."""
 
@@ -1343,6 +1505,8 @@ __all__ = [
     "DueCards",
     "DuplicateSetError",
     "ExamQueue",
+    "KnownMiss",
+    "MissedInConversation",
     "NewCard",
     "QueuedCard",
     "ReviewedCards",
@@ -1364,6 +1528,7 @@ __all__ = [
     "exam_queue",
     "get_set",
     "graded",
+    "known_misses",
     "list_attempts",
     "list_cards",
     "list_sets",
@@ -1373,6 +1538,8 @@ __all__ = [
     "record_reviews",
     "remove_card",
     "rename_set",
+    "reviewed_messages",
+    "save_missed",
     "scheduled_cards",
     "statuses",
     "task_prompts",

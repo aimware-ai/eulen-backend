@@ -1066,6 +1066,7 @@ class CitedSource:
     """The file's own type, as the item or the attachment records it."""
     page: int | None
     bbox: dict[str, float] | None
+    starts_at_seconds: int | None
     quote: str
     char_start: int
     char_end: int
@@ -1111,6 +1112,7 @@ async def cited_source(
             CorpusChunk.document_id,
             CorpusChunk.page,
             CorpusChunk.bbox,
+            CorpusChunk.starts_at_seconds,
         )
         .join(CorpusChunk, CorpusChunk.id == MessageCitation.chunk_id)
         .join(CorpusDocument, CorpusDocument.id == CorpusChunk.document_id)
@@ -1138,10 +1140,40 @@ async def cited_source(
         mime=file.mime,
         page=row.page,
         bbox=dict(row.bbox) if row.bbox is not None else None,
+        starts_at_seconds=row.starts_at_seconds,
         quote=row.quote,
         char_start=row.char_start,
         char_end=row.char_end,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class SpokenPassage:
+    """One part of a recording's transcript, and when the recording reaches it."""
+
+    starts_at_seconds: int | None
+    text: str
+
+
+async def transcript(
+    session: AsyncSession, owner_user_id: uuid.UUID, item_id: uuid.UUID
+) -> list[SpokenPassage]:
+    """What is said in one of the student's own recordings, in order, each part once.
+
+    Empty for anything that is not a recording and for one still being read: the item's own read
+    says which."""
+    item = await get_item(session, owner_user_id, item_id)
+    if not (item.mime or "").startswith(("audio/", "video/")):
+        return []
+    rows = await session.execute(
+        select(CorpusChunk.starts_at_seconds, CorpusChunk.text, CorpusChunk.carried_characters)
+        .where(CorpusChunk.document_id == item.id, CorpusChunk.superseded_at.is_(None))
+        .order_by(CorpusChunk.order_index)
+    )
+    return [
+        SpokenPassage(row.starts_at_seconds, row.text[row.carried_characters :].strip())
+        for row in rows
+    ]
 
 
 # ------------------------------------------------------------- what an item carries ---

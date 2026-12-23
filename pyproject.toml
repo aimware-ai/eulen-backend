@@ -1120,14 +1120,19 @@ paths = [
     # excerpts and decides how much of a thread's old text re-enters a prompt.
     "eulen/chat/recall.py",
     "eulen/chat/titles.py",
-    # Feedback on a Writer document, criterion by criterion (2026-12-23).
+    # Feedback on a Writer document, criterion by criterion, and the passages of the student's own
+    # sources that a draft is written from (2026-12-23).
     "eulen/workspace/feedback.py",
+    "eulen/workspace/writer_sources.py",
     # D7's three declarations: an agent task's monitoring digest and deadline-prep framing, the
     # Writer's drafting request and the card-generation request. Each was declared in Phase 1 and
     # measured with the request path's own tokenizer, and listed in its block's `prompts`. They join
     # this list in D9's calibration run, for the reason the seven above did.
     "eulen/agent/tasks.py",
     "eulen/workspace/card_generation.py",
+    # What a student could not answer in a conversation: one call over the part not reviewed yet
+    # (§32.138).
+    "eulen/workspace/conversation_review.py",
     "eulen/workspace/drafting.py",
     # The skills redesign (§32.112): every skill's instruction, the menu the router, the Deep
     # Research plan and the selection call choose from, and the selection call's own text.

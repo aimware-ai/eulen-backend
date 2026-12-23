@@ -70,8 +70,10 @@ MANIFEST: Final = BlockManifest(
     # one calibration run at the end of Phase 1 so the hold record is measured once.
     prompts=(
         "eulen/workspace/card_generation.py",
+        "eulen/workspace/conversation_review.py",
         "eulen/workspace/drafting.py",
         "eulen/workspace/feedback.py",
+        "eulen/workspace/writer_sources.py",
     ),
     actions=frozenset({Action.LIBRARY_INDEXING, Action.WRITER_DRAFT}),
     # Imported: attachments and the agent query interface, the ingestion pipeline and the

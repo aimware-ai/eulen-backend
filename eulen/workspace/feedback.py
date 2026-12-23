@@ -32,8 +32,9 @@ next steps, each quotation marked as still there or changed; and how to answer (
 rides in `response_format`, or in a trailing user message on the structured-call fallback
 (`inference/structured.py`).
 
-**Token effect:** about 330 tokens of instruction around the document and the rubric, which
-dominate, and up to about 900 for an earlier reading. One call for each reading, charged to the
+**Token effect:** measured with `inference/tokens.py`: 213 tokens of instruction, and 242 with an
+assignment and a rubric, around the document and the rubric, which dominate. A second reading adds
+63 and the earlier one, about 55 for each criterion. One call for each reading, charged to the
 student (`WRITER_DRAFT`).
 
 **KV cache effect:** none on the shared prefix. Region A comes first and is unchanged, and the

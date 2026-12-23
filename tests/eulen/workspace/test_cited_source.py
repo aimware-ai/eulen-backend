@@ -188,6 +188,7 @@ async def test_a_citation_of_the_students_own_library_upload_names_the_item(
         "mime": "application/pdf",
         "page": 3,
         "bbox": BBOX,
+        "starts_at_seconds": None,
         "quote": QUOTE,
         "char_start": 0,
         "char_end": len(QUOTE),

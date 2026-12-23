@@ -329,10 +329,12 @@ _LIST_CHARACTERS: Final = 520
 def course_lines(course: CourseContext, role: Role | None, *, arabic: bool) -> tuple[str, ...]:
     """The course this conversation is about, and what its university publishes of it.
 
-    What is said follows the role. Both need what it covers and how it is assessed; a student
-    also what it builds on, which is where a gap usually is, and a lecturer what it must teach,
-    which is what an exam has to test. Its reading list stays out: it is on the course's page,
-    and a title the model has not read invites claims about it.
+    What is said follows the role. Both need what it covers, how it is assessed and what its
+    students must be able to do by the end, which is what an exam tests and what an explanation is
+    held to; a student also what it builds on, which is where a gap usually is. A student's
+    objectives come last, so where the lines are cut short it is they that go. Its reading list
+    stays out: it is on the course's page, and a title the model has not read invites claims about
+    it.
     """
     lines = [f"This conversation is about the course {course.label}."]
     outline = course.outline or Outline()
@@ -353,6 +355,8 @@ def course_lines(course: CourseContext, role: Role | None, *, arabic: bool) -> t
     if outline.assessment:
         parts = _joined([f"{part.name} {_number(part.percent)}%" for part in outline.assessment])
         lines.append(f"One published syllabus assesses it by: {parts}. This term's may differ.")
+    if role is Role.STUDENT and outline.outcomes:
+        lines.append(f"By the end they should: {_joined(outline.outcomes)}.")
     kept: list[str] = []
     for line in lines:
         if kept and sum(map(len, kept)) + len(line) > COURSE_CHARACTERS:

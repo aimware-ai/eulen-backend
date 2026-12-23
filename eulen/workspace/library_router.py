@@ -1170,6 +1170,9 @@ class CitedSourceResponse(BaseModel):
     bbox: dict[str, float] | None
     """The passage's rectangle on `page`, as `CitationResponse.bbox` carries it: fractions of
     the visible, rotated page with a top-left origin. Null exactly where `page` is."""
+    starts_at_seconds: int | None
+    """When a recording reaches the passage; null for any other file, and for a recording whose
+    transcript has no times."""
     quote: str
     char_start: int
     char_end: int
@@ -1201,9 +1204,41 @@ async def read_cited_source(
         mime=found.mime,
         page=found.page,
         bbox=found.bbox,
+        starts_at_seconds=found.starts_at_seconds,
         quote=found.quote,
         char_start=found.char_start,
         char_end=found.char_end,
+    )
+
+
+class SpokenPassageResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    starts_at_seconds: int | None
+    text: str
+
+
+class TranscriptResponse(BaseModel):
+    """What is said in a recording, in order. Empty where the file is not a recording."""
+
+    model_config = ConfigDict(frozen=True)
+
+    passages: list[SpokenPassageResponse]
+
+
+@router.get("/library/items/{item_id}/transcript", summary="What is said in a recording")
+async def read_transcript(
+    request: Request, principal: PrincipalDep, item_id: uuid.UUID
+) -> TranscriptResponse:
+    """The transcript of one of the student's own recordings, so that a part of it can be read,
+    and played from where it is said (§16.1)."""
+    async with runtime_of(request).database.session() as session:
+        spoken = await library.transcript(session, principal.user_id, item_id)
+    return TranscriptResponse(
+        passages=[
+            SpokenPassageResponse(starts_at_seconds=part.starts_at_seconds, text=part.text)
+            for part in spoken
+        ]
     )
 
 

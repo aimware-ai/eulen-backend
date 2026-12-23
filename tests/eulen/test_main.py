@@ -176,6 +176,7 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/documents/{document_id}/feedback",
         "/v1/references/citations",
         "/v1/library/removed",
+        "/v1/library/items/{item_id}/transcript",
         "/v1/documents/{document_id}",
         "/v1/documents/{document_id}/drafts",
         "/v1/documents/{document_id}/revisions",
@@ -206,6 +207,9 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/v1/card-reviews/due",
         "/v1/card-reviews/exam/{exam_id}",
         "/v1/card-reviews/missed",
+        # §32.138 — what a conversation showed the student does not know yet: found, and kept.
+        "/v1/threads/{thread_id}/missed/review",
+        "/v1/threads/{thread_id}/missed",
         "/v1/card-reviews",
         "/v1/exports",
         "/v1/exports/{export_id}",
