@@ -87,7 +87,9 @@ def test_arabic_blocks_are_marked_right_to_left_and_english_ones_are_not() -> No
         )
     )
 
-    html = _doc_html(content, title=ARABIC_HEADING, language=Language.AR, sources={}, diagrams={})
+    html = _doc_html(
+        content, title=ARABIC_HEADING, language=Language.AR, sources={}, diagrams={}, formulas={}
+    )
 
     assert f'<h2 dir="rtl">{ARABIC_HEADING}</h2>' in html
     assert f'<p dir="rtl">{ARABIC_PARAGRAPH}</p>' in html
@@ -108,7 +110,7 @@ def test_a_numbered_list_keeps_the_number_it_starts_at() -> None:
         )
     )
 
-    html = _doc_html(content, title="t", language=Language.EN, sources={}, diagrams={})
+    html = _doc_html(content, title="t", language=Language.EN, sources={}, diagrams={}, formulas={})
 
     assert '<ol start="3"><li>three</li></ol>' in html
     # A list that starts where a list normally starts carries no attribute, and a bullet
@@ -133,6 +135,7 @@ def test_references_name_their_sources_in_the_students_language() -> None:
         language=Language.AR,
         sources={chunk: Source(title="Cell Biology", page=41)},
         diagrams={},
+        formulas={},
     )
 
     assert '<b>cited</b><span class="citation">[1]</span>' in html
@@ -145,7 +148,9 @@ def test_markup_in_content_is_escaped_never_rendered() -> None:
     """Student and model text reaches the renderer as data: `<script>` is text."""
     content = DocContent(blocks=(ParagraphBlock(runs=(Run(text="<script>x</script>"),)),))
 
-    html = _doc_html(content, title="<b>t</b>", language=Language.EN, sources={}, diagrams={})
+    html = _doc_html(
+        content, title="<b>t</b>", language=Language.EN, sources={}, diagrams={}, formulas={}
+    )
 
     assert "<script>" not in html
     assert "&lt;script&gt;x&lt;/script&gt;" in html
@@ -156,7 +161,7 @@ def test_a_diagram_is_carried_as_its_labelled_source() -> None:
     spec = "graph TD\n  A --> B"
     content = DocContent(blocks=(DiagramBlock(format="mermaid", spec=spec),))
 
-    html = _doc_html(content, title="t", language=Language.EN, sources={}, diagrams={})
+    html = _doc_html(content, title="t", language=Language.EN, sources={}, diagrams={}, formulas={})
 
     assert "<em>Diagram, as its source text:</em>" in html
     assert '<pre dir="ltr">graph TD\n  A --&gt; B</pre>' in html
@@ -180,7 +185,9 @@ def test_a_rendered_diagram_is_embedded_as_its_picture_and_its_source_is_not_pri
         1: RenderedDiagram(data=png, media_type="image/png", width=240.5, height=80),
     }
 
-    html = _doc_html(content, title="t", language=Language.EN, sources={}, diagrams=rendered)
+    html = _doc_html(
+        content, title="t", language=Language.EN, sources={}, diagrams=rendered, formulas={}
+    )
 
     assert (
         '<img alt="" style="width: 10px" '
@@ -211,7 +218,7 @@ def test_a_link_in_a_report_keeps_its_destination() -> None:
         )
     )
 
-    html = _doc_html(content, title="t", language=Language.EN, sources={}, diagrams={})
+    html = _doc_html(content, title="t", language=Language.EN, sources={}, diagrams={}, formulas={})
 
     assert '<a href="https://example.com/paper?q=1&amp;r=2">the paper</a>' in html
 
@@ -334,7 +341,9 @@ def test_an_arabic_document_renders_its_letters_through_an_arabic_font() -> None
         )
     )
 
-    data = render_doc_pdf(content, title="Mixed", language=Language.AR, sources={}, diagrams={})
+    data = render_doc_pdf(
+        content, title="Mixed", language=Language.AR, sources={}, diagrams={}, formulas={}
+    )
 
     assert data.startswith(b"%PDF")
     reader = PdfReader(io.BytesIO(data))
@@ -365,7 +374,7 @@ def test_a_mixed_block_is_marked_right_to_left_with_its_latin_left_alone() -> No
     mixed = f"{ARABIC_PARAGRAPH} DNA replication"
     content = DocContent(blocks=(ParagraphBlock(runs=(Run(text=mixed),)),))
 
-    html = _doc_html(content, title="m", language=Language.AR, sources={}, diagrams={})
+    html = _doc_html(content, title="m", language=Language.AR, sources={}, diagrams={}, formulas={})
 
     assert f'<p dir="rtl">{mixed}</p>' in html
 
@@ -383,7 +392,9 @@ def test_a_mixed_arabic_and_latin_line_keeps_its_order_and_its_latin_text() -> N
     mixed = f"{ARABIC_HEADING} DNA replication"
     content = DocContent(blocks=(ParagraphBlock(runs=(Run(text=mixed),)),))
 
-    data = render_doc_pdf(content, title="m", language=Language.AR, sources={}, diagrams={})
+    data = render_doc_pdf(
+        content, title="m", language=Language.AR, sources={}, diagrams={}, formulas={}
+    )
     text = "\n".join(page.extract_text() for page in PdfReader(io.BytesIO(data)).pages)
 
     assert _arabic_sequence(ARABIC_HEADING) in _arabic_sequence(text)
@@ -469,6 +480,7 @@ def test_a_charts_arabic_labels_reach_the_pdf_through_an_arabic_font() -> None:
         language=Language.AR,
         sources={},
         diagrams={0: diagrams.render_chart(ARABIC_CHART)},
+        formulas={},
     )
 
     reader = PdfReader(io.BytesIO(data))
@@ -601,6 +613,7 @@ def test_rendering_a_pdf_leaves_pillows_decoding_strict() -> None:
         language=Language.EN,
         sources={},
         diagrams={},
+        formulas={},
     )
 
     assert ImageFile.LOAD_TRUNCATED_IMAGES is False
@@ -610,7 +623,9 @@ def test_the_pdf_head_names_eulen_and_the_documents_title() -> None:
     """The HTML intermediate carries the metadata WeasyPrint writes into the PDF (§26.3)."""
     content = DocContent(blocks=(ParagraphBlock(runs=(Run(text=ENGLISH_PARAGRAPH),)),))
 
-    html = _doc_html(content, title="Essay", language=Language.EN, sources={}, diagrams={})
+    html = _doc_html(
+        content, title="Essay", language=Language.EN, sources={}, diagrams={}, formulas={}
+    )
 
     assert "<title>Essay</title>" in html
     assert '<meta name="author" content="Eulen">' in html
@@ -631,6 +646,7 @@ def test_a_rendered_pdf_carries_eulen_and_the_documents_title() -> None:
         language=Language.EN,
         sources={},
         diagrams={},
+        formulas={},
     )
 
     information = PdfReader(io.BytesIO(data)).metadata

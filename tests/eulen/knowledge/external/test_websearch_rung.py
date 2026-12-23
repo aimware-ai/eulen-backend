@@ -872,6 +872,35 @@ async def test_the_turns_language_reaches_the_provider(
     assert provider.languages == ["ar"]
 
 
+@pytest.mark.parametrize(
+    ("asked", "searched"),
+    [
+        ({}, "how do plants make energy"),
+        ({"hint": "photosynthesis"}, "photosynthesis"),
+        ({"about": "BIO 101 Biology"}, "BIO 101 Biology how do plants make energy"),
+        (
+            {"hint": "exam dates", "about": "BIO 101", "place": "Northfield University"},
+            "Northfield University BIO 101 exam dates",
+        ),
+    ],
+)
+async def test_a_course_or_a_university_never_replaces_the_question(
+    database: Database,
+    metering: CreditService,
+    enabled_student: uuid.UUID,
+    asked: dict[str, str],
+    searched: str,
+) -> None:
+    """A turn in a course with no hint from its classification was searched for the course's name
+    alone, so every question asked there found the same pages."""
+    provider = StubSearch(results=(SearchResult(url="https://a.test/1"),))
+    source = rung(database=database, metering=metering, provider=provider, ladder=StubLadder())
+
+    await source.search(request(enabled_student, query="how do plants make energy", **asked))
+
+    assert provider.calls == [searched]
+
+
 # ---------------------------------------------------------- time and settlement ---
 
 

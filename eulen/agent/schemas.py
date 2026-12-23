@@ -135,7 +135,11 @@ class CouncilResponse(BaseModel):
 
 
 class PreparationLead(StrEnum):
-    """How far ahead of a one-shot deadline the preparation runs (§14.1, §14.2).
+    """How far ahead of a one-shot deadline preparation starts (§14.1, §14.2).
+
+    A `deadline_prep` task then runs again at each of 3 days and 1 day before the deadline that
+    its lead has not already reached (`tasks.PREPARATION_RUNGS`, §32.134); a `parallel_research`
+    task runs once, at the lead.
 
     A whole-deadline vocabulary rather than a raw minute count, so the value a client sends
     is one a student would recognise and a typo cannot schedule a preparation that is late by
@@ -175,13 +179,24 @@ class _TaskSchedule(BaseModel):
     timezone: str
     rrule: str | None = Field(default=None, max_length=MAX_RULE_CHARACTERS)
     deadline_at: datetime | None = None
-    prepare_before: PreparationLead = PreparationLead.ONE_DAY
-    """How far ahead of `deadline_at` a one-shot deadline task prepares (§14.1).
+    prepare_before: PreparationLead | None = None
+    """How far ahead of `deadline_at` a one-shot deadline task starts preparing (§14.1).
 
-    Meaningful only for `schedule_kind=deadline` without a rule, where the occurrence is
-    `deadline_at - lead` rather than `deadline_at`; ignored for a recurring task, whose
-    occurrences come from its rule. Defaults to a day before, so a student who says nothing
-    gets a preparation they can still act on rather than one that arrives with the deadline."""
+    Meaningful only for `schedule_kind=deadline` without a rule, where the first occurrence is
+    `deadline_at - lead` rather than `deadline_at` — or at once, for a `deadline_prep` task
+    created later than that; ignored for a recurring task, whose
+    occurrences come from its rule. Left out, a `deadline_prep` task starts a week before and
+    runs three times, and any other runs once, a day before (`lead_minutes`), so a student who
+    says nothing gets work they can still act on rather than work that arrives with the
+    deadline."""
+
+    def lead_minutes(self, kind: TaskKind) -> int:
+        """The lead a task of `kind` is stored with: the one named, or the kind's default."""
+        default = (
+            PreparationLead.ONE_WEEK if kind is TaskKind.DEADLINE_PREP else PreparationLead.ONE_DAY
+        )
+        return PREPARATION_LEAD_MINUTES[self.prepare_before or default]
+
     monitoring_target_url: str | None = None
     skills: SkillChoice = ()
     """Eulen's skills for every run of this task, by identifier, at most one per category
@@ -209,6 +224,11 @@ class TaskRequest(_TaskSchedule):
     moment it is created, and the task completes after it. Anything else is refused with
     `run_now_not_allowed`."""
 
+    course_id: uuid.UUID | None = None
+    """The catalogue course a `deadline_prep` task prepares for — preparation for that course's
+    exam. Every run is about it, and the cards it makes are filed under it. Fixed once created;
+    on any other kind it is refused with `course_not_allowed`."""
+
 
 class TaskUpdate(_TaskSchedule):
     """`PUT /v1/tasks/{id}`: the whole of what a student may change on an active or paused task,
@@ -228,6 +248,9 @@ class TaskResponse(BaseModel):
     """The thread this task's results are delivered to — the caller's own, or the one opened for
     the task when none was given. Null only for a task created before every task had one."""
 
+    course_id: uuid.UUID | None = None
+    """The catalogue course a deadline-prep task prepares for, or null."""
+
     schedule_kind: ScheduleKind
     timezone: str
     rrule: str | None
@@ -235,9 +258,14 @@ class TaskResponse(BaseModel):
     """When the task's next occurrence is due — or, for a task no longer active, when the last
     one booked was due."""
 
+    upcoming_runs: tuple[datetime, ...]
+    """Every occurrence still to come, soonest first (§32.134): what is left of a one-shot
+    `deadline_prep` task's preparations, the next one alone for a recurring task, and empty for a
+    task that is not active. The first is `next_run_at`, until that run has ended."""
+
     deadline_at: datetime | None
     prepare_before_minutes: int
-    """How far ahead of `deadline_at` this task prepares, in minutes — the stored figure a
+    """How far ahead of `deadline_at` this task starts preparing, in minutes — the stored figure a
     `PreparationLead` preset maps to (§14.1). `0` is `at_deadline`."""
 
     monitoring_target_url: str | None
@@ -339,6 +367,10 @@ class SkillCategoryResponse(BaseModel):
 
     id: SkillCategory
     name: str
+    chat_only: bool
+    """Whether these skills apply to a conversation and to nothing else: every other route
+    answers one of them with `unknown_skill`."""
+
     skills: list[SkillResponse]
 
 

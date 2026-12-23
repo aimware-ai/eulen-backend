@@ -168,6 +168,11 @@ dependencies = [
     # §21's core-component discipline says to adopt rather than hand-roll. Licence:
     # BSD-3-Clause (§28's standing check) — permissive, no obligations.
     "python-dateutil>=2.9",
+    # A person's exam dates as an iCalendar file (`accounts/exams.py`, §32.130), which
+    # their phone's calendar opens. RFC 5545's escaping, line folding and value types are what a
+    # hand-written file gets wrong, most of all in Arabic, where a fold may not split a
+    # character. Licence: BSD-2-Clause (§28's standing check).
+    "icalendar>=7.3",
     # The IANA time-zone database `zoneinfo` resolves a task's timezone against. Without it
     # `zoneinfo` reads the operating system's copy, and an image that ships none (a slim
     # container, Windows) resolves no zone at all -- every new task would be refused as an
@@ -215,6 +220,21 @@ dependencies = [
     # hand-written splitter, for the reason every other parser here is adopted (§8.3).
     # Licence: MIT (§28's standing check).
     "markdown-it-py>=4.0",
+    # The `$$…$$` formulas an answer writes, read by `markdown-it-py`'s own plugin package rather
+    # than by a pattern over the text: a formula inside code is code, and Markdown's escapes must
+    # not eat a formula's backslashes. Licence: MIT (§28's standing check).
+    "mdit-py-plugins>=0.6",
+    # A formula in a PDF or DOCX export (§16.4). `ziamath` sets TeX as SVG in pure Python, with the
+    # maths font it carries, so an export needs no TeX installation and no browser. Licences: MIT,
+    # as is the `latex2mathml` it reads TeX with (§28's standing check); its bundled STIX Two Math
+    # font is SIL OFL 1.1.
+    "ziamath>=0.13",
+    # A bibliography and its citations in a published style (§16.4). Typst's citation engine carries
+    # the styles and their Arabic terms; the other maintained choice, `citeproc-js`, is CPAL/AGPL,
+    # and `citeproc-py` was tried and misprints several source types. A self-contained wheel of
+    # about 60 MB: no Typst installation. Licence: Apache-2.0, and its style files CC BY-SA 3.0,
+    # which are run and never changed or passed on (§28's standing check).
+    "typst>=0.15.2",
     # Reference-manager import (§16.1, §32.53, Phase 11). `rispy` reads a `.ris` export
     # (EndNote, and any vendor's RIS interchange); BibTeX import for `.bib` uses
     # `bibtexparser`. Both are read-only here — export back to BibTeX/RIS is hand-written
@@ -1029,6 +1049,8 @@ paths = [
     "eulen/inference/structured.py",
     "eulen/inference/prompt.py",
     "eulen/inference/context.py",
+    "eulen/inference/audience.py",
+    "eulen/inference/campus.py",
     "eulen/memory/lifecycle.py",
     # The store's occasional review (founder decision, 2026-12-12): one call that reads every
     # fact that applies and may retire some, charged to the turn that made it due.
@@ -1068,6 +1090,9 @@ paths = [
     # §8.6.1's work record: the block every turn and every agent run started from a thread with
     # a record reads, and the evaluator call that keeps it (§32.123).
     "eulen/chat/work.py",
+    # The student's own recent practice on a turn about an exam, and the Writer documents a turn
+    # names as its source (2026-12-22).
+    "eulen/chat/workspace_reads.py",
     # §7.11's follow-up questions: the instruction and the delimited exchange of the one call that
     # writes them beneath a finished answer (§32.124). §18.9 Group A, like the weekly recap below:
     # Eulen's own cost, so no student's balance would ever surface a regression in it.
@@ -1095,12 +1120,19 @@ paths = [
     # excerpts and decides how much of a thread's old text re-enters a prompt.
     "eulen/chat/recall.py",
     "eulen/chat/titles.py",
+    # Feedback on a Writer document, criterion by criterion, and the passages of the student's own
+    # sources that a draft is written from (2026-12-23).
+    "eulen/workspace/feedback.py",
+    "eulen/workspace/writer_sources.py",
     # D7's three declarations: an agent task's monitoring digest and deadline-prep framing, the
     # Writer's drafting request and the card-generation request. Each was declared in Phase 1 and
     # measured with the request path's own tokenizer, and listed in its block's `prompts`. They join
     # this list in D9's calibration run, for the reason the seven above did.
     "eulen/agent/tasks.py",
     "eulen/workspace/card_generation.py",
+    # What a student could not answer in a conversation: one call over the part not reviewed yet
+    # (§32.138).
+    "eulen/workspace/conversation_review.py",
     "eulen/workspace/drafting.py",
     # The skills redesign (§32.112): every skill's instruction, the menu the router, the Deep
     # Research plan and the selection call choose from, and the selection call's own text.
@@ -1467,6 +1499,11 @@ allowed_importers = [
 ignore_imports = [
     "eulen.knowledge.** -> eulen.observability",
     "eulen.memory.** -> eulen.observability",
+    # Operator entry points (`python -m ...`) configure the process's own logging, as the
+    # ingestion and re-embedding commands above do, so every field they report is printed.
+    "eulen.accounts.catalogue -> eulen.observability",
+    "eulen.workspace.erase -> eulen.observability",
+    "eulen.workspace.reference_manager.rotate -> eulen.observability",
     "eulen.data -> eulen.observability.health",
     "eulen.inference.** -> eulen.observability.health",
     # §23.2's `system.health_snapshot` reports the same dependency states readiness does.
@@ -1528,6 +1565,22 @@ ignore_imports = [
     # §18.8's budget, returned on every generation response in the one shape `GET /v1/usage`
     # serves (`usage_snapshot`), so the stream and the route cannot answer it differently.
     "eulen.chat.** -> eulen.accounts.capabilities",
+    # The academic catalogue (`accounts.catalogue`): a course named on a file, a card set, a
+    # conversation or a task is checked against it, and a turn about a course reads its names.
+    # `retention` asks it who Courses are for (`open_to`), for the Dashboard's course rows and
+    # the courses a student has worked on (§32.131).
+    "eulen.agent.** -> eulen.accounts.catalogue",
+    "eulen.chat.** -> eulen.accounts.catalogue",
+    "eulen.retention.** -> eulen.accounts.catalogue",
+    # What the model is told of the person and of their course (§8.3.1, `inference.audience`).
+    "eulen.inference.audience -> eulen.accounts.catalogue",
+    "eulen.inference.audience -> eulen.accounts.countries",
+    "eulen.inference.audience -> eulen.accounts.reference",
+    "eulen.inference.audience -> eulen.accounts.service",
+    # What the university publishes, chosen for the message (§8.3.2).
+    "eulen.inference.campus -> eulen.accounts.handbook",
+    "eulen.inference.campus -> eulen.accounts.reference",
+    "eulen.workspace.** -> eulen.accounts.catalogue",
     # `Content-Language`, set by each route on the text it resolved into a language.
     "eulen.agent.** -> eulen.accounts.content_language",
     "eulen.billing.** -> eulen.accounts.content_language",
@@ -1589,6 +1642,13 @@ ignore_imports = [
     "eulen.analytics.** -> eulen.accounts.events.tinybird",
     "eulen.knowledge.** -> eulen.accounts.events.tinybird",
     "eulen.memory.** -> eulen.accounts.events.tinybird",
+    # A person's exam dates (§32.130): the turn that says how long is left, the review of a
+    # course's cards before its exam, and the Dashboard's list of what is coming up.
+    "eulen.chat.** -> eulen.accounts.exams",
+    "eulen.inference.audience -> eulen.accounts.exams",
+    "eulen.retention.** -> eulen.accounts.exams",
+    "eulen.retention.** -> eulen.accounts.exams_router",
+    "eulen.workspace.** -> eulen.accounts.exams",
     "eulen.agent.** -> eulen.accounts.fuse",
     "eulen.knowledge.** -> eulen.accounts.fuse",
     "eulen.analytics.** -> eulen.accounts.institutions",
@@ -1681,6 +1741,11 @@ allowed_importers = [
 ]
 ignore_imports = [
     "eulen.agent.** -> eulen.inference.admission",
+    # §8.3.1: every surface that writes for a person is told who they are by the one module.
+    "eulen.agent.** -> eulen.inference.audience",
+    "eulen.chat.** -> eulen.inference.audience",
+    "eulen.workspace.** -> eulen.inference.audience",
+    "eulen.chat.** -> eulen.inference.campus",
     "eulen.analytics.** -> eulen.inference.admission",
     "eulen.knowledge.** -> eulen.inference.admission",
     "eulen.agent.** -> eulen.inference.client",
@@ -1717,6 +1782,7 @@ ignore_imports = [
     "eulen.chat.** -> eulen.inference.tokens",
     "eulen.knowledge.** -> eulen.inference.tokens",
     "eulen.services.** -> eulen.inference.tokens",
+    "eulen.workspace.** -> eulen.inference.tokens",
     "eulen.agent.** -> eulen.inference.tools",
     "eulen.blocks -> eulen.inference.tools",
     "eulen.knowledge.** -> eulen.inference.visual_embedding",
@@ -1810,6 +1876,8 @@ ignore_imports = [
     "eulen.agent.** -> eulen.knowledge.external.guard",
     "eulen.workspace.** -> eulen.knowledge.external.preprint_resolution",
     "eulen.workspace.** -> eulen.knowledge.external.preprints",
+    # A reference a student adds by its DOI or address: `WorkspaceRuntime` holds the finder.
+    "eulen.workspace.** -> eulen.knowledge.external.works",
     "eulen.chat.** -> eulen.knowledge.external.sanitize",
     "eulen.chat.** -> eulen.knowledge.ingestion.metering",
     "eulen.workspace.** -> eulen.knowledge.ingestion.metering",
@@ -1832,19 +1900,27 @@ ignore_imports = [
     "eulen.workspace.** -> eulen.knowledge.models",
     "eulen.agent.** -> eulen.knowledge.passages",
     "eulen.chat.** -> eulen.knowledge.passages",
+    "eulen.workspace.** -> eulen.knowledge.passages",
     "eulen.workspace.** -> eulen.knowledge.ranking",
     # B8: the corpus half of §32.14's re-embedding, which `memory.reembed`'s command runs beside
     # the facts' half — the command sits in `memory`, above both stores.
     "eulen.memory.** -> eulen.knowledge.reembed",
     "eulen.agent.** -> eulen.knowledge.retrieval",
     "eulen.chat.** -> eulen.knowledge.retrieval",
+    # A Writer draft from the student's own sources retrieves from them as a scoped chat turn
+    # does (§16.2): the descent, its runtime, the scope and the request.
+    "eulen.workspace.** -> eulen.knowledge.retrieval",
     "eulen.chat.** -> eulen.knowledge.routing",
     "eulen.agent.** -> eulen.knowledge.runtime",
     "eulen.chat.** -> eulen.knowledge.runtime",
+    "eulen.workspace.** -> eulen.knowledge.runtime",
+    "eulen.agent.** -> eulen.knowledge.scope",
     "eulen.chat.** -> eulen.knowledge.scope",
+    "eulen.workspace.** -> eulen.knowledge.scope",
     "eulen.chat.** -> eulen.knowledge.silos",
     "eulen.agent.** -> eulen.knowledge.sources",
     "eulen.chat.** -> eulen.knowledge.sources",
+    "eulen.workspace.** -> eulen.knowledge.sources",
     "eulen.agent.** -> eulen.knowledge.text",
     "eulen.memory.** -> eulen.knowledge.text",
     "eulen.workspace.** -> eulen.knowledge.text",
@@ -1909,6 +1985,8 @@ ignore_imports = [
     # names is the thread's read rule, which `chat` owns (`service.openable_threads`).
     "eulen.retention.** -> eulen.chat.service",
     "eulen.workspace.** -> eulen.chat.service",
+    # The port `workspace.chat_reads` fills (D3(a)): a turn's Writer documents and recent practice.
+    "eulen.workspace.** -> eulen.chat.workspace_reads",
     "eulen.agent.** -> eulen.chat.streaming",
     # §8.6.1: a thread's work record, which a Deep Research run, a Council session and a
     # deadline-prep occurrence started from it read (`work.for_agents`). `chat` owns the record

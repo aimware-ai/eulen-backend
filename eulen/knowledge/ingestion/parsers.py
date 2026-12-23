@@ -105,6 +105,10 @@ class ParsedBlock:
     docstring on why a fabricated confidence is worse than an absent one.
     """
 
+    starts_at_seconds: int | None = None
+    """When a recording reaches this block, in whole seconds from its start. `None` for a source
+    that is not a recording, and for one whose transcript came without times."""
+
     def __post_init__(self) -> None:
         if (self.page is None) != (self.bbox is None):
             raise ParseContractError(

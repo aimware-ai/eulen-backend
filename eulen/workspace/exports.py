@@ -32,9 +32,10 @@ from eulen.accounts.models import DEFAULT_LANGUAGE, User
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat import service as chat_service
 from eulen.chat.agent_reads import ReportKind, agent_reads
-from eulen.chat.models import Message, MessageRole, Thread
+from eulen.chat.models import Message, MessageCitation, MessageRole, Thread
 from eulen.data.objects import RETENTION, ObjectStorage, StoragePrefix
 from eulen.services.labels import label
+from eulen.workspace.export.message_content import StoredCitation
 from eulen.workspace.models import (
     CardSet,
     Document,
@@ -302,6 +303,26 @@ async def live_library_items(
     if any(item_id not in by_id for item_id in item_ids):
         raise SubjectNotFoundError
     return [by_id[item_id] for item_id in item_ids]
+
+
+async def stored_citations(
+    session: AsyncSession, message_id: uuid.UUID
+) -> tuple[StoredCitation, ...]:
+    """A message's verified citations, in the order `message_content.document_from` hands them to
+    the answer's markers."""
+    rows = await session.execute(
+        select(MessageCitation)
+        .where(MessageCitation.message_id == message_id, MessageCitation.verified.is_(True))
+        # The answer's own citation order — the `ordinal` its writer stored, which is the order
+        # `chat.service`'s thread read gives them too. `created_at` cannot supply that order
+        # (every row of one answer shares its transaction instant), so it is only the tie-break
+        # for rows numbered by a writer that predates the column.
+        .order_by(MessageCitation.ordinal, MessageCitation.created_at, MessageCitation.id)
+    )
+    return tuple(
+        StoredCitation(quote=row.quote, chunk_id=row.chunk_id, page=row.page)
+        for row in rows.scalars().all()
+    )
 
 
 async def report(

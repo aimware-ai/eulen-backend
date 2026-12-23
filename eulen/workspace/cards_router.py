@@ -3,23 +3,30 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Final, Literal
 
 from fastapi import APIRouter, Header, Query, Request, Response, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts import errors
-from eulen.accounts.dependencies import ConsumingPrincipalDep, PrincipalDep
+from eulen.accounts import catalogue, errors, exams
+from eulen.accounts.dependencies import ConsumingPrincipalDep, Principal, PrincipalDep
+from eulen.chat import service as chat_service
+from eulen.chat.models import Message, MessageRole, Thread
 from eulen.data.base import shown, unknown_label
+from eulen.data.redis import BROKER_UNAVAILABLE
+from eulen.inference.audience import audience_of
+from eulen.knowledge.models import CorpusChunk, CorpusDocument
 from eulen.services import pagination
 from eulen.services import skills as skill_library
 from eulen.services.skills import SkillChoice
-from eulen.workspace import card_generation, cards, library, writer
+from eulen.workspace import card_generation, cards, conversation_review, library, writer
+from eulen.workspace.card_material import Evidence, Pages, whole
 from eulen.workspace.models import (
     Card,
     CardAttempt,
@@ -31,10 +38,30 @@ from eulen.workspace.models import (
     CardSetCreator,
     CardSetKind,
     CardSetSourceKind,
+    LibraryItem,
 )
 from eulen.workspace.runtime import WorkspaceRuntime, runtime_of
 
+MAX_QUERY_CHARACTERS: Final = 200
+
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/v1", tags=["cards"])
+
+RECORD_CARD_REVIEW_JOB: Final = "record_card_review"
+"""`retention.jobs.record_card_review`, by name: `workspace` may not import the block beside it."""
+
+
+class CardPassageRequest(BaseModel):
+    """Words selected in one of the student's own files, looked for in it before they are kept
+    (`library.find_in_file`): `passage_not_in_file` where they are not on that page."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: library.FileKind
+    id: uuid.UUID
+    page: int = Field(ge=1)
+    text: str = Field(min_length=1, max_length=library.MAX_PASSAGE_CHARACTERS)
 
 
 class CardRequest(BaseModel):
@@ -51,6 +78,14 @@ class CardRequest(BaseModel):
     fewer than two, or an answer that is not among them, is `invalid_scope` from
     `cards.CardShapeError`, not a schema refusal."""
 
+    explanation: str | None = Field(
+        default=None, min_length=1, max_length=card_generation.MAX_CARD_TEXT_CHARACTERS
+    )
+    """Why the answer is right, shown once the card is answered."""
+
+    passage: CardPassageRequest | None = None
+    """The words of one of the student's own files the card was made from, or null."""
+
 
 class CardScheduleResponse(BaseModel):
     """Where one card stands in its schedule (§16.3): what is known, nothing predicted."""
@@ -65,6 +100,29 @@ class CardScheduleResponse(BaseModel):
     lapses: int = 0
 
 
+class CardFileResponse(BaseModel):
+    """One of the student's own files, by the door it came in through (`library.FileRef`)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: library.FileKind
+    id: uuid.UUID
+
+
+class CardEvidenceResponse(BaseModel):
+    """Where a card's answer is written."""
+
+    model_config = ConfigDict(frozen=True)
+
+    quote: str
+    """The material's own words, found in it when the card was made."""
+    page: int | None = None
+    title: str | None = None
+    """What the words are from, as it was titled then."""
+    file: CardFileResponse | None = None
+    """The file to open at `page`, where it is one of the student's own they can open now."""
+
+
 class CardResponse(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -73,19 +131,41 @@ class CardResponse(BaseModel):
     prompt: str
     answer: str
     choices: list[str] | None = None
+    explanation: str | None = None
+    """Why the answer is right, or null."""
+    evidence: CardEvidenceResponse | None = None
+    """Where the answer is written, or null where nothing showed it."""
     due: bool = False
     """Whether the schedule says the card is due now. A new card is not due: it has no
     schedule yet."""
     schedule: CardScheduleResponse = CardScheduleResponse(state="new")
 
 
-def _card_response(card: Card, schedule: CardSchedule | None, *, now: datetime) -> CardResponse:
+def _card_response(
+    card: Card,
+    schedule: CardSchedule | None,
+    files: Mapping[uuid.UUID, library.OwnFile],
+    *,
+    now: datetime,
+) -> CardResponse:
+    file = files.get(card.source_document_id) if card.source_document_id is not None else None
     return CardResponse(
         id=card.id,
         kind=card.kind,
         prompt=card.prompt,
         answer=card.answer,
         choices=card.choices,
+        explanation=card.explanation,
+        evidence=(
+            None
+            if card.source_quote is None
+            else CardEvidenceResponse(
+                quote=card.source_quote,
+                page=card.source_page,
+                title=card.source_title,
+                file=None if file is None else CardFileResponse(kind=file.kind, id=file.id),
+            )
+        ),
         due=schedule is not None and schedule.due_at <= now,
         schedule=(
             CardScheduleResponse(state="new")
@@ -101,6 +181,51 @@ def _card_response(card: Card, schedule: CardSchedule | None, *, now: datetime) 
     )
 
 
+async def _card_responses(
+    session: AsyncSession,
+    viewer_id: uuid.UUID,
+    rows: Sequence[tuple[Card, CardSchedule | None]],
+    *,
+    now: datetime,
+) -> list[CardResponse]:
+    """Each card with its schedule and the file its words are in, the files read once for all."""
+    files = await library.openable_files(
+        session,
+        viewer_id,
+        {card.source_document_id for card, _ in rows if card.source_document_id is not None},
+    )
+    return [_card_response(card, schedule, files, now=now) for card, schedule in rows]
+
+
+async def _new_card(
+    session: AsyncSession, viewer_id: uuid.UUID, entry: CardRequest
+) -> cards.NewCard:
+    """A card as the student sent it, with the words it was made from found in their file."""
+    evidence = None
+    if entry.passage is not None:
+        file = await library.own_file(session, viewer_id, entry.passage.kind, entry.passage.id)
+        library.require_page(file, entry.passage.page)
+        found = await library.find_in_file(session, file.id, entry.passage.page, entry.passage.text)
+        if found is None:
+            raise errors.passage_not_in_file()
+        document = await session.get(CorpusDocument, file.id)
+        chunk = await session.get(CorpusChunk, found.chunk_id)
+        evidence = Evidence(
+            quote=found.text,
+            page=chunk.page if chunk is not None else None,
+            title=document.title if document is not None else None,
+            document_id=file.id,
+        )
+    return cards.NewCard(
+        kind=entry.kind,
+        prompt=entry.prompt,
+        answer=entry.answer,
+        choices=entry.choices,
+        explanation=entry.explanation,
+        evidence=evidence,
+    )
+
+
 class CardSetSourceResponse(BaseModel):
     """What a generated set was made from."""
 
@@ -109,7 +234,12 @@ class CardSetSourceResponse(BaseModel):
     kind: CardSetSourceKind
     id: uuid.UUID
     thread_id: uuid.UUID | None = None
-    """The answer's thread, for a `message` source; null otherwise."""
+    """The answer's thread for a `message` source, and the conversation itself for a `thread` one;
+    null otherwise."""
+    first_page: int | None = None
+    last_page: int | None = None
+    """The pages the student chose to make the set from, both ends included, or null for all of
+    the source."""
 
 
 class CardSetResponse(BaseModel):
@@ -123,6 +253,8 @@ class CardSetResponse(BaseModel):
     """The skills a generated set followed, by identifier (§15.6)."""
 
     created_at: datetime
+    course_id: uuid.UUID | None = None
+    """The catalogue course the set is filed under, or null."""
     card_count: int = 0
     due_count: int = 0
     """Cards whose schedule says they are due now."""
@@ -153,6 +285,7 @@ async def _set_responses(
                 created_by=card_set.created_by,
                 skills=tuple(card_set.skills),
                 created_at=card_set.created_at,
+                course_id=card_set.course_id,
                 card_count=status_of.card_count,
                 due_count=status_of.due_count,
                 new_count=status_of.new_count,
@@ -164,7 +297,13 @@ async def _set_responses(
                     else CardSetSourceResponse(
                         kind=card_set.source_kind,
                         id=card_set.source_id,
-                        thread_id=card_set.source_thread_id,
+                        thread_id=(
+                            card_set.source_id
+                            if card_set.source_kind is CardSetSourceKind.THREAD
+                            else card_set.source_thread_id
+                        ),
+                        first_page=card_set.source_first_page,
+                        last_page=card_set.source_last_page,
                     )
                 ),
             )
@@ -176,6 +315,8 @@ async def _set_response(session: AsyncSession, card_set: CardSet) -> CardSetResp
     return (await _set_responses(session, [card_set]))[0]
 
 
+SourceKind = Literal["document", "library_item", "message"]
+
 IdempotencyKey = Annotated[str | None, Header(alias="Idempotency-Key")]
 """A client's key for one write, so a retry after an ambiguous failure is the same write."""
 
@@ -185,7 +326,9 @@ class CreateCardSetRequest(BaseModel):
 
     title: str = Field(min_length=1, max_length=300)
     kind: CardSetKind
-    cards: list[CardRequest] = Field(min_length=1, max_length=500)
+    cards: list[CardRequest] = Field(min_length=1, max_length=cards.MAX_SET_CARDS)
+    course_id: uuid.UUID | None = None
+    """The catalogue course to file the set under, or null."""
 
 
 @router.post("/card-sets", status_code=status.HTTP_201_CREATED, summary="Create a card set")
@@ -204,6 +347,7 @@ async def create_card_set(
     runtime = runtime_of(request)
     try:
         async with runtime.database.session() as session:
+            await catalogue.known_course(session, body.course_id, principal.user)
             card_set = await cards.by_idempotency_key(session, principal.user_id, idempotency_key)
             if card_set is None:
                 try:
@@ -214,10 +358,11 @@ async def create_card_set(
                         kind=body.kind,
                         created_by=CardSetCreator.USER,
                         cards=[
-                            (entry.kind, entry.prompt, entry.answer, entry.choices)
+                            await _new_card(session, principal.user_id, entry)
                             for entry in body.cards
                         ],
                         idempotency_key=idempotency_key,
+                        course_id=body.course_id,
                     )
                 except cards.DuplicateSetError as lost:
                     card_set = lost.existing
@@ -227,20 +372,40 @@ async def create_card_set(
     return response
 
 
+def _pages(source: str, first: int | None, last: int | None) -> Pages | None:
+    """The pages asked for, or a refusal where they are not a range of a file's."""
+    if first is None and last is None:
+        return None
+    if first is None or last is None or first > last:
+        raise errors.invalid_scope("`page_from` and `page_to` name a range together, in order.")
+    if source != "library_item":
+        raise errors.invalid_scope("only a Library item has pages to choose from.")
+    return Pages(first, last)
+
+
+def _require_pages(item: LibraryItem, pages: Pages | None) -> None:
+    """`pages` are pages of `item`, where how many it has is known."""
+    if pages is not None and item.page_count is not None and pages.last > item.page_count:
+        raise errors.invalid_scope(
+            f"page {pages.last} is beyond the item's {item.page_count} pages",
+            code="page_out_of_range",
+        )
+
+
 class GenerateCardsRequest(BaseModel):
     """What to generate cards from, and what sort of set to make (§16.3)."""
 
     model_config = ConfigDict(extra="forbid")
 
-    source: Literal["document", "library_item", "message"]
+    source: SourceKind
     """Where the material comes from.
 
     A Writer document or a Library item — the two things in the workspace that hold the
     student's own text — or one answer in a conversation they can read. A bookmarked item's
     source text is resolved to the document it points at and read through §10.3.1's licence gate
-    and §32.21's tenant filter (`card_generation.library_item_text`), so a generation cannot quote
-    what a turn could not ground on. An answer is read through the conversation's own read rule
-    (`card_generation.message_text`)."""
+    and §32.21's tenant filter (`card_generation.library_item_material`), so a generation cannot
+    quote what a turn could not ground on. An answer is read through the conversation's own read
+    rule (`card_generation.message_text`)."""
 
     source_id: uuid.UUID
     kind: CardSetKind
@@ -250,6 +415,14 @@ class GenerateCardsRequest(BaseModel):
     skills: SkillChoice = ()
     """Eulen's skills for this set, by identifier, at most one per category (§15.6). Eulen may
     add one for a category left free from what the set's `title` asks for."""
+
+    course_id: uuid.UUID | None = None
+    """The catalogue course to file the set under, or null."""
+
+    page_from: int | None = Field(default=None, ge=1)
+    page_to: int | None = Field(default=None, ge=1)
+    """The pages of a Library item to make the set from, both ends included, or null for all of
+    it. Counted from the file's first page, as the reader counts them."""
 
 
 @asynccontextmanager
@@ -292,6 +465,10 @@ async def generate_card_set(
     typing it or an agent task running. It follows the skills the request names, and any Eulen
     picks from the student's own title for a category they left free (§15.6).
 
+    **A set belongs to its source's course** unless the request says otherwise: made from a
+    Library item, or an answer in the student's own conversation, it is filed where that is.
+    `course_id` names another, and `null` files it under none.
+
     **`Idempotency-Key` makes a retry free, including the retry that overlaps.** Answering costs
     a model call, so a client that retried after a dropped connection would otherwise buy a
     second answer to the same request: with a key it is handed the set the first attempt wrote
@@ -315,6 +492,7 @@ async def generate_card_set(
     """
     runtime = runtime_of(request)
     chosen = skill_library.checked(body.skills)
+    pages = _pages(body.source, body.page_from, body.page_to)
     try:
         async with _claimed(runtime, principal.user_id, idempotency_key) as held:
             if not held:
@@ -334,10 +512,12 @@ async def generate_card_set(
                 )
                 if existing is not None:
                     return await _set_response(session, existing)
+                await catalogue.known_course(session, body.course_id, principal.user)
                 title = body.title
+                filed_under: uuid.UUID | None = None
                 if body.source == "document":
                     document = await writer.get_document(session, principal.user_id, body.source_id)
-                    text = card_generation.document_text(
+                    material = card_generation.document_material(
                         document, diagram_max_characters=runtime.diagram_max_characters
                     )
                     title = title or document.title
@@ -346,11 +526,19 @@ async def generate_card_set(
                     item = await library.get_item(session, principal.user_id, body.source_id)
                     # A bookmark names the document it points at; every other kind owns its own
                     # (§16.1). The same resolution §10.6's scope makes.
-                    text = await card_generation.library_item_text(
-                        session, principal.user_id, item.bookmarked_document_id or item.id
+                    _require_pages(item, pages)
+                    material = await card_generation.library_item_material(
+                        session,
+                        principal.user_id,
+                        item.bookmarked_document_id or item.id,
+                        title=item.title,
+                        pages=pages,
                     )
                     title = title or item.title
-                    source = cards.Source(kind=CardSetSourceKind.LIBRARY_ITEM, id=item.id)
+                    filed_under = library.sole_course(item)
+                    source = cards.Source(
+                        kind=CardSetSourceKind.LIBRARY_ITEM, id=item.id, pages=pages
+                    )
                 else:
                     text, thread = await card_generation.message_text(
                         session,
@@ -358,7 +546,10 @@ async def generate_card_set(
                         body.source_id,
                         entitled=principal.entitlements.capabilities.study_group_membership,
                     )
+                    material = whole(text)
                     title = title or thread.title
+                    if thread.user_id == principal.user_id and thread.shared_thread_id is None:
+                        filed_under = thread.course_id
                     source = cards.Source(
                         kind=CardSetSourceKind.MESSAGE, id=body.source_id, thread_id=thread.id
                     )
@@ -368,14 +559,20 @@ async def generate_card_set(
                     metered=runtime.metered,
                     subscription=principal.entitlements.subscription,
                     owner_user_id=principal.user_id,
-                    source_text=text,
+                    material=material,
                     title=title or "Study set",
                     kind=body.kind,
                     count=body.count,
                     language=principal.user.preferred_language,
+                    audience=await audience_of(session, principal.user),
                     idempotency_key=idempotency_key,
                     skills=chosen,
                     request_text=body.title,
+                    course_id=body.course_id
+                    if "course_id" in body.model_fields_set
+                    else filed_under
+                    if catalogue.open_to(principal.user)
+                    else None,
                     origin=source,
                 )
                 response = await _set_response(session, card_set)
@@ -521,6 +718,28 @@ def _attempt_response(attempt: CardSetAttempt, results: Sequence[CardAttempt]) -
     )
 
 
+async def _count_towards_streak(
+    runtime: WorkspaceRuntime, user_id: uuid.UUID, attempt: CardSetAttempt
+) -> None:
+    """Have the saved review counted as study on its day (§17.2, §32.135), off the request.
+
+    By job name, because `retention` owns the streak and this block may not import it. The review
+    is already saved, so an unreachable queue is logged and not an error; the next review that
+    day counts the whole day, this one included."""
+    if runtime.queue is None or runtime.queue_of is None:
+        logger.warning("No job queue is reachable; the review is not counted towards the streak")
+        return
+    try:
+        await runtime.queue.enqueue_job(
+            RECORD_CARD_REVIEW_JOB,
+            str(user_id),
+            attempt.created_at.isoformat(),
+            _queue_name=runtime.queue_of(RECORD_CARD_REVIEW_JOB),
+        )
+    except BROKER_UNAVAILABLE:
+        logger.warning("The review could not be counted towards the streak", exc_info=True)
+
+
 @router.post(
     "/card-sets/{card_set_id}/attempts",
     status_code=status.HTTP_201_CREATED,
@@ -564,6 +783,7 @@ async def review_card_set(
             session.expunge_all()
     except cards.AttemptError as error:
         raise errors.invalid_scope(str(error)) from error
+    await _count_towards_streak(runtime, principal.user_id, attempt)
     return _attempt_response(attempt, results)
 
 
@@ -610,10 +830,14 @@ async def list_card_sets(
     cursor: pagination.CursorParameter = None,
     source_kind: CardSetSourceKind | None = None,
     source_id: uuid.UUID | None = None,
+    course_id: uuid.UUID | None = None,
+    query: Annotated[str | None, Query(max_length=MAX_QUERY_CHARACTERS)] = None,
 ) -> list[CardSetResponse]:
     """A page of card sets, newest first — every set, or with `source_kind` and `source_id`
-    together, only those generated from that one source. The next page, if there is one, is
-    announced on the `Link` and `X-Next-Cursor` headers (`services/pagination.py`)."""
+    together, only those generated from that one source; `course_id` keeps those filed under that
+    course, and `query` those holding it in their title or in a card. The next page, if
+    there is one, is announced on the `Link` and `X-Next-Cursor` headers
+    (`services/pagination.py`)."""
     if (source_kind is None) != (source_id is None):
         raise errors.invalid_scope("`source_kind` and `source_id` filter together, or not at all.")
     position = pagination.parse(cursor)
@@ -625,6 +849,8 @@ async def list_card_sets(
             limit=limit,
             cursor=position,
             source=None if source_kind is None or source_id is None else (source_kind, source_id),
+            course_id=course_id,
+            query=query,
         )
         responses = await _set_responses(session, page.items)
     pagination.announce(request, response, page.next)
@@ -656,8 +882,111 @@ async def list_cards_route(
         rows = await cards.scheduled_cards(
             session, principal.user_id, card_set_id, due_only=due, now=now
         )
-        session.expunge_all()
-    return [_card_response(card, schedule, now=now) for card, schedule in rows]
+        return await _card_responses(session, principal.user_id, rows, now=now)
+
+
+@router.post(
+    "/card-sets/{card_set_id}/cards",
+    status_code=status.HTTP_201_CREATED,
+    summary="Add a card to a set",
+)
+async def add_card(
+    request: Request,
+    principal: PrincipalDep,
+    card_set_id: uuid.UUID,
+    body: CardRequest,
+    idempotency_key: IdempotencyKey = None,
+) -> CardResponse:
+    """Add one card at the end of a set, up to `cards.MAX_SET_CARDS`. `Idempotency-Key` makes a
+    retry the same card."""
+    runtime = runtime_of(request)
+    try:
+        async with runtime.database.session() as session:
+            # Before the passage is looked for: its file may have been removed since.
+            if idempotency_key:
+                added = await cards.added_card(
+                    session, principal.user_id, card_set_id, idempotency_key
+                )
+                if added is not None:
+                    return await _one_card(session, principal.user_id, added)
+            card = await cards.add_card(
+                session,
+                principal.user_id,
+                card_set_id,
+                await _new_card(session, principal.user_id, body),
+                idempotency_key=idempotency_key,
+            )
+            return await _one_card(session, principal.user_id, card)
+    except cards.CardShapeError as error:
+        raise errors.invalid_scope(str(error)) from error
+
+
+async def _one_card(session: AsyncSession, viewer_id: uuid.UUID, card: Card) -> CardResponse:
+    schedule = await session.get(CardSchedule, card.id)
+    [response] = await _card_responses(
+        session, viewer_id, [(card, schedule)], now=datetime.now(UTC)
+    )
+    return response
+
+
+class CardEdit(BaseModel):
+    """What a card says, whole. Its kind, its schedule and where it came from are not edited."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    prompt: str = Field(min_length=1, max_length=card_generation.MAX_CARD_TEXT_CHARACTERS)
+    answer: str = Field(min_length=1, max_length=card_generation.MAX_CARD_TEXT_CHARACTERS)
+    choices: list[card_generation.ChoiceText] | None = Field(
+        default=None, max_length=card_generation.MAX_CHOICES
+    )
+    explanation: str | None = Field(
+        default=None, min_length=1, max_length=card_generation.MAX_CARD_TEXT_CHARACTERS
+    )
+
+
+@router.put("/card-sets/{card_set_id}/cards/{card_id}", summary="Edit a card")
+async def edit_card(
+    request: Request,
+    principal: PrincipalDep,
+    card_set_id: uuid.UUID,
+    card_id: uuid.UUID,
+    body: CardEdit,
+) -> CardResponse:
+    """Replace what one card says. Past reviews keep the verdicts they gave (`workspace/cards`)."""
+    runtime = runtime_of(request)
+    try:
+        async with runtime.database.session() as session:
+            card = await cards.edit_card(
+                session,
+                principal.user_id,
+                card_set_id,
+                card_id,
+                prompt=body.prompt,
+                answer=body.answer,
+                choices=body.choices,
+                explanation=body.explanation,
+            )
+            return await _one_card(session, principal.user_id, card)
+    except cards.CardShapeError as error:
+        raise errors.invalid_scope(str(error)) from error
+
+
+@router.delete(
+    "/card-sets/{card_set_id}/cards/{card_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Take a card out of a set",
+)
+async def remove_card(
+    request: Request, principal: PrincipalDep, card_set_id: uuid.UUID, card_id: uuid.UUID
+) -> None:
+    """Delete one card, its schedule and the answers given to it. The last card of a set is
+    refused: that is deleting the set."""
+    runtime = runtime_of(request)
+    try:
+        async with runtime.database.session() as session:
+            await cards.remove_card(session, principal.user_id, card_set_id, card_id)
+    except cards.CardShapeError as error:
+        raise errors.invalid_scope(str(error)) from error
 
 
 class CheckRequest(BaseModel):
@@ -697,11 +1026,13 @@ async def check_card_answer(
 
 
 MAX_DUE_QUEUE: Final = 200
-"""The most due cards one read returns. A session longer than this is saved and the queue read
-again; the total says how many remain."""
+"""The most cards one review queue returns, due or missed. A session longer than this is saved and
+the queue read again; the total says how many remain."""
 
 
 class DueCardResponse(BaseModel):
+    """One card of a review across sets, with the set it comes from."""
+
     model_config = ConfigDict(frozen=True)
 
     card_set_id: uuid.UUID
@@ -717,32 +1048,314 @@ class DueQueueResponse(BaseModel):
     total_due: int
     """How many cards are due across every set, however many this page holds."""
 
+    total_new: int
+    """How many cards in the same sets the student has never studied: the sum of their
+    `new_count`. A new card is not due, so it is never among `cards`."""
+
 
 @router.get("/card-reviews/due", summary="Due cards across every set")
 async def due_cards(
     request: Request,
     principal: PrincipalDep,
     limit: Annotated[int, Query(ge=1, le=MAX_DUE_QUEUE)] = 50,
+    course_id: uuid.UUID | None = None,
 ) -> DueQueueResponse:
-    """The cards due now across all of the student's sets, interleaved so consecutive cards come
-    from different sets where there is a choice (`cards.due_queue`), with the total due."""
+    """The cards due now across all of the student's sets — or the sets filed under `course_id` —
+    interleaved so consecutive cards come from different sets where there is a choice
+    (`cards.due_queue`), soonest due first, with the total due among them and the number of cards
+    never studied."""
     runtime = runtime_of(request)
     now = datetime.now(UTC)
     async with runtime.database.session() as session:
-        queue, total = await cards.due_queue(session, principal.user_id, limit=limit, now=now)
-        session.expunge_all()
-    return DueQueueResponse(
-        cards=tuple(
-            DueCardResponse(
-                card_set_id=entry.card_set.id,
-                card_set_title=entry.card_set.title,
-                card_set_kind=entry.card_set.kind,
-                card=_card_response(entry.card, entry.schedule, now=now),
-            )
-            for entry in queue
-        ),
-        total_due=total,
+        queue, total = await cards.due_queue(
+            session, principal.user_id, limit=limit, now=now, course_id=course_id
+        )
+        new = await cards.new_total(session, principal.user_id, course_id=course_id)
+        entries = await _queue_responses(session, principal.user_id, queue, now=now)
+    return DueQueueResponse(cards=entries, total_due=total, total_new=new)
+
+
+async def _queue_responses(
+    session: AsyncSession,
+    viewer_id: uuid.UUID,
+    queue: Sequence[cards.DueCard | cards.QueuedCard],
+    *,
+    now: datetime,
+) -> tuple[DueCardResponse, ...]:
+    responses = await _card_responses(
+        session, viewer_id, [(entry.card, entry.schedule) for entry in queue], now=now
     )
+    return tuple(
+        DueCardResponse(
+            card_set_id=entry.card_set.id,
+            card_set_title=entry.card_set.title,
+            card_set_kind=entry.card_set.kind,
+            card=response,
+        )
+        for entry, response in zip(queue, responses, strict=True)
+    )
+
+
+class MissedCardResponse(DueCardResponse):
+    """A card last answered wrong, with what the student's own attempts say of it."""
+
+    last_answer: str | None
+    """What they answered then, or null for a flashcard, which they mark themselves. A client shows
+    it once the card is answered again: before that it gives away one wrong option."""
+    answered_at: datetime
+    times_missed: int
+    """How many times they have answered it wrong in all."""
+
+
+class MissedCardsResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    cards: tuple[MissedCardResponse, ...]
+    total: int
+    """How many cards were last answered wrong, however many this page holds."""
+
+
+async def _own_conversation(
+    session: AsyncSession, principal: Principal, thread_id: uuid.UUID
+) -> tuple[Thread, list[Message]]:
+    """A private conversation of the student's own, and its messages as they read them. A shared one
+    does not exist here: its answers are several people's."""
+    thread = await chat_service.thread_for_participant(session, thread_id, principal.user_id)
+    if thread is None or thread.user_id != principal.user_id or thread.shared_thread_id is not None:
+        raise errors.not_found()
+    path = await chat_service.active_path(session, thread_id)
+    return thread, [message for message in path if message.content.strip()]
+
+
+class ProposedMissResponse(BaseModel):
+    """One thing the student could not answer or explain in a conversation, for them to check."""
+
+    model_config = ConfigDict(frozen=True)
+
+    kind: Literal["question", "concept"]
+    prompt: str
+    answer: str
+    said: str
+    """What they wrote, in their own words."""
+
+    card_id: uuid.UUID | None = None
+    """The card they already have for it, or null for one not saved before."""
+
+    times_missed: int = 0
+    """How often they had missed it before this conversation."""
+
+
+class ConversationReviewResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    missed: tuple[ProposedMissResponse, ...]
+    reviewed_through: uuid.UUID | None = None
+    """The last message read, to send back with what is saved; null where there was nothing new."""
+
+    complete: bool = True
+    """Whether all that is new was read. A very long conversation is read from its newest part."""
+
+
+@router.post(
+    "/threads/{thread_id}/missed/review", summary="Find what a conversation shows is not known yet"
+)
+async def review_conversation(
+    request: Request, principal: ConsumingPrincipalDep, thread_id: uuid.UUID
+) -> ConversationReviewResponse:
+    """Read what is new in one of the student's private conversations, and propose the questions
+    they missed and the concepts they could not explain (§32.138). Saves nothing. One model call,
+    charged as making cards is; none where they answered nothing since the last saved review."""
+    runtime = runtime_of(request)
+    async with _claimed(runtime, principal.user_id, f"conversation-review:{thread_id}") as held:
+        if not held:
+            raise errors.too_many_actions()
+        async with runtime.database.session() as session:
+            thread, messages = await _own_conversation(session, principal, thread_id)
+            done = await cards.reviewed_messages(
+                session, principal.user_id, [message.id for message in messages]
+            )
+            last = max((n for n, message in enumerate(messages) if message.id in done), default=-1)
+            # The message a saved review ended at is read again where it is Eulen's, because it may
+            # hold the question the student has answered since.
+            start = last if last >= 0 and messages[last].role is MessageRole.ASSISTANT else last + 1
+            read = conversation_review.excerpt(messages[start:])
+            if not conversation_review.answered(read.messages):
+                return ConversationReviewResponse(missed=())
+            known = await cards.known_misses(
+                session,
+                principal.user_id,
+                thread_id=thread.id,
+                course_id=thread.course_id,
+                limit=conversation_review.KNOWN_LIMIT,
+            )
+        found = await conversation_review.review(
+            runtime.metered,
+            principal.entitlements.subscription,
+            read.messages,
+            known,
+            language=principal.user.preferred_language,
+        )
+    return ConversationReviewResponse(
+        missed=tuple(
+            ProposedMissResponse(
+                kind=entry.kind,
+                prompt=entry.prompt,
+                answer=entry.answer,
+                said=entry.said,
+                card_id=entry.known.card_id if entry.known is not None else None,
+                times_missed=entry.known.times_missed if entry.known is not None else 0,
+            )
+            for entry in found
+        ),
+        reviewed_through=read.messages[-1].id,
+        complete=read.complete,
+    )
+
+
+class MissedRequest(BaseModel):
+    """One mistake the student agreed to keep: `card_id` for a card they have, or the `prompt` and
+    `answer` of a new one, as they left them."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    said: str = Field(min_length=1, max_length=card_generation.MAX_CARD_TEXT_CHARACTERS)
+    card_id: uuid.UUID | None = None
+    prompt: str | None = Field(
+        default=None, min_length=1, max_length=card_generation.MAX_CARD_TEXT_CHARACTERS
+    )
+    answer: str | None = Field(
+        default=None, min_length=1, max_length=card_generation.MAX_CARD_TEXT_CHARACTERS
+    )
+
+    @model_validator(mode="after")
+    def _one_card(self) -> MissedRequest:
+        new = self.prompt is not None and self.answer is not None
+        named = self.prompt is not None or self.answer is not None
+        if (self.card_id is None and not new) or (self.card_id is not None and named):
+            raise ValueError("send `card_id`, or `prompt` and `answer`")
+        return self
+
+
+class SaveMissedRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reviewed_through: uuid.UUID
+    missed: list[MissedRequest] = Field(min_length=1, max_length=conversation_review.MAX_FOUND)
+
+
+class SavedMissedResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    card_set: CardSetResponse | None = None
+    """The conversation's set, or null where every mistake was a card of another set."""
+
+
+@router.post(
+    "/threads/{thread_id}/missed", summary="Keep what a conversation showed is not known yet"
+)
+async def save_conversation_missed(
+    request: Request, principal: PrincipalDep, thread_id: uuid.UUID, body: SaveMissedRequest
+) -> SavedMissedResponse:
+    """Save the mistakes the student agreed with as flashcards answered wrong once
+    (`cards.save_missed`). Nothing is spent, and sending the same review again changes nothing."""
+    runtime = runtime_of(request)
+    try:
+        async with runtime.database.session() as session:
+            thread, messages = await _own_conversation(session, principal, thread_id)
+            if body.reviewed_through not in {message.id for message in messages}:
+                raise errors.not_found()
+            card_set = await cards.save_missed(
+                session,
+                principal.user_id,
+                [
+                    cards.MissedInConversation(
+                        said=entry.said,
+                        card_id=entry.card_id,
+                        prompt=entry.prompt or "",
+                        answer=entry.answer or "",
+                    )
+                    for entry in body.missed
+                ],
+                thread_id=thread.id,
+                through=body.reviewed_through,
+                title=thread.title or "Study set",
+                course_id=thread.course_id if catalogue.open_to(principal.user) else None,
+            )
+            return SavedMissedResponse(
+                card_set=await _set_response(session, card_set) if card_set is not None else None
+            )
+    except (cards.CardShapeError, cards.AttemptError) as error:
+        raise errors.invalid_scope(str(error)) from error
+
+
+@router.get("/card-reviews/missed", summary="Cards last answered wrong, across every set")
+async def missed_cards(
+    request: Request,
+    principal: PrincipalDep,
+    limit: Annotated[int, Query(ge=1, le=MAX_DUE_QUEUE)] = 50,
+    course_id: uuid.UUID | None = None,
+) -> MissedCardsResponse:
+    """The cards the student got wrong the last time they answered them (`cards.missed_cards`),
+    most recent first, across every set or the sets filed under `course_id`. Saved like any
+    review across sets (`POST /v1/card-reviews`); a card answered right leaves the list."""
+    runtime = runtime_of(request)
+    now = datetime.now(UTC)
+    async with runtime.database.session() as session:
+        queue, total = await cards.missed_cards(
+            session, principal.user_id, limit=limit, course_id=course_id
+        )
+        entries = await _queue_responses(session, principal.user_id, queue, now=now)
+    return MissedCardsResponse(
+        cards=tuple(
+            MissedCardResponse(
+                **dict(response),
+                last_answer=entry.last_answer,
+                answered_at=entry.answered_at,
+                times_missed=entry.times_missed,
+            )
+            for entry, response in zip(queue, entries, strict=True)
+        ),
+        total=total,
+    )
+
+
+class ExamReviewResponse(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    cards: tuple[DueCardResponse, ...]
+    coming_due: int
+    """Reviewed cards whose next review falls before the exam, however many this page holds."""
+
+    not_started: int
+    """Cards of the course's sets never reviewed."""
+
+
+@router.get("/card-reviews/exam/{exam_id}", summary="The cards to go through before an exam")
+async def exam_cards(
+    request: Request,
+    principal: PrincipalDep,
+    exam_id: uuid.UUID,
+    limit: Annotated[int, Query(ge=1, le=MAX_DUE_QUEUE)] = 50,
+) -> ExamReviewResponse:
+    """The cards of the exam's course that come due before it starts, then those never started
+    (`cards.exam_queue`), on every plan (§32.130). An exam of no course has no cards."""
+    now = datetime.now(UTC)
+    async with runtime_of(request).database.session() as session:
+        exam = (await exams.get(session, principal.user_id, exam_id)).exam
+        if exam.course_id is None:
+            return ExamReviewResponse(cards=(), coming_due=0, not_started=0)
+        queue = await cards.exam_queue(
+            session,
+            principal.user_id,
+            course_id=exam.course_id,
+            before=exams.starts_at(exam),
+            limit=limit,
+        )
+        return ExamReviewResponse(
+            cards=await _queue_responses(session, principal.user_id, queue.cards, now=now),
+            coming_due=queue.coming_due,
+            not_started=queue.not_started,
+        )
 
 
 class CrossSetReviewRequest(BaseModel):
@@ -781,9 +1394,41 @@ async def review_due_cards(
             session.expunge_all()
     except cards.AttemptError as error:
         raise errors.invalid_scope(str(error)) from error
+    # One saved review, so one instant: every attempt in it was written in one transaction.
+    await _count_towards_streak(runtime, principal.user_id, recorded[0][0])
     return CrossSetReviewResponse(
         attempts=tuple(_attempt_response(attempt, results) for attempt, results in recorded)
     )
+
+
+class CardSetUpdate(BaseModel):
+    """`PATCH /v1/card-sets/{id}`: the set's title, and which course it is filed under. A field
+    left out is left as it is."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(default="", min_length=1, max_length=300)
+    course_id: uuid.UUID | None = None
+    """The catalogue course, or `null` to file it under none."""
+
+
+@router.patch("/card-sets/{card_set_id}", summary="Rename a card set, or file it under a course")
+async def update_card_set(
+    request: Request, principal: PrincipalDep, card_set_id: uuid.UUID, body: CardSetUpdate
+) -> CardSetResponse:
+    if not body.model_fields_set:
+        raise errors.invalid_scope("send the `title` or the `course_id` to change.")
+    runtime = runtime_of(request)
+    async with runtime.database.session() as session:
+        card_set = await cards.get_set(session, principal.user_id, card_set_id)
+        if "title" in body.model_fields_set:
+            card_set = await cards.rename_set(session, principal.user_id, card_set_id, body.title)
+        if "course_id" in body.model_fields_set:
+            await catalogue.known_course(session, body.course_id, principal.user)
+            card_set = await cards.update_set(
+                session, principal.user_id, card_set_id, course_id=body.course_id
+            )
+        return await _set_response(session, card_set)
 
 
 @router.delete(

@@ -146,6 +146,8 @@ class Chunk:
     a line like `}` or `pass` recurs everywhere. `text[carried:]` begins with exactly the
     whitespace the document had after the repeated text.
     """
+    starts_at_seconds: int | None = None
+    """When a recording reaches the chunk's own words, after what it repeats."""
 
     def __post_init__(self) -> None:
         if (self.page is None) != (self.bbox is None):
@@ -315,6 +317,7 @@ def _cut(
             page=source.page,
             bbox=source.bbox,
             confidence=source.confidence,
+            starts_at_seconds=source.starts_at_seconds,
         ),
         continues=continues,
         separator=separator,
@@ -630,6 +633,9 @@ def _chunks_from(
                 page=page if rect is not None else None,
                 bbox=rect if page is not None else None,
                 quality_flags=flags,
+                starts_at_seconds=next(
+                    (piece.block.starts_at_seconds for piece in group if not piece.carried), None
+                ),
             )
         )
     return chunks

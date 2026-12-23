@@ -38,7 +38,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Final
 
-from sqlalchemy import ColumnElement, or_, select
+from sqlalchemy import ARRAY, ColumnElement, Uuid, column, or_, select, table
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.credits import CreditService
@@ -251,8 +251,12 @@ class CorpusSource:
 
         async with self._database.session() as session:
             documents = await resolve_scope(
-                session, request.scope, user_id=_as_uuid(request.user_id)
+                session, request.scope, user_id=_as_uuid(request.user_id), owned=self._owned
             )
+            if documents == ():
+                # A course with nothing of the student's filed under it: their own rung has
+                # nothing to read, which is `empty`, and nothing to query for.
+                return (), False
             # A scope that names documents also admits this rung's saved kinds — a saved source
             # nobody owns, for the student's own rung — and an unscoped turn never does.
             kinds, _ = self._retrieval_scope(documents)
@@ -429,6 +433,9 @@ def _scope_exclusion(
     be read off the scope: each rung resolves the items to documents and steps aside with the
     same `scope_excluded` if it holds none of them (`CorpusSource._holds_any`).
 
+    **A Writer document excludes every corpus rung**: the turn already carries its whole text, and
+    the corpus holds none of it.
+
     `course_context` excludes no rung: it narrows *which* material is preferred rather
     than which source holds it, and §10.5's silo boost is already how that preference
     is expressed.
@@ -439,6 +446,8 @@ def _scope_exclusion(
     scoping, or `course_context` — would let retrieval publish their private uploads for
     them.
     """
+    if isinstance(scope, Scope) and scope.kind is ScopeKind.DOCUMENT:
+        return NotCheckedReason.SCOPE_EXCLUDED
     wants_owned = isinstance(scope, Scope) and scope.kind in (
         ScopeKind.ATTACHMENT,
         ScopeKind.LIBRARY_ITEM,
@@ -473,10 +482,7 @@ def _lexical_query(request: SourceRequest) -> str:
     The turn is cut to `LEXICAL_QUERY_CHARACTERS`, at a word boundary, and the hint kept
     whole: past that length a turn is carrying a document, not asking a question.
     """
-    query = _bounded(request.query)
-    if not request.hint:
-        return query
-    return f"{query} {request.hint}"
+    return " ".join(part for part in (_bounded(request.query), request.hint, request.about) if part)
 
 
 def _bounded(text: str) -> str:
@@ -498,7 +504,7 @@ def _as_uuid(value: object) -> uuid.UUID | None:
 
 
 async def resolve_scope(
-    session: AsyncSession, scope: object, *, user_id: uuid.UUID | None
+    session: AsyncSession, scope: object, *, user_id: uuid.UUID | None, owned: bool = False
 ) -> tuple[uuid.UUID, ...] | None:
     """§10.6's explicit scope, as the document ids it names, or `None` for automatic.
 
@@ -513,13 +519,70 @@ async def resolve_scope(
     (what a bookmark's `bookmarked_document_id` is) still works, and a stranger's item id
     resolves to a document `ranking.eligible` then refuses, because that is the tenant filter's
     job and not this function's.
+
+    **A course narrows only the student's own rung** (`owned`): to the documents of the Library
+    items they filed under it and the files they attached in conversations about it, which may
+    be none. Every other rung reads a course turn as
+    automatic, ranked for the course's university (`chat.turn`).
     """
     if not isinstance(scope, Scope) or scope.is_course_context:
         return None
+    if scope.course_id is not None:
+        if not owned or user_id is None:
+            return None
+        return await _filed_under(session, scope.course_id, user_id)
     if scope.kind is not ScopeKind.LIBRARY_ITEM or user_id is None:
         return scope.ids
     standing_for = await _standing_for(session, scope.ids, user_id)
     return tuple(dict.fromkeys(standing_for.values()))
+
+
+_LIBRARY_ITEMS = table(
+    "library_items",
+    column("id"),
+    column("user_id"),
+    column("course_ids", ARRAY(Uuid)),
+    column("deleted_at"),
+    column("bookmarked_document_id"),
+)
+"""`library_items`, by name rather than by import, as `scope.py` reads it: `workspace` depends on
+`knowledge`, and the retrieval path must not invert that."""
+
+_ATTACHMENTS = table("attachments", column("id"), column("owner_user_id"))
+_CARRIED = table("message_attachments", column("message_id"), column("attachment_id"))
+_MESSAGES = table("messages", column("id"), column("thread_id"), column("deleted_at"))
+_THREADS = table("threads", column("id"), column("user_id"), column("course_id"))
+"""The student's conversations and the files they attached there, by name for the same reason:
+`chat` depends on `knowledge`. An attachment's id is its document's."""
+
+
+async def _filed_under(
+    session: AsyncSession, course_id: uuid.UUID, user_id: uuid.UUID
+) -> tuple[uuid.UUID, ...]:
+    """The documents of the student's own files filed under one course: the Library items they
+    put there, and the files they attached in their conversations about it."""
+    items = await session.execute(
+        select(_LIBRARY_ITEMS.c.id, _LIBRARY_ITEMS.c.bookmarked_document_id).where(
+            _LIBRARY_ITEMS.c.user_id == user_id,
+            _LIBRARY_ITEMS.c.course_ids.any(course_id),
+            _LIBRARY_ITEMS.c.deleted_at.is_(None),
+        )
+    )
+    attached = await session.scalars(
+        select(_ATTACHMENTS.c.id)
+        .join(_CARRIED, _CARRIED.c.attachment_id == _ATTACHMENTS.c.id)
+        .join(_MESSAGES, _MESSAGES.c.id == _CARRIED.c.message_id)
+        .join(_THREADS, _THREADS.c.id == _MESSAGES.c.thread_id)
+        .where(
+            _ATTACHMENTS.c.owner_user_id == user_id,
+            _MESSAGES.c.deleted_at.is_(None),
+            _THREADS.c.user_id == user_id,
+            _THREADS.c.course_id == course_id,
+        )
+    )
+    return tuple(
+        dict.fromkeys((*(row.bookmarked_document_id or row.id for row in items), *attached))
+    )
 
 
 def book_library(
@@ -686,6 +749,7 @@ class VisualPageSource:
             user_id=request.user_id,
             reservation_id=request.reservation_id,
             hint=request.hint,
+            about=request.about,
             scope=request.scope,
         )
         return await self._delegate.search(fallback_request)

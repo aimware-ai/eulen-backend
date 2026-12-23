@@ -257,7 +257,7 @@ class DailyActivity(Base, UserScopedMixin):
     from `users.timezone`, and stored — so a student who later changes timezone does not
     retroactively rewrite which days they studied on.
 
-    **A row exists only for a day with a qualifying turn.** A streak is therefore a
+    **A row exists only for a day with a qualifying turn or a card review.** A streak is therefore a
     question about consecutive present rows, and an absent row is an unambiguous "nothing
     substantive happened", which is the honest thing to say.
     """
@@ -278,6 +278,10 @@ class DailyActivity(Base, UserScopedMixin):
     reads; it is what the recap's "what your week looked like" is assembled from (§17.3),
     which is the reason the roll counts rather than merely existing.
     """
+
+    cards_reviewed: Mapped[int] = mapped_column(Integer, nullable=False, server_default=text("0"))
+    """Cards answered in saved reviews on that day (§16.3, founder decision of 2026-12-22). Kept
+    apart from `turns`, so neither writer touches the other's count and the recap can say each."""
 
     timezone: Mapped[str | None] = mapped_column(default=None)
     """The timezone `local_day` was computed in, or null where the account had none.

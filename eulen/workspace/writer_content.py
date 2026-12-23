@@ -13,6 +13,18 @@ runs — plain text, or text carrying an inline citation — because that is the
 formatting and attribution both have to live at once: a sentence can be half-bold and
 half-cited, and a run is the unit that is either.
 
+**A table, a formula and a piece of code are blocks of their own.** They are what a methods
+section, a proof and a lab report are made of, and flattened into a paragraph each stops being
+one: a table becomes a row of bars, and code loses the spacing that is part of what it says. A
+table's cell is a list of runs, as a list item is, so it can be cited; a formula is the TeX it
+was written as, on its own line (`MathBlock`) or within a sentence (`Run.math`).
+
+**A citation of a reference and the bibliography are written text that remember their sources.** A
+run that cites one of the person's references names it (`Run.reference`), and so does each entry of
+a `BibliographyBlock`, so changing the document's style (`DocContent.citation_style`) or a
+reference's details writes them again (`citation_styles`), while every reader of the content that
+wants words, an export among them, has them without looking anything up.
+
 **A `sheet` is a sparse cell map**, addressed by the `A1`-style reference every export
 format and every student already reads. Sparse because a spreadsheet's whole point is that
 most cells are empty, and a dense grid would make a ten-row table cost the same as a
@@ -29,7 +41,7 @@ import math
 import re
 import unicodedata
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Annotated, Any, Final, Literal
 
 from openpyxl.formula import Tokenizer
@@ -38,6 +50,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from eulen.services import diagrams
 from eulen.services.xml_text import xml_safe
+from eulen.workspace.citation_styles import MAX_REFERENCES, CitationStyle
 from eulen.workspace.models import EditorKind
 
 MAX_CITATION_QUOTE: Final = 2_000
@@ -46,6 +59,11 @@ MAX_PARAGRAPH_RUNS: Final = 200
 MAX_LIST_ITEMS: Final = 200
 MAX_DOC_BLOCKS: Final = 2_000
 MAX_RUN_TEXT: Final = 20_000
+MAX_TABLE_ROWS: Final = 200
+MAX_TABLE_COLUMNS: Final = 20
+MAX_CODE_TEXT: Final = 20_000
+MAX_CODE_LANGUAGE: Final = 40
+MAX_FORMULA: Final = 2_000
 """The structural bounds, named so a producer can satisfy them rather than be refused.
 
 `export/message_content.py` builds these blocks from a report the model wrote, and a report
@@ -112,6 +130,10 @@ class Run(BaseModel):
     reaches the PDF as an `<a href>` and a DOCX as an external relationship, and a
     `javascript:` or `data:` target there is a payload rather than a link. A dropped link
     keeps its text: the words are the document, the address is the decoration."""
+    math: bool = False
+    """Whether `text` is a formula's TeX, without delimiters, rather than words."""
+    reference: uuid.UUID | None = None
+    """The Library item `text` cites, in the document's citation style, or null."""
 
 
 class HeadingBlock(BaseModel):
@@ -167,8 +189,81 @@ class DiagramBlock(BaseModel):
     spec: str = Field(max_length=DIAGRAM_SPEC_CHARACTERS)
 
 
+Row = Annotated[tuple[tuple[Run, ...], ...], Field(min_length=1, max_length=MAX_TABLE_COLUMNS)]
+"""One row of a table: its cells, each a run sequence that may be empty."""
+
+
+def _rectangular(rows: tuple[Row, ...]) -> tuple[Row, ...]:
+    """Every row as wide as the first, and no cell past a paragraph's own bound."""
+    if any(len(row) != len(rows[0]) for row in rows):
+        raise ValueError("every row of a table has the same number of cells")
+    if any(len(cell) > MAX_PARAGRAPH_RUNS for row in rows for cell in row):
+        raise ValueError(f"a table cell holds at most {MAX_PARAGRAPH_RUNS} runs")
+    return rows
+
+
+class TableBlock(BaseModel):
+    """A table: rows of cells, all the same width. The first row is the header where `header`."""
+
+    model_config = ConfigDict(frozen=True)
+
+    type: Literal["table"] = "table"
+    header: bool = True
+    rows: Annotated[
+        tuple[Row, ...],
+        Field(min_length=1, max_length=MAX_TABLE_ROWS),
+        AfterValidator(_rectangular),
+    ]
+
+
+class CodeBlock(BaseModel):
+    """Code, or any text whose line breaks and spacing are part of it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    type: Literal["code"] = "code"
+    language: str | None = Field(default=None, max_length=MAX_CODE_LANGUAGE)
+    text: str = Field(max_length=MAX_CODE_TEXT)
+
+
+class MathBlock(BaseModel):
+    """A formula on its own line, as TeX without delimiters."""
+
+    model_config = ConfigDict(frozen=True)
+
+    type: Literal["math"] = "math"
+    tex: str = Field(max_length=MAX_FORMULA)
+
+
+class BibliographyEntry(BaseModel):
+    """One reference as the document's citation style writes it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    reference: uuid.UUID
+    runs: tuple[Run, ...] = Field(min_length=1, max_length=MAX_PARAGRAPH_RUNS)
+    listed: bool = False
+    """Whether the person listed it themselves, so that it stays when nothing cites it."""
+
+
+class BibliographyBlock(BaseModel):
+    """The document's list of references."""
+
+    model_config = ConfigDict(frozen=True)
+
+    type: Literal["bibliography"] = "bibliography"
+    entries: tuple[BibliographyEntry, ...] = Field(default=(), max_length=MAX_REFERENCES)
+
+
 Block = Annotated[
-    HeadingBlock | ParagraphBlock | ListBlock | DiagramBlock,
+    HeadingBlock
+    | ParagraphBlock
+    | ListBlock
+    | DiagramBlock
+    | TableBlock
+    | CodeBlock
+    | MathBlock
+    | BibliographyBlock,
     Field(discriminator="type"),
 ]
 
@@ -179,6 +274,8 @@ class DocContent(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     blocks: tuple[Block, ...] = Field(max_length=MAX_DOC_BLOCKS)
+    citation_style: CitationStyle | None = None
+    """The style its references are written in, or null where it cites none."""
 
 
 class SheetCell(BaseModel):
@@ -769,8 +866,8 @@ def diagram_blocks(content: BaseModel) -> dict[int, DiagramBlock]:
 
 
 def run_groups(content: DocContent) -> tuple[tuple[Run, ...], ...]:
-    """Every run sequence that can carry a citation: each paragraph's runs and each list
-    item's, in block order.
+    """Every run sequence that can carry a citation: each paragraph's runs, each list item's and
+    each table cell's, in block order.
 
     The one reading of "where can a citation live". Verification (`citations_in`) and the
     exporters' numbering (`export/references.py`) share it, because they once disagreed: a
@@ -783,11 +880,13 @@ def run_groups(content: DocContent) -> tuple[tuple[Run, ...], ...]:
             groups.append(block.runs)
         elif isinstance(block, ListBlock):
             groups.extend(block.items)
+        elif isinstance(block, TableBlock):
+            groups.extend(cell for row in block.rows for cell in row)
     return tuple(groups)
 
 
 def citations_in(content: DocContent) -> tuple[Citation, ...]:
-    """Every citation a `doc`'s content carries, in block order — paragraphs and list items.
+    """Every citation a `doc`'s content carries, in block order (`run_groups`).
 
     What `writer.py` verifies against the corpus before a revision is accepted — the same
     role `eulen/knowledge/citations.extract` plays for a chat answer, applied to content
@@ -795,7 +894,7 @@ def citations_in(content: DocContent) -> tuple[Citation, ...]:
 
     **Every block that can carry a citation, not only a paragraph.** A list item is a run
     sequence like a paragraph's, and the export numbers its citations (`export/references.py`
-    reads the same two block kinds). Reading only paragraphs here left a fabricated citation
+    reads the same block kinds). Reading only paragraphs here left a fabricated citation
     in a bullet unverified while the export still printed it — the one gap §10.12's check
     exists to close.
     """
@@ -804,12 +903,38 @@ def citations_in(content: DocContent) -> tuple[Citation, ...]:
     )
 
 
+def references_in(content: DocContent) -> frozenset[uuid.UUID]:
+    """Every reference a `doc` cites or lists."""
+    cited = {run.reference for runs in run_groups(content) for run in runs if run.reference}
+    listed = {
+        entry.reference
+        for block in content.blocks
+        if isinstance(block, BibliographyBlock)
+        for entry in block.entries
+    }
+    return frozenset(cited | listed)
+
+
+def words_of(runs: Iterable[Run]) -> str:
+    """The words of `runs`, without their formulas: what a direction is read from, since a
+    formula's TeX is Latin letters in every language."""
+    return "".join(run.text for run in runs if not run.math)
+
+
+def table_text(table: TableBlock) -> str:
+    """A table's words: one line per row, its cells set apart by a tab."""
+    return "\n".join(
+        "\t".join("".join(run.text for run in cell) for cell in row) for row in table.rows
+    )
+
+
 def plain_text(content: DocContent) -> str:
     """A `doc`'s content, flattened to plain text — what a diagram-free, citation-free
     export or a search index reads.
 
     Blank lines between blocks rather than a single joined string, so a heading does not
-    run into the paragraph after it once the structure is gone.
+    run into the paragraph after it once the structure is gone. A table keeps one line per row,
+    its cells set apart by a tab.
     """
     lines: list[str] = []
     for block in content.blocks:
@@ -819,6 +944,14 @@ def plain_text(content: DocContent) -> str:
             lines.append("".join(run.text for run in block.runs))
         elif isinstance(block, ListBlock):
             lines.extend("".join(run.text for run in item) for item in block.items)
+        elif isinstance(block, TableBlock):
+            lines.append(table_text(block))
+        elif isinstance(block, CodeBlock):
+            lines.append(block.text)
+        elif isinstance(block, MathBlock):
+            lines.append(block.tex)
+        elif isinstance(block, BibliographyBlock):
+            lines.extend("".join(run.text for run in entry.runs) for entry in block.entries)
         elif isinstance(block, DiagramBlock):
             continue
     return "\n\n".join(lines)
@@ -1053,6 +1186,14 @@ def _block_line(index: int, block: Block) -> str:
         return f"{index}: paragraph, {len(block.runs)} runs"
     if isinstance(block, ListBlock):
         return f"{index}: {block.type}, {len(block.items)} items"
+    if isinstance(block, TableBlock):
+        return f"{index}: table, {len(block.rows)} rows by {len(block.rows[0])} columns"
+    if isinstance(block, CodeBlock):
+        return f"{index}: code, {len(block.text)} characters"
+    if isinstance(block, MathBlock):
+        return f"{index}: math {block.tex[:80]!r}"
+    if isinstance(block, BibliographyBlock):
+        return f"{index}: bibliography, {len(block.entries)} entries"
     return f"{index}: diagram({block.format}), {len(block.spec)} characters"
 
 
@@ -1153,19 +1294,27 @@ __all__ = [
     "EXCEL_MAX_SHEET_NAME",
     "MAX_CELLS_PER_TAB",
     "MAX_CITATION_QUOTE",
+    "MAX_CODE_LANGUAGE",
+    "MAX_CODE_TEXT",
     "MAX_CSV_CELLS",
     "MAX_DOC_BLOCKS",
+    "MAX_FORMULA",
     "MAX_HEADING_TEXT",
     "MAX_LIST_ITEMS",
     "MAX_PARAGRAPH_RUNS",
     "MAX_RUN_TEXT",
+    "MAX_TABLE_COLUMNS",
+    "MAX_TABLE_ROWS",
     "OUTLINE_LIMIT",
     "REGION_LIMIT",
     "TARGET_MODEL",
+    "BibliographyBlock",
+    "BibliographyEntry",
     "Block",
     "BlockRegion",
     "BlockTarget",
     "Citation",
+    "CodeBlock",
     "ContentTooLargeError",
     "ContentValidationError",
     "DiagramBlock",
@@ -1173,7 +1322,9 @@ __all__ = [
     "EditTarget",
     "HeadingBlock",
     "ListBlock",
+    "MathBlock",
     "ParagraphBlock",
+    "Row",
     "Run",
     "RunLink",
     "SheetCell",
@@ -1185,6 +1336,7 @@ __all__ = [
     "SlideRegion",
     "SlideTarget",
     "SlidesContent",
+    "TableBlock",
     "TargetMismatchError",
     "check_sheet",
     "check_target",
@@ -1201,6 +1353,7 @@ __all__ = [
     "outline",
     "plain_text",
     "plain_text_of",
+    "references_in",
     "region_schema",
     "region_source",
     "run_groups",
@@ -1208,7 +1361,9 @@ __all__ = [
     "sheet_range_cells",
     "size_of",
     "tab_key",
+    "table_text",
     "unchanged_tabs",
     "validate",
     "validate_formula",
+    "words_of",
 ]

@@ -194,7 +194,9 @@ def language_from_accept(header: str | None) -> Language:
     """Best-effort language for a caller with no account yet.
 
     Used only where there is no `users.preferred_language` to read — an unauthenticated
-    rejection, or a request whose account this backend has just declined to create.
+    rejection, a request whose account this backend has just declined to create, or the request
+    that creates one whose sign-up named no language (an OAuth sign-up,
+    `dependencies._provision`).
     Quality values are deliberately not parsed: the choice is between two languages, and
     the first `ar` tag anywhere in the header is a better signal than a weighting
     algorithm nobody can verify against a real browser's output.
@@ -960,6 +962,10 @@ EXPORT_NEUTRAL_TITLE: Final = LocalisedText(en="Eulen export", ar="تصدير م
 where its thread has no title of its own: the question is that student's alone (§12.3, §13.2),
 so the export names the work neutrally, in the exporter's language (§22.1). The product name is
 kept as it is."""
+
+SAVED_ANSWER_TITLE: Final = LocalisedText(en="Saved answer", ar="إجابة محفوظة")
+"""The title of a Writer document made from a chat answer that has no heading of its own, in a
+conversation that has no title (§16.2)."""
 
 EXPORT_SOURCE_REMOVED: Final = LocalisedText(
     en="source removed",

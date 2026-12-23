@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 
 from eulen.accounts.copy import LocalisedText
+from eulen.accounts.errors import ApiError, ErrorCode
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.models import Language
 from eulen.accounts.pricing import holds
@@ -38,9 +39,64 @@ CITATION_STYLES = {"apa", "mla", "chicago", "turabian", "ieee", "harvard"}
 # ------------------------------------------------------------------------- the library ---
 
 
-def test_the_library_is_the_six_citation_styles_the_founder_chose() -> None:
-    assert {skill.id for skill in LIBRARY} == CITATION_STYLES
-    assert {skill.category for skill in LIBRARY} == {SkillCategory.CITATION_STYLE}
+def test_the_library_is_the_six_citation_styles_and_teach_back() -> None:
+    by_category = {
+        category.id: {skill.id for skill in skills.members(category.id)}
+        for category in skills.CATEGORIES
+    }
+    assert by_category == {
+        SkillCategory.CITATION_STYLE: CITATION_STYLES,
+        SkillCategory.STUDY_METHOD: {"teach-back"},
+    }
+
+
+def test_a_study_method_is_offered_in_a_conversation_and_nowhere_else() -> None:
+    """Teaching back takes turns, and a report, a draft or a card set takes none: the other work's
+    menu, its longest instruction and what it may load are all without it."""
+    teach_back = skills.get("teach-back")
+
+    assert "teach-back" in skills.CHAT_MENU
+    assert "teach-back" not in skills.MENU
+    assert "teach-back" in skills.selection_clause(chat=True)
+    assert "teach-back" not in skills.selection_clause()
+    assert teach_back in skills.worst_case((), chat=True)
+    assert teach_back not in skills.worst_case(())
+    assert skills.automatic(["teach-back"], chat=True) == (teach_back,)
+    assert skills.automatic(["teach-back"]) == ()
+    assert skills.load((), "teach-back").status is skills.LoadStatus.UNKNOWN
+    assert skills.checked(["teach-back"], chat=True) == (teach_back,)
+    with pytest.raises(ApiError) as refused:
+        skills.checked(["apa", "teach-back"])
+    assert refused.value.code is ErrorCode.UNKNOWN_SKILL
+    assert refused.value.details == {"skills": ["teach-back"]}
+
+
+def test_a_citation_style_and_a_study_method_apply_to_one_answer_together() -> None:
+    both = skills.checked(["teach-back", "apa"], chat=True)
+
+    assert skills.identifiers(both) == ["apa", "teach-back"]
+    assert not skills.selectable(both, chat=True)
+    assert skills.selectable(both[:1], chat=True)
+    assert not skills.selectable(both[:1])
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Let me teach it back to you",
+        "Can we use the Feynman technique on entropy?",
+        "check my explanation of osmosis",
+        "سأشرح لك قانون نيوتن الثاني",
+        "راجع شرحي للتناضح",
+    ],
+)
+def test_asking_to_explain_it_oneself_offers_teach_back(text: str) -> None:
+    assert skills.identifiers(skills.match(text)) == ["teach-back"]
+
+
+@pytest.mark.parametrize("text", ["Explain entropy to me", "اشرح لي الإنتروبيا", "teach me APIs"])
+def test_asking_for_an_explanation_does_not(text: str) -> None:
+    assert skills.match(text) == ()
 
 
 def test_every_skill_is_named_and_described_in_both_languages_within_the_bound() -> None:
@@ -66,7 +122,7 @@ def test_every_identifier_is_a_slash_command_a_client_can_offer() -> None:
 def test_every_body_keeps_the_passage_marker_and_never_invents_a_detail() -> None:
     """A style must never displace §10.12's `"quote" [n]`, and must never fill in an author or a
     date the material does not give."""
-    for skill in LIBRARY:
+    for skill in skills.members(SkillCategory.CITATION_STYLE):
         assert skills._SOURCE_RULES in skill.body, skill.id
         assert len(skill.body) <= skills.BODY_MAX_CHARACTERS
     assert "never invent a bibliographic detail" in skills._SOURCE_RULES
@@ -229,10 +285,11 @@ def test_the_worst_case_is_the_longest_body_of_every_free_category() -> None:
     longest = max(LIBRARY, key=lambda skill: count_text(skill.body))
 
     assert skills.worst_case(()) == (longest,)
+    assert skills.worst_case((), chat=True) == (longest, skills.get("teach-back"))
 
 
 def test_the_worst_case_keeps_the_students_choice_even_when_it_is_shorter() -> None:
-    shortest = min(LIBRARY, key=lambda skill: count_text(skill.body))
+    shortest = min(skills.WORK_SKILLS, key=lambda skill: count_text(skill.body))
 
     assert skills.worst_case((shortest,)) == (shortest,)
 
@@ -242,8 +299,10 @@ def test_the_worst_case_keeps_the_students_choice_even_when_it_is_shorter() -> N
 
 def test_the_menu_offers_every_skill_once_by_identifier() -> None:
     for skill in LIBRARY:
+        assert skills.CHAT_MENU.count(f"- {skill.id} — ") == 1
+    for skill in skills.WORK_SKILLS:
         assert skills.MENU.count(f"- {skill.id} — ") == 1
-    assert re.fullmatch(r"[0-9a-f]{16}", skills.MENU_DIGEST)
+    assert re.fullmatch(r"[0-9a-f]{16}", skills.CHAT_MENU_DIGEST)
 
 
 def test_the_clause_names_the_previous_answers_skills_only_when_it_had_some() -> None:
@@ -373,7 +432,7 @@ def test_a_chat_turns_hold_carries_exactly_the_librarys_worst_case() -> None:
     """The kernel cannot read the library above it, so it states the figure a chat turn's hold
     adds (`TURN_SKILL_TOKENS`). Held equal here: a skill whose text moves the worst case fails
     until the hold follows it."""
-    assert holds.TURN_SKILL_TOKENS == skills.WORST_CASE_TOKENS
+    assert holds.TURN_SKILL_TOKENS == skills.CHAT_WORST_CASE_TOKENS
 
 
 def test_combining_keeps_the_students_choice_and_fills_free_categories() -> None:
@@ -406,7 +465,7 @@ def test_a_free_category_makes_a_selection_and_holds_the_most_it_could_add() -> 
 
 
 def test_a_full_choice_makes_no_selection_and_holds_exactly_what_was_chosen() -> None:
-    shortest = min(LIBRARY, key=lambda skill: len(skill.body))
+    shortest = min(skills.WORK_SKILLS, key=lambda skill: len(skill.body))
 
     selection = _selection((shortest,))
 

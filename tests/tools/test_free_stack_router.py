@@ -102,7 +102,7 @@ def test_the_call_carries_region_a_the_appended_instruction_and_the_router_purpo
         assert routing.ROUTING_INSTRUCTION in trailing
         assert routing.ESCALATION_CLAUSE in trailing
         # The skill choice rides last (§15.5), as on every turn the router classifies.
-        assert trailing.endswith(f"{skills.MENU}\n\n{skills.selection_clause()}")
+        assert trailing.endswith(f"{skills.CHAT_MENU}\n\n{skills.selection_clause(chat=True)}")
         assert "response_format" in body
     assert set(supplied.purposes()) == {"router"}
 

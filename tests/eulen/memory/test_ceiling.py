@@ -26,7 +26,7 @@ import pytest
 from pydantic import ValidationError
 from sqlalchemy import select
 
-from eulen.accounts.models import Major, User
+from eulen.accounts.models import Major, University, User
 from eulen.data.engine import Database
 from eulen.memory import lifecycle, service
 from eulen.memory.models import (
@@ -196,10 +196,12 @@ async def test_facts_set_aside_by_a_move_still_count(
             Major(match_key="left", canonical_name_en="Left"),
             Major(match_key="current", canonical_name_en="Current"),
         )
-        session.add_all([left, current])
+        university = University(match_key="here", canonical_name_en="Here")
+        session.add_all([left, current, university])
         await session.flush()
         user = await session.get(User, student)
         assert user is not None
+        user.university_id = university.id
         user.major_id = current.id
         left_id = left.id
 

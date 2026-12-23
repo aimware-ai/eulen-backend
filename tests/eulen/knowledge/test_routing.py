@@ -181,44 +181,11 @@ def test_every_field_has_a_default() -> None:
     decision = RoutingDecision.model_validate({})
 
     assert decision.needs_retrieval
-    assert not decision.is_course_specific
 
 
 def test_a_score_outside_the_range_is_refused() -> None:
     with pytest.raises(ValueError):
         RoutingDecision.model_validate({"deep_research_score": 1.4})
-
-
-# ------------------------------------------------------------- the onboarding nudge ---
-
-
-@pytest.mark.parametrize(
-    ("course_specific", "university", "major", "expected"),
-    [
-        (True, None, None, True),
-        (True, "University of Jordan", None, True),
-        (True, None, "Biology", True),
-        (True, "University of Jordan", "Biology", False),
-        (False, None, None, False),
-    ],
-)
-def test_the_nudge_fires_only_where_it_is_actionable(
-    course_specific: bool, university: str | None, major: str | None, expected: bool
-) -> None:
-    """§10.2 names `is_course_specific` the single fact that lets a client decide whether to
-    resurface §5.4's onboarding nudge — and both halves are required.
-
-    A student asking a general question is not who the nudge is for; a student who already
-    said where they study has nothing to be asked. Emitting it without either condition
-    would turn an optional, non-blocking profile (§4.6.2) into a recurring prompt.
-    """
-    from eulen.chat.turn import nudge_applies
-    from eulen.inference.context import Profile
-
-    decision = RoutingDecision(is_course_specific=course_specific)
-    profile = Profile(university=university, major=major)
-
-    assert nudge_applies(decision, profile) is expected
 
 
 # --------------------------------------------------------------------- the cache ---
@@ -412,15 +379,15 @@ def test_the_instruction_offers_every_skill_after_what_retrieval_needs() -> None
     """The turn picks its skills on the call it already makes (§15.6, §32.112)."""
     asked = routing.instruction(REGISTERED, escalation=False)
 
-    assert asked.index(routing.ROUTING_INSTRUCTION) < asked.index(skills.MENU)
-    assert asked.endswith(skills.selection_clause())
+    assert asked.index(routing.ROUTING_INSTRUCTION) < asked.index(skills.CHAT_MENU)
+    assert asked.endswith(skills.selection_clause(chat=True))
     assert routing.SKILL_LEAD in asked
 
 
 def test_the_previous_answers_skills_are_named_in_the_instruction_and_the_key() -> None:
     apa = (skills.get("apa"),)
 
-    assert skills.selection_clause(apa) in routing.instruction(
+    assert skills.selection_clause(apa, chat=True) in routing.instruction(
         REGISTERED, escalation=False, previous=apa
     )
     assert routing.cache_key("t", "more", registered=frozenset(REGISTERED)) != routing.cache_key(
@@ -465,8 +432,8 @@ async def test_a_classifier_that_is_down_picks_no_skill() -> None:
 
 # ------------------------------------------- a turn whose student chose every category ---
 
-EVERY_CATEGORY = (skills.get("apa"),)
-"""A choice that leaves nothing to pick: the library has one category."""
+EVERY_CATEGORY = (skills.get("apa"), skills.get("teach-back"))
+"""A choice that leaves nothing to pick: one skill of each category."""
 
 
 async def _classified(
@@ -485,7 +452,7 @@ async def _classified(
 
 
 def test_the_choice_used_here_fills_every_category() -> None:
-    assert not skills.selectable(EVERY_CATEGORY)
+    assert not skills.selectable(EVERY_CATEGORY, chat=True)
 
 
 def test_the_skill_choice_is_left_out_of_an_instruction_that_does_not_ask_for_it() -> None:
@@ -521,7 +488,7 @@ async def test_a_turn_with_a_free_category_is_still_sent_the_menu() -> None:
     await _classified(_router(_Cache()), turn, chosen=())
 
     (request,) = turn.requests
-    assert skills.MENU in request.messages[-1].content
+    assert skills.CHAT_MENU in request.messages[-1].content
     assert "previous answer followed harvard" in request.messages[-1].content
 
 
@@ -561,7 +528,7 @@ async def test_a_resend_with_the_same_choice_is_still_a_cache_hit() -> None:
     await _classified(router, _Turn(RoutingDecision()), chosen=EVERY_CATEGORY)
     resent = _Turn(RoutingDecision())
 
-    await _classified(router, resent, chosen=(skills.get("mla"),))
+    await _classified(router, resent, chosen=(skills.get("mla"), skills.get("teach-back")))
 
     assert resent.calls == 0
 

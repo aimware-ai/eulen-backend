@@ -1,8 +1,8 @@
 """§17's background work: the streak roll, the weekly recap, and the schedules behind them.
 
-**Two jobs, on two of §24.1's classes, because they have opposite shapes.**
-`record_activity` is post-turn work measured in milliseconds that must not block a
-response (§24.1's post-turn class). `generate_weekly_recaps` is a scheduled sweep that
+**Three jobs, on two of §24.1's classes, because they have opposite shapes.**
+`record_activity` and `record_card_review` are work measured in milliseconds that must not
+block a response (§24.1's post-turn class). `generate_weekly_recaps` is a scheduled sweep that
 makes one model call per eligible student (§24.4's scheduled class, dispatched from the
 one due-work table §32.8 gives the system).
 
@@ -133,6 +133,9 @@ class RetentionJobs:
     turn, so it runs through `MeteredInference.platform` — reaching §25.2's per-call stream
     with a `purpose` and no student, and moving no bucket."""
 
+    cards: streaks.ReviewedCards
+    """`workspace`'s count of cards reviewed (`workspace.cards.ReviewedCards`), for the streak."""
+
     page_budget: timedelta = RECAP_PAGE_BUDGET
     """How long one sweep page may spend before handing on (`RECAP_PAGE_BUDGET`). Set by the
     worker from its job ceiling (`page_budget`), so a page always hands on before its job is
@@ -196,7 +199,34 @@ async def record_activity(ctx: dict[str, Any], generation_id: str) -> str:
         if rolled is None:  # pragma: no cover — the generation above is complete
             return "not_qualifying"
         streak = await streaks.current(session, user_id, at=at, timezone_name=timezone_name)
+    return await _told(jobs, user_id, streak)
 
+
+async def record_card_review(ctx: dict[str, Any], user_id: str, reviewed_at: str) -> str:
+    """Roll the student's day forward after a card review was saved (§17.2, §32.135).
+
+    Keyed on the student and the review's own instant, not on an attempt, because one saved review
+    across several sets is one attempt per set. A retry, or a client repeating its request, counts
+    the same day again and finds the same number. A milestone is told as `record_activity` tells it.
+    """
+    jobs = _jobs(ctx)
+    at = datetime.fromisoformat(reviewed_at)
+    async with jobs.database.session() as session:
+        user = await session.get(User, uuid.UUID(user_id))
+        if user is None or user.deleted_at is not None:
+            return "missing"
+        rolled = await streaks.record_reviews(
+            session, user.id, jobs.cards, at=at, timezone_name=user.timezone
+        )
+        if rolled is None:
+            return "not_qualifying"
+        streak = await streaks.current(session, user.id, at=at, timezone_name=user.timezone)
+        identifier = user.id
+    return await _told(jobs, identifier, streak)
+
+
+async def _told(jobs: RetentionJobs, user_id: uuid.UUID, streak: streaks.Streak) -> str:
+    """Raise the milestone `streak` just reached, if any, once (`record_activity`)."""
     milestone = streaks.milestone_reached(streak)
     if milestone is None or streak.started_on is None:
         return "rolled"
@@ -542,6 +572,9 @@ async def _generate_one(
         if not entitlements.weekly_recap:
             return False
 
+        # The summary is phrased in the account's language, and the week's courses are named in
+        # it too, so the paragraph and the facts it was phrased from read alike (§22.1).
+        language: Language = user.preferred_language
         facts = await recaps.collect(
             session,
             user_id,
@@ -550,8 +583,8 @@ async def _generate_one(
             # §17.3: task results are Max only, because Plus and Pro have no agent tasks
             # to report on. Read from the resolver, never re-derived here.
             include_tasks=entitlements.agent_tasks,
+            language=language,
         )
-        language: Language = user.preferred_language
         session.expunge_all()
 
     if facts is None:
@@ -654,4 +687,5 @@ __all__ = [
     "generate_weekly_recaps",
     "page_budget",
     "record_activity",
+    "record_card_review",
 ]

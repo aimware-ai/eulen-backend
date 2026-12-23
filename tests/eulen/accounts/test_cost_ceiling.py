@@ -24,6 +24,7 @@ from eulen.accounts.credits import (
     Refusal,
     refusal_error,
 )
+from eulen.accounts.entitlements import capacities_for
 from eulen.accounts.metering import (
     ACTION_POOL,
     AbsorbedCause,
@@ -126,6 +127,52 @@ async def test_an_action_that_would_cross_the_ceiling_is_refused(
         "needed_credits": "6",
     }
     assert error.copy is COST_CEILING_REACHED_WITH_OVERAGE
+
+
+async def message_refusal(
+    metering: CreditService, database: Database, subscription: Subscription, now: datetime
+) -> Admission | None:
+    async with database.session() as session:
+        return await metering.message_refusal(session, subscription, level="low", now=now)
+
+
+async def test_a_message_is_said_to_be_refused_exactly_where_sending_it_would_be(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    """What the composer says before the student writes is `reserve`'s own answer (§18.8), and
+    asking it holds nothing."""
+    now = datetime.now(UTC)
+    subscription = plan(student, Tier.PLUS)
+    assert await message_refusal(metering, database, subscription, now) is None
+    await spent(database, student, cap(metering, Tier.PLUS, now), at=now)
+
+    told = await message_refusal(metering, database, subscription, now)
+    sent = await metering.reserve(
+        subscription, action=Action.REASONING_MESSAGE, now=now, reasoning_level="low"
+    )
+
+    assert told is not None
+    assert told.refusal is sent.refusal is Refusal.COST_CEILING
+    assert told.reset_at == sent.reset_at
+    assert told.waits_for_reset is False
+
+
+async def test_an_empty_window_is_said_before_the_message_with_when_it_refills(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    now = datetime.now(UTC)
+    subscription = plan(student, Tier.PLUS)
+    window = capacities_for(metering.settings, Tier.PLUS, Pool.GENERAL).five_hour
+    held = await reserve(metering, subscription, now, str(window))
+    assert held.refusal is None
+
+    told = await message_refusal(metering, database, subscription, now)
+
+    assert told is not None
+    assert told.refusal is Refusal.WINDOW_EXHAUSTED
+    assert told.reset_at is not None
+    assert told.reset_at > now
+    assert told.waits_for_reset is True
 
 
 async def test_a_failure_eulen_absorbed_counts_against_the_ceiling(

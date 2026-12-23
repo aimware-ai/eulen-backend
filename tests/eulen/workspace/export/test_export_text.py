@@ -93,6 +93,7 @@ def test_a_docx_export_keeps_a_document_whose_text_carries_an_illegal_character(
         language=Language.EN,
         sources={},
         diagrams={},
+        formulas={},
     )
 
     reopened = DocxDocument(io.BytesIO(data))
@@ -145,6 +146,7 @@ def test_an_export_does_not_touch_a_character_xml_permits() -> None:
         language=Language.EN,
         sources={},
         diagrams={},
+        formulas={},
     )
 
     reopened = DocxDocument(io.BytesIO(data))
@@ -171,6 +173,7 @@ def test_arabic_text_survives_the_sanitizer_unchanged() -> None:
         language=Language.AR,
         sources={},
         diagrams={},
+        formulas={},
     )
 
     reopened = DocxDocument(io.BytesIO(data))
@@ -187,6 +190,7 @@ def test_a_character_class_the_rule_keeps_is_kept() -> None:
         language=Language.EN,
         sources={},
         diagrams={},
+        formulas={},
     )
 
     reopened = DocxDocument(io.BytesIO(data))
@@ -210,6 +214,7 @@ def test_the_pdf_html_carries_no_character_the_parser_behind_it_refuses() -> Non
         language=Language.EN,
         sources={},
         diagrams={},
+        formulas={},
     )
 
     for name, character in ILLEGAL_CHARACTERS.items():

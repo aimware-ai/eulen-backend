@@ -66,6 +66,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import FailureCause
+from eulen.accounts.models import COURSE_LINKED
 from eulen.data.base import Base, UnknownEnumValue, UserScopedMixin, native_enum, read_tolerant_enum
 
 
@@ -130,6 +131,14 @@ class Thread(Base, UserScopedMixin):
     __tablename__ = "threads"
     __table_args__ = (
         ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_threads_user_id_users"),
+        ForeignKeyConstraint(["course_id"], ["courses.id"], name="fk_threads_course_id_courses"),
+        # A course page's listing of one student's threads (`course_id`).
+        Index(
+            "ix_threads_user_id_course_id",
+            "user_id",
+            "course_id",
+            postgresql_where=text(COURSE_LINKED),
+        ),
         # "Mine, by when they were opened" — kept for every reader that still walks a student's
         # threads in that order, and for the application version before 0067 (§30.4).
         Index("ix_threads_user_id_created_at", "user_id", "created_at"),
@@ -151,6 +160,11 @@ class Thread(Base, UserScopedMixin):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
 
     title: Mapped[str | None] = mapped_column(default=None)
+
+    course_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The catalogue course this belongs to (`accounts.models.Course`), or null. Set by the
+    student, from a course's page or a picker; it changes what a course page lists and, for a
+    conversation, what its turns are about. Never anyone else's to read."""
     """What the thread is called, or null until the first turn names it.
 
     Null is a real state rather than a placeholder: a thread exists from its first

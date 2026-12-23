@@ -44,6 +44,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
+from eulen.accounts.models import COURSE_LINKED
 from eulen.chat.agent_reads import CouncilStatus, DeepResearchStatus, DeepResearchStopReason
 from eulen.data.base import Base, UnknownEnumValue, UserScopedMixin, native_enum, read_tolerant_enum
 
@@ -475,6 +476,16 @@ class ScheduledTask(Base, UserScopedMixin):
     __tablename__ = "scheduled_tasks"
     __table_args__ = (
         ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_scheduled_tasks_user_id_users"),
+        ForeignKeyConstraint(
+            ["course_id"], ["courses.id"], name="fk_scheduled_tasks_course_id_courses"
+        ),
+        # A course page's listing of one student's scheduled tasks (`course_id`).
+        Index(
+            "ix_scheduled_tasks_user_id_course_id",
+            "user_id",
+            "course_id",
+            postgresql_where=text(COURSE_LINKED),
+        ),
         UniqueConstraint(
             "user_id", "idempotency_key", name="uq_scheduled_tasks_user_id_idempotency_key"
         ),
@@ -498,6 +509,11 @@ class ScheduledTask(Base, UserScopedMixin):
     task created outside any conversation, never having had one at all."""
 
     kind: Mapped[TaskKind] = mapped_column(native_enum(TaskKind, "task_kind"), nullable=False)
+
+    course_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The catalogue course this belongs to (`accounts.models.Course`), or null. Set by the
+    student, from a course's page or a picker; it changes what a course page lists and, for a
+    conversation, what its turns are about. Never anyone else's to read."""
 
     instruction: Mapped[str] = mapped_column(nullable=False)
     """The standing instruction, in the student's own words."""
@@ -528,15 +544,17 @@ class ScheduledTask(Base, UserScopedMixin):
     prepare_before_minutes: Mapped[int] = mapped_column(
         Integer, server_default=text("1440"), nullable=False
     )
-    """How far ahead of `deadline_at` this task prepares, in minutes (§14.1).
+    """How far ahead of `deadline_at` this task starts preparing, in minutes (§14.1).
 
-    A one-shot `deadline` task's occurrence is `deadline_at - prepare_before_minutes`, not
+    A one-shot `deadline` task's first occurrence is `deadline_at - prepare_before_minutes`, not
     `deadline_at` — the preparation is meant to be read and acted on *before* the date, not
-    on it. `0` prepares at the deadline. Ignored for a recurring task, whose occurrences come
-    from its rule. The subtraction is an absolute offset from an aware instant, so a DST
-    transition between now and the deadline moves nothing.
+    on it. A deadline-prep task runs again at each later rung (`tasks.PREPARATION_RUNGS`), which
+    is computed and never stored. `0` prepares at the deadline. Ignored for a recurring task,
+    whose occurrences come from its rule. The subtraction is an absolute offset from an aware
+    instant, so a DST transition between now and the deadline moves nothing.
 
-    The default is one day, and it is a `server_default` so a task created before this column
+    The column's default is one day — the API's own is its caller's (`schemas.lead_minutes`) —
+    and it is a `server_default` so a task created before this column
     existed carries it too — **its already-scheduled occurrence is left where it was**, since
     moving a pending deadline task could fire it immediately; only occurrences computed after
     the migration apply the lead."""
@@ -561,8 +579,9 @@ class ScheduledTask(Base, UserScopedMixin):
     ephemeral container (§14.3, §32.48)."""
 
     rescheduled_at: Mapped[datetime | None] = mapped_column(default=None)
-    """When the student last changed this task's rule or timezone (`PUT /v1/tasks/{id}`), or
-    null for a task whose rule is the one it was created with.
+    """When the student last changed when this task runs (`PUT /v1/tasks/{id}`) — its rule or
+    timezone, or a one-shot task's deadline or lead — or null for a task whose schedule is the
+    one it was created with.
 
     The instant its recurrence is walked from (`anchor`). A rule's `DTSTART` fills in whatever
     the rule leaves unsaid and is where `COUNT` starts counting (`scheduling._anchor`), so an

@@ -317,6 +317,11 @@ def test_a_question_is_never_cut_and_a_document_is_cut_at_a_word() -> None:
     assert all(token == "word" for token in bounded.removesuffix(" mitosis").split())
 
 
+def test_the_course_a_question_is_about_is_added_to_it() -> None:
+    asked = library._lexical_query(_request(query="past papers", hint="exams", about="CS 101"))
+    assert asked == "past papers exams CS 101"
+
+
 async def test_the_vector_arm_joins_the_lexical_one_when_an_embedding_exists(
     database: Database,
 ) -> None:

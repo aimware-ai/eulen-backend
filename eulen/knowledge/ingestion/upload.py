@@ -502,6 +502,7 @@ class UploadIngestor:
                         # paragraph is not stemmed as Arabic because its title page was.
                         language=text_config.dominant_language(piece.text) or language,
                         carried=piece.carried,
+                        starts_at_seconds=piece.starts_at_seconds,
                     )
                 )
 

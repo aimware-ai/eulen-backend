@@ -30,13 +30,14 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Final
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import func
 
+from eulen.knowledge.models import CorpusDocument
 from eulen.workspace import library
-from eulen.workspace.models import ReadingPosition
+from eulen.workspace.models import LibraryItem, ReadingPosition
 
 CLOCK_SKEW: Final = timedelta(minutes=2)
 """How far ahead of the server a device's clock may run before its `read_at` is not believed:
@@ -70,6 +71,58 @@ async def position(
     """The page the student was last on in this file of theirs, or `NOWHERE`."""
     file = await library.own_file(session, viewer_id, kind, file_id)
     return await _stored(session, viewer_id, file.id)
+
+
+@dataclass(frozen=True, slots=True)
+class CoursePlace:
+    """Where a student can pick up again in one course: a file of theirs, and their page in it."""
+
+    item_id: uuid.UUID
+    title: str
+    page: int
+    page_count: int | None
+    read_at: datetime
+
+
+async def in_course(
+    session: AsyncSession, viewer_id: uuid.UUID, course_id: uuid.UUID
+) -> CoursePlace | None:
+    """The file filed under the course that the student was reading most recently and has not
+    finished, with the page they were on, or `None` (§32.134). One statement.
+
+    Only a file they can open now (`library.openable_upload`). **A file last left on its last page
+    is finished, so it is passed over** for the one read before it: "continue" there would open a
+    page with nothing after it. A file whose page count is not known cannot be called finished and
+    stays."""
+    found = await session.execute(
+        select(
+            LibraryItem.id,
+            LibraryItem.title,
+            LibraryItem.page_count,
+            ReadingPosition.page,
+            ReadingPosition.read_at,
+        )
+        .join(LibraryItem, LibraryItem.id == ReadingPosition.document_id)
+        .join(CorpusDocument, CorpusDocument.id == LibraryItem.id)
+        .where(
+            ReadingPosition.user_id == viewer_id,
+            LibraryItem.course_ids.contains([course_id]),
+            or_(LibraryItem.page_count.is_(None), ReadingPosition.page < LibraryItem.page_count),
+            *library.openable_upload(viewer_id),
+        )
+        .order_by(ReadingPosition.read_at.desc(), LibraryItem.id)
+        .limit(1)
+    )
+    row = found.first()
+    if row is None:
+        return None
+    return CoursePlace(
+        item_id=row.id,
+        title=row.title,
+        page=row.page,
+        page_count=row.page_count,
+        read_at=row.read_at,
+    )
 
 
 async def record(
@@ -108,4 +161,12 @@ async def record(
     return await _stored(session, viewer_id, file.id)
 
 
-__all__ = ["CLOCK_SKEW", "NOWHERE", "Position", "position", "record"]
+__all__ = [
+    "CLOCK_SKEW",
+    "NOWHERE",
+    "CoursePlace",
+    "Position",
+    "in_course",
+    "position",
+    "record",
+]

@@ -27,10 +27,11 @@ from zoneinfo import ZoneInfo
 import httpx2
 import pytest
 from fastapi import FastAPI, status
-from sqlalchemy import event, func, select
+from sqlalchemy import event, func, select, update
 
 from eulen.accounts.ledger import ComputePurpose, ModelCall
 from eulen.accounts.metering import Action, CreditLedgerEntry, LedgerStatus
+from eulen.accounts.models import Role
 from eulen.chat.attachments import Attachment, IngestStatus
 from eulen.chat.models import Message, MessageCitation, MessageRole, Thread
 from eulen.data.objects import StoragePrefix, content_addressed_key
@@ -46,7 +47,7 @@ from eulen.workspace.models import (
     ReadingPosition,
 )
 from eulen.workspace.runtime import STATE_ATTRIBUTE, WorkspaceRuntime
-from tests.conftest import StubIdentityProvider, bearer
+from tests.conftest import StubIdentityProvider, bearer, become, catalogue_course
 from tests.eulen.agent.conftest import signed_in_fresh
 
 TOKEN = "reader-student"
@@ -1039,3 +1040,101 @@ async def test_the_routes_need_a_principal(api: httpx2.AsyncClient) -> None:
     ):
         response = await api.request(method, path, json={})
         assert response.status_code == status.HTTP_401_UNAUTHORIZED, (method, path)
+
+
+# ------------------------------------------------------------- the place in a course ---
+
+
+async def _filed(
+    api: httpx2.AsyncClient,
+    workspace: WorkspaceRuntime,
+    owner: uuid.UUID,
+    course: uuid.UUID | None,
+    *,
+    page: int,
+    read_at: datetime,
+    page_count: int | None = 12,
+    token: str = TOKEN,
+) -> uuid.UUID:
+    """An upload filed under `course`, last read at `page`."""
+    item = await _upload(workspace, owner, page_count=page_count)
+    async with workspace.database.session() as session:
+        await session.execute(
+            update(LibraryItem)
+            .where(LibraryItem.id == item)
+            .values(course_ids=[] if course is None else [course])
+        )
+    await _put(api, _position_path("library_item", item), page, read_at, token=token)
+    return item
+
+
+async def _course_place(
+    api: httpx2.AsyncClient, course: uuid.UUID, *, token: str = TOKEN
+) -> httpx2.Response:
+    return await api.get(f"/v1/courses/{course}/reading-position", headers=bearer(token))
+
+
+async def test_a_courses_place_is_the_unfinished_file_read_last(
+    api: httpx2.AsyncClient, workspace: WorkspaceRuntime, student: uuid.UUID
+) -> None:
+    """Latest first within the course; a file left on its last page is finished and passed over;
+    a file filed elsewhere, or nowhere, is not the course's."""
+    course = await catalogue_course(workspace.database)
+    other = await catalogue_course(workspace.database, name_en="Optics", code="OPT 1")
+    now = datetime.now(UTC)
+    assert (await _course_place(api, course)).json() == {"position": None}
+
+    await _filed(api, workspace, student, course, page=2, read_at=now - timedelta(days=3))
+    latest = await _filed(api, workspace, student, course, page=5, read_at=now - timedelta(days=2))
+    await _filed(api, workspace, student, course, page=12, read_at=now - timedelta(days=1))
+    await _filed(api, workspace, student, other, page=3, read_at=now)
+    await _filed(api, workspace, student, None, page=4, read_at=now)
+
+    found = await _course_place(api, course)
+
+    assert found.status_code == status.HTTP_200_OK, found.text
+    position = found.json()["position"]
+    assert (position["item_id"], position["page"], position["page_count"]) == (str(latest), 5, 12)
+    assert position["title"]
+    assert datetime.fromisoformat(position["updated_at"]) == now - timedelta(days=2)
+
+
+async def test_a_file_of_unknown_length_can_be_continued_and_a_removed_one_cannot(
+    api: httpx2.AsyncClient, workspace: WorkspaceRuntime, student: uuid.UUID
+) -> None:
+    course = await catalogue_course(workspace.database)
+    item = await _filed(
+        api, workspace, student, course, page=40, read_at=datetime.now(UTC), page_count=None
+    )
+    assert (await _course_place(api, course)).json()["position"]["item_id"] == str(item)
+
+    removed = await api.delete(f"/v1/library/items/{item}", headers=bearer(TOKEN))
+    assert removed.is_success, removed.text
+
+    assert (await _course_place(api, course)).json() == {"position": None}
+
+
+async def test_a_courses_place_is_never_another_students(
+    api: httpx2.AsyncClient,
+    workspace: WorkspaceRuntime,
+    student: uuid.UUID,
+    stranger: uuid.UUID,
+) -> None:
+    course = await catalogue_course(workspace.database)
+    await _filed(api, workspace, stranger, course, page=5, read_at=datetime.now(UTC), token=OTHER)
+
+    assert (await _course_place(api, course)).json() == {"position": None}
+    assert (await _course_place(api, course, token=OTHER)).json()["position"]["page"] == 5
+
+
+async def test_a_courses_place_is_closed_where_the_course_is(
+    api: httpx2.AsyncClient, workspace: WorkspaceRuntime, student: uuid.UUID
+) -> None:
+    course = await catalogue_course(workspace.database)
+
+    unknown = await _course_place(api, uuid.uuid4())
+    await become(workspace.database, student, Role.RESEARCHER)
+    closed = await _course_place(api, course)
+
+    assert unknown.status_code == status.HTTP_404_NOT_FOUND
+    assert closed.status_code == status.HTTP_404_NOT_FOUND

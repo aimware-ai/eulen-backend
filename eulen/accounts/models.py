@@ -29,36 +29,60 @@ upgrade after a rollback fail.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime, time
+from decimal import Decimal
 from enum import StrEnum
-from typing import Final
+from typing import Any, Final
 
 from sqlalchemy import (
     Boolean,
+    CheckConstraint,
     ForeignKey,
     ForeignKeyConstraint,
+    Index,
+    Numeric,
+    PrimaryKeyConstraint,
+    SmallInteger,
     Text,
     UniqueConstraint,
     text,
 )
-from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from eulen.data.base import Base, UnknownEnumValue, UserScopedMixin, native_enum, read_tolerant_enum
 
 
 class Role(StrEnum):
-    """§5.5: affects tone and explanatory framing only.
+    """§5.5: who Eulen is helping, and so what its help is (founder decision, 2026-12-21).
 
-    No permission difference, no admin visibility, no quota difference. It is read by
-    the user-specific prompt assembler (§8.3) and **appears in no authorization check
-    and nowhere in the metering path** — a property `tests/eulen/accounts/test_role.py`
-    holds against the source tree, because it is the kind of rule that erodes the first
-    time someone needs a quick admin view.
+    It decides three things and nothing else: which studies the profile holds
+    (`accounts.service.REQUIRED`), how every surface's model is told to help
+    (`inference.audience`), and whether the student's Courses are open to them
+    (`accounts.catalogue.open_to`). No admin visibility and no quota difference: it **appears in
+    no authorization module and nowhere in the metering path** — a property
+    `tests/eulen/accounts/test_role.py` holds against the source tree, because it is the kind of
+    rule that erodes the first time someone needs a quick admin view.
     """
 
     STUDENT = "student"
-    TEACHER = "teacher"
+    """Studies courses and takes exams."""
+
+    LECTURER = "lecturer"
+    """Teaches courses, and writes, sets and corrects their exams."""
+
+    RESEARCHER = "researcher"
+    """Does research. Nothing is assumed of them: no study plan, no degree, no teaching."""
+
+
+class ProfileField(StrEnum):
+    """A field setup asks for, in the order it asks (§5.4)."""
+
+    COUNTRY = "country"
+    ROLE = "role"
+    UNIVERSITY = "university"
+    MAJOR = "major"
+    ACADEMIC_YEAR = "academic_year"
 
 
 class Language(StrEnum):
@@ -142,8 +166,9 @@ class ReferenceEntityMixin:
     """
 
     canonical_name_en: Mapped[str] = mapped_column(nullable=False)
-    """The entity's English name. For an uncurated row this is the student's own text,
-    stored as they typed it."""
+    """The entity's English name. For an uncurated row this is the student's own text, stored as
+    they typed it; for a curated one its university publishes in Arabic only, the Arabic name
+    again (`reference.english_name`), so the column is never a blank and never a translation."""
 
     canonical_name_ar: Mapped[str | None] = mapped_column(default=None)
     """The entity's Arabic name, where one is known. Null on an uncurated row, and the
@@ -189,11 +214,198 @@ class University(Base, ReferenceEntityMixin):
     misdescribes the thing it models.
     """
 
+    logo: Mapped[str | None] = mapped_column(default=None)
+    """The key of the university's logo, which the client ships as a file of that name, or null
+    where the catalogue has none and the client draws initials instead."""
+
+    grading: Mapped[dict[str, Any] | None] = mapped_column(JSONB, default=None)
+    """How the university marks a course, as it publishes it (`accounts.catalogue.Grading`)."""
+
+    handbook: Mapped[dict[str, Any] | None] = mapped_column(JSONB, default=None, deferred=True)
+    """Its rules, dates, systems and services, each with its source (`accounts.handbook.Handbook`).
+
+    Deferred: a university is read on every turn for its name, and this is tens of kilobytes that
+    only a message about the university needs (`accounts.catalogue.handbook_of`)."""
+
 
 class Major(Base, ReferenceEntityMixin):
     """§4.2's `majors`."""
 
     __tablename__ = "majors"
+
+
+COURSE_LINKED: Final = "course_id IS NOT NULL"
+"""The predicate of every `ix_<table>_user_id_course_id` index: only rows that belong to a course
+are listed by one, so the index stays the size of what course pages read."""
+
+
+class Programme(Base):
+    """`programmes`: one major as one university offers it — the pair a student picks in
+    onboarding, and what decides which courses are theirs (`ProgrammeCourse`).
+
+    Catalogue data, written only by the importer (`accounts.catalogue`). A major is named once
+    across universities (`Major`), so two universities' Computer Science programmes share a major
+    and keep their own faculties and courses here.
+    """
+
+    __tablename__ = "programmes"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["university_id"], ["universities.id"], name="fk_programmes_university_id_universities"
+        ),
+        ForeignKeyConstraint(["major_id"], ["majors.id"], name="fk_programmes_major_id_majors"),
+        UniqueConstraint("university_id", "major_id", name="uq_programmes_university_id_major_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    university_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    major_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    faculty_en: Mapped[str | None] = mapped_column(default=None)
+    faculty_ar: Mapped[str | None] = mapped_column(default=None)
+    """The faculty that teaches the programme, where the catalogue names it."""
+
+
+class Course(Base):
+    """`courses`: one course of one university, as its catalogue names it.
+
+    **In the language its university published it.** Many study plans name a course in one
+    language only. The other name is then null, never a translation, and a reader sees the name
+    there is (`name`).
+
+    **Never deleted.** A student's files, card sets and conversations name a course
+    (`course_id` on each), so a course a later import no longer lists is marked `withdrawn_at`:
+    it leaves the catalogue's listings and stays readable wherever a student's own work names it.
+    """
+
+    __tablename__ = "courses"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["university_id"], ["universities.id"], name="fk_courses_university_id_universities"
+        ),
+        Index(
+            "uq_courses_university_id_match_key",
+            "university_id",
+            "match_key",
+            unique=True,
+            postgresql_where=text("code IS NULL"),
+        ),
+        Index(
+            "uq_courses_university_id_code",
+            "university_id",
+            "code",
+            unique=True,
+            postgresql_where=text("code IS NOT NULL"),
+        ),
+        CheckConstraint("name_en IS NOT NULL OR name_ar IS NOT NULL", name="named"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    university_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    code: Mapped[str | None] = mapped_column(default=None)
+    """The university's own code for the course (`CS 101`), where it has one."""
+
+    name_en: Mapped[str | None] = mapped_column(default=None)
+    name_ar: Mapped[str | None] = mapped_column(default=None)
+    match_key: Mapped[str] = mapped_column(nullable=False)
+    """`reference.normalise` of the English name, or of the Arabic one where there is no other: how
+    an import finds a course with no code again. Unique within a university among courses without a
+    code only: two departments may each teach a "Field Training" under codes of their own."""
+
+    search_key: Mapped[str] = mapped_column(nullable=False)
+    """The names and codes it is known by, each `reference.normalise`d, joined by a space: what a
+    search matches, so a student finds a course typing either name in either keyboard's spelling."""
+
+    withdrawn_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When an import stopped listing the course, or null while it is listed."""
+
+    credit_hours: Mapped[Decimal | None] = mapped_column(Numeric(4, 2), default=None)
+    prerequisites: Mapped[list[str]] = mapped_column(
+        ARRAY(Text()), server_default=text("'{}'::text[]"), nullable=False
+    )
+    """The codes of the courses of the same university this one builds on."""
+
+    outline: Mapped[dict[str, Any] | None] = mapped_column(JSONB, default=None)
+    """What the university publishes about the course: its description, topics, learning outcomes,
+    textbooks and assessment (`accounts.catalogue.Outline`), or null where it publishes none."""
+
+    def name(self, arabic: bool) -> str:
+        """The course's name in the interface's language, or in the one it has."""
+        first, other = (self.name_ar, self.name_en) if arabic else (self.name_en, self.name_ar)
+        return first or other or ""
+
+
+class Exam(Base, UserScopedMixin):
+    """`exams`: a date the person saved for an exam of theirs (§32.130), on any plan.
+
+    Their own word, never the university's timetable. The day and the time are wall-clock, in
+    `timezone`, because that is what an exam is announced in; an instant would move with the
+    zone's rules. In the account's export, and deleted with the account.
+    """
+
+    __tablename__ = "exams"
+    __table_args__ = (
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_exams_user_id_users"),
+        ForeignKeyConstraint(["course_id"], ["courses.id"], name="fk_exams_course_id_courses"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    course_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The course it is of, or null for an exam of something the catalogue does not hold."""
+
+    title: Mapped[str] = mapped_column(Text(), nullable=False)
+    on_date: Mapped[date] = mapped_column(nullable=False)
+    at_time: Mapped[time | None] = mapped_column(default=None)
+    """When it starts, or null where the person gave no time."""
+
+    timezone: Mapped[str] = mapped_column(Text(), nullable=False)
+    covers: Mapped[str | None] = mapped_column(Text(), default=None)
+    """What it covers, in the person's own words, or null where they did not say. The catalogue
+    knows a course's topics and never which of them an exam is on."""
+
+    updated_at: Mapped[datetime] = mapped_column(nullable=False)
+    """When it was last saved: what tells a calendar which copy of the event is newer."""
+
+
+class ProgrammeCourse(Base):
+    """`programme_courses`: a course of a programme's study plan, with the year and semester it
+    is taken in where the catalogue gives them."""
+
+    __tablename__ = "programme_courses"
+    __table_args__ = (
+        PrimaryKeyConstraint("programme_id", "course_id", name="pk_programme_courses"),
+        ForeignKeyConstraint(
+            ["programme_id"],
+            ["programmes.id"],
+            name="fk_programme_courses_programme_id_programmes",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["course_id"],
+            ["courses.id"],
+            name="fk_programme_courses_course_id_courses",
+            ondelete="CASCADE",
+        ),
+        CheckConstraint("year BETWEEN 1 AND 7", name="year_in_range"),
+        CheckConstraint("semester BETWEEN 1 AND 3", name="semester_in_range"),
+        Index("ix_programme_courses_course_id", "course_id"),
+    )
+
+    programme_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    course_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    year: Mapped[int | None] = mapped_column(SmallInteger, default=None)
+    semester: Mapped[int | None] = mapped_column(SmallInteger, default=None)
+    elective: Mapped[bool | None] = mapped_column(Boolean, default=None)
+    """Whether the plan lets the student choose it, or null where the plan does not say."""
+
+
+class CatalogueImport(Base):
+    """`catalogue_imports`: the catalogue last loaded from each source, by its digest, so a
+    release that ships the same catalogue does not write it again (`accounts.catalogue.sync`)."""
+
+    __tablename__ = "catalogue_imports"
+
+    source: Mapped[str] = mapped_column(primary_key=True)
+    digest: Mapped[str] = mapped_column(nullable=False)
 
 
 class User(Base):
@@ -204,6 +416,23 @@ class User(Base):
     """
 
     __tablename__ = "users"
+    __table_args__ = (
+        CheckConstraint("academic_year BETWEEN 1 AND 6", name="academic_year_in_range"),
+        CheckConstraint(
+            "major_id IS NULL OR university_id IS NOT NULL", name="major_needs_university"
+        ),
+        CheckConstraint(
+            "(major_id IS NULL OR role IS DISTINCT FROM 'lecturer') "
+            "AND (academic_year IS NULL OR role IS NOT DISTINCT FROM 'student')",
+            name="studies_fit_role",
+        ),
+        CheckConstraint(
+            # `role IS NOT NULL` first: `IN` on a null role is null, which a check lets through.
+            "NOT university_unlisted OR (university_id IS NULL "
+            "AND role IS NOT NULL AND role IN ('student', 'lecturer'))",
+            name="unlisted_university_alone",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     """Eulen's own UUID. See the module docstring — this is the load-bearing half of
@@ -237,9 +466,17 @@ class User(Base):
     """
 
     role: Mapped[Role | None] = mapped_column(native_enum(Role, "user_role"), default=None)
-    """§5.5's tone field. Optional and non-blocking like every other profile field."""
+    """§5.5's role, or null until setup has asked."""
+
+    country: Mapped[str | None] = mapped_column(default=None)
+    """Where they are, as ISO 3166-1 alpha-2: one of `accounts.countries.COUNTRIES`."""
+
+    academic_year: Mapped[int | None] = mapped_column(SmallInteger, default=None)
+    """The year of study a student is in, 1 to 6. Null for anyone else."""
 
     display_name: Mapped[str | None] = mapped_column(default=None)
+    """What they want to be called: by Eulen, and by the people they share a group with."""
+
     residence: Mapped[str | None] = mapped_column(default=None)
 
     university_id: Mapped[uuid.UUID | None] = mapped_column(
@@ -250,6 +487,12 @@ class User(Base):
         ForeignKey("majors.id", name="fk_users_major_id_majors"),
         default=None,
     )
+    university_unlisted: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false"), default=False, nullable=False
+    )
+    """A student or lecturer whose university is not in the catalogue said so in setup (§32.24,
+    founder decision of 2026-12-22): they owe no university, and so no major, until they pick one.
+    Never held beside a university, and only by those two roles."""
 
     context_changed_at: Mapped[datetime | None] = mapped_column(default=None)
     """When `university_id` or `major_id` last changed to a different entity, or null if it
