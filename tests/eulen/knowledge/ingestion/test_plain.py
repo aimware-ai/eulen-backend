@@ -248,13 +248,13 @@ def test_a_formula_is_read_as_its_cached_value_and_never_evaluated() -> None:
 
 def test_an_oversized_sheet_is_bounded_and_says_so() -> None:
     """A 2 MB XLSX can hold a million rows, which is orders of magnitude past the whole
-    256K context budget for one attachment. The truncation is recorded rather than silent."""
+    256K context budget for one attachment. The truncation is recorded rather than silent, and
+    for the log, where a sheet's title does not belong."""
     rows: list[list[object]] = [["n"]]
     rows.extend([index] for index in range(MAXIMUM_SPREADSHEET_ROWS + 50))
     document = SpreadsheetParser().parse(xlsx("Long", rows))
 
-    assert document.warnings
-    assert str(MAXIMUM_SPREADSHEET_ROWS) in document.warnings[0]
+    assert document.warnings == (f"sheet 1 was read to {MAXIMUM_SPREADSHEET_ROWS} rows",)
 
 
 def test_a_workbook_is_read_to_the_last_sheet_that_fits_and_says_so(
@@ -274,7 +274,7 @@ def test_a_workbook_is_read_to_the_last_sheet_that_fits_and_says_so(
     document = SpreadsheetParser().parse(buffer.getvalue())
 
     assert document.text.splitlines() == ["First", "m" * 20, "Second", "m" * 20]
-    assert document.warnings == ("sheet 'Third' and those after it were left out",)
+    assert document.warnings == ("sheet 3 and those after it were left out",)
 
 
 # -------------------------------------------------------------------- citations ---

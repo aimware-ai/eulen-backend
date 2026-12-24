@@ -316,7 +316,8 @@ class SpreadsheetParser:
         warnings: list[str] = []
         written = 0
         try:
-            for sheet in workbook.worksheets:
+            # A warning names a sheet by its number: it is logged, and the title is the person's.
+            for number, sheet in enumerate(workbook.worksheets, start=1):
                 # The extent a sheet declares is its exporter's claim, and some write `A1`.
                 sheet.reset_dimensions()
                 rows: list[list[str]] = []
@@ -334,11 +335,11 @@ class SpreadsheetParser:
                 label = str(sheet.title or "").strip()
                 written += len(label) + len(body) + 2
                 if written > MAXIMUM_CHARACTERS:
-                    warnings.append(f"sheet {label!r} and those after it were left out")
+                    warnings.append(f"sheet {number} and those after it were left out")
                     break
                 if overflowed:
-                    warnings.append(f"sheet {label!r} was read to {MAXIMUM_SPREADSHEET_ROWS} rows")
-                warnings.extend(f"sheet {label!r}: {note}" for note in notes)
+                    warnings.append(f"sheet {number} was read to {MAXIMUM_SPREADSHEET_ROWS} rows")
+                warnings.extend(f"sheet {number}: {note}" for note in notes)
                 if label:
                     blocks.append(ParsedBlock(text=label, kind=BlockKind.HEADING))
                 blocks.append(ParsedBlock(text=body, kind=BlockKind.TABLE))
