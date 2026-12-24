@@ -402,6 +402,36 @@ def test_a_picture_reaches_the_engine_as_a_person_sees_it(form: str) -> None:
     assert capture.measure(data).contrast > 0.1
 
 
+@pytest.mark.parametrize(
+    ("shape", "written", "paper"),
+    [
+        (None, "white", 0),  # notes exported from a dark theme
+        ("#202040", "white", 0),
+        (None, "#777777", 255),
+        ("white", "black", 255),  # a chart of white boxes, its labels beside them
+    ],
+)
+def test_ink_on_a_clear_ground_is_read_on_paper_it_shows_on(
+    shape: str | None, written: str, paper: int
+) -> None:
+    from PIL import Image, ImageDraw
+
+    picture = Image.new("RGBA", (400, 300), (0, 0, 0, 0))
+    pen = ImageDraw.Draw(picture)
+    if shape is not None:
+        pen.rectangle((40, 20, 360, 180), fill=shape, outline=written, width=2)
+    for line in range(200, 280, 8):
+        pen.line((40, line, 360, line), fill=written, width=2)
+    buffer = io.BytesIO()
+    picture.save(buffer, format="PNG")
+
+    page = Image.open(io.BytesIO(single_image(buffer.getvalue()).content))
+    seen = page.convert("L").tobytes()
+
+    assert seen[0] == paper
+    assert abs(seen[200 * page.width + 200] - paper) > 100
+
+
 def test_a_picture_damaged_between_its_chunks_is_a_typed_refusal() -> None:
     """Pillow reports this one as a `SyntaxError`."""
     whole = png(width=64, height=64)

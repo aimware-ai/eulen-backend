@@ -963,11 +963,8 @@ async def update(
     if schedule.monitoring_target_url != task.monitoring_target_url:
         task.monitoring_fingerprint = None
         task.consecutive_failures = 0
-    # A one-shot task has no rule to anchor, so for it the mark records the student's act alone.
-    replanned = rrule is None and (schedule.deadline_at, prepare_before_minutes) != (
-        task.deadline_at,
-        task.prepare_before_minutes,
-    )
+    # Where a rule is walked from; for a task without one, when its date last moved (`resume`).
+    marked = rescheduled if rrule else schedule.deadline_at != task.deadline_at
     task.instruction = instruction
     task.skills = skill_library.identifiers(skills)
     task.schedule_kind = schedule_kind
@@ -976,7 +973,7 @@ async def update(
     task.deadline_at = schedule.deadline_at
     task.prepare_before_minutes = prepare_before_minutes
     task.monitoring_target_url = schedule.monitoring_target_url
-    if rescheduled or replanned:
+    if marked:
         task.rescheduled_at = moment
     task.next_run_at = schedule.next_run_at
     await session.flush()
@@ -1068,7 +1065,7 @@ async def resume(session: AsyncSession, task: ScheduledTask, *, now: datetime) -
             prepare_before_minutes=task.prepare_before_minutes,
             moment=now,
             started=started,
-            # Replanned while it was paused, after its last occurrence began: a new date to
+            # Its date moved while it was paused, after its last occurrence began: one to
             # prepare for, which the edit stored and left for this to book.
             moved=(
                 began is not None
@@ -2067,7 +2064,7 @@ async def _verified(
     citation_rules.log_outcome(verification, attempt=1)
     if verification.passed:
         return citation_rules.strip_bare(text, cited), verification.citations
-    return citation_rules.strip_all(text), citation_rules.withdrawn(verification.citations)
+    return citation_rules.strip_all(text, cited), citation_rules.withdrawn(verification.citations)
 
 
 async def _run_deadline_prep(
@@ -2392,9 +2389,10 @@ async def _store_cards(
     **Never fails the run, and that is a billing decision as much as a product one.** A task
     whose increment was written has succeeded and the student has been given what they were
     charged for; a set it could not make is a missing extra, so the run settles normally rather
-    than releasing the hold and giving the delivered increment away. The route makes the
-    opposite trade for the same reason — there the set *is* what was asked for, so a refusal
-    there releases it (`card_generation.generate`).
+    than releasing the hold and giving the delivered increment away — and what the missing set
+    cost is Eulen's (`Turn.absorb_after`). The route makes the opposite trade for the same
+    reason — there the set *is* what was asked for, so a refusal there releases it
+    (`card_generation.generate`).
 
     The set is tagged `created_by=agent_task` with this task's id and keyed on the run, so a
     redelivery stores one set rather than two.
@@ -2411,6 +2409,7 @@ async def _store_cards(
     same instruction, so each is told what the earlier sets already ask.
     """
     sets = collaborators.cards
+    made = len(turn.recorded)
     try:
         async with collaborators.database.session() as session:
             stored = await sets.already_stored(session, author, task_id=task_id, run_id=run_id)
@@ -2440,6 +2439,7 @@ async def _store_cards(
                 course_id=course_id,
             )
     except Exception:
+        turn.absorb_after(made)
         logger.warning("Deadline-prep cards could not be made", exc_info=True)
 
 

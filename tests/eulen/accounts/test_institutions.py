@@ -217,6 +217,25 @@ async def test_a_repeated_provisioning_sells_no_second_pool(database: Database) 
         assert await session.scalar(select(func.count()).select_from(InstitutionSeat)) == 3
 
 
+async def test_a_repeat_sent_while_the_first_still_runs_is_refused_like_any_other(
+    database: Database,
+) -> None:
+    terms = {**contract(), "institution_id": uuid.uuid4(), "name": "Test U", "tier": Tier.PLUS}
+
+    async def again() -> None:
+        async with database.session() as session:
+            await provision(session, **terms, seats=3)
+
+    async with database.session() as session:
+        await provision(session, **terms, seats=3)
+        repeat = asyncio.create_task(again())
+        await asyncio.wait((repeat,), timeout=0.3)
+        assert not repeat.done()
+
+    with pytest.raises(ValueError, match="already provisioned"):
+        await repeat
+
+
 async def test_a_negotiated_discount_above_the_floor_is_recorded(database: Database) -> None:
     """§19.6's 500+ band is "up to 35–40% negotiable", so a deal that closed at 38% has
     to reconcile against 38% rather than against the schedule's floor."""

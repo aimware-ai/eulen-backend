@@ -26,10 +26,11 @@ empty.** The token means "what this student is studying", which the account alre
 Library item or an attachment named without an id is a narrowing that narrows to nothing, and a
 turn scoped to nothing would retrieve nothing while looking like it had been scoped.
 
-**A file the student named is all the turn answers from** (`Scope.names_files`): a Library item,
-an attachment, or a Writer document, whose text the turn already carries. It is searched whatever
-the classification said, nothing else is, and no relevance floor is held over it: the floor
-decides when to look elsewhere, and there is nowhere else to look.
+**A file the student named is all the turn answers from** (`Scope.names_files`): a Library item or
+an attachment. It is searched whatever the classification said, nothing else is, and no relevance
+floor is held over it: the floor decides when to look elsewhere, and there is nowhere else to
+look. A Writer document is not such a file: it is the student's own writing, whose text the turn
+already carries, and what supports it is looked for elsewhere.
 
 **A course is context, not a list of sources.** It says what the conversation is about: the
 student's own files filed under it are what their own rung reads, the books are ranked for its
@@ -165,7 +166,7 @@ class Scope:
     @property
     def names_files(self) -> bool:
         """Whether the student named the files the turn answers from, and so all of it (§10.6)."""
-        return self.kind in (ScopeKind.LIBRARY_ITEM, ScopeKind.ATTACHMENT, ScopeKind.DOCUMENT)
+        return self.kind in (ScopeKind.LIBRARY_ITEM, ScopeKind.ATTACHMENT)
 
 
 def of(kind: str | None, ids: Sequence[uuid.UUID] | None) -> Scope | None:

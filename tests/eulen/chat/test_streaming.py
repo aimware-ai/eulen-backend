@@ -14,10 +14,12 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import AsyncGenerator
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from redis.exceptions import NoPermissionError
 
+from config import Environment, load_settings
 from eulen.chat import streaming
 from eulen.chat.streaming import (
     Event,
@@ -460,6 +462,21 @@ async def test_a_threads_activity_is_followed_from_its_latest_entry(
 
     assert received.kind is EventKind.TURNS
     assert received.data["running"] == "next"
+
+
+async def test_a_threads_activity_starts_from_now_while_redis_is_away() -> None:
+    """Its page is served from the database meanwhile, and whatever is recorded once Redis is
+    back follows this moment."""
+    settings = load_settings(Environment.TEST).model_copy(
+        update={"redis_url": "redis://127.0.0.1:1/0"}
+    )
+    before = datetime.now(UTC)
+
+    latest = await ThreadActivity(RedisConnection(settings)).latest("thread")
+
+    assert latest is not None and streaming.resume_cursor(latest) == latest
+    moment = datetime.fromtimestamp(streaming.position(latest)[0] / 1000, UTC)
+    assert abs(moment - before) < timedelta(seconds=30)
 
 
 def test_the_turn_events_carry_what_a_client_needs_and_nothing_numeric_about_capacity() -> None:

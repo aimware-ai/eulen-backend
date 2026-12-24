@@ -99,6 +99,7 @@ from eulen.accounts.subscriptions import (
     transition,
 )
 from eulen.data.base import Base, UnknownEnumValue, native_enum, read_tolerant_enum
+from eulen.data.locks import lock_content_address
 
 logger = logging.getLogger(__name__)
 
@@ -688,11 +689,14 @@ async def provision(
 
     applied = _discount_applied(tier, seats, discount=discount, discount_limit=discount_limit)
 
-    if institution_id is not None and await session.get(Institution, institution_id) is not None:
-        raise ValueError(
-            "An institution with that id is already provisioned, and nothing was provisioned "
-            "again. If its keys never reached you, replace them."
-        )
+    if institution_id is not None:
+        # A repeat sent while the first is still minting waits for it here.
+        await lock_content_address(session, "institution", str(institution_id))
+        if await session.get(Institution, institution_id) is not None:
+            raise ValueError(
+                "An institution with that id is already provisioned, and nothing was provisioned "
+                "again. If its keys never reached you, replace them."
+            )
 
     if stripe_customer_id is not None:
         if await institution_for_customer(session, stripe_customer_id) is not None:

@@ -310,6 +310,9 @@ class VendorUse:
     """A call that may have been billed but reported nothing, filed at its upper bound
     (§32.110). `tools.reconcile_invoice` tells these apart from billed units."""
 
+    lost: bool = False
+    """A call that was billed and whose answer nothing kept, so that it has to be made again."""
+
 
 HOLD_SETTLE_MARGIN: Final = timedelta(minutes=5)
 """How long before its hold's lease an action must have stopped working.
@@ -983,6 +986,7 @@ class CreditService:
         absorbed: bool,
         now: datetime,
         leaving: Decimal = Decimal(0),
+        exposure: uuid.UUID | None = None,
     ) -> CallClearance:
         """Clear one provider call against the student's 31-day ceiling before it leaves.
 
@@ -997,7 +1001,8 @@ class CreditService:
         Under the admission lock, written in the same transaction as the check: what is in
         flight is visible to the next call the moment this one is cleared, so concurrent
         calls cannot both see the same room (§32.108). Closed by whoever records how this call
-        ended, or by the sweep where its process died (`release_stranded`).
+        ended, or by the sweep where its process died (`release_stranded`). `exposure` names it
+        beforehand, for a caller that has to close it even where this never answers.
         """
         if not self._ceiling_applies():
             return CallClearance(allowed=True)
@@ -1022,6 +1027,7 @@ class CreditService:
                 allowed=True,
                 exposure=await ledger.open_exposure(
                     session,
+                    identifier=exposure or uuid.uuid4(),
                     user_id=subscription.user_id,
                     reservation_id=reservation_id,
                     credits_bound=bound,
@@ -1263,6 +1269,9 @@ class CreditService:
     def price_vendor(self, reservation: Reservation, uses: Sequence[VendorUse]) -> list[Line]:
         lines: list[Line] = []
         for use in uses:
+            # What a call may have cost, and what a lost answer did, are Eulen's: counted against
+            # the ceiling, never charged to the student (§32.110).
+            absorbed = use.estimated or use.lost
             priced = self._meter.price_vendor(use.vendor, use.units, use.occurred_at)
             lines.append(
                 Line(
@@ -1270,10 +1279,8 @@ class CreditService:
                     user_id=reservation.user_id,
                     step_key=use.step_key,
                     kind=LineKind.VENDOR_CALL,
-                    # An estimate is what the call may have cost, so it is Eulen's: counted
-                    # against the ceiling, never charged to the student (§32.110).
-                    attribution=Attribution.PLATFORM if use.estimated else Attribution.STUDENT,
-                    cause=AbsorbedCause.FAILED_ACTION if use.estimated else None,
+                    attribution=Attribution.PLATFORM if absorbed else Attribution.STUDENT,
+                    cause=AbsorbedCause.FAILED_ACTION if absorbed else None,
                     purpose=use.purpose.value,
                     price_version=priced.price_version,
                     usd=priced.usd,

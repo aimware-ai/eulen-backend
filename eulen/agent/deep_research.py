@@ -1812,7 +1812,7 @@ class _Execution:
             if verification.passed:
                 break
             if checkpoint.draft_attempts >= MAX_CITATION_ATTEMPTS:
-                current = citation_rules.strip_all(current)
+                current = citation_rules.strip_all(current, gathered)
                 checked = citation_rules.withdrawn(checked)
                 break
             await self.guard.check()
@@ -1836,7 +1836,7 @@ class _Execution:
                     )
                 )
             except InferenceError:
-                current = citation_rules.strip_all(current)
+                current = citation_rules.strip_all(current, gathered)
                 checked = citation_rules.withdrawn(checked)
                 break
             checkpoint.draft = current

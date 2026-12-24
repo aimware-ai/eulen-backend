@@ -211,7 +211,7 @@ async def test_a_review_is_graded_per_card_and_kept(
         f"/v1/card-sets/{card_set_id}/attempts",
         json={
             "results": [
-                {"card_id": cards[0]["id"], "answer": "  mitochondrion. "},
+                {"card_id": cards[0]["id"], "answer": "  Mitochondrion "},
                 {"card_id": cards[1]["id"], "correct": False},
             ]
         },
@@ -223,7 +223,7 @@ async def test_a_review_is_graded_per_card_and_kept(
     assert (attempt["score"], attempt["total"]) == (1, 2)
     assert [row["correct"] for row in attempt["results"]] == [True, False]
     # A quiz card's recorded answer is what the student wrote, not the set's own answer.
-    assert attempt["results"][0]["answer"] == "  mitochondrion. "
+    assert attempt["results"][0]["answer"] == "  Mitochondrion "
     assert attempt["results"][1]["answer"] is None
 
     history = (await api.get(f"/v1/card-sets/{card_set_id}/attempts", headers=bearer(TOKEN))).json()

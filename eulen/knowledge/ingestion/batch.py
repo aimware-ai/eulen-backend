@@ -65,6 +65,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import random
 import threading
 import uuid
 from collections.abc import Mapping, Sequence
@@ -655,7 +656,16 @@ class BookLibraryIngestor:
                     ),
                 )
                 changed.append("language")
-        visual_pages = await self._finish_pages(entry, digest, data)
+        try:
+            visual_pages = await self._finish_pages(entry, digest, data)
+        except Exception:
+            # The book is as its manifest says. Its pages are asked for again by the next run.
+            logger.warning(
+                "An unchanged book's pages without a vector could not be finished",
+                exc_info=True,
+                extra={"document_id": str(entry.document_id)},
+            )
+            visual_pages = 0
         if visual_pages:
             changed.append("pages")
         if not changed:
@@ -674,7 +684,8 @@ class BookLibraryIngestor:
         was not configured yet. Until it has one a page is invisible to the visual ranking. Its
         text is read back from the chunks, so finishing it takes a render and an embedding and
         no OCR. Each batch is written as it is made; one that gets no vector at all ends the
-        pass, since the embedder is still not answering and the next run asks again.
+        pass, since the embedder is still not answering and the next run asks again. In no fixed
+        order, so that pages which can never have one do not hold back the rest.
         """
         texts = await self._unranked_pages(entry.document_id)
         if not texts:
@@ -689,7 +700,7 @@ class BookLibraryIngestor:
             return 0
         source = await asyncio.to_thread(sanitise_pdf, data)
         finished = 0
-        for batch in batched(sorted(texts), PAGE_BATCH, strict=False):
+        for batch in batched(random.sample(sorted(texts), len(texts)), PAGE_BATCH, strict=False):
             images = await asyncio.to_thread(
                 render_pages, source, pages=batch, dpi=self.pipeline.render_dpi
             )

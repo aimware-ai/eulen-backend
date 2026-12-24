@@ -34,12 +34,12 @@ from eulen.accounts.subscriptions import (
 )
 from eulen.data.objects import ObjectStorage, StoragePrefix, named_key, sha256_digest
 from eulen.knowledge.ingestion.upload import upload_wait_delay
-from eulen.knowledge.models import CorpusChunk, CorpusDocument
 from eulen.security.secretbox import SecretBox
 from eulen.workspace import jobs as workspace_jobs
 from eulen.workspace.indexing import LibraryIndexer
 from eulen.workspace.jobs import WorkspaceJobs
 from eulen.workspace.models import (
+    LibraryItem,
     ReferenceFileImport,
     ReferenceFileImportReason,
     ReferenceFileImportStatus,
@@ -119,13 +119,18 @@ def _jobs(api_app: FastAPI, runtime: WorkspaceRuntime, **overrides: Any) -> Work
 
 
 class RecordingIndexer:
-    """An indexer that records what it was asked to embed."""
+    """An indexer that records the items it was asked to embed, once it has been stopped as many
+    times as `stopped` says."""
 
-    def __init__(self) -> None:
-        self.indexed: list[str] = []
+    def __init__(self, *, stopped: int = 0) -> None:
+        self.indexed: list[uuid.UUID] = []
+        self.stopped = stopped
 
-    async def index(self, _subscription: object, chunks: Sequence[CorpusChunk]) -> None:
-        self.indexed.extend(chunk.text for chunk in chunks)
+    async def index(self, _subscription: object, items: Sequence[uuid.UUID]) -> None:
+        if self.stopped:
+            self.stopped -= 1
+            raise ConnectionError
+        self.indexed.extend(items)
 
 
 async def _connect(runtime: WorkspaceRuntime, owner: uuid.UUID, vendor: str) -> None:
@@ -912,28 +917,30 @@ async def test_an_unverified_account_imports_without_indexing_or_charging(
     assert not await stored.storage.exists(key)
 
 
+@pytest.mark.parametrize("stopped", [0, 1], ids=["at-once", "after-a-stopped-run"])
 async def test_a_verified_account_still_indexes_its_import(
-    api_app: FastAPI, stored: WorkspaceRuntime, owner: uuid.UUID
+    api_app: FastAPI, stored: WorkspaceRuntime, owner: uuid.UUID, stopped: int
 ) -> None:
-    """The control: verification, not the absence of an indexer, is what decides."""
+    """The control: verification, not the absence of an indexer, is what decides. A run stopped
+    between its write and its vectors is run again, and finds every entry already there: they are
+    embedded all the same."""
     async with stored.database.session() as session:
         user = await session.get(User, owner)
         assert user is not None
         user.email_verified_at = datetime.now(UTC)
-    indexer = RecordingIndexer()
+    indexer = RecordingIndexer(stopped=stopped)
     jobs = replace(jobs_for(api_app, stored), indexer=cast(LibraryIndexer, indexer))
     data = RIS_SAMPLE.encode() + f"\nN1  - {uuid.uuid4()}\n".encode()
     key = await stored.storage.put(StoragePrefix.TEMPORARY, data, content_type="text/plain")
 
+    for _ in range(stopped):
+        with pytest.raises(ConnectionError):
+            await workspace_jobs.import_reference_file(ctx(jobs), str(owner), "library.ris", key)
     result = await workspace_jobs.import_reference_file(ctx(jobs), str(owner), "library.ris", key)
 
     assert result.startswith("imported=")
     async with stored.database.session() as session:
-        written = await session.scalars(
-            select(CorpusChunk.text)
-            .join(CorpusDocument, CorpusDocument.id == CorpusChunk.document_id)
-            .where(CorpusDocument.owner_user_id == owner)
-        )
+        written = await session.scalars(select(LibraryItem.id).where(LibraryItem.user_id == owner))
         assert sorted(indexer.indexed) == sorted(written)
     assert indexer.indexed != []
     assert not await stored.storage.exists(key)

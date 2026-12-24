@@ -522,9 +522,6 @@ class Saved:
 
     item: LibraryItem
     outcome: SaveOutcome
-    chunk: CorpusChunk | None = None
-    """The passage this wrote, still to be embedded once it is committed
-    (`eulen.workspace.indexing`)."""
 
 
 async def _already_saved(
@@ -736,7 +733,7 @@ async def _copy_passage(
         owner_user_id=owner_user_id,
         document_id=document_id,
     )
-    written = await corpus.add_chunk(
+    await corpus.add_chunk(
         session,
         document,
         body=body,
@@ -756,7 +753,7 @@ async def _copy_passage(
     )
     session.add(item)
     await session.flush()
-    return Saved(item=item, outcome="created", chunk=written)
+    return Saved(item=item, outcome="created")
 
 
 MAX_PASSAGE_CHARACTERS: Final = 2_000

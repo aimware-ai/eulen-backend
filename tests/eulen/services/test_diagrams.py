@@ -696,7 +696,8 @@ def test_text_with_no_diagram_has_nothing_to_judge() -> None:
         "graph TD\n  Router --> Link\n  Link --> Network\n  Link o--o Port",
         "erDiagram\n  LINK ||--o{ PACKET : carries",
         "classDiagram\n  class Link\n  Link : +int cost\n  Link o-- Packet : holds\n"
-        '  Link "1" --> "*" Hop : crosses\n  class Page {\n    href: string\n    click() void\n  }',
+        '  Link o.. Wire\n  Link "1" --> "*" Hop : crosses\n'
+        "  class Page {\n    href: string\n    click() void\n  }",
     ],
 )
 def test_what_is_only_called_a_keyword_is_not_interactivity(spec: str) -> None:
@@ -1080,6 +1081,7 @@ def test_a_pie_whose_shares_overflow_a_float_is_refused() -> None:
         'links A "https://example.test"',
         'href A "https://example.test"',
         'click A "https://example.test"',
+        'click o-1 "https://example.test"',
         "click `My Animal` call show()",
         "link Alice: Dashboard @ https://example.test",
         'links Alice: {"Dashboard": "https://example.test"}',

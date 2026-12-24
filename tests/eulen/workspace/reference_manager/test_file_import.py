@@ -142,6 +142,15 @@ def test_malformed_endnote_xml_is_refused() -> None:
         file_import.parse_endnote_xml(b"<not><valid")
 
 
+@pytest.mark.parametrize("outer", ["xml", "records"])
+def test_endnote_records_right_under_the_root_are_read(outer: str) -> None:
+    record = "<record><titles><title>A title</title></titles></record>"
+
+    [entry] = file_import.parse_endnote_xml(f"<{outer}>{record}</{outer}>".encode())
+
+    assert entry.title == "A title"
+
+
 def test_an_endnote_record_with_a_blank_author_imports_the_others() -> None:
     """An empty `<author>` element is no author, exactly as an empty RIS `AU  -` line is not
     one: the record imports with the authors it actually has rather than a nameless entry."""
@@ -188,6 +197,9 @@ def test_an_empty_ris_author_line_is_no_author() -> None:
         ("The Royal Library,", _whole("The Royal Library")),
         ("Library of Congress,, Washington", _whole("Library of Congress, Washington")),
         ("King, Martin Luther, Jr.", _whole("King, Martin Luther, Jr.")),
+        # A family name that is also a word of organisations' names.
+        ("Union, Ann", Author(given="Ann", family="Union")),
+        ("Union, Inc.", _whole("Union, Inc.")),
     ],
 )
 def test_only_a_persons_name_is_taken_apart(name: str, author: Author) -> None:
@@ -238,8 +250,18 @@ def test_a_bibtex_file_that_cannot_be_read_is_refused(data: bytes) -> None:
         b'@article(k, title="A") @book(l, note="1) b", title={B})',
         b"@article{\n author={C, D}, title={A}}\n@book{, title={B}}",
         b"@article{k, title={A} year=2020}\n@book{l, title={B},}",
+        b"@article{smith=2020a, title={A}}\n@book{year=2020, title={B}}",
+        b"@article{k,\r title={A}}\r@book{l,\r title={B}}\r",
     ],
-    ids=["spaced", "one-line", "parenthesised", "no-key", "comma-left-out"],
+    ids=[
+        "spaced",
+        "one-line",
+        "parenthesised",
+        "no-key",
+        "comma-left-out",
+        "equals-in-a-key",
+        "carriage-returns",
+    ],
 )
 def test_a_bibtex_entry_is_read_however_it_is_laid_out(data: bytes) -> None:
     assert [entry.title for entry in file_import.parse_bibtex(data)] == ["A", "B"]
@@ -522,6 +544,7 @@ def test_the_venue_is_read_from_the_field_each_entry_type_keeps_it_in(
         ("Kuhn, Thomas S. and {Johnson and Johnson}", [KUHN, _whole("Johnson and Johnson")]),
         ("{{Northfield Press, Amman}}", [_whole("Northfield Press, Amman")]),
         ("World Health Organization", [_whole("World Health Organization")]),
+        ("Council, James", [Author(given="James", family="Council")]),
         # A list Google Scholar has cut short.
         ("Kuhn, Thomas S. and others", [KUHN]),
     ],
@@ -557,10 +580,12 @@ def test_a_file_with_a_line_in_an_older_encoding_keeps_every_other_line() -> Non
     assert [entry.title for entry in file_import.parse_bibtex(data)] == ["Naïve “café”", "Über"]
 
 
-def test_a_file_in_no_encoding_that_can_be_told_is_refused() -> None:
-    """Read with replacement characters, it would be titles nobody can read."""
-    with pytest.raises(file_import.UnrecognisedReferenceFileError):
-        file_import.parse_ris(_ris("JO  - x").replace(b"A title", b"\x81\x8d"))
+def test_a_byte_that_stands_for_nothing_costs_one_character_and_not_the_file() -> None:
+    data = _ris("JO  - Science").replace(b"A title", b"A t\x9dtle")
+
+    [entry] = file_import.parse_ris(data)
+
+    assert (entry.title, entry.venue) == ("A t\N{REPLACEMENT CHARACTER}tle", "Science")
 
 
 # ------------------------------------------------------ a damaged or a hostile file ---

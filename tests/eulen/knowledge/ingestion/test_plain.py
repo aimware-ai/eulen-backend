@@ -401,6 +401,19 @@ def test_several_ris_authors_are_kept() -> None:
     assert "author: One, A; Two, B" in CitationParser().parse(body).text
 
 
+def test_what_two_ris_tags_both_state_is_given_once() -> None:
+    """Zotero and EndNote write one abstract, and one journal, under two tags. Two authors of one
+    name are still two."""
+    body = (
+        b"TY  - JOUR\nAU  - Wang, Y\nAU  - Wang, Y\nT2  - Cell\nJO  - Cell\nJF  - The Cell\n"
+        b"AB  - What was\nfound.\nN2  - What was found.\nER  - \n"
+    )
+
+    assert CitationParser().parse(body).blocks[0].text == (
+        "type: jour\nauthor: Wang, Y; Wang, Y\njournal: Cell; The Cell\nabstract: What was found."
+    )
+
+
 def test_each_record_is_its_own_block() -> None:
     body = (
         b"@article{a, title = {First}, year = {2020}}\n@article{b, title = {Second}, year = {2021}}"

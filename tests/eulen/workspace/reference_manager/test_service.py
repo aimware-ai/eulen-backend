@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -482,14 +483,20 @@ async def test_a_vendor_item_id_means_nothing_to_another_vendor(session: AsyncSe
 async def test_the_same_untitled_file_record_uploaded_again_is_recognised(
     session: AsyncSession,
 ) -> None:
+    """In the same file or in a later one, whatever order its fields come in, and whatever in them
+    the database does not keep."""
     user = await _user(session)
     record = ImportedEntry(
-        title=UNTITLED, authors=(Author(literal="Kuhn, T."),), raw={"type": "JOUR", "au": "Kuhn"}
+        title=UNTITLED,
+        authors=(Author(literal="Kuhn, T."),),
+        raw={"type": "JOUR", "authors": ["Kuhn, T."], "notes": "half\ud800 and\x00none"},
     )
+    reordered = replace(record, raw=dict(reversed(record.raw.items())))
 
-    await _import(session, user, record, vendor=ReferenceManagerVendor.ENDNOTE)
-    again = await _import(session, user, record, vendor=ReferenceManagerVendor.ENDNOTE)
+    first = await _import(session, user, record, record, vendor=ReferenceManagerVendor.ENDNOTE)
+    again = await _import(session, user, reordered, vendor=ReferenceManagerVendor.ENDNOTE)
 
+    assert (first.imported, first.skipped_duplicates) == (1, 1)
     assert (again.imported, again.skipped_duplicates) == (0, 1)
 
 

@@ -329,7 +329,8 @@ def _refusing_damage() -> Generator[None]:
     try:
         yield
     except _DAMAGE as error:
-        logger.warning("A file could not be read", exc_info=True)
+        # An error, because a fault in the code around a reader looks the same from here.
+        logger.exception("A file's reader failed")
         raise DocumentParseError("pipeline", type(error).__name__) from error
 
 

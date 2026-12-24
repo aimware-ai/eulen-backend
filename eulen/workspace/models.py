@@ -394,7 +394,7 @@ class ReferenceImportRecord(Base, UserScopedMixin):
     One narrow exception: where neither finds a Zotero or Mendeley item, because it has no title
     and no DOI or the student has corrected them since, its id, which is unique per item in the
     student's library, is how a second sync knows it already holds it
-    (`reference_manager.service._same_record`)."""
+    (`reference_manager.service._known`)."""
 
     doi: Mapped[str | None] = mapped_column(default=None)
     normalised_title: Mapped[str] = mapped_column(nullable=False)
@@ -441,7 +441,7 @@ class ReferenceImportRecord(Base, UserScopedMixin):
     what dedup, search and BibTeX/RIS export read; export reads this only for a thesis's
     degree, which no column holds (`bibliography._thesis_degree`), and a file import's
     record that neither its DOI nor its title and year finds, because it has none or the student
-    has corrected them, is recognised by it (`service._same_record`)."""
+    has corrected them, is recognised by it (`service._known`)."""
 
 
 class ReferenceManagerConnection(Base, UserScopedMixin):

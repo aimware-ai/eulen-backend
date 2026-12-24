@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import io
 import json
+import time
 import warnings
 import zipfile
 from typing import Any
@@ -173,28 +174,67 @@ def test_a_file_the_verification_walk_still_finds_something_in_is_refused(
         sanitise_pdf(_pdf_with_file_attachment_annotation())
 
 
+def _pdf_whose_font_maps(characters: bytes, *, font: str = "/F1") -> bytes:
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=200, height=200)
+    written = StreamObject()
+    written._data = characters
+    named = DictionaryObject({NameObject("/ToUnicode"): writer._add_object(written)})
+    page[NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/Font"): DictionaryObject({NameObject(font): named})}
+    )
+    return _written(writer)
+
+
 @pytest.mark.parametrize(
     ("listed", "kept"),
     [
-        (b"<0026> <0043>\n<0048> <0065>", True),
-        (b"<0026><0043><0048><00660069>\r<0049>/i", True),
-        (b"<0026> <0043> <0048>", False),
-        (b"<0026> or <0043> <0048> <0065>", False),
-        (b"<0026> <0043> <0048> <00x5>", False),
+        (b"<0026> <0043>\n<0048> <0065> endbfchar", True),
+        (b"<0026><0043><0048><00660069>\r<0049>/i endbfchar", True),
+        (b"<0026> /beginbfchar <0048> /xbeginbfchar endbfchar", True),
+        (b"  endbfchar 1 beginbfchar <0026> <0043> endbfchar", True),
+        (b"<0026> <0043> <0048>", True),
+        (b"<0026> <0043> <0048> endbfchar", False),
+        (b"<0026> or <0043> <0048> <0065> endbfchar", False),
+        (b"<0026> <0043> <0048> <00x5> endbfchar", False),
+        (b"<0026> <0043> endbfchar 1 beginbfchar <0048> endbfchar", False),
+        (b"<0026> <0043> endbfcharbeginbfchar <0048> endbfchar", False),
     ],
 )
 def test_a_map_to_unicode_that_lists_half_a_pair_is_removed(listed: bytes, kept: bool) -> None:
-    """`docling-parse` runs past the end of such a list, and the worker's process ends with it."""
-    writer = PdfWriter()
-    page = writer.add_blank_page(width=200, height=200)
-    characters = StreamObject()
-    characters._data = b"begincmap 2 beginbfchar " + listed + b" endbfchar endcmap"
-    font = DictionaryObject({NameObject("/ToUnicode"): writer._add_object(characters)})
-    page[NameObject("/Resources")] = DictionaryObject(
-        {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})}
-    )
+    """`docling-parse` runs past the end of such a list, and the worker's process ends with it. A
+    list with no end it reads without harm."""
+    raw = _pdf_whose_font_maps(b"begincmap 2 beginbfchar " + listed + b" endcmap")
 
-    assert (b"beginbfchar" in sanitise_pdf(_written(writer))) is kept
+    assert (b"beginbfchar" in sanitise_pdf(raw)) is kept
+
+
+def test_a_font_is_checked_under_any_name() -> None:
+    raw = _pdf_whose_font_maps(b"1 beginbfchar <0026> endbfchar", font="/P")
+
+    assert b"beginbfchar" not in sanitise_pdf(raw)
+
+
+def test_a_map_to_unicode_is_read_once_through() -> None:
+    """A map that begins a list on every line and ends none was read to its end from each: one of a
+    megabyte took a quarter of an hour, and nothing else in the process ran meanwhile."""
+    lists = b"beginbfchar\n" * 80_000
+    started = time.process_time()
+
+    cleaned = sanitise_pdf(_pdf_whose_font_maps(lists))
+
+    assert time.process_time() - started < 5
+    assert lists in cleaned
+
+
+def test_a_map_to_unicode_larger_than_any_font_has_is_removed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(hardening, "MAXIMUM_MAP_BYTES", 40)
+
+    for size, kept in ((40, True), (41, False)):
+        written = b"1 beginbfchar <0026> <0043> endbfchar".ljust(size)
+        assert (b"beginbfchar" in sanitise_pdf(_pdf_whose_font_maps(written))) is kept
 
 
 @pytest.mark.parametrize("names", [NullObject(), NumberObject(4)])

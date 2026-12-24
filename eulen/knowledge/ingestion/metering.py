@@ -42,6 +42,7 @@ from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import Subscription
 from eulen.data.engine import Database
 from eulen.inference.tokens import count_text
+from eulen.knowledge.ingestion.azure_ocr import AZURE_DOCUMENT_INTELLIGENCE_ENGINE
 from eulen.knowledge.ingestion.parsers import DocumentParseError
 from eulen.knowledge.ingestion.pipeline import BillingBound, Extraction
 from eulen.knowledge.ingestion.runtime import BILLED_OCR_ENGINES
@@ -73,7 +74,15 @@ def _units(billed: int, estimated: int, name: str) -> Iterator[tuple[int, str, b
         yield estimated, uuid.uuid4().hex, True
 
 
-def _pages(engine: str, billed: int, estimated: int, name: str) -> list[VendorUse]:
+def _keeps_pages(engine: str) -> bool:
+    """Whether a page `engine` read is kept for the upload's next run
+    (`checkpoint.ResumableEngine`)."""
+    return engine == AZURE_DOCUMENT_INTELLIGENCE_ENGINE
+
+
+def _pages(
+    engine: str, billed: int, estimated: int, name: str, *, lost: bool = False
+) -> list[VendorUse]:
     """Pages an OCR engine read, where that engine bills for them."""
     vendor = BILLED_OCR_ENGINES.get(engine)
     if vendor is None:
@@ -86,6 +95,7 @@ def _pages(engine: str, billed: int, estimated: int, name: str) -> list[VendorUs
             occurred_at=datetime.now(UTC),
             step_key=key,
             estimated=guessed,
+            lost=lost,
         )
         for units, key, guessed in _units(billed, estimated, name)
     ]
@@ -235,14 +245,15 @@ class UploadMetering:
 
         A scan's pages are kept as they are read (`checkpoint`), so a run that bought only the
         pages an earlier one had not is a purchase of its own. A whole reading is one purchase
-        however often it is made.
+        however often it is made, and an engine that keeps no pages makes no other.
         """
-        whole = extraction.ocr_billed == len(extraction.ocr_pages)
+        engine, billed = extraction.ocr_engine, extraction.ocr_billed
+        whole = billed == len(extraction.ocr_pages) or not _keeps_pages(engine)
         await self._write(
             reservation,
             vendor=_pages(
-                extraction.ocr_engine,
-                extraction.ocr_billed,
+                engine,
+                billed,
                 extraction.ocr_estimated,
                 READING if whole else uuid.uuid4().hex,
             ),
@@ -261,14 +272,16 @@ class UploadMetering:
 
         A hosted OCR service bills the pages it read before the one that failed. They are the
         student's only if a later run finds them kept and finishes the file: an upload that ends
-        here is released in full, which makes them Eulen's.
+        here is released in full, which makes them Eulen's, and so is a page nothing kept.
         """
         billed, estimated, name = failure.billed_units, failure.estimated_units, uuid.uuid4().hex
         if failure.engine == TRANSCRIPTION_ENGINE:
             seconds = _seconds(self.transcription_model, billed, estimated, name)
             await self._write(reservation, audio=seconds)
         else:
-            await self._write(reservation, vendor=_pages(failure.engine, billed, estimated, name))
+            lost = not _keeps_pages(failure.engine)
+            pages = _pages(failure.engine, billed, estimated, name, lost=lost)
+            await self._write(reservation, vendor=pages)
 
     async def record_calls(
         self, reservation: Reservation | None, calls: Sequence[ModelCall]

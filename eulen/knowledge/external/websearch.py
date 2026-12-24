@@ -154,6 +154,7 @@ from eulen.knowledge.external.fetch import (
 )
 from eulen.knowledge.external.guard import SSRFRejectedError, normalise_url
 from eulen.knowledge.external.materialise import ExternalCandidate, materialise_all
+from eulen.knowledge.external.models import document_identity
 from eulen.knowledge.external.pacing import ProviderPacer
 from eulen.knowledge.external.providers import (
     ProviderError,
@@ -161,7 +162,12 @@ from eulen.knowledge.external.providers import (
     ProviderRejectedError,
     raise_for_status,
 )
-from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
+from eulen.knowledge.models import (
+    CapabilityState,
+    CorpusDocument,
+    DocumentKind,
+    NotCheckedReason,
+)
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import Reranker
 from eulen.knowledge.sources import (
@@ -1072,7 +1078,8 @@ class WebSearchSource:
 
         **The cache is consulted before the ladder**, which is the whole of §4.10.2's
         saving: a page another student's turn already fetched costs nothing to reuse, and the
-        text it stores has already been through §21.4's pipeline.
+        text it stores has already been through §21.4's pipeline. It stores no title, which is
+        the page's document's, so a page whose turn ended before that was written is read again.
 
         **The pages that are not cached are read at the same time, and the read has its own
         deadline** (`budget_seconds`, §32.82). They used to be read one after another under the
@@ -1093,14 +1100,17 @@ class WebSearchSource:
         fetched: list[int] = []
         try:
             for index, url in enumerate(results):
+                stored: CorpusDocument | None = None
                 async with self._database.session() as session:
                     cached = await self._cache.get(session, url, now=now)
-                if cached is not None and cached.usable:
+                    if cached is not None:
+                        stored = await session.get(
+                            CorpusDocument, document_identity(f"url:{cached.url}")
+                        )
+                if cached is not None and cached.usable and stored is not None:
                     slots[index] = boundary.ExtractedDocument(
                         url=cached.url,
-                        # The cache holds a page's text and not its title, and an empty one
-                        # leaves the title the page was stored under (`materialise`).
-                        title="",
+                        title=stored.title,
                         text=cached.text,
                         chunks=boundary.chunk_text(cached.text),
                         rung="cache",

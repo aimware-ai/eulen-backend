@@ -297,10 +297,12 @@ class _Enqueued:
     """
 
     def __init__(self) -> None:
-        self.jobs: list[tuple[str, tuple[str, ...]]] = []
+        self.jobs: list[tuple[str, tuple[str, ...], dict[str, Any]]] = []
 
-    async def enqueue_job(self, name: str, *arguments: str, _queue_name: str | None = None) -> None:
-        self.jobs.append((name, arguments))
+    async def enqueue_job(
+        self, name: str, *arguments: str, _queue_name: str | None = None, **options: Any
+    ) -> None:
+        self.jobs.append((name, arguments, options))
 
 
 POST_TURN_JOBS: Final[dict[str, Callable[..., Awaitable[str]]]] = {
@@ -321,14 +323,14 @@ skipping it. Whoever adds a post-turn job that a turn dispatches adds it here to
 async def _drive_post_turn(context: dict[str, Any], queued: _Enqueued) -> None:
     """Run what a turn enqueued, as the worker would, including anything those jobs enqueue."""
     while queued.jobs:
-        name, arguments = queued.jobs.pop(0)
+        name, arguments, options = queued.jobs.pop(0)
         job = POST_TURN_JOBS.get(name)
         if job is None:
             raise RuntimeError(
                 f"A turn enqueued {name!r}, which this harness cannot drive; its cost would "
                 "be missing from the measurement."
             )
-        await job(context, *arguments)
+        await job(context, *arguments, **options)
 
 
 async def _run_unit(

@@ -16,13 +16,13 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Final
 
-from sqlalchemy import and_, exists, select
+from sqlalchemy import select
 
 from eulen.accounts.ledger import ModelCall
 from eulen.data.engine import Database
 from eulen.knowledge import corpus
 from eulen.knowledge.corpus import EmbedManyFn
-from eulen.knowledge.models import CorpusChunk, CorpusChunkEmbedding
+from eulen.knowledge.models import CorpusChunk
 
 PAGE: Final = 256
 """Rows embedded per request — the bound `knowledge.corpus.EMBEDDING_BATCH` measured."""
@@ -40,23 +40,17 @@ async def reembed_corpus(
     free rather than another run.
 
     The provider is called with no transaction open, so a document may be erased or read again
-    meanwhile: its chunks are passed over rather than failing the pass. One being erased at that
-    moment is not waited for, so the two never hold chunks the other needs.
+    meanwhile, or a student's new passage get its vector from the save itself
+    (`workspace.indexing`): such a chunk is passed over rather than failing the pass. One being
+    erased or given its vector at that moment is not waited for, so the two never hold chunks
+    the other needs.
     """
     done = 0
     while True:
         async with database.session() as session:
             found = await session.execute(
                 select(CorpusChunk.id, CorpusChunk.text)
-                .where(
-                    CorpusChunk.superseded_at.is_(None),
-                    ~exists().where(
-                        and_(
-                            CorpusChunkEmbedding.chunk_id == CorpusChunk.id,
-                            CorpusChunkEmbedding.model == model,
-                        )
-                    ),
-                )
+                .where(corpus.unembedded(model))
                 .order_by(CorpusChunk.id)
                 .limit(PAGE)
             )
@@ -73,8 +67,8 @@ async def reembed_corpus(
         async with database.session() as session:
             current = await session.scalars(
                 select(CorpusChunk)
-                .where(CorpusChunk.id.in_(vectors), CorpusChunk.superseded_at.is_(None))
-                .with_for_update(read=True, key_share=True, skip_locked=True)
+                .where(CorpusChunk.id.in_(vectors), corpus.unembedded(model))
+                .with_for_update(key_share=True, skip_locked=True)
             )
             for chunk in current.all():
                 await corpus.add_embedding(session, chunk, model=model, embedding=vectors[chunk.id])

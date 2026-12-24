@@ -888,7 +888,7 @@ async def create_reference(
         )
         if saved.item is None:
             raise errors.not_found()
-        return library.Saved(item=saved.item, outcome=saved.outcome, chunk=saved.chunk)
+        return library.Saved(item=saved.item, outcome=saved.outcome)
 
     return await _save_passage_with(request, response, principal, write)
 
@@ -908,7 +908,7 @@ async def update_reference(
     preprints = await _registered_preprint(request, body.doi)
 
     async def write(session: AsyncSession) -> library.Saved:
-        item, chunk = await reference_service.edit_entry(
+        item = await reference_service.edit_entry(
             session,
             owner_user_id=principal.user_id,
             item_id=item_id,
@@ -917,7 +917,7 @@ async def update_reference(
             arabic_configuration=runtime.arabic_configuration,
             preprints=preprints,
         )
-        return library.Saved(item=item, outcome="restored", chunk=chunk)
+        return library.Saved(item=item, outcome="restored")
 
     return await _save_passage_with(request, response, principal, write)
 
@@ -934,15 +934,15 @@ async def _save_passage_with(
     Saving is free; the passage's embedding is the student's cost, charged through one indexing
     action (`eulen.workspace.indexing`) once the write has committed. An account that may not
     consume credits (§6.2) still saves, and its passage is lexically rankable only. An answer
-    with the item they already had wrote nothing, so it embeds and charges nothing.
+    with the item they already had embeds and charges nothing, unless it never got its vector.
     """
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
         saved = await write(session)
         details = await _detailed(session, saved.item)
         session.expunge_all()
-    if saved.chunk is not None and principal.entitlements.may_consume_credits:
-        await runtime.indexer.index(principal.entitlements.subscription, [saved.chunk])
+    if principal.entitlements.may_consume_credits:
+        await runtime.indexer.index(principal.entitlements.subscription, [saved.item.id])
     return _saved(response, saved, details)
 
 
@@ -960,7 +960,7 @@ async def create_pin(
 
     `201` for a new pin. A passage the student has already pinned is answered `200` with that
     item (`existing: true`), or put back if they had removed it (`existing: false`); neither
-    writes or embeds anything, so neither is charged.
+    writes anything, and neither is charged unless the passage still lacks its embedding.
     """
     runtime = runtime_of(request)
 
@@ -1025,8 +1025,9 @@ async def create_passage(
 
     `201` for a new passage, charged exactly as a pin is. The same passage of the same file
     already saved answers `200` with that item (`existing: true`), or puts back the one the
-    student removed (`existing: false`); neither writes or charges anything. The item's
-    `passage.source_file` names the file, so it can be read there again.
+    student removed (`existing: false`); neither writes anything, and neither is charged unless
+    the passage still lacks its embedding. The item's `passage.source_file` names the file, so it
+    can be read there again.
     """
     runtime = runtime_of(request)
 

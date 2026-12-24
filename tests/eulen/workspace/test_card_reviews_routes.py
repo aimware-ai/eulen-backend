@@ -808,7 +808,7 @@ async def test_a_quiz_whose_choices_read_alike_is_refused(
                     "kind": "multiple_choice",
                     "prompt": "Which?",
                     "answer": "The cell",
-                    "choices": ["The cell", "the  cell."],
+                    "choices": ["The cell", "The  cell"],
                 }
             ],
         },

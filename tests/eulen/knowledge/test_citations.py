@@ -217,6 +217,10 @@ def test_a_run_verifies_when_every_source_holds_the_quote() -> None:
         "[1]–[200]",
         "[3]–[1]",
         "[1, p. 41414141414]",
+        "[1. p. 41]",
+        "[0]",
+        "[01]",
+        "[1a]",
     ],
 )
 def test_a_numeric_marker_the_grammar_cannot_read_is_refused(marker: str) -> None:
@@ -243,6 +247,33 @@ def test_a_quotation_that_opens_with_the_sources_own_number_is_not_a_claim(answe
     """The mark in front of that number opens the quotation; only one that closes a quotation
     has a citation after it."""
     assert citations.verify(answer, [passage()], chunks()).passed
+
+
+@pytest.mark.parametrize("quoted", ['" is generally followed by"', '“is generally followed by"'])
+def test_a_quotation_with_an_untidy_mark_is_still_checked(quoted: str) -> None:
+    assert citations.verify(f"It {quoted} [1].", [passage()], chunks()).passed
+    assert not citations.verify(
+        f"It {quoted.replace('followed', 'caused')} [1].", [passage()], chunks()
+    ).passed
+
+
+def test_an_inch_mark_closes_no_quotation() -> None:
+    answer = 'The 5" [1] pipe "is generally followed by" [1] a bend.'
+
+    assert citations.verify(answer, [passage()], chunks()).passed
+    assert citations.strip_bare(answer, [passage()]) == answer.replace('5" [1]', '5"')
+
+
+@pytest.mark.parametrize("marker", ["1.", "-", "* 2)"])
+def test_code_in_a_list_hides_no_citation_after_it(marker: str) -> None:
+    """Behind its list marker the opening fence was missed, the closing one was read as an
+    opening, and everything after it passed unchecked."""
+    answer = (
+        f'{marker} ```python\n   x = [1]\n\n   y = 2\n   ```\n\nIt says "an invented span" [1].'
+    )
+
+    assert not citations.verify(answer, [passage()], chunks()).passed
+    assert citations.strip_all(answer) == answer.replace('" [1]', '"')
 
 
 def test_an_editorial_bracket_after_a_quotation_is_not_a_citation_claim() -> None:
@@ -416,6 +447,7 @@ def test_stripping_several_citations_leaves_the_earlier_ones_intact() -> None:
         "«عرّف الخاصية الأسموزية» [4 درجات].",
         "[18F]FDG, [4Fe-4S] clusters and [6]-gingerol.",
         "Read [2](https://example.org/a) for more.",
+        "Swap a[1] with b[2] and A[1, 2] in the array.",
         # Code, closed or cut short.
         "Take `items[2]`, then data[0], f(x)[3] and items[2].",
         'Print `f"{a}" [1]` here.',
@@ -506,12 +538,47 @@ class TestBareMarkers:
             ),
             ("تنقسم الخلية[2] ثم تستريح[٣].", "تنقسم الخلية ثم تستريح."),
             ("تطبع `x[1]` العنصر الثاني[2].", "تطبع `x[1]` العنصر الثاني."),
+            (r"In kidney cells[2], \(x > 1\).", r"In kidney cells, \(x > 1\)."),
+            (
+                "Kidney cells[2] divide.\n\n```mermaid\nflowchart TD\n    A[1] --> B[2]\n```",
+                "Kidney cells divide.\n\n```mermaid\nflowchart TD\n    A[1] --> B[2]\n```",
+            ),
         ],
     )
     def test_every_form_of_a_number_goes_and_the_words_stay(
         self, answer: str, released: str
     ) -> None:
         assert citations.strip_bare(answer) == released
+
+    @pytest.mark.parametrize(
+        ("answer", "released"),
+        [
+            ("Cells divide [1, 2]. They rest [2–4].", "Cells divide. They rest."),
+            ("Cells divide [1,3], then rest [2][3; 4].", "Cells divide, then rest."),
+            ("Both agree ([1 and 2]).", "Both agree."),
+            ("تنقسم الخلية [1، 3، 4]. ثم تستريح [2 و3].", "تنقسم الخلية. ثم تستريح."),
+        ],
+    )
+    def test_several_numbers_in_one_bracket_go_where_each_is_a_passage(
+        self, answer: str, released: str
+    ) -> None:
+        assert citations.strip_bare(answer, [passage()] * 4) == released
+        assert citations.strip_all(answer, [passage()] * 4) == released
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            "f is continuous on [1, 3], with range [2, 4].",
+            "Take x ∈ [1, 3] and I = [2, 4].",
+            "The 95% CI [1, 4] is wide.",
+            "الدالة متصلة على [1، 3] وعلى الفترة [2، 4].",
+            "Sort the list [3, 1, 2].",
+            "The interval holds [2, 5] and [1.4, 3.2].",
+        ],
+    )
+    def test_an_interval_or_a_list_stays(self, answer: str) -> None:
+        assert citations.strip_bare(answer, [passage()] * 4) == answer
+        assert citations.strip_all(answer, [passage()] * 4) == answer
 
     def test_a_number_inside_a_cited_quotation_is_the_sources_own(self) -> None:
         for marker in ("[1]", "[1]–[2]"):

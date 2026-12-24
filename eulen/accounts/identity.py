@@ -79,7 +79,9 @@ is the distinction that makes rotation work at all: a key published a second aft
 last ordinary fetch would otherwise be unreachable for the whole floor.
 
 A refresh is held to the same floor because the cached set is still good: tried again on every
-request, a provider that is down would make each one wait `JWKS_FETCH_TIMEOUT_SECONDS`.
+request, a provider that is down would make each one wait `JWKS_FETCH_TIMEOUT_SECONDS`. A
+refetch the provider did not answer is tried again after only that long, because until one
+succeeds everybody whose token a new key signed is refused.
 """
 
 
@@ -320,6 +322,8 @@ class OidcIdentityProvider:
             response.raise_for_status()
             key_set = jwt.PyJWKSet.from_dict(response.json())
         except Exception as error:
+            if force:
+                self._force_from = time.monotonic() + JWKS_FETCH_TIMEOUT_SECONDS
             if self._keys is not None:
                 # A provider blip must not sign every student out. The cached set is
                 # still cryptographically valid — key material does not expire when a
@@ -327,11 +331,10 @@ class OidcIdentityProvider:
                 logger.warning("JWKS refresh failed; using the cached key set", exc_info=True)
                 return self._keys
             raise IdentityVerificationError("jwks_unavailable") from error
-        finally:
-            if force:
-                # Moved after the fetch, so requests that meet a new key together all find it.
-                self._force_from = now + MIN_JWKS_REFETCH_SECONDS
 
+        if force:
+            # Moved after the fetch, so requests that meet a new key together all find it.
+            self._force_from = now + MIN_JWKS_REFETCH_SECONDS
         self._keys = key_set
         self._refresh_from = now + self._cache_seconds
         return key_set

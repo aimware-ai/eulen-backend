@@ -359,6 +359,7 @@ One may be made of others, so a few lines can stand for more text than there is 
 Past this, one is left as it is written."""
 
 RIS_LABELS: Final[dict[str, str]] = {
+    "TY": "type",
     "TI": "title",
     "T1": "title",
     "AU": "author",
@@ -466,7 +467,7 @@ def _bibtex_fields(
 
 
 def _ris_records(text: str) -> Iterator[dict[str, str]]:
-    record: dict[str, list[str]] = {}
+    record: dict[str, list[list[str]]] = {}
     value: list[str] = []
     for raw in text.splitlines():
         line = raw.strip()
@@ -479,20 +480,23 @@ def _ris_records(text: str) -> Iterator[dict[str, str]]:
         if tag in ("TY", "ER"):  # A record whose `ER` was lost ends where the next begins.
             if record:
                 yield _joined(record)
-            record = {"type": [stated.casefold()]} if tag == "TY" else {}
+            record = {"TY": [[stated.casefold()]]} if tag == "TY" else {}
             value = []
             continue
-        label = RIS_LABELS.get(tag)
-        value = record.setdefault(label, []) if label is not None else []
-        if value and stated:
-            value.append("; ")
-        value.append(stated)
+        value = [stated]
+        if tag in RIS_LABELS:
+            record.setdefault(tag, []).append(value)
     if record:
         yield _joined(record)
 
 
-def _joined(record: dict[str, list[str]]) -> dict[str, str]:
-    return {label: " ".join("".join(parts).split()) for label, parts in record.items()}
+def _joined(record: dict[str, list[list[str]]]) -> dict[str, str]:
+    """A record by label. What two of its tags both state, as an abstract, is given once."""
+    labels: dict[str, dict[str, None]] = {}
+    for tag, values in record.items():
+        stated = "; ".join(filter(None, (" ".join("".join(parts).split()) for parts in values)))
+        labels.setdefault(RIS_LABELS[tag], {})[stated] = None
+    return {label: "; ".join(filter(None, stated)) for label, stated in labels.items()}
 
 
 def _render_record(record: dict[str, str]) -> str:

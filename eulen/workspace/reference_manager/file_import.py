@@ -71,17 +71,19 @@ def _decoded(data: bytes) -> str:
     not UTF-8 in the encoding older programs write on an Arabic or a Western European Windows.
 
     Line by line, because a `.bib` kept for years holds both. It is the Arabic encoding where
-    that spells Arabic words, which Western European text read in it does not.
+    that spells Arabic words, which Western European text read in it does not. A byte that
+    stands for nothing in it costs its own character, never the file.
     """
     older = "cp1256" if _ARABIC_WORD.search(data.decode("cp1256")) else "cp1252"
     lines = []
     # EndNote writes a byte-order mark, and one left in front of the first `TY` tag makes `rispy`
     # read a valid export as one with no entries.
-    for line in data.removeprefix(codecs.BOM_UTF8).split(b"\n"):
+    data = data.removeprefix(codecs.BOM_UTF8)
+    for line in data.replace(b"\r\n", b"\n").replace(b"\r", b"\n").split(b"\n"):
         try:
             lines.append(line.decode())
         except UnicodeDecodeError:
-            lines.append(line.decode(older))
+            lines.append(line.decode(older, errors="replace"))
     return "\n".join(lines)
 
 
@@ -146,13 +148,15 @@ def _ris_pages(record: dict[str, object]) -> str | None:
 
 
 _BODY: Final = re.compile(
+    r"(?!\A[^\s,،]+\s*[,،])"
     r"\b(?:agency|association|cent(?:er|re)|collaboration|commission|committee|consortium|"
     r"corporation|council|foundation|group|inc|institut(?:e|ion)|international|nations|"
     r"organi[sz]ation|society|team|union|university|world|for|of|"
     r"(?:ال)?(?:منظمة|جمعية|مؤسسة|معهد|جامعة|مجلس|لجنة|وزارة|دائرة|هيئة|مركز|شركة|بنك|اتحاد))\b",
     re.IGNORECASE,
 )
-"""A word of an organisation's name, never of a person's.
+"""A word of an organisation's name, never of a person's, unless it is the whole family name:
+`Union, Ann`.
 
 A file seldom marks an organisation as one: Google Scholar writes `World Health Organization` as
 it would a person, who would be cited as `Organization, W. H.`"""
@@ -237,6 +241,10 @@ def parse_bibtex(data: bytes) -> tuple[ImportedEntry, ...]:
 _BIBTEX_ENTRY: Final = re.compile(r"(?:^|(?<=[})]))[ \t]*@\s*([A-Za-z]+)\s*[{(]", re.MULTILINE)
 """Where an entry begins: `@type{` or `@type(` at the start of a line, or right after another."""
 
+_BIBTEX_FIELD: Final = re.compile(r"""[^={}"]+=\s*(?:[{"]|\d+\s*\Z)""")
+"""What stands where an entry's key belongs, if its program gave it none: its first field. A key
+may hold a `=` too."""
+
 _BIBTEX_NON_REFERENCES: Final = frozenset({"comment", "preamble", "set", "xdata"})
 """The `@` commands that are no reference of their own: BibTeX's comment and preamble, and
 biblatex's `@set` (a group of other entries) and `@xdata` (fields other entries inherit)."""
@@ -272,7 +280,7 @@ def _bibtex_entries(text: str) -> Iterator[dict[str, str]]:
         if kind in _BIBTEX_NON_REFERENCES:
             continue
         key, _, rest = entry.partition(",")
-        if "=" in key:  # An `@string`, or an entry its program gave no key.
+        if kind == "string" or _BIBTEX_FIELD.match(key):
             key, rest = "", entry
         fields = _bibtex_fields(rest, meaning)
         if kind == "string":
@@ -471,9 +479,9 @@ def parse_endnote_xml(data: bytes) -> tuple[ImportedEntry, ...]:
         # between the two). It is also what the parser raises for an encoding of several bytes a
         # character (`GB18030`), and `LookupError` for one no codec answers to (`UTF-8-BOM`).
         raise UnrecognisedReferenceFileError(f"not a readable EndNote XML file: {error}") from error
-    # Where EndNote keeps them, and not at any depth: a record inside another's title would be read
-    # once for each record it is in.
-    records = root.findall("./records/record")
+    # Where EndNote keeps them, or right under the root, and not at any depth: a record inside
+    # another's title would be read once for each record it is in.
+    records = root.findall("./records/record") or root.findall("./record")
     if not records:
         raise UnrecognisedReferenceFileError("the EndNote XML file contains no <record> entries")
     return tuple(_from_endnote_record(record) for record in records)
@@ -540,7 +548,7 @@ def _from_endnote_record(record: Element) -> ImportedEntry:
         item_type=item_type,
         vendor_item_id=rec_number or None,
         # Every field read, not a few of them: a re-uploaded record with nothing else to be
-        # recognised by is recognised by being identical (`service._same_record`), so two
+        # recognised by is recognised by being identical (`service._known`), so two
         # records that differ only in DOI, author, link or type must differ here too.
         raw={
             "rec_number": rec_number,

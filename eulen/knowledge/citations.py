@@ -37,9 +37,8 @@ in a generated answer is checked before the answer is finalised:
    true merely because the answer was not understood — the failure mode that looks like
    success. Page ranges (`pp. 14–15`) and runs (`[2]–[5]`) are read and checked, each source of
    a run on its own; anything else fails closed.
-5. **Every other bracket is the answer's own.** An interval `[0, 1]`, a confidence interval, a
-   year, `[2 marks]`, whatever stands in code or a formula: none of them names a passage, so
-   none is checked and none is removed.
+5. **A bracket that names no passage is the answer's own.** An interval `[0, 1]`, a year,
+   `[2 marks]`, whatever stands in code or a formula: none is checked and none is removed.
 
 **The consequence for streaming, stated plainly because it is a real cost.** §7.5 streams
 every turn, and §10.12 requires that a fabricated citation never reach a student. Those two
@@ -139,16 +138,19 @@ has words straight after it."""
 
 _MARK_PATTERN: Final = "|".join(
     (
-        rf'{_STRAIGHT}(?P<q0>[^"]+(?:(?<=[\s(\[]){_STRAIGHT}[^"]+"[^"]*){{0,8}})"',
+        rf'(?:{_STRAIGHT}|(?<!\S)"(?= \w))'
+        rf'(?P<q0>[^"]+(?:(?<=[\s(\[]){_STRAIGHT}[^"]+"[^"]*){{0,8}})"',
         *(
             f"{opening}(?P<q{index}>[^{opening}{closing}]+){closing}"
             for index, (opening, closing) in enumerate(QUOTATION_MARKS[1:], start=1)
         ),
+        '“(?P<q3>[^“”"]+)"',
     )
 )
 """One quotation, its words in a `q` group. A straight one may hold others, a few, and is read
 whole: `"all cells are "immortal"."` read from its last pair of marks is a quotation of a full stop,
-which every passage holds."""
+which every passage holds. A space behind the opening mark and a curly quotation closed with a
+straight mark are read too, because models write both."""
 
 _PAGE_PREFIXES: Final = r"(?:p\.?|pp\.?|pages?|ص|صفحة)"
 _PAGE_NUMBER: Final = r"\d{1,6}"
@@ -200,11 +202,12 @@ marker, kept or removed whole. IEEE — the style the product ships — writes r
 
 _QUOTED: Final = re.compile(
     rf"(?:{_MARK_PATTERN}|\"[^\w\"]*\""
-    rf"|(?<=[^\s(\[–—])[{''.join(closing for _, closing in QUOTATION_MARKS)}])"
+    rf"|(?<=[^\s\d(\[–—])[{''.join(closing for _, closing in QUOTATION_MARKS)}])"
     rf"{_GAP}"
     rf"(?:{_RUN}|{_SOURCE}"
-    rf"|\[\s*(?P<claim>{_NUMBER})\s*"
-    rf"(?:[^\w\s.:%/\]]|(?:and|و|to|through|{_PAGE_PREFIXES})\s*\d){_REST})",
+    rf"|\[\s*(?P<claim>\d{{1,3}}(?=[a-c]?\s*\])"
+    rf"|{_NUMBER}(?=\s*(?:[^\w\s.:%/\]]|\.?\s*{_PAGE_PREFIXES}\s*\d|(?:and|و|to|through)\s*\d)))"
+    rf"{_REST})",
     re.IGNORECASE,
 )
 """A passage's number straight after a quotation, whether or not the grammar above accepts it.
@@ -221,8 +224,8 @@ quotation's marker.
 cannot (no words between its marks, or only the closing one), must fail closed (`_cited`), because
 the alternative is what the guarantee's own docstring names: nothing parsed, so nothing failed.
 What is left out counts or measures something: `[2 marks]`, `[95% CI …]`, `[1.4, 3.2]`, the verse
-`[2:255]`. A quotation with no bracket after it is left out too: a student's own words quoted
-back, or a term in scare quotes, is not a claim about a source."""
+`[2:255]`, the inches of a `5" [1]`. A quotation with no bracket after it is left out too: a
+student's own words quoted back, or a term in scare quotes, is not a claim about a source."""
 
 _MARKER: Final = (
     rf"\[\s*{_NUMBER}\s*"
@@ -233,22 +236,33 @@ _SIDE_BY_SIDE: Final = (
 )
 _MARKERS: Final = rf"(?:\({_GAP}{_SIDE_BY_SIDE}{_GAP}\)|{_SIDE_BY_SIDE}(?!-?\w|\())"
 """Passage numbers wherever they stand, side by side as one, with the parentheses round them where
-those hold nothing else: `[2]`, `[2, p. 14]`, `[1, ch. 3]`, `[2][3]`, `[1] و[2]`, `([1], [3])`.
+those hold nothing else: `[2]`, `[2, p. 14]`, `[1, ch. 3]`, `[2][3]`, `[1] و[2]`, `([1], [3])`. A
+number joined to the word after it, `[6]-gingerol`, and one that is the text of a link are the
+answer's own."""
 
-**One number to a bracket.** `[1, 3]` and `[2–5]` are written the same whether they name passages
-or an interval, and taking an interval out of an answer takes its meaning too. So they are the
-answer's own, except after a quotation, where they are a claim (`_QUOTED`). So is a number joined
-to the word after it, `[6]-gingerol`, and one that is the text of a link."""
-
-_NUMBERS: Final = re.compile(_MARKERS, re.IGNORECASE)
+_NUMBERS: Final = re.compile(rf"(?<!\b[a-z]){_MARKERS}", re.IGNORECASE)
 _NUMBERS_BESIDE_CODE: Final = re.compile(rf"(?<![a-z0-9_\])]){_MARKERS}", re.IGNORECASE)
-"""The same in an answer that writes code or formulas, where a number straight after a Latin word,
-a bracket or a parenthesis is an index: `items[2]`, `f(x)[3]`. In any other answer it is a passage's
-number written without its space."""
+"""The same in an answer that writes code (`_writes_code`), where a number straight after a Latin
+word, a bracket or a parenthesis is an index: `items[2]`, `f(x)[3]`. In any other answer only one
+straight after a single letter is, `a[1]`; behind a word it is a passage's number written without
+its space."""
+
+_SEVERAL: Final = re.compile(
+    rf"\[\s*{_NUMBER}(?:\s*(?:{_COMMA}|{_DASH}|and|و|to|through)\s*{_NUMBER})+\s*\]", re.IGNORECASE
+)
+"""Several numbers in one bracket: passages, `[1, 3]` and `[2–5]`, or an interval or a list, which
+are written the same (`_numbers`)."""
+
+_INTERVAL: Final = re.compile(
+    r"(?:\b(?:on|over|between|CI|intervals?|range|domain)|على|فترة|المجال|[=∈×])\W{0,3}\Z",
+    re.IGNORECASE,
+)
+"""What stands before an interval: "continuous on [1, 3]"."""
 
 _FORMULA: Final = r"(?<!\\)\\[(\[]"
 _VERBATIM: Final = re.compile(
-    r"^[ \t>]*(?P<fence>`{3,}+(?!.*`)|~{3,})[\s\S]*?(?:^[ \t>]*(?P=fence)|\Z)"
+    r"^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*(?P<fence>`{3,}+(?!.*`)|~{3,})"
+    r"[\s\S]*?(?:^[ \t>]*(?P=fence)|\Z)"
     r"|(?<!`)(?P<mark>`++|\$\$)(?:(?!\n[ \t]*\n)[\s\S])+?(?<!`)(?P=mark)(?!`)"
     rf"|{_FORMULA}(?:(?!\n[ \t]*\n|{_FORMULA})[\s\S])+?\\[)\]]",
     re.MULTILINE,
@@ -260,6 +274,15 @@ where it is never closed, and inline code or a formula within its paragraph."""
 def _prose(answer: str) -> str:
     """`answer` with its code and formulas blanked out, and all else where it stood."""
     return _VERBATIM.sub(lambda match: "_" * len(match[0]), answer)
+
+
+def _writes_code(answer: str) -> bool:
+    """Whether `answer` holds code. A formula is not code, and neither is a diagram."""
+    return any(
+        "mermaid" not in match[0].partition("\n")[0]
+        for match in _VERBATIM.finditer(answer)
+        if match["fence"] or (match["mark"] or "").startswith("`")
+    )
 
 
 class Verdict(StrEnum):
@@ -465,11 +488,27 @@ def _marker(answer: str, citation: Citation) -> tuple[int, int]:
     return answer.index("[", start + len(citation.quote) + 1), end
 
 
-def _numbers(answer: str, kept: Sequence[tuple[int, int]] = ()) -> Iterator[tuple[int, int]]:
-    """Where the passage numbers of `answer` stand, less what `kept` covers of them."""
+def _numbers(
+    answer: str, passages: Sequence[Passage], kept: Sequence[tuple[int, int]] = ()
+) -> Iterator[tuple[int, int]]:
+    """Where the passage numbers of `answer` stand, less what `kept` covers of them.
+
+    Several in one bracket are passage numbers where each is one of `passages`, in their order,
+    and the words before them do not introduce an interval. Every such bracket of the 1,712
+    recorded answers was one, 59 in all, and each interval stood in a formula (2026-12-24).
+    """
     prose, spans = _prose(answer), sorted(kept)
-    pattern = _NUMBERS if prose == answer else _NUMBERS_BESIDE_CODE
-    for match in pattern.finditer(prose):
+    pattern = _NUMBERS_BESIDE_CODE if _writes_code(answer) else _NUMBERS
+
+    def as_one(match: re.Match[str]) -> str:
+        numbers = [int(number) for number in re.findall(r"\d+", match[0])]
+        before = prose[max(0, match.start() - 20) : match.start()]
+        ordered = numbers == sorted(set(numbers)) and numbers[-1] <= len(passages)
+        if not ordered or _INTERVAL.search(before):
+            return match[0]
+        return "[1".ljust(len(match[0]) - 1) + "]"
+
+    for match in pattern.finditer(_SEVERAL.sub(as_one, prose)):
         start, end = match.span()
         before = bisect.bisect_left(spans, (end, 0))
         start = max(start, spans[before - 1][1]) if before else start
@@ -486,7 +525,7 @@ def _without(answer: str, spans: Iterable[tuple[int, int]]) -> str:
     return left + answer[cursor:]
 
 
-def strip_all(answer: str) -> str:
+def strip_all(answer: str, passages: Sequence[Passage] = ()) -> str:
     """Remove every passage number — §10.12's second-violation degradation.
 
     "A second violation degrades to an explicitly uncited answer rather than shipping a
@@ -496,10 +535,11 @@ def strip_all(answer: str) -> str:
 
     **The quotation stays and the attribution goes**, whether or not either could be read: the
     model may well have written something true and attributed it wrongly, and deleting the claim
-    would be Eulen editing an answer rather than correcting a reference.
+    would be Eulen editing an answer rather than correcting a reference. `passages` is the
+    material the answer was written from.
     """
     quoted = (_marker(answer, citation) for citation in _cited(answer))
-    return _without(answer, [*quoted, *_numbers(answer)])
+    return _without(answer, [*quoted, *_numbers(answer, passages)])
 
 
 REFERENCE_LABEL: Final = re.compile(
@@ -570,7 +610,8 @@ def strip_bare(answer: str, passages: Sequence[Passage] = ()) -> str:
     number to the one before it goes with it, and so do the spaces in front; a line break stays.
     """
     kept = [citation.span for citation in extract(answer)]
-    return _without(answer, _numbers(answer, [*kept, *_reference_labels(answer, passages)]))
+    kept += _reference_labels(answer, passages)
+    return _without(answer, _numbers(answer, passages, kept))
 
 
 @dataclass(frozen=True, slots=True)

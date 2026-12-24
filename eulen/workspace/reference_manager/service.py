@@ -16,6 +16,8 @@ content and leaving the item unretrievable.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -26,9 +28,10 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
+from eulen.data.engine import storable
 from eulen.knowledge import corpus, lifecycle
 from eulen.knowledge.external.preprints import is_preprint
-from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind
+from eulen.knowledge.models import CorpusDocument, DocumentKind
 from eulen.workspace import library
 from eulen.workspace.models import (
     LibraryItem,
@@ -51,8 +54,8 @@ from eulen.workspace.reference_manager.entries import (
 class ImportResult:
     imported: int
     skipped_duplicates: int
-    written: tuple[CorpusChunk, ...] = ()
-    """The new entries' metadata chunks, still to be embedded."""
+    items: tuple[uuid.UUID, ...] = ()
+    """The Library items the entries are, new and already there."""
 
 
 def _is_title_key(normalised_title: str) -> bool:
@@ -89,14 +92,19 @@ _CONNECTED: Final = frozenset({ReferenceManagerVendor.ZOTERO, ReferenceManagerVe
 different exports reuse them."""
 
 
-async def _same_record(
-    session: AsyncSession,
-    *,
-    owner_user_id: uuid.UUID,
-    entry: ImportedEntry,
-    vendor: ReferenceManagerVendor | None,
-) -> ReferenceImportRecord | None:
-    """The record this one already is, for an entry neither its DOI nor its title finds (§16.1).
+def _identity(said: str | Mapping[str, Any] | None) -> str:
+    """A vendor's own item id, or all that a file says of a record, as one key: the same whether it
+    is read from the source or from the database. Empty where there is nothing to know it by."""
+    if not said:
+        return ""
+    return hashlib.sha256(json.dumps(storable(said), sort_keys=True).encode()).hexdigest()
+
+
+async def _known(
+    session: AsyncSession, owner_user_id: uuid.UUID, vendor: ReferenceManagerVendor
+) -> dict[str, uuid.UUID]:
+    """The student's records from `vendor` by their `_identity`, for an entry neither its DOI nor
+    its title finds (§16.1).
 
     It may have neither, or the student may have corrected them since, yet a second sync of the
     same library must not add it again. A connected vendor's own item id does that exactly. A
@@ -104,40 +112,36 @@ async def _same_record(
     identical: a different untitled record differs in some field, and so is not mistaken for it.
     Neither key is a guess about what two records mean, which is what keeps every untitled record
     a student has from being merged into the first.
+
+    Read once for a run: asked for each entry, it would compare every entry of a file with every
+    record of the library.
     """
-    if vendor in _CONNECTED:
-        if not entry.vendor_item_id:
-            return None
-        same = ReferenceImportRecord.vendor_item_id == entry.vendor_item_id
-    elif entry.raw:
-        same = ReferenceImportRecord.raw_metadata == entry.raw
-    else:
-        return None
-    found = await session.execute(
-        select(ReferenceImportRecord)
-        .where(
+    said = (
+        ReferenceImportRecord.vendor_item_id
+        if vendor in _CONNECTED
+        else ReferenceImportRecord.raw_metadata
+    )
+    rows = await session.execute(
+        select(said, ReferenceImportRecord.id).where(
             ReferenceImportRecord.user_id == owner_user_id,
             ReferenceImportRecord.vendor == vendor,
-            same,
         )
-        .order_by(ReferenceImportRecord.id)
-        .limit(1)
     )
-    return found.scalars().first()
+    return {_identity(stated): record_id for stated, record_id in rows if stated}
 
 
 async def _existing(
     session: AsyncSession,
     *,
     owner_user_id: uuid.UUID,
-    vendor: ReferenceManagerVendor | None,
     entry: ImportedEntry,
     doi: str | None,
     title: str,
+    known: uuid.UUID | None,
 ) -> ReferenceImportRecord | None:
     """§16.1's dedup: by DOI first, then by normalised title+year where `_same_work` allows,
-    and last by the identity of the record itself (`_same_record`) — each scoped to this
-    student alone."""
+    and last the record the entry is known to be (`_known`) — each scoped to this student
+    alone."""
     if doi is not None:
         found = await session.execute(
             select(ReferenceImportRecord).where(
@@ -161,7 +165,7 @@ async def _existing(
         for record in candidates.scalars():
             if _same_work(record, doi=doi, authors=entry.authors):
                 return record
-    return await _same_record(session, owner_user_id=owner_user_id, entry=entry, vendor=vendor)
+    return None if known is None else await session.get(ReferenceImportRecord, known)
 
 
 async def _item_for_record(session: AsyncSession, record_id: uuid.UUID) -> LibraryItem | None:
@@ -216,8 +220,6 @@ class SavedEntry:
 
     item: LibraryItem | None
     outcome: library.SaveOutcome
-    chunk: CorpusChunk | None = None
-    """The metadata chunk written for a new entry, still to be embedded."""
 
 
 def _item_title(title: str) -> str:
@@ -272,20 +274,21 @@ async def save_entry(
     english_configuration: str,
     arabic_configuration: str,
     preprints: Mapping[str, bool] | None = None,
+    known: uuid.UUID | None = None,
 ) -> SavedEntry:
     """Write one entry as a Library item, or find the one the student already has (§16.1).
 
-    `vendor` is `None` for a reference the student added themselves. The caller holds
-    `one_import_at_a_time`.
+    `vendor` is `None` for a reference the student added themselves, and `known` the record an
+    import knows the entry to be (`_known`). The caller holds `one_import_at_a_time`.
     """
     doi = normalise_doi(entry.doi)
     existing = await _existing(
         session,
         owner_user_id=owner_user_id,
-        vendor=vendor,
         entry=entry,
         doi=doi,
         title=normalise_title(entry.title),
+        known=known,
     )
     if existing is not None:
         item = await _item_for_record(session, existing.id)
@@ -293,8 +296,8 @@ async def save_entry(
             # **Removed, then saved again: it comes back as the same rows and ids** (§16.1).
             # Not a duplicate, and not a second copy either —
             # `uq_library_items_source_record_id` makes one imported record one Library entry,
-            # so restoring that entry is the only correct answer. Nothing is re-embedded, since
-            # its chunks and vectors never went anywhere.
+            # so restoring that entry is the only correct answer. Its chunks and vectors never
+            # went anywhere.
             await library.restore_item(session, owner_user_id, item.id)
             return SavedEntry(item=item, outcome="restored")
         return SavedEntry(item=item, outcome="existing")
@@ -322,7 +325,7 @@ async def save_entry(
         preprint=_labelled_preprint(doi, preprints),
         document_id=document_id,
     )
-    chunk = await corpus.add_chunk(
+    await corpus.add_chunk(
         session,
         document,
         body=_metadata_text(entry),
@@ -339,7 +342,7 @@ async def save_entry(
     )
     session.add(item)
     await session.flush()
-    return SavedEntry(item=item, outcome="created", chunk=chunk)
+    return SavedEntry(item=item, outcome="created")
 
 
 async def edit_entry(
@@ -351,14 +354,14 @@ async def edit_entry(
     english_configuration: str,
     arabic_configuration: str,
     preprints: Mapping[str, bool] | None = None,
-) -> tuple[LibraryItem, CorpusChunk | None]:
+) -> LibraryItem:
     """Correct a reference's own fields; `not_found` for an item that is not one.
 
     The item keeps a title the student gave it, and follows the reference's where it had that. What
     the source sent stays in `raw_metadata`, and a later sync skips the record as one it already
-    has (`_same_record`), so a correction is never overwritten. The text it is found by is
-    replaced: the old passage stays resolvable for an answer that quoted it
-    (`lifecycle.supersede`), and the new one is returned, still to be embedded."""
+    has (`_known`), so a correction is never overwritten. The text it is found by is replaced: the
+    old passage stays resolvable for an answer that quoted it (`lifecycle.supersede`), and the new
+    one is still to be embedded."""
     item = await library.get_item(session, owner_user_id, item_id)
     record = (
         await session.get(ReferenceImportRecord, item.source_record_id, with_for_update=True)
@@ -379,11 +382,10 @@ async def edit_entry(
     if record.doi != held_doi:
         document.preprint = _labelled_preprint(record.doi, preprints)
     document.title = _item_title(entry.title)
-    chunk: CorpusChunk | None = None
     body = _metadata_text(entry)
     if body != before:
         await lifecycle.supersede(session, document.id)
-        chunk = await corpus.add_chunk(
+        await corpus.add_chunk(
             session,
             document,
             body=body,
@@ -392,7 +394,7 @@ async def edit_entry(
             arabic_configuration=arabic_configuration,
         )
     await session.flush()
-    return item, chunk
+    return item
 
 
 def _stored_entry(record: ReferenceImportRecord) -> ImportedEntry:
@@ -431,10 +433,12 @@ async def import_entries(
     what it would have been.
     """
     imported = 0
-    written: list[CorpusChunk] = []
     skipped = 0
+    items: list[uuid.UUID] = []
+    known = await _known(session, owner_user_id, vendor)
 
     for entry in entries[:max_entries]:
+        identity = _identity(entry.vendor_item_id if vendor in _CONNECTED else entry.raw)
         saved = await save_entry(
             session,
             owner_user_id=owner_user_id,
@@ -443,14 +447,17 @@ async def import_entries(
             english_configuration=english_configuration,
             arabic_configuration=arabic_configuration,
             preprints=preprints,
+            known=known.get(identity),
         )
         if saved.outcome == "existing":
             skipped += 1
-            continue
-        imported += 1
-        if saved.chunk is not None:
-            written.append(saved.chunk)
-    return ImportResult(imported=imported, skipped_duplicates=skipped, written=tuple(written))
+        else:
+            imported += 1
+        if saved.item is not None:
+            items.append(saved.item.id)
+            if identity and saved.item.source_record_id is not None:
+                known[identity] = saved.item.source_record_id
+    return ImportResult(imported=imported, skipped_duplicates=skipped, items=tuple(items))
 
 
 __all__ = [

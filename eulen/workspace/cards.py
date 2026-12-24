@@ -712,8 +712,9 @@ def _spaced(text: str) -> str:
     return " ".join(text.split())
 
 
-_EXCLAIMED: Final = re.compile(r"(?<=[^\W\d]{2})!+$")
-"""A `!` that ends a word, and so says nothing: `n!` and `5!` are answers of their own."""
+_ENDING: Final = re.compile(r"(?:(?<=[^\W\d]{2})!|[ .,;:?،؛؟])[ .,;:!?،؛؟]*$")
+"""The punctuation a typed answer ends with. A `!` straight after a number or a single letter is
+not: `n!` and `5!` are answers of their own."""
 
 
 def _normalise(text: str) -> str:
@@ -726,7 +727,7 @@ def _normalise(text: str) -> str:
     the endpoint's own words say so.
     """
     typed = _spaced(text).casefold()
-    return _EXCLAIMED.sub("", typed.rstrip(" .,;:?،؛؟")) or typed
+    return _ENDING.sub("", typed) or typed
 
 
 def graded(card: Card, answer: str) -> bool:

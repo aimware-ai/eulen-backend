@@ -24,6 +24,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any, Final
+from unittest.mock import AsyncMock
 
 import httpx2
 import pytest
@@ -2526,6 +2527,37 @@ async def test_a_deadline_prep_run_stores_the_card_set_its_second_call_answered(
     assert card_set.created_by is CardSetCreator.AGENT_TASK
     assert card_set.source_task_id == task_id
     assert card_set.kind is CardSetKind.FLASHCARDS
+
+
+async def test_cards_that_could_not_be_stored_cost_their_student_nothing(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The increment was delivered and is paid for; the set nobody has is Eulen's cost."""
+    user_id = await _student(api, identity, subscribe)
+    await _grounded_on_one_chunk(agent, monkeypatch)
+    task_id, _ = await _task(api, **_deadline_prep())
+    provider.say(AGENT_TASK, answer("Tonight: five practice questions."), CARDS)
+    monkeypatch.setattr(TaskCards, "store", AsyncMock(side_effect=ConnectionError))
+
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+
+    [run, _] = await _runs(agent, task_id)
+    [action] = await _actions(agent, user_id)
+    written = [
+        line for line in await _lines(agent, action.reservation_id) if line.purpose == AGENT_TASK
+    ]
+    increment, cards = sorted(written, key=lambda line: line.occurred_at)
+    assert run.surfaced is True and run.credits_settled == action.charged_credits
+    assert increment.attribution is Attribution.STUDENT
+    assert (cards.attribution, cards.cause) == (
+        Attribution.PLATFORM,
+        AbsorbedCause.FAILED_ACTION,
+    )
 
 
 async def test_a_weeks_preparation_runs_three_times_each_building_on_the_last(

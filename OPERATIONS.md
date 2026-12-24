@@ -835,8 +835,10 @@ position, deliberately, so there is nothing for a client to render incorrectly.
   so work retries rather than disappearing.
 - **No process needs a restart.** The API starts without Redis and uses it once it answers. A
   worker waits it out, logging `Redis is not answering; the worker will poll again` every five
-  seconds, and the jobs it was running go on. One that ended meanwhile runs again within a minute,
-  because its end could not be recorded; every job is safe to run again (§24.3).
+  seconds. An answer being written goes on to its end. Any other running job is stopped after about
+  45 seconds without Redis, because another worker could start it too, and runs again when Redis is
+  back. So does one that ended meanwhile, because its end could not be recorded; every job is safe
+  to run again (§24.3).
 
 ### A scanned upload or book failed part-way
 

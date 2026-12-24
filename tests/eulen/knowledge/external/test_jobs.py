@@ -353,7 +353,7 @@ async def test_the_whole_feed_is_read_again_by_the_run_its_row_starts(
     may still see it: claimed, it is the reason for the walk and not a sign of one."""
     crossref, asked = crossref_paging(RETRACTED)
     await refresh_retractions(sweep(database, crossref))
-    due = datetime.now(UTC) + timedelta(days=WHOLE_FEED_DAYS, minutes=1)
+    due = datetime.now(UTC) + timedelta(days=WHOLE_FEED_DAYS, minutes=61)
     async with database.session() as dispatcher:
         claimed = await DueWorkRepository(dispatcher).claim("dispatcher", due)
         assert {row.reference for row in claimed} == {REFRESH_RETRACTIONS, WHOLE_FEED}

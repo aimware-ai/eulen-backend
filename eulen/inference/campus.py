@@ -816,30 +816,42 @@ _ORDINARY: Final = frozenset({"just", "wise"})
 
 _SHARED: Final = _ORDINARY | {"ahu", "aum", "bau", "htu", "hu", "iu", "mutah", "philadelphia"}
 """Those that coursework uses for something else, such as a unit, a battle or a chromosome. Each
-names a university only where it is spoken of as one (`_AS_ONE`)."""
+names its university only in a message that is about one without it (`_on_campus`)."""
 
-_AS_ONE: Final = (
-    r"(?i:\b(?:at|stud(?:y|ying|ent) in|graduat\w+ from"
-    r"|(?:transfer\w*|bus(?:es)?)(?: \w+){{0,5}} (?:to|from)"
-    r"|[وبل]?(?:جامع[ةه]|طلاب)|بـ?|في|من|لـ?|على|[إا]لى) ){0}\b"
-    r"|\b{0}(?i: (?:uni|university|students?|campus))\b"
+_THE_WORD: Final = re.compile(
+    r"\b(?:i|we|you|he|she|it|they) (?:just|wise)\b"
+    r"|\b(?:just|wise) (?:an?|the|to|one|tell|give|want|need|asking|wondering|checking)\b",
+    re.IGNORECASE,
 )
+"""The two as words, in capitals for weight: "I JUST want to know"."""
 
 
-def names_it(message: str, known_by: Iterable[str]) -> bool:
+def _on_campus(message: str, previous: str | None) -> bool:
+    """Whether a message is about a university for what it says beside any name: it asks about
+    one, or holds a campus word and none of coursework's. Exams are spoken of in both."""
+    if asked(message, previous) is not None:
+        return True
+    text = _asking(message)
+    return _COURSEWORK.search(text) is None and bool(_subjects(text, cued=True) - {Topic.EXAMS})
+
+
+def names_it(message: str, known_by: Iterable[str], previous: str | None = None) -> bool:
     """Whether `message` names the university known by `known_by`.
 
     A full name in any spelling `normalise` folds; an abbreviation in capitals, or in small
-    letters where it is three or more and not a word of its own.
+    letters where it is three or more and not a word of its own. `previous` is the message before
+    it, which a short one may only continue ("and BAU?").
     """
     text = f" {_folded(message)} "
     for name in known_by:
         if name.isascii() and " " not in name:
-            written = re.escape(name.upper())
-            if len(name) >= 3 and name.casefold() not in _ORDINARY:
+            small, written = name.casefold(), re.escape(name.upper())
+            if len(name) >= 3 and small not in _ORDINARY:
                 written = f"(?i:{written})"
-            said = _AS_ONE if name.casefold() in _SHARED else r"\b{0}\b"
-            if re.search(said.format(written), message):
+            said = _THE_WORD.sub(" ", message) if small in _ORDINARY else message
+            if re.search(rf"\b{written}\b", said) and (
+                small not in _SHARED or _on_campus(message, previous)
+            ):
                 return True
         elif re.search(rf" [وفبلك]?{re.escape(_folded(name))} ", text):
             return True

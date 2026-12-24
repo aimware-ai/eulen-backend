@@ -15,6 +15,7 @@ from typing import Any, cast
 
 import pytest
 
+from config import Environment, load_settings
 from eulen.accounts.credits import AudioUse, CreditService, Recorded, VendorUse
 from eulen.accounts.ledger import ComputePurpose, ModelCall, Reservation
 from eulen.accounts.metering import Action, Pool
@@ -26,11 +27,14 @@ from eulen.accounts.subscriptions import Subscription
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage, StoragePrefix, sha256_digest
 from eulen.knowledge.ingestion.azure_ocr import AZURE_DOCUMENT_INTELLIGENCE_ENGINE
+from eulen.knowledge.ingestion.checkpoint import resumable
+from eulen.knowledge.ingestion.deepseek_ocr import DEEPSEEK_OCR_ENGINE
 from eulen.knowledge.ingestion.grobid import GrobidClient
 from eulen.knowledge.ingestion.metering import UploadMetering, one_page_hold
 from eulen.knowledge.ingestion.parsers import DocumentParseError
 from eulen.knowledge.ingestion.pipeline import BillingBound, Extraction, Pipeline
 from eulen.knowledge.ingestion.registry import IngestionRoute
+from eulen.knowledge.ingestion.runtime import BILLED_OCR_ENGINES, build_ocr_engine
 from eulen.knowledge.ingestion.transcribe import TRANSCRIPTION_ENGINE
 from eulen.knowledge.ingestion.upload import UploadIngestor, UploadStore, UploadSubject
 from tests.eulen.knowledge.ingestion.conftest import imageless_pdf
@@ -154,7 +158,13 @@ def _reservation() -> Reservation:
     )
 
 
-def _read(*, pages: int = 0, billed: int | None = None, seconds: int = 0) -> Extraction:
+def _read(
+    *,
+    pages: int = 0,
+    billed: int | None = None,
+    seconds: int = 0,
+    engine: str = AZURE_DOCUMENT_INTELLIGENCE_ENGINE,
+) -> Extraction:
     """A file as it came back from its reader: so many pages of a scan, or a recording."""
     document = SimpleNamespace(
         billed_model="openai/whisper-large-v3-turbo" if seconds else None,
@@ -169,7 +179,7 @@ def _read(*, pages: int = 0, billed: int | None = None, seconds: int = 0) -> Ext
         source=b"",
         ocr_pages=tuple(range(1, pages + 1)),
         ocr_billed=pages if billed is None else billed,
-        ocr_engine=AZURE_DOCUMENT_INTELLIGENCE_ENGINE if pages else "",
+        ocr_engine=engine if pages else "",
     )
 
 
@@ -233,6 +243,43 @@ async def test_the_pages_a_resumed_scan_still_had_to_buy_are_a_purchase_of_their
 
     assert [use.units for use in ledger.vendor] == [3, 2]
     assert len({use.step_key for use in ledger.vendor}) == 2
+
+
+async def test_a_scan_no_page_of_which_is_kept_is_paid_for_once() -> None:
+    """Such an engine reads a stopped scan again from its first page. The pages the stop lost are
+    Eulen's, and the whole of it is one purchase, though a page of it could not be drawn."""
+    ledger = Credits()
+    upload = meter(DEEPSEEK_OCR_ENGINE, ledger)
+    reservation = _reservation()
+
+    await upload.record_failure(
+        reservation, DocumentParseError(DEEPSEEK_OCR_ENGINE, "stopped", billed_units=3)
+    )
+    for _ in range(2):
+        await upload.record_extraction(
+            reservation, _read(pages=5, billed=4, engine=DEEPSEEK_OCR_ENGINE)
+        )
+
+    stopped, first, again = ledger.vendor
+    assert (stopped.units, stopped.lost) == (3, True)
+    assert [(use.units, use.lost) for use in (first, again)] == [(4, False), (4, False)]
+    assert first.step_key == again.step_key != stopped.step_key
+
+
+@pytest.mark.parametrize("engine", sorted(BILLED_OCR_ENGINES))
+async def test_the_engines_whose_pages_are_kept_are_those_that_can_resume(engine: str) -> None:
+    ledger = Credits()
+    built = build_ocr_engine(
+        load_settings(Environment.TEST).model_copy(
+            update={"ingestion_ocr_engine": engine, "ingestion_ocr_handwriting_accepted": False}
+        )
+    )
+
+    await meter(engine, ledger).record_failure(
+        _reservation(), DocumentParseError(engine, "stopped", billed_units=1)
+    )
+
+    assert ledger.vendor[0].lost is (resumable(built) is None)
 
 
 class _Bucket:

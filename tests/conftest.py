@@ -1,6 +1,6 @@
 """Shared fixtures.
 
-Two of these are autouse and both exist to stop one test's state reaching another:
+Three of these are autouse and exist to stop one test's state reaching another:
 
 - `isolated_environment` removes every declared variable from `os.environ` before each
   test. Without it the suite's result would depend on the developer's own shell -- a
@@ -8,6 +8,8 @@ Two of these are autouse and both exist to stop one test's state reaching anothe
   unset variable falls back, which is precisely the assertion that must not be faked.
 - `isolated_registry` empties the health registry, which is process-wide by design
   (§25.5) and would otherwise carry registrations between cases.
+- `isolated_log_level` puts the process's log level back. An application built at `DEBUG` sets
+  it for every test after it, and each library's debug lines then cost more than the work timed.
 
 **The real-dependency fixtures below are the other half of that.** §29.3 requires
 Postgres and Redis to be real services rather than stubs, and the Phase 2 verification
@@ -28,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import hmac
+import logging
 import os
 import socket
 import time
@@ -111,6 +114,15 @@ def isolated_registry() -> Iterator[None]:
     registry.clear()
     yield
     registry.clear()
+
+
+@pytest.fixture(autouse=True)
+def isolated_log_level() -> Iterator[None]:
+    """Restore the root logger's level, which `configure_logging` sets, after each test."""
+    root = logging.getLogger()
+    level = root.level
+    yield
+    root.setLevel(level)
 
 
 @pytest.fixture

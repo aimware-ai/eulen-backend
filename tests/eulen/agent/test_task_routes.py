@@ -725,7 +725,9 @@ async def test_an_edit_recounts_the_preparations_from_the_new_deadline(
     assert now <= datetime.now(UTC)
 
 
-async def _move_deadline(api: httpx2.AsyncClient, task_id: str, to: datetime) -> dict[str, Any]:
+async def _move_deadline(
+    api: httpx2.AsyncClient, task_id: str, to: datetime, **changes: Any
+) -> dict[str, Any]:
     edited = await api.put(
         f"/v1/tasks/{task_id}",
         json={
@@ -733,6 +735,7 @@ async def _move_deadline(api: httpx2.AsyncClient, task_id: str, to: datetime) ->
             "schedule_kind": ScheduleKind.DEADLINE.value,
             "timezone": AMMAN,
             "deadline_at": to.isoformat(),
+            **changes,
         },
         headers=bearer(TOKEN),
     )
@@ -761,6 +764,31 @@ async def test_a_deadline_moved_while_its_task_was_paused_is_prepared_for_on_res
 
     [now] = _upcoming(resumed.json())
     assert now <= datetime.now(UTC)
+
+
+async def test_an_edit_that_moves_no_date_starts_no_preparation_on_resume(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """A new lead and a new zone for the same exam. Resumed with every preparation behind it,
+    the task has done its work: another would be paid for again, for a date prepared for."""
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    deadline = datetime.now(UTC) + timedelta(days=5)
+    task_id = (await _create(api, _one_shot(thread_id, deadline))).json()["id"]
+    await _mark_started(agent, task_id)
+    await api.patch(f"/v1/tasks/{task_id}", params={"action": "pause"}, headers=bearer(TOKEN))
+    await _move_deadline(
+        api, task_id, deadline, prepare_before="three_days", timezone="Europe/Berlin"
+    )
+
+    async with agent.database.session() as session:
+        task = await session.get(ScheduledTask, uuid.UUID(task_id))
+        assert task is not None
+        await tasks.resume(session, task, now=deadline - timedelta(hours=12))
+        assert task.status is TaskStatus.COMPLETED
 
 
 async def test_each_lead_preset_moves_the_preparation_by_its_own_amount(

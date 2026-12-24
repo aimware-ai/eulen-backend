@@ -388,16 +388,23 @@ async def test_a_pdf_its_reader_refuses_climbs_to_the_hosted_parser() -> None:
 @pytest.mark.skipif(sys.platform != "linux", reason="only Linux keeps a limit on a child's memory")
 async def test_a_pdf_page_that_unpacks_past_the_memory_limit_costs_only_its_reader() -> None:
     """One page of a quarter of a million lines, which PDFium holds in about 1.5 GiB. The child
-    ends, the PDF goes on to the hosted parser, and the next page is read."""
+    ends, the PDF goes on to the hosted parser, and the next page is read. An ordinary PDF is
+    read under the same limit, and nobody is paid for it."""
+    ordinary = make_pdf([prose_page()])
     bomb = make_pdf([[PROSE[:60]] * 250_000])
     firecrawl = StubFirecrawl(page=ScrapedPage(url="x", html=page(ARTICLE)))
     reader = MarkupReader(processes=1, deadline_seconds=60, preload=(boundary.__name__,))
-    ladder = _ladder(pdf_response(bomb), reader, firecrawl)
     try:
-        answer = await ladder.fetch("https://example.org/p", meter=RecordingMeter())
+        within = await _ladder(pdf_response(ordinary), reader, firecrawl).fetch(
+            "https://example.org/ordinary", meter=RecordingMeter()
+        )
+        answer = await _ladder(pdf_response(bomb), reader, firecrawl).fetch(
+            "https://example.org/p", meter=RecordingMeter()
+        )
     finally:
         await reader.close()
 
+    assert within.parsed is not None
     assert firecrawl.calls == ["https://example.org/p"]
     assert answer.judgement is not None
     assert answer.judgement.document is not None

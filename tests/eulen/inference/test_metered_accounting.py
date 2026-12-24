@@ -186,6 +186,28 @@ async def test_a_stream_stopped_before_its_usage_arrived_is_charged_for_what_it_
     assert turn.calls[0].estimated
 
 
+async def test_a_call_stopped_as_it_was_cleared_gives_its_clearance_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The record of what it could cost may be written before the stop is heard. Its call never
+    left, so the turn closes that record as one that cost nothing."""
+    written: list[uuid.UUID] = []
+
+    async def stopped(self: _Budget, *_: object, exposure: uuid.UUID, **__: object) -> None:
+        written.append(exposure)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(_Budget, "open_call", stopped)
+    turn = _turn(build_client(lambda _: stream_response(STREAM)))
+
+    with pytest.raises(asyncio.CancelledError):
+        async for _ in turn.stream(_request()):
+            pass
+
+    assert turn.resolved == tuple(written) != ()
+    assert not turn.unresolved
+
+
 # --------------------------------------------------- the broker, and what it cannot take ---
 
 

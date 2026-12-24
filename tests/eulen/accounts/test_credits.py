@@ -1025,6 +1025,40 @@ async def test_work_bought_again_by_a_later_attempt_is_the_students_once(
     }
 
 
+async def test_a_page_whose_reading_was_lost_is_never_the_students(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    """§18.9: it was billed, and it has to be bought again."""
+    subscription = plan(student)
+    now = datetime.now(UTC)
+    read = VendorUse(
+        vendor=Vendor.AZURE_DOCUMENT_INTELLIGENCE,
+        units=5,
+        purpose=Purpose.CHAT,
+        occurred_at=now,
+        step_key="reading",
+    )
+    lost = replace(read, units=3, step_key="stopped", lost=True)
+    admission = await metering.reserve(
+        subscription, action=Action.ATTACHMENT_PROCESSING, now=now, hold=Decimal(5)
+    )
+    assert admission.reservation is not None
+    for bought in (lost, read):
+        await metering.record_work(admission.reservation.id, vendor=[bought], at=now)
+    async with database.session() as session:
+        settlement = await metering.settle(
+            session, subscription, reservation=admission.reservation, at=now
+        )
+
+    assert settlement is not None
+    assert settlement.charged_credits == metering.vendor_credits(read.vendor, 5, now)
+    lines = await _lines(database, admission.reservation.id)
+    assert {(line.attribution, line.cause, line.units) for line in lines} == {
+        (Attribution.STUDENT, None, 5),
+        (Attribution.PLATFORM, AbsorbedCause.FAILED_ACTION, 3),
+    }
+
+
 # --------------------------------------------------------------- stepped actions ---
 
 

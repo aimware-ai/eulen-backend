@@ -30,7 +30,7 @@ import math
 from collections.abc import Sequence
 from typing import Any, Final
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageChops, ImageFilter, ImageOps, ImageStat
 
 from eulen.knowledge.geometry import Box, DegenerateBoxError, Page, Rect, normalise
 from eulen.knowledge.ingestion.parsers import DocumentParseError, PageImage
@@ -241,8 +241,21 @@ def open_image(data: bytes) -> Image.Image:
     return opened
 
 
+def _paper(drawn: Image.Image) -> str:
+    """The colour an `RGBA` picture is read on: black where what meets its clear ground is light, as
+    in notes exported from a dark theme, and white otherwise. A shape's own filling is not asked:
+    what is written inside it is read against it, and a chart of white boxes still has dark labels
+    beside them."""
+    seen = drawn.getchannel("A")
+    clear = seen.point([255] + [0] * 255)
+    meeting = ImageChops.darker(clear.filter(ImageFilter.MaxFilter(3)), seen)
+    light = ImageStat.Stat(ImageChops.multiply(drawn.convert("L"), meeting)).sum[0]
+    return "black" if 3 * light > 2 * ImageStat.Stat(meeting).sum[0] else "white"
+
+
 def as_seen(opened: Image.Image) -> Image.Image:
-    """The picture as a person sees it: upright, on white paper, and nothing but its pixels.
+    """The picture as a person sees it: upright, on paper its ink shows on, and nothing but its
+    pixels.
 
     Two forms would otherwise come out blank. Ink on a transparent ground turns black on black,
     and a scan of sixteen bits a pixel is cut off at white, once either is read as plain RGB.
@@ -254,8 +267,9 @@ def as_seen(opened: Image.Image) -> Image.Image:
         if opened.has_transparency_data and opened.mode != "RGBA":
             opened = opened.convert("RGBA")
         # A fresh image, so no `info` (EXIF, GPS, device) survives onto the bytes uploaded.
-        page = Image.new("RGB", opened.size, "white")
-        page.paste(opened, mask=opened if opened.mode == "RGBA" else None)
+        clear = opened.mode == "RGBA"
+        page = Image.new("RGB", opened.size, _paper(opened) if clear else "white")
+        page.paste(opened, mask=opened if clear else None)
     except _UNREADABLE as error:
         raise PageRenderError(f"the image could not be decoded ({type(error).__name__})") from (
             error

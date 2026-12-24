@@ -946,16 +946,18 @@ def test_a_queued_job_is_driven_and_anything_it_enqueues_after_it(
 ) -> None:
     """`extract_memory` enqueues the fact's embedding rather than making the call (§11.4),
     so one pass over the queue would stop short of the work it is the queue's to run."""
-    driven: list[tuple[str, ...]] = []
+    driven: list[tuple[object, ...]] = []
     queued = calibration._Enqueued()
 
-    async def embed_memory(context: dict[str, Any], memory_id: str) -> str:
-        driven.append((memory_id,))
+    async def embed_memory(context: dict[str, Any], memory_id: str, *, panel: bool) -> str:
+        driven.append((memory_id, panel))
         return "embedded"
 
     async def judge(context: dict[str, Any], message_id: str) -> str:
         driven.append((message_id,))
-        await queued.enqueue_job("embed_memory", f"{message_id}-fact", _queue_name="post_turn")
+        await queued.enqueue_job(
+            "embed_memory", f"{message_id}-fact", panel=False, _queue_name="post_turn"
+        )
         return "added"
 
     monkeypatch.setitem(calibration.POST_TURN_JOBS, "judge", judge)
@@ -964,7 +966,7 @@ def test_a_queued_job_is_driven_and_anything_it_enqueues_after_it(
 
     asyncio.run(calibration._drive_post_turn({}, queued))
 
-    assert driven == [("message",), ("message-fact",)]
+    assert driven == [("message",), ("message-fact", False)]
     assert queued.jobs == []
 
 

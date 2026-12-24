@@ -404,7 +404,7 @@ async def test_the_router_cannot_narrow_away_the_internal_rungs() -> None:
     assert web.consulted == []
 
 
-@pytest.mark.parametrize("kind", [ScopeKind.LIBRARY_ITEM, ScopeKind.ATTACHMENT, ScopeKind.DOCUMENT])
+@pytest.mark.parametrize("kind", [ScopeKind.LIBRARY_ITEM, ScopeKind.ATTACHMENT])
 async def test_a_file_the_student_named_is_the_only_thing_searched(kind: ScopeKind) -> None:
     """§10.6: the turn answers from that file. One that has little on the question is not topped
     up from papers and the web, whatever the classification named."""
@@ -432,12 +432,17 @@ async def test_a_file_the_student_named_is_the_only_thing_searched(kind: ScopeKi
 
 @pytest.mark.parametrize(
     "scope",
-    [Scope(kind=ScopeKind.COURSE, ids=(uuid.uuid4(),)), Scope(kind=ScopeKind.COURSE_CONTEXT)],
-    ids=["course", "course_context"],
+    [
+        Scope(kind=ScopeKind.COURSE, ids=(uuid.uuid4(),)),
+        Scope(kind=ScopeKind.COURSE_CONTEXT),
+        Scope(kind=ScopeKind.DOCUMENT, ids=(uuid.uuid4(),)),
+    ],
+    ids=["course", "course_context", "document"],
 )
 async def test_what_a_conversation_is_about_leaves_every_source_in_reach(scope: Scope) -> None:
-    """A course, or what the student studies, says which material is preferred. It names no file,
-    so papers and the web still answer what the material does not."""
+    """A course, or what the student studies, says which material is preferred, and a Writer
+    document is the student's own writing. None names a file to answer from, so papers and the
+    web still answer what the material does not."""
     academic = Stub(SourceKind.ACADEMIC)
     registry = SourceRegistry()
     registry.register(Stub(SourceKind.BOOK_LIBRARY, state=CapabilityState.EMPTY))

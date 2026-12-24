@@ -237,7 +237,8 @@ def _add_runs(
 
 def _add_citation(paragraph: DocxParagraph, run: Run, references: References) -> None:
     if run.citation is not None and run.reference is None:
-        paragraph.add_run(f" [{references.number(run.citation)}]")
+        gap = "" if run.text.endswith(" ") else " "
+        paragraph.add_run(f"{gap}[{references.number(run.citation)}]")
 
 
 class _Numbering:

@@ -42,7 +42,7 @@ from eulen.knowledge.external.academic import AcademicSource
 from eulen.knowledge.external.credibility import CredibilitySignals, CredibilityStore
 from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.external.materialise import ExternalCandidate
-from eulen.knowledge.external.models import SourceRecord
+from eulen.knowledge.external.models import SourceRecord, document_identity
 from eulen.knowledge.external.pacing import (
     POLICIES,
     PacingDecision,
@@ -1099,6 +1099,23 @@ async def test_credibility_orders_what_relevance_ties(database: Database) -> Non
     assert [passage.document_title for passage in outcome.passages][:2] == [
         "A heavily cited paper",
         "An ordinary recent paper",
+    ]
+
+
+async def test_two_works_of_one_title_keep_their_own_credibility(database: Database) -> None:
+    """A passage is its work's by identity. A title is shared by works, and a stored paper may
+    keep another than the one its provider spells today."""
+    ordinary = _work("10.1000/aaa-same", "One title")
+    cited = _work("10.1000/zzz-same", "One title", citation_count=5_000)
+
+    outcome = await academic(
+        StubProvider("openalex", (ordinary,)),
+        StubProvider("crossref", (cited,)),
+        database=database,
+    ).search(request())
+
+    assert [passage.document_id for passage in outcome.passages][:2] == [
+        document_identity(work.canonical_id) for work in (cited, ordinary)
     ]
 
 

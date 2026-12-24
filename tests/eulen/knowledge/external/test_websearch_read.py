@@ -22,6 +22,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import cast
 
 import pytest
@@ -43,14 +44,22 @@ PAGE = (
 NOW = datetime(2026, 10, 10, tzinfo=UTC)
 
 
+@dataclass
 class _Session:
-    pass
+    documents: bool
+
+    async def get(self, model: object, identity: object) -> SimpleNamespace | None:
+        return SimpleNamespace(title="Its own title") if self.documents else None
 
 
+@dataclass
 class _Database:
+    documents: bool = True
+    """Whether a page in the cache has its document."""
+
     @asynccontextmanager
     async def session(self) -> AsyncIterator[_Session]:
-        yield _Session()
+        yield _Session(self.documents)
 
 
 @dataclass
@@ -105,12 +114,12 @@ class _Ladder:
         )
 
 
-def source(ladder: _Ladder, cache: _Cache) -> WebSearchSource:
+def source(ladder: _Ladder, cache: _Cache, *, database: _Database | None = None) -> WebSearchSource:
     return WebSearchSource(
         providers=(),
         ladder=ladder,  # type: ignore[arg-type]
         cache=cache,  # type: ignore[arg-type]
-        database=_Database(),  # type: ignore[arg-type]
+        database=database or _Database(),  # type: ignore[arg-type]
         reranker=None,  # type: ignore[arg-type]
         metering=None,  # type: ignore[arg-type]
         pacer=None,  # type: ignore[arg-type]
@@ -308,10 +317,22 @@ async def test_a_cached_page_is_not_fetched_and_the_rest_are() -> None:
     documents = await read(web, results("a", "b"))
 
     assert [d.rung for d in documents] == ["cache", "impersonate"]
-    # Nothing to rename the stored page with: the search vendor's title is not the page's.
-    assert documents[0].title == ""
+    # The title its document has: the search vendor's is not the page's.
+    assert documents[0].title == "Its own title"
     assert ladder.started == ["https://b.example.edu/p"]
     assert cache.stored == ["https://b.example.edu/p"]
+
+
+async def test_a_cached_page_whose_document_was_never_written_is_read_again() -> None:
+    """A turn can end between keeping a page and writing its document. The cache has no title to
+    write one under, and its address would then be the page's title for everyone."""
+    cache, ladder = _Cache(), _Ladder()
+    await read(source(ladder, cache), results("a"))
+
+    [page] = await read(source(ladder, cache, database=_Database(documents=False)), results("a"))
+
+    assert page.rung == "impersonate"
+    assert ladder.started == ["https://a.example.edu/p"] * 2
 
 
 async def test_nothing_to_fetch_returns_at_once() -> None:

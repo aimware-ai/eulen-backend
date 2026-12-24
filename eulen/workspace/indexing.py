@@ -7,9 +7,11 @@ same rule that charges an upload's embeddings charges these (`Action.LIBRARY_IND
 
 **Saved first, embedded after.** The caller commits what it writes and then has it embedded, so
 no transaction is open while the provider works, and nothing is held or charged for a write that
-failed. The hold is the chunks' own token count bounded by `eulen.accounts.pricing.bounds`, and
-it is settled only once a vector has been stored: where the provider failed, or everything was
-erased meanwhile, it is released in full with what it had cost recorded as Eulen's.
+failed. What lacks a vector is read from the database, not handed over: a run stopped before it
+stored any leaves them to the next that meets the same items. The hold is the chunks' own token
+count bounded by `eulen.accounts.pricing.bounds`, and it is settled only once a vector has been
+stored: where the provider failed, or everything was erased meanwhile, it is released in full
+with what it had cost recorded as Eulen's.
 
 **A window that cannot hold it degrades, never refuses** (§11.6, §32.44). Adding a passage to
 the Library costs nothing; only its vector does. A refused hold, a hold nobody could answer, or a
@@ -20,6 +22,7 @@ embedding has.
 from __future__ import annotations
 
 import logging
+import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -50,9 +53,18 @@ class LibraryIndexer:
     embedding_model: str | None
     embed: EmbedManyFn | None
 
-    async def index(self, subscription: Subscription, chunks: Sequence[CorpusChunk]) -> None:
-        """Attach vectors to `chunks`, which the caller has committed, as one charged action."""
-        if self.embed is None or self.embedding_model is None or not chunks:
+    async def index(self, subscription: Subscription, items: Sequence[uuid.UUID]) -> None:
+        """Attach vectors to the passages of `items` that have none, as one charged action."""
+        if self.embed is None or self.embedding_model is None:
+            return
+        async with self.database.session() as session:
+            found = await session.scalars(
+                select(CorpusChunk)
+                .where(CorpusChunk.document_id.in_(items), corpus.unembedded(self.embedding_model))
+                .order_by(CorpusChunk.document_id, CorpusChunk.order_index)
+            )
+            chunks = found.all()
+        if not chunks:
             return
         now = datetime.now(UTC)
         if await self.credits.fuse.closed(self.credits.model_account(self.embedding_model), now):
@@ -96,21 +108,21 @@ class LibraryIndexer:
     async def _store(
         self, model: str, chunks: Sequence[CorpusChunk], vectors: Sequence[list[float]]
     ) -> bool:
-        """Keep the vectors of the chunks that are still current, and say whether any was.
+        """Keep the vectors of the chunks that still lack one, and say whether any did.
 
-        One replaced or erased while the provider worked is passed over, and one being erased at
-        this moment is not waited for (`knowledge.reembed`)."""
+        One replaced, erased or embedded while the provider worked is passed over, and one at which
+        that is happening at this moment is not waited for (`knowledge.reembed`)."""
         by_id = {chunk.id: vector for chunk, vector in zip(chunks, vectors, strict=True)}
         async with self.database.session() as session:
             found = await session.scalars(
                 select(CorpusChunk)
-                .where(CorpusChunk.id.in_(by_id), CorpusChunk.superseded_at.is_(None))
-                .with_for_update(read=True, key_share=True, skip_locked=True)
+                .where(CorpusChunk.id.in_(by_id), corpus.unembedded(model))
+                .with_for_update(key_share=True, skip_locked=True)
             )
-            current = found.all()
-            for chunk in current:
+            lacking = found.all()
+            for chunk in lacking:
                 await corpus.add_embedding(session, chunk, model=model, embedding=by_id[chunk.id])
-        return bool(current)
+        return bool(lacking)
 
 
 __all__ = ["LibraryIndexer"]

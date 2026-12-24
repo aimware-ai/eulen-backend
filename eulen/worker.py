@@ -215,8 +215,13 @@ CLAIM_RENEW_INTERVAL: Final = timedelta(seconds=15)
 
 
 @asynccontextmanager
-async def claimed(ctx: dict[str, Any]) -> AsyncIterator[None]:
+async def claimed(ctx: dict[str, Any], *, stops: bool = True) -> AsyncIterator[None]:
     """Hold this job's ARQ claim, renewed every `CLAIM_RENEW_INTERVAL`, for the block.
+
+    ARQ starts any queued job that has no claim, here or on another replica, and a job running
+    twice at once does its work, and charges for it, twice. So one whose claim Redis will not
+    renew is stopped before it lapses and runs again, as after a deploy. One that a second
+    start cannot harm (`OUTLIVES_ITS_CLAIM`) goes on instead: `stops` is false.
 
     A context without ARQ's pool or job id — a job body called directly — holds no claim.
     """
@@ -227,22 +232,38 @@ async def claimed(ctx: dict[str, Any]) -> AsyncIterator[None]:
         return
     key = in_progress_key_prefix + job_id
     milliseconds = int(CLAIM_TTL.total_seconds() * 1000)
+    clock = asyncio.get_running_loop().time
+    safe_for = (CLAIM_TTL - CLAIM_RENEW_INTERVAL).total_seconds()
+    claim = asyncio.timeout(None)
 
     async def renew() -> None:
+        safe_until = clock() + safe_for
         while True:
             await asyncio.sleep(CLAIM_RENEW_INTERVAL.total_seconds())
+            asked = clock()
             try:
-                await pool.pexpire(key, milliseconds)
+                await pool.psetex(key, milliseconds, b"1")
             except BROKER_UNAVAILABLE:
                 logger.warning("Job claim renewal failed; retrying", exc_info=True)
+                if stops:
+                    claim.reschedule(safe_until)
+            else:
+                claim.reschedule(None)
+                safe_until = asked + safe_for
 
-    renewing = asyncio.create_task(renew())
     try:
-        yield
-    finally:
-        renewing.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await renewing
+        async with claim:
+            renewing = asyncio.create_task(renew())
+            try:
+                yield
+            finally:
+                renewing.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await renewing
+    except TimeoutError:
+        if claim.expired():
+            raise Retry from None
+        raise
 
 
 JOB_TIMEOUTS: Final[dict[Callable[..., Awaitable[Any]], int]] = {
@@ -259,7 +280,10 @@ retraction sweep reads a feed of tens of thousands of notices."""
 
 
 def retrying(
-    job: Callable[..., Awaitable[Any]], *, timeout: timedelta | float | None = None
+    job: Callable[..., Awaitable[Any]],
+    *,
+    timeout: timedelta | float | None = None,
+    stops: bool = True,
 ) -> Function:
     """`job`, registered so that a failure is retried with backoff until its last attempt.
 
@@ -282,7 +306,7 @@ def retrying(
 
     async def run(ctx: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
         try:
-            async with claimed(ctx):
+            async with claimed(ctx, stops=stops):
                 return await job(ctx, *args, **kwargs)
         except Retry:
             raise
@@ -354,7 +378,9 @@ def worker_functions(queue: JobQueue, jobs: Sequence[Job], settings: AppSettings
             dispatched(job) if queue is JobQueue.SCHEDULED and job not in READS_DUE_WORK_ID else job
         )
         timeout = ceiling if job in WAITS_FOR_ADMISSION else JOB_TIMEOUTS.get(job)
-        registered.append(retrying(callable_job, timeout=timeout))
+        registered.append(
+            retrying(callable_job, timeout=timeout, stops=job not in OUTLIVES_ITS_CLAIM)
+        )
     return registered
 
 
@@ -536,6 +562,11 @@ post-turn memory judge, title, work record and follow-up questions, Deep Researc
 agent task's run and the weekly recap. A new job that calls the provider through
 `MeteredInference` or `PlatformWork` belongs here, or `JOB_TIMEOUT_SECONDS` will cancel it for
 having queued."""
+
+OUTLIVES_ITS_CLAIM: Final[frozenset[Callable[..., Awaitable[Any]]]] = frozenset({run_turn})
+"""The jobs that go on once their claim has lapsed (`claimed`). A turn claims its generation in
+PostgreSQL first, so a second start finds nothing to do, and stopping the first would end an
+answer somebody is reading."""
 
 SERVED_WITH: Final[dict[JobQueue, tuple[JobQueue, ...]]] = {
     JobQueue.LONG_RUNNING: (JobQueue.LONG_RUNNING_AGENT,),
@@ -1152,8 +1183,8 @@ async def poll_through_outages(worker: Worker) -> None:
     ARQ's loop ends on the first command Redis fails, and the platform restarts a process
     that ended with it only so many times: an outage longer than those restarts left the
     queue unread until somebody redeployed. The jobs already running are tasks of their own,
-    so they go on meanwhile; one whose end Redis did not record is run again once its claim
-    lapses (`CLAIM_TTL`).
+    so they go on for as long as their claims are good (`claimed`); one whose end Redis did
+    not record is run again once its claim lapses.
     """
     while True:
         try:

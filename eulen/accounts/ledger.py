@@ -1068,19 +1068,21 @@ async def open_costs(session: AsyncSession, user_id: uuid.UUID) -> dict[uuid.UUI
 async def open_exposure(
     session: AsyncSession,
     *,
+    identifier: uuid.UUID,
     user_id: uuid.UUID,
     reservation_id: uuid.UUID,
     credits_bound: Decimal,
 ) -> uuid.UUID:
     """Record what a call about to leave can cost at most. Does not commit (§32.108)."""
     exposure = CallExposure(
+        id=identifier,
         user_id=user_id,
         reservation_id=reservation_id,
         credits=credits_bound.quantize(_CREDIT_QUANTUM),
     )
     session.add(exposure)
     await session.flush()
-    return exposure.id
+    return identifier
 
 
 async def close_exposures(session: AsyncSession, identifiers: Collection[uuid.UUID]) -> bool:

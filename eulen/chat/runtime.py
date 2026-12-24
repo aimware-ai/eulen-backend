@@ -174,7 +174,9 @@ class ChatRuntime:
                 _queue_name=self.queue_of("embed_memory"),
             )
         except Exception:
-            logger.warning("A fact's embedding could not be enqueued; it ranks without one")
+            logger.warning(
+                "A fact's embedding could not be enqueued; it ranks without one", exc_info=True
+            )
 
 
 def runtime_of(request: Request) -> ChatRuntime:

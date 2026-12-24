@@ -146,7 +146,7 @@ MERMAID_DIRECTIVES: Final[tuple[str, ...]] = (
 these is not one of the diagrams this phase supports, whatever else it might parse as."""
 
 _DISALLOWED_PATTERN: Final = re.compile(
-    r"(?im)^[ \t]*(?:click|href|links?)[ \t]+(?![ox][-=])[\w`]"  # an interactive statement
+    r"(?im)^[ \t]*(?:click|href|links?)[ \t]+(?![ox][-=.]{2})[\w`]"  # an interactive statement
     r"|</?script"  # markup, in either direction
     r"|javascript:"  # a script URL
 )
@@ -164,10 +164,10 @@ link inside a diagram.
 
 **A keyword is a statement where a name follows it**: the node, class or actor it attaches to.
 One *called* `Link` is content, because an arrow follows it (`Link --> Network`,
-`LINK ||--o{ PACKET : carries`; `o--` and `x--` are arrows that open with a letter), and so is
-`linkStyle`, a styling statement with no URL. Looked for at the start of a line alone. A
-flowchart's statement may follow a `;` too, but so may the words `click here` in a label, and
-what is drawn is a picture, with nothing in it to click.
+`LINK ||--o{ PACKET : carries`; `o--` and `x--` are arrows that open with a letter, where `o-1` is
+a name), and so is `linkStyle`, a styling statement with no URL. Looked for at the start of a
+line alone. A flowchart's statement may follow a `;` too, but so may the words `click here` in a
+label, and what is drawn is a picture, with nothing in it to click.
 
 **A `%%{ ... }%%` directive or front matter is not refused** (founder decision, 2026-11-23). Each
 can reconfigure the renderer, its theme above all, so `drawable` leaves both out of the text

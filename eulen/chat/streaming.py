@@ -30,6 +30,7 @@ import contextlib
 import json
 import logging
 import re
+import time
 import uuid
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from dataclasses import dataclass
@@ -601,8 +602,14 @@ class ThreadActivity:
 
         What a follower interested only in what happens *next* starts after — read before
         the state it is about to wait on, so a change landing in between is never missed.
+
+        While Redis is away nothing is recorded, so what comes next is what follows this
+        moment, and `StreamHub` waits for it.
         """
-        entries = await self._connection.client.xrevrange(_activity_key(thread_id), count=1)
+        try:
+            entries = await self._connection.client.xrevrange(_activity_key(thread_id), count=1)
+        except BROKER_UNAVAILABLE:
+            return f"{time.time_ns() // 1_000_000}-0"
         return str(entries[0][0]) if entries else None
 
 

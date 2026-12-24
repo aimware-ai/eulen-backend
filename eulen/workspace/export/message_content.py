@@ -529,8 +529,9 @@ def _runs(inline: Token, verified: _Verified) -> tuple[Run, ...]:
         citations = [citation for row in stored if (citation := _citation(row)) is not None]
         if citations and len(runs) > opening:
             runs[-1] = runs[-1].model_copy(update={"citation": citations[0]})
-            # A run cites one source, so the others a marker names follow it with no words.
-            runs.extend(Run(text="", citation=citation) for citation in citations[1:])
+            # A run cites one source, so the others a marker names follow it, each on a space:
+            # the editor drops a run with no text, and its source with it.
+            runs.extend(Run(text=" ", citation=citation) for citation in citations[1:])
     return tuple(_merged(runs))
 
 

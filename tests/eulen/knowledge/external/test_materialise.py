@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
@@ -755,14 +756,15 @@ async def test_a_candidate_the_database_refuses_does_not_poison_the_batch(
 ) -> None:
     """**The failure the test above cannot reach.** An empty body returns before any write;
     a row Postgres refuses fails the *flush*, and without a SAVEPOINT that leaves the whole
-    session unusable — every later candidate, and the caller's commit, fail with it. A NUL
-    byte is the realistic case: Postgres `text` cannot store one, and scraped text has them.
+    session unusable — every later candidate, and the caller's commit, fail with it. A document
+    without a language is such a row.
     """
+    refused = replace(candidate("doi:10.1/b"), language=None)  # type: ignore[arg-type]
     passages = await materialise_all(
         session,
         [
             candidate("doi:10.1/a"),
-            candidate("doi:10.1/b", title="A title with a \x00 in it"),
+            refused,
             candidate("doi:10.1/c"),
         ],
         disclosure=SourceKind.ACADEMIC.disclosure,

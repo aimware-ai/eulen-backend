@@ -28,7 +28,8 @@ import sys
 import uuid
 from collections.abc import Callable, Coroutine, Mapping, Sequence
 from datetime import timedelta
-from typing import Any
+from typing import Any, Self
+from unittest.mock import AsyncMock
 from urllib.parse import urlsplit, urlunsplit
 
 import httpx2
@@ -1443,7 +1444,7 @@ async def test_a_job_called_directly_holds_no_claim() -> None:
         pass
 
 
-async def test_a_claim_that_cannot_be_renewed_does_not_stop_the_job(
+async def test_a_failed_renewal_does_not_stop_the_job(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A dropped socket is not a lost job, and must not become one.
@@ -1454,29 +1455,59 @@ async def test_a_claim_that_cannot_be_renewed_does_not_stop_the_job(
     the job itself kept running. The claim then lapsed under it and another worker took the
     job over, running the same work twice.
     """
-    monkeypatch.setattr(worker_module, "CLAIM_RENEW_INTERVAL", timedelta(milliseconds=1))
-    asked_again = asyncio.Event()
-    failures = 0
-
-    async def unreachable(self: ArqRedis, *arguments: Any, **keywords: Any) -> None:
-        nonlocal failures
-        del self, arguments, keywords
-        failures += 1
-        if failures == 2:
-            asked_again.set()
-        raise OSError("the broker is not answering")
-
-    monkeypatch.setattr(ArqRedis, "pexpire", unreachable)
+    monkeypatch.setattr(worker_module, "CLAIM_TTL", timedelta(seconds=2))
+    monkeypatch.setattr(worker_module, "CLAIM_RENEW_INTERVAL", timedelta(seconds=0.5))
+    renewal = AsyncMock(side_effect=[OSError("no answer"), *[True] * 9])
+    monkeypatch.setattr(ArqRedis, "psetex", renewal)
     pool = ArqRedis()
 
-    try:
-        with caplog.at_level(logging.WARNING, logger="eulen.worker"):
-            async with claimed({"redis": pool, "job_id": "job-1", "job_try": 1}):
-                await asyncio.wait_for(asked_again.wait(), timeout=5)
-    finally:
-        await pool.aclose()
+    with caplog.at_level(logging.WARNING, logger="eulen.worker"):
+        async with claimed({"redis": pool, "job_id": "job-1", "job_try": 1}):
+            await asyncio.sleep(2.2)
+    await pool.aclose()
 
+    assert renewal.await_count >= 3
     assert "Job claim renewal failed; retrying" in caplog.text
+
+
+async def test_a_job_is_stopped_before_a_claim_that_cannot_be_renewed_lapses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Stopped, not failed: `Retry` has ARQ run it again, as it does after a deploy."""
+    monkeypatch.setattr(worker_module, "CLAIM_TTL", timedelta(seconds=2))
+    monkeypatch.setattr(worker_module, "CLAIM_RENEW_INTERVAL", timedelta(seconds=0.5))
+    monkeypatch.setattr(ArqRedis, "psetex", AsyncMock(side_effect=OSError("no answer")))
+    began = asyncio.get_running_loop().time()
+    pool = ArqRedis()
+
+    with pytest.raises(Retry):
+        async with claimed({"redis": pool, "job_id": "job-1", "job_try": 1}):
+            await asyncio.sleep(30)
+    await pool.aclose()
+
+    assert 1.4 < asyncio.get_running_loop().time() - began < 2
+
+
+async def test_an_answer_outlives_its_claim(
+    api_settings: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A turn cannot run twice, so without Redis it goes on: stopping it would end an answer
+    somebody is reading."""
+    monkeypatch.setattr(worker_module, "CLAIM_TTL", timedelta(seconds=0.4))
+    monkeypatch.setattr(worker_module, "CLAIM_RENEW_INTERVAL", timedelta(seconds=0.1))
+    monkeypatch.setattr(ArqRedis, "psetex", AsyncMock(side_effect=OSError("no answer")))
+
+    async def answer(ctx: dict[str, Any]) -> str:
+        await asyncio.sleep(0.8)
+        return "answered"
+
+    assert run_turn in worker_module.OUTLIVES_ITS_CLAIM
+    monkeypatch.setattr(worker_module, "OUTLIVES_ITS_CLAIM", frozenset({answer}))
+    [turn] = worker_functions(JobQueue.INTERACTIVE, [answer], api_settings)
+    pool = ArqRedis()
+
+    assert await turn.coroutine({"redis": pool, "job_id": "job-1", "job_try": 1}) == "answered"
+    await pool.aclose()
 
 
 # ------------------------------------------- several pools, one process (§24.2) ---
@@ -1680,26 +1711,32 @@ class _Cable:
 
     def __init__(self, redis_url: str) -> None:
         self._redis = urlsplit(redis_url)
-        self._port = 0
-        self._server: asyncio.Server | None = None
+        self._joined = True
         self._open: set[asyncio.StreamWriter] = set()
 
-    @property
-    def url(self) -> str:
+    async def lay(self) -> str:
+        """The URL of its near end."""
+        self._server = await asyncio.start_server(self._carry, "127.0.0.1", 0)
+        port = self._server.sockets[0].getsockname()[1]
         credentials, at, _ = self._redis.netloc.rpartition("@")
-        return urlunsplit(self._redis._replace(netloc=f"{credentials}{at}127.0.0.1:{self._port}"))
-
-    async def join(self) -> None:
-        self._server = await asyncio.start_server(self._carry, "127.0.0.1", self._port)
-        self._port = self._server.sockets[0].getsockname()[1]
+        return urlunsplit(self._redis._replace(netloc=f"{credentials}{at}127.0.0.1:{port}"))
 
     def cut(self) -> None:
-        assert self._server is not None
-        self._server.close()
+        self._joined = False
         for writer in self._open:
             writer.transport.abort()
 
+    def join(self) -> None:
+        self._joined = True
+
+    def take_up(self) -> None:
+        self._server.close()
+        self.cut()
+
     async def _carry(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        if not self._joined:
+            writer.transport.abort()
+            return
         beyond = await asyncio.open_connection(self._redis.hostname, self._redis.port or 6379)
         self._open |= {writer, beyond[1]}
 
@@ -1713,6 +1750,61 @@ class _Cable:
         self._open -= {writer, beyond[1]}
 
 
+class _CutOff:
+    """A supervised worker whose Redis is behind a `_Cable`, with one job to hold and others to
+    pass. `observer` reaches the same queue directly."""
+
+    def __init__(self, redis_url: str, *, claim: timedelta) -> None:
+        self.queue = f"{NAMESPACE}:test:{uuid.uuid4().hex}"
+        self.cable = _Cable(redis_url)
+        self.observer = self._client(redis_url)
+        self.running, self.release, self.served = (asyncio.Event() for _ in range(3))
+        self.started: list[str] = []
+        self.finished: list[str] = []
+        self.now = 0
+        self._claim = claim
+
+    def _client(self, url: str) -> ArqRedis:
+        settings = load_settings(Environment.TEST)
+        return queue_client(settings.model_copy(update={"redis_url": url}), self.queue)
+
+    async def _job(self, ctx: dict[str, Any], name: str) -> str:
+        async with claimed(ctx):
+            self.started.append(name)
+            self.now += 1
+            try:
+                if name == "long":
+                    self.running.set()
+                    await self.release.wait()
+            finally:
+                self.now -= 1
+        self.finished.append(name)
+        if name == "later":
+            self.served.set()
+        return name
+
+    async def __aenter__(self) -> Self:
+        async def lifecycle(ctx: dict[str, Any]) -> None:
+            return None
+
+        pool = self._client(await self.cable.lay())
+        worker = _pool_worker(pool, ctx := {"redis": pool}, self.queue, self._job, 2)
+        worker.in_progress_timeout_s = self._claim.total_seconds()
+        self.supervising = asyncio.create_task(
+            supervise([worker], pool, ctx, startup=lifecycle, shutdown=lifecycle)
+        )
+        self.long = await self.observer.enqueue_job("job", "long", _queue_name=self.queue)
+        await self.running.wait()
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        self.supervising.cancel()
+        await asyncio.gather(self.supervising, return_exceptions=True)
+        self.cable.take_up()
+        await self.observer.delete(self.queue)
+        await self.observer.aclose()
+
+
 async def test_a_worker_outlives_a_redis_that_goes_away(
     redis_url: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1720,52 +1812,46 @@ async def test_a_worker_outlives_a_redis_that_goes_away(
     Redis is back. The process used to end on the first command that failed, cancelling the
     answer it was writing, and the platform restarts one only three times."""
     monkeypatch.setattr(worker_module, "BROKER_RETRY_SECONDS", 0.05)
-    queue_name = f"{NAMESPACE}:test:{uuid.uuid4().hex}"
-    settings = load_settings(Environment.TEST)
-    cable = _Cable(redis_url)
-    await cable.join()
-    pool = queue_client(settings.model_copy(update={"redis_url": cable.url}), queue_name)
-    observer = queue_client(settings.model_copy(update={"redis_url": redis_url}), queue_name)
-    running, release, served = asyncio.Event(), asyncio.Event(), asyncio.Event()
-    finished: list[str] = []
 
-    async def job(ctx: dict[str, Any], name: str) -> str:
-        if name == "long":
-            running.set()
-            await release.wait()
-        finished.append(name)
-        if name == "later":
-            served.set()
-        return name
-
-    async def lifecycle(ctx: dict[str, Any]) -> None:
-        return None
-
-    worker = _pool_worker(pool, ctx := {"redis": pool}, queue_name, job, 2)
-    supervising = asyncio.create_task(
-        supervise([worker], pool, ctx, startup=lifecycle, shutdown=lifecycle)
-    )
-    try:
+    async with asyncio.timeout(30), _CutOff(redis_url, claim=CLAIM_TTL) as worker:
         with caplog.at_level(logging.WARNING, logger="eulen.worker"):
-            async with asyncio.timeout(30):
-                await observer.enqueue_job("job", "long", _queue_name=queue_name)
-                await running.wait()
+            worker.cable.cut()
+            while len(caplog.records) < 2:
+                await asyncio.sleep(0.05)
+        worker.release.set()
+        await worker.observer.enqueue_job("job", "later", _queue_name=worker.queue)
+        worker.cable.join()
+        await worker.served.wait()
 
-                cable.cut()
-                while len(caplog.records) < 2:
-                    await asyncio.sleep(0.05)
-                release.set()
-                await observer.enqueue_job("job", "later", _queue_name=queue_name)
-                await cable.join()
-                await served.wait()
-        assert finished == ["long", "later"]
-        assert not supervising.done()
-    finally:
-        supervising.cancel()
-        await asyncio.gather(supervising, return_exceptions=True)
-        cable.cut()
-        await observer.delete(queue_name)
-        await observer.aclose()
+        assert worker.finished == ["long", "later"]
+        assert not worker.supervising.done()
+
+
+async def test_a_job_never_runs_beside_itself(
+    redis_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A job is stopped before its claim lapses, and starts again once Redis is back. ARQ starts
+    any queued job that has no claim: with the first run still going, a scheduled task was done
+    twice at once, delivered twice and paid for twice."""
+    claim = timedelta(seconds=4)
+    monkeypatch.setattr(worker_module, "BROKER_RETRY_SECONDS", 0.05)
+    monkeypatch.setattr(worker_module, "CLAIM_TTL", claim)
+    monkeypatch.setattr(worker_module, "CLAIM_RENEW_INTERVAL", claim / 4)
+
+    async with asyncio.timeout(30), _CutOff(redis_url, claim=claim) as worker:
+        assert worker.long is not None
+        worker.running.clear()
+        worker.cable.cut()
+        while await worker.observer.exists(in_progress_key_prefix + worker.long.job_id):
+            assert worker.started == ["long"]
+            await asyncio.sleep(0.05)
+        assert worker.now == 0, "nothing runs once its claim has lapsed"
+
+        worker.cable.join()
+        await worker.running.wait()
+        worker.release.set()
+        assert await worker.long.result(poll_delay=0.05) == "long"
+        assert (worker.started, worker.finished) == (["long", "long"], ["long"])
 
 
 def test_the_long_running_entry_point_serves_both_of_its_pools(

@@ -61,6 +61,11 @@ def _embedder(*, answers: bool = True) -> tuple[list[tuple[str, ...]], EmbedMany
     return calls, embed
 
 
+async def _passage(database: Database, owner: uuid.UUID) -> list[uuid.UUID]:
+    """A saved passage, as the indexer is given one."""
+    return [chunk.document_id for chunk in await _chunks(database, owner, 1)]
+
+
 async def _chunks(database: Database, owner: uuid.UUID, count: int) -> list[CorpusChunk]:
     async with database.session() as session:
         document = await corpus.add_document(
@@ -107,7 +112,10 @@ async def test_an_indexing_is_held_then_charged_exactly_what_it_embedded(
     )
     chunks = await _chunks(database, student, 3)
 
-    await indexer.index(plan(student), chunks)
+    # Asked for twice, as a save repeated or an import run again asks: the second finds nothing
+    # left to embed.
+    for _ in range(2):
+        await indexer.index(plan(student), [chunks[0].document_id])
 
     [entry] = await _entries(database)
     price = metering.meter.model_price(EMBEDDING_MODEL, datetime.now(UTC))
@@ -152,7 +160,7 @@ async def test_no_connection_waits_for_the_provider_and_what_is_erased_meanwhile
 
     await LibraryIndexer(
         credits=metering, database=database, embedding_model=EMBEDDING_MODEL, embed=erasing
-    ).index(plan(student), chunks)
+    ).index(plan(student), [chunks[0].document_id])
 
     assert held == [0]
     assert await _embedded(database) == {chunk.id for chunk in chunks[erased:]}
@@ -170,7 +178,7 @@ async def test_a_provider_that_answered_no_vectors_releases_the_action(
         credits=metering, database=database, embedding_model=EMBEDDING_MODEL, embed=embed
     )
 
-    await indexer.index(plan(student), await _chunks(database, student, 2))
+    await indexer.index(plan(student), await _passage(database, student))
 
     [entry] = await _entries(database)
     assert entry.status is LedgerStatus.RELEASED
@@ -191,7 +199,7 @@ async def test_a_window_that_cannot_hold_it_leaves_the_chunks_lexical(
         hold=Decimal(str(metering.settings.credits_plus_5h)),  # the whole five-hour window
     )
 
-    await indexer.index(subscription, await _chunks(database, student, 1))
+    await indexer.index(subscription, await _passage(database, student))
 
     assert calls == []
     # The refusal keeps its row: an admission asked for and refused is a fact about the
@@ -220,7 +228,7 @@ async def test_a_hold_that_cannot_be_asked_for_leaves_the_chunks_lexical(
 
     monkeypatch.setattr(metering, "reserve", unreachable)
 
-    await indexer.index(plan(student), await _chunks(database, student, 1))
+    await indexer.index(plan(student), await _passage(database, student))
 
     assert calls == []
 
@@ -230,6 +238,6 @@ async def test_no_embedder_is_nothing_to_charge(
 ) -> None:
     indexer = LibraryIndexer(credits=metering, database=database, embedding_model=None, embed=None)
 
-    await indexer.index(plan(student), await _chunks(database, student, 1))
+    await indexer.index(plan(student), await _passage(database, student))
 
     assert await _entries(database) == []

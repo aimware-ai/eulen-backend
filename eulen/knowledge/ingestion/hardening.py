@@ -164,12 +164,17 @@ _REMOVED_ANNOTATION_SUBTYPES: Final = frozenset(
 _OUTLINE_KEYS: Final = ("/A", "/AA")
 _ENDLESS_TREE: Final = 100_000
 
-_CHARACTER_LISTS: Final = re.compile(rb"beginbfchar(.*?)endbfchar", re.DOTALL)
-_WHOLE_PAIRS: Final = re.compile(
-    rb"\s*(?:<[0-9A-Fa-f\s]*>\s*(?:<[0-9A-Fa-f\s]*>|/\w+)\s*)*+",
+_HALF_A_PAIR: Final = re.compile(
+    rb"(?<![\w/])beginbfchar\s*+"
+    rb"(?:<[0-9A-Fa-f\s]*>\s*(?:<[0-9A-Fa-f\s]*>|/\w+)\s*)*+(?!endbfchar\b)"
 )
-"""The lists of a font's map to Unicode, and all that one may hold: a code, then its characters
-or their name (ISO 32000-1 §9.10.3)."""
+"""A list in a font's map to Unicode that is not all whole pairs: a code, then its characters or
+their name (ISO 32000-1 §9.10.3). No byte is read twice, however many lists a map begins: the
+search holds the interpreter, and with it every job of the worker."""
+
+MAXIMUM_MAP_BYTES: Final = 4 * 1024 * 1024
+"""The largest map to Unicode that is read. One naming each of the 65,536 codes a font can have
+takes about a quarter of it."""
 
 _LEADING_BLANK_LINES: Final = re.compile(r"\A(?:[^\S\n]*\n)+")
 """The blank lines that open a notebook cell, and nothing of the line after them."""
@@ -253,17 +258,23 @@ def _strip_annotations(page: Any) -> int:
     return removed
 
 
-def _lists_half_a_pair(font: Any) -> bool:
+def _lists_half_a_pair(characters: Any) -> bool:
     """Whether a font's map to Unicode is one `docling-parse` cannot be handed."""
-    characters = _resolve(font.get("/ToUnicode"))
-    if not hasattr(characters, "get_data"):
-        return False
+    from pypdf.filters import decode_stream_data
+    from pypdf.generic import EncodedStreamObject
+
     try:
-        lists = _CHARACTER_LISTS.findall(characters.get_data())
+        # `get_data` would keep what it decodes for as long as the file is open.
+        encoded = isinstance(characters, EncodedStreamObject)
+        written = decode_stream_data(characters) if encoded else characters.get_data()
     except Exception:
         # Not readable here, so nothing says it is safe to read there.
         return True
-    return not all(_WHOLE_PAIRS.fullmatch(pairs) for pairs in lists)
+    if len(written) > MAXIMUM_MAP_BYTES:
+        return True
+    # A list with no end does the reader no harm.
+    before, end, _ = written.rpartition(b"endbfchar")
+    return _HALF_A_PAIR.search(before + end) is not None
 
 
 def _neutralise(graph_root: Any, *, repair: bool) -> int:
@@ -276,9 +287,10 @@ def _neutralise(graph_root: Any, *, repair: bool) -> int:
     file specification hung off an unusual dictionary — is found here because the walk asks
     what a dictionary *is*, not where it sits.
     """
-    from pypdf.generic import ArrayObject, DictionaryObject, IndirectObject
+    from pypdf.generic import ArrayObject, DictionaryObject, IndirectObject, StreamObject
 
     found = 0
+    unreadable: dict[int, bool] = {}
     visited: set[tuple[int, int]] = set()
     stack: list[Any] = [graph_root]
     while stack:
@@ -304,15 +316,16 @@ def _neutralise(graph_root: Any, *, repair: bool) -> int:
                     found += 1
                     if repair:
                         del current[forbidden]
-            if _lists_half_a_pair(current):
-                found += 1
-                if repair:
-                    del current["/ToUnicode"]
-            stack.extend(
-                value
-                for name, value in current.items()
-                if name not in {"/Parent", "/P", "/Prev", "/Last"}
-            )
+            characters = _resolve(current.get("/ToUnicode"))
+            if isinstance(characters, StreamObject):
+                if id(characters) not in unreadable:
+                    # Once, however many fonts share it.
+                    unreadable[id(characters)] = _lists_half_a_pair(characters)
+                if unreadable[id(characters)]:
+                    found += 1
+                    if repair:
+                        del current["/ToUnicode"]
+            stack.extend(current.values())
         elif isinstance(current, ArrayObject):
             stack.extend(current)
     return found

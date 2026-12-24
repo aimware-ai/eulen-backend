@@ -230,18 +230,39 @@ def test_a_university_is_named_by_name_or_abbreviation(message: str, names: bool
         ("summarize the battle of Mutah for my midterm", set()),
         ("Is it WISE to drop a course this semester?", set()),
         ("كم IU فيتامين د بحتاج الطفل؟ عندي امتحان نهائي", set()),
+        ("What are the tuition fees of BAU?", {"BAU"}),
+        ("How many absences does JUST allow?", {"JUST"}),
+        ("JUST vs BAU: which has the lower tuition?", {"JUST", "BAU"}),
+        ("What is the pass mark in WISE?", {"WISE"}),
+        ("what gpa does HTU need for honours", {"HTU"}),
+        ("رسوم الساعة BAU كم", {"BAU"}),
+        ("شروط التحويل الى BAU", {"BAU"}),
+        ("JUST housing", {"JUST"}),
+        ("does philadelphia have dorms", {"PHILADELPHIA"}),
+        ("JUST tell me the pass mark", set()),
+        ("We JUST got our grades, can we appeal?", set()),
+        ("explain the WISE telescope mission for my final exam", set()),
+        ("BAU emissions scenario, explain it for my economics exam", set()),
     ],
 )
-def test_an_abbreviation_with_another_meaning_names_a_university_only_as_one(
+def test_an_abbreviation_with_another_meaning_names_its_university_in_a_message_about_one(
     message: str, named: set[str]
 ) -> None:
-    """A unit, a chromosome and a battle share theirs with a bundled university."""
+    """A unit, a chromosome and a battle share theirs with a bundled university. A question
+    about another one is never read as about their own, whose facts it would be answered
+    with."""
     known = catalogue.load(catalogue.BUNDLED).universities
     assert {
         one.aliases[0]
         for one in known
         if campus.names_it(message, (one.name_en, one.name_ar, *one.aliases))
     } == named
+
+
+def test_a_short_follow_up_names_a_university_for_the_question_before_it() -> None:
+    before = "what is the pass mark at JU?"
+    assert campus.names_it("what about BAU?", ("BAU",), before)
+    assert not campus.names_it("what about BAU?", ("BAU",), "explain carbon scenarios")
 
 
 def test_no_bundled_university_can_be_told_past_the_bound() -> None:

@@ -474,6 +474,20 @@ class Turn:
         """The cleared calls that have reported, not yet closed."""
         return tuple(self._resolved)
 
+    def absorb_after(self, count: int) -> None:
+        """Eulen pays for every call after the first `count`: what they were made for reached
+        nobody, though the action itself goes on (§18.9)."""
+        self._recorded[count:] = [
+            made
+            if made.attribution is Attribution.PLATFORM
+            else Recorded(
+                call=made.call,
+                attribution=Attribution.PLATFORM,
+                cause=AbsorbedCause.FAILED_ACTION,
+            )
+            for made in self._recorded[count:]
+        ]
+
     def enable_write_ahead(self, *, carried: Decimal = Decimal(0)) -> None:
         """Write each call to the ledger the moment it completes, rather than at the end.
 
@@ -739,14 +753,21 @@ class Turn:
         student's 31-day one at the most it can cost."""
         await _require_open_account(self._credits, self._client)
         bound = request_bound(self._credits, self._client, request, at) * attempts
-        clearance = await self._credits.open_call(
-            self._subscription,
-            reservation_id=self._reservation.id,
-            bound=bound,
-            leaving=self._leaving,
-            absorbed=absorbed,
-            now=at,
-        )
+        exposure = uuid.uuid4()
+        try:
+            clearance = await self._credits.open_call(
+                self._subscription,
+                reservation_id=self._reservation.id,
+                bound=bound,
+                leaving=self._leaving,
+                absorbed=absorbed,
+                now=at,
+                exposure=exposure,
+            )
+        except BaseException:
+            # Stopped as the clearance was written, perhaps after. The call never left.
+            self._resolved.append(exposure)
+            raise
         if not clearance.allowed:
             if effective_tier(self._subscription) is Tier.IDLE:
                 raise FreeAllowanceSpentError(

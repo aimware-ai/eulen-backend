@@ -325,9 +325,11 @@ async def refresh_retractions(ctx: dict[str, Any]) -> int:
         marked += more
         if finished:
             async with sweep.database.session() as session:
+                # An hour behind that day's own run, which would find this row claimed and read
+                # the whole feed beside it.
                 await DueWorkRepository(session).ensure_scheduled(
                     REFRESH_RETRACTIONS,
-                    started + timedelta(days=WHOLE_FEED_DAYS),
+                    started + timedelta(days=WHOLE_FEED_DAYS, hours=1),
                     reference=WHOLE_FEED,
                 )
 

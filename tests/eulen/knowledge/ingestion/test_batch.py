@@ -1573,7 +1573,7 @@ async def test_a_page_that_got_no_vector_is_given_one_by_a_later_run(
 
     assert (first.ingested, first.visual_pages) == (1, 1)
     assert (second.skipped, second.visual_pages) == (1, 0)
-    assert asked == ["Reading of page 2."]
+    assert len(asked) == 1
 
     refusing = False
     asked.clear()
@@ -1583,13 +1583,55 @@ async def test_a_page_that_got_no_vector_is_given_one_by_a_later_run(
 
     assert (third.updated, third.visual_pages) == (1, 2)
     assert third.outcomes[0].reason == "pages"
-    assert asked == ["Reading of page 2.", "Reading of page 3."]
+    assert set(asked) == {"Reading of page 2.", "Reading of page 3."}
     assert fourth.skipped == 1
     assert storage.fetched.count("src/uoj-bio-101.pdf") == fetched
     assert engine.calls == 1
     async with database.session() as session:
         ranked = (await session.execute(select(CorpusPageEmbedding.page))).scalars().all()
     assert sorted(ranked) == [1, 2, 3]
+
+
+@pytest.mark.parametrize("bucket_answers", [True, False])
+async def test_a_page_that_can_have_no_vector_holds_back_neither_its_book_nor_the_other_pages(
+    database: Database, monkeypatch: pytest.MonkeyPatch, bucket_answers: bool
+) -> None:
+    """The first page is refused on every run, and a pass ends at a batch without a vector: always
+    asked for in page order, the rest of the book would never have theirs. And whatever becomes of
+    its pages, a book that is as its manifest says is up to date."""
+    from dataclasses import replace
+
+    document = scanned_pdf(3)
+    storage = FakeStorage(
+        {
+            "src/uoj-bio-101.pdf": document,
+            MANIFEST_KEY: _manifest(_record(content_sha256=sha256_digest(document))),
+        }
+    )
+    monkeypatch.setattr(batch_module, "PAGE_BATCH", 1)
+
+    async def embed_page(image: bytes, text: str | None) -> PageEmbedded:
+        refused = text == "Reading of page 1."
+        return PageEmbedded(vector=None if refused else _page_vector(), call=None)
+
+    ingestor = replace(_ingestor(database, storage), pipeline=_pipeline(ReadingOcr()))
+    await ingestor.run()
+    ingestor = replace(ingestor, visual_model="visual-embedder", embed_page=embed_page)
+    fetch = storage.get
+
+    async def get(key: str) -> bytes:
+        if key != MANIFEST_KEY and not bucket_answers:
+            raise ConnectionError("the bucket does not answer")
+        return await fetch(key)
+
+    monkeypatch.setattr(storage, "get", get)
+    monkeypatch.setattr("random.sample", lambda pages, _: pages[::-1])
+    report = await ingestor.run()
+
+    assert (report.failed, report.visual_pages) == (0, 2 if bucket_answers else 0)
+    async with database.session() as session:
+        ranked = (await session.execute(select(CorpusPageEmbedding.page))).scalars().all()
+    assert sorted(ranked) == ([2, 3] if bucket_answers else [])
 
 
 async def test_everything_a_book_waits_for_is_done_before_its_transaction_opens() -> None:

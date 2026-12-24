@@ -78,7 +78,7 @@ from eulen.data.engine import Database
 from eulen.knowledge.external.credibility import CredibilityStore, adjustment, excluded
 from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.external.materialise import ExternalCandidate, materialise_all
-from eulen.knowledge.external.models import SourceRecord
+from eulen.knowledge.external.models import SourceRecord, document_identity
 from eulen.knowledge.external.preprint_resolution import (
     RESOLVE_TIMEOUT_SECONDS,
     PreprintResolver,
@@ -206,11 +206,12 @@ async def rank(
     # The sort is stable, so passages that tie on *both* keep the order their rung produced:
     # the fused order's identifier tie-break for rung 3, and the vendor's own ranking (and
     # passage order) for rung 4's candidates.
-    by_document = {candidate.canonical_id: records.get(candidate.work) for candidate in admissible}
+    by_document = {
+        document_identity(candidate.canonical_id): records.get(candidate.work)
+        for candidate in admissible
+    }
     credibility = {
-        passage.chunk_id: adjustment(
-            by_document.get(_document_key(passage, admissible)), now_year=now.year
-        )
+        passage.chunk_id: adjustment(by_document.get(passage.document_id), now_year=now.year)
         for passage in passages
     }
     ordered = sorted(
@@ -287,21 +288,6 @@ def _retracted(candidate: ExternalCandidate, records: Mapping[str, SourceRecord]
     return signals is not None and (
         signals.retracted or any(excluded(records.get(key)) for key in signals.keys)
     )
-
-
-def _document_key(passage: Passage, candidates: Sequence[ExternalCandidate]) -> str:
-    """Which candidate a materialised passage came from.
-
-    Matched on the document title rather than on an identifier, because `Passage`
-    deliberately carries no provider identity — it is what the *model* reads, and §26.3
-    forbids disclosing retrieval internals. The lookup is small (tens of candidates) and
-    only decides a credibility boost, so a miss costs a passage its boost rather than its
-    place.
-    """
-    for candidate in candidates:
-        if candidate.title.strip() == passage.document_title:
-            return candidate.canonical_id
-    return ""
 
 
 def _relevance(passage: Passage) -> float:

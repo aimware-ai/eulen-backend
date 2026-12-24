@@ -53,7 +53,8 @@ def test_a_quiz_card_cannot_be_self_reported_correct() -> None:
 def test_a_short_answer_is_graded_leniently_but_exactly() -> None:
     card = _card(CardKind.SHORT_ANSWER, answer="The cell")
 
-    assert verdict(card, Submitted(answer="  the   CELL. ")).correct is True
+    for typed in ("  the   CELL. ", "the cell!", "The cell !", "the cell?!"):
+        assert verdict(card, Submitted(answer=typed)).correct is True
     assert verdict(card, Submitted(answer="The cell divides")).correct is False
 
 

@@ -144,6 +144,10 @@ def test_a_run_of_numbers_after_a_quotation_names_every_source_in_it() -> None:
     printed = [paragraph.text for paragraph in DocxDocument(io.BytesIO(data)).paragraphs]
     assert 'A cell: "it divides" [1] [2] [3] in two.' in printed
     assert [citation.chunk_id for citation in citations_in(content)] == [first, CHUNK, last]
+    # Writer's editor saves no run without text.
+    [paragraph] = content.blocks
+    assert isinstance(paragraph, ParagraphBlock)
+    assert all(run.text for run in paragraph.runs)
 
 
 def test_a_fenced_diagram_becomes_a_diagram_block() -> None:

@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final
 
-from sqlalchemy import ColumnElement, bindparam, literal, or_, select, update
+from sqlalchemy import ColumnElement, and_, bindparam, exists, literal, or_, select, update
 from sqlalchemy import text as sql_text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -603,6 +603,16 @@ async def retire_chunk_lexemes(session: AsyncSession, chunk_ids: Sequence[uuid.U
     )
 
 
+def unembedded(model: str) -> ColumnElement[bool]:
+    """Whether a chunk is current and has no vector of `model` yet."""
+    return and_(
+        CorpusChunk.superseded_at.is_(None),
+        ~exists().where(
+            CorpusChunkEmbedding.chunk_id == CorpusChunk.id, CorpusChunkEmbedding.model == model
+        ),
+    )
+
+
 async def add_embedding(
     session: AsyncSession,
     chunk: CorpusChunk,
@@ -858,4 +868,5 @@ __all__ = [
     "lock_lexeme_statistics",
     "retire_chunk_lexemes",
     "storable_embedding",
+    "unembedded",
 ]

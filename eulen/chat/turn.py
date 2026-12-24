@@ -568,7 +568,7 @@ async def campus_of(
     known = await catalogue.universities_known(
         session, arabic=user.preferred_language is Language.AR
     )
-    named = [one for one in known if campus.names_it(message, one.known_by)]
+    named = [one for one in known if campus.names_it(message, one.known_by, previous)]
     if not named and previous is not None and len(message) <= campus.FOLLOW_UP_CHARACTERS:
         named = [one for one in known if campus.names_it(previous, one.known_by)]
     ask = campus.asked(message, previous, named=bool(named))
@@ -1696,7 +1696,8 @@ class TurnRunner:
                 for call in prepared.embedding_calls:
                     metered.record_call(call)
                 assembled: assembly.Assembly | None = None
-                held = False
+                # What a grounded answer was written from; it is held back until verified.
+                held: tuple[passages.Passage, ...] = ()
                 received = False
                 try:
                     pending = prepared.compaction
@@ -1757,7 +1758,7 @@ class TurnRunner:
                         purpose=Purpose.CHAT,
                         effort=self.effort(prepared.dial),
                     )
-                    held = grounding.is_grounded
+                    held = grounding.passages
                     marks.generation_started_at = now()
                     async for batch in _racing_batches(
                         metered.stream(request, on_queued=on_queued),
@@ -1804,7 +1805,7 @@ class TurnRunner:
                         )
                     if held and record.answer:
                         # Never verified, so never released with its citation markers.
-                        partial = citation_rules.strip_all(record.answer)
+                        partial = citation_rules.strip_all(record.answer, held)
                         record.content = [partial]
                         yield await live.publish(streaming.delta(partial))
 
@@ -1952,7 +1953,7 @@ class TurnRunner:
             "the answer is released uncited",
             extra={"generation_id": str(prepared.generation_id)},
         )
-        return citation_rules.strip_all(current), tuple(failed.values())
+        return citation_rules.strip_all(current, grounding.passages), tuple(failed.values())
 
     async def _verify(
         self, answer: str, grounding: retrieval.Grounding

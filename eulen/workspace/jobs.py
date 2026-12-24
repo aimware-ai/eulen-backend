@@ -827,7 +827,9 @@ async def _write_entries(
 ) -> reference_service.ImportResult:
     """Write the entries, then embed them as one charged indexing action (§16.1, §18.9).
 
-    Embedded once the import's own transaction has committed (`eulen.workspace.indexing`).
+    Embedded once the import's own transaction has committed, the ones it already had among them
+    where they never got a vector: they may be this import's own, from a run that was stopped
+    (`eulen.workspace.indexing`).
 
     §22.4's record rung is asked **before** the session opens — "resolve, then write" — so
     a registrant that is slow or unreachable costs these rows their specific label and never
@@ -863,7 +865,7 @@ async def _write_entries(
             "Reference import written without indexing: the account has not verified its email"
         )
     elif jobs.indexer is not None:
-        await jobs.indexer.index(subscription, result.written)
+        await jobs.indexer.index(subscription, result.items)
     logger.info(
         "Reference-manager import completed",
         extra={"import_vendor": vendor.value, "import_count": result.imported},
