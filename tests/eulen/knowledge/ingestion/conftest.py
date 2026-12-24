@@ -105,15 +105,17 @@ def born_digital_pdf(lines: list[str], *, rotate: int = 0, pages: int = 1) -> by
     return _assemble(objects)
 
 
-def drawn_pdf(content: bytes, drawing: bytes = b"<< >>", *, text: Sequence[str] = ()) -> bytes:
+def drawn_pdf(
+    content: bytes, drawing: bytes = b"<< >>", *, text: Sequence[str] = (), width: int = 612
+) -> bytes:
     """A page of `text` that then draws `content`, in which `/X` is `drawing`, object 5."""
     written = _content_stream(list(text)) + b"\n" + content
     return _assemble(
         [
             b"<< /Type /Catalog /Pages 2 0 R >>",
             b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
-            b"/Resources << /Font << /F1 6 0 R >> /XObject << /X 5 0 R >> >> >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d 792] /Contents 4 0 R "
+            b"/Resources << /Font << /F1 6 0 R >> /XObject << /X 5 0 R >> >> >>" % width,
             b"<< /Length %d >>\nstream\n%s\nendstream" % (len(written), written),
             drawing,
             b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
@@ -130,14 +132,15 @@ def endless_drawing_pdf() -> bytes:
     )
 
 
-def crowded_pdf(*, text: Sequence[str] = ()) -> bytes:
+def crowded_pdf(*, text: Sequence[str] = (), width: int = 612) -> bytes:
     """A page that draws one picture twenty thousand times over. It is read in a third of a second,
-    and drawing it takes PDFium 76 seconds and `docling-parse` 161 (measured 2026-12-24)."""
+    and drawing it takes PDFium 76 seconds and `docling-parse` 39 (measured 2026-12-24)."""
     return drawn_pdf(
         b"q 490 0 0 792 0 0 cm /X Do Q\n" * 20_000,
         b"<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceGray "
         b"/BitsPerComponent 8 /Length 2 >>\nstream\n\x40\x80\nendstream",
         text=text,
+        width=width,
     )
 
 
@@ -783,26 +786,15 @@ def require_docling_models() -> None:
 
 
 def without_packages(monkeypatch: pytest.MonkeyPatch, packages: frozenset[str]) -> None:
-    """Simulate an image that never installed `packages`.
+    """Simulate an image that never installed `packages`, for a probe that imports one and for a
+    probe that only looks for it (§32.44).
 
-    Both halves are needed and the second is the one that is easy to forget: an import hook
-    alone is not enough, because `import x` consults `sys.modules` before it consults
-    `sys.meta_path`, and by the time these tests run the suite has already imported most of
-    the document-processing stack. A test that only installed the hook would pass while
-    measuring nothing.
-
-    Shared rather than written twice: §32.44 makes availability an import probe, so every
-    test that holds a probe honest has to be able to take a package away, and a second copy
-    of the `sys.modules` half is a second place to forget it.
+    What the suite has already imported is forgotten first: `import x.y` finds an `x.y` that is
+    there without asking about `x`, and a test would pass while measuring nothing.
     """
-
-    class Blocker:
-        def find_spec(self, name: str, path: object = None, target: object = None) -> None:
-            if name.split(".")[0] in packages:
-                raise ImportError(f"No module named {name!r} (this image did not install it)")
-            return None
-
     for name in list(sys.modules):
         if name.split(".")[0] in packages:
-            monkeypatch.delitem(sys.modules, name, raising=False)
-    monkeypatch.setattr(sys, "meta_path", [Blocker(), *sys.meta_path])
+            monkeypatch.delitem(sys.modules, name)
+    for package in packages:
+        # Python's own mark for a package that is not there.
+        monkeypatch.setitem(sys.modules, package, None)

@@ -521,9 +521,10 @@ and the image size. After that build, check the worker's log for `The structural
 and that a PDF ingests with `HF_HUB_OFFLINE=1`.
 
 `worker-long-running` also loads the models when it boots, on a background thread
-(`jobs.warm_up`): the first upload does not wait for them, and a failed load is a warning in the
-log (`The structural parser could not be warmed`) rather than a worker that stops serving Deep
-Research and exports. The other workers do not (~1.3 GB resident for work they never receive).
+(`jobs.warm_up`) and into a child process that keeps them: the first upload does not wait for
+them, and a failed load is a warning in the log (`The structural parser could not be warmed`)
+rather than a worker that stops serving Deep Research and exports. The other workers do not
+(~1.3 GB resident for work they never receive).
 The `ingest` batch loads them too, but later: at the first document it has found it must read —
 after an absent or empty manifest, and after every document skipped as unchanged (by the
 manifest's digest or the computed one) — so an empty or fully incremental run needs neither the
@@ -533,13 +534,16 @@ the document builds the parser itself as before. A book whose pages are all scan
 touch the parser, so a run of those loads it for nothing once; that is the price of surfacing a
 missing model before the first sanitise-and-probe rather than inside it.
 
-**An uploaded PDF is read and drawn in child processes of `worker-long-running`**
-(`ingestion/apart.py`, §32.147): four at most at a time, each a core and 200 to 450 MB on the
-files measured, so allow the service about 2 GB above its models. `An upload could not be read`
-with `its reader stopped` in `ingestion_failure` is a file that ended its reader, asked for more
-than 4 GB, or held one page past half a minute. The person is told it could not be read, no other
-job was touched, and there is nothing to do. A page past its time also leaves `Timeout (0:00:30)!`
-and the lines of code it was in on standard error.
+**Uploads are read and drawn in child processes of `worker-long-running`** (`ingestion/apart.py`,
+§32.147). One keeps Docling's models and reads one file at a time. Beside it each PDF is first
+tried in a process of its own, four at most at a time, each a core and 200 to 450 MB on the files
+measured, so allow the service about 2 GB above the models. `An upload could not be read` with
+`its reader stopped` in `ingestion_failure` is a file that ended its reader, asked for more than
+4 GB, or held one page past half a minute. The person is told it could not be read, no other job
+was touched, and there is nothing to do. A page past its time also leaves `Timeout (0:00:30)!`
+and the lines of code it was in on standard error. Where `ingestion_engine` is `docling`, the
+process with the models ended, and the next file waits about nine seconds for a new one. If that
+happens to one file after another, the service is short of memory.
 
 **System packages, not only Python ones.** PDF export (§16.4) renders on
 `worker-long-running` through WeasyPrint, which shapes text with Pango and HarfBuzz and needs

@@ -34,10 +34,10 @@ import io
 import logging
 import re
 import sys
-import threading
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from importlib.util import find_spec
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -118,17 +118,15 @@ class DoclingParser:
     and PPTX — because they are one capability in one library and splitting them would be two
     adapters over one converter. Spreadsheets are `openpyxl`'s (`plain.SpreadsheetParser`), and
     the converter is built to refuse every other format (`_build`).
+
+    For one thread at a time: Docling's converter holds model state and is not documented as
+    thread-safe. Jobs reach it through `apart.DoclingProcess`, which gives it one file at a time.
     """
 
     def __init__(self, *, ocr: bool = False, table_structure: bool = True) -> None:
         self._ocr = ocr
         self._table_structure = table_structure
         self._converter: DocumentConverter | None = None
-        # Docling's converter is not documented as thread-safe and holds model state; the
-        # worker runs `parse` through `asyncio.to_thread`, so two jobs on one process can
-        # reach it concurrently. One lock around construction and conversion is cheaper than
-        # a converter per job, which would reload the layout model per job.
-        self._lock = threading.Lock()
 
     @property
     def name(self) -> str:
@@ -137,15 +135,11 @@ class DoclingParser:
     def available(self) -> bool:
         """Whether the ingestion dependency group is installed (§32.44).
 
-        An import probe rather than a settings check, because the honest question is whether
-        the library is *here* — the `api` image installs no document-processing group, and a
-        configuration value claiming otherwise would offer a type that image cannot process.
+        Asked of the image rather than of a setting, because an image without the group cannot
+        process a type whatever a setting claims. Asked without importing it, which takes 300 MB
+        and several seconds that a process publishing the accepted types has no use for.
         """
-        try:
-            import docling.document_converter  # noqa: F401
-        except ImportError:
-            return False
-        return True
+        return find_spec("docling") is not None
 
     def _build(self) -> DocumentConverter:
         from docling.datamodel.base_models import InputFormat
@@ -189,16 +183,11 @@ class DoclingParser:
         Measured with the models already on disk: the first parse in a process takes 5.8 s and
         every later one 1.4 s; with an empty cache the first takes 59.9 s and downloads 506 MB
         from huggingface.co — on a fresh container, at the moment a student's upload arrives.
-
-        Under the lock `parse` holds, so a document that arrives while this runs waits for it
-        instead of building a second converter beside it.
         """
         from docling.datamodel.base_models import InputFormat
-
-        with self._lock:
-            self._converter_for_process().initialize_pipeline(InputFormat.PDF)
         from docling.datamodel.settings import settings
 
+        self._converter_for_process().initialize_pipeline(InputFormat.PDF)
         logger.info(
             "The structural parser's models are loaded",
             extra={
@@ -220,11 +209,10 @@ class DoclingParser:
         from docling_core.types.io import DocumentStream
 
         try:
-            with self._lock:
-                result = self._converter_for_process().convert(
-                    DocumentStream(name="upload", stream=io.BytesIO(data)),
-                    raises_on_error=False,
-                )
+            result = self._converter_for_process().convert(
+                DocumentStream(name="upload", stream=io.BytesIO(data)),
+                raises_on_error=False,
+            )
         except Exception as error:  # Docling raises a wide family from its backends.
             raise DocumentParseError(ENGINE_NAME, type(error).__name__) from error
 
@@ -529,39 +517,25 @@ def _layer_lines(data: bytes, numbers: Sequence[int]) -> Iterator[tuple[int, lis
 
     Through `docling-parse`, the backend Docling itself reads a PDF with, so a line the layout
     stage did not keep is judged against the same cells it was given, and through the clean-up
-    Docling gives them, which turns the shaped letters an Arabic font stores into plain ones. The
-    backend reads in a thread of its own, so the worker's other jobs keep the interpreter; only the
-    lines are made into Python objects, because making those holds it.
+    Docling gives them, which turns the shaped letters an Arabic font stores into plain ones. A page
+    is unloaded once read: the backend caches every decoded page.
     """
     from docling.utils.text_normalization import normalize_extracted_text
-    from docling_parse.pdf_parser import (
-        ContentConfig,
-        ContentLevel,
-        DoclingThreadedPdfParser,
-        ThreadedPdfParserConfig,
-    )
+    from docling_parse.pdf_parser import DoclingPdfParser
 
-    parser = DoclingThreadedPdfParser(
-        ThreadedPdfParserConfig(
-            threads=1,
-            max_concurrent_results=1,
-            page_content_config=ContentConfig(
-                char_cells_content_level=ContentLevel.COMPUTE,
-                word_cells_content_level=ContentLevel.COMPUTE,
-                shapes_content_level=ContentLevel.COMPUTE,
-                bitmaps_content_level=ContentLevel.COMPUTE,
-            ),
-        )
-    )
-    parser.load(io.BytesIO(data), page_numbers=numbers)
-    for result in parser.iterate_results():
-        yield (
-            result.page_number,
-            [
-                _Line(text=normalize_extracted_text(cell.text), box=_cell_box(cell))
-                for cell in result.get_page().textline_cells
-            ],
-        )
+    document = DoclingPdfParser().load(io.BytesIO(data), lazy=True)
+    try:
+        for number in numbers:
+            try:
+                lines = [
+                    _Line(text=normalize_extracted_text(cell.text), box=_cell_box(cell))
+                    for cell in document.get_page(number).textline_cells
+                ]
+            finally:
+                document.unload_pages((number, number + 1))
+            yield number, lines
+    finally:
+        document.unload()
 
 
 def _cell_box(cell: Any) -> Box | None:

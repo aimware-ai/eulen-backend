@@ -33,6 +33,7 @@ from eulen.knowledge.ingestion.quality import score_triage
 from tests.eulen.knowledge.ingestion.conftest import (
     _assemble,
     born_digital_pdf,
+    drawn_pdf,
     embedded_cmap_pdf,
     identity_font_pdf,
     imageless_pdf,
@@ -263,7 +264,7 @@ def test_an_arabic_document_whose_layer_decodes_to_latin_is_not_born_digital() -
 def test_a_page_there_was_no_memory_for_is_not_sent_to_ocr(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The rest of its file would go to Docling, page and all, in the memory of every job."""
+    """The rest of its file would go to Docling, page and all, in a process with no limit."""
     from docling_parse.pdf_parser import PageParseResult
 
     said = "Error rendering page 0: std::bad_alloc"
@@ -278,6 +279,12 @@ def test_a_page_there_was_no_memory_for_is_not_sent_to_ocr(
         probe_pdf(born_digital_pdf(DENSE))
     with pytest.raises(MemoryError):
         draw_pdf(born_digital_pdf(DENSE), on_page=lambda: None)
+
+
+def test_nor_is_one_whose_picture_cannot_be_made() -> None:
+    """The reader says the same of a picture too long for it as of one it had no memory for."""
+    with pytest.raises(MemoryError):
+        draw_pdf(drawn_pdf(b"", width=70_000), on_page=lambda: None)
 
 
 def test_a_text_layer_that_decodes_to_nothing_readable_routes_to_ocr() -> None:

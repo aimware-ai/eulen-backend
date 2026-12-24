@@ -89,6 +89,14 @@ async def test_a_child_cannot_hold_more_than_its_memory(memory: int) -> None:
         await reader.close()
 
 
+async def test_a_reader_may_leave_its_children_without_a_limit() -> None:
+    reader = MarkupReader(processes=1, deadline_seconds=30, memory_bytes=None)
+    try:
+        assert await reader.run(reader_calls.hold, MEMORY_BYTES) == MEMORY_BYTES
+    finally:
+        await reader.close()
+
+
 async def test_an_exception_in_the_child_is_raised_in_the_caller() -> None:
     reader = MarkupReader(processes=1, deadline_seconds=30)
     try:

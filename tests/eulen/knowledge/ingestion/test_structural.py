@@ -18,7 +18,7 @@ what stops that passing silently in CI, which installs every group.
 
 from __future__ import annotations
 
-import threading
+import sys
 from collections.abc import Callable
 from typing import Any
 
@@ -34,7 +34,6 @@ from tests.eulen.knowledge.ingestion.conftest import (
     arabic_pdf,
     born_digital_pdf,
     docx,
-    drawn_pdf,
     pptx,
     require_docling_models,
 )
@@ -57,12 +56,23 @@ def parser() -> DoclingParser:
     """One parser for the module.
 
     Docling loads a layout model on first construction; building one per test would reload it
-    per test, which is also why the production runtime builds one per process — and those
+    per test, which is also why production keeps one process for it (`apart.py`) — and those
     weights are what `require_docling_models` asks for before a test builds this one, since a
     machine without them fails inside the first PDF parse rather than here.
     """
     require_docling_models()
     return DoclingParser()
+
+
+def test_asking_whether_docling_is_installed_does_not_load_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The API asks as it starts, and would hold the libraries for as long as it runs."""
+    for name in [name for name in sys.modules if name.partition(".")[0] == "docling"]:
+        monkeypatch.delitem(sys.modules, name)
+
+    assert DoclingParser().available()
+    assert "docling" not in sys.modules
 
 
 # ------------------------------------------------------------------------ the PDF ---
@@ -782,30 +792,6 @@ def test_a_page_of_numbered_questions_is_read_once(parser: DoclingParser) -> Non
     assert [page.recovered_characters for page in document.pages] == [0]
 
 
-def test_reading_a_pages_lines_leaves_the_interpreter_to_other_jobs() -> None:
-    """A page can take seconds to read. Holding the interpreter for them stopped every other job
-    of the worker, and the renewal of their claims."""
-    from eulen.knowledge.ingestion import structural
-
-    slow = drawn_pdf(b"0 0 m " + b"1 1 l " * 1_000_000 + b"S", b"<< >>")
-    turns, finished = 0, threading.Event()
-
-    def other_job() -> None:
-        nonlocal turns
-        while not finished.wait(0.01):
-            turns += 1
-
-    other = threading.Thread(target=other_job)
-    other.start()
-    try:
-        assert [number for number, _ in structural._layer_lines(slow, [1])] == [1]
-    finally:
-        finished.set()
-        other.join()
-
-    assert turns > 10
-
-
 def test_the_text_layer_gives_arabic_as_it_is_written() -> None:
     """A number runs left to right inside a line that runs right to left, and a font may hold
     letters as joined shapes. Read otherwise, 1948 is indexed as 8491, and every line twice."""
@@ -980,30 +966,6 @@ def test_warming_up_builds_the_pdf_pipeline_before_any_document(
     (loaded,) = [r for r in caplog.records if "models are loaded" in r.getMessage()]
     assert isinstance(loaded.models_prefetched, bool)  # type: ignore[attr-defined]
     assert loaded.models_from  # type: ignore[attr-defined]
-
-
-def test_a_document_that_arrives_during_warm_up_waits_for_it_instead_of_building_a_second(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The warm-up runs on a thread while uploads may already be arriving. Both take the
-    parser's lock, so exactly one converter is ever built."""
-    import threading
-
-    fresh = DoclingParser()
-    built: list[object] = []
-    real = fresh._build
-
-    def counted() -> object:
-        built.append(object())
-        return real()
-
-    monkeypatch.setattr(fresh, "_build", counted)
-    warming = threading.Thread(target=fresh.warm_up)
-    warming.start()
-    fresh.parse(born_digital_pdf(LINES))
-    warming.join()
-
-    assert len(built) == 1
 
 
 def test_prefetch_downloads_the_two_models_the_pipeline_loads_and_nothing_else(

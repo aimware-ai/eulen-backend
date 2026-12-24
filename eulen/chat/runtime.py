@@ -108,9 +108,8 @@ class ChatRuntime:
     runs the pipeline from, so what is offered and what can be ingested cannot disagree.
 
     **`None` in a worker that serves no ingestion job** (WP-R, founder 2026-10-30). Building it
-    probes the structural parser by importing it, which in a worker image is about eleven
-    seconds and 280 MiB of model libraries; only the API and the long-running worker use it,
-    and only they build it (`eulen/worker.py`'s `on_startup`).
+    loads the document libraries to see that they work; only the API and the long-running worker
+    use it, and only they build it (`eulen/worker.py`'s `on_startup`).
     """
 
     knowledge: KnowledgeRuntime

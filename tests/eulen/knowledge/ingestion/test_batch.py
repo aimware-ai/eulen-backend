@@ -39,9 +39,8 @@ from eulen.data.objects import (
 from eulen.knowledge import lifecycle, ranking
 from eulen.knowledge.corpus import Embedded, PageEmbedded
 from eulen.knowledge.geometry import Rect
-from eulen.knowledge.ingestion import INGESTION_VERSION
+from eulen.knowledge.ingestion import INGESTION_VERSION, apart
 from eulen.knowledge.ingestion import batch as batch_module
-from eulen.knowledge.ingestion import pipeline as pipeline_module
 from eulen.knowledge.ingestion.batch import (
     MAX_WARM_UP_ATTEMPTS,
     BatchReport,
@@ -1221,12 +1220,15 @@ def _record_renders(
 ) -> None:
     """Record every rasterisation with the module that asked for it, and its pixels.
 
-    Both modules that render are wrapped, because "rendered exactly once" is a statement
-    about the whole run: the OCR lane's own call (`pipeline._recognise`) and the retention
+    Both ways a page is rendered are wrapped, because "rendered exactly once" is a statement
+    about the whole run: the OCR lane's own call (`pipeline._render`) and the retention
     pass's fallback (`batch._retain_pages`).
     """
-    for name, module in (("pipeline", pipeline_module), ("batch", batch_module)):
-        original = module.render_pages
+    for name, module, function in (
+        ("pipeline", apart, "render"),
+        ("batch", batch_module, "render_pages"),
+    ):
+        original = getattr(module, function)
 
         def counting(
             data: bytes,
@@ -1241,7 +1243,7 @@ def _record_renders(
             contents.update({image.number: image.content for image in result})
             return result
 
-        monkeypatch.setattr(module, "render_pages", counting)
+        monkeypatch.setattr(module, function, counting)
 
 
 async def _stored_pages(database: Database) -> list[CorpusPageImage]:

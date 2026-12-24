@@ -265,13 +265,17 @@ class DocumentParseError(Exception):
     def __init__(
         self, engine: str, reason: str, *, billed_units: int = 0, estimated_units: int = 0
     ) -> None:
+        # `args` stays what this, or a subclass, was called with: an error raised in a child
+        # process (`apart.py`) is rebuilt here by calling it with them again.
         self.engine = engine
         self.reason = reason
         self.billed_units = billed_units
         self.estimated_units = estimated_units
         """Units an attempt may have been billed for without reporting them, at their upper
         bound (§32.110): recorded as Eulen's, flagged as estimates."""
-        super().__init__(f"{engine} could not parse the document: {reason}")
+
+    def __str__(self) -> str:
+        return f"{self.engine} could not parse the document: {self.reason}"
 
 
 @runtime_checkable

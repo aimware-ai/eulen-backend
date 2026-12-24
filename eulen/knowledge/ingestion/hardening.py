@@ -16,9 +16,6 @@ DOCX), and the removal list follows the one `pikepdf`'s documented sanitiser app
    `/AF` associated-file list, portfolio `/Collection`) and every media annotation. What the
    targeted pass removes, a second walk over the finished file *verifies* is gone — a
    structure the first pass did not know about fails the file rather than reaching a parser.
-   A font's map to Unicode goes too where it lists half a pair: the native reader runs past the
-   end of one, which ends its process on some readings and not on others, so trying the file
-   first (`apart.py`) would not show it. A page that loses its text to this is read by OCR.
    Eulen's own parsers execute none of these, so the removal is not protecting this
    pipeline's code from a macro; it is what lets "no parser, OCR engine or reference service
    was handed active content" be a property of the bytes instead of a claim about each reader
@@ -164,27 +161,6 @@ _REMOVED_ANNOTATION_SUBTYPES: Final = frozenset(
 _OUTLINE_KEYS: Final = ("/A", "/AA")
 _ENDLESS_TREE: Final = 100_000
 
-_BLANK: Final = r"[\0\t\n\f\r ]"
-_WORD: Final = r"[^\0-\x20()<>\[\]{}/%]"
-_CODE: Final = rf"<(?:[0-9A-Fa-f]|{_BLANK})*+>"
-_WHOLE_PAIRS: Final = re.compile(
-    rf"""(?:
-        {_BLANK}++ | %[^\r\n]*+ | \([^()\\]*+\) | {_CODE} | /{_WORD}*+ | << | >> | \[ | \]
-        | beginbfchar{_BLANK}*+ (?:{_CODE}{_BLANK}*+ (?:{_CODE} | /{_WORD}*+){_BLANK}*+)*+
-          endbfchar\d*+(?!{_WORD})
-        | (?!endbfchar | ID(?!{_WORD})) {_WORD}++
-    )*+""".encode(),
-    re.VERBOSE,
-)
-"""A font's map to Unicode in which every list is all whole pairs: a code, then its characters or
-their name (ISO 32000-1 §9.10.3). The native reader has its own idea of where a word or a comment
-ends, so a map is matched whole and in plain spelling, not searched for what is known to be wrong.
-No byte is read twice: the match holds the interpreter, and with it every job of the worker."""
-
-MAXIMUM_MAP_BYTES: Final = 4 * 1024 * 1024
-"""The largest map to Unicode that is read. One naming each of the 65,536 codes a font can have
-takes about a quarter of it."""
-
 _LEADING_BLANK_LINES: Final = re.compile(r"\A(?:[^\S\n]*\n)+")
 """The blank lines that open a notebook cell, and nothing of the line after them."""
 
@@ -267,39 +243,18 @@ def _strip_annotations(page: Any) -> int:
     return removed
 
 
-def _lists_half_a_pair(characters: Any) -> bool:
-    """Whether a font's map to Unicode is one `docling-parse` cannot be handed."""
-    from pypdf.filters import decode_stream_data
-    from pypdf.generic import EncodedStreamObject
-
-    try:
-        # `get_data` would keep what it decodes for as long as the file is open.
-        encoded = isinstance(characters, EncodedStreamObject)
-        written = decode_stream_data(characters) if encoded else characters.get_data()
-    except Exception:
-        # Not readable here, so nothing says it is safe to read there.
-        return True
-    if len(written) > MAXIMUM_MAP_BYTES:
-        return True
-    # What follows the last end of a list does the reader no harm.
-    before, end, _ = written.rpartition(b"endbfchar")
-    return _WHOLE_PAIRS.fullmatch(before + end) is None
-
-
 def _neutralise(graph_root: Any, *, repair: bool) -> int:
     """Walk everything reachable from `graph_root`; count (and, when `repair`, empty) every
-    action of a forbidden type, every embedded-file reference and every map to Unicode that lists
-    half a pair still present.
+    action of a forbidden type and every embedded-file reference still present.
 
     **This is the guarantee, and the targeted passes above are the means.** A structure the
     removal list did not anticipate — an action reached through a path nobody enumerated, a
     file specification hung off an unusual dictionary — is found here because the walk asks
     what a dictionary *is*, not where it sits.
     """
-    from pypdf.generic import ArrayObject, DictionaryObject, IndirectObject, StreamObject
+    from pypdf.generic import ArrayObject, DictionaryObject, IndirectObject
 
     found = 0
-    unreadable: dict[int, bool] = {}
     visited: set[tuple[int, int]] = set()
     stack: list[Any] = [graph_root]
     while stack:
@@ -325,15 +280,6 @@ def _neutralise(graph_root: Any, *, repair: bool) -> int:
                     found += 1
                     if repair:
                         del current[forbidden]
-            characters = _resolve(current.get("/ToUnicode"))
-            if isinstance(characters, StreamObject):
-                if id(characters) not in unreadable:
-                    # Once, however many fonts share it.
-                    unreadable[id(characters)] = _lists_half_a_pair(characters)
-                if unreadable[id(characters)]:
-                    found += 1
-                    if repair:
-                        del current["/ToUnicode"]
             stack.extend(current.values())
         elif isinstance(current, ArrayObject):
             stack.extend(current)

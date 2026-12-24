@@ -1,6 +1,6 @@
 """What a stranger wrote, read in child processes under a deadline and a memory limit: a
 fetched page's markup (`boundary.assess`) and a fetched PDF's text layer (`pdf.py`), which is
-§21.4's pipeline run apart, and an uploaded PDF (`ingestion/apart.py`).
+§21.4's pipeline run apart, and an uploaded file (`ingestion/apart.py`).
 
 **Why a process and not a thread.** Reading a page — the block gate, the sanitiser, the
 extractor — is CPU-bound Python, and in a thread it holds the interpreter lock the event loop
@@ -158,7 +158,7 @@ class MarkupReader:
         *,
         processes: int,
         deadline_seconds: float,
-        memory_bytes: int = MEMORY_BYTES,
+        memory_bytes: int | None = MEMORY_BYTES,
         preload: tuple[str, ...] = (),
     ) -> None:
         if processes < 1:
@@ -304,7 +304,7 @@ class MarkupReader:
         await asyncio.to_thread(_stop, child)
 
 
-def _launch(level: int, preload: tuple[str, ...], memory_bytes: int) -> _Child:
+def _launch(level: int, preload: tuple[str, ...], memory_bytes: int | None) -> _Child:
     """Start one child (`python -m eulen.knowledge.external.reader`) and hand it its end of a
     socket pair and its instructions over its standard input (`_child_main`).
 
@@ -352,10 +352,10 @@ def _launch(level: int, preload: tuple[str, ...], memory_bytes: int) -> _Child:
 def _child_main() -> None:
     """A child's start: read its instructions, take its end of the socket pair, serve."""
     handoff = pickle.load(sys.stdin.buffer)
-    if sys.platform == "linux":
+    memory = handoff["memory_bytes"]
+    if sys.platform == "linux" and memory is not None:
         import resource
 
-        memory = handoff["memory_bytes"]
         resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
     if sys.platform == "win32":
         end = socket.fromshare(handoff["share"])

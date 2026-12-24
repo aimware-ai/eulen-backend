@@ -110,11 +110,13 @@ not misfire on a legitimately mixed page — an Arabic textbook's glossary, a pa
 chemical formulae, a bilingual table.
 """
 
-_DRAWN_AT: Final = 2.0
-"""Pixels to a point: the larger of the two sizes Docling draws a page at, its table model's."""
+_DRAWN_AT: Final = 1.0
+"""Pixels to a point, as Docling draws every page. One that holds a table it draws again at twice
+that, and a page may be too long for the larger picture and not for this one."""
 
-_OUT_OF_MEMORY: Final = "bad_alloc"
-"""What the native reader's message for a page says when it had no memory left."""
+_OUT_OF_MEMORY: Final = re.compile(r"bad_alloc|set_size: failed to begin")
+"""What the native reader's message for a page says when there was no memory for it, or for the
+picture it is drawn on."""
 
 _GLYPH_PLACEHOLDER: Final = re.compile(r"GLYPH<[^>]*>")
 """What `docling-parse` emits for a glyph it cannot map to a character.
@@ -332,11 +334,11 @@ def draw_pdf(data: bytes, *, on_page: Callable[[], None]) -> None:
     """Draw every page as Docling will, and keep none, to see that it can be done (`apart.py`).
 
     A page that cannot be drawn is Docling's to report (`ParsedDocument.unread_pages`), unless there
-    was no memory for it: Docling, whose memory is every job's, would ask for as much.
+    was no memory for it: Docling, which has no limit, would ask for as much.
     """
     for page in _pages_of(data, drawn=True):
         on_page()
-        if _OUT_OF_MEMORY in page.error_message:
+        if _OUT_OF_MEMORY.search(page.error_message):
             raise MemoryError(page.error_message)
 
 
@@ -430,7 +432,7 @@ def probe_pdf(
             )
             image_area = _image_area_ratio(page)
         except Exception as error:
-            if isinstance(error, MemoryError) or _OUT_OF_MEMORY in str(error):
+            if isinstance(error, MemoryError) or _OUT_OF_MEMORY.search(str(error)):
                 raise MemoryError from error
             logger.warning(
                 "A page could not be probed; it routes to OCR",

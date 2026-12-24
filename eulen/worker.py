@@ -531,8 +531,8 @@ PIPELINE_JOBS: Final[frozenset[Callable[..., Awaitable[Any]]]] = frozenset(
 """The jobs that run §10.3's ingestion pipeline: an attachment's and a Library upload's.
 
 A worker builds the ingestion runtime only where one of these is registered (`on_startup`,
-WP-R) — the long-running queue — because building it imports the structural parser's model
-libraries, which no other queue's work touches. A job that reads the pipeline belongs here."""
+WP-R) — the long-running queue — because building it loads the document libraries to see that
+they work, which no other queue's work touches. A job that reads the pipeline belongs here."""
 
 
 def runs_the_pipeline(queues: Sequence[JobQueue] | None) -> bool:
@@ -771,11 +771,11 @@ async def on_startup(
         library=LibraryStore(ctx[CONTEXT_DATABASE]),
     )
     # §10.3's ingestion layer, shared by both of §24.1's ingestion jobs. Built once because
-    # a structural parser holds a loaded layout model and an OCR engine holds an ONNX session;
-    # building either per job would reload the weights per job. **Only where an ingestion job
-    # runs** (WP-R): building it probes the structural parser by importing it — about eleven
-    # seconds and 280 MiB of model libraries — so a worker serving none of `PIPELINE_JOBS`
-    # builds none, and every reader of it fails loudly rather than finding nothing.
+    # a structural parser holds a process with a loaded layout model and an OCR engine holds an
+    # ONNX session; building either per job would reload the weights per job. **Only where an
+    # ingestion job runs** (WP-R): building it loads the document libraries to see that they
+    # work, so a worker serving none of `PIPELINE_JOBS` builds none, and every reader of it
+    # fails loudly rather than finding nothing.
     ingestion = (
         build_ingestion_runtime(settings, ctx[CONTEXT_HTTP]) if runs_the_pipeline(queues) else None
     )
@@ -1160,7 +1160,7 @@ async def serve(
 
 
 def start_warm_up(queues: Sequence[JobQueue], ctx: dict[str, Any]) -> asyncio.Task[None] | None:
-    """Start loading the structural parser's models, in the process that will use them
+    """Start loading the structural parser's models, for the process that will use them
     (§32.89): the one serving the long-running queue, where uploads are ingested.
 
     Not the others: a post-turn or interactive worker would hold ~1.3 GB for work it never

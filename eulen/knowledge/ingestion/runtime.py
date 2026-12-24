@@ -40,6 +40,7 @@ from config.base import AppSettings
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.inference.client import CredentialReference
 from eulen.inference.runtime import GATEWAY_CREDENTIAL_ENTRY_POINT
+from eulen.knowledge.ingestion.apart import DoclingProcess
 from eulen.knowledge.ingestion.azure_ocr import (
     AZURE_DOCUMENT_INTELLIGENCE_ENGINE,
     AzureDocumentIntelligenceEngine,
@@ -66,7 +67,6 @@ from eulen.knowledge.ingestion.plain import (
     TextParser,
 )
 from eulen.knowledge.ingestion.registry import ACCEPTED_TYPES, AcceptedType, IngestionRoute
-from eulen.knowledge.ingestion.structural import DoclingParser
 from eulen.knowledge.ingestion.transcribe import TranscriptionEngine
 
 logger = logging.getLogger(__name__)
@@ -247,7 +247,7 @@ def build_parsers(
     when no OCR engine is configured: an absent key is a type the composer never offers, and a
     present one that fails is a rejection state §7.6 says should not exist.
     """
-    structural = DoclingParser()
+    structural = DoclingProcess()
     parsers: dict[IngestionRoute, DocumentParser] = {
         IngestionRoute.STRUCTURAL: structural,
         IngestionRoute.SPREADSHEET: SpreadsheetParser(),

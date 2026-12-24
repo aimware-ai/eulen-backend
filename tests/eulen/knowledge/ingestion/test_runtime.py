@@ -19,6 +19,7 @@ from config import Environment, load_settings
 from config.base import AppSettings
 from eulen.knowledge.ingestion import decoders
 from eulen.knowledge.ingestion import registry as registry_module
+from eulen.knowledge.ingestion.apart import DoclingProcess
 from eulen.knowledge.ingestion.azure_ocr import AZURE_DOCUMENT_INTELLIGENCE_ENGINE
 from eulen.knowledge.ingestion.candidates import (
     EASYOCR_ENGINE,
@@ -208,6 +209,17 @@ def test_the_paged_route_survives_without_an_ocr_engine(settings: AppSettings) -
     the truth — the branch falls back per page, and `Pipeline` refuses only the scans.
     """
     assert IngestionRoute.PAGED in build_parsers(settings, None)
+
+
+def test_every_file_docling_reads_goes_to_the_one_process_with_its_models(
+    settings: AppSettings,
+) -> None:
+    """A second would hold a second gigabyte, and one in this process would end it with a file
+    that ends its reader."""
+    parsers = build_parsers(settings, None)
+
+    assert isinstance(parsers[IngestionRoute.PAGED], DoclingProcess)
+    assert parsers[IngestionRoute.STRUCTURAL] is parsers[IngestionRoute.PAGED]
 
 
 def test_the_audio_route_needs_a_transcription_model(settings: AppSettings) -> None:
