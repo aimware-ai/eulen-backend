@@ -540,12 +540,14 @@ Word files and slides, and one for workbooks (400 MB and 100 MB, from their firs
 them each PDF is sanitised, tried and drawn in processes that end with it, four at most at a time,
 each a core and 200 to 450 MB on the files measured, so allow the service about 2.5 GB above the
 models. `An upload could not be read` with `its reader stopped` in `ingestion_failure` is a file
-that ended its reader, asked for more than 4 GB (8 GB of the process with the models), or held one
-page past half a minute. The person is told it could not be read, no other job was touched, and
-there is nothing to do. A page past its time also leaves `Timeout (0:00:30)!` and the lines of code
-it was in on standard error. Where `ingestion_engine` is `docling` and the file a PDF, the process
-with the models ended, and the next PDF waits about nine seconds for a new one. If that happens to
-one file after another, the service is short of memory.
+that ended its reader, asked for more memory than it may have (4 GB, or 8 of the process with the
+models), sent back more than an eighth of that, or held one page past half a minute. The person is
+told it could not be read, no other job was touched, and there is nothing to do. A page past its
+time also leaves `Timeout (0:00:30)!` and the lines of code it was in on standard error. Docling
+reports its own want of memory as `conversion status failure`, as it does any other fault, and its
+process stays. Where `ingestion_engine` is `docling` and the file a PDF whose reader stopped, the
+process with the models ended, and the next PDF waits about nine seconds for a new one. If either
+happens to one file after another, the service is short of memory.
 
 **System packages, not only Python ones.** PDF export (§16.4) renders on
 `worker-long-running` through WeasyPrint, which shapes text with Pango and HarfBuzz and needs

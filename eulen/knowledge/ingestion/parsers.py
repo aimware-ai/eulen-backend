@@ -37,9 +37,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Protocol, runtime_checkable
+from typing import Final, Protocol, runtime_checkable
 
 from eulen.knowledge.geometry import Rect
+
+MAXIMUM_CHARACTERS: Final = 25 * 1024**2
+"""The most text one file may unpack into: as much as the largest plain file holds. Half a megabyte
+of Word file held four times that, and was cut into 105,000 passages (measured 2026-12-24)."""
 
 
 class BlockKind(StrEnum):

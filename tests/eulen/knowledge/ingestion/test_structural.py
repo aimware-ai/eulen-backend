@@ -18,7 +18,9 @@ what stops that passing silently in CI, which installs every group.
 
 from __future__ import annotations
 
+import io
 import sys
+import zipfile
 from collections.abc import Callable
 from typing import Any
 
@@ -38,6 +40,8 @@ from tests.eulen.knowledge.ingestion.conftest import (
     png,
     pptx,
     require_docling_models,
+    xlsx,
+    zip_container,
 )
 
 pytestmark = pytest.mark.skipif(
@@ -252,32 +256,15 @@ def test_the_converter_is_built_to_refuse_every_format_the_registry_does_not_rou
 def test_a_container_that_passes_the_docx_sniff_but_reads_as_another_format_is_refused(
     parser: DoclingParser,
 ) -> None:
-    """The registry's DOCX row checks member names only, so an OpenDocument package that also
-    carries `word/document.xml` is a DOCX to the sniffer and an ODT to Docling's own content
-    guess. Unrestricted, that reached the OpenDocument backend (an `ImportError` here, a real
-    parse wherever `odfdo` is installed); now it ends as a refusal naming the status."""
-    import io
-    import zipfile
-
+    """The registry's DOCX row checks member names only, so a workbook that also carries
+    `word/document.xml` is a DOCX to the sniffer and a workbook to Docling's own guess.
+    Unrestricted, it was read as one; now it ends as a refusal naming the status."""
     from eulen.knowledge.ingestion.parsers import DocumentParseError
     from eulen.knowledge.ingestion.sniff import sniff
 
     docx_mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr(
-            "mimetype", "application/vnd.oasis.opendocument.text", compress_type=zipfile.ZIP_STORED
-        )
-        archive.writestr(
-            "content.xml",
-            '<?xml version="1.0"?><office:document-content '
-            'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
-            'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">'
-            "<office:body><office:text><text:p>Hello</text:p></office:text></office:body>"
-            "</office:document-content>",
-        )
-        archive.writestr("word/document.xml", "<w:document/>")
-    package = buffer.getvalue()
+    workbook = _members(xlsx("Marks", [["Student", "Mark"], ["Amal", 17]]))
+    package = zip_container({**workbook, "word/document.xml": b"<w:document/>"})
 
     assert sniff(package, declared=docx_mime).mime == docx_mime
     with pytest.raises(DocumentParseError, match="skipped"):
@@ -327,8 +314,6 @@ def test_a_pptx_yields_real_text_rather_than_a_title_slide(parser: DoclingParser
 
 def test_a_slides_text_is_placed_where_it_is_on_the_slide(parser: DoclingParser) -> None:
     """A slide is measured from its top edge and a PDF page from its foot."""
-    import io
-
     from pptx import Presentation
     from pptx.util import Inches
 
@@ -349,8 +334,6 @@ def test_a_slides_text_is_placed_where_it_is_on_the_slide(parser: DoclingParser)
 
 
 def _illustrated_report(picture: bytes) -> bytes:
-    import io
-
     from docx import Document
 
     document = Document()
@@ -369,8 +352,6 @@ def _illustrated_report(picture: bytes) -> bytes:
 
 
 def _illustrated_deck(picture: bytes) -> bytes:
-    import io
-
     from pptx import Presentation
 
     presentation = Presentation()
@@ -385,7 +366,41 @@ def _illustrated_deck(picture: bytes) -> bytes:
     return buffer.getvalue()
 
 
-@pytest.mark.parametrize("illustrated", [_illustrated_report, _illustrated_deck])
+def _members(data: bytes) -> dict[str, bytes]:
+    with zipfile.ZipFile(io.BytesIO(data)) as parts:
+        return {name: parts.read(name) for name in parts.namelist()}
+
+
+def _disguised_report(picture: bytes) -> bytes:
+    """A report whose picture is neither where Word keeps one nor named as one."""
+    members = _members(_illustrated_report(picture))
+    members["word/picture.xml"] = members.pop("word/media/image1.png")
+    links = "word/_rels/document.xml.rels"
+    members[links] = members[links].replace(b"media/image1.png", b"picture.xml")
+    return zip_container(members)
+
+
+def _charted_deck(picture: bytes) -> bytes:
+    """A chart keeps its numbers in a workbook inside the deck, and again beside the drawing."""
+    from pptx import Presentation
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+
+    presentation = Presentation(io.BytesIO(_illustrated_deck(picture)))
+    numbers: Any = CategoryChartData()  # type: ignore[no-untyped-call]
+    numbers.categories = ["Amman", "Irbid"]
+    numbers.add_series("Yield", (17, 23))
+    presentation.slides[0].shapes.add_chart(
+        XL_CHART_TYPE.COLUMN_CLUSTERED, 0, 0, 5_000_000, 3_000_000, numbers
+    )
+    buffer = io.BytesIO()
+    presentation.save(buffer)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize(
+    "illustrated", [_illustrated_report, _illustrated_deck, _disguised_report, _charted_deck]
+)
 def test_no_picture_is_decoded_and_every_word_is_read(
     parser: DoclingParser, monkeypatch: pytest.MonkeyPatch, illustrated: Callable[[bytes], bytes]
 ) -> None:
@@ -412,12 +427,32 @@ def test_no_picture_is_decoded_and_every_word_is_read(
     assert set(decoded) == {(8, 8)}
 
 
+def test_a_report_is_read_though_a_picture_of_it_is_damaged(parser: DoclingParser) -> None:
+    picture = png(40, 30)
+    report = zip_container(_members(_illustrated_report(picture)))
+
+    damaged = report.replace(picture, picture[:-1] + b"?")
+
+    assert damaged != report
+    assert "Figure 1. A cell." in parser.parse(damaged).text
+
+
+@pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16"])
+def test_a_report_is_read_in_whatever_encoding_its_text_is(
+    parser: DoclingParser, encoding: str
+) -> None:
+    members = _members(docx(["Chloroplasts capture light energy."]))
+    text = members["word/document.xml"].decode("utf-8")
+    declared = text.replace("UTF-8", encoding.removesuffix("-sig").upper(), 1)
+    members["word/document.xml"] = declared.encode(encoding)
+
+    assert "Chloroplasts" in parser.parse(zip_container(members)).text
+
+
 def _word_blocks(
     parser: DoclingParser, write: Callable[[Any], object]
 ) -> list[tuple[BlockKind, str]]:
     """What the parser makes of a Word file whose body `write` fills in."""
-    import io
-
     from docx import Document
 
     document = Document()
@@ -599,8 +634,6 @@ def test_a_table_item_has_no_text_so_its_rows_are_what_reaches_the_block() -> No
 
 def test_a_docx_table_reaches_the_document_as_its_cells(parser: DoclingParser) -> None:
     """Through the real Office backend: the cells of a table in a Word file are in the parse."""
-    import io
-
     import docx as word
 
     document = word.Document()

@@ -22,8 +22,8 @@ pool, so an abandoned read can neither leak a child nor leave one with a stale a
 **Logs cross the pipe.** A record the reading stack logs in the child is sent back with the
 result and handled by the parent's own logger of the same name, so it is formatted, redacted
 and shipped exactly as if the page had been read in-process. Only the first `MAXIMUM_RECORDS` of a
-call are: ten kilobytes of PDF earned 400,000 warnings, half a gigabyte to the process that asked
-(measured 2026-12-24).
+call are, each cut at `MAXIMUM_RECORD_CHARACTERS`: ten kilobytes of PDF earned 400,000 warnings,
+half a gigabyte to the process that asked (measured 2026-12-24), and some quote the file.
 
 **A child is `python -m eulen.knowledge.external.reader`, not a `multiprocessing` process.**
 `multiprocessing`'s spawn re-imports the parent's main module in every child, and a worker's is
@@ -36,6 +36,7 @@ process's environment, as a spawned child always did (`config.inherited_environm
 from __future__ import annotations
 
 import asyncio
+import gc
 import logging
 import pickle
 import queue
@@ -68,6 +69,14 @@ Windows has none, and macOS refuses one below what every process maps."""
 MAXIMUM_RECORDS: Final = 1000
 """The most records one call may send back."""
 
+MAXIMUM_RECORD_CHARACTERS: Final = 10_000
+"""The most of one record that is sent back, with the traceback it may end in."""
+
+ANSWER_SHARE: Final = 8
+"""One call may send back an eighth of the memory it may hold: what a file unpacks into is not to
+fill the process that asked either. Of the 4 GB an uploaded file may be read in that is 512 MB, and
+eight pages of forty megapixels, its longest honest answer, are 400 (measured 2026-12-24)."""
+
 _READY: Final = "ready"
 
 _MODULE: Final = "eulen.knowledge.external.reader"
@@ -86,17 +95,22 @@ class ReaderUnavailableError(RuntimeError):
     """A child process could not be started, or did not report ready within `STARTUP_SECONDS`."""
 
 
+class _Kept(QueueHandler):
+    """What a call logs, each record cut at `MAXIMUM_RECORD_CHARACTERS`."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        return super().format(record)[:MAXIMUM_RECORD_CHARACTERS]
+
+
 def _serve(connection: Connection[Any, Any], level: int, preload: tuple[str, ...]) -> None:
     """A child's whole life: import `preload`, report ready, then answer one call at a time.
 
-    Each answer is `(("value", result) | ("error", exception), records)`, the records being what
-    the call logged. An exception that cannot cross the pipe intact — one whose constructor
-    takes other arguments than its message cannot be rebuilt from its pickle — is sent as a
-    `RuntimeError` carrying its traceback, so the parent always learns what went wrong. A child
-    out of memory ends instead of answering, and a new one starts with none of it held.
+    What a call made is let go of before the next one comes. A reader that catches its own
+    `MemoryError` leaves its child alive, and the exception it raises holds everything it had made:
+    without this, the next file found no room beside it.
     """
     records: queue.SimpleQueue[logging.LogRecord] = queue.SimpleQueue()
-    kept = QueueHandler(records)
+    kept = _Kept(records)
     kept.addFilter(lambda _: records.qsize() < MAXIMUM_RECORDS)
     root = logging.getLogger()
     root.handlers[:] = [kept]
@@ -104,26 +118,41 @@ def _serve(connection: Connection[Any, Any], level: int, preload: tuple[str, ...
     for name in preload:
         import_module(name)
     connection.send(_READY)
-    while True:
-        try:
-            function, argument = connection.recv()
-        except EOFError:
-            return
-        outcome: tuple[str, Any]
-        try:
-            outcome = ("value", function(argument))
-        except MemoryError:
-            return
-        except Exception as error:
-            outcome = ("error", _portable(error))
-        logged: list[logging.LogRecord] = []
-        while not records.empty():
-            logged.append(records.get_nowait())
-        try:
-            connection.send((outcome, logged))
-        except Exception:
-            failure = RuntimeError(traceback.format_exc())
-            connection.send((("error", failure), logged))
+    while _serve_one(connection, records):
+        gc.collect()
+
+
+def _serve_one(
+    connection: Connection[Any, Any], records: queue.SimpleQueue[logging.LogRecord]
+) -> bool:
+    """Answer one call. `False` if the child is to end: nobody will call again, or it is out of
+    memory, and a new one starts with none of it held.
+
+    The answer is `(("value", result) | ("error", exception), records)`, the records being what
+    the call logged. An exception that cannot cross the pipe intact — one whose constructor
+    takes other arguments than its message cannot be rebuilt from its pickle — is sent as a
+    `RuntimeError` carrying its traceback, so the parent always learns what went wrong.
+    """
+    try:
+        function, argument = connection.recv()
+    except EOFError:
+        return False
+    outcome: tuple[str, Any]
+    try:
+        outcome = ("value", function(argument))
+    except MemoryError:
+        return False
+    except Exception as error:
+        outcome = ("error", _portable(error))
+    logged: list[logging.LogRecord] = []
+    while not records.empty():
+        logged.append(records.get_nowait())
+    try:
+        connection.send((outcome, logged))
+    except Exception:
+        failure = RuntimeError(traceback.format_exc())
+        connection.send((("error", failure), logged))
+    return True
 
 
 def _portable(error: Exception) -> Exception:
@@ -155,7 +184,7 @@ class _Child:
 
 class MarkupReader:
     """A pool of `processes` children that run a function on one argument, each call bounded by
-    `deadline_seconds` and `memory_bytes` (the module docstring).
+    `deadline_seconds` and `memory_bytes` (the module docstring), and its answer by `ANSWER_SHARE`.
 
     The fetch ladder's is built with the knowledge runtime and closed with it (`close`).
     """
@@ -233,13 +262,16 @@ class MarkupReader:
                 ready = await asyncio.to_thread(child.connection.poll, self._deadline)
                 if not ready:
                     raise ReadRefusedError(f"not read within {self._deadline:g} seconds")
-                outcome, records = await asyncio.to_thread(child.connection.recv)
+                outcome, records = await asyncio.to_thread(
+                    _answer, child.connection, self._memory_bytes // ANSWER_SHARE
+                )
             except ReadRefusedError:
                 await self._discard(child)
                 raise
             except (EOFError, OSError) as error:
-                # The child died mid-read: out of memory, or killed. The page is what it was
-                # reading, so the page is refused, and the next call gets a new child.
+                # The child died mid-read, out of memory or killed, or sent back too much. The
+                # page is what it was reading, so the page is refused, and the next call gets a
+                # new child.
                 await self._discard(child)
                 raise ReadRefusedError(f"its reader stopped ({type(error).__name__})") from error
             except BaseException:
@@ -250,7 +282,7 @@ class MarkupReader:
             named = logging.getLogger(record.name)
             if named.isEnabledFor(record.levelno):
                 named.handle(record)
-        if len(records) == MAXIMUM_RECORDS:
+        if len(records) >= MAXIMUM_RECORDS:
             logger.warning(
                 "A reader logged as much as is kept, and may have logged more",
                 extra={"reader_records": MAXIMUM_RECORDS},
@@ -320,6 +352,11 @@ class MarkupReader:
         await asyncio.to_thread(_stop, child)
 
 
+def _answer(connection: Connection[Any, Any], most: int) -> Any:
+    """What the child answered. `OSError` if it is longer than `most` bytes, before any is read."""
+    return pickle.loads(connection.recv_bytes(most))
+
+
 def _launch(level: int, preload: tuple[str, ...], memory_bytes: int) -> _Child:
     """Start one child (`python -m eulen.knowledge.external.reader`) and hand it its end of a
     socket pair and its instructions over its standard input (`_child_main`).
@@ -381,14 +418,18 @@ def _child_main() -> None:
 
 
 def _stop(child: _Child) -> None:
-    child.connection.close()
+    """End the child, and close its socket only then. A thread may still wait on it for an answer:
+    the end of the child wakes it, unless the socket's number has meanwhile gone to another."""
     if child.process.poll() is None:
         child.process.kill()
     child.process.wait()
+    child.connection.close()
 
 
 __all__ = [
+    "ANSWER_SHARE",
     "MAXIMUM_RECORDS",
+    "MAXIMUM_RECORD_CHARACTERS",
     "MEMORY_BYTES",
     "STARTUP_SECONDS",
     "MarkupReader",

@@ -19,6 +19,7 @@ import zipfile
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -272,6 +273,27 @@ def test_a_cancelled_extraction_stops_at_the_next_batch_and_reports_what_it_cost
     assert stopped.value.engine == "counting"
 
 
+def test_pages_being_drawn_are_let_go_of_and_the_ones_before_them_still_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Eight pages may take four minutes to draw, and a job waits ten seconds for its reader."""
+    ocr, cancel, draw = Ocr(), threading.Event(), apart.render
+
+    def slow_second(data: bytes, **asked: Any) -> tuple[PageImage, ...]:
+        if ocr.calls:
+            cancel.set()
+            apart._apart("json", sleep_then_echo, 60.0, size=0)
+            raise AssertionError("they were drawn to the end")
+        return draw(data, **asked)
+
+    monkeypatch.setattr(apart, "render", slow_second)
+
+    with pytest.raises(ExtractionCancelledError) as stopped:
+        _pipeline(ocr, batch=2).extract(imageless_pdf(6), declared_mime=PDF, cancel=cancel)
+
+    assert (stopped.value.engine, stopped.value.billed_units) == ("counting", 2)
+
+
 def test_an_extraction_cancelled_before_it_starts_reads_nothing() -> None:
     ocr = Ocr()
     cancel = threading.Event()
@@ -311,7 +333,7 @@ def test_so_is_what_sanitises_a_pdf_before_it_is_priced(monkeypatch: pytest.Monk
 
     def slow(data: bytes) -> object:
         cancel.set()
-        return apart._apart("pypdf", sleep_then_echo, 60.0)
+        return apart._apart("pypdf", sleep_then_echo, 60.0, size=0)
 
     monkeypatch.setattr(apart, "sanitise", slow)
 

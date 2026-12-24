@@ -33,6 +33,7 @@ from eulen.knowledge.ingestion.parsers import DocumentParseError, PageImage, Par
 from eulen.knowledge.ingestion.pipeline import Extraction, ExtractionCancelledError, Pipeline
 from eulen.knowledge.ingestion.registry import IngestionRoute
 from eulen.knowledge.ingestion.runtime import build_ocr_engine
+from tests.eulen.knowledge.external.reader_calls import sleep_then_echo
 from tests.eulen.knowledge.ingestion.conftest import imageless_pdf, scanned_pdf
 from tests.eulen.knowledge.ingestion.test_checkpoint import MemoryCheckpoint, _page
 from tests.eulen.knowledge.ingestion.test_pipeline_closure import PDF, StubPaged
@@ -394,6 +395,29 @@ def test_a_cancelled_extraction_stops_at_the_next_page_and_reports_what_it_bille
     assert stopped.value.billed_units == 3
     assert engine.started == [1, 2, 3]
     assert stopped.value.engine == "azure-document-intelligence"
+
+
+def test_a_cancelled_extraction_lets_go_of_the_pages_being_drawn_ahead(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """They would be drawn to the end for nobody, and the stream does not close before they are."""
+    cancel, drawn_for_nobody = threading.Event(), threading.Event()
+
+    def slow_third(data: bytes, **asked: Any) -> tuple[PageImage, ...]:
+        if 5 in asked["pages"]:
+            cancel.set()
+            apart._apart("json", sleep_then_echo, 60.0, size=0)
+            drawn_for_nobody.set()
+        return render_module.render_pages(data, **asked)
+
+    monkeypatch.setattr(apart, "render", slow_third)
+    engine = Pool(concurrency=1)
+
+    with pytest.raises(ExtractionCancelledError) as stopped:
+        _extract(engine, 12, batch=2, cancel=cancel)
+
+    assert not drawn_for_nobody.is_set()
+    assert stopped.value.billed_units == len(engine.finished) > 0
 
 
 # -------------------------------------------------------------- the checkpoint, streamed ---

@@ -670,12 +670,20 @@ class Pipeline:
         )
 
     def _render(
-        self, source: bytes, numbers: Sequence[int], keep_page: KeepPage | None
+        self,
+        source: bytes,
+        numbers: Sequence[int],
+        keep_page: KeepPage | None,
+        cancel: threading.Event | None,
     ) -> tuple[PageImage, ...]:
         """One batch of pages as pixels, each stored first where the caller stores them."""
         try:
-            with _refusing_damage():
+            with _refusing_damage(), apart.stopped_by(cancel):
                 rendered = apart.render(source, pages=numbers, dpi=self._render_dpi)
+        except ReaderUnavailableError:
+            # Where the job gave up, the error is one that carries the pages billed before these.
+            self._raise_if_cancelled(cancel)
+            raise
         except DocumentParseError as failure:
             # Named for the engine, because the error is what tells the ledger whose pages the
             # ones billed before these were.
@@ -706,7 +714,7 @@ class Pipeline:
         for numbers in _batches(scanned, self._ocr_batch_pages):
             self._raise_if_cancelled(cancel, billed=billed)
             try:
-                rendered = self._render(source, numbers, keep_page)
+                rendered = self._render(source, numbers, keep_page, cancel)
                 part = self._ocr.recognise(rendered, language=language)
             except DocumentParseError as failure:
                 failure.billed_units += billed
@@ -850,7 +858,7 @@ class Pipeline:
         def prepare(numbers: tuple[int, ...]) -> deque[PageImage]:
             if handed is not None:
                 handed.flush()
-            rendered = self._render(source, numbers, keep_page)
+            rendered = self._render(source, numbers, keep_page, cancel)
             reading.unrendered.extend(sorted(set(numbers) - {image.number for image in rendered}))
             if checkpoint is None:
                 return deque(rendered)

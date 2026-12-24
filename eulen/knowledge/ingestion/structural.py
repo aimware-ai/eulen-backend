@@ -164,9 +164,9 @@ class DoclingParser:
             # `format_options` configures a format and restricts none: left alone, the converter
             # enables every one of Docling's 31 input formats and picks a backend from the
             # bytes' own content, whatever the registry said they were. §7.6 refuses a parser
-            # touching bytes that failed registry validation, and a ZIP that carries
+            # touching bytes that failed registry validation, and a workbook that also carries
             # `word/document.xml` passes the DOCX row's member-name check while Docling reads it
-            # as OpenDocument.
+            # as the workbook it is.
             allowed_formats=[InputFormat.PDF, InputFormat.DOCX, InputFormat.PPTX],
             format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)},
         )
@@ -234,12 +234,18 @@ class DoclingParser:
         )
 
 
-def _without_pictures(data: bytes) -> bytes:
-    """A Word file or a deck with a dot in place of each picture, and a PDF as it is.
+_BEFORE_XML: Final = b"\xef\xbb\xbf\xff\xfe\0 \t\r\n"
+"""What a part that is XML may begin with before its first `<`: the marks and the zeros of an
+encoding, and blanks."""
 
-    Nothing is read off a picture here, and Docling decodes each one and encodes it again to keep:
-    two seconds a photo, where the words of the whole file take a tenth of one (measured
-    2026-12-24). It reads the same text either way.
+
+def _without_pictures(data: bytes) -> bytes:
+    """A Word file or a deck with a dot in place of every part that is not XML, and a PDF as it is.
+
+    Docling reads two kinds of part, XML and pictures. Nothing is read off a picture here, and it
+    decodes each one and encodes it again to keep: two seconds a photo, where the words of the whole
+    file take a tenth of one (measured 2026-12-24). It reads the same text either way. Which part is
+    a picture is asked of the part, never of its name, which is the file's to choose.
     """
     if not data.startswith(b"PK"):
         return data
@@ -249,7 +255,12 @@ def _without_pictures(data: bytes) -> bytes:
     Image.new("L", (8, 8)).save(dot, "PNG")
     with zipfile.ZipFile(io.BytesIO(data)) as parts, zipfile.ZipFile(lighter, "w") as kept:
         for part in parts.infolist():
-            kept.writestr(part, dot.getvalue() if "/media/" in part.filename else parts.read(part))
+            try:
+                body = parts.read(part)
+            except Exception:  # As many kinds as there are ways to pack a part.
+                body = b""
+            is_xml = body.lstrip(_BEFORE_XML).startswith(b"<")
+            kept.writestr(part.filename, body if is_xml else dot.getvalue())
     return lighter.getvalue()
 
 

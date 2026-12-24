@@ -16,6 +16,7 @@ import zipfile
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
+import psutil
 import pytest
 
 from eulen.knowledge.external import reader
@@ -70,6 +71,17 @@ def test_one_that_ends_the_process_that_cleans_it_is_refused(
 
     with pytest.raises(DocumentParseError, match=r"pypdf .* its reader stopped"):
         apart.sanitise(active_content_pdf())
+
+
+@on_linux
+def test_a_book_is_given_memory_by_its_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`pypdf` takes nine times what a scan does, and the library's may be hundreds of megabytes."""
+    monkeypatch.setattr(apart, "MEMORY_BYTES", 2**29)
+    size = 60_000_000
+    scan = b"<< /Type /XObject /Subtype /Image /Width 6000 /Height 10000 /ColorSpace /DeviceGray "
+    scan += b"/BitsPerComponent 8 /Length %d >>\nstream\n%s\nendstream" % (size, bytes(size))
+
+    assert apart.sanitise(drawn_pdf(b"/X Do", scan))[1] == 1
 
 
 def test_a_file_is_measured_apart_as_it_is_here() -> None:
@@ -173,18 +185,23 @@ def test_a_file_is_let_go_of_when_its_job_gives_up() -> None:
         with apart.stopped_by(gave_up):
             return call()
 
+    here = psutil.Process()
+    others = set(here.children(recursive=True))
     process._run(double, 1)
     with ThreadPoolExecutor(2) as jobs:
         reading = [
             jobs.submit(read, lambda: process._run(sleep_then_echo, 120.0)),
-            jobs.submit(read, lambda: apart._apart("json", sleep_then_echo, 120.0)),
+            jobs.submit(read, lambda: apart._apart("json", sleep_then_echo, 120.0, size=0)),
         ]
         time.sleep(3)
+        readers = set(here.children(recursive=True)) - others
         gave_up.set()
         for ended in reading:
             with pytest.raises(ReaderUnavailableError):
                 ended.result(timeout=60)
 
+    assert len(readers) >= 2
+    assert psutil.wait_procs(readers, timeout=30)[1] == []
     assert process._run(double, 4) == 8
 
 

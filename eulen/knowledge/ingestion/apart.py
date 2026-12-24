@@ -37,6 +37,7 @@ from eulen.knowledge.external.reader import (
 from eulen.knowledge.ingestion.branch import Triage, draw_pdf, probe_pdf
 from eulen.knowledge.ingestion.hardening import MAXIMUM_PDF_PAGES, sanitise_pdf
 from eulen.knowledge.ingestion.parsers import (
+    MAXIMUM_CHARACTERS,
     DocumentParseError,
     DocumentParser,
     PageImage,
@@ -57,6 +58,10 @@ MEMORY_BYTES: Final = 4 * 1024**3
 """The address space a file may be read in. The largest of those took half a gigabyte, and one image
 30,000 pixels square takes 1.4."""
 
+BOOK_MEMORY: Final = 10
+"""How many times its own size a PDF is given besides. `pypdf` takes nine to clean a scan (76 MB,
+measured 2026-12-24), and a book of the library's may be hundreds of megabytes of them."""
+
 _PROCESSES: Final = threading.BoundedSemaphore(4)
 """How many run at once for one Eulen process: each takes a core and a few hundred megabytes. One
 person may have three files in hand, and the fourth keeps everyone else's moving."""
@@ -68,12 +73,8 @@ is there for the book library: an upload's job gives up within the hour."""
 
 DOCLING_MEMORY_BYTES: Final = 2 * MEMORY_BYTES
 """The same, for Docling with its models. They reserve 3 GB before the first file and 4.4 after one
-of thirty pages, on four cores as on sixty-four (Linux, measured 2026-12-24). A manual of 383 pages
-scanned at 600 dots to the inch filled 4 (`structural.PIPELINE_QUEUE_MAX_SIZE`)."""
-
-MAXIMUM_CHARACTERS: Final = 25 * 1024**2
-"""The most text a file may unpack into: as much as the largest plain file holds. Half a megabyte of
-Word file held four times that, and was cut into 105,000 passages (measured 2026-12-24)."""
+of thirty pages, or of 24 scanned at 600 dots to the inch, on four cores as on sixty-four (Linux,
+measured 2026-12-24). A file takes five times its size besides: there is room for 600 MB."""
 
 _GIVEN_UP: Final[ContextVar[threading.Event | None]] = ContextVar("given_up", default=None)
 
@@ -91,17 +92,19 @@ def stopped_by(cancel: threading.Event | None) -> Generator[None]:
 
 def sanitise(data: bytes) -> tuple[bytes, int]:
     """`hardening.sanitise_pdf`, and how many pages the file has."""
-    return _apart("pypdf", _sanitise, data)
+    return _apart("pypdf", _sanitise, data, size=len(data))
 
 
 def probe(data: bytes, *, language: str | None = None) -> Triage:
     """`branch.probe_pdf`, and the file drawn once if Docling is to draw it."""
-    return _apart("docling_parse.pdf_parser", _probe, (data, language, PAGE_SECONDS))
+    request = (data, language, PAGE_SECONDS)
+    return _apart("docling_parse.pdf_parser", _probe, request, size=len(data))
 
 
 def render(data: bytes, *, pages: Sequence[int], dpi: int) -> tuple[PageImage, ...]:
     """`render.render_pages`."""
-    return _apart("pypdfium2", _render, (data, tuple(pages), dpi, PAGE_SECONDS))
+    request = (data, tuple(pages), dpi, PAGE_SECONDS)
+    return _apart("pypdfium2", _render, request, size=len(data))
 
 
 class Apart:
@@ -173,9 +176,9 @@ def _parse(request: tuple[type[DocumentParser], bytes, str | None]) -> ParsedDoc
     return document
 
 
-def _apart[A, R](library: str, function: Callable[[A], R], argument: A) -> R:
+def _apart[A, R](library: str, function: Callable[[A], R], argument: A, *, size: int) -> R:
     """`function(argument)` in a child that has already imported `library`, so that importing it is
-    not counted as a page's time.
+    not counted as a page's time. The file in `argument` is `size` bytes long.
 
     Raises `DocumentParseError` for a file that ended its reader, or was not read in time, and
     `ReaderUnavailableError` where there was no process to read it in.
@@ -185,7 +188,7 @@ def _apart[A, R](library: str, function: Callable[[A], R], argument: A) -> R:
         reader = MarkupReader(
             processes=1,
             deadline_seconds=FILE_SECONDS,
-            memory_bytes=MEMORY_BYTES,
+            memory_bytes=MEMORY_BYTES + BOOK_MEMORY * size,
             preload=(__name__, library),
         )
         try:
@@ -272,10 +275,10 @@ def _page_by_page(seconds: float) -> Generator[Callable[[], None]]:
 
 
 __all__ = [
+    "BOOK_MEMORY",
     "DOCLING_MEMORY_BYTES",
     "DOCLING_SECONDS",
     "FILE_SECONDS",
-    "MAXIMUM_CHARACTERS",
     "MEMORY_BYTES",
     "PAGE_SECONDS",
     "Apart",

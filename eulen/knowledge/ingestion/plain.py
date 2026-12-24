@@ -46,6 +46,7 @@ from typing import Any, Final
 from eulen.knowledge.ingestion.chunking import DEFAULT_CHARACTERS
 from eulen.knowledge.ingestion.hardening import strip_notebook_outputs
 from eulen.knowledge.ingestion.parsers import (
+    MAXIMUM_CHARACTERS,
     BlockKind,
     DocumentParseError,
     ParsedBlock,
@@ -313,6 +314,7 @@ class SpreadsheetParser:
 
         blocks: list[ParsedBlock] = []
         warnings: list[str] = []
+        written = 0
         try:
             for sheet in workbook.worksheets:
                 # The extent a sheet declares is its exporter's claim, and some write `A1`.
@@ -330,6 +332,10 @@ class SpreadsheetParser:
                 if not body:
                     continue
                 label = str(sheet.title or "").strip()
+                written += len(label) + len(body) + 2
+                if written > MAXIMUM_CHARACTERS:
+                    warnings.append(f"sheet {label!r} and those after it were left out")
+                    break
                 if overflowed:
                     warnings.append(f"sheet {label!r} was read to {MAXIMUM_SPREADSHEET_ROWS} rows")
                 warnings.extend(f"sheet {label!r}: {note}" for note in notes)

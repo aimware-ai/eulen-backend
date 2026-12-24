@@ -257,6 +257,26 @@ def test_an_oversized_sheet_is_bounded_and_says_so() -> None:
     assert str(MAXIMUM_SPREADSHEET_ROWS) in document.warnings[0]
 
 
+def test_a_workbook_is_read_to_the_last_sheet_that_fits_and_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What one sheet may hold is bounded, and how many there are is not. A workbook of
+    measurements on seven long sheets is a real file, and refusing it reads none of them."""
+    from openpyxl import Workbook
+
+    monkeypatch.setattr(plain, "MAXIMUM_CHARACTERS", 60)
+    workbook = Workbook(write_only=True)
+    for title in ("First", "Second", "Third"):
+        workbook.create_sheet(title).append(["m" * 20])
+    buffer = io.BytesIO()
+    workbook.save(buffer)
+
+    document = SpreadsheetParser().parse(buffer.getvalue())
+
+    assert document.text.splitlines() == ["First", "m" * 20, "Second", "m" * 20]
+    assert document.warnings == ("sheet 'Third' and those after it were left out",)
+
+
 # -------------------------------------------------------------------- citations ---
 
 
