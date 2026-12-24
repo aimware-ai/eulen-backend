@@ -88,7 +88,7 @@ class ChangeStatus(StrEnum):
 
 
 def url_hash(url: str) -> str:
-    """§10.10's cache key: SHA-256 of the normalised URL, hex.
+    """§10.10's cache key: SHA-256 of the normalised URL that was asked for, hex.
 
     Normalised first, so two spellings of one page are one entry — a fragment, a redundant
     `:443`, an upper-cased host. Without that the cache would still be correct and would
@@ -103,6 +103,8 @@ class CachedPage:
     """A cache hit, as a caller sees it."""
 
     url: str
+    """Where the page was read, which is where the address asked for leads."""
+
     text: str
     content_hash: str
     fetched_at: datetime
@@ -160,9 +162,13 @@ class WebCache:
         return page
 
     async def store(
-        self, session: AsyncSession, document: ExtractedDocument, *, now: datetime
+        self, session: AsyncSession, url: str, document: ExtractedDocument, *, now: datetime
     ) -> WebCacheEntry:
-        """Write or refresh the entry for an extracted page (§10.10).
+        """Write or refresh the entry for the page `url` led to (§10.10).
+
+        **Keyed by the address asked for, not by where it led.** The next search finds the same
+        address and has to find the page by it before anything is fetched: under its final
+        address a page behind a redirect would be fetched, and may be paid for, every time.
 
         **A `same` verdict, or an unchanged content hash, refreshes the TTL and leaves the
         text alone.** Rewriting identical text would touch a row, invalidate nothing useful
@@ -174,7 +180,7 @@ class WebCache:
         first commits, loses that insert, and refreshes the entry that won — rather than
         failing the rung and discarding every page it had already read.
         """
-        key = url_hash(document.url)
+        key = url_hash(url)
         digest = document.content_hash
         entry = await session.get(WebCacheEntry, key)
         removed = document.change_status == ChangeStatus.REMOVED.value
@@ -207,6 +213,7 @@ class WebCache:
         if not unchanged:
             entry.content_hash = digest
             entry.extracted_text = document.text
+        entry.url = normalise_url(document.url)
         entry.fetched_at = now
         entry.expires_at = expires
         # Always written, including when it is `None`: a page that was removed and has been

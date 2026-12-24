@@ -402,6 +402,18 @@ async def test_the_monthly_allowance_resets_when_the_utc_month_turns(
     assert await field(redis, "month_used") == 1
 
 
+async def test_a_finished_call_leaves_the_monthly_count_to_outlive_the_day(
+    redis: RedisConnection,
+) -> None:
+    await fresh(redis)
+    gate = pacer(redis, rate=100.0, burst=10, monthly=1000, reserve=0)
+
+    async with gate.reserve(VENDOR, timeout_seconds=1.0, credit_hold=1):
+        pass
+
+    assert await redis.client.pttl(key()) > 31 * 86_400_000
+
+
 async def test_a_vendor_with_no_monthly_allowance_ignores_a_hold_and_a_refund(
     redis: RedisConnection,
 ) -> None:

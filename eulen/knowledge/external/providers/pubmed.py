@@ -259,7 +259,7 @@ def _as_candidate(article: Any, *, language: str) -> ExternalCandidate | None:
     abstract = _text(article.find(".//abstract"))[:MAX_ABSTRACT_CHARACTERS].strip()
     if not abstract:
         return None
-    pmcid = _identifier(article, "pmc")
+    pmcid = _identifier(article, "pmcid").removeprefix("PMC")
     pmid = _identifier(article, "pmid")
     doi = normalise_doi(_identifier(article, "doi"))
 
@@ -289,7 +289,7 @@ def _as_candidate(article: Any, *, language: str) -> ExternalCandidate | None:
 def _year(article: Any) -> int | None:
     for node in article.iter("pub-date"):
         year = node.find("year")
-        if year is not None and year.text and year.text.strip().isdigit():
+        if year is not None and year.text and year.text.strip().isdecimal():
             return int(year.text.strip())
     return None
 

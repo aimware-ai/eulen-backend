@@ -114,7 +114,9 @@ from eulen.inference.runtime import build_inference_runtime, register_inference_
 from eulen.knowledge.corpus import build_embedder
 from eulen.knowledge.external.jobs import (
     CONTEXT_KNOWLEDGE,
+    RETRACTION_JOB_TIMEOUT_SECONDS,
     RetractionSweep,
+    refresh_retractions,
 )
 from eulen.knowledge.external.reader import MarkupReader
 from eulen.knowledge.ingestion.jobs import (
@@ -256,12 +258,14 @@ async def claimed(ctx: dict[str, Any]) -> AsyncIterator[None]:
 JOB_TIMEOUTS: Final[dict[Callable[..., Awaitable[Any]], int]] = {
     ingest_attachment: INGESTION_JOB_TIMEOUT_SECONDS,
     ingest_library_item: INGESTION_JOB_TIMEOUT_SECONDS,
+    refresh_retractions: RETRACTION_JOB_TIMEOUT_SECONDS,
 }
 """The jobs whose time limit is not `JOB_TIMEOUT_SECONDS`, and what it is.
 
 The worker-wide ceiling is sized for the post-turn class; an upload that is a scanned book
 chapter read a page at a time by a hosted service legitimately takes longer, and a job killed
-mid-document is a student's credits held and their file `processing` until a sweep ends it."""
+mid-document is a student's credits held and their file `processing` until a sweep ends it. The
+retraction sweep reads a feed of tens of thousands of notices."""
 
 
 def retrying(
@@ -736,7 +740,6 @@ async def on_startup(
         pacer=knowledge.pacer,
         metering=metering,
         interval=timedelta(hours=settings.retraction_refresh_hours),
-        timeout_seconds=settings.fetch_timeout_seconds,
     )
     # The superseded-chunk retention sweep, also on the scheduled queue. It needs the database,
     # the bucket and nothing else: `knowledge/lifecycle.py` answers "is anything citing this" in

@@ -18,7 +18,7 @@ import time
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import cast
+from typing import Any, cast
 
 import httpx2
 import pytest
@@ -28,15 +28,14 @@ from config.base import WebSearchProvider
 from eulen.accounts.credits import VendorUse
 from eulen.accounts.ledger import Reservation
 from eulen.knowledge.external.fetch import FetchPolicy
-from eulen.knowledge.external.pacing import ProviderPacer
+from eulen.knowledge.external.pacing import ProviderPacer, ProviderPolicy
+from eulen.knowledge.external.providers import ProviderError
 from eulen.knowledge.external.websearch import (
     BraveSearch,
     DeepSeekSearch,
     SearchMeter,
-    SearchResult,
     TavilySearch,
     WebSearch,
-    WebSearchError,
     WebSearchSource,
     bounded_query,
     build_providers,
@@ -185,10 +184,10 @@ async def test_the_chat_providers_search_sends_a_bounded_query_and_nothing_of_th
     assert 0 < len(body["query"]) <= 128 and query.startswith(body["query"])
     assert body["count"] == 50
     assert seen[0].headers["Authorization"] == "Bearer chat"
-    assert results == (SearchResult(url="https://example.org/a", title="A", snippet="s"),)
+    assert results == ("https://example.org/a",)
 
 
-async def test_the_chat_providers_refusal_is_a_web_search_error() -> None:
+async def test_the_chat_providers_refusal_carries_its_status() -> None:
     provider = DeepSeekSearch(
         "chat",
         endpoint="https://api.deepseek.com/v1/tools/search",
@@ -196,13 +195,15 @@ async def test_the_chat_providers_refusal_is_a_web_search_error() -> None:
         policy=POLICY,
     )
 
-    with pytest.raises(WebSearchError) as raised:
+    with pytest.raises(ProviderError) as raised:
         await provider.search("photosynthesis", language="en", limit=8, timeout=5.0)
 
     assert raised.value.status == 429
 
 
-async def test_brave_maps_its_results(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_search_returns_addresses_and_nothing_a_provider_says_of_them() -> None:
+    """**The separation §32.60 depends on.** Text that came with an address would be a second route
+    into the model, one that never passed §21.4's choke point."""
     payload = {
         "web": {
             "results": [
@@ -221,9 +222,7 @@ async def test_brave_maps_its_results(monkeypatch: pytest.MonkeyPatch) -> None:
 
     results = await provider.search("photosynthesis", language="en", limit=5, timeout=1.0)
 
-    assert results == (
-        SearchResult(url="https://example.org/a?x=1", title="A page", snippet="A snippet."),
-    )
+    assert results == ("https://example.org/a?x=1",)
 
 
 async def test_brave_sends_its_subscription_token_and_eulens_identity() -> None:
@@ -250,7 +249,7 @@ async def test_a_brave_http_error_is_typed_and_carries_no_body() -> None:
         policy=POLICY,
     )
 
-    with pytest.raises(WebSearchError) as raised:
+    with pytest.raises(ProviderError) as raised:
         await provider.search("x", language="en", limit=5, timeout=1.0)
 
     assert "secret" not in str(raised.value)
@@ -372,12 +371,11 @@ async def test_omitting_search_lang_was_never_neutral_for_brave() -> None:
 async def test_brave_is_not_sent_a_language_it_would_reject() -> None:
     """**A guard against turning a working rung into a failed one.**
 
-    `search_lang` is a closed enum and Brave answers anything outside it with HTTP 422, which
-    this module maps to `WebSearchError` and the rung records as `error`. The value arrives
-    from §10.2's classifier — a model — so an unchecked pass-through would fail the rung on
-    exactly the turns nobody anticipated. `ja` is the sharp case: it is the correct ISO 639-1
-    code for Japanese and Brave spells that language `jp`, so a correct code is still not a
-    member.
+    `search_lang` is a closed enum and Brave answers anything outside it with HTTP 422. The
+    value arrives from §10.2's classifier — a model — so an unchecked pass-through would fail
+    the rung on exactly the turns nobody anticipated. `ja` is the sharp case: it is the correct
+    ISO 639-1 code for Japanese and Brave spells that language `jp`, so a correct code is still
+    not a member.
     """
     seen: dict[str, str] = {}
 
@@ -466,7 +464,7 @@ async def test_tavily_is_handed_nothing_when_nothing_usable_was_detected() -> No
 class StubSearch:
     """A discovery provider that answers however a test needs it to."""
 
-    results: tuple[SearchResult, ...] = ()
+    results: tuple[str, ...] = ()
     is_available: bool = True
     calls: list[str] = field(default_factory=list)
     languages: list[str] = field(default_factory=list)
@@ -486,7 +484,7 @@ class StubSearch:
 
     async def search(
         self, query: str, *, language: str, limit: int, timeout: float
-    ) -> tuple[SearchResult, ...]:
+    ) -> tuple[str, ...]:
         self.calls.append(query)
         self.languages.append(language)
         if self.raises is not None:
@@ -541,7 +539,7 @@ class _Chained(WebSearchSource):
     reserved: list[str]
     held: list[str]
     settled: list[tuple[list[str], bool]]
-    consulted: tuple[SearchResult, ...] | None
+    consulted: tuple[str, ...] | None
 
     async def _permitted(self, request: SourceRequest) -> NotCheckedReason | None:
         return None
@@ -568,7 +566,7 @@ class _Chained(WebSearchSource):
         self,
         request: SourceRequest,
         meter: SearchMeter,
-        results: tuple[SearchResult, ...],
+        results: tuple[str, ...],
         *,
         deadline: float,
     ) -> tuple[Passage, ...]:
@@ -576,13 +574,13 @@ class _Chained(WebSearchSource):
         return ()
 
 
-def _chain(*providers: StubSearch, pacer: ProviderPacer | None = None) -> _Chained:
-    from eulen.knowledge.external.pacing import POLICIES, ProviderPolicy
+def _chain(*providers: WebSearch, pacer: ProviderPacer | None = None) -> _Chained:
+    from eulen.knowledge.external.pacing import POLICIES
 
     policies = dict(POLICIES) | {
-        provider.vendor: ProviderPolicy(vendor=provider.vendor, rate_per_second=10.0, burst=10)
+        provider.name: ProviderPolicy(vendor=provider.name, rate_per_second=10.0, burst=10)
         for provider in providers
-        if provider.vendor not in POLICIES
+        if provider.name not in POLICIES
     }
     source = _Chained(
         providers=providers,
@@ -599,7 +597,7 @@ def _chain(*providers: StubSearch, pacer: ProviderPacer | None = None) -> _Chain
     return source
 
 
-HIT = (SearchResult(url="https://example.org/a", title="A", snippet=""),)
+HIT = ("https://example.org/a",)
 
 
 async def test_the_first_provider_that_answers_ends_discovery() -> None:
@@ -617,7 +615,7 @@ async def test_the_first_provider_that_answers_ends_discovery() -> None:
 async def test_a_failing_provider_hands_the_search_to_the_next_and_both_are_accounted() -> None:
     """A server error at the first provider is no answer, so the next is asked, held for
     first. The failed call is recorded only where its vendor may have billed it."""
-    first = StubSearch(vendor="brave", raises=WebSearchError("brave", "HTTP 503", status=503))
+    first = StubSearch(vendor="brave", raises=ProviderError("brave", "HTTP 503", status=503))
     second = StubSearch(vendor="tavily", results=HIT)
     source = _chain(first, second)
 
@@ -654,7 +652,7 @@ async def test_every_provider_empty_is_an_empty_rung() -> None:
 
 async def test_every_provider_failing_is_an_error_and_nothing_is_charged() -> None:
     source = _chain(
-        StubSearch(vendor="deepseek", raises=WebSearchError("deepseek", "HTTP 500", status=500)),
+        StubSearch(vendor="deepseek", raises=ProviderError("deepseek", "HTTP 500", status=500)),
         StubSearch(vendor="brave", raises=ConnectionError("refused")),
     )
 
@@ -662,6 +660,52 @@ async def test_every_provider_failing_is_an_error_and_nothing_is_charged() -> No
 
     assert outcome.state is CapabilityState.ERROR
     assert source.settled == [([], False)]
+
+
+@pytest.mark.parametrize("vendor", ["deepseek", "brave", "tavily"])
+@pytest.mark.parametrize(
+    ("answer", "read_as"),
+    [(429, "signal"), (401, "rejected"), (500, "failure"), (None, "failure")],
+    ids=["rate-limited", "refused-key", "server-error", "no-answer"],
+)
+async def test_the_pacing_gate_reads_a_failed_search_as_the_vendors_own(
+    vendor: str, answer: int | None, read_as: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gate cools a vendor down for `ProviderError` and its kin alone (§32.73), so a client
+    that raised anything else would have the vendor that refused it asked again every turn."""
+    import httpx
+    from tavily import AsyncTavilyClient
+
+    def respond(_request: Any) -> Any:
+        library = httpx if vendor == "tavily" else httpx2
+        if answer is None:
+            raise library.ReadTimeout("no answer")
+        return library.Response(answer, json={"detail": {"error": "refused"}})
+
+    provider: WebSearch
+    if vendor == "deepseek":
+        provider = DeepSeekSearch(
+            "k", endpoint="https://api.deepseek.com/x", client=client(respond), policy=POLICY
+        )
+    elif vendor == "brave":
+        provider = BraveSearch("k", client=client(respond), policy=POLICY)
+    else:
+        provider = TavilySearch("k", policy=POLICY)
+        transport = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+        provider._client = AsyncTavilyClient("k", client=transport)
+
+    reported: list[tuple[str, str]] = []
+
+    async def report(policy: ProviderPolicy, outcome: str, **_: object) -> None:
+        reported.append((policy.vendor, outcome))
+
+    pacer = unpaced()
+    monkeypatch.setattr(pacer, "_report", report)
+
+    outcome = await _chain(provider, pacer=pacer).search(request())
+
+    assert outcome.state is CapabilityState.ERROR
+    assert reported == [(vendor, read_as)]
 
 
 async def test_a_provider_paced_out_is_skipped_before_anything_is_held_for_it() -> None:
@@ -792,31 +836,11 @@ def test_web_search_is_on_every_tier() -> None:
     assert all(permits(row, Action.WEB_SEARCH_CALL) for row in MATRIX.values())
 
 
-def test_discovery_returns_urls_rather_than_content() -> None:
-    """**The separation §32.60 depends on.**
-
-    A provider that returned page content would be a second route into the model that never
-    passed §21.4's choke point. `SearchResult` carries a URL, a title and a snippet — and the
-    snippet is provider chrome that the rung never grounds on.
-    """
-    fields = set(SearchResult.__dataclass_fields__)
-
-    assert fields == {"url", "title", "snippet"}
-    assert not hasattr(SearchResult("https://x.test/"), "text")
-
-
 def test_a_search_result_url_is_normalised_on_the_way_in() -> None:
     """So a page reached twice under two spellings is one cache entry (§10.10)."""
-    from eulen.knowledge.external.websearch import _as_results
+    from eulen.knowledge.external.websearch import _addresses
 
-    results = _as_results(
-        [{"url": "HTTPS://Example.COM:443/a#frag", "title": "t", "description": "d"}],
-        url_key="url",
-        title_key="title",
-        snippet_key="description",
-    )
-
-    assert results[0].url == "https://example.com/a"
+    assert _addresses([{"url": "HTTPS://Example.COM:443/a#frag"}]) == ("https://example.com/a",)
 
 
 # ------------------------------------------------------ what a provider hands back ---
@@ -835,12 +859,13 @@ async def test_a_brave_answer_of_the_wrong_shape_is_no_results(payload: object) 
     assert await provider.search("q", language="en", limit=5, timeout=1.0) == ()
 
 
-async def test_a_result_that_is_not_an_object_or_has_a_blank_url_is_skipped() -> None:
+async def test_a_result_without_an_address_that_can_be_read_is_skipped() -> None:
     payload = {
         "web": {
             "results": [
                 "a bare string",
                 {"url": "   ", "title": "blank"},
+                {"url": "https://[::1/p", "title": "malformed"},
                 {"url": "https://example.org/kept", "title": "Kept"},
             ]
         }
@@ -851,7 +876,7 @@ async def test_a_result_that_is_not_an_object_or_has_a_blank_url_is_skipped() ->
 
     results = await provider.search("q", language="en", limit=5, timeout=1.0)
 
-    assert [result.url for result in results] == ["https://example.org/kept"]
+    assert results == ("https://example.org/kept",)
 
 
 @pytest.mark.parametrize("payload", [["a list"], {"results": "not a list"}])

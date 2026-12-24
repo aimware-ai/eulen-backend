@@ -31,14 +31,13 @@ patterns that drift apart are worse than one that is imperfect: a rule added to 
 side and forgotten here would produce an error string that is safe in Sentry and unsafe in
 a student's conversation. So the same `Redactor` — the same markers, the same patterns, the
 same live configured secret values — is what runs, and this module's own contribution is
-the two things a redactor cannot know: that an exception's *type name and arguments* are
-also text, and that a message reaching a model should say what failed without saying what
-it was called with.
+the two things a redactor does not cover: a credential in a URL's query string, and the length
+of a text whose author is the server that failed.
 
-**A scrubbed exception still says something true.** The point is not silence. §10.11's whole
+**A scrubbed message still says something true.** The point is not silence. §10.11's whole
 discipline is that `error` is never presented as `empty`, and an unusable error message
 would push a caller toward exactly that collapse — so what comes out names the source and
-the failure class and drops the payload, which is what a caller needs to record `error`
+the failure and drops the credential, which is what a caller needs to record `error`
 honestly and what a model needs to avoid claiming the material does not exist.
 """
 
@@ -98,24 +97,4 @@ def scrub_text(text: str, redactor: Redactor) -> str:
     return scrubbed[:_MAX_LENGTH] + TRUNCATION_NOTICE
 
 
-def scrub_exception(error: BaseException, redactor: Redactor) -> str:
-    """What a failed external call may say, in front of a model or in a log (§21.1).
-
-    The exception's type is kept and its rendered arguments are scrubbed. Keeping the type
-    is not a leak and is most of the diagnostic value: `TimeoutError` and
-    `SSRFRejectedError` are different operational facts, and a caller that could not tell
-    them apart would be unable to decide whether the rung is slow or the URL was hostile.
-
-    **Never the traceback**, which is why this takes an exception rather than formatting
-    one. A traceback carries local variable repr's in some formatters and file paths in all
-    of them; §21.2's no-internal-disclosure rule means neither belongs anywhere a model can
-    read it, and `logger.warning(..., exc_info=True)` already puts the full trace where it
-    belongs — behind the logging boundary, which redacts it.
-    """
-    rendered = str(error).strip()
-    if not rendered:
-        return type(error).__name__
-    return f"{type(error).__name__}: {scrub_text(rendered, redactor)}"
-
-
-__all__ = ["TRUNCATION_NOTICE", "scrub_exception", "scrub_text"]
+__all__ = ["TRUNCATION_NOTICE", "scrub_text"]

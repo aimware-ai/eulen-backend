@@ -110,8 +110,12 @@ Excluded from `terms` because `type 1` and `type 2` are distinguished by the dig
 standalone `1` retrieves nothing; kept *inside* phrases for exactly that reason.
 """
 
-_PUNCTUATION: Final = re.compile(r"[^\w\s]", re.UNICODE)
-"""Everything that is not a word character or whitespace.
+_PUNCTUATION: Final = re.compile(r"[^\w\s']|(?<!\w)'|'(?!\w)", re.UNICODE)
+"""Everything that is not a word character, whitespace or an apostrophe inside a word.
+
+**That apostrophe is part of the word**, as in `Parkinson's` and `Qur'an`. Read as punctuation it
+leaves a lone letter behind, and `s disease` is a phrase no abstract holds. No provider reads it
+as syntax, and each index treats it in a question as it did in the texts it holds.
 
 Deliberately *not* written as an allow-list of Arabic ranges. An earlier version kept
 `U+0600-U+06FF` to preserve Arabic letters, and that range also contains the Arabic comma,
@@ -123,6 +127,8 @@ Applied after normalisation so a term never carries the question's punctuation i
 string, where it would be read as syntax — exactly the failure DOAJ's Elasticsearch grammar
 invites.
 """
+
+_POSSESSIVE: Final = re.compile(r"'s\b", re.IGNORECASE)
 
 _WHITESPACE: Final = re.compile(r"\s+")
 
@@ -148,6 +154,9 @@ FUNCTION_WORDS: Final[frozenset[str]] = _words(
     it its as so not no yes any all both each other another same also too
     only just very more most less least much many some
     can could should would may might must will shall have has had having
+    don't doesn't didn't isn't aren't wasn't weren't haven't hasn't hadn't
+    can't couldn't won't wouldn't shouldn't mustn't
+    i'm i've i'll i'd we're we've we'll we'd you're you've they're they've
 
     ما ماذا من في على عن إلى الى هل كيف لماذا متى أين اين أي اي أنى
     هي هو هم هن أنا انا أنت انت نحن
@@ -228,7 +237,7 @@ def normalise(text: str) -> str:
     whitespace collapsed. Applied before anything is tokenised, so every downstream stage sees
     one spelling of a word rather than several.
     """
-    decomposed = unicodedata.normalize("NFKC", text)
+    decomposed = unicodedata.normalize("NFKC", text).replace("\N{RIGHT SINGLE QUOTATION MARK}", "'")
     without_tatweel = decomposed.replace(_TATWEEL, "")
     without_marks = _ARABIC_MARKS.sub("", without_tatweel)
     without_punctuation = _PUNCTUATION.sub(" ", without_marks)
@@ -236,12 +245,12 @@ def normalise(text: str) -> str:
 
 
 def fold(text: str) -> str:
-    """`normalise(text)` with the Arabic letter variants collapsed.
+    """`normalise(text)` with the Arabic letter variants collapsed and the English `'s` dropped.
 
     For comparing two strings Eulen already holds — a cache key, a duplicate check — and not
     for anything sent to a provider. See `_FOLDING`.
     """
-    return normalise(text).translate(_FOLDING)
+    return _POSSESSIVE.sub("", normalise(text)).translate(_FOLDING)
 
 
 def _tokens(text: str) -> tuple[str, ...]:
@@ -253,9 +262,10 @@ def _is_content(token: str) -> bool:
 
     No minimum length: `1` is not a search term, but it is what turns `type 1` into a phrase
     rather than two unrelated words. Grammatical words and scaffolding both break adjacency —
-    see `SCAFFOLDING` for why the second class had to join the first.
+    see `SCAFFOLDING` for why the second class had to join the first. `'s` is not judged, because
+    it ends both kinds of word: `what's` is grammar and `Parkinson's` is not.
     """
-    folded = token.casefold()
+    folded = _POSSESSIVE.sub("", token.casefold())
     return (
         len(token) <= MAXIMUM_TERM_CHARACTERS
         and folded not in FUNCTION_WORDS

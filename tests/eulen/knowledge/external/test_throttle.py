@@ -89,6 +89,21 @@ async def test_an_unstated_duration_falls_back_to_the_configured_penalty(
     assert await throttle.penalise(f"https://{unique_host('terse')}/a") == timedelta(seconds=90)
 
 
+async def test_a_bare_429_does_not_shorten_the_wait_a_host_asked_for(
+    redis: RedisConnection,
+) -> None:
+    """The next rung up meets the same refusal and has no header to pass on."""
+    throttle = HostThrottle(redis, requests_per_minute=100, penalty=timedelta(seconds=30))
+    slow = f"https://{unique_host('slow')}/a"
+
+    await throttle.penalise(slow, retry_after="1800")
+    asked = await throttle.acquire(slow)
+    standing = await throttle.penalise(slow)
+
+    assert standing > timedelta(seconds=1700)
+    assert await throttle.acquire(slow) == asked
+
+
 async def test_an_absurd_retry_after_is_bounded(redis: RedisConnection) -> None:
     """`Retry-After` is an instruction Eulen obeys, not a lease it signs.
 

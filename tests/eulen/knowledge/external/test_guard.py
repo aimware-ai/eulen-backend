@@ -264,12 +264,30 @@ def test_ordinary_public_urls_are_admitted(url: str) -> None:
     assert pinned.scheme == "https"
 
 
-def test_an_idna_name_is_compared_in_its_encoded_form() -> None:
+@pytest.mark.parametrize(
+    ("name", "encoded"),
+    [
+        ("пример.рф", "xn--e1afmkfd.xn--p1ai"),
+        ("straße.de", "xn--strae-oqa.de"),
+        ("βόλος.com", "xn--nxasmm1c.com"),
+        ("تعليم24.com", "xn--24-ktd4dvcg8a.com"),
+        ("جامعة1.الاردن", "xn--1-ymcgk0e9c.xn--mgbayh7gpa"),
+    ],
+)
+def test_an_idna_name_is_compared_in_its_encoded_form(name: str, encoded: str) -> None:
     """Homograph names are a real way to make a blocked suffix look like an allowed one, so
-    the comparison happens after IDNA rather than on whatever Unicode arrived."""
-    pinned = resolve_and_pin("https://пример.рф/", resolver=public_resolver)
+    the comparison happens after IDNA rather than on whatever Unicode arrived.
 
-    assert pinned.host == "xn--e1afmkfd.xn--p1ai"
+    Each is the name a browser looks up, or the page fetched is another site's."""
+    pinned = resolve_and_pin(f"https://{name}/", resolver=public_resolver)
+
+    assert pinned.host == encoded
+
+
+@pytest.mark.parametrize("host", ["ⓛⓞⓒⓐⓛⓗⓞⓢⓣ", "local\u00adhost", "①②⑦.⓪.⓪.①", "printer.ⓛⓞⓒⓐⓛ"])
+def test_no_spelling_of_an_internal_name_is_admitted(host: str) -> None:
+    with pytest.raises(SSRFRejectedError):
+        resolve_and_pin(f"http://{host}/", resolver=public_resolver)
 
 
 def test_a_trailing_dot_does_not_evade_the_suffix_table() -> None:

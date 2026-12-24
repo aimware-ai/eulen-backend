@@ -521,7 +521,7 @@ async def test_a_preprint_says_so_beside_a_journal_article_in_the_same_answer(
     the one rung, which describes its result as peer-reviewed or preprint literature; only one
     of them is a preprint, and the model reads which, directly above the text it may quote."""
     preprint = ExternalCandidate(
-        canonical_id="arxiv:2403.00001",
+        canonical_id="doi:10.48550/arxiv.2403.00001",
         title="A preprint",
         text=RETRACTED_TEXT,
         language="en",

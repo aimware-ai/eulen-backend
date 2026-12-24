@@ -48,7 +48,8 @@ from eulen.knowledge.external.fetch import AuthenticationWallError, LadderMeter,
 from eulen.knowledge.external.guard import SSRFRejectedError
 from eulen.knowledge.external.models import WebCacheEntry
 from eulen.knowledge.external.pacing import POLICIES, ProviderPacer, ProviderPolicy
-from eulen.knowledge.external.websearch import SearchResult, WebSearchError, WebSearchSource
+from eulen.knowledge.external.providers import ProviderError
+from eulen.knowledge.external.websearch import WebSearchSource
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
 from eulen.knowledge.rerank import NoReranker
 from eulen.knowledge.sources import SourceKind, SourceRequest
@@ -73,7 +74,7 @@ CHALLENGE = (
 class StubSearch:
     """A discovery provider that bills as Brave, so the shipped catalog prices each search."""
 
-    results: tuple[SearchResult, ...] = ()
+    results: tuple[str, ...] = ()
     is_available: bool = True
     calls: list[str] = field(default_factory=list)
     languages: list[str] = field(default_factory=list)
@@ -91,7 +92,7 @@ class StubSearch:
 
     async def search(
         self, query: str, *, language: str, limit: int, timeout: float
-    ) -> tuple[SearchResult, ...]:
+    ) -> tuple[str, ...]:
         self.calls.append(query)
         self.languages.append(language)
         return self.results
@@ -230,7 +231,7 @@ async def test_a_student_who_has_not_enabled_web_search_is_recorded_not_omitted(
     Recorded so an answer that could have been better with the web says so, rather than being
     quietly worse with nothing in `retrieval_events` to explain it.
     """
-    provider = StubSearch(results=(SearchResult(url="https://a.test/1"),))
+    provider = StubSearch(results=("https://a.test/1",))
     ladder = StubLadder()
 
     outcome = await rung(
@@ -290,7 +291,7 @@ async def test_an_enabled_student_gets_web_results(
     enabled_student: uuid.UUID,
 ) -> None:
     """The ordinary path: discovery, ladder, boundary, corpus, passages."""
-    provider = StubSearch(results=(SearchResult(url="https://a.test/1", title="A page"),))
+    provider = StubSearch(results=("https://a.test/1",))
 
     outcome = await rung(
         database=database, metering=metering, provider=provider, ladder=StubLadder()
@@ -318,7 +319,7 @@ async def test_a_completed_search_spends_the_web_search_quota(
     await rung(
         database=database,
         metering=metering,
-        provider=StubSearch(results=(SearchResult(url="https://a.test/1"),)),
+        provider=StubSearch(results=("https://a.test/1",)),
         ladder=StubLadder(),
     ).search(request(enabled_student))
 
@@ -358,7 +359,7 @@ async def test_a_hosted_read_is_charged_beside_the_search(
     await rung(
         database=database,
         metering=priced,
-        provider=StubSearch(results=(SearchResult(url="https://a.test/1"),)),
+        provider=StubSearch(results=("https://a.test/1",)),
         ladder=StubLadder(scrapes_hosted=True),
     ).search(request(enabled_student))
 
@@ -395,7 +396,7 @@ async def test_a_read_the_window_cannot_hold_is_never_billed(
     outcome = await rung(
         database=database,
         metering=metering,
-        provider=StubSearch(results=(SearchResult(url="https://a.test/1"),)),
+        provider=StubSearch(results=("https://a.test/1",)),
         ladder=StubLadder(scrapes_hosted=True, hosted_bound=10**9),
     ).search(request(enabled_student))
 
@@ -436,7 +437,7 @@ async def test_a_spent_quota_skips_the_rung_without_failing_the_turn(
         if admission.reservation is None:
             break
 
-    provider = StubSearch(results=(SearchResult(url="https://a.test/1"),))
+    provider = StubSearch(results=("https://a.test/1",))
     outcome = await rung(
         database=database, metering=metering, provider=provider, ladder=StubLadder()
     ).search(request(enabled_student))
@@ -473,7 +474,7 @@ async def test_a_provider_at_its_own_ceiling_is_recorded_and_not_billed(
         subscription = await subscriptions.resolve(db, enabled_student)
         before = (await metering.usage(db, subscription, datetime.now(UTC))).web_search.remaining_5h
 
-    provider = StubSearch(results=(SearchResult(url="https://a.test/1"),))
+    provider = StubSearch(results=("https://a.test/1",))
     outcome = await rung(
         database=database,
         metering=metering,
@@ -506,7 +507,7 @@ async def test_a_failed_search_returns_its_reservation(
     class BrokenSearch(StubSearch):
         async def search(
             self, query: str, *, limit: int, timeout: float, language: str | None
-        ) -> tuple[SearchResult, ...]:
+        ) -> tuple[str, ...]:
             raise RuntimeError("provider is down")
 
     async with database.session() as db:
@@ -528,9 +529,9 @@ async def test_a_failed_search_returns_its_reservation(
 @pytest.mark.parametrize(
     ("failure", "recorded"),
     [
-        (WebSearchError("brave", "HTTP 503", status=503), True),
+        (ProviderError("brave", "HTTP 503", status=503), True),
         (httpx2.ReadTimeout("slow"), True),
-        (WebSearchError("brave", "HTTP 422", status=422), False),
+        (ProviderError("brave", "HTTP 422", status=422), False),
         (httpx2.ConnectError("refused"), False),
     ],
 )
@@ -552,7 +553,7 @@ async def test_a_failed_search_that_may_have_been_billed_is_on_the_record_as_eul
     class FailingSearch(StubSearch):
         async def search(
             self, query: str, *, language: str, limit: int, timeout: float
-        ) -> tuple[SearchResult, ...]:
+        ) -> tuple[str, ...]:
             raise failure
 
     outcome = await rung(
@@ -587,9 +588,7 @@ async def test_a_challenge_page_never_becomes_a_passage(
 
     The other result answers, so this is not passing because the rung returned nothing.
     """
-    provider = StubSearch(
-        results=(SearchResult(url="https://blocked.test/1"), SearchResult(url="https://a.test/2"))
-    )
+    provider = StubSearch(results=("https://blocked.test/1", "https://a.test/2"))
     ladder = StubLadder(bodies={"https://blocked.test/1": CHALLENGE})
 
     outcome = await rung(
@@ -611,9 +610,7 @@ async def test_a_page_too_large_to_read_costs_one_result_and_not_the_rung(
     """A page refused for its size (BLK-3) contributes nothing, like a block, and the other
     result still answers."""
     flood = "<html><body><p>" + "word<br>" * 80_000 + "</p></body></html>"
-    provider = StubSearch(
-        results=(SearchResult(url="https://flood.test/1"), SearchResult(url="https://a.test/2"))
-    )
+    provider = StubSearch(results=("https://flood.test/1", "https://a.test/2"))
     ladder = StubLadder(bodies={"https://flood.test/1": flood})
 
     outcome = await rung(
@@ -650,9 +647,7 @@ async def test_each_honest_refusal_costs_one_result_and_not_the_rung(
     rejection is a URL that should never have been fetched, and a transport error is a fetch
     that did not work.
     """
-    provider = StubSearch(
-        results=(SearchResult(url="https://bad.test/1"), SearchResult(url="https://a.test/2"))
-    )
+    provider = StubSearch(results=("https://bad.test/1", "https://a.test/2"))
     ladder = StubLadder(raises={"https://bad.test/1": failure})
 
     outcome = await rung(
@@ -670,7 +665,7 @@ async def test_every_result_failing_is_empty_rather_than_error(
     enabled_student: uuid.UUID,
 ) -> None:
     """The search itself succeeded and produced URLs; none of them yielded usable content."""
-    provider = StubSearch(results=(SearchResult(url="https://blocked.test/1"),))
+    provider = StubSearch(results=("https://blocked.test/1",))
     ladder = StubLadder(bodies={"https://blocked.test/1": CHALLENGE})
 
     outcome = await rung(
@@ -708,14 +703,16 @@ async def test_a_second_turn_reuses_the_cached_page(
     already been through §21.4's pipeline — which is why re-serving it is safe as well as
     cheap.
     """
-    provider = StubSearch(results=(SearchResult(url="https://a.test/1"),))
+    provider = StubSearch(results=("https://a.test/1",))
     ladder = StubLadder()
     source = rung(database=database, metering=metering, provider=provider, ladder=ladder)
 
     await source.search(request(enabled_student))
-    await source.search(request(enabled_student))
+    again = await source.search(request(enabled_student))
 
     assert ladder.fetched == ["https://a.test/1"]
+    # Still under the page's own title: the search vendor's is never stored.
+    assert {passage.document_title for passage in again.passages} == {"Photosynthesis today"}
 
 
 async def test_a_removed_page_is_not_served_stale(
@@ -727,7 +724,7 @@ async def test_a_removed_page_is_not_served_stale(
     """§10.10: a `removed` entry is marked unusable for grounding and surfaced honestly rather
     than served stale — and it is not re-fetched while the removal is fresh, because the origin
     has just said the page is gone."""
-    provider = StubSearch(results=(SearchResult(url="https://a.test/1"),))
+    provider = StubSearch(results=("https://a.test/1",))
     ladder = StubLadder()
     source = rung(database=database, metering=metering, provider=provider, ladder=ladder)
 
@@ -752,7 +749,7 @@ async def test_a_removed_page_is_asked_for_again_once_the_removal_has_lapsed(
 ) -> None:
     """**A removal is not permanent.** Past `GONE_TTL` the page is an ordinary miss: the next
     turn fetches it, and a page that has come back grounds the answer again."""
-    provider = StubSearch(results=(SearchResult(url="https://a.test/1"),))
+    provider = StubSearch(results=("https://a.test/1",))
     ladder = StubLadder()
     source = rung(database=database, metering=metering, provider=provider, ladder=ladder)
 
@@ -789,7 +786,7 @@ async def test_an_origin_saying_a_cached_page_is_gone_withdraws_it_for_a_while(
     held a copy, the copy is withdrawn — so the next turn does not ask again for `GONE_TTL`.
     """
     url = "https://a.test/1"
-    provider = StubSearch(results=(SearchResult(url=url),))
+    provider = StubSearch(results=(url,))
     ladder = StubLadder()
     source = rung(database=database, metering=metering, provider=provider, ladder=ladder)
     await source.search(request(enabled_student))
@@ -817,7 +814,7 @@ async def test_a_gone_page_nobody_had_cached_leaves_nothing_behind(
     """There is nothing to withdraw from a cache that never held the page, and a row for every
     dead URL a search provider returns would be a table that grows with the web's rot."""
     url = "https://a.test/dead"
-    provider = StubSearch(results=(SearchResult(url=url),))
+    provider = StubSearch(results=(url,))
     ladder = StubLadder(statuses={url: 410})
     source = rung(database=database, metering=metering, provider=provider, ladder=ladder)
 
@@ -839,7 +836,7 @@ async def test_a_server_error_page_never_grounds_an_answer(
     """A `5xx` with a paragraph of apology text used to be extracted, cached, shared across
     students and offered to the model. It is a failure to serve a page, not a page."""
     url = "https://a.test/broken"
-    provider = StubSearch(results=(SearchResult(url=url),))
+    provider = StubSearch(results=(url,))
     ladder = StubLadder(statuses={url: status})
     source = rung(database=database, metering=metering, provider=provider, ladder=ladder)
 
@@ -864,7 +861,7 @@ async def test_the_turns_language_reaches_the_provider(
     English preference (`search_lang` defaults to `en`). The rung must hand the provider the
     turn's language and let the provider decide how its vendor spells it.
     """
-    provider = StubSearch(results=(SearchResult(url="https://a.test/1"),))
+    provider = StubSearch(results=("https://a.test/1",))
     source = rung(database=database, metering=metering, provider=provider, ladder=StubLadder())
 
     await source.search(request(enabled_student, language="ar"))
@@ -893,7 +890,7 @@ async def test_a_course_or_a_university_never_replaces_the_question(
 ) -> None:
     """A turn in a course with no hint from its classification was searched for the course's name
     alone, so every question asked there found the same pages."""
-    provider = StubSearch(results=(SearchResult(url="https://a.test/1"),))
+    provider = StubSearch(results=("https://a.test/1",))
     source = rung(database=database, metering=metering, provider=provider, ladder=StubLadder())
 
     await source.search(request(enabled_student, query="how do plants make energy", **asked))
@@ -920,7 +917,7 @@ async def test_a_search_that_outlasts_the_rung_is_an_error_and_returns_its_reser
     class HangingSearch(StubSearch):
         async def search(
             self, query: str, *, limit: int, timeout: float, language: str | None
-        ) -> tuple[SearchResult, ...]:
+        ) -> tuple[str, ...]:
             await asyncio.sleep(30.0)
             return ()
 
@@ -954,7 +951,7 @@ async def test_a_settlement_that_fails_never_fails_a_search_that_ran(
         raise ConnectionError("the bucket store went away")
 
     monkeypatch.setattr(metering, "settle", unreachable)
-    provider = StubSearch(results=(SearchResult(url="https://a.test/1", title="A page"),))
+    provider = StubSearch(results=("https://a.test/1",))
 
     outcome = await rung(
         database=database, metering=metering, provider=provider, ladder=StubLadder()

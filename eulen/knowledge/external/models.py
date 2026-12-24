@@ -70,9 +70,8 @@ def document_identity(canonical_id: str) -> uuid.UUID:
     **Deterministic, so re-encountering a source updates rather than duplicates.** The
     caller passes a scheme-prefixed identifier — `doi:10.1234/abc`, `openalex:W123`,
     `url:<sha256>` — and the prefix is part of what is hashed, so the same string under two
-    schemes is two documents. That matters: an arXiv identifier and a DOI naming one
-    preprint are two identifiers Eulen may encounter separately, and silently merging them
-    on a bare string match would be a guess.
+    schemes is two documents: `openalex:123` and `pmid:123` are two vendors' numberings, and
+    merging them on a bare string match would be a guess.
 
     Case-folded and stripped, because a DOI is case-insensitive by specification and the
     same paper reached through two providers routinely arrives in two casings. Anything
@@ -99,9 +98,9 @@ class SourceRecord(Base):
         # retracted?" Unique because a DOI names one work — a second row for one DOI would
         # make the retraction answer depend on which row a query happened to read.
         Index("uq_source_records_doi", "doi", unique=True),
-        # `external_ids` is queried by containment (`@> {"openalex": "W123"}`) for the
-        # sources that have no DOI — arXiv preprints, OpenAlex-only works — so the index is
-        # GIN over the document rather than B-tree over one key.
+        # `external_ids` is queried by containment (`@> {"pmid": "123"}`), because a provider
+        # may name by its PMID alone a work another stored under its DOI, so the index is GIN
+        # over the document rather than B-tree over one key.
         Index("ix_source_records_external_ids", "external_ids", postgresql_using="gin"),
         # §32.40's scheduled sweep reads the oldest-refreshed rows first, so the schedule
         # bounds staleness rather than re-reading whatever it happens to select.
@@ -113,9 +112,9 @@ class SourceRecord(Base):
     doi: Mapped[str | None] = mapped_column(Text, default=None)
     """The work's DOI, lower-cased, or null where it has none.
 
-    Nullable because plenty of legitimate scholarship has no DOI — an arXiv preprint before
-    journal publication, a DOAJ article from a journal that does not register — and a schema
-    requiring one would exclude exactly the open-access material §10.7's stack is built on.
+    Nullable because plenty of legitimate scholarship has no DOI — a thesis in a repository, a
+    DOAJ article from a journal that does not register — and a schema requiring one would
+    exclude exactly the open-access material §10.7's stack is built on.
     Lower-cased because a DOI is case-insensitive by specification and the same paper
     arrives in two casings from two providers.
     """
@@ -194,7 +193,7 @@ class WebCacheEntry(Base):
     )
 
     url_hash: Mapped[str] = mapped_column(Text, primary_key=True)
-    """SHA-256 of the normalised URL, hex — §10.10's key.
+    """SHA-256 of the normalised URL that was asked for, hex — §10.10's key.
 
     The hash rather than the URL itself, exactly as §4.2 specifies. A URL has no bounded
     length and is a poor B-tree key at corpus scale; a 64-character digest is fixed width
@@ -203,7 +202,7 @@ class WebCacheEntry(Base):
     """
 
     url: Mapped[str] = mapped_column(Text, nullable=False)
-    """The normalised URL this entry is for, as fetched."""
+    """The normalised URL the page was read at: where the one asked for leads."""
 
     content_hash: Mapped[str] = mapped_column(Text, nullable=False)
     """SHA-256 of `extracted_text`.

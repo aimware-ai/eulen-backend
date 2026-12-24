@@ -31,6 +31,14 @@ def die(_: object) -> None:
     os._exit(3)
 
 
+def run_out_of_memory(_: object) -> None:
+    raise MemoryError
+
+
+def hold(size: int) -> int:
+    return len(bytearray(size))
+
+
 def log_then_return(message: str) -> str:
     logger.warning("child says %s", message, extra={"reader_test_field": message})
     return message

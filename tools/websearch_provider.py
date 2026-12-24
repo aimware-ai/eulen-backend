@@ -264,7 +264,7 @@ async def discover(
             arm=arm,
             language=language,
             query_id=query_id,
-            urls=tuple(r.url for r in results),
+            urls=results,
             latency_ms=elapsed,
         )
     return Discovery(
@@ -605,7 +605,7 @@ def build_report(
 
     return {
         "item": "EULEN_BACKEND_ARCHITECTURE.md §33.1 item 7 — web-search provider, Arabic side",
-        "activity": "web_search_evaluation (eulen/analytics/activity.py:68)",
+        "activity": "web_search_evaluation (eulen/accounts/events/activity.py)",
         "at": started.isoformat(),
         "finished": datetime.now(UTC).isoformat(),
         "providers_measured": names,

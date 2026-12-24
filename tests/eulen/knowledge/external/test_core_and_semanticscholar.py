@@ -269,7 +269,7 @@ async def test_core_maps_a_work_and_treats_a_zero_citation_count_as_unknown() ->
 
 
 async def test_core_identifies_a_work_with_no_doi_by_its_own_id() -> None:
-    work = {**CORE_WORK, "doi": None, "id": "77"}
+    work = {**CORE_WORK, "doi": None, "pubmedId": None, "id": "77"}
     provider = CoreProvider(
         client(lambda _r: httpx2.Response(200, json={"results": [work]})), api_key="k"
     )
@@ -304,7 +304,7 @@ async def test_core_reads_the_numeric_ids_it_actually_sends() -> None:
     )
 
     assert found.external_ids == {"core": "4957874", "pmid": "25228315", "mag": "77"}
-    assert found.canonical_id == "core:4957874"
+    assert found.canonical_id == "pmid:25228315"
 
 
 async def test_core_collapses_repeated_deposits_of_one_work() -> None:

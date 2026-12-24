@@ -15,11 +15,12 @@ declaration at all); all eight read correctly after it.
 a person's browser reads: a byte-order mark; the header's charset; a prescan of the first
 bytes for a `<meta>` declaration; and, where nothing is declared or what is declared does not
 decode, detection (`trafilatura`'s own, which is `charset-normalizer` underneath and is
-already the extractor Eulen depends on). Two details are the standard's rather than
-convenience. A declaration that names UTF-16 or UTF-32 in `<meta>` is ignored, because a page
-whose markup is readable as ASCII cannot be in them; and the Latin-1 family is read as
-windows-1252, because that is what the pages that declare ISO-8859-1 are actually written in
-(curly quotes and dashes live in the range ISO-8859-1 leaves for control codes).
+already the extractor Eulen depends on). Three details are the standard's rather than
+convenience. A declaration that names UTF-16 in `<meta>` is ignored, because a page whose
+markup is readable as ASCII cannot be in it; the Latin-1 family is read as windows-1252,
+because that is what the pages that declare ISO-8859-1 are actually written in (curly quotes
+and dashes live in the range ISO-8859-1 leaves for control codes); and a label the standard
+does not name is no declaration at all.
 
 **A body cut at the byte cap is not a bad body.** Rung 1 stops reading at `max_bytes`, which
 can fall in the middle of a multi-byte character. Decoding is incremental and not final, so a
@@ -56,7 +57,7 @@ _BYTE_ORDER_MARKS: Final[tuple[tuple[bytes, str], ...]] = (
 _BYTE_ORDER_MARK: Final = chr(0xFEFF)
 """U+FEFF, which a UTF-16 or UTF-32 decoder leaves at the head of the text."""
 
-_WIDE: Final = frozenset({"utf-16", "utf-16-le", "utf-16-be", "utf-32", "utf-32-le", "utf-32-be"})
+_WIDE: Final = frozenset({"utf-16", "utf-16-le", "utf-16-be"})
 
 _WHATWG: Final[dict[str, str]] = {
     "iso8859-1": "cp1252",
@@ -69,6 +70,17 @@ _WHATWG: Final[dict[str, str]] = {
 }
 """The labels the standard reads as a superset: what a page declaring the left-hand encoding is
 actually written in."""
+
+_STANDARD: Final = _WIDE | {
+    "utf-8",
+    *(f"iso8859-{part}" for part in (2, 3, 4, 5, 6, 7, 8, 10, 13, 14, 15, 16)),
+    *(f"cp{page}" for page in (866, 874, *range(1250, 1259))),
+    *("koi8-r", "koi8-u", "mac-roman", "mac-cyrillic", "gb18030", "big5", "big5hkscs", "cp950"),
+    *("shift_jis", "cp932", "euc_jp", "iso2022_jp", "euc_kr", "cp949"),
+}
+"""The encodings the standard names, as Python spells them. Python's registry holds more than
+encodings: `bz2`, `zlib` and `hex` are transforms, and a page that declared one would be unpacked
+here, past every limit on the size of a body."""
 
 
 def header_charset(content_type: str | None) -> str | None:
@@ -88,7 +100,8 @@ def _codec(label: str | None, *, declared_in_markup: bool = False) -> str | None
         return None
     if declared_in_markup and name in _WIDE:
         return "utf-8"
-    return _WHATWG.get(name, name)
+    name = _WHATWG.get(name, name)
+    return name if name in _STANDARD else None
 
 
 def _try(raw: bytes, codec: str | None) -> str | None:

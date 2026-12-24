@@ -198,7 +198,6 @@ async def test_a_work_the_venue_rung_already_decided_never_reaches_the_network()
         [
             "doi:10.2139/ssrn.1234567",
             "doi:10.48550/arxiv.2312.03607",
-            "arxiv:2103.01234",
             "doi:10.1101/2024.03.01.123456",
         ]
     )
@@ -317,7 +316,7 @@ async def test_datacites_preprint_is_an_answer_and_its_dataset_is_refused() -> N
 
 
 async def test_two_identifiers_for_one_work_share_one_answer() -> None:
-    """A candidate's `canonical_id` and an import entry's `doi:{doi}` can name the same work,
+    """A candidate's `work` and an import entry's `doi:{doi}` can name the same work,
     and both callers look up their own spelling. One DOI is asked about once and every
     identity that asked for it receives the answer.
     """

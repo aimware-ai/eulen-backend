@@ -57,6 +57,7 @@ from typing import Any, Final
 from urllib.parse import unquote
 
 from sqlalchemy import ColumnElement, or_, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -90,6 +91,10 @@ cited at all separates a paper from the long tail, while being cited a great dea
 it mostly from other well-cited papers.
 """
 
+PUBLIC_SCHEMES: Final = ("pmid", "pmcid")
+"""The identifiers other than a DOI that anybody can look a work up by, in the order they are
+preferred. Every other scheme is one vendor's own numbering."""
+
 RECENCY_BOOST_CEILING: Final = 0.04
 RECENCY_HALF_LIFE_YEARS: Final = 8.0
 """§10.7's recency re-ranking, as a decay rather than a cliff.
@@ -117,23 +122,35 @@ class CredibilitySignals:
     citation_count: int | None = None
     year: int | None = None
 
+    def __post_init__(self) -> None:
+        """An arXiv id is a DOI: arXiv registers `10.48550/arXiv.<id>` for every deposit, and
+        OpenAlex names a preprint by that DOI alone."""
+        arxiv = self.external_ids.get("arxiv")
+        if arxiv and not self.doi:
+            object.__setattr__(self, "doi", normalise_doi(f"10.48550/arXiv.{arxiv}"))
+
+    @property
+    def keys(self) -> tuple[str, ...]:
+        """Every identifier this work is known by, scheme-prefixed so `openalex:W123` and
+        `mag:W123` cannot collide. The first is the one it is filed under (`key`).
+
+        DOI first because it is the one identifier every provider in §10.7's stack agrees on,
+        then the other public ones, and a vendor's own numbering last: two providers that found
+        one paper then file it in one place.
+        """
+        schemes = (*PUBLIC_SCHEMES, *sorted(self.external_ids.keys() - {*PUBLIC_SCHEMES}))
+        named = [
+            ("doi", self.doi),
+            *((scheme, self.external_ids.get(scheme)) for scheme in schemes),
+        ]
+        return tuple(f"{scheme}:{value}" for scheme, value in named if value)
+
     @property
     def key(self) -> str | None:
-        """The identifier this work is stored and looked up under.
-
-        DOI first because it is the one identifier every provider in §10.7's stack agrees
-        on; otherwise the first external identifier, scheme-prefixed so `openalex:W123` and
-        `arxiv:W123` cannot collide. `None` for a work with no identifier at all, which is
-        storable but not re-findable — and is therefore not stored, since a row nothing can
-        look up is a row that only grows.
-        """
-        if self.doi:
-            return f"doi:{self.doi}"
-        for scheme in sorted(self.external_ids):
-            value = self.external_ids[scheme]
-            if value:
-                return f"{scheme}:{value}"
-        return None
+        """The identifier this work is stored under. `None` for a work with no identifier at
+        all, which is storable but not re-findable — and is therefore not stored, since a row
+        nothing can look up is a row that only grows."""
+        return next(iter(self.keys), None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -266,6 +283,9 @@ class CredibilityStore:
         One query rather than one per candidate: a rung returns tens of results and a lookup
         per result would put tens of round trips inside a turn's descent budget. The DOI and
         external-identifier arms are `OR`ed rather than run separately for the same reason.
+
+        Two rows can carry one identifier, because one provider names a paper by its DOI and
+        another by its PMID alone. A retracted row is read last, so it is the answer (§32.40).
         """
         dois = [key[4:] for key in keys if key.startswith("doi:")]
         others = [key for key in keys if not key.startswith("doi:")]
@@ -279,7 +299,11 @@ class CredibilityStore:
             scheme, _, value = key.partition(":")
             if scheme and value:
                 conditions.append(SourceRecord.external_ids.contains({scheme: value}))
-        rows = (await session.execute(select(SourceRecord).where(or_(*conditions)))).scalars()
+        rows = (
+            await session.execute(
+                select(SourceRecord).where(or_(*conditions)).order_by(SourceRecord.retracted)
+            )
+        ).scalars()
 
         found: dict[str, SourceRecord] = {}
         for record in rows:
@@ -305,7 +329,8 @@ class CredibilityStore:
         `retracted` is the one exception: it is `True`-sticky within a write, because a
         provider that does not mention a retraction has not withdrawn one. Clearing it is the
         scheduled sweep's job (`settle_retractions`), and only when every source that holds a view
-        on the work now says it is not retracted.
+        on the work now says it is not retracted. `fetched_at` orders that sweep, so a flagged
+        row keeps the date its flag was written or last confirmed.
 
         **Two turns can meet one new paper at the same moment**, and both find nothing to
         merge into. The insert is therefore a SAVEPOINT: the second one waits on the unique
@@ -318,12 +343,11 @@ class CredibilityStore:
         if key is None:
             return None
         existing = (await self.load(session, (key,))).get(key)
-        doi = normalise_doi(signals.doi)
 
         if existing is None:
             record = SourceRecord(
                 id=uuid.uuid4(),
-                doi=doi,
+                doi=normalise_doi(signals.doi),
                 external_ids=dict(signals.external_ids),
                 in_doaj=signals.in_doaj,
                 retracted=signals.retracted,
@@ -342,20 +366,18 @@ class CredibilityStore:
             else:
                 return record
 
-        if doi and not existing.doi:
-            existing.doi = doi
         merged: dict[str, Any] = dict(existing.external_ids or {})
         merged.update({k: v for k, v in signals.external_ids.items() if v})
         existing.external_ids = merged
         if signals.in_doaj is not None:
             existing.in_doaj = signals.in_doaj
-        if signals.retracted:
-            existing.retracted = True
         if signals.citation_count is not None:
             existing.citation_count = signals.citation_count
         if signals.year is not None:
             existing.year = signals.year
-        existing.fetched_at = now
+        if not existing.retracted:
+            existing.retracted = signals.retracted
+            existing.fetched_at = now
         await session.flush()
         return existing
 
@@ -371,18 +393,18 @@ class CredibilityStore:
 
         Written in DOI order: a turn's `_rank` writes in key order too, so the sweep and a
         turn touching the same rows take their locks in the same order and cannot deadlock.
+        One batch rather than an `upsert` each, because the whole feed is tens of thousands.
         """
-        marked = 0
-        for value in sorted(dois, key=lambda raw: normalise_doi(raw) or ""):
-            doi = normalise_doi(value)
-            if doi is None:
-                continue
-            record = await self.upsert(
-                session, CredibilitySignals(doi=doi, retracted=True), now=now
+        marked = sorted({doi for value in dois if (doi := normalise_doi(value)) is not None})
+        if marked:
+            await session.execute(
+                pg_insert(SourceRecord).on_conflict_do_update(
+                    index_elements=[SourceRecord.doi],
+                    set_={"retracted": True, "fetched_at": now},
+                ),
+                [{"doi": doi, "retracted": True, "fetched_at": now} for doi in marked],
             )
-            if record is not None:
-                marked += 1
-        return marked
+        return len(marked)
 
     async def oldest_retractions(
         self, session: AsyncSession, *, before: datetime, limit: int
@@ -391,8 +413,8 @@ class CredibilityStore:
 
         What `fetched_at` is for (`SourceRecord.fetched_at`): the oldest belief is the next one
         re-checked, so a flag's age is bounded by the pass's budget rather than by luck. A turn
-        never refreshes a flagged row — `candidate_ranking.rank` skips what the store already
-        excludes — so its `fetched_at` is when the flag was written or last confirmed.
+        never refreshes a flagged row (`upsert`), so its `fetched_at` is when the flag was written
+        or last confirmed.
 
         `before` leaves out what the caller has itself just written or confirmed. A flag with
         neither a DOI nor an OpenAlex id cannot be put to either source that sets one, and is not

@@ -18,7 +18,7 @@ import asyncio
 import tracemalloc
 import zlib
 from collections.abc import AsyncIterator, Callable, Iterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -27,7 +27,13 @@ from threading import Thread
 import pytest
 
 from eulen.accounts.pricing.vendors import Vendor
-from eulen.knowledge.external.boundary import RawResponse, extract
+from eulen.knowledge.external.boundary import (
+    Disposition,
+    RawResponse,
+    UnreadablePageError,
+    disposition,
+    extract,
+)
 from eulen.knowledge.external.fetch import (
     TRANSFER_CEILING_HEADROOM,
     AuthenticationWallError,
@@ -47,6 +53,7 @@ from eulen.knowledge.external.fetch import (
 from eulen.knowledge.external.firecrawl import ScrapedPage
 from eulen.knowledge.external.guard import PinnedUrl, SSRFRejectedError
 from eulen.knowledge.external.pacing import PacingDecision, PacingRefusal
+from eulen.knowledge.external.providers import ProviderError, ProviderRateLimitedError
 from eulen.knowledge.external.throttle import ThrottleDecision
 from tests.eulen.knowledge.external.inline_reader import InlineReader
 from tests.eulen.knowledge.external.pdf_fixtures import make_pdf, prose_page
@@ -155,7 +162,7 @@ class StubFirecrawl:
     def scrape_credit_bound(self) -> int:
         return 5
 
-    fails: bool = False
+    raises: Exception | None = None
     unanswered: int = 0
     """Attempts the client reports as sent and never answered, before it answers or fails."""
 
@@ -169,8 +176,8 @@ class StubFirecrawl:
         self.calls.append(url)
         for _ in range(self.unanswered):
             unconfirmed()
-        if self.fails:
-            raise ConnectionError("the hosted API went away")
+        if self.raises is not None:
+            raise self.raises
         return self.page
 
 
@@ -245,6 +252,8 @@ class StubPacer:
     allowed: bool = True
     reserved: list[dict[str, object]] = field(default_factory=list)
     refunded: list[tuple[str, int]] = field(default_factory=list)
+    failures: list[Exception] = field(default_factory=list)
+    """What was raised through the gate, which is all it can cool a vendor down for."""
 
     @asynccontextmanager
     async def reserve(
@@ -263,9 +272,13 @@ class StubPacer:
                 "credit_hold": credit_hold,
             }
         )
-        yield PacingDecision(
-            allowed=self.allowed, refusal=None if self.allowed else PacingRefusal.CONCURRENCY
-        )
+        try:
+            yield PacingDecision(
+                allowed=self.allowed, refusal=None if self.allowed else PacingRefusal.CONCURRENCY
+            )
+        except Exception as error:
+            self.failures.append(error)
+            raise
 
     async def refund(self, vendor: str, unused: int) -> None:
         self.refunded.append((vendor, unused))
@@ -346,9 +359,23 @@ async def test_a_scrape_that_returned_no_document_gives_back_its_whole_hold() ->
     assert pacer.refunded == [("firecrawl", 5)]
 
 
-async def test_a_scrape_that_raised_keeps_its_hold() -> None:
-    """A call the client abandoned may still have been billed, so its credits stay counted."""
-    firecrawl = StubFirecrawl(fails=True)
+async def test_a_failure_firecrawl_reported_passes_the_gate_and_gives_its_hold_back() -> None:
+    """The gate is what cools the vendor down, and Firecrawl bills no failure it reported."""
+    refused = ProviderRateLimitedError("firecrawl", status=429, retry_after="30")
+    pacer = StubPacer()
+    walk, _ = ladder(
+        answers=[response(CHALLENGE)], firecrawl=StubFirecrawl(raises=refused), pacer=pacer
+    )
+
+    await walk.fetch("https://example.org/p", meter=RecordingMeter())
+
+    assert pacer.failures == [refused]
+    assert pacer.refunded == [("firecrawl", 5)]
+
+
+async def test_a_scrape_that_raised_for_no_known_reason_keeps_its_hold() -> None:
+    """It may still have been billed, so its credits stay counted."""
+    firecrawl = StubFirecrawl(raises=ValueError("an answer the SDK could not read"))
     pacer = StubPacer()
     walk, _ = ladder(answers=[response(CHALLENGE)], firecrawl=firecrawl, pacer=pacer)
 
@@ -358,15 +385,15 @@ async def test_a_scrape_that_raised_keeps_its_hold() -> None:
     assert pacer.refunded == []
 
 
-@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("raises", [None, ProviderError("firecrawl", "ReadTimeout")])
 async def test_a_scrape_attempt_never_answered_is_recorded_at_its_bound_as_an_estimate(
-    fails: bool,
+    raises: Exception | None,
 ) -> None:
     """§32.110: Firecrawl may have finished it, and billed it, without the answer arriving.
     Recorded as Eulen's estimate whether the scrape then answers or fails, and its hold stays."""
     firecrawl = StubFirecrawl(
         page=ScrapedPage(url="https://example.org/p", html=ARTICLE, credits=1),
-        fails=fails,
+        raises=raises,
         unanswered=2,
     )
     pacer = StubPacer()
@@ -632,7 +659,7 @@ async def test_a_429_without_retry_after_still_penalises_the_host() -> None:
 
 @pytest.mark.parametrize(
     "firecrawl",
-    [StubFirecrawl(fails=True), StubFirecrawl(page=None)],
+    [StubFirecrawl(raises=ProviderError("firecrawl", "HTTP 503")), StubFirecrawl(page=None)],
     ids=["raises", "answers-nothing"],
 )
 async def test_a_hosted_api_that_fails_or_answers_nothing_passes_to_the_browser(
@@ -1521,9 +1548,18 @@ class _BombServer:
     body: bytes
     server: HTTPServer
 
-    @property
-    def port(self) -> int:
-        return int(self.server.server_port)
+
+@contextmanager
+def _served(handler: type[BaseHTTPRequestHandler]) -> Iterator[HTTPServer]:
+    server = HTTPServer(("127.0.0.1", 0), handler)
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
 
 
 @pytest.fixture
@@ -1548,25 +1584,18 @@ def bomb_server() -> Iterator[_BombServer]:
         def log_message(self, *args: object) -> None:
             return
 
-    server = HTTPServer(("127.0.0.1", 0), Bomb)
-    thread = Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
+    with _served(Bomb) as server:
         yield _BombServer(body=body, server=server)
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
 
 
-def _bomb_pinned(server: _BombServer) -> PinnedUrl:
+def _loopback(server: HTTPServer) -> PinnedUrl:
     """The loopback address as an already-validated pin: the guard refuses loopback by
     design, and this is about the transfer, not the admission."""
     return PinnedUrl(
-        url=f"http://127.0.0.1:{server.port}/",
+        url=f"http://127.0.0.1:{server.server_port}/",
         host="127.0.0.1",
         addresses=("127.0.0.1",),
-        port=server.port,
+        port=server.server_port,
         scheme="http",
     )
 
@@ -1596,7 +1625,7 @@ async def test_a_compression_bomb_is_bounded_at_the_transfer_not_by_the_read_loo
 
     tracemalloc.start()
     try:
-        response = await fetcher.fetch(_bomb_pinned(bomb_server))
+        response = await fetcher.fetch(_loopback(bomb_server.server))
         _, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
@@ -1626,11 +1655,46 @@ async def test_a_transfer_stopped_at_its_ceiling_keeps_what_it_read(
     )
     fetcher = ImpersonatingFetcher(policy, resolver=lambda host, port: ("127.0.0.1",))
 
-    response = await fetcher.fetch(_bomb_pinned(bomb_server))
+    response = await fetcher.fetch(_loopback(bomb_server.server))
 
     assert response.body
     assert len(response.body) <= policy.pdf_max_bytes
     assert response.rung == Rung.IMPERSONATE.value
+
+
+@pytest.mark.parametrize(
+    ("status", "media", "kind"),
+    [
+        (200, "video/mp4", Disposition.UNSUPPORTED),
+        (200, "application/pdf", Disposition.PDF),
+        (404, "text/html", Disposition.GONE),
+        (401, "text/html", Disposition.FAILED),
+        (200, "text/plain", Disposition.READABLE),
+    ],
+)
+async def test_a_file_too_large_to_transfer_is_what_its_origin_said_it_is(
+    status: int, media: str, kind: Disposition
+) -> None:
+    """Refused on its declared length, before any of it is read. A wall is still a wall, a film
+    is still no page, and a text is refused for its size rather than read as an empty page."""
+
+    class Oversized(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", media)
+            self.send_header("Content-Length", str(POLICY.pdf_max_bytes * 2))
+            self.end_headers()
+
+        def log_message(self, *args: object) -> None:
+            return
+
+    with _served(Oversized) as server:
+        response = await ImpersonatingFetcher(POLICY).fetch(_loopback(server))
+
+    assert (response.status, disposition(response)) == (status, kind)
+    if kind is Disposition.READABLE:
+        with pytest.raises(UnreadablePageError):
+            extract(response)
 
 
 async def test_the_transfer_carries_the_decoded_body_ceiling(

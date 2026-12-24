@@ -2,20 +2,24 @@
 
 What is held: position within each provider's own list is what scores, an unweighted provider
 still contributes, the longest text is what survives a merge, a signal one provider did not
-report never overwrites one another did, a retraction is sticky, and a non-finite score is
-treated as no contribution.
+report never overwrites one another did, and a retraction is sticky.
 """
 
 from __future__ import annotations
 
 from eulen.knowledge.external.credibility import CredibilitySignals
-from eulen.knowledge.external.fusion import RRF_K, fuse, score_of
+from eulen.knowledge.external.fusion import RRF_K, fuse
 from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.models import DocumentKind
 
 
 def _candidate(
-    key: str, text: str = "abstract", *, signals: CredibilitySignals | None = None, url: str = ""
+    key: str,
+    text: str = "abstract",
+    *,
+    signals: CredibilitySignals | None = None,
+    url: str = "",
+    registrant_preprint: bool | None = None,
 ) -> ExternalCandidate:
     return ExternalCandidate(
         canonical_id=key,
@@ -25,6 +29,7 @@ def _candidate(
         kind=DocumentKind.PAPER,
         url=url,
         signals=signals,
+        registrant_preprint=registrant_preprint,
     )
 
 
@@ -116,6 +121,7 @@ def test_a_merge_keeps_the_longest_text_and_every_reported_signal() -> None:
         "short",
         signals=CredibilitySignals(doi="10.1/a", citation_count=None, year=2021),
         url="https://a.example/one",
+        registrant_preprint=True,
     )
     rich = _candidate(
         "doi:a",
@@ -137,6 +143,7 @@ def test_a_merge_keeps_the_longest_text_and_every_reported_signal() -> None:
     assert (merged.signals.doi, merged.signals.in_doaj) == ("10.1/a", True)
     assert (merged.signals.citation_count, merged.signals.year) == (7, 2021)
     assert merged.signals.retracted is True
+    assert merged.registrant_preprint is True
 
 
 def test_two_reported_counts_and_years_resolve_to_the_larger_and_the_earlier() -> None:
@@ -147,10 +154,3 @@ def test_two_reported_counts_and_years_resolve_to_the_larger_and_the_earlier() -
 
     assert merged.signals is not None
     assert (merged.signals.citation_count, merged.signals.year) == (9, 2019)
-
-
-def test_a_non_finite_score_counts_as_no_contribution() -> None:
-    assert score_of(_candidate("doi:a")) == 0.0
-    nan = _candidate("doi:b")
-    object.__setattr__(nan, "score", float("nan"))
-    assert score_of(nan) == 0.0

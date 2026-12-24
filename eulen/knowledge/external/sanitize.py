@@ -587,6 +587,22 @@ def _normalise_characters(html: str) -> str:
     return _SURROGATE.sub("", html).replace("\x00", " ")
 
 
+_XML_DECLARATION: Final = re.compile(r"\A<\?xml[^>]*>")
+"""What an XHTML page may begin with. `lxml` refuses a decoded string that still names an
+encoding."""
+
+
+def parse(html: str) -> HtmlElement | None:
+    """`html` as a tree, or `None` where `lxml` finds no document in it."""
+    try:
+        return document_fromstring(
+            _normalise_characters(_XML_DECLARATION.sub("", html)),
+            parser=HTMLParser(huge_tree=True),
+        )
+    except Exception:
+        return None
+
+
 def _depth_of(tree: HtmlElement) -> int:
     """The deepest level under `tree`, walked iteratively.
 
@@ -710,11 +726,8 @@ def strip_hidden_elements(html: str) -> str:
     passing the raw bytes through on a parse failure would be a hole precisely where
     deliberately malformed markup is most likely.
     """
-    if not html.strip():
-        return ""
-    try:
-        tree = document_fromstring(_normalise_characters(html), parser=HTMLParser(huge_tree=True))
-    except Exception:
+    tree = parse(html)
+    if tree is None:
         return ""
 
     # Every node's Python object is held while the tree is worked on, and let go last first.
@@ -883,6 +896,16 @@ def strip_invisible_characters(text: str) -> str:
     return "".join(character for character in text if not _is_removable(character))
 
 
+def is_blank(text: str) -> bool:
+    """Whether a reader would see nothing in `text`: only spaces, characters
+    `strip_invisible_characters` removes, and the joiners and direction marks it keeps, which
+    shape the words around them and are nothing alone."""
+    return all(
+        character.isspace() or character in "\u061c\u200c\u200d\u200e\u200f"
+        for character in strip_invisible_characters(text)
+    )
+
+
 _PROTECTED_ORDER: Final = tuple(sorted(ORTHOGRAPHIC_CHARACTERS))
 _PROTECT_PATTERN: Final = re.compile("[" + "".join(_PROTECTED_ORDER) + "]")
 
@@ -930,6 +953,8 @@ __all__ = [
     "TINY_TEXT_PX",
     "UnreadableMarkupError",
     "hidden_by_style",
+    "is_blank",
+    "parse",
     "protect_orthography",
     "restore_orthography",
     "sanitize",

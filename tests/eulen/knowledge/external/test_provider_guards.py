@@ -18,11 +18,13 @@ import httpx2
 import pytest
 
 from eulen.knowledge.external import plans, query
-from eulen.knowledge.external.providers import AcademicProvider
+from eulen.knowledge.external.firecrawl import _year_field
+from eulen.knowledge.external.providers import AcademicProvider, parse_xml
 from eulen.knowledge.external.providers import core as core_module
 from eulen.knowledge.external.providers import crossref as crossref_module
 from eulen.knowledge.external.providers import doaj as doaj_module
 from eulen.knowledge.external.providers import openalex as openalex_module
+from eulen.knowledge.external.providers import pubmed as pubmed_module
 from eulen.knowledge.external.providers import semanticscholar as s2_module
 from eulen.knowledge.external.providers import springer as springer_module
 from eulen.knowledge.external.providers.arxiv import ArxivProvider
@@ -144,3 +146,13 @@ def test_a_record_that_cannot_be_grounded_or_identified_is_refused(
     name: str, record: object
 ) -> None:
     assert JSON_PARSERS[name](record, language="en") is None
+
+
+def test_a_date_that_does_not_open_with_a_year_has_none() -> None:
+    """A superscript is a digit to Python and a number to nothing."""
+    date = "\u00b2\u2070\u00b2\u2074-01-01"
+
+    assert _year_field({"createdDate": date}, "createdDate") is None
+    assert springer_module._year({"publicationDate": date}) is None
+    article = parse_xml("pubmed", f"<a><pub-date><year>{date[:4]}</year></pub-date></a>")
+    assert pubmed_module._year(article) is None

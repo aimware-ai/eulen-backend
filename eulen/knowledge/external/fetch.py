@@ -86,9 +86,10 @@ from enum import StrEnum
 from typing import Any, Final, Protocol
 from urllib.parse import urlsplit
 
-from curl_cffi import CurlError, CurlOpt
+from curl_cffi import CurlOpt
 from curl_cffi.const import CurlECode
-from curl_cffi.requests import AsyncSession
+from curl_cffi.requests import AsyncSession, Response
+from curl_cffi.requests.exceptions import RequestException
 
 from eulen.accounts.pricing.bounds import billed_minutes
 from eulen.accounts.pricing.vendors import Vendor
@@ -118,6 +119,7 @@ from eulen.knowledge.external.guard import (
 )
 from eulen.knowledge.external.pacing import ProviderPacer
 from eulen.knowledge.external.pdf import read_text_layer
+from eulen.knowledge.external.providers import ProviderError
 from eulen.knowledge.external.reader import MarkupReader, ReaderUnavailableError, ReadRefusedError
 from eulen.knowledge.external.throttle import HostThrottle
 
@@ -540,14 +542,11 @@ class ImpersonatingFetcher:
         )
         try:
             # The ceiling is enforced while the transfer runs, so the abort can surface on the
-            # way *into* the stream as well as during it — hence a handler around both. The
-            # values are named before it so that a body which aborted before any chunk arrived
-            # is still a response holding nothing, rather than an unbound name.
+            # way *into* the stream as well as during it — hence a handler around both.
             chunks: list[bytes] = []
             size = 0
             cap: int | None = None
-            status = 200
-            headers: dict[str, str] = {}
+            unread = False
             try:
                 async with session.stream(
                     "GET",
@@ -560,8 +559,7 @@ class ImpersonatingFetcher:
                     # internal address outside the guard entirely.
                     allow_redirects=False,
                 ) as response:
-                    headers = {str(name): str(value) for name, value in response.headers.items()}
-                    status = int(response.status_code)
+                    status, headers = _head(response)
                     cap = self._policy.pdf_max_bytes if _declares_pdf(headers) else None
                     # curl_cffi 0.17 types `stream()`'s response for the first time (0.16 gave
                     # `AsyncGenerator` three type arguments, so it read as `Any`), but leaves
@@ -581,14 +579,15 @@ class ImpersonatingFetcher:
                         size += len(chunk)
                         if size >= cap:
                             break
-            except CurlError as error:
-                if getattr(error, "code", None) != CurlECode.FILESIZE_EXCEEDED:
+            except RequestException as error:
+                if error.code != CurlECode.FILESIZE_EXCEEDED:
                     raise
-                # The decoded body reached the transfer's own ceiling — raised by libcurl, or
-                # by `curl-cffi` as `RequestException` when the ceiling was crossed before the
-                # headers were read. What was read before it is kept, for the same reason the
-                # loop's own cap keeps what it read; `debug` because an abort at the ceiling
-                # is not a failure.
+                # The decoded body reached the transfer's own ceiling, or the length its origin
+                # declared is past it and none of it was read. What was read is kept, for the
+                # same reason the loop's own cap keeps what it read; `debug` because an abort at
+                # the ceiling is not a failure.
+                status, headers = _head(error.response)
+                unread = not chunks
                 logger.debug(
                     "The decoded body reached the byte ceiling; the transfer was stopped",
                     extra={"fetch_url": pinned.url, "fetch_bytes": size},
@@ -616,13 +615,21 @@ class ImpersonatingFetcher:
         body = decode_body(
             raw[: self._policy.max_bytes], content_type=header_value(headers, "content-type")
         )
-        return RawResponse(
+        page = RawResponse(
             url=pinned.url,
             status=status,
             headers=headers,
             body=body,
             rung=Rung.IMPERSONATE.value,
         )
+        if unread and disposition(page) is Disposition.READABLE:
+            return replace(page, judgement=Judgement(refused="larger than the transfer ceiling"))
+        return page
+
+
+def _head(response: Response) -> tuple[int, dict[str, str]]:
+    headers = {str(name): str(value) for name, value in response.headers.items()}
+    return int(response.status_code), headers
 
 
 def _declares_pdf(headers: dict[str, str]) -> bool:
@@ -880,17 +887,21 @@ class FetchLadder:
         return replace(response, judgement=judged)
 
     async def _read_pdf(self, response: RawResponse) -> RawResponse:
-        """A PDF the cheap rung downloaded, read here (`pdf.read_text_layer`, §32.82).
+        """A PDF the cheap rung downloaded, read in a child process (`pdf.read_text_layer`,
+        §32.82).
 
         The bytes are dropped from the response either way: they exist for this decision. A
-        file that cannot be opened, or has no text, is left as the PDF it is, and the ladder
-        climbs to the parser that can OCR it.
+        file that cannot be opened, has no text or was refused by its reader is left as the PDF
+        it is, and the ladder climbs to the parser that can OCR it. Raises
+        `ReaderUnavailableError` as `_read` does.
         """
         if not response.payload or disposition(response) is not Disposition.PDF:
             return response
         stripped = replace(response, payload=b"")
         try:
-            layer = await asyncio.to_thread(read_text_layer, response.payload)
+            layer = await self._reader.run(read_text_layer, response.payload)
+        except ReaderUnavailableError:
+            raise
         except Exception:
             logger.warning("A PDF could not be read locally", exc_info=True)
             return stripped
@@ -1014,8 +1025,9 @@ class FetchLadder:
         credits). Skipped is `(None, 0)`, which is what a failed scrape already is, so the ladder
         climbs to the browser rung or settles for rung 1's response exactly as it would for a
         scrape that returned nothing. The scrape holds its worst case in credits before it runs
-        and gives back what the response says it did not use; a call that raised keeps the hold,
-        because a scrape the client abandoned may still have been billed.
+        and gives back what the response says it did not use, which is all of it for a failure
+        Firecrawl reported; a scrape the client abandoned may still have been billed, and keeps
+        its hold.
         """
         unconfirmed = 0
 
@@ -1024,55 +1036,55 @@ class FetchLadder:
             unconfirmed += 1
             meter.record(Vendor.FIRECRAWL, self.scrape_bound, estimated=True)
 
-        if self._pacer is None:
-            response, credits_used, _ = await self._scrape(pinned, record_unconfirmed)
-            return response, credits_used, False
         bound = self.scrape_bound
-        async with self._pacer.reserve(
-            FIRECRAWL,
-            timeout_seconds=self._policy.timeout_seconds,
-            background=background,
-            credit_hold=bound,
-        ) as decision:
-            if not decision.allowed:
-                logger.info(
-                    "The hosted scrape rung is at Eulen's own Firecrawl ceiling; skipped",
-                    extra={
-                        "fetch_rung": Rung.FIRECRAWL.value,
-                        "provider_refusal": (
-                            decision.refusal.value if decision.refusal is not None else ""
-                        ),
-                    },
-                )
-                return None, 0, True
-            response, credits_used, completed = await self._scrape(pinned, record_unconfirmed)
-        if completed and not unconfirmed:
+        try:
+            if self._pacer is None:
+                response, credits_used = await self._scrape(pinned, record_unconfirmed)
+                return response, credits_used, False
+            async with self._pacer.reserve(
+                FIRECRAWL,
+                timeout_seconds=self._policy.timeout_seconds,
+                background=background,
+                credit_hold=bound,
+            ) as decision:
+                if not decision.allowed:
+                    logger.info(
+                        "The hosted scrape rung is at Eulen's own Firecrawl ceiling; skipped",
+                        extra={
+                            "fetch_rung": Rung.FIRECRAWL.value,
+                            "provider_refusal": (
+                                decision.refusal.value if decision.refusal is not None else ""
+                            ),
+                        },
+                    )
+                    return None, 0, True
+                response, credits_used = await self._scrape(pinned, record_unconfirmed)
+        except Exception as error:
+            # Caught outside the gate, which cools the vendor down only for what passes it.
+            logger.warning(
+                "Hosted scrape rung failed",
+                exc_info=error,
+                extra={"fetch_rung": Rung.FIRECRAWL.value},
+            )
+            if self._pacer is None or not isinstance(error, ProviderError):
+                return None, 0, False
+            response, credits_used = None, 0
+        if not unconfirmed:
             # An unanswered attempt may have spent the vendor's credits too, so its hold stays.
             await self._pacer.refund(FIRECRAWL, bound - credits_used)
         return response, credits_used, False
 
     async def _scrape(
         self, pinned: PinnedUrl, unconfirmed: Callable[[], None]
-    ) -> tuple[RawResponse | None, int, bool]:
-        """One rung-2 scrape: its response, the credits it billed, and whether it *completed* —
-        answered, with a document or with the statement that there was none — as opposed to
-        raising, which leaves the credits it may have cost unknown. `unconfirmed` is told of
-        each attempt that may have been billed without an answer (`FirecrawlClient.scrape`)."""
-        try:
-            page = await self._firecrawl.scrape(
-                pinned.url, track_changes=True, unconfirmed=unconfirmed
-            )
-        except Exception as error:
-            logger.warning(
-                "Hosted scrape rung failed",
-                exc_info=error,
-                extra={"fetch_rung": Rung.FIRECRAWL.value},
-            )
-            return None, 0, False
+    ) -> tuple[RawResponse | None, int]:
+        """One rung-2 scrape: its response, or `None` where there is no usable HTML, and the
+        credits it billed. `unconfirmed` is told of each attempt that may have been billed
+        without an answer. Raises where Firecrawl failed (`FirecrawlClient.scrape`)."""
+        page = await self._firecrawl.scrape(pinned.url, track_changes=True, unconfirmed=unconfirmed)
         if page is None:
-            return None, 0, True
+            return None, 0
         if not page.html:
-            return None, page.credits, True
+            return None, page.credits
         if page.landed_url and not _is_admissible(page.landed_url):
             # The vendor followed a redirect to somewhere Eulen would not have fetched. It
             # was billed, and nothing it returned is used.
@@ -1080,7 +1092,7 @@ class FetchLadder:
                 "The hosted scrape landed on an address Eulen will not read; discarded",
                 extra={"fetch_rung": Rung.FIRECRAWL.value, "fetch_url": pinned.url},
             )
-            return None, page.credits, True
+            return None, page.credits
         return (
             RawResponse(
                 url=page.url,
@@ -1091,7 +1103,6 @@ class FetchLadder:
                 change_status=page.change_status,
             ),
             page.credits,
-            True,
         )
 
 

@@ -222,7 +222,7 @@ def _year(item: dict[str, Any]) -> int | None:
     """The publication year, from Springer's ISO date string."""
     for name in ("publicationDate", "onlineDate", "coverDate"):
         value = item.get(name)
-        if isinstance(value, str) and len(value) >= 4 and value[:4].isdigit():
+        if isinstance(value, str) and len(value) >= 4 and value[:4].isdecimal():
             return int(value[:4])
     return None
 

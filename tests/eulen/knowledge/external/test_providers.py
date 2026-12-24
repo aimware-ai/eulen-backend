@@ -474,10 +474,10 @@ async def test_the_sweep_walks_by_cursor_and_stops_when_it_repeats() -> None:
 async def test_error_statuses_are_typed_by_what_they_mean() -> None:
     """**§32.73's classification, at the single place every provider call passes through.**
 
-    A `429` is an instruction, a rejected credential is a configuration fault, and anything
-    else is an ordinary failure. `pacing.ProviderPacer` treats the first two as signals and
-    only counts the third towards a threshold, so collapsing them into one `ProviderError`
-    here would silently undo that — which is exactly what used to happen.
+    A `429` is an instruction, a refused credential or balance is a configuration fault, and
+    anything else is an ordinary failure. `pacing.ProviderPacer` treats the first two as signals
+    and only counts the third towards a threshold, so collapsing them into one `ProviderError`
+    here would silently undo that.
     """
 
     def handler(request: httpx2.Request) -> httpx2.Response:
@@ -499,6 +499,7 @@ async def test_error_statuses_are_typed_by_what_they_mean() -> None:
     # `raise_for_status`): it must stay a slow-down and never become a rejection.
     assert isinstance(await ask(406), ProviderRateLimitedError)
     assert isinstance(await ask(401), ProviderRejectedError)
+    assert isinstance(await ask(402), ProviderRejectedError)
     assert isinstance(await ask(403), ProviderRejectedError)
     assert isinstance(await ask(503), ProviderError)
     assert not isinstance(await ask(503), ProviderRateLimitedError)
@@ -624,7 +625,7 @@ async def test_crossref_is_available_without_a_contact_address() -> None:
 PMC_XML = """<?xml version="1.0"?>
 <pmc-articleset><article>
   <front><article-meta>
-    <article-id pub-id-type="pmc">PMC123456</article-id>
+    <article-id pub-id-type="pmcid">PMC123456</article-id>
     <article-id pub-id-type="pmid">29456894</article-id>
     <article-id pub-id-type="doi">10.7717/peerj.4375</article-id>
     <title-group><article-title>Photosynthesis in
@@ -659,7 +660,8 @@ async def test_pubmed_reads_identifiers_and_inline_markup() -> None:
     assert "Arabidopsis" in candidates[0].title
     assert "thylakoid" in candidates[0].text
     assert candidates[0].signals is not None
-    assert candidates[0].signals.external_ids["pmcid"] == "PMC123456"
+    assert candidates[0].signals.external_ids["pmcid"] == "123456"
+    assert candidates[0].url == "https://www.ncbi.nlm.nih.gov/pmc/articles/PMC123456/"
 
 
 async def test_the_open_access_filter_is_applied_in_the_query() -> None:
@@ -798,6 +800,23 @@ async def test_arxiv_strips_the_version_suffix_and_unwraps_column_breaks() -> No
     assert candidates[0].signals is not None
     assert candidates[0].signals.external_ids["arxiv"] == "1706.03762"
     assert candidates[0].signals.year == 2017
+
+
+async def test_an_old_arxiv_deposit_keeps_its_archives_name() -> None:
+    """Every archive numbered its own papers until April 2007, so the number alone names a
+    different paper in each, and an address that leaves the archive out leads nowhere."""
+    entry = ARXIV_ATOM.replace("1706.03762v7", "hep-th/9901001v2").replace(
+        "<arxiv:doi>10.5555/attention</arxiv:doi>", ""
+    )
+    provider = ArxivProvider(client(text_response(entry)))
+
+    (found,) = await provider.search(
+        plan("attention"), policy=one_rung(provider), language="en", limit=5, timeout=1.0
+    )
+
+    assert found.external_ids == {"arxiv": "hep-th/9901001"}
+    assert found.canonical_id == "doi:10.48550/arxiv.hep-th/9901001"
+    assert found.url == "https://arxiv.org/abs/hep-th/9901001"
 
 
 async def test_arxiv_needs_no_key() -> None:

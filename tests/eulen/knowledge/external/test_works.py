@@ -232,6 +232,12 @@ async def test_a_page_with_no_doi_is_described_by_its_own_tags() -> None:
     assert (work.published_on, work.url) == ("2024-03-02", "https://plants.example.org/light")
 
 
+async def test_an_xhtml_page_is_read_like_any_other() -> None:
+    find, _ = finder(ladder=Ladder(page(f'<?xml version="1.0" encoding="utf-8"?>\n{PAGE}')))
+
+    assert (await find.find("https://plants.example.org/light")).title == "Photosynthesis"
+
+
 async def test_a_page_that_declares_a_doi_is_answered_by_the_registrant() -> None:
     body = PAGE.replace("</head>", '<meta name="citation_doi" content="10.1000/abc"></head>')
     find, _ = finder(crossref(ARTICLE), ladder=Ladder(page(body)))
@@ -244,6 +250,7 @@ async def test_a_page_keeps_what_it_says_where_its_doi_is_not_registered() -> No
         "</head>",
         '<meta name="citation_doi" content="10.1000/none">'
         '<meta name="citation_title" content="Light">'
+        '<meta name="citation_author" content="Nasser, Omar">'
         '<meta name="citation_journal_title" content="Leaves">'
         '<meta name="citation_firstpage" content="4"><meta name="citation_lastpage" content="9">'
         "</head>",
@@ -258,6 +265,7 @@ async def test_a_page_keeps_what_it_says_where_its_doi_is_not_registered() -> No
         "4-9",
         "10.1000/none",
     )
+    assert work.authors == (Name("Omar", "Nasser"),)
 
 
 @pytest.mark.parametrize(
@@ -266,6 +274,7 @@ async def test_a_page_keeps_what_it_says_where_its_doi_is_not_registered() -> No
         Ladder(AuthenticationWallError("locked")),
         Ladder(page(judgement=Judgement(refused="too large"))),
         Ladder(page("<html><body><p>Nothing</p></body></html>")),
+        Ladder(page("")),
     ],
 )
 async def test_a_page_that_cannot_be_read_says_so(ladder: Ladder) -> None:

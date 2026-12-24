@@ -14,7 +14,9 @@ makes it the injection surface §21.3 says every prior document missed.
 
 from __future__ import annotations
 
+import textwrap
 from dataclasses import replace
+from itertools import pairwise
 
 import pytest
 
@@ -33,7 +35,6 @@ from eulen.knowledge.external.boundary import (
     chunk_text,
     disposition,
     extract,
-    extract_all,
     largest_chunk_characters,
 )
 from eulen.knowledge.text import contains, word_boundaries, word_boundary
@@ -93,7 +94,6 @@ def test_a_cloudflare_interstitial_yields_no_document_at_all() -> None:
         (429, {}),
         (503, {}),
         (200, {"CF-Mitigated": "challenge"}),
-        (200, {"x-datadome": "protected"}),
         (451, {}),
     ],
 )
@@ -154,16 +154,52 @@ def test_an_arabic_interstitial_is_detected_too() -> None:
 def test_a_paper_about_bot_detection_is_not_mistaken_for_one() -> None:
     """The phrase tier's false positive, and the bound that prevents it.
 
-    Ordinary prose contains these words: an article *about* CAPTCHAs says "captcha". Without
+    Ordinary prose contains these phrases: a paper *about* challenge pages quotes them. Without
     the length ceiling this tier would discard precisely the security literature a student
     might ask about — a gate tuned until nothing passes is a gate tested in one direction.
     """
-    body = "This paper surveys captcha design and bot detection in modern web systems. " * 60
+    body = "This paper surveys pages that say Verify you are human to their visitors. " * 60
 
     document = extract(response(page(body, title="A Survey of Bot Detection")))
 
     assert document is not None
-    assert "captcha" in document.text.lower()
+    assert "verify you are human" in document.text.lower()
+
+
+@pytest.mark.parametrize(
+    ("headers", "line"),
+    [
+        ({"X-Iinfo": "14-28731-28734 NNNN CT(0 0 0) RT(1 0) q(0 0 0 -1) r(0 0) U12"}, ""),
+        ({"X-DataDome": "protected"}, ""),
+        (
+            {},
+            "This site is protected by reCAPTCHA and the Google Privacy Policy and Terms of "
+            "Service apply.",
+        ),
+        ({}, "Bot detection on social networks: a survey of 120 studies."),
+    ],
+    ids=["imperva", "datadome", "recaptcha-notice", "abstract"],
+)
+def test_a_short_page_near_a_bot_vendor_is_still_a_page(headers: dict[str, str], line: str) -> None:
+    """A site's protection says nothing about whether this answer is a challenge."""
+    html = page(f"<article><p>{ARTICLE_BODY * 20}</p></article><p>{line}</p>")
+    assert len(antibot.readable_text(html)) < antibot.PHRASE_TEXT_CEILING
+
+    assert extract(response(html, headers=headers)) is not None
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "To continue, please complete the CAPTCHA below.",
+        "Request unsuccessful. Incapsula incident ID: 877000180157383-265310713",
+    ],
+)
+def test_a_page_that_asks_its_visitor_to_prove_themselves_is_a_challenge(said: str) -> None:
+    with pytest.raises(BlockedContentError) as raised:
+        extract(response(page(f"<p>{said}</p>")))
+
+    assert raised.value.verdict.tier is BlockTier.PHRASE
 
 
 def test_a_404_is_empty_rather_than_blocked() -> None:
@@ -357,6 +393,17 @@ def test_a_page_with_almost_no_text_is_empty_rather_than_an_error() -> None:
     """The origin answered and had nothing usable, which is `empty` — distinct from the
     same shortfall on a *large* response, which is a block."""
     assert extract(response("<html><body><p>Hi.</p></body></html>")) is None
+
+
+def test_an_xml_declaration_does_not_cost_the_page() -> None:
+    """How an XHTML page begins. The parser refuses a decoded string that names an encoding."""
+    html = page(f"<article><p>{ARTICLE_BODY * 10}</p></article>")
+
+    plain = extract(response(html))
+    declared = extract(response(f'<?xml version="1.0" encoding="utf-8"?>\n{html}'))
+
+    assert plain is not None
+    assert declared == plain
 
 
 def test_the_title_falls_back_to_the_url_rather_than_to_a_placeholder() -> None:
@@ -575,6 +622,49 @@ def test_paragraph_boundaries_are_preferred_to_a_fixed_window() -> None:
     assert chunks == ("First paragraph.\n\nSecond paragraph.\n\nThird paragraph.",)
 
 
+@pytest.mark.parametrize(
+    ("around", "between"),
+    [
+        ("<p>{}</p>", "</p><p>"),
+        ("<ul><li>{}</li></ul>", "</li><li>"),
+        ("<table><tr><td>{}</td></tr></table>", "</td></tr><tr><td>"),
+    ],
+)
+def test_a_page_is_cut_where_its_paragraphs_items_and_rows_end(around: str, between: str) -> None:
+    """One newline is all the extractor leaves between them, and no blank line anywhere."""
+    written = [f"Part {number}: {ARTICLE_BODY * 3}".strip() for number in range(20)]
+    markup = around.format(between.join(written))
+
+    document = extract(response(f"<html><body><article>{markup}</article></body></html>"))
+
+    assert document is not None
+    assert len(document.chunks) > 2
+    assert [line.strip("-| ") for chunk in document.chunks for line in chunk.split("\n")] == written
+
+
+def test_hard_wrapped_text_repeats_the_line_it_was_cut_at() -> None:
+    """There a newline falls inside a sentence, which has to be whole in one chunk to be quoted."""
+    for words in range(700, 760):
+        lines = textwrap.wrap(" ".join(f"word{number:04d}" for number in range(words)), 76)
+
+        chunks = [chunk.split() for chunk in chunk_text("\n".join(lines))]
+
+        assert all(len(set(chunk)) == len(chunk) for chunk in chunks)
+        printed = [" ".join(chunk) for chunk in chunks]
+        for line, following in pairwise(lines):
+            assert any(f"{line} {following}" in chunk for chunk in printed)
+
+
+def test_a_long_paragraph_is_never_printed_twice() -> None:
+    """The window that reaches its end is the last: another one would only repeat it, as a chunk
+    of its own or folded back into the one it repeats."""
+    for words in range(234, 700):
+        chunks = chunk_text(" ".join(f"w{number:04d}" for number in range(words)))
+
+        assert not chunks[-2].endswith(chunks[-1])
+        assert all(len(set(chunk.split())) == len(chunk.split()) for chunk in chunks)
+
+
 def test_empty_text_chunks_to_nothing() -> None:
     assert chunk_text("   ") == ()
 
@@ -596,24 +686,6 @@ def test_the_fold_reaches_the_ceiling_and_never_passes_it() -> None:
 
     assert [len(chunk) for chunk in exact] == [largest_chunk_characters()]
     assert all(len(chunk) <= largest_chunk_characters() for chunk in roomy)
-
-
-# --------------------------------------------------------------------- batch extract ---
-
-
-def test_one_blocked_page_does_not_cost_the_batch() -> None:
-    """§10.1.1's tolerance for a missing source, one level down: three usable results out of
-    five is three usable results, and refusing them because a fourth was behind a challenge
-    would let any origin veto a turn by serving one."""
-    documents = extract_all(
-        [
-            response(page(ARTICLE_BODY * 40)),
-            response(CLOUDFLARE_INTERSTITIAL),
-            response(page(ARTICLE_BODY * 40, title="Second")),
-        ]
-    )
-
-    assert len(documents) == 2
 
 
 # ------------------------------------------------------------------- content hashing ---
@@ -875,6 +947,7 @@ def test_a_pdf_is_recognised_by_its_bytes_whatever_it_was_called(headers: dict[s
         "application/octet-stream",
         "application/msword",
         "video/mp4",
+        "text/html, application/json",
     ],
 )
 def test_a_body_that_is_not_markup_or_text_is_unsupported(media: str) -> None:
@@ -893,6 +966,7 @@ def test_a_body_that_is_not_markup_or_text_is_unsupported(media: str) -> None:
         {"Content-Type": "TEXT/HTML"},
         {"Content-Type": "application/xhtml+xml"},
         {"Content-Type": "text/plain"},
+        {"Content-Type": "text/html, text/html; charset=utf-8"},
     ],
 )
 def test_markup_and_plain_text_are_readable(headers: dict[str, str]) -> None:
@@ -1088,6 +1162,14 @@ def test_the_arabic_format_characters_that_are_drawn_survive_the_stripper() -> N
     drawn = "\u0600\u0601\u0602\u0603\u0604\u0605\u06dd\u070f\u08e2\u061c"
 
     assert sanitize.strip_invisible_characters(f"x{drawn}y") == f"x{drawn}y"
+
+
+def test_text_is_blank_where_a_reader_would_see_nothing() -> None:
+    """A joiner or a direction mark is kept among words, and is nothing without them."""
+    for nothing in ("", " \n", "\u200b\u2060", "\u200f", "\u061c\u200c \u200d\u200e", "\u3164"):
+        assert sanitize.is_blank(nothing), ascii(nothing)
+    for something in ("a", ".", "\u200f\u0645", "\u06dd", "\N{SPARKLES}"):
+        assert not sanitize.is_blank(something), ascii(something)
 
 
 # ------------------------------------------------------------------------ titles ---

@@ -37,6 +37,11 @@ dependencies = [
     # already what Starlette's own test client is built against, so the application and
     # the suite exercise one HTTP stack rather than two.
     "httpx2>=2.12",
+    # Host names (§21.4). A fetched address is checked and connected to under the name a
+    # browser would look up (IDNA 2008, UTS 46), which the standard library's 2003 codec does
+    # not give. Already installed by `httpx2`; declared because the import is direct. Licence:
+    # BSD-3-Clause.
+    "idna>=3.10",
     # JWT verification (§5.2, §27). `pyjwt` is the `python-jose`-class library §27
     # specifies; `[crypto]` pulls `cryptography`, which is what verifies the RS256/ES256
     # signatures a JWKS endpoint publishes. Licence: MIT (§28's standing check).

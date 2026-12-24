@@ -12,6 +12,7 @@ from eulen.knowledge.external.query import (
     MAX_QUERY_CHARACTERS,
     Rung,
     build,
+    fold,
     phrases,
     render,
 )
@@ -22,6 +23,30 @@ def test_a_repeated_phrase_is_kept_once_and_a_leading_number_starts_none() -> No
 
     assert found.count("loop henle") == 1
     assert not any(phrase.startswith("2021") for phrase in found)
+
+
+@pytest.mark.parametrize(
+    ("question", "searched"),
+    [
+        (
+            "What causes tremor in Parkinson\u2019s disease?",
+            ("causes tremor", "Parkinson's disease", "causes", "tremor", "Parkinson's", "disease"),
+        ),
+        ("Why doesn't ice sink in water?", ("ice sink", "ice", "sink", "water")),
+        ("What's 'osmosis' in the cells' walls?", ("cells walls", "osmosis", "cells", "walls")),
+        ("I've read the Qur'an", ("read", "Qur'an")),
+    ],
+)
+def test_an_apostrophe_never_leaves_a_lone_letter_behind(
+    question: str, searched: tuple[str, ...]
+) -> None:
+    plan = build(question, language="en")
+
+    assert plan.phrases + plan.terms == searched
+
+
+def test_a_possessive_is_the_same_word_where_eulen_compares_two() -> None:
+    assert fold("Ohm\u2019s law") == fold("Ohm law")
 
 
 @pytest.mark.parametrize(

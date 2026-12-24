@@ -9,6 +9,7 @@ module keeps `pypdf`'s only where the two agree on the words.
 from __future__ import annotations
 
 import threading
+import time
 
 import pytest
 
@@ -75,6 +76,17 @@ def test_a_file_that_cannot_be_opened_is_none_whatever_is_wrong_with_it() -> Non
     )  # truncated: no cross-reference table
     assert pdf.read_text_layer(b"%PDF-1.4 this is not a pdf") is None
     assert pdf.read_text_layer(b"") is None
+
+
+def test_a_page_that_cannot_be_loaded_does_not_cost_the_document() -> None:
+    """The page tree promises a seventh page the file does not hold."""
+    data = make_pdf([prose_page() for _ in range(6)]).replace(b"/Count 6", b"/Count 7")
+
+    layer = pdf.read_text_layer(data)
+
+    assert layer is not None
+    assert layer.complete
+    assert (layer.pages, layer.examined, layer.vouched) == (7, 7, 6)
 
 
 def test_the_character_bound_stops_reading_and_says_so() -> None:
@@ -154,6 +166,56 @@ def test_arabic_with_no_second_reader_is_not_vouched_for(monkeypatch: pytest.Mon
     assert layer.vouched == 0
 
 
+def arabic(text: str) -> str:
+    """The text with its digits as Arabic ones, so a case can be read in the source."""
+    return text.translate({ord("0") + digit: 0x0660 + digit for digit in range(10)})
+
+
+def test_a_year_in_arabic_digits_is_the_year_the_page_prints(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`pypdf` writes it back to front, and every word around it still agrees."""
+    year = arabic("2005")
+    lines = [*LOGICAL, f"صدر القرار في عام {year}"]
+    patch_readers(
+        monkeypatch,
+        [visual(line) for line in lines],
+        "\n".join(lines).replace(year, year[::-1]),
+    )
+
+    layer = pdf.read_text_layer(b"%PDF-")
+
+    assert layer is not None
+    assert year in layer.text
+    assert year[::-1] not in layer.text
+
+
+@pytest.mark.parametrize(
+    ("read", "printed", "kept"),
+    [
+        ("8491", "1948", "1948"),
+        ("41.3 432,1 5002/9/61 03:01",) + ("3.14 1,234 16/9/2005 10:30",) * 2,
+        ("21 8491 12", "1948 12 21", "12 1948 21"),  # a number and its reverse, both printed
+        ("12 1948 21", "1948 12 21", "12 1948 21"),  # already the right way round
+        ("8491 753", "1948", "1948 753"),  # a number the other reader does not have
+        ("no numbers", "none", "no numbers"),
+    ],
+)
+def test_arabic_numbers_are_kept_the_way_round_the_page_has_them(
+    read: str, printed: str, kept: str
+) -> None:
+    assert pdf._numbers_as_printed(arabic(read), arabic(printed)) == arabic(kept)
+
+
+def test_a_number_in_western_digits_is_never_turned_round() -> None:
+    """`pypdf` reads those from left to right, whatever they touch."""
+    western = "عام 1665، ثم 12 و21 وعام "
+
+    read = pdf._numbers_as_printed(western + arabic("8491"), western + arabic("1948"))
+
+    assert read == western + arabic("1948")
+
+
 def test_agreement_is_the_share_of_one_readers_words_the_other_has() -> None:
     assert pdf._agreement("a b c d", "d c b a") == 0.0  # one-letter tokens are not words
     assert pdf._agreement("كتاب جميل كتاب", "جميل كتاب") == pytest.approx(2 / 3)
@@ -182,6 +244,35 @@ def test_a_line_ending_in_a_hyphen_is_rejoined_and_a_short_sentence_end_breaks_a
         "The next paragraph starts here and runs across a full line of text here. "
         "And continues onto a second full line of the same width as the first."
     )
+
+
+def test_a_word_the_page_breaks_at_a_line_end_is_read_whole() -> None:
+    data = make_pdf(
+        [
+            [
+                "The chloroplast is the organelle in which photo-",
+                "synthesis takes place in plants and in algae of many kinds.",
+            ]
+        ]
+    )
+
+    layer = pdf.read_text_layer(data)
+
+    assert layer is not None
+    assert layer.text == (
+        "The chloroplast is the organelle in which photosynthesis takes place in plants and "
+        "in algae of many kinds."
+    )
+
+
+def test_a_page_of_a_hundred_thousand_lines_is_joined_within_a_second() -> None:
+    page = "\n".join(["a line of a page nobody typeset"] * 100_000)
+
+    started = time.thread_time()
+    joined = pdf._paragraphs(page)
+
+    assert time.thread_time() - started < 1.0
+    assert joined == page.replace("\n", " ")
 
 
 def test_ligatures_and_presentation_forms_are_folded_so_they_can_be_searched_and_quoted() -> None:

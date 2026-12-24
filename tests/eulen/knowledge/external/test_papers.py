@@ -21,14 +21,18 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.knowledge.external.credibility import CredibilityStore
+from eulen.knowledge.external import candidate_ranking
+from eulen.knowledge.external.credibility import CredibilitySignals, CredibilityStore
 from eulen.knowledge.external.firecrawl import (
     PaperMetadata,
     PaperPassage,
@@ -36,9 +40,12 @@ from eulen.knowledge.external.firecrawl import (
     PaperSearchHit,
 )
 from eulen.knowledge.external.language import LanguageResolver
+from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.models import SourceRecord
+from eulen.knowledge.external.pacing import POLICIES, PacingDecision, ProviderPolicy
 from eulen.knowledge.external.papers import ABSTRACT_DISCLOSURE, MAX_PAPERS_READ, PaperPassageSource
-from eulen.knowledge.models import CapabilityState, NotCheckedReason
+from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
+from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import NoReranker
 from eulen.knowledge.sources import PREPRINT_NOTE, SourceKind, SourceRequest
 from tests.eulen.knowledge.external.conftest import RecordingCredits, unpaced
@@ -95,10 +102,11 @@ def rung(
     database: object = None,
     candidate_limit: int = 20,
     ledger: RecordingCredits | None = None,
+    pacer: object = None,
 ) -> PaperPassageSource:
     return PaperPassageSource(
         firecrawl=firecrawl,  # type: ignore[arg-type]
-        pacer=unpaced(),
+        pacer=pacer or unpaced(),  # type: ignore[arg-type]
         database=database,  # type: ignore[arg-type]
         metering=(ledger or RecordingCredits()).as_service(),
         reranker=NoReranker(),
@@ -257,11 +265,6 @@ class _AlwaysRefusesPacer:
     """
 
     def reserve(self, vendor: str, *, timeout_seconds: float, background: bool = False) -> object:
-        from collections.abc import AsyncIterator
-        from contextlib import asynccontextmanager
-
-        from eulen.knowledge.external.pacing import PacingDecision
-
         @asynccontextmanager
         async def _refused() -> AsyncIterator[PacingDecision]:
             yield PacingDecision(allowed=False)
@@ -312,16 +315,19 @@ async def test_a_preprint_found_by_the_paper_index_is_an_abstract_that_says_it_i
     session: AsyncSession, database: object
 ) -> None:
     """Both labels survive: that this is an abstract and not a body passage (§10.8), and that the
-    paper is a preprint server's deposit and has not been peer reviewed (§22.4)."""
+    paper is a preprint server's deposit and has not been peer reviewed (§22.4), which is as true
+    of a passage from inside it."""
     firecrawl = StubFirecrawl(
         hits=(hit("p1", doi="10.48550/arxiv.2403.00001", abstract=ABSTRACT),),
-        reads={"p1": read(passages=())},
+        reads={"p1": read(passages=(passage("p1"),))},
     )
 
     outcome = await rung(firecrawl, database=database).search(request())
 
-    assert outcome.passages
-    assert all(p.disclosure == f"{ABSTRACT_DISCLOSURE} ({PREPRINT_NOTE})" for p in outcome.passages)
+    assert {p.text: p.disclosure for p in outcome.passages} == {
+        ABSTRACT: f"{ABSTRACT_DISCLOSURE} ({PREPRINT_NOTE})",
+        PASSAGE_TEXT: f"{SourceKind.PAPER_PASSAGES.disclosure} ({PREPRINT_NOTE})",
+    }
 
 
 async def test_hits_with_nothing_quotable_and_no_passages_is_empty() -> None:
@@ -490,6 +496,151 @@ async def test_a_retracted_doi_found_by_firecrawl_cannot_ground_an_answer(
     assert outcome.passages == ()
 
 
+class _FlagStore(CredibilityStore):
+    """The retraction flags of `source_records`, without the database."""
+
+    def __init__(self, *flagged: str) -> None:
+        self._flagged = set(flagged)
+
+    async def load(self, session: AsyncSession, keys: Sequence[str]) -> dict[str, SourceRecord]:
+        return {key: SourceRecord(retracted=True) for key in keys if key in self._flagged}
+
+    async def upsert(
+        self, session: AsyncSession, signals: CredibilitySignals, *, now: datetime
+    ) -> None:
+        if signals.retracted:
+            self._flagged.update(signals.keys)
+
+
+@pytest.fixture
+def grounded(monkeypatch: pytest.MonkeyPatch) -> list[ExternalCandidate]:
+    """The candidates that got as far as the corpus."""
+    written: list[ExternalCandidate] = []
+
+    async def record(_: object, candidates: Sequence[ExternalCandidate], **__: object) -> tuple[()]:
+        written.extend(candidates)
+        return ()
+
+    monkeypatch.setattr(candidate_ranking, "materialise_all", record)
+    return written
+
+
+class _Registrants:
+    """A registrant lookup that takes all the time it is given and calls every DOI a preprint."""
+
+    async def resolve(self, ids: Sequence[str], *, timeout: float = 1.5) -> dict[str, bool]:
+        await asyncio.sleep(timeout)
+        return {identity: True for identity in ids if identity.startswith("doi:")}
+
+
+async def test_a_slow_registrant_costs_a_label_and_never_the_papers(
+    grounded: list[ExternalCandidate],
+) -> None:
+    """And what it says of a paper is said of a passage read from inside it too (§22.4)."""
+    source = rung(
+        StubFirecrawl(
+            hits=(hit("p1", doi="10.5281/zenodo.1"),),
+            reads={"p1": read(passages=(passage("p1"),))},
+        ),
+        database=SimpleNamespace(session=nullcontext),
+    )
+    source._store = _FlagStore()
+    source._preprints = _Registrants()  # type: ignore[assignment]
+
+    await source.search(request(deadline_seconds=0.4))
+
+    assert {found.text: found.registrant_preprint for found in grounded} == {
+        ABSTRACT: True,
+        PASSAGE_TEXT: True,
+    }
+
+
+def test_a_non_finite_score_counts_as_no_relevance() -> None:
+    def scored(score: float) -> Passage:
+        return Passage(
+            chunk_id=uuid.uuid4(),
+            document_id=uuid.uuid4(),
+            document_title="A paper",
+            text=ABSTRACT,
+            disclosure="",
+            score=score,
+        )
+
+    assert [candidate_ranking._relevance(scored(score)) for score in (0.4, -1.0, float("nan"))] == [
+        0.4,
+        0.0,
+        0.0,
+    ]
+
+
+@pytest.mark.parametrize(
+    ("external_ids", "flagged_as"),
+    [
+        ({"pmid": "31072562"}, "pmid:31072562"),
+        ({"pmcid": "6511453"}, "pmcid:6511453"),
+        ({"arxiv": "2105.05233"}, "doi:10.48550/arxiv.2105.05233"),
+    ],
+)
+async def test_a_retracted_paper_the_index_names_without_a_doi_cannot_ground_an_answer(
+    grounded: list[ExternalCandidate], external_ids: dict[str, str], flagged_as: str
+) -> None:
+    """A third of what the index returns carries no DOI (`eval/launch/exa_vs_firecrawl.json`),
+    and the flag was filed by a provider that named the paper its own way."""
+    source = rung(
+        StubFirecrawl(
+            hits=(hit("fc-77", title="Retracted", external_ids=external_ids), hit("fc-78"))
+        ),
+        database=SimpleNamespace(session=nullcontext),
+    )
+    source._store = _FlagStore(flagged_as)
+
+    await source.search(request())
+
+    assert [found.title for found in grounded] == ["A paper"]
+
+
+async def test_a_flag_reported_in_this_turn_covers_the_papers_other_name(
+    grounded: list[ExternalCandidate],
+) -> None:
+    """One provider reports the retraction, and another returns the paper without it."""
+
+    def found(title: str, signals: CredibilitySignals) -> ExternalCandidate:
+        return ExternalCandidate(
+            canonical_id=signals.key or title,
+            title=title,
+            text=ABSTRACT,
+            kind=DocumentKind.PAPER,
+            language="en",
+            signals=signals,
+        )
+
+    await candidate_ranking.rank(
+        database=SimpleNamespace(session=nullcontext),  # type: ignore[arg-type]
+        store=_FlagStore(),
+        reranker=NoReranker(),
+        resolver=LanguageResolver(arabic_ratio=0.25),
+        candidates=[
+            found("By its PMID", CredibilitySignals(external_ids={"pmid": "20137807"})),
+            found("Another", CredibilitySignals(external_ids={"pmid": "31072562"})),
+            found(
+                "By its DOI",
+                CredibilitySignals(
+                    doi="10.1016/s0140-6736(97)11096-0",
+                    external_ids={"pmid": "20137807"},
+                    retracted=True,
+                ),
+            ),
+        ],
+        query="a question",
+        wanted=8,
+        disclosure="",
+        english_configuration="english",
+        arabic_configuration="arabic",
+    )
+
+    assert [found.title for found in grounded] == ["Another"]
+
+
 async def test_a_firecrawl_doi_is_written_to_source_records(
     session: AsyncSession, database: object
 ) -> None:
@@ -517,17 +668,105 @@ class _SlowFirecrawl(StubFirecrawl):
         return self.hits
 
 
-async def test_discovery_that_outlasts_the_rung_is_an_error_not_an_empty() -> None:
-    outcome = await rung(_SlowFirecrawl(hits=(hit("p1"),))).search(request(deadline_seconds=0.05))
+async def test_discovery_that_outlasts_the_rung_is_an_error_not_an_empty(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """And a failure the gate counts, so an index that stopped answering is left alone."""
+    pacer = unpaced()
+    reported: list[str] = []
+
+    async def report(policy: ProviderPolicy, outcome: str, **_: object) -> None:
+        reported.append(outcome)
+
+    monkeypatch.setattr(pacer, "_report", report)
+
+    outcome = await rung(_SlowFirecrawl(hits=(hit("p1"),)), pacer=pacer).search(
+        request(deadline_seconds=0.4)
+    )
 
     assert outcome.state is CapabilityState.ERROR
+    assert reported == ["failure"]
+
+
+@pytest.fixture
+def ranked(monkeypatch: pytest.MonkeyPatch) -> list[ExternalCandidate]:
+    """The candidates the rung handed to ranking, which itself needs a database."""
+    handed: list[ExternalCandidate] = []
+
+    async def rank(*, candidates: Sequence[ExternalCandidate], **_: object) -> tuple[Passage, ...]:
+        handed.extend(candidates)
+        return ()
+
+    monkeypatch.setattr(candidate_ranking, "rank", rank)
+    return handed
+
+
+async def test_a_read_that_never_answers_costs_only_its_own_passages(
+    ranked: list[ExternalCandidate],
+) -> None:
+    class Stalling(StubFirecrawl):
+        async def read_paper(self, paper_id: str, question: str, *, limit: int) -> PaperRead:
+            if paper_id == "p1":
+                await asyncio.Event().wait()
+            return await super().read_paper(paper_id, question, limit=limit)
+
+    firecrawl = Stalling(
+        hits=(hit("p1", doi="10.1000/p1"), hit("p2", doi="10.1000/p2")),
+        reads={"p2": read(passages=(passage("p2"),))},
+    )
+
+    await rung(firecrawl).search(request(deadline_seconds=0.4))
+
+    assert [found.text for found in ranked] == [ABSTRACT, ABSTRACT, PASSAGE_TEXT]
+
+
+async def test_every_paper_worth_reading_is_read_within_the_vendors_slots(
+    ranked: list[ExternalCandidate],
+) -> None:
+    """The gate refuses a call past `max_in_flight`, and the rung's own reads are not to meet it."""
+
+    class Slotted:
+        in_flight = 0
+
+        def policy(self, vendor: str) -> ProviderPolicy:
+            return POLICIES[vendor]
+
+        @asynccontextmanager
+        async def reserve(self, vendor: str, **_: object) -> AsyncIterator[PacingDecision]:
+            if self.in_flight == self.policy(vendor).max_in_flight:
+                yield PacingDecision(allowed=False)
+                return
+            self.in_flight += 1
+            try:
+                yield PacingDecision(allowed=True)
+            finally:
+                self.in_flight -= 1
+
+    class Yielding(StubFirecrawl):
+        async def read_paper(self, paper_id: str, question: str, *, limit: int) -> PaperRead:
+            await asyncio.sleep(0)
+            return await super().read_paper(paper_id, question, limit=limit)
+
+    firecrawl = Yielding(hits=tuple(hit(f"p{i}") for i in range(MAX_PAPERS_READ)))
+
+    await rung(firecrawl, pacer=Slotted()).search(request())
+
+    assert sorted(firecrawl.read_calls) == ["p0", "p1", "p2", "p3"]
+
+
+def test_a_passage_keeps_its_identity_in_every_process() -> None:
+    """It is what the passage is stored under, and what a citation already written points to."""
+    found = rung(StubFirecrawl())._passage_candidate(
+        passage("p1"), CredibilitySignals(), request(), score=0.5
+    )
+
+    assert found is not None
+    assert found.canonical_id == "firecrawl:p1#96381630c88887cb"
 
 
 async def test_ranking_that_outlasts_the_rung_is_an_error_not_an_empty(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from eulen.knowledge.external import candidate_ranking
-
     async def slow_rank(**_: object) -> tuple[object, ...]:
         await asyncio.sleep(1.0)
         return ()
@@ -545,12 +784,10 @@ class _SearchOnlyPacer:
     def __init__(self) -> None:
         self.reservations = 0
 
+    def policy(self, vendor: str) -> ProviderPolicy:
+        return POLICIES[vendor]
+
     def reserve(self, vendor: str, *, timeout_seconds: float, background: bool = False) -> object:
-        from collections.abc import AsyncIterator
-        from contextlib import asynccontextmanager
-
-        from eulen.knowledge.external.pacing import PacingDecision
-
         self.reservations += 1
         allowed = self.reservations == 1
 
@@ -612,8 +849,8 @@ def test_a_paper_is_located_by_the_strongest_identifier_it_has() -> None:
     from eulen.knowledge.external.papers import _locator
 
     assert _locator(CredibilitySignals(external_ids={"pmid": "31"})).endswith("/31/")
-    assert "pmc/articles/PMC9" in _locator(CredibilitySignals(external_ids={"pmcid": "PMC9"}))
-    assert _locator(CredibilitySignals(external_ids={"arxiv": "2101.1"})).endswith("2101.1")
+    assert "pmc/articles/PMC9/" in _locator(CredibilitySignals(external_ids={"pmcid": "9"}))
+    assert _locator(CredibilitySignals(external_ids={"arxiv": "2101.1"})).endswith("arxiv.2101.1")
     assert _locator(CredibilitySignals()) == ""
 
 

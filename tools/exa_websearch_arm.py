@@ -42,7 +42,6 @@ from eulen.knowledge.external.guard import normalise_url
 from eulen.knowledge.external.websearch import (
     MAX_FETCHES,
     BraveSearch,
-    SearchResult,
     WebSearch,
 )
 from eulen.knowledge.runtime import (
@@ -116,7 +115,7 @@ class ExaSearch:
 
     async def search(
         self, query: str, *, language: str, limit: int, timeout: float
-    ) -> tuple[SearchResult, ...]:
+    ) -> tuple[str, ...]:
         del language  # Exa's /search exposes no language preference. See the class docstring.
         response = await self._client.post(
             "https://api.exa.ai/search",
@@ -127,12 +126,7 @@ class ExaSearch:
         response.raise_for_status()
         payload = response.json()
         return tuple(
-            SearchResult(
-                url=str(result.get("url") or ""),
-                title=str(result.get("title") or ""),
-            )
-            for result in (payload.get("results") or ())
-            if result.get("url")
+            str(result["url"]) for result in (payload.get("results") or ()) if result.get("url")
         )
 
     async def aclose(self) -> None:

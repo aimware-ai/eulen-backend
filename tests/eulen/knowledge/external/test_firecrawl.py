@@ -32,6 +32,11 @@ from eulen.knowledge.external.firecrawl import (
     FirecrawlClient,
     FirecrawlUnavailableError,
 )
+from eulen.knowledge.external.providers import (
+    ProviderError,
+    ProviderRateLimitedError,
+    ProviderRejectedError,
+)
 
 
 @dataclass
@@ -157,7 +162,7 @@ async def test_every_attempt_lost_is_reported_before_the_failure_is_raised() -> 
     sdk = StubSdk(failures=[_sent_and_lost() for _ in range(FIRECRAWL_ATTEMPTS)])
     told: list[int] = []
 
-    with pytest.raises(httpx.ReadTimeout):
+    with pytest.raises(ProviderError):
         await build(sdk).scrape("https://example.org/a", unconfirmed=lambda: told.append(1))
 
     assert len(told) == FIRECRAWL_ATTEMPTS
@@ -167,11 +172,42 @@ async def test_a_failure_firecrawl_reported_is_neither_retried_nor_reported() ->
     sdk = StubSdk(failures=[FirecrawlError("server error", status_code=500)])
     told: list[int] = []
 
-    with pytest.raises(FirecrawlError):
+    with pytest.raises(ProviderError):
         await build(sdk).scrape("https://example.org/a", unconfirmed=lambda: told.append(1))
 
     assert len(sdk.scrape_calls) == 1
     assert told == []
+
+
+@pytest.mark.parametrize(
+    ("failure", "raised"),
+    [
+        (FirecrawlError("slow down", status_code=429), ProviderRateLimitedError),
+        (FirecrawlError("no such key", status_code=401), ProviderRejectedError),
+        (FirecrawlError("no credits left", status_code=402), ProviderRejectedError),
+        (FirecrawlError("overloaded", status_code=503), ProviderError),
+    ],
+)
+async def test_a_failure_of_firecrawls_own_is_one_the_pacing_gate_reads(
+    failure: FirecrawlError, raised: type[ProviderError]
+) -> None:
+    with pytest.raises(ProviderError) as error:
+        await build(StubSdk(failures=[failure])).scrape("https://example.org/a")
+
+    assert type(error.value) is raised
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        FirecrawlError("reset by the peer", status_code=500, code="SCRAPE_SITE_ERROR"),
+        FirecrawlError("took too long", status_code=408, code="SCRAPE_TIMEOUT"),
+        FirecrawlError("not supported", status_code=403),
+    ],
+)
+async def test_a_page_firecrawl_could_not_read_is_no_document(failure: FirecrawlError) -> None:
+    """Nothing about the vendor: three such pages must not take the rung from every other one."""
+    assert await build(StubSdk(failures=[failure])).scrape("https://example.org/a") is None
 
 
 async def test_a_scrape_cancelled_in_flight_is_reported() -> None:
@@ -482,7 +518,7 @@ async def test_other_identifiers_survive_with_no_doi() -> None:
     hit = (await build(sdk).search_papers("x", limit=10))[0]
 
     assert hit.doi == ""
-    assert hit.external_ids == {"pmcid": "PMC123"}
+    assert hit.external_ids == {"pmcid": "123"}, "the number alone, as OpenAlex gives it"
 
 
 async def test_the_primary_id_is_a_fallback_when_ids_says_nothing() -> None:

@@ -1,4 +1,5 @@
-"""Fetched markup, read in child processes under a deadline (§21.4's pipeline, run apart).
+"""What was fetched, read in child processes under a deadline and a memory limit (§21.4's
+pipeline, run apart): a page's markup (`boundary.assess`) and a PDF's text layer (`pdf.py`).
 
 **Why a process and not a thread.** Reading a page — the block gate, the sanitiser, the
 extractor — is CPU-bound Python, and in a thread it holds the interpreter lock the event loop
@@ -6,7 +7,9 @@ needs: measured 2026-12-04, a page of fifty thousand links held the loop for 329
 and every stream, presence feed and request in the process waited. A thread also cannot be
 stopped, so a page built to be slow held its worker for as long as it took. A child process
 holds neither: the loop only waits on a pipe, and a child that overruns `deadline_seconds` is
-killed and replaced, and the page is refused (`ReadRefusedError`).
+killed and replaced, and the page is refused (`ReadRefusedError`). Nor can it take the memory of
+the process that serves everyone: a child that reaches `MEMORY_BYTES` ends, and the page is
+refused the same way.
 
 **A few long-lived children, not one per page.** A child imports the reading stack once
 (`preload`) — `trafilatura` and `lxml` take about a second to import, which would otherwise fall
@@ -53,6 +56,12 @@ STARTUP_SECONDS: Final = 120.0
 cold start on a busy host is slow and is not the page's fault; a child that never reports is
 a deployment fault, raised rather than refused."""
 
+MEMORY_BYTES: Final = 1024**3
+"""The address space one child may hold. A few kilobytes of PDF can unpack into gigabytes, faster
+than a deadline stops it. The reading stack starts at 58 MiB and a five-megabyte page adds at most
+140 (measured 2026-12-24). Linux alone keeps such a limit: Windows has none, and macOS refuses one
+below what every process maps."""
+
 _READY: Final = "ready"
 
 _MODULE: Final = "eulen.knowledge.external.reader"
@@ -77,7 +86,8 @@ def _serve(connection: Connection[Any, Any], level: int, preload: tuple[str, ...
     Each answer is `(("value", result) | ("error", exception), records)`, the records being what
     the call logged. An exception that cannot cross the pipe intact — one whose constructor
     takes other arguments than its message cannot be rebuilt from its pickle — is sent as a
-    `RuntimeError` carrying its traceback, so the parent always learns what went wrong.
+    `RuntimeError` carrying its traceback, so the parent always learns what went wrong. A child
+    out of memory ends instead of answering, and a new one starts with none of it held.
     """
     records: queue.SimpleQueue[logging.LogRecord] = queue.SimpleQueue()
     root = logging.getLogger()
@@ -94,6 +104,8 @@ def _serve(connection: Connection[Any, Any], level: int, preload: tuple[str, ...
         outcome: tuple[str, Any]
         try:
             outcome = ("value", function(argument))
+        except MemoryError:
+            return
         except Exception as error:
             outcome = ("error", _portable(error))
         logged: list[logging.LogRecord] = []
@@ -135,7 +147,7 @@ class _Child:
 
 class MarkupReader:
     """A pool of `processes` children that run a function on one argument, each call bounded by
-    `deadline_seconds` (the module docstring).
+    `deadline_seconds` and `MEMORY_BYTES` (the module docstring).
 
     One instance per process, built with the knowledge runtime and closed with it (`close`).
     """
@@ -326,6 +338,10 @@ def _launch(level: int, preload: tuple[str, ...]) -> _Child:
 def _child_main() -> None:
     """A child's start: read its instructions, take its end of the socket pair, serve."""
     handoff = pickle.load(sys.stdin.buffer)
+    if sys.platform == "linux":
+        import resource
+
+        resource.setrlimit(resource.RLIMIT_AS, (MEMORY_BYTES, MEMORY_BYTES))
     if sys.platform == "win32":
         end = socket.fromshare(handoff["share"])
     else:
@@ -340,7 +356,13 @@ def _stop(child: _Child) -> None:
     child.process.wait()
 
 
-__all__ = ["STARTUP_SECONDS", "MarkupReader", "ReadRefusedError", "ReaderUnavailableError"]
+__all__ = [
+    "MEMORY_BYTES",
+    "STARTUP_SECONDS",
+    "MarkupReader",
+    "ReadRefusedError",
+    "ReaderUnavailableError",
+]
 
 if __name__ == "__main__":
     _child_main()

@@ -54,10 +54,11 @@ stated in `OPERATIONS.md`: while Redis is down the vendor ceilings are unprotect
 arXiv's single-connection rule cannot be enforced, and Redis being down is itself the
 incident being handled.
 
-**Refusals are skips, never waits.** Every penalty in the table is longer than the whole
-≤8-second descent budget — 60 seconds by default, longer where a vendor states the length of
-its own block — so a wait could not succeed inside a turn even if the deadline allowed one. A
-refused provider is simply not asked.
+**Inside a turn a refusal is a skip, never a wait.** Every penalty in the table is longer than
+the whole ≤8-second descent budget — 60 seconds by default, longer where a vendor states the
+length of its own block — so a wait could not succeed even if the deadline allowed one. A
+refused provider is simply not asked. Only the retraction sweep (`jobs._slot`), which nobody
+waits for, waits, and only for a spent rate to refill.
 """
 
 from __future__ import annotations
@@ -166,8 +167,9 @@ class ProviderPolicy:
     that — Semantic Scholar's gateway refuses a quarter to a half of requests whatever their
     spacing, 25 seconds apart as much as one (`FREE_STACK_CORE_S2_PREREGISTRATION.md` §3) — where a
     minute of silence after each would remove the source from most turns to punish a rate it
-    never exceeded. A `Retry-After` the vendor *does* state is still obeyed in full, and a rejected
-    credential (`401`/`403`) still takes `penalty_seconds`: only the unexplained refusal is short.
+    never exceeded. A `Retry-After` the vendor *does* state is still obeyed in full, and a refused
+    account (`401`, `402`, `403`) still takes `penalty_seconds`: only the unexplained refusal is
+    short.
     """
 
     keyed_rate_per_second: float | None = None
@@ -435,7 +437,7 @@ class PacingDecision:
     retry_in_ms: int | None = None
     """How long until the refusal could clear, where the broker knows. **Diagnostic only**:
     nothing waits on it, because every penalty exceeds the descent budget (see the module
-    docstring) and a wait inside a turn is charged to the rungs below it."""
+    docstring)."""
 
 
 class _Report(StrEnum):
@@ -445,8 +447,8 @@ class _Report(StrEnum):
     FAILURE = "failure"
     SIGNAL = "signal"
     REJECTED = "rejected"
-    """A `401`/`403`. Recorded to the broker as a `signal`; kept apart here so its cooldown is
-    `penalty_seconds` even where a bare `429` earns a shorter one."""
+    """A `401`, `402` or `403`. Recorded to the broker as a `signal`; kept apart here so its
+    cooldown is `penalty_seconds` even where a bare `429` earns a shorter one."""
     CANCELLED = "cancelled"
 
 
@@ -638,9 +640,10 @@ sharing a general-purpose Lua interpreter parses `1e-06` happily, which is why t
 eliminated rather than relied on.
 
 **The expiry is derived, never a fixed window.** It covers the longest of: the rest of the
-UTC day (so an allowance cannot silently reset early), any active cooldown and any held
-lease, and a minute of slack for an idle vendor. `PEXPIRE` is refreshed on every call, so an
-idle key survives exactly as long as its longest-lived piece of state deserves.
+UTC day, or the longest month for a vendor with a monthly allowance (so an allowance cannot
+silently reset early), any active cooldown and any held lease, and a minute of slack for an idle
+vendor. `PEXPIRE` is refreshed on every call, so an idle key survives exactly as long as its
+longest-lived piece of state deserves.
 """
 
 _REPORT: Final = """
@@ -702,6 +705,7 @@ redis.call(
 )
 
 local ttl = math.max(
+  redis.call('PTTL', KEYS[1]),
   (day + 1) * 86400000 - now + 60000,
   cooldown_until - now + 1000,
   lease_until - now + 1000,
@@ -720,6 +724,9 @@ not release the vendor early.
 **`cancelled` neither counts nor clears.** A turn that was cancelled mid-request says nothing
 about the vendor, and it is not a success either — so the only thing it does is release the
 lease below, which is what makes cancellation safe for arXiv.
+
+**The expiry is only ever lengthened.** `_RESERVE` set one that outlives a monthly allowance,
+which this script is not told of.
 """
 
 

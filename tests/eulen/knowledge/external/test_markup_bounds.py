@@ -1,4 +1,4 @@
-"""A page cannot choose how long Eulen spends reading it (BLK-3).
+"""A page cannot choose how long Eulen spends reading it, or how much memory (BLK-3).
 
 Measured 2026-12-04 before the fix: forty thousand `<` with no `>` took the block gate 2.3
 seconds, an unclosed `<!--` repeated through 80 KB took 11.6, and twenty thousand nested
@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import random
 import re
+import sys
 import time
 from collections.abc import Callable
 
@@ -26,6 +27,7 @@ from eulen.knowledge.external.reader import MarkupReader, ReadRefusedError
 from eulen.knowledge.runtime import build_markup_reader
 from tests.eulen.knowledge.external import reader_calls
 from tests.eulen.knowledge.external.inline_reader import InlineReader
+from tests.eulen.knowledge.external.pdf_fixtures import PROSE, make_pdf, prose_page
 from tests.eulen.knowledge.external.test_fetch import (
     POLICY,
     RecordingMeter,
@@ -33,6 +35,7 @@ from tests.eulen.knowledge.external.test_fetch import (
     StubFirecrawl,
     StubImpersonator,
     StubThrottle,
+    pdf_response,
 )
 
 FIVE_MEGABYTES = 5_000_000
@@ -352,14 +355,14 @@ async def test_a_page_that_would_hold_the_extractor_for_long_is_cut_off_at_the_d
     assert after != before
 
 
+class _Overrun:
+    async def run(self, function: object, argument: object) -> object:
+        raise ReadRefusedError("not read within 10 seconds")
+
+
 async def test_a_page_past_the_deadline_is_refused_without_climbing_the_ladder() -> None:
     """A page that holds its reader past the deadline is refused; it is not sent to a billed
     rung, which would only be refused again at the vendor's price."""
-
-    class _Overrun:
-        async def run(self, function: object, argument: object) -> object:
-            raise ReadRefusedError("not read within 10 seconds")
-
     firecrawl = StubFirecrawl(page=ScrapedPage(url="x", html=page(ARTICLE)))
     ladder = _ladder(response(page(ARTICLE)), _Overrun(), firecrawl)
 
@@ -369,6 +372,35 @@ async def test_a_page_past_the_deadline_is_refused_without_climbing_the_ladder()
     assert answer.judgement == boundary.Judgement(refused="not read within 10 seconds")
     with pytest.raises(boundary.UnreadablePageError, match="not read within 10 seconds"):
         boundary.extract(answer)
+
+
+async def test_a_pdf_its_reader_refuses_climbs_to_the_hosted_parser() -> None:
+    """Unlike a page, which a rung above hands back as markup, a PDF comes back from the hosted
+    parser as the text of its first pages."""
+    firecrawl = StubFirecrawl(page=ScrapedPage(url="x", html=page(ARTICLE)))
+    ladder = _ladder(pdf_response(make_pdf([prose_page()])), _Overrun(), firecrawl)
+
+    await ladder.fetch("https://example.org/p", meter=RecordingMeter())
+
+    assert firecrawl.calls == ["https://example.org/p"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux keeps a limit on a child's memory")
+async def test_a_pdf_page_that_unpacks_past_the_memory_limit_costs_only_its_reader() -> None:
+    """One page of a quarter of a million lines, which PDFium holds in about 1.5 GiB. The child
+    ends, the PDF goes on to the hosted parser, and the next page is read."""
+    bomb = make_pdf([[PROSE[:60]] * 250_000])
+    firecrawl = StubFirecrawl(page=ScrapedPage(url="x", html=page(ARTICLE)))
+    reader = MarkupReader(processes=1, deadline_seconds=60, preload=(boundary.__name__,))
+    ladder = _ladder(pdf_response(bomb), reader, firecrawl)
+    try:
+        answer = await ladder.fetch("https://example.org/p", meter=RecordingMeter())
+    finally:
+        await reader.close()
+
+    assert firecrawl.calls == ["https://example.org/p"]
+    assert answer.judgement is not None
+    assert answer.judgement.document is not None
 
 
 async def test_a_page_too_large_to_read_is_not_an_escalation_signal() -> None:

@@ -25,7 +25,7 @@ import pytest
 from config.base import AppSettings
 from eulen.knowledge.external.boundary import RawResponse
 from eulen.knowledge.external.fetch import FetchLadder, ThrottledError
-from eulen.knowledge.external.websearch import SearchResult
+from eulen.knowledge.external.providers import ProviderRejectedError
 from tests.tools.recorded import RecordedWeb, install
 from tools import websearch_provider as harness
 from tools.paper_retrieval_comparison import mcnemar, paired, percentile
@@ -260,11 +260,11 @@ class _Flaky:
 
     async def search(
         self, query: str, *, language: str, limit: int, timeout: float
-    ) -> tuple[SearchResult, ...]:
+    ) -> tuple[str, ...]:
         self.calls += 1
         if self._failures:
             raise self._failures.pop(0)
-        return (SearchResult(url="https://english.example/x", title="t", snippet=""),)
+        return ("https://english.example/x",)
 
 
 async def _discover(provider: Any, *, attempts: int, settings: AppSettings) -> Any:
@@ -303,9 +303,7 @@ async def test_a_transport_fault_is_retried_and_the_success_is_billed(
 
 
 async def test_a_credential_refusal_is_not_retried(settings: AppSettings) -> None:
-    from eulen.knowledge.external.websearch import WebSearchError
-
-    provider = _Flaky([WebSearchError("brave", "HTTP 401"), ConnectionError("unused")])
+    provider = _Flaky([ProviderRejectedError("brave", 401), ConnectionError("unused")])
     found, _spend = await _discover(provider, attempts=3, settings=settings)
     assert provider.calls == 1
     assert found.urls == ()

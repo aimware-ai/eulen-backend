@@ -3,7 +3,7 @@
 The academic rung describes its whole result set as "peer-reviewed or preprint literature",
 which is true of the set and of no particular passage in it. `preprints` decides which sources are
 a preprint server's deposit; `sources.preprint_disclosure` is what the model is then told, and is
-tested with `disclosure_for` in `tests/eulen/knowledge/test_sources.py`.
+tested with `disclosure_for` in `tests/eulen/knowledge/test_disclosure.py`.
 
 **Everything here is offline and free**, which is the point of testing the two rungs on their own:
 `is_preprint` must answer from an identifier alone, because the reference-manager import path calls
@@ -34,7 +34,6 @@ from eulen.knowledge.external import preprints
 @pytest.mark.parametrize(
     "canonical_id",
     [
-        "arxiv:2103.01234",
         "doi:10.48550/arxiv.2312.03607",  # arXiv
         "doi:10.2139/ssrn.1234567",  # SSRN
         "doi:10.21203/rs.3.rs-1234567/v1",  # Research Square
@@ -187,7 +186,6 @@ def test_an_explicit_assertion_is_not_cancelled_by_the_other_field() -> None:
         # here as a non-assertion in every position. Both are still preprints by venue.
         ("doi:10.2139/ssrn.4711723", "journal-article"),
         ("doi:10.48550/arxiv.2312.03607", "text"),
-        ("arxiv:2103.01234", "text"),
     ],
 )
 def test_the_venue_rung_wins_where_the_registrant_says_something_else(

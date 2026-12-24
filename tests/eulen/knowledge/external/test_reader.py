@@ -10,12 +10,19 @@ import asyncio
 import logging
 import os
 import pickle
+import sys
 import time
+from collections.abc import Callable
 
 import psutil
 import pytest
 
-from eulen.knowledge.external.reader import MarkupReader, ReaderUnavailableError, ReadRefusedError
+from eulen.knowledge.external.reader import (
+    MEMORY_BYTES,
+    MarkupReader,
+    ReaderUnavailableError,
+    ReadRefusedError,
+)
 from tests.eulen.knowledge.external import reader_calls
 
 
@@ -56,11 +63,26 @@ async def test_a_call_past_the_deadline_is_refused_and_its_child_replaced() -> N
     assert after != before
 
 
-async def test_a_child_that_dies_mid_call_is_refused_and_replaced() -> None:
+@pytest.mark.parametrize("ending", [reader_calls.die, reader_calls.run_out_of_memory])
+async def test_a_child_that_dies_mid_call_is_refused_and_replaced(
+    ending: Callable[[object], None],
+) -> None:
     reader = MarkupReader(processes=1, deadline_seconds=30)
     try:
         with pytest.raises(ReadRefusedError, match="its reader stopped"):
-            await reader.run(reader_calls.die, None)
+            await reader.run(ending, None)
+        assert await reader.run(reader_calls.double, 4) == 8
+    finally:
+        await reader.close()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux keeps a limit on a child's memory")
+async def test_a_child_cannot_hold_more_than_its_memory() -> None:
+    reader = MarkupReader(processes=1, deadline_seconds=30)
+    try:
+        assert await reader.run(reader_calls.hold, MEMORY_BYTES // 2) == MEMORY_BYTES // 2
+        with pytest.raises(ReadRefusedError, match="its reader stopped"):
+            await reader.run(reader_calls.hold, MEMORY_BYTES)
         assert await reader.run(reader_calls.double, 4) == 8
     finally:
         await reader.close()

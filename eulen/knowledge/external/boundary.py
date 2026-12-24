@@ -13,7 +13,8 @@ externally fetched page becomes a passage, and `trafilatura`'s extraction plus
 downwards. `trafilatura` measures F-score 0.924 / precision 0.906 on a 990-document
 benchmark, and what it removes is navigation, cookie banners, related-article rails and
 footers — plausibly **40–70% of a fetched article's tokens** (§10.9). A chunk is capped at
-1,400 characters (~350 English tokens), and `retrieval_top_k` caps how many reach a turn, so
+1,400 characters (~350 English tokens) and closes at the end of a paragraph, list item or
+table row where it holds one, and `retrieval_top_k` caps how many reach a turn, so
 the external contribution is bounded at roughly 2,000–3,000 tokens rather than by whatever a
 page happened to weigh. Running naive tag-stripping instead would multiply that by two to
 three on the same pages.
@@ -90,7 +91,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Final, NoReturn
@@ -122,7 +123,7 @@ systematically shorter than the other's.
 """
 
 CHUNK_OVERLAP_CHARACTERS: Final = 150
-"""How much of the previous chunk each chunk repeats.
+"""How much of the previous chunk a chunk repeats, where one paragraph runs on into both.
 
 Overlap exists for the citation guarantee rather than for recall. A claim that straddles a
 boundary is quotable from neither side without it, and the model — reading two adjacent
@@ -248,11 +249,15 @@ def header_value(headers: Mapping[str, str], name: str) -> str | None:
 
 
 def media_type(headers: Mapping[str, str]) -> str | None:
-    """The `Content-Type` as a bare lower-case `type/subtype`, parameters dropped."""
+    """The `Content-Type` as a bare lower-case `type/subtype`, parameters dropped.
+
+    The last one, as a browser reads it, where a server sent the header twice: the transport
+    joins the two with a comma.
+    """
     declared = header_value(headers, "content-type")
     if declared is None:
         return None
-    bare = declared.split(";", 1)[0].strip().lower()
+    bare = declared.rsplit(",", 1)[-1].split(";", 1)[0].strip().lower()
     return bare or None
 
 
@@ -414,6 +419,11 @@ def chunk_text(text: str) -> tuple[str, ...]:
     whole: an unbroken wall of text is common in extracted HTML, and a chunk that is the
     whole document ranks against every query equally and cites nothing precisely.
 
+    **It is split at the end of a line wherever the window holds one.** Blank lines are a PDF's
+    and an abstract's; an extracted page has none, and a single newline ends each of its
+    paragraphs, list items and table rows. In hard-wrapped text the newline falls inside a
+    sentence instead, so a cut there still repeats what the overlap reaches, in whole lines.
+
     **Both edges of every unit are moved to a word boundary** — `word_boundaries` in
     `knowledge.text`, the same rule the corpus chunker cuts by. A cut at a character count
     lands inside a word about as often as not, and a unit is joined to its neighbour with a
@@ -434,8 +444,8 @@ def chunk_text(text: str) -> tuple[str, ...]:
             units.append(stripped)
             continue
         boundaries = word_boundaries(stripped)
-        start = 0
-        while start < len(stripped):
+        start = stop = 0
+        while stop < len(stripped):
             # Both edges snap to a word boundary inside their own window, or fall where the
             # window holds none — `_last_break`'s rule at the corpus chunker. `begin` may reach
             # back only as far as the overlap the next stride re-reads: further back and the
@@ -444,13 +454,25 @@ def chunk_text(text: str) -> tuple[str, ...]:
             begin = word_boundary(
                 stripped, boundaries, start, after=start - CHUNK_OVERLAP_CHARACTERS
             )
+            fresh = stop + MINIMUM_CHUNK_CHARACTERS
             stop = word_boundary(stripped, boundaries, begin + CHUNK_TARGET_CHARACTERS, after=begin)
+            line = 0
+            if stop < len(stripped):
+                # The last line to end in the window, unless all it adds is a fragment.
+                line = stripped.rfind("\n", fresh, stop) + 1
+                stop = line or stop
             if unit := stripped[begin:stop].strip():
                 units.append(unit)
             # Never past where this unit actually closed. A unit that stopped at a boundary
             # short of the target has not covered what a full-length stride would skip over —
             # and a run with no boundary inside the target closes there for exactly that reason.
             start = min(start + CHUNK_TARGET_CHARACTERS - CHUNK_OVERLAP_CHARACTERS, stop)
+            if line:
+                # Only whole lines are repeated, those that begin in the overlap: none of a
+                # paragraph longer than it, and none ahead of a last fragment, which the fold
+                # below would print twice.
+                remainder = len(stripped) - MINIMUM_CHUNK_CHARACTERS
+                start = stripped.find("\n", start - 1, remainder) + 1 or stop
 
     chunks: list[str] = []
     current = ""
@@ -726,25 +748,6 @@ def _bounded_title(title: str) -> str:
     return collapsed[: MAXIMUM_TITLE_CHARACTERS - 1].rstrip() + "\u2026"
 
 
-def extract_all(responses: Sequence[RawResponse]) -> tuple[ExtractedDocument, ...]:
-    """`extract` over several responses, dropping the ones that yielded nothing.
-
-    A block on one page does not fail the batch: §10.1.1 makes an unavailable source a
-    skipped rung rather than a failed process, and the same logic holds one level down —
-    three usable results out of five is three usable results, and refusing them because a
-    fourth was behind a challenge would let any origin veto a turn by serving one.
-    """
-    documents: list[ExtractedDocument] = []
-    for response in responses:
-        try:
-            document = extract(response)
-        except (BlockedContentError, UnreadablePageError):
-            continue
-        if document is not None:
-            documents.append(document)
-    return tuple(documents)
-
-
 __all__ = [
     "CHUNK_OVERLAP_CHARACTERS",
     "CHUNK_TARGET_CHARACTERS",
@@ -766,7 +769,6 @@ __all__ = [
     "chunk_text",
     "disposition",
     "extract",
-    "extract_all",
     "header_value",
     "largest_chunk_characters",
     "media_type",
