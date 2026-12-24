@@ -54,7 +54,6 @@ the batch path acquiring an owner and the interactive path acquiring a licence d
 from __future__ import annotations
 
 import csv
-import io
 import logging
 import threading
 import zlib
@@ -78,7 +77,7 @@ from eulen.knowledge.ingestion.checkpoint import (
     resumable,
 )
 from eulen.knowledge.ingestion.chunking import Chunk
-from eulen.knowledge.ingestion.hardening import check_archive, sanitise_pdf
+from eulen.knowledge.ingestion.hardening import check_archive
 from eulen.knowledge.ingestion.pages import PageRecord, page_records
 from eulen.knowledge.ingestion.parsers import (
     DocumentParseError,
@@ -402,27 +401,25 @@ class Pipeline:
         return for_routes(self.available_routes())
 
     @_refusing_damage()
-    def billing_bound(self, data: bytes, *, declared_mime: str) -> BillingBound:
+    def billing_bound(
+        self, data: bytes, *, declared_mime: str, cancel: threading.Event | None = None
+    ) -> BillingBound:
         """What ingesting `data` could at most be billed, measured before anything is billed.
 
         A paginated source may send every page to OCR, and the bound is its page count, read
         from the sanitised file exactly as the branch will read it; an image is one page; a
         recording is its container's own duration, rounded up. Every other route bills
         nothing per unit. Raises what `extract` would raise for a file that cannot be read,
-        so an unreadable upload is refused before it has held anything more.
+        so an unreadable upload is refused before it has held anything more. `cancel` is what it
+        is there: once it is set, a file still being sanitised is let go of.
         """
         entry = sniff(data, declared=declared_mime)
         route = entry.route
         self._check_container(entry, data)
         if route is IngestionRoute.PAGED:
-            from pypdf import PdfReader
-
-            hardened = sanitise_pdf(data)
-            return BillingBound(
-                ocr_pages=len(PdfReader(io.BytesIO(hardened)).pages),
-                audio_seconds=0,
-                hardened=hardened,
-            )
+            with apart.stopped_by(cancel):
+                hardened, pages = apart.sanitise(data)
+            return BillingBound(ocr_pages=pages, audio_seconds=0, hardened=hardened)
         if route is IngestionRoute.IMAGE:
             return BillingBound(ocr_pages=1, audio_seconds=0)
         if route is IngestionRoute.AUDIO:
@@ -489,7 +486,7 @@ class Pipeline:
                 page_sink=page_sink,
             )
 
-        with _refusing_damage():
+        with _refusing_damage(), apart.stopped_by(cancel):
             assessment = capture.assess(data) if route is IngestionRoute.IMAGE else None
             if isinstance(parser, SyntaxAware):
                 document = parser.parse_text(
@@ -539,8 +536,8 @@ class Pipeline:
         page_sink: RenderedPageSink | None,
     ) -> Extraction:
         """§10.3.2's branch, and the mixed case it exists to handle."""
-        with _refusing_damage():
-            source = hardened if hardened is not None else sanitise_pdf(data)
+        with _refusing_damage(), apart.stopped_by(cancel):
+            source = hardened if hardened is not None else apart.sanitise(data)[0]
             triage = apart.probe(source, language=language)
         scanned = triage.scanned_pages
 
@@ -568,7 +565,7 @@ class Pipeline:
                 born_digital=False,
             )
 
-        with _refusing_damage():
+        with _refusing_damage(), apart.stopped_by(cancel):
             structural = parser.parse(source, language=language)
         # A page the branch found text on and the parser returned nothing for is not a blank
         # page: it is a page the parser failed on (§32.86), read the way a scanned one is.

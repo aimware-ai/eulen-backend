@@ -173,8 +173,11 @@ class SanitisationError(Exception):
     """
 
     def __init__(self, reason: str) -> None:
+        # `args` stays what this was called with (`parsers.DocumentParseError`).
         self.reason = reason
-        super().__init__(f"The upload could not be sanitised: {reason}")
+
+    def __str__(self) -> str:
+        return f"The upload could not be sanitised: {self.reason}"
 
 
 # ------------------------------------------------------------------------- the PDF ---

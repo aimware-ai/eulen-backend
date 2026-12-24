@@ -264,7 +264,7 @@ def test_an_arabic_document_whose_layer_decodes_to_latin_is_not_born_digital() -
 def test_a_page_there_was_no_memory_for_is_not_sent_to_ocr(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The rest of its file would go to Docling, page and all, in a process with no limit."""
+    """The rest of its file would go to Docling, page and all, which would ask for more still."""
     from docling_parse.pdf_parser import PageParseResult
 
     said = "Error rendering page 0: std::bad_alloc"
@@ -281,10 +281,13 @@ def test_a_page_there_was_no_memory_for_is_not_sent_to_ocr(
         draw_pdf(born_digital_pdf(DENSE), on_page=lambda: None)
 
 
-def test_nor_is_one_whose_picture_cannot_be_made() -> None:
-    """The reader says the same of a picture too long for it as of one it had no memory for."""
-    with pytest.raises(MemoryError):
-        draw_pdf(drawn_pdf(b"", width=70_000), on_page=lambda: None)
+def test_a_page_too_long_to_draw_does_not_refuse_its_file() -> None:
+    """A strip of 25 metres: Docling reads the file's other pages, and OCR gets this one."""
+    drawn: list[None] = []
+
+    draw_pdf(drawn_pdf(b"", width=70_000), on_page=lambda: drawn.append(None))
+
+    assert len(drawn) == 1
 
 
 def test_a_text_layer_that_decodes_to_nothing_readable_routes_to_ocr() -> None:

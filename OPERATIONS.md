@@ -535,15 +535,17 @@ touch the parser, so a run of those loads it for nothing once; that is the price
 missing model before the first sanitise-and-probe rather than inside it.
 
 **Uploads are read and drawn in child processes of `worker-long-running`** (`ingestion/apart.py`,
-§32.147). One keeps Docling's models and reads one file at a time. Beside it each PDF is first
-tried in a process of its own, four at most at a time, each a core and 200 to 450 MB on the files
-measured, so allow the service about 2 GB above the models. `An upload could not be read` with
-`its reader stopped` in `ingestion_failure` is a file that ended its reader, asked for more than
-4 GB, or held one page past half a minute. The person is told it could not be read, no other job
-was touched, and there is nothing to do. A page past its time also leaves `Timeout (0:00:30)!`
-and the lines of code it was in on standard error. Where `ingestion_engine` is `docling`, the
-process with the models ended, and the next file waits about nine seconds for a new one. If that
-happens to one file after another, the service is short of memory.
+§32.147). Three stay, and read one file at a time: Docling with its models for PDFs, Docling for
+Word files and slides, and one for workbooks (400 MB and 100 MB, from their first file on). Beside
+them each PDF is sanitised, tried and drawn in processes that end with it, four at most at a time,
+each a core and 200 to 450 MB on the files measured, so allow the service about 2.5 GB above the
+models. `An upload could not be read` with `its reader stopped` in `ingestion_failure` is a file
+that ended its reader, asked for more than 4 GB (8 GB of the process with the models), or held one
+page past half a minute. The person is told it could not be read, no other job was touched, and
+there is nothing to do. A page past its time also leaves `Timeout (0:00:30)!` and the lines of code
+it was in on standard error. Where `ingestion_engine` is `docling` and the file a PDF, the process
+with the models ended, and the next PDF waits about nine seconds for a new one. If that happens to
+one file after another, the service is short of memory.
 
 **System packages, not only Python ones.** PDF export (§16.4) renders on
 `worker-long-running` through WeasyPrint, which shapes text with Pango and HarfBuzz and needs

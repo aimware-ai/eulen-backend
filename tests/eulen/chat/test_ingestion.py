@@ -682,6 +682,37 @@ async def test_a_stopped_read_still_records_the_pages_it_was_billed_for(
     assert await _read_pages(database, reservation.id) == {Attribution.STUDENT: 3}
 
 
+async def test_a_job_stopped_before_its_file_is_read_lets_go_of_it_too(
+    database: Database,
+    student: uuid.UUID,
+    metering: CreditService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document = born_digital_pdf(LINES)
+    identifier, key = await _attachment(database, student, document)
+    ingestor = _ingestor(
+        database, FakeStorage({key: document}), metering, pipeline=_billed_pipeline()
+    )
+    subscription, reservation = await _hold(database, metering, student, ingestor)
+    measuring, let_go = threading.Event(), threading.Event()
+
+    def billing_bound(*args: Any, cancel: threading.Event, **kwargs: Any) -> None:
+        measuring.set()
+        if cancel.wait(timeout=10):
+            let_go.set()
+
+    monkeypatch.setattr(Pipeline, "billing_bound", billing_bound)
+    job = asyncio.create_task(
+        ingestor.run(identifier, subscription=subscription, reservation=reservation)
+    )
+    assert await asyncio.to_thread(measuring.wait, 10)
+    job.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await job
+
+    assert await asyncio.to_thread(let_go.wait, 10)
+
+
 async def test_a_file_larger_than_the_window_is_refused_before_anything_is_billed(
     database: Database, student: uuid.UUID, metering: CreditService
 ) -> None:

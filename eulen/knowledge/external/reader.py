@@ -21,7 +21,9 @@ pool, so an abandoned read can neither leak a child nor leave one with a stale a
 
 **Logs cross the pipe.** A record the reading stack logs in the child is sent back with the
 result and handled by the parent's own logger of the same name, so it is formatted, redacted
-and shipped exactly as if the page had been read in-process.
+and shipped exactly as if the page had been read in-process. Only the first `MAXIMUM_RECORDS` of a
+call are: ten kilobytes of PDF earned 400,000 warnings, half a gigabyte to the process that asked
+(measured 2026-12-24).
 
 **A child is `python -m eulen.knowledge.external.reader`, not a `multiprocessing` process.**
 `multiprocessing`'s spawn re-imports the parent's main module in every child, and a worker's is
@@ -63,6 +65,9 @@ can unpack into gigabytes, faster than a deadline stops it. The reading stack st
 a five-megabyte page adds at most 140 (measured 2026-12-24). Linux alone keeps such a limit:
 Windows has none, and macOS refuses one below what every process maps."""
 
+MAXIMUM_RECORDS: Final = 1000
+"""The most records one call may send back."""
+
 _READY: Final = "ready"
 
 _MODULE: Final = "eulen.knowledge.external.reader"
@@ -91,8 +96,10 @@ def _serve(connection: Connection[Any, Any], level: int, preload: tuple[str, ...
     out of memory ends instead of answering, and a new one starts with none of it held.
     """
     records: queue.SimpleQueue[logging.LogRecord] = queue.SimpleQueue()
+    kept = QueueHandler(records)
+    kept.addFilter(lambda _: records.qsize() < MAXIMUM_RECORDS)
     root = logging.getLogger()
-    root.handlers[:] = [QueueHandler(records)]
+    root.handlers[:] = [kept]
     root.setLevel(level)
     for name in preload:
         import_module(name)
@@ -158,7 +165,7 @@ class MarkupReader:
         *,
         processes: int,
         deadline_seconds: float,
-        memory_bytes: int | None = MEMORY_BYTES,
+        memory_bytes: int = MEMORY_BYTES,
         preload: tuple[str, ...] = (),
     ) -> None:
         if processes < 1:
@@ -190,19 +197,23 @@ class MarkupReader:
         except asyncio.CancelledError:
             current = asyncio.current_task()
             if call.cancelled() and (current is None or current.cancelling() == 0):
-                # `close` ended the call, not this caller: the page was not read, and the
+                # `stop` ended the call, not this caller: the page was not read, and the
                 # caller is told so as it is told of any other reader it cannot have.
-                raise ReaderUnavailableError("the reader closed") from None
+                raise ReaderUnavailableError("the reader was stopped") from None
             raise
         return result
 
-    async def close(self) -> None:
-        """Stop every child, including any mid-read; a call still waiting is answered with
-        `ReaderUnavailableError`."""
-        self._closed = True
+    async def stop(self) -> None:
+        """Stop every child mid-read; a call still waiting is answered with
+        `ReaderUnavailableError`, and the next one gets a new child."""
         for call in list(self._calls):
             call.cancel()
         await asyncio.gather(*self._calls, return_exceptions=True)
+
+    async def close(self) -> None:
+        """`stop`, then stop the idle children too, and take no more calls."""
+        self._closed = True
+        await self.stop()
         children = list(self._live)
         self._idle.clear()
         self._live.clear()
@@ -239,6 +250,11 @@ class MarkupReader:
             named = logging.getLogger(record.name)
             if named.isEnabledFor(record.levelno):
                 named.handle(record)
+        if len(records) == MAXIMUM_RECORDS:
+            logger.warning(
+                "A reader logged as much as is kept, and may have logged more",
+                extra={"reader_records": MAXIMUM_RECORDS},
+            )
         kind, value = outcome
         if kind == "error":
             raise value
@@ -304,7 +320,7 @@ class MarkupReader:
         await asyncio.to_thread(_stop, child)
 
 
-def _launch(level: int, preload: tuple[str, ...], memory_bytes: int | None) -> _Child:
+def _launch(level: int, preload: tuple[str, ...], memory_bytes: int) -> _Child:
     """Start one child (`python -m eulen.knowledge.external.reader`) and hand it its end of a
     socket pair and its instructions over its standard input (`_child_main`).
 
@@ -352,10 +368,10 @@ def _launch(level: int, preload: tuple[str, ...], memory_bytes: int | None) -> _
 def _child_main() -> None:
     """A child's start: read its instructions, take its end of the socket pair, serve."""
     handoff = pickle.load(sys.stdin.buffer)
-    memory = handoff["memory_bytes"]
-    if sys.platform == "linux" and memory is not None:
+    if sys.platform == "linux":
         import resource
 
+        memory = handoff["memory_bytes"]
         resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
     if sys.platform == "win32":
         end = socket.fromshare(handoff["share"])
@@ -372,6 +388,7 @@ def _stop(child: _Child) -> None:
 
 
 __all__ = [
+    "MAXIMUM_RECORDS",
     "MEMORY_BYTES",
     "STARTUP_SECONDS",
     "MarkupReader",

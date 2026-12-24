@@ -1362,11 +1362,11 @@ async def test_a_stream_that_cannot_keep_up_loses_no_page(
 ) -> None:
     """Backpressure has a ceiling, and reaching it is a *performance* event, not a data one.
 
-    With the offer timeout cut to nothing and a consumer that takes its time per page, the
-    stream stops taking batches part-way through the book — one log line — and every page is
-    still stored and embedded, by whichever half of the mechanism reached it, and the
-    document still commits. This is the property that makes the stream safe to have at all:
-    billed OCR never waits on it, and nothing it fails to deliver is lost.
+    With the offer timeout cut to nothing and a consumer that finishes no page before the
+    stream has given up on it, the stream stops taking batches part-way through the book — one
+    log line — and every page is still stored and embedded, by whichever half of the mechanism
+    reached it, and the document still commits. This is the property that makes the stream safe
+    to have at all: billed OCR never waits on it, and nothing it fails to deliver is lost.
 
     The assertions are completeness, not routing: a batch the stream accepted but could not
     keep is delivered late, and `_retain_pages` drains the stream before deciding what is
@@ -1382,7 +1382,8 @@ async def test_a_stream_that_cannot_keep_up_loses_no_page(
     monkeypatch.setattr(batch_module, "PAGE_STREAM_DEPTH", 1)
 
     async def embed_page(image: bytes, text: str | None) -> PageEmbedded:
-        await asyncio.sleep(0.5)
+        while "stopped taking batches" not in caplog.text:
+            await asyncio.sleep(0.01)
         return PageEmbedded(vector=[0.5] * 2048, call=None)
 
     ingestor = replace(

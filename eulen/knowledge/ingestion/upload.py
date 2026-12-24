@@ -393,12 +393,16 @@ class UploadIngestor:
             await self.storage.delete(staged)
             return await self._fail(subject, IngestErrorReason.DIGEST_MISMATCH)
 
+        cancel = threading.Event()
         try:
             bound = await asyncio.to_thread(
-                self.pipeline.billing_bound, data, declared_mime=subject.mime
+                self.pipeline.billing_bound, data, declared_mime=subject.mime, cancel=cancel
             )
+        except asyncio.CancelledError:
+            cancel.set()
+            raise
         except (UnrecognisedUploadError, SanitisationError, DocumentParseError) as failure:
-            return await self._fail(subject, failure_reason(failure))
+            return await self._refuse(subject, failure)
         if await self.metering.paused(reservation, bound):
             return await self._fail(subject, IngestErrorReason.ROUTE_UNAVAILABLE)
         if not await self.metering.hold(
@@ -407,7 +411,6 @@ class UploadIngestor:
             return await self._fail(subject, IngestErrorReason.INSUFFICIENT_CREDITS)
 
         stage = time.monotonic()
-        cancel = threading.Event()
         reading = asyncio.create_task(self._read(subject, data, bound, reservation, cancel))
         try:
             extraction, pages = await asyncio.shield(reading)
@@ -420,17 +423,7 @@ class UploadIngestor:
             await asyncio.wait((reading,), timeout=CANCELLED_READ_SECONDS)
             raise
         except (UnrecognisedUploadError, SanitisationError, DocumentParseError) as failure:
-            if isinstance(failure, DocumentParseError):
-                logger.warning(
-                    "An upload could not be read",
-                    extra={
-                        "upload_id": str(subject.id),
-                        "ingestion_engine": failure.engine,
-                        "ingestion_failure": failure.reason,
-                        "ingestion_billed_units": failure.billed_units,
-                    },
-                )
-            return await self._fail(subject, failure_reason(failure))
+            return await self._refuse(subject, failure)
         stages["extract"] = time.monotonic() - stage
 
         shown = self.shows_images and extraction.entry.route is IngestionRoute.IMAGE
@@ -520,6 +513,19 @@ class UploadIngestor:
         if pages.failure is not None:
             raise pages.failure
         return extraction, pages.stored
+
+    async def _refuse(self, subject: UploadSubject, failure: Exception) -> UploadOutcome:
+        if isinstance(failure, DocumentParseError):
+            logger.warning(
+                "An upload could not be read",
+                extra={
+                    "upload_id": str(subject.id),
+                    "ingestion_engine": failure.engine,
+                    "ingestion_failure": failure.reason,
+                    "ingestion_billed_units": failure.billed_units,
+                },
+            )
+        return await self._fail(subject, failure_reason(failure))
 
     async def _fail(self, subject: UploadSubject, reason: str) -> UploadOutcome:
         await self.store.mark_failed(subject.id, reason)

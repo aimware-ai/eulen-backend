@@ -34,6 +34,7 @@ import io
 import logging
 import re
 import sys
+import zipfile
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -120,7 +121,7 @@ class DoclingParser:
     the converter is built to refuse every other format (`_build`).
 
     For one thread at a time: Docling's converter holds model state and is not documented as
-    thread-safe. Jobs reach it through `apart.DoclingProcess`, which gives it one file at a time.
+    thread-safe. Jobs reach it through `apart.Apart`, which gives it one file at a time.
     """
 
     def __init__(self, *, ocr: bool = False, table_structure: bool = True) -> None:
@@ -210,7 +211,7 @@ class DoclingParser:
 
         try:
             result = self._converter_for_process().convert(
-                DocumentStream(name="upload", stream=io.BytesIO(data)),
+                DocumentStream(name="upload", stream=io.BytesIO(_without_pictures(data))),
                 raises_on_error=False,
             )
         except Exception as error:  # Docling raises a wide family from its backends.
@@ -231,6 +232,25 @@ class DoclingParser:
             unread_pages=unread,
             recovered=recovered,
         )
+
+
+def _without_pictures(data: bytes) -> bytes:
+    """A Word file or a deck with a dot in place of each picture, and a PDF as it is.
+
+    Nothing is read off a picture here, and Docling decodes each one and encodes it again to keep:
+    two seconds a photo, where the words of the whole file take a tenth of one (measured
+    2026-12-24). It reads the same text either way.
+    """
+    if not data.startswith(b"PK"):
+        return data
+    from PIL import Image
+
+    dot, lighter = io.BytesIO(), io.BytesIO()
+    Image.new("L", (8, 8)).save(dot, "PNG")
+    with zipfile.ZipFile(io.BytesIO(data)) as parts, zipfile.ZipFile(lighter, "w") as kept:
+        for part in parts.infolist():
+            kept.writestr(part, dot.getvalue() if "/media/" in part.filename else parts.read(part))
+    return lighter.getvalue()
 
 
 def _warning(error: Any) -> str:
@@ -521,9 +541,16 @@ def _layer_lines(data: bytes, numbers: Sequence[int]) -> Iterator[tuple[int, lis
     is unloaded once read: the backend caches every decoded page.
     """
     from docling.utils.text_normalization import normalize_extracted_text
-    from docling_parse.pdf_parser import DoclingPdfParser
+    from docling_parse.pdf_parser import ContentConfig, ContentLevel, DoclingPdfParser
 
-    document = DoclingPdfParser().load(io.BytesIO(data), lazy=True)
+    # Only the lines are made into Python objects: all of it took one real file four times as long.
+    lines_only = ContentConfig(
+        char_cells_content_level=ContentLevel.COMPUTE,
+        word_cells_content_level=ContentLevel.COMPUTE,
+        shapes_content_level=ContentLevel.COMPUTE,
+        bitmaps_content_level=ContentLevel.COMPUTE,
+    )
+    document = DoclingPdfParser().load(io.BytesIO(data), lazy=True, content_config=lines_only)
     try:
         for number in numbers:
             try:

@@ -1,35 +1,49 @@
-"""A stranger's file, read and drawn in a process that is not the worker's (§7.6, §32.147).
+"""A stranger's file, opened in a process that is not the worker's (§7.6, §32.147).
 
 **Why.** The libraries that read and draw a PDF, docling-parse and PDFium, are native code, and
 they do what the file says. A kilobyte of PDF can end the process that reads it, with a drawing
 that contains itself, or keep it drawing for ever, with drawings nested tenfold (measured
 2026-12-24). In a worker the first was the end of every job it had, and then of every worker that
 took them up again; the second kept the lock every other page waits for (`knowledge/pdfium.py`).
-Native code cannot be asked to stop, so what a file does to its reader it does in a child process
-(`external/reader.py`).
+Files unpack as well: sixty kilobytes of Word file hold more paragraphs than there is memory for,
+and nine megabytes of PDF a million objects, two gigabytes to the library that cleans it. None of
+them can be asked to stop, so what a file does to its reader it does in a child process
+(`external/reader.py`), with a limit on its time and one on its memory.
 
-**A process a call, and one for Docling.** `probe` and `render` start a process each time, with a
-limit on its time and one on its memory. Docling keeps one (`DoclingProcess`), because its models
-take nine seconds to load and a gigabyte to hold, so there each file waits for the one before it.
-That is why `probe` also draws what Docling will draw: a page that takes for ever is found where
-nobody is waiting behind it.
+**A process a call, and one a parser.** `sanitise`, `probe` and `render` start one each time. A
+parser keeps one (`Apart`), because it takes seconds to import, and Docling's models nine more and a
+gigabyte: so there each file waits for the one before it. That is why `probe` also draws what
+Docling will draw: a page that takes for ever is found where nobody is waiting behind it. A file
+whose job has given up is let go of, or those behind it would wait for nobody (`stopped_by`).
 """
 
 from __future__ import annotations
 
 import asyncio
 import faulthandler
+import io
 import threading
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import cache
-from typing import Final
+from typing import Final, cast
 
-from eulen.knowledge.external.reader import MarkupReader, ReadRefusedError
+from eulen.knowledge.external.reader import (
+    MarkupReader,
+    ReaderUnavailableError,
+    ReadRefusedError,
+)
 from eulen.knowledge.ingestion.branch import Triage, draw_pdf, probe_pdf
-from eulen.knowledge.ingestion.parsers import DocumentParseError, PageImage, ParsedDocument
+from eulen.knowledge.ingestion.hardening import MAXIMUM_PDF_PAGES, sanitise_pdf
+from eulen.knowledge.ingestion.parsers import (
+    DocumentParseError,
+    DocumentParser,
+    PageImage,
+    ParsedDocument,
+)
 from eulen.knowledge.ingestion.render import render_pages
-from eulen.knowledge.ingestion.structural import ENGINE_NAME, DoclingParser
+from eulen.knowledge.ingestion.structural import DoclingParser
 
 PAGE_SECONDS: Final = 30.0
 """How long one page may take to be read, or drawn. The slowest of 1,141 real pages took 1.2 seconds
@@ -47,9 +61,37 @@ _PROCESSES: Final = threading.BoundedSemaphore(4)
 """How many run at once for one Eulen process: each takes a core and a few hundred megabytes. One
 person may have three files in hand, and the fourth keeps everyone else's moving."""
 
-DOCLING_SECONDS: Final = 4 * FILE_SECONDS
-"""How long Docling may take over one file: about a second a page, four times what `probe` takes,
-and a PDF has at most 5,000 (`hardening.MAXIMUM_PDF_PAGES`)."""
+DOCLING_SECONDS: Final = 10.0 * MAXIMUM_PDF_PAGES
+"""How long Docling may take over one PDF: ten seconds for each page it may have. Most take one, and
+those of a tax guide, a table on every page, took nine (on a busy laptop, measured 2026-12-24). It
+is there for the book library: an upload's job gives up within the hour."""
+
+DOCLING_MEMORY_BYTES: Final = 2 * MEMORY_BYTES
+"""The same, for Docling with its models. They reserve 3 GB before the first file and 4.4 after one
+of thirty pages, on four cores as on sixty-four (Linux, measured 2026-12-24). A manual of 383 pages
+scanned at 600 dots to the inch filled 4 (`structural.PIPELINE_QUEUE_MAX_SIZE`)."""
+
+MAXIMUM_CHARACTERS: Final = 25 * 1024**2
+"""The most text a file may unpack into: as much as the largest plain file holds. Half a megabyte of
+Word file held four times that, and was cut into 105,000 passages (measured 2026-12-24)."""
+
+_GIVEN_UP: Final[ContextVar[threading.Event | None]] = ContextVar("given_up", default=None)
+
+
+@contextmanager
+def stopped_by(cancel: threading.Event | None) -> Generator[None]:
+    """Within this, a file is let go of a second after `cancel` is set: its process is stopped, or
+    its place in the queue given up, and `ReaderUnavailableError` raised."""
+    token = _GIVEN_UP.set(cancel)
+    try:
+        yield
+    finally:
+        _GIVEN_UP.reset(token)
+
+
+def sanitise(data: bytes) -> tuple[bytes, int]:
+    """`hardening.sanitise_pdf`, and how many pages the file has."""
+    return _apart("pypdf", _sanitise, data)
 
 
 def probe(data: bytes, *, language: str | None = None) -> Triage:
@@ -62,16 +104,22 @@ def render(data: bytes, *, pages: Sequence[int], dpi: int) -> tuple[PageImage, .
     return _apart("pypdfium2", _render, (data, tuple(pages), dpi, PAGE_SECONDS))
 
 
-class DoclingProcess:
-    """`structural.DoclingParser`, in the one process that holds its models.
+class Apart:
+    """`parser`, in a process of its own that reads one file at a time and stays for the next.
 
-    A file that ends the process is refused, and the next has a new one, once that has loaded the
-    models again. Its memory has no limit: a PDF's pages have just been read and drawn within one.
+    A file that ends the process is refused, and the next has a new one.
     """
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        parser: DocumentParser,
+        *,
+        seconds: float = FILE_SECONDS,
+        memory_bytes: int = MEMORY_BYTES,
+    ) -> None:
+        self._parser = parser
         self._reader = MarkupReader(
-            processes=1, deadline_seconds=DOCLING_SECONDS, memory_bytes=None, preload=(__name__,)
+            processes=1, deadline_seconds=seconds, memory_bytes=memory_bytes, preload=(__name__,)
         )
         # Jobs call from threads, each with an event loop of its own, and the reader's queue is
         # good for one loop only.
@@ -79,38 +127,50 @@ class DoclingProcess:
 
     @property
     def name(self) -> str:
-        return ENGINE_NAME
+        return self._parser.name
 
     def available(self) -> bool:
-        return DoclingParser().available()
+        return self._parser.available()
+
+    def parse(self, data: bytes, *, language: str | None = None) -> ParsedDocument:
+        return self._run(_parse, (type(self._parser), data, language))
+
+    def _run[A, R](self, function: Callable[[A], R], argument: A) -> R:
+        try:
+            with _place(self._turn):
+                return asyncio.run(_read(self._reader, function, argument))
+        except ReadRefusedError as error:
+            raise DocumentParseError(self.name, error.reason) from error
+
+
+class DoclingProcess(Apart):
+    """Docling with the models it reads a PDF with, loaded before the first one comes."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            DoclingParser(), seconds=DOCLING_SECONDS, memory_bytes=DOCLING_MEMORY_BYTES
+        )
 
     def warm_up(self) -> None:
         self._run(_warm_up, None)
 
-    def parse(self, data: bytes, *, language: str | None = None) -> ParsedDocument:
-        return self._run(_parse, (data, language))
-
-    def _run[A, R](self, function: Callable[[A], R], argument: A) -> R:
-        try:
-            with self._turn:
-                return asyncio.run(self._reader.run(function, argument))
-        except ReadRefusedError as error:
-            raise DocumentParseError(ENGINE_NAME, error.reason) from error
-
 
 @cache
-def _docling() -> DoclingParser:
-    """The child's own, kept with its models from file to file."""
-    return DoclingParser()
+def _kept(kind: type[DocumentParser]) -> DocumentParser:
+    """The child's own parser, kept with what it has loaded from file to file."""
+    return kind()
 
 
 def _warm_up(_: None) -> None:
-    _docling().warm_up()
+    cast(DoclingParser, _kept(DoclingParser)).warm_up()
 
 
-def _parse(request: tuple[bytes, str | None]) -> ParsedDocument:
-    data, language = request
-    return _docling().parse(data, language=language)
+def _parse(request: tuple[type[DocumentParser], bytes, str | None]) -> ParsedDocument:
+    kind, data, language = request
+    document = _kept(kind).parse(data, language=language)
+    if len(document.text) > MAXIMUM_CHARACTERS:
+        raise DocumentParseError(document.engine, "it holds more text than any file may")
+    return document
 
 
 def _apart[A, R](library: str, function: Callable[[A], R], argument: A) -> R:
@@ -129,15 +189,48 @@ def _apart[A, R](library: str, function: Callable[[A], R], argument: A) -> R:
             preload=(__name__, library),
         )
         try:
-            return await reader.run(function, argument)
+            return await _read(reader, function, argument)
         finally:
             await reader.close()
 
     try:
-        with _PROCESSES:
+        with _place(_PROCESSES):
             return asyncio.run(call())
     except ReadRefusedError as error:
         raise DocumentParseError(library, error.reason) from error
+
+
+def _given_up() -> bool:
+    cancel = _GIVEN_UP.get()
+    return cancel is not None and cancel.is_set()
+
+
+@contextmanager
+def _place(places: threading.Lock | threading.Semaphore) -> Generator[None]:
+    """One of `places`, unless the file's job gives up before one is free."""
+    while not places.acquire(timeout=1):
+        if _given_up():
+            raise ReaderUnavailableError("the file's job gave up before its turn")
+    try:
+        yield
+    finally:
+        places.release()
+
+
+async def _read[A, R](reader: MarkupReader, function: Callable[[A], R], argument: A) -> R:
+    """`function(argument)` in a child of `reader`, stopped if the file's job gives up."""
+    reading = asyncio.create_task(reader.run(function, argument))
+    while not (await asyncio.wait({reading}, timeout=1))[0]:
+        if _given_up():
+            await reader.stop()
+    return await reading
+
+
+def _sanitise(data: bytes) -> tuple[bytes, int]:
+    from pypdf import PdfReader
+
+    hardened = sanitise_pdf(data)
+    return hardened, len(PdfReader(io.BytesIO(hardened)).pages)
 
 
 def _probe(request: tuple[bytes, str | None, float]) -> Triage:
@@ -179,11 +272,16 @@ def _page_by_page(seconds: float) -> Generator[Callable[[], None]]:
 
 
 __all__ = [
+    "DOCLING_MEMORY_BYTES",
     "DOCLING_SECONDS",
     "FILE_SECONDS",
+    "MAXIMUM_CHARACTERS",
     "MEMORY_BYTES",
     "PAGE_SECONDS",
+    "Apart",
     "DoclingProcess",
     "probe",
     "render",
+    "sanitise",
+    "stopped_by",
 ]

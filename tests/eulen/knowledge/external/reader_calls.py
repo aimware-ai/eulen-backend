@@ -44,6 +44,11 @@ def log_then_return(message: str) -> str:
     return message
 
 
+def log_times(count: int) -> None:
+    for number in range(count):
+        logger.warning("line %d", number)
+
+
 def raise_value_error(message: str) -> None:
     raise ValueError(message)
 

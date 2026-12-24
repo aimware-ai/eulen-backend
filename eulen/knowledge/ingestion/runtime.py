@@ -40,7 +40,7 @@ from config.base import AppSettings
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.inference.client import CredentialReference
 from eulen.inference.runtime import GATEWAY_CREDENTIAL_ENTRY_POINT
-from eulen.knowledge.ingestion.apart import DoclingProcess
+from eulen.knowledge.ingestion.apart import Apart, DoclingProcess
 from eulen.knowledge.ingestion.azure_ocr import (
     AZURE_DOCUMENT_INTELLIGENCE_ENGINE,
     AzureDocumentIntelligenceEngine,
@@ -67,6 +67,7 @@ from eulen.knowledge.ingestion.plain import (
     TextParser,
 )
 from eulen.knowledge.ingestion.registry import ACCEPTED_TYPES, AcceptedType, IngestionRoute
+from eulen.knowledge.ingestion.structural import DoclingParser
 from eulen.knowledge.ingestion.transcribe import TranscriptionEngine
 
 logger = logging.getLogger(__name__)
@@ -246,22 +247,23 @@ def build_parsers(
     accepted-type registry by. That is why `IMAGE` is absent rather than present-and-broken
     when no OCR engine is configured: an absent key is a type the composer never offers, and a
     present one that fails is a rejection state §7.6 says should not exist.
+
+    What unpacks a file reads it in a process of its own (`apart.py`), and Word files and slides,
+    which need none of Docling's models, do not wait behind the PDFs that do.
     """
-    structural = DoclingProcess()
     parsers: dict[IngestionRoute, DocumentParser] = {
-        IngestionRoute.STRUCTURAL: structural,
-        IngestionRoute.SPREADSHEET: SpreadsheetParser(),
+        # `PAGED` needs the structural parser for a born-digital page; OCR is what the branch
+        # falls back to per page, and `Pipeline` refuses a scan when it is absent. So the route is
+        # offered on the structural parser alone: a corpus of born-digital PDFs is a real and
+        # usable deployment, and withdrawing PDF entirely because no OCR engine is configured
+        # would be a larger claim than the truth.
+        IngestionRoute.PAGED: DoclingProcess(),
+        IngestionRoute.STRUCTURAL: Apart(DoclingParser()),
+        IngestionRoute.SPREADSHEET: Apart(SpreadsheetParser()),
         IngestionRoute.TEXT: TextParser(),
         IngestionRoute.NOTEBOOK: NotebookParser(),
         IngestionRoute.CITATION: CitationParser(),
     }
-
-    # `PAGED` needs the structural parser for a born-digital page; OCR is what the branch
-    # falls back to per page, and `Pipeline` refuses a scan when it is absent. So the route is
-    # offered on the structural parser alone: a corpus of born-digital PDFs is a real and
-    # usable deployment, and withdrawing PDF entirely because no OCR engine is configured
-    # would be a larger claim than the truth.
-    parsers[IngestionRoute.PAGED] = structural
 
     if ocr is not None:
         parsers[IngestionRoute.IMAGE] = OcrParser(ocr)

@@ -11,15 +11,15 @@ from eulen.knowledge.ingestion import apart
 
 def memory_to_probe(data: bytes) -> int:
     apart._probe((data, None, 60.0))
-    return _most_held()
+    return most_held(None)
 
 
 def memory_to_render(data: bytes) -> int:
     apart._render((data, (1, 2, 3), 200, 60.0))
-    return _most_held()
+    return most_held(None)
 
 
-def _most_held() -> int:
+def most_held(_: object) -> int:
     """The most address space this process has held, in bytes (Linux)."""
     status = Path("/proc/self/status").read_text(encoding="utf-8")
     found = re.search(r"VmPeak:\s+(\d+) kB", status)

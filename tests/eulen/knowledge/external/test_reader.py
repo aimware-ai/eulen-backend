@@ -18,6 +18,7 @@ import psutil
 import pytest
 
 from eulen.knowledge.external.reader import (
+    MAXIMUM_RECORDS,
     MEMORY_BYTES,
     MarkupReader,
     ReaderUnavailableError,
@@ -89,14 +90,6 @@ async def test_a_child_cannot_hold_more_than_its_memory(memory: int) -> None:
         await reader.close()
 
 
-async def test_a_reader_may_leave_its_children_without_a_limit() -> None:
-    reader = MarkupReader(processes=1, deadline_seconds=30, memory_bytes=None)
-    try:
-        assert await reader.run(reader_calls.hold, MEMORY_BYTES) == MEMORY_BYTES
-    finally:
-        await reader.close()
-
-
 async def test_an_exception_in_the_child_is_raised_in_the_caller() -> None:
     reader = MarkupReader(processes=1, deadline_seconds=30)
     try:
@@ -131,6 +124,24 @@ async def test_what_the_child_logs_is_logged_by_the_parent(
     [record] = [r for r in caplog.records if r.name == "tests.reader_calls"]
     assert record.getMessage() == "child says hello"
     assert record.reader_test_field == "hello"  # type: ignore[attr-defined]
+
+
+async def test_a_page_cannot_flood_the_parent_with_what_it_logs(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A small file can earn a warning for each of a million objects."""
+    reader = MarkupReader(processes=1, deadline_seconds=30)
+    try:
+        with caplog.at_level(logging.WARNING):
+            await reader.run(reader_calls.log_times, MAXIMUM_RECORDS + 1)
+            await reader.run(reader_calls.log_then_return, "hello")
+    finally:
+        await reader.close()
+
+    *flood, cut, after = [record.getMessage() for record in caplog.records]
+    assert flood == [f"line {number}" for number in range(MAXIMUM_RECORDS)]
+    assert "may have logged more" in cut
+    assert after == "child says hello"
 
 
 async def test_a_caller_that_stops_waiting_leaves_no_stale_answer_behind() -> None:
@@ -171,9 +182,9 @@ async def test_a_closed_reader_stops_its_children_and_refuses_calls() -> None:
 
     # The page was not read, and its caller is told so rather than cancelled: a caller that
     # drops one page on an error would otherwise unwind as though it had itself been stopped.
-    with pytest.raises(ReaderUnavailableError, match="closed"):
+    with pytest.raises(ReaderUnavailableError, match="stopped"):
         await running
-    with pytest.raises(ReaderUnavailableError):
+    with pytest.raises(ReaderUnavailableError, match="closed"):
         await reader.run(reader_calls.double, 1)
 
 

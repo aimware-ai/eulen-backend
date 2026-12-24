@@ -41,9 +41,11 @@ from eulen.knowledge.ingestion.pipeline import (
     Pipeline,
     RouteUnavailableError,
 )
+from eulen.knowledge.ingestion.plain import TextParser
 from eulen.knowledge.ingestion.quality import QualityFlag
 from eulen.knowledge.ingestion.registry import IngestionRoute
 from eulen.knowledge.ingestion.runtime import build_parsers
+from tests.eulen.knowledge.external.reader_calls import sleep_then_echo
 from tests.eulen.knowledge.ingestion import samples
 from tests.eulen.knowledge.ingestion.conftest import (
     active_content_pdf,
@@ -279,6 +281,42 @@ def test_an_extraction_cancelled_before_it_starts_reads_nothing() -> None:
         _pipeline(ocr).extract(imageless_pdf(2), declared_mime=PDF, cancel=cancel)
 
     assert ocr.calls == []
+
+
+@pytest.mark.parametrize(
+    ("route", "data", "mime"),
+    [
+        (IngestionRoute.PAGED, born_digital_pdf(ENGLISH), PDF),
+        (IngestionRoute.STRUCTURAL, docx(ENGLISH), DOCX),
+    ],
+)
+def test_a_parser_is_let_go_of_when_its_job_gives_up(
+    route: IngestionRoute, data: bytes, mime: str
+) -> None:
+    """The job that waits for it cannot reach the thread, or the process, it reads on."""
+    cancel = threading.Event()
+    slow = apart.Apart(TextParser())
+
+    class Slow(StubPaged):
+        def parse(self, data: bytes, *, language: str | None = None) -> ParsedDocument:
+            cancel.set()
+            return slow._run(sleep_then_echo, 60.0)  # type: ignore[return-value]
+
+    with pytest.raises(ReaderUnavailableError):
+        Pipeline(parsers={route: Slow()}).extract(data, declared_mime=mime, cancel=cancel)
+
+
+def test_so_is_what_sanitises_a_pdf_before_it_is_priced(monkeypatch: pytest.MonkeyPatch) -> None:
+    cancel = threading.Event()
+
+    def slow(data: bytes) -> object:
+        cancel.set()
+        return apart._apart("pypdf", sleep_then_echo, 60.0)
+
+    monkeypatch.setattr(apart, "sanitise", slow)
+
+    with pytest.raises(ReaderUnavailableError):
+        _pipeline().billing_bound(born_digital_pdf(ENGLISH), declared_mime=PDF, cancel=cancel)
 
 
 def test_a_failure_reports_every_page_the_vendor_had_already_billed() -> None:
@@ -517,10 +555,10 @@ def test_a_pdf_is_not_sanitised_a_second_time_when_the_bound_already_did(
     bound = pipeline.billing_bound(raw, declared_mime=PDF)
     assert bound.hardened is not None
 
-    def forbidden(data: bytes) -> bytes:
+    def forbidden(data: bytes) -> tuple[bytes, int]:
         raise AssertionError("the PDF was sanitised twice")
 
-    monkeypatch.setattr(pipeline_module, "sanitise_pdf", forbidden)
+    monkeypatch.setattr(apart, "sanitise", forbidden)
 
     assert pipeline.extract(raw, declared_mime=PDF, hardened=bound.hardened).chunks
 

@@ -24,6 +24,7 @@ from typing import Any
 
 import pytest
 
+from eulen.knowledge.ingestion import structural
 from eulen.knowledge.ingestion.parsers import BlockKind
 from eulen.knowledge.ingestion.structural import ENGINE_NAME, DoclingParser
 from tests.eulen.knowledge.ingestion.conftest import (
@@ -34,6 +35,7 @@ from tests.eulen.knowledge.ingestion.conftest import (
     arabic_pdf,
     born_digital_pdf,
     docx,
+    png,
     pptx,
     require_docling_models,
 )
@@ -344,6 +346,70 @@ def test_a_slides_text_is_placed_where_it_is_on_the_slide(parser: DoclingParser)
         "At the top": 0.04,
         "At the foot": 0.88,
     }
+
+
+def _illustrated_report(picture: bytes) -> bytes:
+    import io
+
+    from docx import Document
+
+    document = Document()
+    paragraph = document.add_paragraph("The organelle ")
+    paragraph.add_run().add_picture(io.BytesIO(picture))
+    paragraph.add_run(" makes ATP.")
+    document.add_picture(io.BytesIO(picture))
+    document.add_paragraph("Figure 1. A cell.", style="Caption")
+    cell = document.add_table(rows=1, cols=1).cell(0, 0).paragraphs[0]
+    cell.add_run("Beside it, ")
+    cell.add_run().add_picture(io.BytesIO(picture))
+    cell.add_run("a nucleus.")
+    buffer = io.BytesIO()
+    document.save(buffer)
+    return buffer.getvalue()
+
+
+def _illustrated_deck(picture: bytes) -> bytes:
+    import io
+
+    from pptx import Presentation
+
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[8])
+    title, frame, caption = slide.placeholders
+    title.text = "The organelle"
+    frame.insert_picture(io.BytesIO(picture))
+    caption.text = "Figure 1. A cell."
+    slide.shapes.add_group_shape().shapes.add_picture(io.BytesIO(picture), 0, 0)
+    buffer = io.BytesIO()
+    presentation.save(buffer)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("illustrated", [_illustrated_report, _illustrated_deck])
+def test_no_picture_is_decoded_and_every_word_is_read(
+    parser: DoclingParser, monkeypatch: pytest.MonkeyPatch, illustrated: Callable[[bytes], bytes]
+) -> None:
+    """Docling decodes each and encodes it again to keep, which takes two seconds a photo."""
+    from PIL import Image
+
+    data = illustrated(png(400, 300, (10, 120, 200)))
+    with monkeypatch.context() as pictures_and_all:
+        pictures_and_all.setattr(structural, "_without_pictures", lambda data: data)
+        whole = parser.parse(data)
+
+    decoded: list[tuple[int, int]] = []
+    open_image = Image.open
+
+    def seen(*arguments: Any, **options: Any) -> Image.Image:
+        image = open_image(*arguments, **options)
+        decoded.append(image.size)
+        return image
+
+    monkeypatch.setattr(Image, "open", seen)
+
+    assert parser.parse(data) == whole
+    assert "Figure 1. A cell." in whole.text
+    assert set(decoded) == {(8, 8)}
 
 
 def _word_blocks(

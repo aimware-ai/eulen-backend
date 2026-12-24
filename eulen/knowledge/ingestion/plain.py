@@ -65,9 +65,9 @@ CITATION_ENGINE: Final = "citation"
 MAXIMUM_SPREADSHEET_ROWS: Final = 5_000
 """How many rows of one sheet reach the model.
 
-A spreadsheet is the one accepted type whose size on disk says nothing about its length: a
-2 MB XLSX can hold a million rows, and a million rows rendered as text is orders of magnitude
-past the whole 256K context budget (§8.1) for a single attachment. The bound is on the
+A spreadsheet's size on disk says nothing about its length: a 2 MB XLSX can hold a million
+rows, and a million rows rendered as text is orders of magnitude past the whole 256K context
+budget (§8.1) for a single attachment. The bound is on the
 *rendering*, not on the file, and what it truncates is recorded as a warning so the ingestion
 log says the sheet was longer rather than the corpus quietly holding a prefix of it.
 """
