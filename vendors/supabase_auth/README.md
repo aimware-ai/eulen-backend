@@ -218,7 +218,9 @@ test asserts that, by scanning the trail for the material a rotation had just wr
 Automatic, and the only path that matters. Every write is preceded by a copy of the previous
 document, and a rotation is finished only when the *running provider* is observed serving the new
 material through its own `/.well-known/jwks.json`. Verification that fails restores the
-previous document, records the rollback, and exits non-zero. A document GoTrue itself refuses is
+previous document, records the rollback, and exits non-zero. The exception is a pass that withdrew
+a key: the previous document would trust that key again, so it is not restored, and no later pass
+takes the key back in. A document GoTrue itself refuses is
 harmless: the reload fails, GoTrue keeps serving the configuration it already had, and the traffic
 proves it — that is one of the container proof's assertions.
 
@@ -258,9 +260,10 @@ of them is a configuration mistake rather than a code failure.
 
 **A key is compromised.** `apply --force` publishes a replacement; the next pass promotes it and the
 old key starts its overlap; then `apply --retire <old kid>` drops it at once instead of waiting out
-the overlap, and succeeds only once the service has stopped publishing it. Until that last command
-the old key is still published, so if the compromise is believed active, expect that trade: dropping
-it early refuses the live tokens it signed.
+the overlap, and succeeds only once the service has stopped publishing it. If it fails, the key is
+out of the document for good but the running service still trusts it: restart the service. Until that
+last command the old key is still published, so if the compromise is believed active, expect that
+trade: dropping it early refuses the live tokens it signed.
 
 ---
 

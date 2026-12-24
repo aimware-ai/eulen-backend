@@ -4,7 +4,8 @@
 rotation is not finished when a file is written, it is finished when the running identity provider
 is *observed* to be serving the new material. So every step is followed by a check against the
 live `/.well-known/jwks.json`, and a check that fails restores the previous document and says so in
-the audit trail rather than leaving a deployment that only looks rotated.
+the audit trail rather than leaving a deployment that only looks rotated. A key an operator withdrew
+is the exception: nothing puts it back.
 
 The two rotations differ in exactly one way, and it is worth naming. A JWT key is rotated in **two
 phases with a delay between them**, because a client that has cached the JWKS must be able to fetch
@@ -32,7 +33,7 @@ import json
 import logging
 import sys
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final, Protocol
@@ -343,7 +344,9 @@ async def apply(
     `force` and `retire` are the two things a schedule cannot express and an operator occasionally
     needs: make a rotation due now, and stop trusting one specific key without waiting out its
     overlap. Both are recorded in the audit trail like any other run, because a rotation a person
-    asked for is exactly the one whose reason somebody will want later.
+    asked for is exactly the one whose reason somebody will want later. A withdrawn key stays
+    withdrawn: a failed check does not restore the document that held it, and a service that has not
+    reloaded yet, and so still publishes it, does not have it adopted again.
 
     `offline` is for the pass that runs before the service exists: a container's first rotation
     hands GoTrue the key set it will read at startup, so at that moment there is no JWKS to adopt
@@ -352,12 +355,14 @@ async def apply(
     """
     moment = int(time.time()) if now is None else now
     state = deployment.store.load_state()
+    # Asked twice for the same key, the second answer is this pass's check of the service.
+    retire = [kid for kid in retire if kid not in _withdrawn(state)]
     current, bootstrap = bootstrap_keys(_load_keys(state), now=moment)
     # Before anything is written: whatever the provider is already publishing stays published, even
     # if this tool never minted it. Otherwise the first write would revoke live tokens.
     current, adopted = keys.adopt(
         current,
-        [] if offline else await probe.jwks(),
+        [] if offline else _adoptable(await probe.jwks(), state),
         now=moment,
         overlap_seconds=deployment.policy.overlap_seconds,
     )
@@ -428,7 +433,9 @@ async def apply(
 
     before = deployment.store.read_config()
     deployment.store.write_config(document)
-    deployment.store.save_state(_state(planned, secret, moment))
+    deployment.store.save_state(
+        _state(planned, secret, moment, withdrawn={*_withdrawn(state), *retire})
+    )
     verified: list[str]
     failures: list[str]
     if offline:
@@ -442,8 +449,9 @@ async def apply(
     outcome.failures = failures
     if failures:
         logger.error("verification failed: %s", failures)
-        # A first document has nothing before it. It stays, and so does the state that describes it.
-        outcome.rolled_back = deployment.store.rollback()
+        # A first document has nothing before it, and what came before a withdrawal trusts the key
+        # that was withdrawn. Either stays, and so does the state that describes it.
+        outcome.rolled_back = not retire and deployment.store.rollback()
         if outcome.rolled_back:
             deployment.store.save_state(state)
             before_kids = _kids(current)
@@ -493,7 +501,7 @@ def status(
     current, bootstrap = bootstrap_keys(_load_keys(state), now=moment)
     current, adopted = keys.adopt(
         current,
-        published,
+        _adoptable(published, state),
         now=moment,
         overlap_seconds=deployment.policy.overlap_seconds,
     )
@@ -559,13 +567,31 @@ def _load_apple(state: Mapping[str, Any]) -> apple.ClientSecret | None:
 
 
 def _state(
-    planned: list[SigningKey], secret: apple.ClientSecret | None, moment: int
+    planned: list[SigningKey],
+    secret: apple.ClientSecret | None,
+    moment: int,
+    *,
+    withdrawn: Iterable[str],
 ) -> dict[str, Any]:
     return {
         "updated_at": moment,
         "keys": [keys.as_state(key) for key in planned],
         "apple": _apple_state(secret),
+        "withdrawn": sorted(withdrawn),
     }
+
+
+def _withdrawn(state: Mapping[str, Any]) -> list[str]:
+    """The keys an operator has withdrawn, which no pass may publish again."""
+    return [str(kid) for kid in state.get("withdrawn", ())]
+
+
+def _adoptable(
+    published: Sequence[Mapping[str, Any]], state: Mapping[str, Any]
+) -> list[Mapping[str, Any]]:
+    """What the service publishes, less the withdrawn keys it has not let go of yet."""
+    withdrawn = _withdrawn(state)
+    return [jwk for jwk in published if jwk.get("kid") not in withdrawn]
 
 
 def _apple_state(secret: apple.ClientSecret | None) -> dict[str, Any] | None:

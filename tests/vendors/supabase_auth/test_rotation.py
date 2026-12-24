@@ -933,10 +933,10 @@ async def test_a_forced_rotation_and_an_immediate_retirement_can_both_be_asked_f
     assert any("foreign" in step.detail for step in retired.steps)
 
 
-async def test_a_retired_key_the_service_still_publishes_is_a_failure(
-    policy: rotate.Policy, store: Store
-) -> None:
-    """A key somebody believes is stolen is not gone because a file no longer names it."""
+async def test_a_withdrawn_key_is_never_put_back(policy: rotate.Policy, store: Store) -> None:
+    """A key somebody believes is stolen is not gone because a file no longer names it: every pass
+    fails until the service lets go of it. None of them may give it back meanwhile, by restoring
+    the last document or by adopting what the service still publishes."""
     foreign = keys.generate("foreign", created_at=NOW)
     unmoved = DocumentProbe(store, [foreign.emitted()])
     deployment = rotate.Deployment(store=store, policy=policy)
@@ -947,8 +947,21 @@ async def test_a_retired_key_the_service_still_publishes_is_a_failure(
     )
 
     assert not retired.ok
-    assert retired.rolled_back
-    assert "foreign" in published_kids(store), "the record says what the service still does"
+    assert not retired.rolled_back
+    assert "foreign" not in published_kids(store)
+
+    published = [foreign.emitted()]
+    assert "adopted" not in rotate.status(deployment, now=NOW + 2, published=published).due
+    for moment, again in ((NOW + 2, []), (NOW + 3, ["foreign"])):
+        waiting = await rotate.apply(
+            deployment, probe=unmoved, now=moment, timeout=0.01, retire=again
+        )
+        assert waiting.steps == []
+        assert not waiting.ok
+        assert "foreign" not in published_kids(store)
+
+    reloaded = await rotate.apply(deployment, probe=DocumentProbe(store), now=NOW + 4, timeout=1.0)
+    assert reloaded.ok
 
 
 async def test_an_offline_pass_writes_without_asking_the_service(

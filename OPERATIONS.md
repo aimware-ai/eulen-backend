@@ -1702,7 +1702,9 @@ the environment so that the rotation's document is their only source.
 the rotation engine writes the key set and Apple's client secret there, and GoTrue's reloader swaps its
 configuration in place. Signing keys move publish → promote → drop with an overlap of 4260 s; Apple's
 client secret is re-minted seven days before its thirty-day life ends and checked before it is written;
-a rotation that the running service is not observed serving is rolled back automatically. The container
+a rotation that the running service is not observed serving is rolled back automatically, unless it
+withdrew a key (`apply --retire`): that key is never put back, and restarting the service is what
+makes it stop trusting one it has not let go of. The container
 runs the engine hourly itself, because the state it reads is on a volume only that container can see.
 **The backend's scheduler therefore cannot run the rotation**, and giving it a way to would add a
 control surface to the service that signs every token; what the scheduler does instead is
