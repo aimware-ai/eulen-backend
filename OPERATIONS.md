@@ -12,7 +12,7 @@ procedure is this document's, and it is written against the code as it exists.
 ## 1. What runs, and where
 
 §30.1's four process roles from one codebase (§32.1), with the worker split into one
-entry per queue class — eight entries, declared in `Procfile`:
+entry per queue class — seven entries, declared in `Procfile` — and the diagram browser:
 
 | Process | Command | What it is | Replicas |
 |---|---|---|---|
@@ -23,7 +23,7 @@ entry per queue class — eight entries, declared in `Procfile`:
 | `worker-long-running` | `python -m eulen.worker long_running` | Minutes, a student is waiting | Scaled with agentic volume |
 | `worker-scheduled` | `python -m eulen.worker scheduled` | Everything the dispatcher hands over | 1–2 |
 | `ingest` | `python -m eulen.knowledge.ingest` | The batch book-library image, run-and-release — hours; not a queue worker | On demand |
-| `diagram-browser` | `deploy/diagram-browser/` (its own image) | Draws every diagram a client shows, and Mermaid diagrams for exports (§16.4.1) — see below | 1, always on, private |
+| `diagram-browser` | `deploy/diagram-browser/` (its own image) | Draws every diagram a client shows, and Mermaid diagrams and Arabic charts for exports (§16.4.1) — see below | 1, always on, private |
 
 **One worker process consumes one queue** (§24.2). The queue is an argument to the entry
 point rather than an environment variable, because it is a fact about which command ran.
@@ -36,6 +36,10 @@ once as a shared variable. A hosted process runs only `production`: without it, 
 or `test`, it refuses to start rather than running a profile that requires none of the production
 secrets and serves the API's internal documentation. The deploy log names the variable
 (`config/__init__.py`, `HOSTED_MARKER`).
+
+**A proxy outside the private address space is named twice**: in `TRUSTED_PROXY_NETWORKS`, and in
+`--forwarded-allow-ips` of `api`'s start command (`railway.json`). Both default to the private
+networks the platform's own edge calls from, so today neither needs setting.
 
 ### Region
 
@@ -353,9 +357,9 @@ client) with Noto fonts added, reachable only on the project's private network. 
 starts `proxy.mjs` in front of it, which checks the request path against the token and starts
 Playwright on loopback with the token in neither its arguments nor its environment — so the
 credential cannot be read from a process list.
-`worker-long-running` connects once per export that contains Mermaid diagrams, is handed a
-fresh browser, draws every diagram with the Mermaid build vendored in
-`eulen/services/assets/`, and closes it. An export's charts never touch it. `api` keeps one
+`worker-long-running` connects once per export that contains a Mermaid diagram or a chart with
+Arabic in it, is handed a fresh browser, draws them there, Mermaid with the build vendored in
+`eulen/services/assets/`, and closes it. An export's other charts never touch it. `api` keeps one
 connection per process, opened on the first picture asked for, and draws every diagram a client
 shows on it — charts and Mermaid, a picture for each color scheme (`POST /v1/diagrams/preview`,
 since 2026-11-23). Chosen 2026-09-27 over a hosted-browser vendor — the reasoning is §16.4.1 of
@@ -411,11 +415,12 @@ raise it by their number, and raise it with the export pool's concurrency too �
 past the limit waits rather than fails, and a picture that waits past
 `DIAGRAM_RENDER_TIMEOUT_SECONDS` is shown as its source.
 
-**When it is down**, nothing fails: an export's Mermaid diagrams carry their labelled source
-(§32.44), and the worker logs `Mermaid rendering was unavailable` with the exception; an
-export's charts are unaffected. A client shows every diagram it has no picture for as its
-source, and `api` logs `A diagram's pictures could not be drawn`, trying the browser again at
-most every five seconds; pictures drawn before the outage are still answered from memory.
+**When it is down**, nothing fails: an export's Mermaid diagrams, and its charts with Arabic in
+them, carry their labelled source (§32.44), and the worker logs `Mermaid rendering was
+unavailable` with the exception; its other charts are unaffected. A client shows every diagram
+it has no picture for as its source, and `api` logs `A diagram's pictures could not be drawn`,
+trying the browser again at most every five seconds; pictures drawn before the outage are still
+answered from memory.
 
 **Upgrading Playwright** is one change: `uv.lock`, the Dockerfile's tag, digest and
 `PLAYWRIGHT_VERSION` together. `tests/eulen/workspace/test_diagram_browser.py` fails the build
@@ -627,8 +632,8 @@ to a job that exhausted its retries comes back on the next restart.
 | `refresh_disposable_domains` | 24h (configurable) | Immediately | §5.1's abuse signal list |
 | `sweep_stripe_events` | Configured | Immediately | §19.2's webhook sweeper |
 | `sweep_institutional_seats` | 15m | Immediately | §32.101: raises the seven-day `billing` notice before a seat ends, ends every seat whose `paid_through` has passed — §19.6's monthly fallback on the student's own card where they consented and the switch is on, otherwise §19.5's pause (`seat_lapsed`) — and sets a fallback that a late renewal made redundant to end at its period end. Logs `notified paused charged refused retrying fallbacks_ended` |
-| `sweep_departed_plans` | 15m | Immediately | BLK-4: asks Stripe to end, at its period end, the card plan of every deleted account that is still on one Stripe has not confirmed will end. The account-deletion hook asks at the time; this catches a Stripe outage at that moment, a checkout completed after the deletion, a plan set to renew again, and accounts deleted before it existed. Every request is `cancel_at_period_end` under the key `account-deletion:<subscription id>`, so it is one cancellation however often it is asked. Logs `Deleted accounts' plans set to end` with `ended_count`; a deployment with no Stripe key logs an `error` per plan it cannot end |
-| `refresh_retractions` | Configured | Immediately | §32.40's retraction exclusion |
+| `sweep_departed_plans` | 15m | Immediately | BLK-4: asks Stripe to end, at its period end, the card plan of every deleted account that is still on one Stripe has not confirmed will end. The account-deletion hook asks at the time; this catches a Stripe outage at that moment, a checkout completed after the deletion, a plan set to renew again, and accounts deleted before it existed. Every request is `cancel_at_period_end`, so it is one cancellation however often it is asked. Logs `Deleted accounts' plans set to end` with `ended_count`; a deployment with no Stripe key logs an `error` per plan it cannot end, and so does a plan Stripe refuses to end while it still runs (`Stripe refused to end a subscription that still runs`): end that one in Stripe by hand |
+| `refresh_retractions` | Configured | Immediately | §32.40's retraction exclusion: reads the last seven days of Crossref's retraction feed, then re-checks the flags checked longest ago. It reads the whole feed, about ten minutes, on a new deployment and every seven days; a second row, reference `refresh_retractions:whole`, says when that is next due, and deleting it makes the next run read everything again |
 | `deliver_outbound_events` | 30s | Immediately | §23.3's Track A outbox drain |
 | `snapshot_health` | 15m | Immediately | §25.3's metrics + §23.2's health event |
 | `roll_usage_windows` | 1h | Immediately | §4.5's usage rollups + §23.2's window summary |
@@ -637,10 +642,10 @@ to a job that exhausted its retries comes back on the next restart.
 | `sweep_stalled_turns` | 1m | Immediately | §7.9's repair: closes, free, a turn whose worker went silent or never came, and starts what waited behind it |
 | `sweep_exports` | 5m | In 5m | §16.4's recovery: redispatches an export left `pending` (never dispatched — no queue, a broker outage) past 2 minutes or `processing` (its worker died) past 20, fails one that has killed its worker 5 times with a reason, and marks a `ready` export past its `expires_at` as `expired` and removes its file. Logs `exports_redispatched` / `exports_failed` / `exports_expired`. Rows are kept; only the file goes |
 | `sweep_reference_connections` | 6h | In 6h | §16.1/§4.6: removes (and, for Zotero, revokes at the vendor) the reference-manager connections of accounts that have been deleted — the account-deletion hook does this at the time; this catches accounts deleted before it existed and deletions whose hook failed |
-| `sweep_stalled_ingestions` | 10m | Immediately | §7.7's repair: closes, as `failed` with reason `interrupted`, an attachment or Library upload left `pending`/`processing` past the hold lease (2 h) by a worker that died mid-run, so a spinner never outlives the lease; the student retries by uploading the same file again |
-| `sweep_superseded_chunks` | 24h (configurable) | In 24h | §10.3.6's retention: deletes superseded chunks past the horizon that **nothing cites** |
-| `sweep_holds` | 5m | Immediately | §18.5–§18.6: returns a settled turn's retention after `AUXILIARY_RETENTION_SECONDS` (30 min), and releases a hold a dead process stranded past `METERING_CONCURRENCY_LEASE_SECONDS` (2 h) — its work re-attributed to Eulen. Logs `retentions_closed=N holds_released=N` |
-| `sweep_agent_runs` | 1m | Immediately | §12.3, §24.4: dispatches again, under a new deterministic job name, a Deep Research run or Council session that is not finished, has no live lease, is older than `AGENT_RUN_REDISPATCH_SECONDS` (120 s) and has no job of its latest dispatch still queued, running or waiting to retry. Covers a run nobody dispatched (a scheduled research task's, or a broker that was down at that moment) and one the queue gave up on. It never ends a run: the executor the new job starts does that. Logs `redispatched=N`; `no_queue` when no broker is reachable |
+| `sweep_stalled_ingestions` | 10m | In 10m | §7.7's repair: closes, as `failed` with reason `interrupted`, an attachment or Library upload left `pending`/`processing` past the hold lease (2 h) by a worker that died mid-run, so a spinner never outlives the lease; the student retries by uploading the same file again |
+| `sweep_superseded_chunks` | 24h (configurable) | In 24h | §10.3.6's retention: deletes superseded chunks past the horizon that **nothing names**: no answer or Writer document cites them, and no saved passage was taken from them |
+| `sweep_holds` | 5m | Immediately | §18.5–§18.6: returns a settled turn's retention after `AUXILIARY_RETENTION_SECONDS` (30 min), releases a hold a dead process stranded past `METERING_CONCURRENCY_LEASE_SECONDS` (2 h) — its work re-attributed to Eulen — and lands every balance change still owed, such as a refund recorded while Redis was down. Logs `retentions_closed=N holds_released=N movements_applied=N` |
+| `sweep_agent_runs` | 1m | Immediately | §12.3, §24.4: dispatches again, under a new deterministic job name, a Deep Research run or Council session that is not finished, has no live lease, is older than `AGENT_RUN_REDISPATCH_SECONDS` (120 s) and has no job of its latest dispatch still queued, running or waiting to retry. Covers a run nobody dispatched (a scheduled research task's, or a broker that was down at that moment) and one the queue gave up on. A scheduled task's occurrence with neither a `due_work` row nor a job in the queue gets a new row (§14.2), one that had begun only once no worker can still be on it (`METERING_CONCURRENCY_LEASE_SECONDS`, 2 h). It never ends a run: the executor the new job starts does that. Logs `redispatched=N`, occurrences included |
 | `reconcile_cost_ledger` | 24h | Next 02:00 UTC | §25.2: the previous UTC day's `ledger_lines` against Tinybird's daily totals. A difference logs at `error` naming each field; an unreadable stream logs at `warning` as **unreconciled**, never as agreed |
 | `watch_identity_provider` | 15m | Immediately | §5.2: fetches the identity provider's JWKS and raises (so ARQ records it and Sentry reports it) when the document is unreachable or unparseable, has no key the verifier accepts, has a key with no `kid` or a duplicated one, holds more than three keys, or carries any private member. Does nothing and says so when `IDENTITY_JWKS_URL` is unset. It does **not** run the provider's rotation — see the identity section |
 
@@ -648,7 +653,7 @@ to a job that exhausted its retries comes back on the next restart.
 a row once it has been enqueued, so a job that scheduled at the end would lose its schedule
 entirely on a failure that exhausted ARQ's retries.
 
-### The one schedule that is not seeded due immediately
+### Why the chunk sweep is seeded a day out
 
 `sweep_superseded_chunks` is seeded a day out rather than at boot, and that is deliberate
 rather than an oversight. Nothing is wrong while it has not run: a superseded chunk is
@@ -656,23 +661,26 @@ already unreachable from retrieval and its citation already resolves, so an unsw
 is merely larger than it needs to be. A fresh deployment has nothing superseded at all, so
 a sweep at boot would be a table scan that could not find anything.
 
-**What it will not delete, whatever the horizon is set to.** A superseded chunk that a
-released answer still cites. That is the guarantee superseding exists to make, and the
-sweep is a consequence of it rather than an exception to it. If disk is the concern, the
-lever is `CORPUS_RETENTION_DAYS`; there is no lever that drops a cited chunk.
+**What it will not delete, whatever the horizon is set to.** A superseded chunk that an
+answer or a Writer document still cites, or that a saved passage was taken from. That is
+the guarantee superseding exists to make, and the sweep is a consequence of it rather than
+an exception to it. If disk is the concern, the lever is `CORPUS_RETENTION_DAYS`; there is
+no lever that drops a chunk something names.
 
 ```sql
--- how much retired text is being retained, and how much of it is pinned by a citation
-SELECT count(*) FILTER (WHERE superseded_at IS NOT NULL)                        AS retired,
-       count(*) FILTER (WHERE superseded_at IS NOT NULL
-                          AND EXISTS (SELECT 1 FROM message_citations c
-                                       WHERE c.chunk_id = corpus_chunks.id))    AS pinned_by_a_citation
-FROM corpus_chunks;
+-- how much retired text is being retained, and how much of it something still names
+SELECT count(*)                      AS retired,
+       count(*) FILTER (WHERE named) AS named
+FROM (SELECT EXISTS (SELECT 1 FROM message_citations c WHERE c.chunk_id = k.id)
+          OR EXISTS (SELECT 1 FROM document_citations d WHERE d.source_chunk_id = k.id)
+          OR EXISTS (SELECT 1 FROM library_items i WHERE i.source_chunk_id = k.id) AS named
+        FROM corpus_chunks k
+       WHERE k.superseded_at IS NOT NULL) retained;
 ```
 
-A `retired` count that climbs while `pinned_by_a_citation` stays near zero means the sweep
-is not running — check `due_work` below. A `pinned_by_a_citation` count that climbs steadily
-means some source is churning under students' answers, which is worth knowing: the log line
+A `retired` count that climbs while `named` stays near zero means the sweep is not
+running — check `due_work` below. A `named` count that climbs steadily means some source
+is churning under students' work, which is worth knowing: for an answer's, the log line
 `Superseded chunks a released answer still cites` names the document each time.
 
 ### Checking a schedule
@@ -699,7 +707,7 @@ event. There is no second alerting system.
 | Citation verification failure rate | > 5% | Retrieval or prompt regression (§10.12) | Run `tools.retrieval_eval --tier 1`; compare against the gold set's own floors |
 | Same, **per language** | > 5% on `ar` | An Arabic regression English numbers hide (§22.1) | Same, restricted to `--language ar` |
 | Hold overrun share | Rising | A calibration record no longer describes the model's real turns (§18.5) — charges stay exact, but more actions go briefly negative | Re-measure and re-derive: `tools.economics_calibration measure`, then `derive`; the suite then holds the committed record to `derive --check` |
-| Absorbed cost by `cause` | Rising | Eulen's own error rate rising (§18.9): `citation_regeneration`, `structured_retry` or `failed_action` | The cause names the subsystem; a rising `failed_action` is usually §5's provider incident — or, on `purpose = agent_task`, monitoring checks that cannot read their page (§14.3, §32.78): a restyled or blocking site, or one student's tasks pointed at a page that never reads, which the absorbed budget stops |
+| Absorbed cost by `cause` | Rising | Eulen's own error rate rising (§18.9): `citation_regeneration`, `structured_retry` or `failed_action` | The cause names the subsystem; a rising `failed_action` is usually §5's provider incident — or, on `purpose = agent_task`, monitoring checks that cannot read their page (§14.3, §32.78): a restyled or blocking site, or one student's tasks pointed at a page that never reads, which the absorbed budget stops. A rise just after a deploy is research and Council work it interrupted, done again at Eulen's cost (§12.3) |
 | Cost-ledger reconciliation | Any `error` | Tinybird lost appends, or a line was written outside the ledger (§25.2) | `tools.reconcile_invoice` for the month, then compare the day's `ledger_lines` with the stream by `purpose` |
 | Spend fuse (`eulen.accounts.fuse`) | Half: `warning`; four-fifths and the ceiling: `error` | An account spending towards its daily ceiling (§18.11). A trip closes it until 00:00 UTC — the capabilities it serves degrade as if absent | Read the day's `ledger_lines` for the account by `purpose` and `cause`. Growth: raise `SPEND_CEILINGS_USD` for it. A loop or defect: fix it and let the day turn |
 | Retrieval `error`-state share | > 10% | A source failing quietly (§10.11) | Check the capability-state distribution in the snapshot; `error` is never `empty` |
@@ -792,7 +800,7 @@ half-applied. It is what lets Track A's reconciliation trust a one-hour re-read 
 - **Do not raise the bound to make the error go away.** It has to stay well below Track A's
   re-read (`aimware.reporting.reconciliation._EULEN_WINDOW_OVERLAP`, one hour). No test in
   either repository checks the two against each other, so a change to either one is checked
-  against the other by hand. The bound is `eulen.analytics.outbox.RECORDING_TRANSACTION_BOUND`.
+  against the other by hand. The bound is `eulen.accounts.events.outbox.RECORDING_TRANSACTION_BOUND`.
 
 ### The inference provider is failing
 
@@ -818,10 +826,17 @@ position, deliberately, so there is nothing for a client to render incorrectly.
   heartbeat checks retry — and its answer is written to `messages` on completion, so a
   reader loses live streaming and not the answer. A turn whose worker went silent is closed
   free by `sweep_stalled_turns` once the broker is back.
-- **Rate limiting** fails open. That is the correct direction for an infrastructure
-  control (§6.4) and is not a credit-metering bypass — metering is Postgres-backed.
+- **Rate limiting** fails open: a request is served uncounted, with a warning in the log. That
+  is the correct direction for an infrastructure control (§6.4) and is not a credit-metering
+  bypass — metering is Postgres-backed. Three surfaces answer `503` until Redis is back:
+  redeeming an activation key, whose limit is what stops guessing (§19.6), `GET /v1/plans`, and
+  the signed internal reads (§23.4).
 - **The dispatcher** cannot enqueue; rows are released with backoff and `last_error` set,
   so work retries rather than disappearing.
+- **No process needs a restart.** The API starts without Redis and uses it once it answers. A
+  worker waits it out, logging `Redis is not answering; the worker will poll again` every five
+  seconds, and the jobs it was running go on. One that ended meanwhile runs again within a minute,
+  because its end could not be recorded; every job is safe to run again (§24.3).
 
 ### A scanned upload or book failed part-way
 
@@ -834,13 +849,13 @@ needs clearing by hand: rows go with their document (`lifecycle.purge`), a faile
 became a document is swept after 14 days with the corpus retention sweep, and a row written under
 a different engine, model, API version or `RESULT_MAPPING_VERSION` is ignored and pruned.
 
-**A page render is the same story, one layer out.** A page image is put before the row that would
-name it exists (`corpus_page_images` references a document the write has not created yet), so a
-document that fails after its extraction had already rendered and stored pages gives those objects
-back as it unwinds (`batch._PageStream.abandon`, which also finishes the provider call that was in
-flight so the spend is still filed), and the 14-day sweep releases whatever a process killed
-outright left behind. The sweep never touches a render a live row names, because a content address
-can be shared by two documents scanned from the same pages.
+**A page render is the same story, one layer out.** A page image is stored before the row that would
+name it exists (`corpus_page_images` references a document the write has not created yet), so an
+upload or a book that fails after it had stored pages leaves objects that no row names. The daily
+sweep deletes those once they are 14 days old. It never touches a render a live row names, because
+a content address can be shared by two documents scanned from the same pages. A book that fails
+while a provider call is in flight waits for it, so the spend is still filed
+(`batch._PageStream.abandon`).
 
 **Changing what the engine returns invalidates the checkpoint, on purpose.** If you edit
 `AzureDocumentIntelligenceEngine._page`, the roles it reads, or the side-limit reduction, bump
@@ -891,7 +906,7 @@ reports on the institution's invoice appear in the history for you to act on (§
 ```
 POST /internal/v1/admin/institutions                       # provision and mint the keys (returned once)
   {"name", "tier", "seats", "paid_through": "<ISO-8601 with offset>", "operator", "evidence",
-   "discount"?, "admin_user_id"?, "stripe_customer_id"?: "cus_…"}
+   "institution_id"?: "<a new UUID>", "discount"?, "admin_user_id"?, "stripe_customer_id"?: "cus_…"}
 GET  /internal/v1/admin/institutions/{id}                  # standing, seats, paid-through, full history
 POST /internal/v1/admin/institutions/{id}/lapse            # {"operator", "evidence"}
 POST /internal/v1/admin/institutions/{id}/renew            # {"paid_through", "operator", "evidence"}
@@ -900,6 +915,9 @@ PUT  /internal/v1/admin/institutions/{id}/seats            # {"seats": <new tota
 POST /internal/v1/admin/institutions/{id}/keys             # {"operator", "evidence", "event_id"?}
 ```
 
+- **Choose the `institution_id` yourself when you provision, and keep it.** Left out, the id is
+  only in the answer, and an answer can be lost. A repeat under the same id is a `422` and
+  provisions nothing: read the institution by it, and replace its keys if they never reached you.
 - **`paid_through` is the contract's term end** and applies to every seat. A redeemed seat stops
   at it — not when you lapse — and an unredeemed key stops being redeemable at it.
 - **Lapse** when an institution has not paid: new redemptions stop at once; students already on
@@ -1071,8 +1089,9 @@ deliberately: the decision is a person's.
    - `objects_failed` — the rows are gone but the store refused the delete. Delete those keys from
      the bucket by hand, then re-run; a re-run reports the erased items as not found and is safe.
 
-Each item is its own transaction, and objects are deleted only after the transaction that released
-them commits, so an interrupted run never leaves a row naming a deleted object.
+Each item is its own transaction, and the objects it released are deleted once that commits and
+before the next item, so an interrupted run leaves no row naming a deleted object and no object of an
+item it had finished. A student's bookmark of an erased document goes with it.
 
 ### An upload failed, or never finished
 
@@ -1082,18 +1101,20 @@ names the cause in the product's own vocabulary and never a vendor's. What each 
 | `error_reason` | Meaning | Action |
 |---|---|---|
 | `insufficient_credits` | The hold could not be taken | None — the student tops up and uploads the same file again |
-| `upload_not_received` | The presigned `PUT` never landed (or its digest did not match the declaration) | None — the student uploads again |
+| `upload_not_received` | The presigned `PUT` had not landed half an hour after it was issued | None — the student uploads again |
 | `not_dispatched` | The queue was unreachable when the row was created | Check Redis (below); the student uploads again |
 | `interrupted` | A worker died mid-run, or the job was killed at its one-hour ceiling; the sweep closed the row | Look at the `worker-long-running` logs for the attachment id; the hold was released and nothing was charged beyond OCR pages already billed |
 | `digest_mismatch` | The bytes stored are not the bytes declared (a corrupted or substituted `PUT`) | The student uploads again |
-| `type_rejected`, `not_sanitisable`, `parse_failed`, `no_content` | The file itself: not an accepted type or not the declared one; active content that could not be removed, or a container built to hurt its reader (an encrypted or over-limit PDF or archive); unreadable; nothing quotable in it | Not retryable as the same bytes |
+| `type_rejected`, `not_sanitisable`, `parse_failed`, `no_content` | The file itself: not an accepted type or not the declared one; active content that could not be removed, or a container built to hurt its reader (an encrypted or over-limit PDF or archive); unreadable; nothing quotable in it (a picture sent in a chat is shown to the model instead) | Not retryable as the same bytes |
 | `route_unavailable` | No engine here serves the file's type (a client that ignored `GET /v1/capabilities/attachments`) | Check the OCR/transcription configuration |
 
 **Retrying is uploading the same bytes again**: the row and the document id are reused, a fresh hold
-is taken and a fresh job is dispatched. Each ingestion logs its stage timings (download, extract,
-write, references) under the attachment or item id, which is where a slow upload is diagnosed. A
-scanned PDF that fails part-way has already paid for the pages the OCR service read; that spend is
-recorded against Eulen, not the student, and appears in the cost ledger as such.
+is taken and a fresh job is dispatched. The student's copy waits under `tmp/<attachment or item id>`
+until it has been read, or for a day, so a retry within the day has nothing to send. Each ingestion
+logs its stage timings (download, extract, store, write) under the attachment or item id, which is
+where a slow upload is diagnosed. A scanned PDF that fails part-way has already paid for the pages
+the OCR service read; that spend is recorded against Eulen, not the student, and appears in the cost
+ledger as such.
 
 ### A student reports a wrong or missing answer
 
@@ -1176,7 +1197,7 @@ presented — those rows say so.
 | `INGESTION_OCR_API_KEY` | ingest images | Rotate, redeploy | Scanned-document ingestion fails; born-digital is unaffected. A page already read when the key stops working is still billed, and is recorded as such |
 | `FIRECRAWL_API_KEY`, `WEB_SEARCH_API_KEY`, `WEB_SEARCH_FALLBACK_API_KEY`, `OPENALEX_API_KEY`, `SPRINGER_NATURE_API_KEY`, `PUBMED_API_KEY`, `CORE_API_KEY`, `SEMANTIC_SCHOLAR_API_KEY` | `api`, workers | Rotate, redeploy | A skipped rung of §10.1.1's hierarchy, never a failure |
 | `ZOTERO_CLIENT_SECRET`, `MENDELEY_CLIENT_SECRET` | `api`, `worker-long-running` | Rotate at the vendor, redeploy | New connections fail; §16.1's file import is unaffected |
-| `OAUTH_TOKEN_ENCRYPTION_KEYS` | `api`, workers, and **whatever runs `alembic upgrade`** | `id:base64key[,…]`, first seals, all open. **Add the new key in front, redeploy, run `python -m eulen.workspace.reference_manager.rotate` until it reports `connections_changed=0`, then drop the old key.** Generate one with `python -c "import secrets,base64;print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())"` | **Required to boot when `ZOTERO_*` or `MENDELEY_*` is set** (§32.44: a vendor is never offered with nowhere safe to put its tokens). Without it a connection is refused, never stored in the clear. **Losing every key loses every stored grant**: students reconnect, nothing else is lost. A sync that meets a token no key in the ring opens records `tokens_unreadable` on the connection and leaves it `connected` — put the key back and the next sync works. Migration `0028` encrypts existing tokens and **refuses to run without the key** when there are any |
+| `OAUTH_TOKEN_ENCRYPTION_KEYS` | `api`, workers, and **whatever runs `alembic upgrade`** | `id:base64key[,…]`, first seals, all open. **Add the new key in front, redeploy, run `python -m eulen.workspace.reference_manager.rotate` until it reports `connections_changed=0`, then drop the old key.** A connection no key in the list opens is counted in `connections_unreadable` and makes the command exit 1: put its key back and run it again. Generate one with `python -c "import secrets,base64;print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())"` | **Required to boot when `ZOTERO_*` or `MENDELEY_*` is set** (§32.44: a vendor is never offered with nowhere safe to put its tokens). Without it a connection is refused, never stored in the clear. **Losing every key loses every stored grant**: students reconnect, nothing else is lost. A sync that meets a token no key in the ring opens records `tokens_unreadable` on the connection and leaves it `connected` — put the key back and the next sync works. Migration `0028` encrypts existing tokens and **refuses to run without the key** when there are any |
 | `DIAGRAM_BROWSER_TOKEN` (and `DIAGRAM_RENDER_BROWSER_URL`, which references it) | `diagram-browser`, `api`, `worker-long-running` | Set a new token on `diagram-browser`, redeploy it, then redeploy `api` and `worker-long-running` | Exports in the gap carry their Mermaid diagrams as labelled source, and clients show diagrams not drawn before as source; nothing fails |
 
 **Two rules that apply to every row.**
@@ -1254,7 +1275,7 @@ the vendors whose spend the dollar total omits.
 | §10.13 Tier 1 | `uv run python -m tools.retrieval_eval --tier 1` | Merge gate; per language; includes the memory arm, which must also reproduce `eval/launch/memory_parameters.json`'s production scores, and the evidence audit of `answers.jsonl` (`evaluation/evidence.py`): a recorded citation that does not verify is a breach, and so is a language whose answers cited the gold passage they were given less often than `evidence_reference_cited` (0.70), naming each answer that did not |
 | B6 — memory parameters, live | `gh workflow run ci.yml --ref <branch> -f memory_eval=<tune\|followup\|tune-extraction\|holdout\|confirm\|d11> -f memory_arms=<arms> -f memory_similar_vectors=<MODEL[:VARIANT]> -f tests=<a short selection>` | **Settled 2026-10-03** — `eval/launch/memory_parameters.json`. Embeds, lexes, times and judges the memory gold set, preserving its evidence as a commit to `memory-evidence/<run>`. Spends provider credit (B6's memory measurements in full: about $0.35) |
 | B6 — decision record | `uv run python -m tools.memory_eval report --check` (CI runs it beside Tier 1) | Re-derives every memory decision from the committed evidence; `report` without `--check` writes it. `-f memory_eval=report` re-derives in CI without measuring |
-| Embedding-model change | `python -m eulen.memory.reembed`, from the `ingest` image, after the deploy that changes `EMBEDDING_MODEL` | Gives every stored fact and current corpus chunk the configured model's vector, as Eulen's cost (§18.9 Group C). Until it has run, those vectors are never ranked with: facts rank on keyword and recency, chunks on the lexical arm. Safe to re-run |
+| Embedding-model change | `python -m eulen.memory.reembed`, from the `ingest` image, after the deploy that changes `EMBEDDING_MODEL` | Gives every stored fact and current corpus chunk the configured model's vector, as Eulen's cost (§18.9 Group C). Until it has run, those vectors are never ranked with: facts rank on keyword and recency, chunks on the lexical arm. Safe to re-run. Page vectors are the `ingest` run's: the first one after a change of `VISUAL_EMBEDDING_MODEL` renders and embeds every page of the library |
 | §10.2 router decision | `uv run --env-file <env> python -m tools.router_eval --label <arm>` | Whether the router retrieves where it must and not where it must not: 211 gold, 500 C4 and 100 conversational cases (`eval/router/`); about $0.09 an arm. Needs a local Redis ("A Redis for harness runs") |
 | §32.45 generation pass | `uv run python -m tools.gold_answers` | Writes `answers.jsonl` — the answers Tier 2 judges |
 | §32.45 judge validation | `uv run python -m tools.judge_validation emit` then `agree` | The Arabic judge's agreement rate |
@@ -1278,7 +1299,7 @@ item is only "settled" where something was measured.
 |---|---|---|---|
 | 1 — OCR gate | **Settled**; standing input outstanding | Azure Document Intelligence adopted, on the 120-case re-score (`acceptance-v1/report.json`, fingerprint `145f3790a858`): ar typeset 0.929, handwriting bar 0.808 ≥ 0.75, 0/120 failed. English is its weaker language and is recorded rather than hidden; both are split by `capture` (native-digital vs scan) with a 95% bootstrap interval per cell. The corpus's sourcing is recorded in `ARABIC_OCR_CORPUS_SOURCING.md` — e-Marefa's subscription text is excluded as non-reproducible, Arcif frames the journal selection. The Jordanian scans and ~10 digital Arabic PDFs are not in the set — produced by the scanning operation, non-gating by decision | `eval/ocr/README.md`, `acceptance-v1/report.json`, `ARABIC_OCR_CORPUS_SOURCING.md` |
 | 2 — `w_aux` | **Superseded 2026-09-27** — auxiliary calls are charged exactly (§18.6). Before that: **re-measured 2026-09-22; the whole credit model with it** | Superseded the 2026-09-11 calibration, which read `credit_ledger` and could therefore see only **half** the auxiliary work — the memory-lifecycle judge settles after the turn and never reaches that row. 324 multi-turn threads, both languages, all three dials, §25.2's per-call stream collected in process: auxiliary **$0.000597/turn**, `CREDIT_WEIGHT_AUXILIARY` **1.2 → 0.8075**. The same run re-pegged the credit itself: the unit was **4.25× too low** and the Medium/High multipliers roughly double, so every weight, `CREDIT_COST_USD` and every tier capacity moved. **Delivered turns per window are unchanged** — see the section below | `eval/economics/REPORT.md`, `calibration.json`, `calls.jsonl`, `turns.jsonl` |
-| 3 — 256K | **Measured at the input point; the semaphore is the provider's documented limit** | 262,144-token prompts: **200/200 requests, 0 failures** (100 at concurrency 1, 100 at 8). p50 13.4 s / 12.8 s, TTFT p50 ≈12 s; estimate reconciled at +1.94%. The earlier "Settled" read a 23,086-token run as the ceiling — see the section below. **Not** a semaphore measurement | `eval/launch/load_test_256k/` |
+| 3 — 256K | **Measured at the input point; the semaphore is decided beside it (400, §20.2)** | 262,144-token prompts: **200/200 requests, 0 failures** (100 at concurrency 1, 100 at 8). p50 13.4 s / 12.8 s, TTFT p50 ≈12 s; estimate reconciled at +1.94%. The earlier "Settled" read a 23,086-token run as the ceiling — see the section below. **Not** a semaphore measurement | `eval/launch/load_test_256k/` |
 | 4 — prefix cache | **Settled** | 62.4% of Council input cached; cached input $0.015/M; **46.8%** of a fan-out's input cost saved. The catalog's input rate was corrected 0.08 → **0.06**, the published rate (`catalog.toml`) | `eval/launch/prefix_cache.json`, `deepinfra_cached_pricing.json` |
 | 5 — pixel retrieval | **Discovery 2026-09-16; confirmatory ADOPTED 2026-09-17** | Discovery: 74 documents, 6,026 pages, 859 human-written queries (ViDoRe V3 CC BY 4.0; TyDi QA Apache-2.0). The pre-registered `fusion` arm gained **+0.0086** nDCG@10 pooled, interval **[−0.0525, 0.0608]** containing zero, Arabic significantly worse (**−0.1282**) — the image-only arm collapses in Arabic (**−0.3658**). Two pre-specified arms the rule did not name beat text significantly in both languages: `visual+text` **+0.1480**, `fusion+text` **+0.1101**; on table/figure evidence the image arm gains **+0.2157**. Recorded as the substantive finding, not as an adoption. Cost $3.52 ($0.09 embeddings, $3.43 OCR). **Confirmatory run** (disjoint 26-document / 230-query corpus, pre-registered §4–§9 locked): both hypotheses pass; the tie-break resolved to **`visual+text`** — pooled Δ nDCG@10 **+0.1521** [0.0966, 0.2186], English **+0.1952** [0.0874, 0.3590], Arabic **+0.1332** [0.0722, 0.2014]. Shipped as `library.VisualPageSource` over `corpus_page_embeddings` (migration 0013); §28 licensing entry for `nvidia/llama-nemotron-embed-vl-1b-v2`. Cost $1.2463 | `eval/launch/pixel_retrieval.json`, `eval/pixel/books-v1/report.json`, `eval/pixel/confirmatory-v1/PREREGISTRATION.md` §10, `confirmatory_decision.json`, `report.json` |
 | 6 — paper rung (Exa, Firecrawl) | **Settled 2026-09-18; neither adopted on the academic rung** | Re-scoped the same day by founder decision — Elicit removed as a dependency and as a candidate, Exa named in its place; the item was never Elicit-dependent in substance. 100 bilingual queries, five arms, **4,213 works graded** 0–3 by the production model blind to provenance; **Arabic grader validated at 0.85 binary agreement** against an independent rater who scored before the grader ran (floor 0.70, `tier2.MINIMUM_AGREEMENT`). Both vendors clear the pre-registered complement bar — unique relevant beyond the free stack **Exa +8.46/query [8.04, 8.86] en, +7.06 [6.20, 7.84] ar; Firecrawl +6.48 [5.54, 7.40] en, +5.42 [4.44, 6.32] ar** — and neither is adopted, because the measure does not price what decides it: **Exa $7/1k (=$6.58 per 1,000 academic-eligible turns at the measured 0.94/turn, ~140 turns against Idle's entire $1.00 ceiling), 60% open-access against the stack's 90%, and query text used to train the vendor's models on every plan below Enterprise**. **Firecrawl's rung was separately broken in Eulen's code, and is now fixed**: `read_paper` yields no passage on **81%** of papers, so the rung went `EMPTY` about two turns in three, while the free `search_papers` metadata the rung discarded was materially additive. Redesigned: `search_papers`' abstracts are now first-class evidence for every paper found, `read_paper` enriches the top few with passages rather than gating on them, both share rung 3's retraction-exclusion pipeline (`candidate_ranking.py`), a resolvable locator is built per identifier, and the blanket Arabic short-circuit is gone in favour of per-turn re-verification. `eulen/knowledge/external/papers.py`, `tests/eulen/knowledge/external/test_papers.py`, `tests/eulen/knowledge/external/test_firecrawl.py`. **The incumbent is the real finding — free-stack precision@10 is 0.158 en / 0.071 ar.** Two free causes named, neither a vendor problem. Spend: **$0.70 Exa discovery + $1.27 Exa on the S6 and exploratory runs, $0.0789 grading, $0 Firecrawl (0 of 1,000 credits across 500 research calls)**. **CLOSED — no remaining precondition** | `eval/launch/exa_vs_firecrawl.json`, `eval/launch/exa_websearch_arm.json`, `eval/launch/exa_jordan_probe.json`, `eval/papers/PREREGISTRATION.md`, `eval/papers/exa-probes.json` |
@@ -1351,8 +1372,9 @@ each maps to a check the standard applies:
    a bytes-per-pixel floor; a lossless one is not, because flat paper compresses to almost
    nothing without losing a character.
 
-**Boundaries of preprocessing.** The ingestion path corrects orientation from EXIF and strips
-metadata; it does **not** deskew, descreen, binarise or resample a page that clears the resolution
+**Boundaries of preprocessing.** The ingestion path corrects orientation from EXIF, puts a
+transparent picture on white, shrinks one past 40 megapixels to that size and strips metadata; it
+does **not** deskew, descreen, binarise or otherwise resample a page that clears the resolution
 floor. Each is destructive and its effect on recognition was never measured, and §10.3.2's branch
 means a born-digital page never reaches the OCR path to be damaged by one. A capture that needs
 those transforms is a capture to re-acquire — which is what `retry` says.
@@ -1469,8 +1491,9 @@ re-derived before the ceiling is sized against them.
 
 **The storage allowance** (`STORAGE_ALLOWANCE_BYTES`, 5 GB) is confirmed product policy
 (founder, 2026-09-28): one allowance per account across chat attachments and Library uploads,
-counted once per distinct file, the same on every plan and never an upgrade prompt. A student
-who reaches it deletes files; there is nothing to buy.
+counted once per distinct file, the same on every plan and never an upgrade prompt. A file a
+student removes is kept (§4.6) and still counts, so removing files frees nothing, and there is
+nothing to buy.
 
 **Firecrawl's price follows the account's plan — check it whenever the plan is chosen or
 changes, and monthly beside the invoices:**
@@ -1507,7 +1530,7 @@ live response read that day; the sources are listed at the end of this section.
 | Resend | Pro | 10 requests/s per team; 50,000 a month; no daily limit; overage capped at 5× | A send at a time per job, two re-asks on `rate_limit_exceeded` | **Closed** |
 | Redis | Railway's own service (replaces Upstash pay-as-you-go: 10,000 commands/s, $0.20 per 100,000) | None imposed; a node does 70,000 to 180,000 operations a second (redis.io); resources bill at RAM $10/GB-month, CPU $20/vCPU-month, volume $0.15/GB-month | AOF every second, `noeviction`; private network | **Closed** — see the decision record below |
 | Railway | Pro | 42 replicas a service, 24 vCPU and 24 GB each; a request lasts up to 15 minutes if bytes keep flowing, 5 minutes idle; 10,000 connections and 11,000 requests/s a domain | Replicas below; SSE keep-alive every 15 s and `Last-Event-ID` reattachment | **Closed** |
-| Railway Postgres | The template's own | `max_connections` 100 by default, 3 reserved for superusers (PostgreSQL docs); the template carries no pgvector (Railway docs), so the pgvector template is required | Pool of 5 and overflow of 5 a process | **Closed with the sizing below** |
+| Railway Postgres | The template's own | `max_connections` 100 by default, 3 reserved for superusers (PostgreSQL docs); the template carries no pgvector (Railway docs), so the pgvector template is required | Pool of 5, overflow of 5 and 3 kept apart a process | **Closed with the sizing below** |
 | Supabase Auth (self-hosted) | None: Eulen runs it, so there is no vendor plan. A Railway service, its own Postgres and a volume | GoTrue's own sign-up, sign-in, refresh and email limits are raised to 100,000 (`GOTRUE_RATE_LIMIT_*`) because a campus shares one address, and the backend's per-principal limit (§6.4) is the one that binds; `GOTRUE_RATE_LIMIT_VERIFY` is 60 (a burst of 30), because it is what stops a client guessing a one-time code, and every per-client limit counts from `X-Real-IP` (`GOTRUE_RATE_LIMIT_HEADER`) — unset, as it was until 2026-12-04, GoTrue limited nothing per client. Measured on a 2 vCPU container with a 1 vCPU Postgres: about 20 sign-ins/s and about 13 refreshes/s, **Postgres-CPU-bound** (`eval/identity_bakeoff/`) | `IDENTITY_JWKS_CACHE_SECONDS` 600; the rotation's overlap is derived from it | **Closed** in CI on the image this repository builds; **not yet deployed to Railway** — see the identity section below |
 | Sentry | Not needed | Developer 5,000 errors a month; Team and Business 50,000; quota exhaustion drops events | Traces off; scrubbing unconditional | **Closed** |
 
@@ -1649,7 +1672,7 @@ the runbook's §2 table are all still to be supplied.
 | Flow | Who calls it | Depends on it? |
 |---|---|---|
 | Sign up, sign in, password reset, Google, Apple, Facebook, Microsoft and X OAuth, e-mail confirmation, refreshing an access token | **The client apps**, directly. This backend has no route for any of them (`accounts/router.py`: "no signup route, no sign-in route, no password-reset route and no OAuth callback") | Yes — nobody can obtain a token without it |
-| Every request outside `PUBLIC_PATHS` (`eulen/accounts/dependencies.py`) | **The backend**, once per ten minutes at most: it fetches the JWKS (`<issuer>/.well-known/jwks.json`), caches it, and verifies each bearer token locally (signature, `exp`, `aud`, `iss`) | Only through the cached key set: an outage blocks sign-in and refresh but **does not stop a student whose token is still valid**, and a failed JWKS refresh keeps using the cached keys |
+| Every request outside `PUBLIC_PATHS` (`eulen/accounts/dependencies.py`) | **The backend**, once per ten minutes, or every 30 seconds while a refresh fails or a token names a key it does not hold: it fetches the JWKS (`<issuer>/.well-known/jwks.json`), caches it, and verifies each bearer token locally (signature, `exp`, `aud`, `iss`) | Only through the cached key set: an outage blocks sign-in and refresh but **does not stop a student whose token is still valid**, and a failed JWKS refresh keeps using the cached keys |
 | First request of a new student | The backend creates the account from the verified token's `sub` and `email` (`accounts/dependencies.py`), after the abuse ladder (§6.3) | Reads two claims, nothing more |
 | Every account email — sign-up confirmation, password reset, sign-in link, email change, reauthentication code | **The identity service calls the backend**: `POST /webhooks/account-email`, signed with the shared Standard Webhooks secret (§32.115). The backend renders the message in the student's language and sends it through Resend | **Yes, in reverse** — a backend that cannot answer within five seconds, or cannot send, fails the student's sign-up or reset request (they retry); no token is minted without its email |
 | `/health`, `/webhooks/stripe`, `/webhooks/account-email`, `/internal/*`, the Zotero and Mendeley callbacks, `/v1/notifications/unsubscribe` | Nobody with a bearer token | **No** — signature-authenticated, no token (`PUBLIC_PATHS`) |
@@ -1804,7 +1827,8 @@ category for each one-click.
 **Railway replicas, derived.** The constraints are the database's connections and Redis's commands,
 not Railway's limits.
 
-- **Connections.** A process holds at most 10 (`engine.py`: 5 pooled plus 5 overflow); sessions are
+- **Connections.** A process holds at most 13 (`engine.py`: 5 pooled plus 5 overflow, and 3 kept
+  apart for the transactions a credit admission opens inside its caller's); sessions are
   short blocks, none spanning a provider stream (checked in `chat/turn.py`). PostgreSQL's default is
   100 with 3 reserved — too few for the topology below — so **raise `max_connections` to 200
   before launch** (`ALTER SYSTEM SET max_connections = 200;` then restart the Postgres service; each
@@ -1820,20 +1844,20 @@ not Railway's limits.
   crash or a restart of any one leaves all 400 slots hostable. Raising the per-worker limit
   instead was rejected — it is the measured failure, not a saving (§32.105). Launch scale is
   "hundreds of concurrent users" (§20.4), far below Railway's 10,000 connections a domain.
-- **Recommended at launch — 11 processes, 110 connections at worst:**
+- **Recommended at launch — 11 processes, 143 connections at worst:**
 
 | Service | Replicas | Why |
 |---|---|---|
 | `api` | 2 | Availability across a deploy; stateless; each holds one `XREAD` for every stream it follows |
-| `worker-interactive` | 5 | 400 slots at 100 turns a worker is four; the fifth keeps all 400 hostable through one replica's crash or restart (above). Each adds 10 connections and a poll that costs a few percent of a core on Railway's Redis |
+| `worker-interactive` | 5 | 400 slots at 100 turns a worker is four; the fifth keeps all 400 hostable through one replica's crash or restart (above). Each adds 13 connections and a poll that costs a few percent of a core on Railway's Redis |
 | `worker-post-turn` | 1 | Seconds-long jobs and Stripe webhooks, up to `INFERENCE_MAX_CONCURRENCY` at once — admission is the bound; the sweeper is the backstop |
 | `worker-long-running` | 1 | Two pools, one process: ingestion, imports and exports at 10 jobs (memory) — **every attachment and Library-upload ingestion (one-hour ceiling each) is among them**, and a scanned upload holds a slot for minutes, so watch the queue depth, not the CPU; Deep Research and Council at `INFERENCE_MAX_CONCURRENCY ÷ COUNCIL_PANELIST_COUNT` (100). A second replica doubles the first pool — raise `DIAGRAM_BROWSER_MAX_CLIENTS` with it |
 | `worker-scheduled` | 1 | One or two, per §1 |
-| `scheduler` | 1 | A second is safe (§32.8) but adds 10 connections and a poll |
-| `ingest` | 0 | Run-and-release; running it adds 10 connections, **120** with the table above, inside the 185 the raised `max_connections` leaves |
+| `scheduler` | 1 | A second is safe (§32.8) but adds 13 connections and a poll |
+| `ingest` | 0 | Run-and-release; running it adds 13 connections, **156** with the table above, inside the 185 the raised `max_connections` leaves |
 
 Scale `api` or `worker-interactive` first, and only when CPU holds above about 70 % or a queue
-stays deep; re-sum the connections each time (10 a replica) and stay under 185. **Not yet measured
+stays deep; re-sum the connections each time (13 a replica) and stay under 185. **Not yet measured
 at 400 slots:** the simulation's evidence is at 200 slots on two workers, and the CI runner's four
 physical cores cannot host five workers without contending, so a `stepped` run on a host with a
 core for each process is owed before the topology is called confirmed (§32.105).
@@ -2419,11 +2443,14 @@ CPU, hardware that can finish inside the budget. Leave both unset for the honest
 both for the hosted route — a route with no model is the same absent state.
 
 **A failing rerank is never fatal, and never silent.** Every path keeps the ranking in front of it, and
-each call logs `reranker_outcome` (`reordered`, or `degraded:timeout` / `degraded:error` /
-`degraded:contract`) with `reranker_candidates`, `reranker_latency_ms` and `reranker_input_tokens`.
-Watch that distribution to tell "the reranker is off" from "the reranker is failing every turn". A key
-problem is a logged warning naming the model and the variable, never the key. Reranking is
-platform-borne and recorded to no student's action (§18.9 Group C).
+each call logs `reranker_outcome` with `reranker_candidates`, `reranker_latency_ms` and
+`reranker_input_tokens`. The outcome is `reordered`, `single` (one candidate, so nothing was asked),
+or `degraded:` and the reason the order was kept: `timeout`, `error`, `contract` (an answer it cannot
+read), `no_time` (too little of the rung's deadline left), `ceiling` (the student's own), `unpriced`
+or `account_unavailable` (the spend fuse). Watch that distribution to tell "the reranker is off" from
+"the reranker is failing every turn". A key problem is a logged warning naming the model and the
+variable, never the key. Each call is charged to the turn or run that asked for it, from the
+provider's receipt; one that no action asked for is Eulen's (§18.9, §32.83).
 
 **A hosted reranker is a gateway model.** Since 2026-11-07 the hosted route is the model gateway's
 `/rerank` (`{model, query, documents, top_n}` → `{results: [{index, relevance_score}], usage}`), on the
@@ -2560,9 +2587,9 @@ as *background* and can never spend the reserve a turn needs.
 100/min-per-IP block, halved) until the 2026-09-18 removal (§10.8); the provider module, the
 row and everything that called either are deleted, not merely unreachable.
 
-**A refusal is a skip, never a wait.** Every penalty is longer than the whole ≤8-second descent
-— 60 seconds by default, longer where a vendor states the length of its own block —
-so a wait could not succeed inside a turn. What a refusal looks like depends on who was
+**Inside a turn a refusal is a skip, never a wait.** Every penalty is longer than the whole
+≤8-second descent — 60 seconds by default, longer where a vendor states the length of its own
+block — so a wait could not succeed. What a refusal looks like depends on who was
 skipped: a refused academic provider is one fewer source in rung 3's fan-out; a refused vendor
 with a rung of its own is `not_checked`/`rate_limited` for that rung; and a rung whose *every*
 provider was refused is `not_checked`/`rate_limited` rather than `error` or `empty`.
@@ -2573,7 +2600,7 @@ provider was refused is `not_checked`/`rate_limited` rather than `error` or `emp
 |---|---|---|
 | `rate` | The vendor's own rate is spent | Nothing at launch volumes. Sustained means the ceiling is below real demand — revisit the row against measured `retrieval_events` |
 | `single_flight` | Another replica holds arXiv's one slot | Nothing. This is arXiv's rule working |
-| `cooldown` | The vendor signalled overload, or refused the credential | A `429`-driven cooldown clears itself. Repeated cooldowns with a `401`/`403` behind them are a key or plan problem, not load |
+| `cooldown` | The vendor signalled overload, failed several calls in a row, or refused the credential or the plan | A `429`-driven cooldown clears itself. Repeated cooldowns with a `401`, `402` or `403` behind them are a key, plan or balance problem, not load |
 | `daily_budget` | A metered allowance is spent for the UTC day | Nothing at launch volumes. Sustained means a free tier is being relied on past its allowance |
 | `concurrency` | Every slot of the vendor's concurrent-request allowance is held (`max_in_flight`: Firecrawl's two) | Nothing on its own; the call is skipped, not queued. Sustained means more simultaneous scrapes than the Free-plan ceiling Eulen keeps, which is a decision to raise the row, not a fault |
 | `monthly_budget` | The UTC month's credit allowance cannot hold this call (`monthly_credits`: Firecrawl's 1,000) | Nothing is wrong. Firecrawl rungs are skipped until the 1st; raising the row is a founder decision, because the ceiling was chosen |
@@ -2661,6 +2688,14 @@ and for a born-digital one is Docling's time plus re-embedding. A student upload
 re-read; it is ingested under the current version when it is uploaded. A refusal for pages
 nothing could read is `parse_failed` to the student, and the log line
 `An upload could not be read` carries `ingestion_failure` naming the pages.
+
+**Ingestion version 6** (no migration; what each version changed is listed at
+`knowledge.ingestion.INGESTION_VERSION`) has the next `ingest` run read every book below it once.
+A scanned page comes from the OCR checkpoint and is not billed again, except a page past 40
+megapixels: earlier versions left those out, so OCR reads them for the first time. A born-digital
+book costs Docling's time. Every book's chunks and pages are embedded again, within the daily spend
+ceiling that is checked before each book. A student's upload is not read again. From this version
+a run also gives an unchanged book the page vectors it lacks, and counts it as `updated`.
 
 **Reference-manager continuation** (no migration; founder decision 2026-10-27) changes the
 arguments of three queued jobs. `import_zotero`, `import_mendeley` and `import_reference_file`

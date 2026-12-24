@@ -274,7 +274,7 @@ Established in Phase 1, and every later phase extends rather than re-litigates t
 
 **Scope.**
 - **The chunk and grounding schema** (§10.4, §32.38): `corpus_documents`, `corpus_chunks` with **`(document_id, page, bbox)` mandatory on every chunk**, `corpus_chunk_embeddings` in a separate table so re-embedding never rewrites chunk rows.
-- **The routing layer** (§10.2): one structured-output call per turn at `purpose = router`, on the internal reasoning rung (§9.5), returning grounding need, source selection, scope hint, the **deep-research escalation score as a second threshold on the same classification**, detected language and dialect. Briefly cached per (thread, normalised turn) so a resend does not re-pay.
+- **The routing layer** (§10.2): one structured-output call per turn at `purpose = router`, on the internal reasoning rung (§9.5), returning grounding need, source selection, scope hint, the **deep-research escalation score as a second threshold on the same classification**, detected language and dialect. Briefly cached per (thread, the message above, normalised turn) so a resend does not re-pay.
 - **Silo selection and fallback** (§10.5): university+major → major → global, implemented as **one index with metadata predicates and a scope-derived boost, not three physical indexes** (§32.39).
 - **The source-priority hierarchy** (§10.1.1, §32.71): sources registered with a priority and a health state; **book library highest**; descent on absence; **the hierarchy is configuration, not control flow**; descent bounded by the turn's budget and a per-turn rung ceiling; consulted and skipped rungs recorded in `retrieval_events`.
 - **Capability states** (§10.11, §32.44): `ok` / `empty` / `absent` / `error` / `not_checked` returned by every source, recorded per turn, and **`error` never presented as `empty`**. These are fallback triggers, not terminal conditions.
@@ -290,7 +290,7 @@ Established in Phase 1, and every later phase extends rather than re-litigates t
 - Tier 1 harness green and wired as a merge gate, reporting both languages separately.
 - Hierarchy descent: a forced `absent` on the top rung falls through and records why; a forced `error` is not reported as `empty`.
 - Scope control accepts only visible identifiers; a retrieval-tier value is rejected.
-- Bbox round-trip survives the coordinate transform, including a rotated page and a `CropBox`-offset page.
+- A highlight's box lands where the page is drawn, including on a rotated page and a `CropBox`-offset page.
 
 **Explicitly not in this phase.** External sources (Phase 8) and real corpus content (Phase 9). The hierarchy is exercised against fixtures.
 
