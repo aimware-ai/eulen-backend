@@ -1,4 +1,4 @@
-"""The files a rotation touches, and the four properties that make touching them safe.
+"""The files a rotation touches, and the five properties that make touching them safe.
 
 * **Atomic.** Every write goes to a sibling temporary file and is renamed into place, so the watched
   directory never contains a half-written document for the reloader to read. The temporary file's
@@ -9,6 +9,9 @@
   is already durable, so the platform saying so is not an error.
 * **Reversible.** The previous good document is kept beside the state, and `rollback` restores it
   the same way it was written. A rotation that fails verification leaves the deployment as it was.
+* **One pass at a time.** The hourly pass and one an operator runs are two processes. A pass that
+  fails its check puts back what it found, which would undo what the other had done meanwhile, a
+  key withdrawn included, so the second waits for the first (`alone`).
 * **Isolated.** Private material is written `0600` inside directories the tool creates `0700`, and
   no method here ever returns it: `write_config` takes the document, and the audit trail records
   only identities, states and digests.
@@ -18,11 +21,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
-from collections.abc import Mapping
+import sys
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
+
+logger = logging.getLogger("vendors.supabase_auth.rotation")
 
 CONFIG_NAME: Final = "50-managed.json"
 """Named to sort after any other document a deployment keeps in the watch directory, because GoTrue
@@ -69,6 +77,29 @@ class Store:
     @property
     def keys_directory(self) -> Path:
         return self.base / "keys"
+
+    @contextmanager
+    def alone(self) -> Iterator[None]:
+        """Keep every other pass out for the length of this one.
+
+        The lock is the kernel's, so it ends with the process that holds it. Windows has none to
+        offer, and only the tests run there.
+        """
+        if sys.platform == "win32":
+            yield
+        else:
+            import fcntl
+
+            directory = os.open(self.state.parent, os.O_RDONLY)
+            try:
+                try:
+                    fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    logger.info("another pass is under way: this one starts when it ends")
+                    fcntl.flock(directory, fcntl.LOCK_EX)
+                yield
+            finally:
+                os.close(directory)
 
     # ------------------------------------------------------------------ the managed document
     def read_config(self) -> dict[str, str]:

@@ -165,6 +165,10 @@ because Apple cannot be asked and a bad secret would stop sign-ins the moment Go
 A shell in the running service, then:
 
 ```sh
+# Such a shell is root's. Become the service's own user first: what root writes, neither GoTrue nor
+# the hourly pass can read until the next restart.
+su-exec supabase sh
+
 # What is due, what is overdue, and what the provider is publishing right now.
 python3 -m vendors.supabase_auth.rotation.rotate --base /var/lib/auth status
 
@@ -183,6 +187,7 @@ python3 -m vendors.supabase_auth.rotation.rotate --base /var/lib/auth apply --re
 `status` exits 2 when a credential is inside its alarm margin. `apply` exits non-zero when a
 rotation it attempted did not verify and, where nothing was due, when the running service is not
 publishing exactly the managed keys. Both are usable from a monitoring script as well as by hand.
+Passes take turns: an `apply` started while another is under way says so and waits for it.
 
 ### Watched from outside
 

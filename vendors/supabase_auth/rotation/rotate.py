@@ -844,18 +844,19 @@ def main() -> None:
             if alarms_wired:
                 sentry_sdk.capture_message(f"identity rotation alarm: {alarm}", level="error")
         raise SystemExit(2 if _has_alarm(current) else 0)
-    outcome = asyncio.run(
-        apply(
-            deployment,
-            probe=HttpProbe(policy.jwks_url),
-            dry_run=args.dry_run,
-            applied_by=args.applied_by,
-            timeout=args.timeout,
-            force=args.force,
-            retire=args.retire,
-            offline=args.offline,
+    with deployment.store.alone():
+        outcome = asyncio.run(
+            apply(
+                deployment,
+                probe=HttpProbe(policy.jwks_url),
+                dry_run=args.dry_run,
+                applied_by=args.applied_by,
+                timeout=args.timeout,
+                force=args.force,
+                retire=args.retire,
+                offline=args.offline,
+            )
         )
-    )
     sys.stdout.write(_render(asyncio.run(_status_with_live_keys(deployment)), outcome))
     if not outcome.ok:
         for failure in outcome.failures:

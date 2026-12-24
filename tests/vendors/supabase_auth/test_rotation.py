@@ -12,7 +12,9 @@ import asyncio
 import base64
 import json
 import platform
-from dataclasses import replace
+import subprocess
+import sys
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Any
 
@@ -962,6 +964,32 @@ async def test_a_withdrawn_key_is_never_put_back(policy: rotate.Policy, store: S
 
     reloaded = await rotate.apply(deployment, probe=DocumentProbe(store), now=NOW + 4, timeout=1.0)
     assert reloaded.ok
+
+
+@pytest.mark.skipif(platform.system() == "Windows", reason="the lock is POSIX, like the service")
+def test_a_pass_waits_for_the_one_under_way(policy: rotate.Policy, store: Store) -> None:
+    """The hourly pass and an operator's `--retire` are two processes over one set of files."""
+    here = replace(policy, jwks_url="http://127.0.0.1:9/jwks.json")
+    (store.base / "rotation.json").write_text(json.dumps(asdict(here)), encoding="utf-8")
+    command = [
+        sys.executable,
+        "-m",
+        rotate.__name__,
+        "--base",
+        str(store.base),
+        "apply",
+        "--offline",
+    ]
+
+    with store.alone():
+        second = subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE, text=True)
+        assert second.stdout is not None
+        assert "another pass is under way" in second.stdout.readline()
+        assert not store.config.exists()
+
+    report, _ = second.communicate(timeout=60)
+    assert second.returncode == 0, report
+    assert store.config.exists()
 
 
 async def test_an_offline_pass_writes_without_asking_the_service(
