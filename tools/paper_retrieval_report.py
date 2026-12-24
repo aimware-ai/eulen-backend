@@ -485,7 +485,7 @@ def build() -> int:
             "to 'Exa and Firecrawl against Eulen's free academic stack'. Elicit is removed "
             "as a dependency and as a candidate; it is not a blocker here."
         ),
-        "activity": "paper_retrieval_comparison (eulen/analytics/activity.py)",
+        "activity": "paper_retrieval_comparison (eulen/accounts/events/activity.py)",
         "at": now().date().isoformat(),
         "preregistration": "eval/papers/PREREGISTRATION.md",
         "raw_evidence": {

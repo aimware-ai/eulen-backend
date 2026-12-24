@@ -57,6 +57,19 @@ def test_a_dead_definition_is_reported(tmp_path: Path, monkeypatch: pytest.Monke
     assert found[0].line == 1, "the line is what lets an editor jump to the definition"
 
 
+def test_a_definition_only_its_own_export_list_names_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Listing a name in `__all__` calls nothing, and every module here lists its own."""
+    _project(tmp_path, monkeypatch, allowances=())
+    sample = tmp_path / SCAN_ROOTS[0] / "sample.py"
+    sample.write_text(f'{DEAD}\n\n__all__ = ["orphaned"]\n', encoding="utf-8")
+
+    [found] = check(tmp_path)
+
+    assert "orphaned" in found.message
+
+
 def test_an_allowance_that_matches_suppresses_its_finding(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

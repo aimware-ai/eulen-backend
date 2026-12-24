@@ -396,7 +396,7 @@ async def _run_unit(
             # The job itself decides whether the record is due, as `generate_title` decides
             # whether a title is: calling it after every turn is what `conclude` does.
             await chat_jobs.maintain_work_record(context, str(answer_id))
-        await chat_jobs.generate_title(context, str(prepared.thread.id))
+            await chat_jobs.generate_title(context, str(answer_id))
         await _drive_post_turn(context, queued)
         if reservation_id is None:
             return index, f"{unit.key} turn {turn['n']}: the turn settled without a reservation"

@@ -94,7 +94,7 @@ HOME_DISCIPLINES: Final[Mapping[str, tuple[str, ...]]] = {
 """§7 D3: where each provider's corpus would justify routing to it."""
 
 COST_PER_CALL_USD: Final[Mapping[str, float]] = {"openalex": 0.001}
-"""Providers that bill per call, at the catalogued price (`pacing.py`, `analytics/vendors.py`)."""
+"""Providers that bill per call, at the catalogued price (`accounts/pricing/vendors.py`)."""
 
 
 def rounded(value: float, places: int = 4) -> float:

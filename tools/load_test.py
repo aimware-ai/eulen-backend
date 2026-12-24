@@ -4,11 +4,9 @@
 uv run python -m tools.load_test --concurrency 4 8 16 --prompt-tokens 24000 --requests 32
 ```
 
-**What this decides.** Two things §20.2 and §8.1 currently hold as safe defaults: the size
-of the admission semaphore, and whether the 256K context ceiling is practical at all. The
-assembler runs a lower practical budget until this has been run (§0.3's own note), and the
-semaphore is sized "to confirmed provider capacity" — a number nobody has, because nobody
-has asked the endpoint.
+**What this answers.** Whether the 256K context ceiling is practical on the provider in use
+(measured on the previous one 2026-09-30, `OPERATIONS.md`), and where that provider's throughput
+stops rising. The admission semaphore is a decided figure, not one this sets (§20.2).
 
 **It measures at RAG-loaded prompt lengths, not at toy ones.** A grounded turn carries
 region A, a dynamic context snapshot and a page of retrieved passages (§8.2); latency and
@@ -19,8 +17,10 @@ the number the provider sees.
 
 **It walks a ladder of concurrency levels and reports each.** §20.4's question is where
 throughput stops rising and latency starts — the knee — and one level cannot show a knee.
-The output is one row per level, so the semaphore is sized on a measured curve rather than
-on a conservative guess.
+The output is one row per level.
+
+**Nothing is retried.** A `429` or a dropped connection is what a level is walked to find, and a
+repeat inside the SDK would show it as a slow success and bill it twice.
 
 **Cold prefill, not cache hits.** The original run sent one byte-identical prompt on every
 request, so after the first call the whole prefix was a cache hit (98.3% of its prompt tokens
@@ -35,10 +35,8 @@ long context; with `--max-tokens 64` the total latency is prefill plus a few dec
 two together bound the input's contribution.
 
 **A spend fuse, because a wrong script is a bill.** `--max-spend-usd` charges each request's
-expected upper bound (prompt tokens at the uncached rate plus `max_tokens` at the output
-rate) before it is dispatched and stops the run when the projection reaches the ceiling. The
-projection can only overstate a call, never understate it, so the fuse cannot be crossed by
-an accepted request.
+expected upper bound (the prompt it sends at the uncached rate plus `max_tokens` at the output
+rate) before it is dispatched, and sends none that would take the projection past the ceiling.
 
 **Its spend is §18.9 Group D, `activity = load_test`** (§32.72). Every call is recorded
 through `tools/spend.py`'s development recorder with the provider's own reported `usage`,
@@ -398,19 +396,21 @@ async def _one(
 
 @dataclass(slots=True)
 class Budget:
-    """A running upper bound on spend, checked before every dispatch (§33.1 item 3's fuse).
+    """A running upper bound on spend, asked before every dispatch (§33.1 item 3's fuse).
 
-    The bound is the *projected* cost of the requests actually sent — prompt tokens at the
-    uncached rate plus `max_tokens` at the output rate — which can only overstate a real
-    call. A fuse that could understate would be decoration.
+    The bound is the *projected* cost of the requests actually sent: each one's own prompt at the
+    uncached rate plus `max_tokens` at the output rate.
     """
 
     limit: Decimal | None = None
     projected: Decimal = Decimal(0)
 
-    @property
-    def exhausted(self) -> bool:
-        return self.limit is not None and self.projected >= self.limit
+    def allows(self, cost: Decimal) -> bool:
+        """Whether one more request of at most `cost` stays within the limit, counting it if so."""
+        if self.limit is not None and self.projected + cost > self.limit:
+            return False
+        self.projected += cost
+        return True
 
 
 async def _cell(
@@ -422,7 +422,7 @@ async def _cell(
     max_tokens: int,
     stream: bool,
     unique: bool,
-    unit_cost: Decimal | None,
+    price: ModelPrice,
     budget: Budget,
     evidence: EvidenceRecorder | None,
     seed: str,
@@ -444,25 +444,20 @@ async def _cell(
     )
     gate = asyncio.Semaphore(cell.concurrency)
     indices = count()
-    aborted = False
 
     async def guarded() -> None:
-        nonlocal aborted
         index = next(indices)
         request_id = f"{cell.label}-{index:04d}"
         async with gate:
-            if aborted:
-                result.skipped += 1
-                return
-            if budget.exhausted:
-                aborted = True
-                result.skipped += 1
-                return
-            if unit_cost is not None:
-                budget.projected += unit_cost
             nonce = f"{seed}-{index:04d}" if unique else None
             prompt = build_prompt(cell.prompt_tokens, nonce=nonce)
             estimated = count_text(prompt)
+            bound = price.cost_usd(
+                input_tokens=estimated, cached_input_tokens=0, output_tokens=max_tokens
+            )
+            if not budget.allows(bound):
+                result.skipped += 1
+                return
             attempt = await _one(
                 client,
                 model,
@@ -536,10 +531,8 @@ def _record_evidence(
             "ok": attempt.ok,
             "failure_class": attempt.failure_class,
             "error": attempt.error,
-            "latency_seconds": round(attempt.latency, 6),
-            "first_token_seconds": (
-                None if attempt.first_token is None else round(attempt.first_token, 6)
-            ),
+            "latency_seconds": attempt.latency,
+            "first_token_seconds": attempt.first_token,
         }
     )
 
@@ -639,9 +632,9 @@ async def run(
             else None
         )
 
-        # Pre-flight: refuse before spending if the whole matrix cannot fit the fuse. The
-        # per-request projection is charged live as well, so a run whose cost drifts above
-        # the estimate stops mid-matrix rather than after it.
+        # Pre-flight: refuse before spending if the whole matrix cannot fit the fuse. Each
+        # request is charged live as well, at the prompt it really sends, so a run whose prompts
+        # come out longer than asked for stops mid-matrix rather than after it.
         projected_total = sum(
             (
                 price.cost_usd(
@@ -667,6 +660,7 @@ async def run(
             api_key=settings.inference_api_key or "",
             base_url=settings.inference_base_url,
             timeout=settings.inference_request_timeout_seconds,
+            max_retries=0,
         )
         seed = uuid.uuid4().hex
         results = [
@@ -678,11 +672,7 @@ async def run(
                 max_tokens=max_tokens,
                 stream=stream,
                 unique=unique,
-                unit_cost=price.cost_usd(
-                    input_tokens=cell.prompt_tokens,
-                    cached_input_tokens=0,
-                    output_tokens=max_tokens,
-                ),
+                price=price,
                 budget=budget,
                 evidence=evidence,
                 seed=seed,
@@ -764,7 +754,7 @@ def _manifest(
             "unique": payload["unique"],
             "seed": payload["seed"],
             "request_timeout_seconds": settings.inference_request_timeout_seconds,
-            "max_retries": settings.inference_max_retries,
+            "max_retries": 0,
         },
         "price": {
             "version": price.version,
@@ -846,6 +836,7 @@ def verify_evidence(directory: Path) -> tuple[int, dict[str, Any]]:
             failures=0,
             wall_seconds=0.0,
             label=cell["label"],
+            skipped=cell["requests"] - len(by_cell.get(cell["label"], [])),
         )
         for row in by_cell.get(cell["label"], []):
             if row["ok"]:
@@ -882,7 +873,7 @@ def verify_evidence(directory: Path) -> tuple[int, dict[str, Any]]:
             problems.append(f"spend.{name}: derived {value} != report {spend[name]}")
     cost = (
         Decimal(uncached) * Decimal(price["input_per_million"])
-        + Decimal(cached) * Decimal(price["cached_input_per_million"])
+        + Decimal(cached) * Decimal(price["cached_input_per_million"] or price["input_per_million"])
         + Decimal(output) * Decimal(price["output_per_million"])
     ) / Decimal(1_000_000)
     if abs(Decimal(spend["real_cost_usd"]) - cost) > Decimal("0.000001"):
