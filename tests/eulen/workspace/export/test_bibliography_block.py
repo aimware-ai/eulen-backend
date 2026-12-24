@@ -11,7 +11,7 @@ from eulen.accounts.models import Language
 from eulen.workspace.export.docx_export import HANGING_INDENT, render_doc_docx
 from eulen.workspace.export.pdf_export import _doc_html
 from eulen.workspace.export.references import Source, collect
-from eulen.workspace.writer_content import DocContent, plain_text, references_in
+from eulen.workspace.writer_content import DocContent, citations_in, plain_text, references_in
 
 ITEM, LISTED, CHUNK, QUOTED = uuid.uuid4(), uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
 
@@ -73,6 +73,29 @@ def test_quoted_passages_are_numbered_after_a_numbered_bibliography() -> None:
     [line] = collect(_content("ieee"), sources=SOURCES, language=Language.EN).lines
 
     assert line.startswith("[3]")
+
+
+def test_a_passage_cited_inside_an_entry_is_checked_and_numbered_like_any_other() -> None:
+    """It was neither, and an export that met its mark had no number to print and failed."""
+    entry = {
+        "reference": str(LISTED),
+        "runs": [
+            {"text": "Cells, a study", "citation": {"chunk_id": str(CHUNK), "quote": "Cells."}},
+            {"text": "x^2", "math": True},
+        ],
+    }
+    content = DocContent.model_validate({"blocks": [{"type": "bibliography", "entries": [entry]}]})
+
+    assert [citation.chunk_id for citation in citations_in(content)] == [CHUNK]
+    html = _doc_html(
+        content,
+        title="Notes",
+        language=Language.EN,
+        sources=SOURCES,
+        diagrams={},
+        formulas={},
+    )
+    assert 'Cells, a study<span class="citation">[1]</span>' in html
 
 
 def test_the_pdf_lists_each_entry_in_its_own_direction() -> None:

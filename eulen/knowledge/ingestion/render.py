@@ -4,15 +4,15 @@
 **Rendering happens once and serves two purposes.** A scanned page has to become pixels for
 an OCR engine, and §4.3's `page/` prefix retains rendered page images "for citation
 highlighting (§10.12)" — the same image. Rendering twice would double the most expensive
-non-model step in the pipeline, so `render_pages` produces both and `pipeline.py` decides
-what to keep.
+non-model step in the pipeline, so `render_pages` produces both and its caller decides what
+to keep.
 
 **Coordinates come back in image pixels and leave in fractions.** §10.4 names "reconciling
 coordinate spaces when OCR rather than native parsing produced the box" as a caveat that is
 cheap up front and expensive later; `rect_from_polygon` is where it is paid. An OCR box is a
 polygon in pixels on the *rendered* page — already cropped, already rotated, top-left origin
-— so its `Page` is the image extent with no rotation, and only the vertical flip separates it
-from `geometry.Box`. Everything downstream then reads one space regardless of which engine
+— so its `Page` is the image's extent, and only the vertical flip separates it from
+`geometry.Box`. Everything downstream then reads one space regardless of which engine
 produced a chunk.
 
 **It sits beside the protocol because every engine shares it (B11).** `parsers.py`'s
@@ -26,8 +26,11 @@ from __future__ import annotations
 
 import io
 import logging
+import math
 from collections.abc import Sequence
 from typing import Any, Final
+
+from PIL import Image, ImageOps
 
 from eulen.knowledge.geometry import Box, DegenerateBoxError, Page, Rect, normalise
 from eulen.knowledge.ingestion.parsers import DocumentParseError, PageImage
@@ -57,13 +60,31 @@ checkpointed page, whose key is the digest of the exact PNG the engine was shown
 """
 
 MAXIMUM_RENDER_PIXELS: Final = 40_000_000
-"""A ceiling on one rendered page, in pixels.
+"""The most pixels a page image has, whatever size the page declares.
 
-A malformed or hostile page can declare a `MediaBox` of arbitrary size, and rendering it at
-200 DPI would allocate a bitmap sized by the file rather than by the page. Forty megapixels
-is far past any real scan — an A0 poster at 200 DPI is about 30 — so the bound is never
-reached by a document and is always reached by an attack.
+A page can declare a `MediaBox` of any size, and drawing it at 200 DPI would allocate a bitmap
+sized by the file. One past this is drawn smaller, never skipped: an A0 poster, 62 megapixels at
+200 DPI, is read at 160. An uploaded picture is shrunk to it as well.
 """
+
+MAXIMUM_IMAGE_PIXELS: Final = 70_000_000
+"""The most pixels an uploaded picture may declare and still be opened.
+
+A picture is decoded whole, at up to four bytes a pixel, before it can be shrunk, and a few
+kilobytes of compressed PNG can declare hundreds of megabytes. Above an A0 scan at 200 DPI and
+the 48 megapixels of a phone's largest common photograph.
+"""
+
+_UNREADABLE: Final = (
+    EOFError,
+    OSError,
+    RuntimeError,
+    SyntaxError,
+    ValueError,
+    Image.DecompressionBombError,
+)
+"""What Pillow and its HEIF plugin raise over a damaged picture. The bytes are in memory, so an
+`OSError` is about them too."""
 
 
 _HEIF_REGISTERED: bool = False
@@ -101,8 +122,8 @@ def render_pages(
 ) -> tuple[PageImage, ...]:
     """Rasterise a PDF's pages to PNG, under the process-wide PDFium lock.
 
-    PDFium is not thread-safe and the web path reads PDFs in threads of its own
-    (`knowledge/pdfium.py`), so this takes the same lock they do.
+    PDFium is not thread-safe, and uploads and exports call this from worker threads
+    (`knowledge/pdfium.py`).
     """
     with PDFIUM_LOCK:
         return _render_pages(data, pages=pages, dpi=dpi)
@@ -136,16 +157,23 @@ def _render_pages(data: bytes, *, pages: Sequence[int] | None, dpi: int) -> tupl
         for number in wanted:
             if not 1 <= number <= len(document):
                 continue
-            page = document[number - 1]
-            width = int(page.get_width() * scale)
-            height = int(page.get_height() * scale)
-            if width <= 0 or height <= 0 or width * height > MAXIMUM_RENDER_PIXELS:
+            try:
+                page = document[number - 1]
+            except pdfium.PdfiumError:
+                logger.warning(
+                    "A page was skipped because it could not be opened",
+                    extra={"ingestion_page": number},
+                )
+                continue
+            width, height = page.get_width(), page.get_height()
+            fitted = min(scale, math.sqrt(MAXIMUM_RENDER_PIXELS / max(width * height, 1.0)))
+            if not min(width * fitted, height * fitted) >= 1:
                 logger.warning(
                     "A page was skipped because its rendered size is not a page",
                     extra={"ingestion_page": number},
                 )
                 continue
-            image = page.render(scale=scale).to_pil()
+            image = page.render(scale=fitted).to_pil()
             buffer = io.BytesIO()
             image.save(buffer, format="PNG")
             rendered.append(
@@ -183,7 +211,7 @@ def rect_from_polygon(polygon: Any, image: PageImage) -> Rect | None:
         return None
     if not xs or not ys:
         return None
-    page = Page.of(media=(0.0, 0.0, float(image.width), float(image.height)))
+    page = Page(width=float(image.width), height=float(image.height))
     try:
         return normalise(
             Box(
@@ -196,6 +224,43 @@ def rect_from_polygon(polygon: Any, image: PageImage) -> Rect | None:
         )
     except DegenerateBoxError:
         return None
+
+
+def open_image(data: bytes) -> Image.Image:
+    """An uploaded picture, not yet decoded: opening reads the header alone, and a picture that
+    declares more pixels than may be decoded is refused there."""
+    register_heif()
+    try:
+        opened = Image.open(io.BytesIO(data))
+    except _UNREADABLE as error:
+        raise PageRenderError(f"the image could not be decoded ({type(error).__name__})") from (
+            error
+        )
+    if opened.width * opened.height > MAXIMUM_IMAGE_PIXELS:
+        raise PageRenderError("the image is larger than any page")
+    return opened
+
+
+def as_seen(opened: Image.Image) -> Image.Image:
+    """The picture as a person sees it: upright, on white paper, and nothing but its pixels.
+
+    Two forms would otherwise come out blank. Ink on a transparent ground turns black on black,
+    and a scan of sixteen bits a pixel is cut off at white, once either is read as plain RGB.
+    """
+    try:
+        ImageOps.exif_transpose(opened, in_place=True)
+        if opened.mode == "I;16":
+            opened = opened.point(lambda level: level / 256).convert("L")
+        if opened.has_transparency_data and opened.mode != "RGBA":
+            opened = opened.convert("RGBA")
+        # A fresh image, so no `info` (EXIF, GPS, device) survives onto the bytes uploaded.
+        page = Image.new("RGB", opened.size, "white")
+        page.paste(opened, mask=opened if opened.mode == "RGBA" else None)
+    except _UNREADABLE as error:
+        raise PageRenderError(f"the image could not be decoded ({type(error).__name__})") from (
+            error
+        )
+    return page
 
 
 def single_image(data: bytes) -> PageImage:
@@ -216,39 +281,22 @@ def single_image(data: bytes) -> PageImage:
     and device model — never travels on the PNG that leaves the process for a hosted engine
     (§21.1, and the data-minimisation decision this phase records).
     """
-    from PIL import Image, ImageOps, UnidentifiedImageError
-
-    register_heif()
-    unreadable = (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError)
-    try:
-        opened = Image.open(io.BytesIO(data))
-    except unreadable as error:
-        raise PageRenderError(f"the image could not be decoded ({type(error).__name__})") from (
-            error
-        )
-    # Checked on the header, before a pixel is decoded: `open` reads only the declared size,
-    # and a few kilobytes of compressed PNG can declare a bitmap of hundreds of megabytes —
-    # the same "a declared size is not an allocation instruction" rule `render_pages` holds.
-    if opened.width * opened.height > MAXIMUM_RENDER_PIXELS:
-        raise PageRenderError("the image is larger than any page")
-    try:
-        upright = ImageOps.exif_transpose(opened).convert("RGB")
-        # A fresh image, so no `info` (EXIF, GPS, device) survives onto the bytes uploaded.
-        image = Image.new("RGB", upright.size)
-        image.paste(upright)
-    except unreadable as error:
-        raise PageRenderError(f"the image could not be decoded ({type(error).__name__})") from (
-            error
-        )
+    image = as_seen(open_image(data))
+    fit = math.sqrt(MAXIMUM_RENDER_PIXELS / (image.width * image.height))
+    if fit < 1:
+        image.thumbnail((image.width * fit, image.height * fit))
     buffer = io.BytesIO()
     image.save(buffer, format="PNG")
     return PageImage(number=1, content=buffer.getvalue(), width=image.width, height=image.height)
 
 
 __all__ = [
+    "MAXIMUM_IMAGE_PIXELS",
     "MAXIMUM_RENDER_PIXELS",
     "RENDER_DPI",
     "PageRenderError",
+    "as_seen",
+    "open_image",
     "rect_from_polygon",
     "register_heif",
     "render_pages",

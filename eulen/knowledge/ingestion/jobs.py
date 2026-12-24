@@ -25,7 +25,7 @@ for the failures that are failures.
 it, surfaces an honest failure state — never silence"*. `ctx["job_try"]` against the worker's own
 `max_tries` is what lets the final attempt take the terminal path instead of raising into
 nothing. A job that is *cancelled* — its time ran out — cannot do that, and is closed by
-`sweep.sweep_stalled_ingestions` instead.
+`knowledge.jobs.sweep_stalled_ingestions` instead.
 """
 
 from __future__ import annotations

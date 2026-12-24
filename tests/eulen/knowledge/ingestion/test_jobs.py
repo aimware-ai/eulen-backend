@@ -50,6 +50,7 @@ from eulen.knowledge.ingestion.structural import DoclingParser
 from eulen.knowledge.ingestion.upload import (
     UPLOAD_GRACE_SECONDS,
     IngestErrorReason,
+    staged_key,
     upload_wait_delay,
 )
 from tests.eulen.chat.test_ingestion import FakeStorage
@@ -138,8 +139,8 @@ def _context(
 
 
 async def _pending(database: Database, student: uuid.UUID, data: bytes) -> tuple[uuid.UUID, str]:
+    """An upload's row before it is read, and where the student's copy of the file is sent."""
     digest = sha256_digest(data)
-    key = content_addressed_key(StoragePrefix.ATTACHMENT, digest)
     identifier = uuid.uuid4()
     async with database.session() as session:
         session.add(
@@ -147,14 +148,14 @@ async def _pending(database: Database, student: uuid.UUID, data: bytes) -> tuple
                 id=identifier,
                 owner_user_id=student,
                 filename="lecture.pdf",
-                storage_key=key,
+                storage_key=content_addressed_key(StoragePrefix.ATTACHMENT, digest),
                 mime="application/pdf",
                 bytes=len(data),
                 sha256=digest,
                 ingest_status=IngestStatus.PENDING,
             )
         )
-    return identifier, key
+    return identifier, staged_key(identifier)
 
 
 async def _reserve(database: Database, metering: CreditService, student: uuid.UUID) -> uuid.UUID:
@@ -194,11 +195,16 @@ async def test_a_successful_job_readies_the_row_and_closes_the_reservation(
     document = born_digital_pdf(LINES)
     identifier, key = await _pending(database, student, document)
     reservation_id = await _reserve(database, metering, student)
-    context = _context(database, FakeStorage({key: document}), metering, job_try=1)
+    storage = FakeStorage({key: document})
+    context = _context(database, storage, metering, job_try=1)
 
     result = await ingest_attachment(context, str(identifier), str(reservation_id), "en")
 
     assert result == IngestStatus.READY.value
+    # The file is kept once, under its content address: the copy it was sent as is gone.
+    assert list(storage.objects) == [
+        content_addressed_key(StoragePrefix.ATTACHMENT, sha256_digest(document))
+    ]
 
     # Settled at exactly what was billed: a born-digital PDF reads no OCR page, and with no
     # embedder configured nothing else was billed either, so the whole hold came back.
@@ -216,12 +222,15 @@ async def test_a_failed_job_refunds_in_full(
     document = png()
     identifier, key = await _pending(database, student, document)
     reservation_id = await _reserve(database, metering, student)
-    context = _context(database, FakeStorage({key: document}), metering, job_try=1)
+    storage = FakeStorage({key: document})
+    context = _context(database, storage, metering, job_try=1)
 
     result = await ingest_attachment(context, str(identifier), str(reservation_id), "en")
 
     assert result == IngestStatus.FAILED.value
     assert (await _entry(database, reservation_id)).charged_credits == Decimal(0)
+    # Their copy waits for as long as the bucket keeps it, so trying again sends nothing.
+    assert storage.objects == {key: document}
 
 
 async def test_an_upload_that_has_not_arrived_is_waited_for_not_retried(

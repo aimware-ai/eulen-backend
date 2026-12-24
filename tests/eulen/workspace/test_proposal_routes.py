@@ -23,10 +23,12 @@ import pytest
 from fastapi import status
 from sqlalchemy import select
 
+from eulen.accounts.errors import ApiError, ErrorCode
 from eulen.accounts.metering import Action, CreditLedgerEntry, LedgerStatus
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.workspace.models import DocumentEditRequest, EditRequestStatus
 from eulen.workspace.runtime import WorkspaceRuntime
+from eulen.workspace.writer_router import _expected_version
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.agent.conftest import Provider, answer, signed_in_fresh
 
@@ -47,6 +49,22 @@ ADDED = {"type": "paragraph", "runs": [{"text": "Each phase has a name."}]}
 def _drafted(blocks: list[dict[str, Any]]) -> dict[str, Any]:
     """One assistant answer in the document's own shape, as the provider would carry it."""
     return answer(json.dumps({"blocks": blocks}))
+
+
+@pytest.mark.parametrize(
+    ("sent", "version"), [(None, None), ("*", None), ("", None), ("7", 7), (' "7" ', 7)]
+)
+def test_the_version_a_write_expects_is_read_from_its_header(
+    sent: str | None, version: int | None
+) -> None:
+    assert _expected_version(sent) == version
+
+
+@pytest.mark.parametrize("sent", ["seven", 'W/"7"', "\u00b2", "9" * 5_000])
+def test_a_header_that_names_no_version_is_refused(sent: str) -> None:
+    with pytest.raises(ApiError) as refused:
+        _expected_version(sent)
+    assert refused.value.code is ErrorCode.INVALID_SCOPE
 
 
 @pytest.fixture

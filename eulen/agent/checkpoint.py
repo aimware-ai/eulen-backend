@@ -25,7 +25,9 @@ lease, so what is stored is always a state the run really reached.
 The spend of the run is deliberately **not** here. Every model call is written to the ledger the
 moment it completes (`metered.Turn.enable_write_ahead`), because money must not depend on a
 checkpoint being reached: a run that dies between a call and its round loses the round's
-progress and none of its cost.
+progress and none of its cost. What is here is when the state was stored (`saved_at`), which says
+whose cost that is: the calls made since are made again by the run that resumes, so they are
+Eulen's and the student pays for each once (`deep_research._claim`).
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ from __future__ import annotations
 import json
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Final
 
 from eulen.agent.findings import Finding, Quote, ResearchTask, TaskRecord
@@ -113,6 +116,10 @@ class RunCheckpoint:
     run redoes whatever came after it, so the steps after it are dropped when it resumes
     (`trail.rewind`) rather than shown twice."""
 
+    saved_at: datetime | None = None
+    """When this state was stored, or `None` before the run kept any work. No call is ever in
+    flight as it is, so a call started later is not part of it."""
+
     stop_embeddings: dict[str, list[float]] = field(default_factory=dict)
     """Validated, normalised stopping vectors keyed by model and text digest. Stored as
     each call completes so recovery reuses the measurement without another paid call."""
@@ -182,6 +189,7 @@ class RunCheckpoint:
             "draft": self.draft,
             "draft_attempts": self.draft_attempts,
             "trail_seq": self.trail_seq,
+            "saved_at": self.saved_at.isoformat() if self.saved_at is not None else None,
             "stop_embeddings": self.stop_embeddings,
         }
 
@@ -226,6 +234,7 @@ class RunCheckpoint:
             draft=data.get("draft"),
             draft_attempts=int(data.get("draft_attempts", 0)),
             trail_seq=int(data.get("trail_seq", 0)),
+            saved_at=(datetime.fromisoformat(data["saved_at"]) if data.get("saved_at") else None),
             stop_embeddings=data.get("stop_embeddings", {}),
         )
 

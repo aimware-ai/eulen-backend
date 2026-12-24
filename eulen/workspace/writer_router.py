@@ -10,10 +10,10 @@ from datetime import datetime
 from typing import Annotated, Final, Literal
 
 from fastapi import APIRouter, Header, Query, Request, Response, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from eulen.accounts import catalogue, errors
-from eulen.accounts.dependencies import ConsumingPrincipalDep, PrincipalDep
+from eulen.accounts.dependencies import ConsumingPrincipalDep, IdempotencyKey, PrincipalDep
 from eulen.accounts.entitlements import WriterAccess
 from eulen.accounts.models import Language
 from eulen.inference.audience import audience_of
@@ -66,10 +66,12 @@ def _expected_version(if_match: str | None) -> int | None:
     """
     if if_match is None or if_match.strip() in ("", "*"):
         return None
-    stripped = if_match.strip().strip('"')
-    if not stripped.isdigit():
-        raise errors.invalid_scope(f"the If-Match header {if_match!r} is not a document version")
-    return int(stripped)
+    try:
+        return int(if_match.strip().strip('"'))
+    except ValueError as error:
+        raise errors.invalid_scope(
+            f"the If-Match header {if_match!r} is not a document version"
+        ) from error
 
 
 class DocumentResponse(BaseModel):
@@ -167,11 +169,18 @@ async def list_removed_documents(
         ]
 
 
+DocumentTitle = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=writer.TITLE_MAX_CHARACTERS),
+]
+"""What a document is called: trimmed, so one of nothing but spaces is refused."""
+
+
 class CreateDocumentRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     kind: EditorKind
-    title: str = Field(min_length=1, max_length=writer.TITLE_MAX_CHARACTERS)
+    title: DocumentTitle
     content: dict[str, object]
     course_id: uuid.UUID | None = None
     """The course to file it under."""
@@ -207,7 +216,7 @@ async def create_document(
 class CopyDocumentRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    title: str = Field(min_length=1, max_length=writer.TITLE_MAX_CHARACTERS)
+    title: DocumentTitle
 
 
 @router.post(
@@ -291,7 +300,7 @@ async def read_document(
 class UpdateDocumentRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    title: str | None = Field(default=None, min_length=1, max_length=writer.TITLE_MAX_CHARACTERS)
+    title: DocumentTitle | None = None
     content: dict[str, object] | None = None
     course_id: uuid.UUID | None = None
     """The course to file it under; null, sent, files it under none. Left out, it stays."""
@@ -386,7 +395,12 @@ async def restore_document(
 class DraftRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    instruction: str = Field(min_length=1, max_length=drafting.MAX_INSTRUCTION_CHARACTERS)
+    instruction: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True, min_length=1, max_length=drafting.MAX_INSTRUCTION_CHARACTERS
+        ),
+    ]
     target: EditTarget | None = None
     """Which part of the document to change, or null to rewrite the whole thing (§16.2).
 
@@ -413,7 +427,7 @@ async def draft_into_document(
     principal: ConsumingPrincipalDep,
     document_id: uuid.UUID,
     body: DraftRequest,
-    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    idempotency_key: IdempotencyKey = None,
 ) -> DocumentResponse:
     """§16.2's drafting: the assistant edits the document, as one more revision.
 
@@ -445,30 +459,29 @@ async def draft_into_document(
         async with runtime.database.session() as session:
             existing = await writer.get_document(session, principal.user_id, document_id)
             _require_editor_entitlement(principal.entitlements.capabilities.writer, existing.kind)
-            document = await drafting.draft_document(
+            audience = await audience_of(session, principal.user)
+        document = await drafting.draft_document(
+            runtime.database,
+            metered=runtime.metered,
+            subscription=principal.entitlements.subscription,
+            owner_user_id=principal.user_id,
+            document_id=document_id,
+            instruction=body.instruction,
+            language=principal.user.preferred_language,
+            audience=audience,
+            diagram_max_characters=runtime.diagram_max_characters,
+            max_content_bytes=runtime.document_content_max_bytes,
+            target=body.target,
+            idempotency_key=idempotency_key,
+            skills=skill_library.checked(body.skills),
+            sources=await drafting.sources_of(
                 runtime.database,
-                session,
-                metered=runtime.metered,
-                subscription=principal.entitlements.subscription,
-                owner_user_id=principal.user_id,
-                document_id=document_id,
-                instruction=body.instruction,
-                language=principal.user.preferred_language,
-                audience=await audience_of(session, principal.user),
-                diagram_max_characters=runtime.diagram_max_characters,
-                max_content_bytes=runtime.document_content_max_bytes,
-                target=body.target,
-                idempotency_key=idempotency_key,
-                skills=skill_library.checked(body.skills),
-                sources=await drafting.sources_of(
-                    session,
-                    principal.user_id,
-                    body.source_ids,
-                    knowledge=runtime.knowledge,
-                    embed=runtime.embed,
-                ),
-            )
-            session.expunge_all()
+                principal.user_id,
+                body.source_ids,
+                knowledge=runtime.knowledge,
+                embed=runtime.embed,
+            ),
+        )
     except drafting.DraftInFlightError as error:
         raise errors.too_many_actions() from error
     except drafting.EditRequestRefusedError as error:
@@ -480,9 +493,9 @@ async def draft_into_document(
     ) as error:
         raise errors.invalid_scope(str(error)) from error
     except drafting.DraftRefusedError as error:
-        # The assistant's answer could not be used — it did not parse, or it failed the same
-        # validation a student's own edit would. The document is untouched, the charge released,
-        # and the refusal names the reason because the student can act on it.
+        # Nothing to draft from, or an answer that failed the validation a student's own edit
+        # would. The document is untouched, any charge released, and the refusal names the reason
+        # because the student can act on it.
         raise errors.invalid_scope(error.reason) from error
     return _response(document)
 
@@ -550,7 +563,7 @@ async def propose_change(
     principal: ConsumingPrincipalDep,
     document_id: uuid.UUID,
     body: DraftRequest,
-    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    idempotency_key: IdempotencyKey = None,
 ) -> DraftProposalResponse:
     """§16.2's drafting, as a proposal: Eulen's change, returned for review and **not** written.
 
@@ -574,30 +587,29 @@ async def propose_change(
         async with runtime.database.session() as session:
             existing = await writer.get_document(session, principal.user_id, document_id)
             _require_editor_entitlement(principal.entitlements.capabilities.writer, existing.kind)
-            proposal = await drafting.propose_document(
+            audience = await audience_of(session, principal.user)
+        proposal = await drafting.propose_document(
+            runtime.database,
+            metered=runtime.metered,
+            subscription=principal.entitlements.subscription,
+            owner_user_id=principal.user_id,
+            document_id=document_id,
+            instruction=body.instruction,
+            language=principal.user.preferred_language,
+            audience=audience,
+            diagram_max_characters=runtime.diagram_max_characters,
+            max_content_bytes=runtime.document_content_max_bytes,
+            target=body.target,
+            idempotency_key=idempotency_key,
+            skills=skill_library.checked(body.skills),
+            sources=await drafting.sources_of(
                 runtime.database,
-                session,
-                metered=runtime.metered,
-                subscription=principal.entitlements.subscription,
-                owner_user_id=principal.user_id,
-                document_id=document_id,
-                instruction=body.instruction,
-                language=principal.user.preferred_language,
-                audience=await audience_of(session, principal.user),
-                diagram_max_characters=runtime.diagram_max_characters,
-                max_content_bytes=runtime.document_content_max_bytes,
-                target=body.target,
-                idempotency_key=idempotency_key,
-                skills=skill_library.checked(body.skills),
-                sources=await drafting.sources_of(
-                    session,
-                    principal.user_id,
-                    body.source_ids,
-                    knowledge=runtime.knowledge,
-                    embed=runtime.embed,
-                ),
-            )
-            response = _proposal_response(proposal)
+                principal.user_id,
+                body.source_ids,
+                knowledge=runtime.knowledge,
+                embed=runtime.embed,
+            ),
+        )
     except drafting.DraftInFlightError as error:
         raise errors.too_many_actions() from error
     except drafting.EditRequestRefusedError as error:
@@ -607,7 +619,7 @@ async def propose_change(
     except drafting.DraftRefusedError as error:
         # As for a draft: the answer could not be used, nothing was kept, the charge released.
         raise errors.invalid_scope(error.reason) from error
-    return response
+    return _proposal_response(proposal)
 
 
 @router.get(
@@ -780,7 +792,7 @@ async def give_feedback(
     principal: ConsumingPrincipalDep,
     document_id: uuid.UUID,
     body: FeedbackRequest,
-    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    idempotency_key: IdempotencyKey = None,
 ) -> FeedbackResponse:
     """What the document does well and what to change, criterion by criterion (§16.2).
 
@@ -798,27 +810,26 @@ async def give_feedback(
     runtime = runtime_of(request)
     try:
         async with runtime.database.session() as session:
-            row = await feedback.give(
-                runtime.database,
-                session,
-                metered=runtime.metered,
-                subscription=principal.entitlements.subscription,
-                owner_user_id=principal.user_id,
-                document_id=document_id,
-                instructions=body.instructions,
-                rubric_item_id=body.rubric_item_id,
-                language=principal.user.preferred_language,
-                audience=await audience_of(session, principal.user),
-                idempotency_key=idempotency_key,
-            )
-            response = _feedback_response(row)
+            audience = await audience_of(session, principal.user)
+        row = await feedback.give(
+            runtime.database,
+            metered=runtime.metered,
+            subscription=principal.entitlements.subscription,
+            owner_user_id=principal.user_id,
+            document_id=document_id,
+            instructions=body.instructions,
+            rubric_item_id=body.rubric_item_id,
+            language=principal.user.preferred_language,
+            audience=audience,
+            idempotency_key=idempotency_key,
+        )
     except drafting.DraftInFlightError as error:
         raise errors.too_many_actions() from error
     except feedback.FeedbackTooLongError as error:
         raise errors.context_too_large() from error
     except feedback.FeedbackRefusedError as error:
         raise errors.invalid_scope(error.reason) from error
-    return response
+    return _feedback_response(row)
 
 
 @router.get("/documents/{document_id}/feedback", summary="The feedback given on a document")
@@ -1025,11 +1036,15 @@ async def read_revision_diff(
 
     `against` names the revision to compare with — usually the one that preceded
     `revision_id`, but either order works. The same diff answers "what changed in this edit"
-    and "what did this revert actually do", because a revert is a revision like any other.
+    and "what did this revert actually do", because a revert is a revision like any other. Two
+    that are too long to compare are `context_too_large`.
     """
     runtime = runtime_of(request)
-    async with runtime.database.session() as session:
-        text = await writer.diff(session, principal.user_id, document_id, revision_id, against)
+    try:
+        async with runtime.database.session() as session:
+            text = await writer.diff(session, principal.user_id, document_id, revision_id, against)
+    except ContentTooLargeError as error:
+        raise errors.context_too_large() from error
     return RevisionDiff(diff=text)
 
 

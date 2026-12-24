@@ -11,6 +11,8 @@ from __future__ import annotations
 import io
 import json
 import logging
+import re
+import struct
 import threading
 import warnings
 import zipfile
@@ -35,10 +37,12 @@ from eulen.knowledge.ingestion.parsers import (
 from eulen.knowledge.ingestion.pipeline import (
     ExtractionCancelledError,
     Pipeline,
+    RouteUnavailableError,
 )
 from eulen.knowledge.ingestion.quality import QualityFlag
 from eulen.knowledge.ingestion.registry import IngestionRoute
 from eulen.knowledge.ingestion.runtime import build_parsers
+from tests.eulen.knowledge.ingestion import samples
 from tests.eulen.knowledge.ingestion.conftest import (
     active_content_pdf,
     born_digital_pdf,
@@ -46,10 +50,13 @@ from tests.eulen.knowledge.ingestion.conftest import (
     identity_font_pdf,
     imageless_pdf,
     notebook,
+    xlsx,
+    zip_container,
 )
 
 PDF = "application/pdf"
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 NOTEBOOK = "application/x-ipynb+json"
 CSV = "text/csv"
 
@@ -230,14 +237,18 @@ def test_scanned_pages_are_read_a_batch_at_a_time() -> None:
     assert [page.number for page in extraction.document.pages] == [1, 2, 3, 4, 5]
 
 
-def test_page_images_are_kept_only_when_asked() -> None:
-    kept = _pipeline(Ocr(), batch=2).extract(imageless_pdf(3), declared_mime=PDF)
-    dropped = _pipeline(Ocr(), batch=2).extract(
-        imageless_pdf(3), declared_mime=PDF, keep_page_images=False
+def test_each_page_is_stored_before_the_engine_reads_it() -> None:
+    """Handed over a batch at a time rather than collected, so a long scan is never held whole."""
+    ocr = Ocr()
+    kept: list[tuple[int, int]] = []
+
+    _pipeline(ocr, batch=2).extract(
+        imageless_pdf(3),
+        declared_mime=PDF,
+        keep_page=lambda page: kept.append((page.number, len(ocr.calls))),
     )
 
-    assert [image.number for image in kept.page_images] == [1, 2, 3]
-    assert dropped.page_images == ()
+    assert kept == [(1, 0), (2, 0), (3, 1)]
 
 
 def test_a_cancelled_extraction_stops_at_the_next_batch_and_reports_what_it_cost() -> None:
@@ -572,6 +583,76 @@ def test_a_container_built_to_hurt_its_reader_is_refused_before_a_parser_opens_i
         _production_pipeline().extract(buffer.getvalue(), declared_mime=DOCX)
 
 
+def _marks(old: bytes = b"", new: bytes = b"") -> bytes:
+    """A workbook of marks whose parts say `new` wherever they said `old`."""
+    with zipfile.ZipFile(io.BytesIO(xlsx("Marks", [["Name", "Mark"], ["Sara", 95]]))) as archive:
+        parts = {name: archive.read(name) for name in archive.namelist()}
+    assert any(old in body for body in parts.values())
+    return zip_container({name: body.replace(old, new) for name, body in parts.items()})
+
+
+def _marks_packed_as(method: bytes) -> bytes:
+    """The same workbook, its parts stored as they are and listed as compressed by `method`."""
+    listed = re.compile(rb"(PK\x01\x02.{6})\x00\x00", re.DOTALL)
+    return listed.sub(lambda entry: entry[1] + method, _marks())
+
+
+@pytest.mark.parametrize(
+    ("mime", "data"),
+    [
+        pytest.param(CSV, b'name,note\nSara,"' + b"open " * 30_000, id="a quotation left open"),
+        pytest.param(
+            NOTEBOOK, b'{"cells": [], "n": ' + b"4" * 5_000 + b"}", id="an endless number"
+        ),
+        pytest.param(XLSX, _marks(b"</workbook>"), id="a part cut short"),
+        pytest.param(XLSX, _marks(b' sheetId="1"'), id="a sheet without its number"),
+        pytest.param(
+            XLSX,
+            _marks(b't="inlineStr"><is><t>Name</t></is>', b't="s"><v>0</v>'),
+            id="a text kept nowhere",
+        ),
+        pytest.param(XLSX, _marks_packed_as(b"\x08\x00"), id="a part that does not unpack"),
+        pytest.param(XLSX, _marks_packed_as(b"\x63\x00"), id="a compression nobody reads"),
+        pytest.param(
+            PDF,
+            born_digital_pdf(ENGLISH).replace(b"[3 0 R]", b"[<</Type/Page>>]"),
+            id="a page that is not one",
+        ),
+        pytest.param(
+            "audio/ogg",
+            samples.opus()[:26] + b"\x00" + samples.opus()[27:],
+            id="a recording that opens with nothing",
+        ),
+        pytest.param(
+            "audio/mp4",
+            samples.m4a()[:-72] + struct.pack(">I4sQ", 1, b"mdat", 2**64 - 1),
+            id="a recording longer than any file",
+        ),
+    ],
+)
+def test_a_damaged_file_is_refused_the_first_time_it_is_read(mime: str, data: bytes) -> None:
+    """Whatever its reader raises over it, a damaged file is a file that cannot be read. Any
+    other error is the job's to try again, and ends by blaming the service for the file."""
+    pipeline = _production_pipeline()
+
+    with pytest.raises(DocumentParseError) as refused:
+        bound = pipeline.billing_bound(data, declared_mime=mime)
+        pipeline.extract(data, declared_mime=mime, hardened=bound.hardened)
+
+    assert not isinstance(refused.value, RouteUnavailableError)
+
+
+def test_a_failure_that_is_not_the_files_reaches_the_job_as_it_is() -> None:
+    class Unreachable(_Echo):
+        def parse(self, data: bytes, *, language: str | None = None) -> ParsedDocument:
+            raise ConnectionError("no answer")
+
+    pipeline = Pipeline(parsers={IngestionRoute.STRUCTURAL: Unreachable()})
+
+    with pytest.raises(ConnectionError):
+        pipeline.extract(docx(["A paragraph."]), declared_mime=DOCX)
+
+
 # ------------------------------------------------ the pages a caller retains see once ---
 
 
@@ -591,15 +672,11 @@ def test_a_sink_is_offered_each_rendered_batch_with_that_batchs_own_readings() -
     Pixels and readings arrive together — one offer per OCR batch, after that batch was
     recognised — which is what lets a page be stored and, embedded as the confirmed
     `visual_text` formulation, never rasterised a second time.
-
-    `page_images` stays empty for the same run — `keep_page_images=False`, which is what the
-    batch path passes — so taking the batches through the sink never also means holding a
-    book's pages in memory.
     """
     sink = _Sink()
 
     extraction = _pipeline(Ocr(), batch=2).extract(
-        imageless_pdf(5), declared_mime=PDF, page_sink=sink, keep_page_images=False
+        imageless_pdf(5), declared_mime=PDF, page_sink=sink
     )
 
     assert extraction.ocr_pages == (1, 2, 3, 4, 5)
@@ -609,7 +686,6 @@ def test_a_sink_is_offered_each_rendered_batch_with_that_batchs_own_readings() -
         {3: "Recognised page 3.", 4: "Recognised page 4."},
         {5: "Recognised page 5."},
     ]
-    assert extraction.page_images == ()
 
 
 def test_a_sink_that_refuses_every_batch_never_fails_the_extraction() -> None:

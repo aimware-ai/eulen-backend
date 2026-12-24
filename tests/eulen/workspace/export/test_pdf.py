@@ -20,7 +20,9 @@ import io
 import re
 import unicodedata
 import uuid
-from typing import TYPE_CHECKING, Any
+from collections.abc import Sequence
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from PIL import Image
@@ -38,6 +40,7 @@ from eulen.services import diagrams
 from eulen.services.diagrams import RASTER_SCALE, RenderedDiagram
 from eulen.workspace.export.pdf_export import _doc_html, _slides_html
 from eulen.workspace.export.references import Source
+from eulen.workspace.jobs import WorkspaceJobs, _rendered_diagrams
 from eulen.workspace.writer_content import (
     Citation,
     DiagramBlock,
@@ -223,6 +226,19 @@ def test_a_link_in_a_report_keeps_its_destination() -> None:
     assert '<a href="https://example.com/paper?q=1&amp;r=2">the paper</a>' in html
 
 
+LINES = ("Roses are red,", "violets are blue.")
+
+
+def test_a_line_break_inside_a_text_is_kept() -> None:
+    """The editor and the DOCX keep it; HTML folds it into a space unless its style says not to."""
+    content = DocContent(blocks=(ParagraphBlock(runs=(Run(text="\n".join(LINES)),)),))
+
+    html = _doc_html(content, title="t", language=Language.EN, sources={}, diagrams={}, formulas={})
+
+    assert f"<p>{LINES[0]}\n{LINES[1]}</p>" in html
+    assert re.search(r"^body \{[^}]*white-space: pre-wrap;", html, re.MULTILINE)
+
+
 def test_a_slide_keeps_its_speaker_notes() -> None:
     """A `slides` document is titles, bullets and speaker notes; PPTX kept all three and the
     PDF dropped the third, which is the one with no pane to open in a PDF."""
@@ -402,6 +418,24 @@ def test_a_mixed_arabic_and_latin_line_keeps_its_order_and_its_latin_text() -> N
 
 
 @renders
+def test_a_line_break_inside_a_text_is_printed() -> None:
+    require_module("pypdf")
+
+    from pypdf import PdfReader
+
+    from eulen.workspace.export.pdf_export import render_doc_pdf
+
+    content = DocContent(blocks=(ParagraphBlock(runs=(Run(text="\n".join(LINES)),)),))
+
+    data = render_doc_pdf(
+        content, title="t", language=Language.EN, sources={}, diagrams={}, formulas={}
+    )
+
+    (page,) = PdfReader(io.BytesIO(data)).pages
+    assert {line.strip() for line in page.extract_text().splitlines()} >= set(LINES)
+
+
+@renders
 def test_a_slide_deck_renders_one_page_per_slide() -> None:
     require_module("pypdf")
 
@@ -453,41 +487,39 @@ def test_a_rendered_deck_carries_a_slides_speaker_notes_on_its_page() -> None:
     assert "Say this slowly." in reader.pages[0].extract_text()
 
 
-ARABIC_CHART = diagrams.validate_chart(
-    {
-        "kind": "bar",
-        "title": "درجات الطلاب",
-        "categories": ["الفصل الأول", "الفصل الثاني"],
-        "series": [{"name": "٢٠٢٦", "values": [3.0, 5.0]}],
+def _chart(title: str) -> diagrams.ChartSpec:
+    return diagrams.validate_chart(
+        {
+            "kind": "bar",
+            "title": title,
+            "categories": ["1", "2"],
+            "series": [{"name": "2026", "values": [3.0, 5.0]}],
+        }
+    )
+
+
+async def test_a_chart_with_arabic_in_it_is_drawn_where_its_letters_join() -> None:
+    """§16.4.1's RTL obligation for a chart. WeasyPrint sets an SVG's text a letter at a time from
+    the left, so this chart is drawn where Mermaid is, and carries its source where that cannot be
+    had. A chart in English needs no browser."""
+    drawn = RenderedDiagram(data=b"png", media_type="image/png", width=1, height=1)
+
+    class Browser:
+        async def render(self, specs: Sequence[object]) -> list[RenderedDiagram | None]:
+            return [drawn] * len(specs)
+
+    blocks = {
+        0: DiagramBlock(format="chart", spec=_chart("Marks").model_dump_json()),
+        1: DiagramBlock(format="chart", spec=_chart("درجات الطلاب").model_dump_json()),
+        2: DiagramBlock(format="mermaid", spec="flowchart TD\n  A --> B"),
     }
-)
-
-
-@renders
-def test_a_charts_arabic_labels_reach_the_pdf_through_an_arabic_font() -> None:
-    """§16.4.1's RTL obligation for a chart: its Arabic labels are shaped by WeasyPrint like
-    any other Arabic in the document — the same drawing `rasterise` turns into DOCX's PNG."""
-    require_module("pypdf")
-    require_arabic_font()
-
-    from pypdf import PdfReader
-
-    from eulen.workspace.export.pdf_export import render_doc_pdf
-
-    data = render_doc_pdf(
-        DocContent(blocks=(DiagramBlock(format="chart", spec=ARABIC_CHART.model_dump_json()),)),
-        title="t",
-        language=Language.AR,
-        sources={},
-        diagrams={0: diagrams.render_chart(ARABIC_CHART)},
-        formulas={},
-    )
-
-    reader = PdfReader(io.BytesIO(data))
-    assert set(_arabic_letters("درجات الطلاب الفصل الأول الثاني")) <= set(
-        _arabic_letters(reader.pages[0].extract_text())
-    )
-    assert any("Arabic" in name or "Naskh" in name for name in _fonts(reader)), _fonts(reader)
+    vectors = diagrams.render_chart(_chart("Marks"))
+    for browser, expected in (
+        (Browser(), {0: vectors, 1: drawn, 2: drawn}),
+        (None, {0: vectors}),
+    ):
+        jobs = SimpleNamespace(diagrams=browser, diagram_max_characters=20_000)
+        assert await _rendered_diagrams(cast(WorkspaceJobs, jobs), blocks) == expected
 
 
 @renders
@@ -497,7 +529,7 @@ def test_a_chart_rasterises_to_a_png_at_the_raster_scale_with_its_labels_drawn()
     notice."""
     from eulen.workspace.export.pdf_export import rasterise
 
-    chart = diagrams.render_chart(ARABIC_CHART)
+    chart = diagrams.render_chart(_chart("Marks"))
     rasterised = rasterise(chart)
 
     assert rasterised.media_type == "image/png"

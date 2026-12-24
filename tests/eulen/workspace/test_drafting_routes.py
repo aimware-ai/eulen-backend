@@ -24,6 +24,7 @@ import pytest
 from fastapi import status
 from sqlalchemy import select
 
+from eulen.accounts.credits import CreditService
 from eulen.accounts.entitlements import capacities_for
 from eulen.accounts.metering import (
     AbsorbedCause,
@@ -37,6 +38,7 @@ from eulen.accounts.metering import (
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.services import skills as skill_library
+from eulen.workspace import drafting, writer
 from eulen.workspace.models import DocumentEditRequest, EditRequestStatus
 from eulen.workspace.runtime import WorkspaceRuntime
 from tests.conftest import StubIdentityProvider, bearer
@@ -365,6 +367,95 @@ async def test_a_retry_under_one_key_buys_one_answer(
     assert len(await _revisions(api, document_id)) == 2
     assert len(await _requests(workspace, student)) == 1
     assert len(await _actions(workspace, student)) == 1
+
+
+async def test_two_retries_of_an_abandoned_draft_buy_one_answer(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    workspace: WorkspaceRuntime,
+    answering: Provider,
+) -> None:
+    """A request whose process died is taken over by the first retry, and the second is told it is
+    being answered, as it would be told of any other request still running."""
+    document_id = await _create(api)
+    async with workspace.database.session() as session:
+        session.add(
+            DocumentEditRequest(
+                user_id=student,
+                document_id=uuid.UUID(document_id),
+                instruction="Say it in one sentence.",
+                status=EditRequestStatus.PENDING,
+                idempotency_key="edit-1",
+                created_at=datetime.now(UTC) - 2 * drafting.STALE_AFTER,
+            )
+        )
+    answering.say(PURPOSE, _drafted([{"type": "paragraph", "runs": [{"text": "Rewritten."}]}]))
+    meanwhile: list[httpx2.Response] = []
+
+    async def retry() -> None:
+        meanwhile.append(await _draft(api, document_id, key="edit-1"))
+
+    answering.before(PURPOSE, retry)
+
+    answered = await _draft(api, document_id, key="edit-1")
+
+    assert answered.status_code == status.HTTP_200_OK, answered.text
+    [refused] = meanwhile
+    assert refused.json()["error"]["code"] == "too_many_actions"
+    assert len(answering.bodies(PURPOSE)) == 1
+    assert len(await _actions(workspace, student)) == 1
+
+
+async def test_a_draft_that_broke_is_uncharged_and_leaves_its_key_free(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    workspace: WorkspaceRuntime,
+    answering: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Whatever went wrong. Left as it was, the request would be refused as still being answered
+    for an hour."""
+    document_id = await _create(api)
+    answering.say(PURPOSE, _drafted([{"type": "paragraph", "runs": [{"text": "Rewritten."}]}]))
+
+    async def broken(*_: Any, **__: Any) -> None:
+        raise RuntimeError("the write broke")
+
+    with monkeypatch.context() as patched, pytest.raises(RuntimeError):
+        patched.setattr(writer, "update_document", broken)
+        await _draft(api, document_id, key="edit-1")
+
+    assert await _requests(workspace, student) == []
+    [entry] = await _actions(workspace, student)
+    assert entry.status is LedgerStatus.RELEASED
+    assert entry.charged_credits == 0
+    retried = await _draft(api, document_id, key="edit-1")
+    assert retried.status_code == status.HTTP_200_OK, retried.text
+
+
+async def test_a_draft_written_before_its_charge_failed_is_what_a_retry_is_handed(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    workspace: WorkspaceRuntime,
+    answering: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document_id = await _create(api)
+    answering.say(PURPOSE, _drafted([{"type": "paragraph", "runs": [{"text": "Rewritten."}]}]))
+
+    async def broken(*_: Any, **__: Any) -> None:
+        raise RuntimeError("the charge broke")
+
+    with monkeypatch.context() as patched, pytest.raises(RuntimeError):
+        patched.setattr(CreditService, "settle", broken)
+        await _draft(api, document_id, key="edit-1")
+
+    retried = await _draft(api, document_id, key="edit-1")
+
+    assert retried.status_code == status.HTTP_200_OK, retried.text
+    assert retried.json()["content"]["blocks"][0]["runs"][0]["text"] == "Rewritten."
+    assert len(answering.bodies(PURPOSE)) == 1
+    assert len(await _revisions(api, document_id)) == 2
 
 
 async def test_two_keys_are_two_edits(

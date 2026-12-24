@@ -30,7 +30,8 @@ book is now cleared for commercial use, or is filed under another university, or
 title. None of those is in the bytes, and none needs a page of OCR — so a run reconciles them
 onto the stored document (`_unchanged`) and reports it `updated`. A run that skipped such a
 document would leave a cleared book invisible to every student indefinitely, which is the one
-failure the gate's design must not have.
+failure the gate's design must not have. The same step gives a page the vector an earlier run
+could not get for it (`_finish_pages`), from the text already stored.
 
 **`licence_cleared_at` is copied from the manifest and never invented** (§10.3.1, §4.3.2). An
 uncleared textbook is ingested, chunked, embedded and indexed — and `ranking.eligible` filters
@@ -69,9 +70,10 @@ import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from itertools import batched
 from typing import Any, Final
 
-from sqlalchemy import delete, update
+from sqlalchemy import delete, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import reference
@@ -92,7 +94,7 @@ from eulen.knowledge.ingestion import INGESTION_VERSION
 from eulen.knowledge.ingestion import manifest as manifest_reader
 from eulen.knowledge.ingestion import pages as page_log
 from eulen.knowledge.ingestion.checkpoint import DatabaseCheckpoint
-from eulen.knowledge.ingestion.hardening import SanitisationError
+from eulen.knowledge.ingestion.hardening import SanitisationError, sanitise_pdf
 from eulen.knowledge.ingestion.manifest import ManifestEntry
 from eulen.knowledge.ingestion.parsers import DocumentParseError, PageImage
 from eulen.knowledge.ingestion.pipeline import Extraction, Pipeline, RenderedPageSink
@@ -224,8 +226,9 @@ class BatchReport:
     ingested: int = 0
     skipped: int = 0
     updated: int = 0
-    """Documents whose bytes were current and whose manifest line had changed — clearance
-    landing, a re-filing, a corrected title — and which were reconciled without being read."""
+    """Documents whose bytes were current and which were brought up to date without being read:
+    their manifest line had changed — clearance landing, a re-filing, a corrected title — or
+    pages of theirs were still waiting for a vector."""
 
     failed: int = 0
     chunks: int = 0
@@ -274,6 +277,7 @@ class BatchReport:
             self.skipped += 1
         elif outcome.status == "updated":
             self.updated += 1
+            self.visual_pages += outcome.visual_pages
         else:
             self.failed += 1
 
@@ -292,27 +296,13 @@ class BatchReport:
 
 
 @dataclass(frozen=True, slots=True)
-class _Stored:
-    """What a document already in the corpus says about itself, read once per entry."""
-
-    content_sha256: str | None
-    ingestion_version: int
-    title: str
-    language: str
-    university_id: uuid.UUID | None
-    major_id: uuid.UUID | None
-    licence_cleared_at: datetime | None
-
-
-@dataclass(frozen=True, slots=True)
 class _RetainedPage:
     """One page that has been stored and/or embedded, before its rows are written.
 
-    The stream cannot write rows: `corpus_page_images` and `corpus_page_embeddings` are keyed
-    by a document `_write` has not created yet while extraction is running. So a batch's
-    results are buffered in this shape — the object's key and the vector, both expensive and
-    already paid for — and `_retain_pages` writes them on the one session, sequentially, once
-    the document exists.
+    `corpus_page_images` and `corpus_page_embeddings` are keyed by a document `_write` has not
+    created yet, and its transaction waits for no put and no embedding. So a batch's results
+    are kept in this shape — the object's key and the vector, both expensive and already paid
+    for — until `_write` has a document to write them under.
 
     `key` is `None` where the object could not be stored and `vector` is `None` where the page
     could not be embedded; either is a page that is simply left out of that row, the
@@ -440,18 +430,11 @@ class BookLibraryIngestor:
         outcome is returned. `_retain_pages` finishes it on the success path; this is the path
         that takes it back when there is nothing to retain.
         """
-        stream = self._page_stream(entry.document_id)
+        stream = _PageStream(self, document_id=entry.document_id)
         try:
             return await self._read(entry, stream=stream, warm=warm, report=report)
         finally:
-            if stream is not None:
-                await stream.abandon()
-
-    def _page_stream(self, document_id: uuid.UUID) -> _PageStream | None:
-        """The retention stream, or `None` where this run retains no pages at all."""
-        if not self.storage.is_configured() and not self._embedding_pages():
-            return None
-        return _PageStream(self, document_id=document_id)
+            await stream.abandon()
 
     def _embedding_pages(self) -> bool:
         """Whether a visual embedder is configured for this run."""
@@ -461,12 +444,13 @@ class BookLibraryIngestor:
         self,
         entry: ManifestEntry,
         *,
-        stream: _PageStream | None,
+        stream: _PageStream,
         warm: WarmUp | None = None,
         report: BatchReport | None = None,
     ) -> DocumentOutcome:
         """Everything `_document` does once it holds the stream."""
-        stored = await self._stored(entry.document_id)
+        async with self.database.session() as session:
+            stored = await session.get(CorpusDocument, entry.document_id)
         current = stored is not None and stored.ingestion_version >= INGESTION_VERSION
 
         if (
@@ -475,7 +459,7 @@ class BookLibraryIngestor:
             and entry.content_sha256
             and stored.content_sha256 == entry.content_sha256
         ):
-            return await self._unchanged(entry, stored)
+            return await self._unchanged(entry, entry.content_sha256)
 
         if not await self.storage.exists(entry.storage_key):
             logger.warning(
@@ -503,7 +487,7 @@ class BookLibraryIngestor:
         # from the bytes, never taken from the manifest — and the price of the guarantee falls
         # from a full recognition pass to one object read.
         if stored is not None and current and stored.content_sha256 == digest:
-            return await self._unchanged(entry, stored)
+            return await self._unchanged(entry, digest, data)
 
         # The document is now known to need reading, which is the first moment the parser's
         # models are worth loading - after every way of skipping it, and before the bytes are
@@ -524,7 +508,6 @@ class BookLibraryIngestor:
                 data,
                 declared_mime=PDF_MIME,
                 language=entry.language,
-                keep_page_images=False,
                 cancel=cancel,
                 checkpoint=checkpoint,
                 page_sink=stream,
@@ -564,13 +547,12 @@ class BookLibraryIngestor:
                 document_id=entry.document_id, status="failed", reason="parse_failed"
             )
 
+        await self._record_ocr_units(extraction.ocr_engine, extraction.ocr_billed)
         if not extraction.chunks:
-            await self._record_ocr_units(extraction.ocr_engine, extraction.ocr_billed)
             return DocumentOutcome(
                 document_id=entry.document_id, status="failed", reason="no_content"
             )
 
-        await self._record_ocr_units(extraction.ocr_engine, extraction.ocr_billed)
         written, visual_pages = await self._write(entry, extraction, digest=digest, stream=stream)
         logger.info(
             "A textbook was ingested",
@@ -607,10 +589,9 @@ class BookLibraryIngestor:
         whichever student happens to read it first, which is exactly the shape
         `record_vendor_call` takes with its three identity arguments left null.
 
-        Only a **billed** engine writes a row. Four of the five engines this build implements
-        run on hardware the ingestion image already pays for, and carrying their pages as
-        money would overstate the register in the one direction it is otherwise careful never
-        to move.
+        Only a **billed** engine writes a row (`BILLED_OCR_ENGINES`). The others run on hardware
+        the ingestion image already pays for, and carrying their pages as money would overstate
+        the register in the one direction it is otherwise careful never to move.
         """
         vendor = BILLED_OCR_ENGINES.get(engine)
         if self.metering is None or vendor is None or units <= 0:
@@ -628,33 +609,21 @@ class BookLibraryIngestor:
                 extra={"ingestion_engine": engine},
             )
 
-    async def _stored(self, document_id: uuid.UUID) -> _Stored | None:
-        async with self.database.session() as session:
-            document = await session.get(CorpusDocument, document_id)
-            if document is None:
-                return None
-            return _Stored(
-                content_sha256=document.content_sha256,
-                ingestion_version=document.ingestion_version,
-                title=document.title,
-                language=document.language,
-                university_id=document.university_id,
-                major_id=document.major_id,
-                licence_cleared_at=document.licence_cleared_at,
-            )
-
-    async def _unchanged(self, entry: ManifestEntry, stored: _Stored) -> DocumentOutcome:
+    async def _unchanged(
+        self, entry: ManifestEntry, digest: str, data: bytes | None = None
+    ) -> DocumentOutcome:
         """A document whose bytes and pipeline are current: reconcile what the manifest says
-        *about* it, without reading it again (see the module docstring).
+        *about* it, and finish its pages, without reading it again (see the module docstring).
 
         Title, silo and licence are columns; a language change is a column and also the
         configuration every chunk was lexed under, so it re-lexes the chunks in SQL — the one
         change that touches more than the document row, and still no page of OCR.
+
+        `digest` is the file's, and `data` the file itself where finding the document unchanged
+        took downloading it.
         """
         async with self.database.session() as session:
-            document = await session.get(CorpusDocument, entry.document_id)
-            if document is None:  # pragma: no cover — read a moment ago in `_stored`
-                return DocumentOutcome(document_id=entry.document_id, status="skipped")
+            document = await session.get_one(CorpusDocument, entry.document_id)
             silo = await _resolve_silo(session, entry)
             changed: list[str] = []
             if document.title != entry.title:
@@ -668,7 +637,7 @@ class BookLibraryIngestor:
                     "A book's licence clearance changed",
                     extra={
                         "document_id": str(entry.document_id),
-                        "licence_was_cleared": stored.licence_cleared_at is not None,
+                        "licence_was_cleared": document.licence_cleared_at is not None,
                         "licence_is_cleared": entry.licence_cleared_at is not None,
                     },
                 )
@@ -676,22 +645,96 @@ class BookLibraryIngestor:
                 changed.append("licence")
             if document.language != entry.language:
                 document.language = entry.language
-                configuration = text_config.configuration(
-                    entry.language,
-                    english=self.english_configuration,
-                    arabic=self.arabic_configuration,
-                )
-                await session.execute(
-                    update(CorpusChunk)
-                    .where(CorpusChunk.document_id == entry.document_id)
-                    .values(search_vector=text_config.to_tsvector(configuration, CorpusChunk.text))
+                await corpus.relex(
+                    session,
+                    document,
+                    configuration=text_config.configuration(
+                        entry.language,
+                        english=self.english_configuration,
+                        arabic=self.arabic_configuration,
+                    ),
                 )
                 changed.append("language")
+        visual_pages = await self._finish_pages(entry, digest, data)
+        if visual_pages:
+            changed.append("pages")
         if not changed:
             return DocumentOutcome(document_id=entry.document_id, status="skipped")
         return DocumentOutcome(
-            document_id=entry.document_id, status="updated", reason=",".join(changed)
+            document_id=entry.document_id,
+            status="updated",
+            visual_pages=visual_pages,
+            reason=",".join(changed),
         )
+
+    async def _finish_pages(self, entry: ManifestEntry, digest: str, data: bytes | None) -> int:
+        """Embed the pages that hold citable text and have no vector, and count them.
+
+        The run that read the book could not get one: the embedder was unreachable, refused, or
+        was not configured yet. Until it has one a page is invisible to the visual ranking. Its
+        text is read back from the chunks, so finishing it takes a render and an embedding and
+        no OCR. Each batch is written as it is made; one that gets no vector at all ends the
+        pass, since the embedder is still not answering and the next run asks again.
+        """
+        texts = await self._unranked_pages(entry.document_id)
+        if not texts:
+            return 0
+        if data is None and await self.storage.exists(entry.storage_key):
+            data = await self.storage.get(entry.storage_key)
+        if data is None or sha256_digest(data) != digest:
+            logger.warning(
+                "A book's pages cannot be finished: the file they were read from is not stored",
+                extra={"document_id": str(entry.document_id)},
+            )
+            return 0
+        source = await asyncio.to_thread(sanitise_pdf, data)
+        finished = 0
+        for batch in batched(sorted(texts), PAGE_BATCH, strict=False):
+            images = await asyncio.to_thread(
+                render_pages, source, pages=batch, dpi=self.pipeline.render_dpi
+            )
+            retained = await self._retain_batch(images, texts, document_id=entry.document_id)
+            async with self.database.session() as session:
+                document = await session.get_one(CorpusDocument, entry.document_id)
+                embedded = await self._write_pages(session, document, retained)
+            if not embedded:
+                break
+            finished += embedded
+        logger.info(
+            "An unchanged book's pages without a vector were embedded",
+            extra={
+                "document_id": str(entry.document_id),
+                "ingestion_visual_pages": finished,
+                "ingestion_visual_pages_missing": len(texts) - finished,
+            },
+        )
+        return finished
+
+    async def _unranked_pages(self, document_id: uuid.UUID) -> dict[int, str]:
+        """The document's pages with citable text and no vector from this run's visual model, and
+        that text, without what a chunk repeats from the one before it."""
+        if not self._embedding_pages():
+            return {}
+        ranked = exists().where(
+            CorpusPageEmbedding.document_id == CorpusChunk.document_id,
+            CorpusPageEmbedding.page == CorpusChunk.page,
+            CorpusPageEmbedding.model == self.visual_model,
+        )
+        async with self.database.session() as session:
+            found = await session.execute(
+                select(CorpusChunk.page, CorpusChunk.text, CorpusChunk.carried_characters)
+                .where(
+                    CorpusChunk.document_id == document_id,
+                    CorpusChunk.superseded_at.is_(None),
+                    ~ranked,
+                )
+                .order_by(CorpusChunk.order_index)
+            )
+            texts: dict[int, list[str]] = {}
+            for page, text, carried in found.tuples():
+                if page is not None:
+                    texts.setdefault(page, []).append(text[carried:])
+        return {page: "\n".join(parts) for page, parts in texts.items()}
 
     async def _write(
         self,
@@ -701,20 +744,31 @@ class BookLibraryIngestor:
         digest: str,
         stream: _PageStream | None = None,
     ) -> tuple[int, int]:
-        """Persist one document and its chunks.
+        """Persist one document: first everything that waits on a network, then every row.
+
+        A book's vectors and page renders take minutes, and a turn that found something on the
+        web waits for the lock the chunks are counted under (`corpus.lock_lexeme_statistics`).
+        So nothing is embedded, rendered or stored inside the transaction, and the chunks go last
+        in it: the lock is held from the first of them to the commit. A page object stored for a
+        document that is then not written is left to `lifecycle.sweep_orphaned_page_images`.
+
+        **Replaced, never appended to.** A re-scan can hold fewer pages than the one before it, and
+        a page that is gone must leave no image and no vector behind; the old chunks are
+        superseded rather than deleted, because a released answer may cite one
+        (`knowledge/lifecycle.py`).
 
         `digest` is the file's own, so the next run can skip this document whether or not the
         manifest ever names one — which is what stops a re-run re-paying for OCR it has
         already bought.
 
-        `stream` is the page stream the extraction was handed, if this run retains pages;
-        `_retain_pages` drains it and writes what it retained.
+        `stream` is the page stream the extraction was handed, where it was handed one.
         """
+        vectors = await self._embed(tuple(piece.text for piece in extraction.chunks))
+        pages = await self._retain_pages(entry.document_id, extraction, stream)
         async with self.database.session() as session:
             silo = await _resolve_silo(session, entry)
             document = await session.get(CorpusDocument, entry.document_id)
             if document is not None:
-                await _supersede_document(session, entry.document_id)
                 document.title = entry.title
                 document.language = entry.language
                 document.university_id = silo[0]
@@ -724,7 +778,6 @@ class BookLibraryIngestor:
                 document.parse_engine = extraction.document.engine
                 document.parse_confidence = extraction.parse_confidence
                 document.content_sha256 = digest
-                document.ingestion_version = INGESTION_VERSION
             else:
                 document = await corpus.add_document(
                     session,
@@ -742,8 +795,18 @@ class BookLibraryIngestor:
                     content_sha256=digest,
                     document_id=entry.document_id,
                 )
-                document.ingestion_version = INGESTION_VERSION
+            document.ingestion_version = INGESTION_VERSION
 
+            await page_log.replace(session, document.id, extraction.pages)
+            await session.execute(
+                delete(CorpusPageImage).where(CorpusPageImage.document_id == document.id)
+            )
+            await session.execute(
+                delete(CorpusPageEmbedding).where(CorpusPageEmbedding.document_id == document.id)
+            )
+            visual_pages = await self._write_pages(session, document, pages)
+
+            await lifecycle.supersede(session, document.id)
             written: list[CorpusChunk] = []
             for piece in extraction.chunks:
                 written.append(
@@ -760,16 +823,18 @@ class BookLibraryIngestor:
                         carried=piece.carried,
                     )
                 )
-            await page_log.replace(session, document.id, extraction.pages)
-            await self._embed(session, written)
-            visual_pages = await self._retain_pages(session, document, extraction, stream)
+            if self.embedding_model is not None and vectors is not None:
+                for chunk, vector in zip(written, vectors, strict=True):
+                    await corpus.add_embedding(
+                        session, chunk, model=self.embedding_model, embedding=vector
+                    )
             return len(written), visual_pages
 
-    async def _embed(self, session: AsyncSession, chunks: Sequence[CorpusChunk]) -> None:
-        """Embed a document's chunks (§10.4, §18.9 Group C).
+    async def _embed(self, texts: Sequence[str]) -> Sequence[list[float]] | None:
+        """A vector for each of a document's chunks (§10.4, §18.9 Group C), or `None`.
 
-        In batches rather than one call per chunk: a 900-page textbook is tens of thousands of
-        chunks, and one round trip per paragraph would dominate the run. A failure leaves the
+        In batches rather than one call per chunk: a 900-page textbook is thousands of chunks,
+        and one round trip per paragraph would dominate the run. A failure leaves the
         chunks lexically rankable, which is §11.6's degradation rather than a failed ingestion.
 
         **A vector the schema cannot hold drops the document's vectors, all of them** — the
@@ -780,12 +845,12 @@ class BookLibraryIngestor:
         document — chunks included — rolls back
         (`docs/evaluations/tessera/EVALUATION.md` problem 4).
         """
-        if self.embed is None or self.embedding_model is None or not chunks:
-            return
-        embedded = await self.embed(tuple(chunk.text for chunk in chunks))
+        if self.embed is None or self.embedding_model is None or not texts:
+            return None
+        embedded = await self.embed(texts)
         await self._record_embeddings(embedded.calls)
         if embedded.vectors is None:
-            return
+            return None
         if not all(
             storable_embedding(vector, dimensions=EMBEDDING_DIMENSIONS)
             for vector in embedded.vectors
@@ -795,9 +860,8 @@ class BookLibraryIngestor:
                 "indexed lexically only",
                 extra={"embedding_dimensions": EMBEDDING_DIMENSIONS},
             )
-            return
-        for chunk, vector in zip(chunks, embedded.vectors, strict=False):
-            await corpus.add_embedding(session, chunk, model=self.embedding_model, embedding=vector)
+            return None
+        return embedded.vectors
 
     async def _record_embeddings(self, calls: Sequence[ModelCall]) -> None:
         """File a textbook's embedding calls as Eulen's cost (§18.9 Group C).
@@ -817,45 +881,28 @@ class BookLibraryIngestor:
                 logger.warning("Embedding spend could not be recorded", exc_info=True)
 
     async def _retain_pages(
-        self,
-        session: AsyncSession,
-        document: CorpusDocument,
-        extraction: Extraction,
-        stream: _PageStream | None = None,
-    ) -> int:
-        """Store, address and visually embed every page of a book. Returns how many got a vector.
+        self, document_id: uuid.UUID, extraction: Extraction, stream: _PageStream | None
+    ) -> list[_RetainedPage]:
+        """Store and visually embed every page of a book, for `_write` to write.
 
         **The pages the OCR lane rendered arrive through `stream`** — stored, embedded and
-        priced while the extraction was still running — and are written here. The rest are
-        rendered here, a `PAGE_BATCH` at a time, **with the next batch's render running while
-        this batch stores and embeds** (`docs/evaluations/tessera/EVALUATION.md` F2, E5's harness
-        B: -30.9 % to -46.7 % wall time). A book's pixels are never all in memory either way.
-
-        **Bounded concurrency over the network calls, then sequential writes** — one
-        `AsyncSession` is not safe for concurrent use, so every write in this pipeline is
-        sequential; only the network fan-out runs concurrently. The stream's consumer obeys the
-        same rule by writing nothing at all: it hands its results here.
+        priced while the extraction was still running. The rest are rendered here, a
+        `PAGE_BATCH` at a time, **with the next batch's render running while this batch stores
+        and embeds** (`docs/evaluations/tessera/EVALUATION.md` F2, E5's harness B: -30.9 % to
+        -46.7 % wall time). A book's pixels are never all in memory either way.
 
         **A page that fails to embed is left out of `corpus_page_embeddings`, not treated as a
         failed document.** `VisualPageSource` already degrades past a page with no vector — the
         same "flag rather than delete" reasoning §10.3.3 applies to a chunk's quality flags,
-        applied here to a page's visual rankability. A page that fails to *store* is the same:
-        a book without its highlight image is still a book that answers.
+        applied here to a page's visual rankability — and the next run asks for it again
+        (`_finish_pages`). A page that fails to *store* is no failed document either: a book
+        without its highlight image is still a book that answers.
         """
         if extraction.triage is None:
-            return 0
-        retain = self.storage.is_configured()
-        visual = self._embedding_pages()
-        if not retain and not visual:
-            return 0
-
-        await session.execute(
-            delete(CorpusPageImage).where(CorpusPageImage.document_id == document.id)
-        )
+            return []
         texts = {page.number: page.text for page in extraction.document.pages}
         delivered = await stream.finish() if stream is not None else {}
-        embedded = await self._write_pages(session, document, list(delivered.values()))
-
+        retained = list(delivered.values())
         missing = [
             number
             for number in range(1, extraction.triage.page_count + 1)
@@ -885,17 +932,11 @@ class BookLibraryIngestor:
                             dpi=self.pipeline.render_dpi,
                         )
                     )
-                retained = await self._retain_batch(images, texts, document_id=document.id)
-                if stream is not None:
-                    # The fallback's puts go on the same ledger as the stream's: this half runs
-                    # inside the write's transaction, so a rollback after it has stored pages
-                    # leaves exactly the same kind of object nothing names.
-                    stream.record_stored(retained)
-                embedded += await self._write_pages(session, document, retained)
+                retained += await self._retain_batch(images, texts, document_id=document_id)
         finally:
             if pending is not None:
                 _discard(pending)
-        return embedded
+        return retained
 
     async def _retain_batch(
         self, images: Sequence[PageImage], texts: Mapping[int, str], *, document_id: uuid.UUID
@@ -903,33 +944,31 @@ class BookLibraryIngestor:
         """Store each rendered page and embed it in the confirmed `visual_text` formulation.
 
         The one implementation of what retention does with a batch of pixels — used by the
-        stream's consumer, which runs while the extraction is still reading, and by the
-        fallback pass above. Storage comes first and is per page (a page whose object cannot be
-        stored is logged and left out); the embedder then runs under `visual_concurrency`, and
-        the batch's calls are filed (§18.9) *as they are made*, because a document that fails
-        later was still billed.
+        stream's consumer, which runs while the extraction is still reading, by the fallback
+        pass above, and by `_finish_pages`. Storage comes first and is per page (a page whose
+        object cannot be stored is logged and left out); the embedder then runs under
+        `visual_concurrency`, and the batch's calls are filed (§18.9) *as they are made*,
+        because a document that fails later was still billed.
         """
-        retain = self.storage.is_configured()
         retained: dict[int, _RetainedPage] = {
             image.number: _RetainedPage(
                 number=image.number, key=None, width=image.width, height=image.height, vector=None
             )
             for image in images
         }
-        if retain:
-            for image in images:
-                try:
-                    key = await self.storage.put(
-                        StoragePrefix.PAGE_IMAGE, image.content, content_type="image/png"
-                    )
-                except Exception:
-                    logger.warning(
-                        "A page image could not be stored",
-                        exc_info=True,
-                        extra={"document_id": str(document_id), "ingestion_page": image.number},
-                    )
-                    continue
-                retained[image.number] = replace(retained[image.number], key=key)
+        for image in images:
+            try:
+                key = await self.storage.put(
+                    StoragePrefix.PAGE_IMAGE, image.content, content_type="image/png"
+                )
+            except Exception:
+                logger.warning(
+                    "A page image could not be stored",
+                    exc_info=True,
+                    extra={"document_id": str(document_id), "ingestion_page": image.number},
+                )
+                continue
+            retained[image.number] = replace(retained[image.number], key=key)
         if self._embedding_pages():
             for number, result in await self._embed_pages(images, texts):
                 if result.vector is None:
@@ -1004,15 +1043,12 @@ class BookLibraryIngestor:
         document: CorpusDocument,
         pages: Sequence[_RetainedPage],
     ) -> int:
-        """Write one batch's rows — the images it stored, the vectors it made — and count them.
-
-        Sequential on the one session, as every write in this pipeline is, and after the
-        document exists (`_RetainedPage` says why it must be).
-        """
+        """Write these pages' rows — the images stored, the vectors made — over any they already
+        have, and count the vectors."""
         embedded = 0
         for page in pages:
             if page.key is not None:
-                session.add(
+                await session.merge(
                     CorpusPageImage(
                         document_id=document.id,
                         page=page.number,
@@ -1046,24 +1082,14 @@ class _PageStream(RenderedPageSink):
     `docs/evaluations/tessera/EVALUATION.md` E5 measured as harness B.
 
     **It writes no rows, and cannot.** The document `corpus_page_images` and
-    `corpus_page_embeddings` are keyed by is created after extraction, by `_write`; what the
-    stream produces is buffered as `_RetainedPage` and written by `_retain_pages` once that
-    row exists, sequentially, on the one session.
+    `corpus_page_embeddings` are keyed by is created after extraction, by `_write`, which
+    writes what the stream kept (`_RetainedPage`) with it.
 
     **It is an accelerator, never a dependency.** What it never receives is rendered by
     `_retain_pages`; a batch it fails to process is rendering's job again; and an offer that
     cannot be taken inside `PAGE_STREAM_OFFER_TIMEOUT_SECONDS` stops the stream for the rest
     of the document with one log line. Billed OCR must never stall behind it, and no failure
     inside it may fail a document.
-
-    **It is also the document's record of the objects it stored**, whichever half stored them
-    (`record_stored`), because a page render is put before the row that would name it exists.
-    `abandon` — every path out of `_document` — releases the ones that no row names
-    (`lifecycle.unnamed_page_objects`), so a document that fails after its extraction had
-    stored pages leaves no object behind — **including when the worker's own task is
-    cancelled**, because a cancellation is delivered once and the unwind that follows it runs
-    the same cleanup. What that cleanup cannot reach, because the process is gone before it can
-    unwind at all, is `lifecycle.sweep_orphaned_page_images`'s to reconcile.
     """
 
     def __init__(self, ingestor: BookLibraryIngestor, *, document_id: uuid.UUID) -> None:
@@ -1074,19 +1100,9 @@ class _PageStream(RenderedPageSink):
             asyncio.Queue(maxsize=PAGE_STREAM_DEPTH)
         )
         self._retained: dict[int, _RetainedPage] = {}
-        self._stored: list[str] = []
         self._discarding = False
         self._closed = False
         self._consumer: asyncio.Task[None] = asyncio.create_task(self._consume())
-
-    def record_stored(self, pages: Sequence[_RetainedPage]) -> None:
-        """Remember the objects this document put, so a failed write can give them back.
-
-        Called by the consumer for the batches it retained and by `_retain_pages` for the ones
-        the fallback pass retained: both put objects before any row names them, and a release
-        that knew only about one of the two halves would leave the other's behind.
-        """
-        self._stored.extend(page.key for page in pages if page.key is not None)
 
     def offer(self, pages: Sequence[PageImage], texts: Mapping[int, str]) -> None:
         """Take one recognised batch, from the extraction thread. Never raises.
@@ -1147,45 +1163,33 @@ class _PageStream(RenderedPageSink):
                     extra={"document_id": str(self._document_id)},
                 )
                 continue
-            self.record_stored(retained)
             self._retained.update({page.number: page for page in retained})
 
     async def finish(self) -> dict[int, _RetainedPage]:
         """Stop accepting batches, drain the consumer, and return what it retained.
 
-        Idempotent, and safe after `abandon` — an abandoned stream returns what it has. The
-        sentinel is queued *behind* any batch already accepted, so nothing queued is dropped.
+        The sentinel is queued *behind* any batch already accepted, so nothing queued is
+        dropped.
         """
-        if not self._closed:
-            self._closed = True
-            await self._queue.put(None)
+        self._closed = True
+        await self._queue.put(None)
         await asyncio.gather(self._consumer, return_exceptions=True)
-        return dict(self._retained)
+        return self._retained
 
     async def abandon(self) -> None:
-        """Give the stream up — and give back the objects nothing names. Every path out of
-        `_document` calls it, on success as well as failure.
+        """Give the stream up. Every path out of `_document` calls it; after `finish` it finds
+        the consumer done and does nothing.
 
-        **Graceful rather than cancelled, and that is the accounting half.** Batches still
+        **Graceful rather than cancelled, so that the ledger stays exact.** Batches still
         queued are dropped unprocessed (they cost nothing: nothing was embedded for them), but
         the batch *in flight* is allowed to finish, because its provider calls have already been
         made and the only place their cost is ever stated is the result that batch is waiting
-        for. Cancelling it would take those calls out of an otherwise exact ledger. A batch's
-        latency is the bound on how long this waits.
+        for. A batch's latency is the bound on how long this waits.
 
-        **Then the release.** By the time this runs, the write that would have named the
-        objects has either committed (in which case every key is named and nothing is deleted)
-        or rolled back; `lifecycle.unnamed_page_objects` decides which of the keys this document
-        stored may go, and a page render two documents share is never one of them.
-
-        **A cancelled worker runs this too, and that is the ordinary case rather than the
-        exception**: a task cancellation is delivered once, and the unwind that follows it
-        executes this method like any other call — so a cancelled job's batch is finished, its
-        calls are filed and its objects are given back. The guard below is for the *second*
+        A cancelled worker runs this too: a cancellation is delivered once, and the unwind that
+        follows it executes this like any other call. The guard below is for the *second*
         cancellation, the one a runner sends while this is already unwinding: it stops the
-        consumer rather than leaving it running with nobody to collect it, and whatever it
-        costs in objects is `lifecycle.sweep_orphaned_page_images`'s, because a process torn
-        down before a cleanup can finish does not get to run one.
+        consumer rather than leaving it running with nobody to collect it.
         """
         if not self._closed:
             self._closed = True
@@ -1199,34 +1203,6 @@ class _PageStream(RenderedPageSink):
         except asyncio.CancelledError:
             self._consumer.cancel()
             raise
-        await self._release_objects()
-
-    async def _release_objects(self) -> None:
-        """Delete this document's page objects that no row names. Best-effort, and never fatal.
-
-        A cleanup cannot fail a document — the document has already failed, or committed — so a
-        storage or database error here is a warning and the keys it could not delete are exactly
-        what `lifecycle.sweep_orphaned_page_images` exists to collect.
-        """
-        if not self._stored:
-            return
-        try:
-            async with self._ingestor.database.session() as session:
-                unnamed = await lifecycle.unnamed_page_objects(session, self._stored)
-            if not unnamed:
-                return
-            removed = await self._ingestor.storage.delete_many(list(unnamed))
-            logger.info(
-                "Released page renders no row names, after a document that did not keep them",
-                extra={"document_id": str(self._document_id), "page_renders": removed},
-            )
-        except Exception:
-            logger.warning(
-                "Page renders a document stored could not be released; the retention sweep "
-                "reconciles them",
-                exc_info=True,
-                extra={"document_id": str(self._document_id), "page_renders": len(self._stored)},
-            )
 
 
 def _discard(task: asyncio.Task[Any]) -> None:
@@ -1262,36 +1238,6 @@ async def _resolve_silo(
         university.id if university is not None else None,
         major.id if major is not None else None,
     )
-
-
-async def _supersede_document(session: AsyncSession, document_id: uuid.UUID) -> None:
-    """Retire a document's current chunks and drop every vector that could find them.
-
-    A re-ingest replaces rather than appends: appending would leave superseded text
-    retrievable, and a citation that resolves to a paragraph the document no longer contains
-    is exactly the failure §10.12 exists to prevent — verified, and false.
-
-    **The chunks are superseded rather than deleted** (`knowledge/lifecycle.py`). A corpus
-    document's chunks are citable by every student, so deleting one a released answer had
-    cited raised a foreign-key violation on `message_citations.chunk_id` and failed the
-    whole document's re-ingest (`eval/thinking/REPORT.md` §3.6). Superseding retires the
-    text from retrieval while leaving the citation resolvable, which is what both guarantees
-    require. `lifecycle.supersede` removes the chunk embeddings for the same reason this
-    function already removed them: a vector exists only so a chunk can be found.
-
-    **`corpus_page_embeddings` is deleted here too, not only overwritten by the upsert in
-    `_write_pages`** (§33.1 item 5). `add_page_embedding` upserts by `(document_id, page,
-    model)`, which replaces a page that still exists in the new version — but a re-scan
-    that produced *fewer* pages than before would otherwise leave the extra pages' vectors
-    behind forever: their own `corpus_chunks` rows are retired, so `VisualPageSource` would
-    rank a page with no chunk to resolve it to, silently contributing nothing while still
-    costing the ANN index a stale entry. Deleting by `document_id` alone, unconditionally, is
-    what makes "replace, never append" true for this table exactly as it already is for chunks.
-    """
-    await session.execute(
-        delete(CorpusPageEmbedding).where(CorpusPageEmbedding.document_id == document_id)
-    )
-    await lifecycle.supersede(session, document_id)
 
 
 __all__ = [

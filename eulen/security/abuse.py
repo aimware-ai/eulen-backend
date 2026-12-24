@@ -53,6 +53,7 @@ from typing import Final
 from sqlalchemy import ForeignKey, Integer, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
+from starlette.datastructures import Headers
 
 from eulen.data.base import Base
 
@@ -392,7 +393,7 @@ def _within(address: Address, networks: Sequence[Network]) -> bool:
 
 
 def client_address(
-    headers: dict[str, str],
+    headers: Headers,
     client_host: str | None,
     *,
     trusted_networks: Sequence[Network],
@@ -410,7 +411,8 @@ def client_address(
     walk therefore runs right to left, skipping addresses that are themselves trusted
     proxies, and returns the first address that is not one — the client, as the nearest
     trusted hop saw it, with any entries the client prepended sitting to its left and
-    ignored.
+    ignored. A hop may append by adding a line of its own, so every line of the header is read,
+    in order.
 
     Returning the peer when nothing untrusted was found is deliberate: that address is the
     proxy, so it is reported as what it is rather than dressed up as a client. The same is
@@ -425,7 +427,7 @@ def client_address(
         return ""
     if not _within(peer, trusted_networks):
         return str(peer)
-    for entry in reversed(headers.get(FORWARDED_FOR_HEADER.lower(), "").split(",")):
+    for entry in reversed(",".join(headers.getlist(FORWARDED_FOR_HEADER)).split(",")):
         hop = _parse(entry)
         if hop is None:
             break
@@ -435,7 +437,7 @@ def client_address(
 
 
 def attributable_address(
-    headers: dict[str, str], client_host: str | None, *, trusted_networks: Sequence[Network]
+    headers: Headers, client_host: str | None, *, trusted_networks: Sequence[Network]
 ) -> str | None:
     """The client's address when this service can attribute the request to one, else `None`.
 
@@ -455,22 +457,20 @@ def attributable_address(
 
 
 def fingerprint_from(
-    headers: dict[str, str],
+    headers: Headers,
     client_host: str | None,
     *,
     trusted_networks: Sequence[Network],
 ) -> RequestFingerprint:
     """Build §6.3's four inputs from one request's headers and peer address.
 
-    `headers` is expected lower-cased, which is what every ASGI server produces and what
-    Starlette's own header mapping normalises to. `trusted_networks` is passed rather than
-    read from settings here so this module stays free of configuration and the resolution
-    rule above is testable as the pure function it is.
+    `trusted_networks` is passed rather than read from settings here so this module stays free
+    of configuration and the resolution rule above is testable as the pure function it is.
     """
     address = client_address(headers, client_host, trusted_networks=trusted_networks)
 
-    device = headers.get(DEVICE_SIGNAL_HEADER.lower(), "").strip()
-    asn = headers.get(ASN_HEADER.lower(), "").strip()
+    device = headers.get(DEVICE_SIGNAL_HEADER, "").strip()
+    asn = headers.get(ASN_HEADER, "").strip()
     profile = "\n".join(f"{name}={headers.get(name, '')}" for name in _HEADER_PROFILE)
 
     return RequestFingerprint(

@@ -12,12 +12,13 @@ import logging
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import QueuePool, select
 
-from eulen.accounts.events.tinybird import DailyTotals
+from eulen.accounts.events.tinybird import CostLedgerStream, DailyTotals
 from eulen.accounts.ledger import Line, write_lines
 from eulen.accounts.metering import Attribution, LineKind
 from eulen.accounts.models import User
@@ -118,6 +119,21 @@ async def test_halves_that_agree_are_reconciled(
     assert result.reconciled
     assert result.differences == ()
     assert _levels(caplog) == [logging.INFO]
+
+
+async def test_no_connection_is_held_while_the_stream_is_read(database: Database) -> None:
+    pool = database.engine.pool
+    assert isinstance(pool, QueuePool)
+    held: list[int] = []
+
+    async def daily_totals(_: date) -> None:
+        held.append(pool.checkedout())
+
+    sink = cast(CostLedgerStream, SimpleNamespace(daily_totals=daily_totals))
+    async with database.session() as session:
+        await reconciliation.reconcile(session, sink, DAY)
+
+    assert held == [0]
 
 
 async def test_a_lost_append_is_named_at_error(

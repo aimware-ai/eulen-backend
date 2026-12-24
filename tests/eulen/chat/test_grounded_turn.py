@@ -14,6 +14,7 @@ application runs.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator, Callable
@@ -27,12 +28,13 @@ from fastapi import FastAPI, status
 
 from eulen.accounts.subscriptions import Tier
 from eulen.chat import service
-from eulen.chat.models import Message, MessageCitation, MessageRole, Thread
+from eulen.chat.models import Generation, Message, MessageCitation, MessageRole, Thread
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
 from eulen.chat.schemas import MAX_SCOPE_IDS, ScopeRequest
 from eulen.knowledge import corpus
-from eulen.knowledge.models import CorpusChunk, DocumentKind, RetrievalEvent
+from eulen.knowledge.models import CorpusChunk, DocumentKind, NotCheckedReason, RetrievalEvent
 from eulen.knowledge.routing import RoutingDecision
+from eulen.knowledge.sources import ALWAYS_CONSULTED
 from tests.conftest import bearer
 from tests.eulen.chat.conftest import frames, install
 from tests.eulen.inference.conftest import (
@@ -928,6 +930,50 @@ async def test_a_regeneration_that_fails_still_returns_an_answer(
     assert "not in the passage" in answered.text
 
 
+async def test_stop_is_heard_while_an_answer_is_being_corrected(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+) -> None:
+    """The corrective regeneration is as long a wait as the answer was, and Stop ends any wait
+    (§7.9). What was written is the student's, without the citations nothing had proved yet."""
+    from sqlalchemy import select
+
+    correcting, never = asyncio.Event(), asyncio.Event()
+    written = responding(
+        routing=RoutingDecision(needs_retrieval=True, detected_language="en"),
+        answers=['It says "not in the passage" [1].'],
+    )
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        body: dict[str, Any] = json.loads(request.content)
+        if not body.get("stream") and body.get("response_format") is None:
+            correcting.set()
+            await never.wait()
+        return written(request)
+
+    runtime = install(api_app, respond)
+    await _corpus(runtime)
+    identity.issue("stop-correcting", email="stopcorrecting@example.edu.jo")
+    thread = await _thread(api, "stop-correcting")
+
+    sending = asyncio.create_task(
+        api.post(
+            f"/v1/threads/{thread}/messages",
+            headers=bearer("stop-correcting"),
+            json={"content": "How does mitosis separate chromosomes?"},
+        )
+    )
+    async with asyncio.timeout(30):
+        await correcting.wait()
+        async with runtime.database.session() as session:
+            generation_id = (await session.execute(select(Generation.id))).scalars().one()
+        await api.post(f"/v1/generations/{generation_id}/cancel", headers=bearer("stop-correcting"))
+        answered = await sending
+
+    assert frames(answered.text)[-1][0] == "stopped"
+    assert "[1]" not in answered.text
+    assert "not in the passage" in answered.text
+
+
 async def test_a_citation_to_a_passage_that_was_never_retrieved_stores_no_row(
     api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
 ) -> None:
@@ -1171,6 +1217,40 @@ async def test_an_ungrounded_turn_records_no_retrieval_events(
     assert await _events(runtime) == []
 
 
+async def test_the_same_words_are_classified_again_only_beneath_another_answer(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any, subscribe: Any
+) -> None:
+    """An answer regenerated stands where the first did, so its message is not classified twice.
+    The same words sent after that answer ask about it, and are another question (§10.2)."""
+    answered = responding(
+        routing=RoutingDecision(needs_retrieval=False), answers=["Once.", "Twice.", "Again."]
+    )
+    classifications = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal classifications
+        body: dict[str, Any] = json.loads(request.content)
+        classifications += body.get("response_format") is not None
+        return answered(request)
+
+    install(api_app, respond)
+    identity.issue("explain", email="explain@example.edu.jo")
+    await _on_plus(api, subscribe, "explain")
+    thread = await _thread(api, "explain")
+    path = f"/v1/threads/{thread}/messages"
+    words = {"content": "explain that again"}
+    await api.post(path, headers=bearer("explain"), json=words)
+    detail = await api.get(f"/v1/threads/{thread}", headers=bearer("explain"))
+    asked = detail.json()["messages"][0]["id"]
+
+    regenerated = await api.post(f"/v1/messages/{asked}/regenerate", headers=bearer("explain"))
+    beneath_the_same = classifications
+    sent = await api.post(path, headers=bearer("explain"), json=words)
+
+    assert (regenerated.status_code, sent.status_code) == (200, 200)
+    assert (beneath_the_same, classifications) == (1, 2)
+
+
 # ------------------------------------------------------------------------ scope ---
 
 
@@ -1263,6 +1343,45 @@ async def test_course_context_scope_is_accepted(
     )
 
     assert accepted.status_code == status.HTTP_200_OK
+
+
+async def test_a_turn_about_a_named_file_searches_it_and_nothing_else(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any
+) -> None:
+    """Naming a file says where the answer is to come from (§10.6). The classifier is shown only
+    the words, and took these for conversation."""
+    runtime = install(
+        api_app,
+        responding(
+            routing=RoutingDecision(needs_retrieval=False),
+            answers=['It says "separates the chromosomes" [1, p. 41].'],
+        ),
+    )
+    chunk_id = await _corpus(runtime)
+    async with runtime.database.session() as session:
+        chunk = await session.get(CorpusChunk, chunk_id)
+        assert chunk is not None
+    identity.issue("named", email="named@example.edu.jo")
+    thread = await _thread(api, "named")
+
+    answered = await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("named"),
+        json={
+            "content": "And the chromosomes?",
+            "scope": {"kind": "library_item", "ids": [str(chunk.document_id)]},
+        },
+    )
+
+    assert "grounding" in [kind for kind, _ in frames(answered.text)]
+    assert [citation.verified for citation in await _citations(runtime)] == [True]
+    outside = {
+        event.source: event.not_checked_reason
+        for event in await _events(runtime)
+        if event.source not in ALWAYS_CONSULTED
+    }
+    assert outside.keys() >= {"academic", "web_search"}
+    assert set(outside.values()) == {NotCheckedReason.SCOPE_EXCLUDED}
 
 
 async def test_a_chunk_written_with_a_bbox_keeps_its_page(

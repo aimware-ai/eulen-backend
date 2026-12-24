@@ -27,7 +27,9 @@ from pypdf.generic import (
     ArrayObject,
     DictionaryObject,
     NameObject,
+    NullObject,
     NumberObject,
+    PdfObject,
     StreamObject,
     TextStringObject,
 )
@@ -169,6 +171,40 @@ def test_a_file_the_verification_walk_still_finds_something_in_is_refused(
 
     with pytest.raises(SanitisationError, match="remained"):
         sanitise_pdf(_pdf_with_file_attachment_annotation())
+
+
+@pytest.mark.parametrize(
+    ("listed", "kept"),
+    [
+        (b"<0026> <0043>\n<0048> <0065>", True),
+        (b"<0026><0043><0048><00660069>\r<0049>/i", True),
+        (b"<0026> <0043> <0048>", False),
+        (b"<0026> or <0043> <0048> <0065>", False),
+        (b"<0026> <0043> <0048> <00x5>", False),
+    ],
+)
+def test_a_map_to_unicode_that_lists_half_a_pair_is_removed(listed: bytes, kept: bool) -> None:
+    """`docling-parse` runs past the end of such a list, and the worker's process ends with it."""
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=200, height=200)
+    characters = StreamObject()
+    characters._data = b"begincmap 2 beginbfchar " + listed + b" endbfchar endcmap"
+    font = DictionaryObject({NameObject("/ToUnicode"): writer._add_object(characters)})
+    page[NameObject("/Resources")] = DictionaryObject(
+        {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})}
+    )
+
+    assert (b"beginbfchar" in sanitise_pdf(_written(writer))) is kept
+
+
+@pytest.mark.parametrize("names", [NullObject(), NumberObject(4)])
+def test_a_pdf_whose_name_tree_is_not_one_is_read_as_the_file_it_is(names: PdfObject) -> None:
+    """A viewer opens it: a null entry is an absent one (ISO 32000-1 §7.3.9)."""
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    writer.root_object[NameObject("/Names")] = names
+
+    assert len(PdfReader(io.BytesIO(sanitise_pdf(_written(writer)))).pages) == 1
 
 
 def _encrypted(*, user_password: str) -> bytes:

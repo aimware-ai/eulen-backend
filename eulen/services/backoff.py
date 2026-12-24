@@ -31,8 +31,9 @@ def retry_after_delay(value: str | None, *, now: datetime | None = None) -> time
     and keep hammering a host that had asked, explicitly and correctly, to be left alone —
     which is exactly the instruction §21.4 undertakes to obey.
 
-    A value in the past, a negative delta or an unparseable string yields `None`, which the
-    caller reads as "overloaded, duration unstated" and answers with the configured penalty.
+    A value in the past, a negative delta, an unparseable string or a number too large to be a
+    duration yields `None`, which the caller reads as "overloaded, duration unstated" and answers
+    with the configured penalty.
     """
     if value is None:
         return None
@@ -51,7 +52,10 @@ def retry_after_delay(value: str | None, *, now: datetime | None = None) -> time
             when = when.replace(tzinfo=UTC)
         delta = when - instant
         return delta if delta > timedelta(0) else None
-    return timedelta(seconds=seconds) if seconds > 0 else None
+    try:
+        return timedelta(seconds=seconds) if seconds > 0 else None
+    except OverflowError:
+        return None
 
 
 __all__ = ["retry_after_delay"]

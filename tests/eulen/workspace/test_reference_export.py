@@ -80,6 +80,18 @@ def test_ris_has_one_record_per_entry() -> None:
     assert "AU  - Vaswani, A." in body
 
 
+def test_a_name_is_written_family_first_and_a_year_only_where_it_is_one() -> None:
+    entry = {"title": "Sleep", "authors": ["Nadia Haddad"], "year": "²⁰²⁰", "journal": "Gut"}
+
+    bibtex = _body(render(DOCUMENT, [entry], ReferenceFormat.BIBTEX))
+    ris = _body(render(DOCUMENT, [entry], ReferenceFormat.RIS))
+
+    assert "author = {Haddad, Nadia}" in bibtex
+    assert "AU  - Haddad, Nadia" in ris
+    assert "year = " not in bibtex
+    assert "PY  - " not in ris
+
+
 @pytest.mark.parametrize("fmt", [ReferenceFormat.BIBTEX, ReferenceFormat.RIS])
 def test_the_same_list_renders_the_same_bytes(fmt: ReferenceFormat) -> None:
     """Keys are derived from the document and the position, so exporting twice gives a file a

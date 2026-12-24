@@ -7,7 +7,7 @@ module is where Eulen's own answer lives, one Pydantic model per `EditorKind`, s
 document's content is validated on every write rather than trusted as an opaque `dict`.
 
 **A `doc` is a flat list of typed blocks.** Headings, paragraphs and lists are what a
-prose document actually is; nesting them into a tree buys structure `export.py` and
+prose document actually is; nesting them into a tree buys structure `export/` and
 `writer.py`'s diffing would only have to flatten back out. A paragraph is itself a list of
 runs — plain text, or text carrying an inline citation — because that is the one place
 formatting and attribution both have to live at once: a sentence can be half-bold and
@@ -815,6 +815,16 @@ def serialise(parsed: BaseModel) -> dict[str, Any]:
     return parsed.model_dump(mode="json", exclude_unset=True)
 
 
+def differs(before: Mapping[str, Any], after: Mapping[str, Any]) -> bool:
+    """Whether stored content `after` is not what `before` already was.
+
+    Python calls `True` and `1` equal and a spreadsheet does not, so what `==` finds the same is
+    compared again as JSON, which writes them apart. A whole float stays the int it equals
+    (`_whole`).
+    """
+    return before != after or tab_key(_whole(before)) != tab_key(_whole(after))
+
+
 def size_of(content: Mapping[str, Any]) -> int:
     """The UTF-8 size of `content` as JSON — the number a bound stated in bytes is against.
 
@@ -866,8 +876,8 @@ def diagram_blocks(content: BaseModel) -> dict[int, DiagramBlock]:
 
 
 def run_groups(content: DocContent) -> tuple[tuple[Run, ...], ...]:
-    """Every run sequence that can carry a citation: each paragraph's runs, each list item's and
-    each table cell's, in block order.
+    """Every run sequence that can carry a citation: each paragraph's runs, each list item's, each
+    table cell's and each listed reference's, in block order.
 
     The one reading of "where can a citation live". Verification (`citations_in`) and the
     exporters' numbering (`export/references.py`) share it, because they once disagreed: a
@@ -882,6 +892,8 @@ def run_groups(content: DocContent) -> tuple[tuple[Run, ...], ...]:
             groups.extend(block.items)
         elif isinstance(block, TableBlock):
             groups.extend(cell for row in block.rows for cell in row)
+        elif isinstance(block, BibliographyBlock):
+            groups.extend(entry.runs for entry in block.entries)
     return tuple(groups)
 
 
@@ -962,8 +974,8 @@ def plain_text_of(kind: EditorKind, content: Mapping[str, Any]) -> str:
 
     What a revision diff reads (`writer.py`'s `diff`). A `doc` flattens its blocks
     (`plain_text`); a `sheet` lists each tab's non-empty cells by address; a `slides` deck
-    lists each slide's title and bullets. Validated on the way in, because content read back
-    from a revision is the same shape an accepted write produced.
+    lists each slide's title, bullets and speaker notes. Validated on the way in, because content
+    read back from a revision is the same shape an accepted write produced.
     """
     if kind is EditorKind.DOC:
         return plain_text(DocContent.model_validate(content))
@@ -982,6 +994,8 @@ def plain_text_of(kind: EditorKind, content: Mapping[str, Any]) -> str:
     for index, slide in enumerate(slides.slides, start=1):
         lines.append(f"[slide {index}] {slide.title}")
         lines.extend(f"- {bullet}" for bullet in slide.bullets)
+        if slide.notes:
+            lines.append(f"[notes] {slide.notes}")
     return "\n".join(lines)
 
 
@@ -1020,7 +1034,7 @@ def sheet_range_cells(range_: str, *, limit: int = REGION_LIMIT) -> tuple[str, .
         min_col, min_row, max_col, max_row = range_boundaries(range_)
     except ValueError as error:
         raise TargetMismatchError(f"{range_!r} is not an A1 cell or range.") from error
-    if min_col is None or min_row is None or max_col is None or max_row is None:
+    if not (min_col and min_row and max_col and max_row):
         raise TargetMismatchError(f"{range_!r} is not an A1 cell or range.")
     if min_col > max_col or min_row > max_row:
         raise TargetMismatchError(f"{range_!r} is inside out.")
@@ -1116,7 +1130,7 @@ def merge_region(content: BaseModel, target: EditTarget, region: BaseModel) -> d
         blocks = document["blocks"]
         document["blocks"] = [
             *blocks[: target.index],
-            *_region_dump(region, "blocks"),
+            *serialise(region)["blocks"],
             *blocks[target.index + 1 :],
         ]
         return document
@@ -1124,7 +1138,7 @@ def merge_region(content: BaseModel, target: EditTarget, region: BaseModel) -> d
         slides = document["slides"]
         document["slides"] = [
             *slides[: target.index],
-            *_region_dump(region, "slides"),
+            *serialise(region)["slides"],
             *slides[target.index + 1 :],
         ]
         return document
@@ -1138,16 +1152,12 @@ def merge_region(content: BaseModel, target: EditTarget, region: BaseModel) -> d
         )
     for tab in document["sheets"]:
         if tab["name"] == target.tab:
-            tab["cells"] = {**tab["cells"], **_region_dump(region, "cells")}
+            # Either may hold no cells, and what holds none may not say so (`serialise`).
+            tab["cells"] = tab.get("cells", {}) | serialise(region).get("cells", {})
             return document
     raise TargetMismatchError(  # pragma: no cover — `check_target` found the tab
         f"the spreadsheet has no tab named {target.tab!r}."
     )
-
-
-def _region_dump(region: BaseModel, field: str) -> Any:
-    """One field of a parsed region as JSON, in the shape the document stores."""
-    return region.model_dump(mode="json", exclude_unset=True)[field]
 
 
 OUTLINE_LIMIT: Final = 300
@@ -1343,6 +1353,7 @@ __all__ = [
     "citations_in",
     "column_number",
     "diagram_blocks",
+    "differs",
     "foreign_unit",
     "gate",
     "is_dangerous_formula",

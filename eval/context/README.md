@@ -24,7 +24,7 @@ English and 26,239 in Arabic, 41 unrelated subjects. The answers are the product
 answer, with the exact words from that answer it needs. Half (`tune`) were used to choose the
 threshold and half (`held_out`) were not.
 
-## Results, 2026-12-11
+## Results, 2026-12-24
 
 **Are the needed words in front of the model?** Out of 12 in each cell. Tokens are the
 conversation's share of the prompt, averaged over the probes.
@@ -35,8 +35,8 @@ conversation's share of the prompt, averaged over the probes.
 | English, held out | 1 | 12 | 12 |
 | Arabic, tune | 0 | 11 | 12 |
 | Arabic, held out | 1 | 11 | 12 |
-| Tokens, English | 1,042 | 1,403 to 1,407 | 14,684 |
-| Tokens, Arabic | 1,300 | 1,713 to 1,874 | 26,239 |
+| Tokens, English | 1,042 | 1,408 to 1,409 | 14,684 |
+| Tokens, Arabic | 1,300 | 1,713 to 1,875 | 26,239 |
 
 The first column leaves out the summary, which takes a model call to write. It is a floor for what
 a turn had before, not a measurement of it.
@@ -55,15 +55,15 @@ first version was measured on long conversations only, and missed this.
 
 | | Earlier messages shown | Cited passages shown | Average tokens added |
 |---|---|---|---|
-| Conversational turns, English (50) | 3 | 3 | 48 |
-| Conversational turns, Arabic (50) | 3 | 2 | 46 |
-| Questions on a new subject, English (65) | 0 | 1 | 3 |
-| Questions on a new subject, Arabic (64) | 3 | 5 | 63 |
+| Conversational turns, English (50) | 3 | 3 | 46 |
+| Conversational turns, Arabic (50) | 3 | 2 | 43 |
+| Questions on a new subject, English (65) | 0 | 1 | 2 |
+| Questions on a new subject, Arabic (64) | 3 | 5 | 66 |
 
 Some of these are not mistakes: "hello, how does the immune system recognise viruses?" is
 counted here, and the conversation had discussed immunity.
 
-**How long does it take?** One pass over the compacted span: median 22 ms in English and 38 ms in
+**How long does it take?** One pass over the compacted span: median 29 ms in English and 39 ms in
 Arabic on a developer machine, on a worker thread.
 
 ## Choosing the threshold

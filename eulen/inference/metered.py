@@ -35,7 +35,9 @@ call is skipped and the product degrades honestly instead (§10.12's uncited ans
 
 **Every call is cleared against the student's 31-day ceiling before it leaves** (§32.108), at
 the most it can cost, whoever is going to pay for it (`Turn._clear`). A hold is a prediction
-and can be wrong; this is the bound that cannot be, and it is checked call by call.
+and can be wrong; this is the bound that cannot be, and it is checked call by call. The daily
+ceiling on the provider's account (`eulen.accounts.fuse`) is asked in the same place, so no way
+of opening a turn leaves it out.
 
 **No database transaction is open across a provider call.** Hold and charge each take
 their own short session; the model call happens between them with no connection held.
@@ -75,7 +77,6 @@ from eulen.inference.client import (
     InferenceError,
     InferenceRequest,
     ProviderBusyError,
-    ProviderConnectionLostError,
     ProviderError,
     ProviderServerError,
     ProviderTimeoutError,
@@ -83,8 +84,8 @@ from eulen.inference.client import (
     StreamEvent,
     Usage,
     UsageReported,
-    WireContractViolationError,
     attempt_failed,
+    may_have_been_billed,
     provider_user_id,
 )
 from eulen.inference.reasoning import ReasoningLevels
@@ -230,6 +231,12 @@ class ProviderPausedError(ProviderError):
         )
 
 
+async def _require_open_account(metering: CreditService, client: InferenceClient) -> None:
+    """Refuse work while the chat model's account is over its daily spend ceiling."""
+    if await metering.fuse.closed(metering.model_account(client.model), datetime.now(UTC)):
+        raise ProviderPausedError
+
+
 def _prompt_tokens(request: InferenceRequest, *, attachment_byte_budget: int) -> int:
     """What `request`'s prompt costs, in the estimate the budget uses (§8.7).
 
@@ -256,18 +263,30 @@ def _estimated_input_tokens(request: InferenceRequest, metering: CreditService) 
     )
 
 
-def request_bound(
-    metering: CreditService, client: InferenceClient, request: InferenceRequest, at: datetime
+def call_bound(
+    metering: CreditService, *, input_tokens: int, max_output_tokens: int, at: datetime
 ) -> Decimal:
-    """The most `request` can cost, in credits: its prompt's estimate inflated by the measured
+    """The most a call can cost, in credits: its prompt's estimate inflated by the measured
     tolerance, plus its output cap inflated by the same kind of measurement
     (`eulen.accounts.pricing.bounds`). What the 31-day ceiling is checked against."""
     usd = call_bound_usd(
         metering.model_price(at),
-        estimated_input_tokens=_estimated_input_tokens(request, metering),
-        max_output_tokens=output_bound(client.output_bound(request)),
+        estimated_input_tokens=input_tokens,
+        max_output_tokens=output_bound(max_output_tokens),
     )
     return charge_credits(usd)
+
+
+def request_bound(
+    metering: CreditService, client: InferenceClient, request: InferenceRequest, at: datetime
+) -> Decimal:
+    """`call_bound` for a call whose prompt already exists."""
+    return call_bound(
+        metering,
+        input_tokens=_estimated_input_tokens(request, metering),
+        max_output_tokens=client.output_bound(request),
+        at=at,
+    )
 
 
 def predicted_cost(
@@ -328,9 +347,9 @@ class _Exposure:
 class Turn:
     """One held action's calls, charged together (§18.6, §9.4).
 
-    Not constructed directly — `MeteredInference.turn`, `adopt` and `open` build one against
-    an admitted reservation, and closing the block that opened it is what charges or
-    releases it.
+    `MeteredInference.turn` and `adopt` open one around a block, and closing the block is what
+    charges or releases it. Deep Research, Council and agent tasks build one over a hold they
+    close themselves.
     """
 
     def __init__(
@@ -364,6 +383,7 @@ class Turn:
         reported — not whether an earlier one did."""
         self._stepped = False
         self._protected = Decimal(0)
+        self._leaving = Decimal(0)
         self._steps = 0
         self._step_scope = uuid.uuid4().hex
         """With `_steps`, the identity of the next stepped call's hold.
@@ -490,7 +510,10 @@ class Turn:
         started: datetime,
         provider_request_id: str | None,
         absorbed: AbsorbedCause | None,
-    ) -> ModelCall:
+        retried: bool = False,
+    ) -> None:
+        """File an answered call at the provider's own count, and close its clearance —
+        unless it is `retried`, because the retry leaves under the same one."""
         call = usage.as_model_call(
             request.purpose,
             model_requested=self._client.model,
@@ -505,8 +528,8 @@ class Turn:
                 cause=absorbed,
             )
         )
-        self._resolve(request.purpose, call, request=request)
-        return call
+        if not retried:
+            self._resolve(request.purpose, call, request=request)
 
     def _resolve(
         self,
@@ -712,12 +735,15 @@ class Turn:
     async def _clear(
         self, request: InferenceRequest, at: datetime, *, absorbed: bool, attempts: int = 1
     ) -> None:
-        """Clear `request` against the student's 31-day ceiling, at the most it can cost."""
+        """Clear `request` against the account's daily ceiling (§18.9), and against the
+        student's 31-day one at the most it can cost."""
+        await _require_open_account(self._credits, self._client)
         bound = request_bound(self._credits, self._client, request, at) * attempts
         clearance = await self._credits.open_call(
             self._subscription,
             reservation_id=self._reservation.id,
             bound=bound,
+            leaving=self._leaving,
             absorbed=absorbed,
             now=at,
         )
@@ -734,16 +760,18 @@ class Turn:
                 _Exposure(identifier=clearance.exposure, bound=bound, request=request)
             )
 
-    def enable_steps(self, *, protected: Decimal) -> None:
-        """Hold each call's bound before it is made, keeping `protected` credits aside for a
-        final step — Deep Research's report — that must be affordable whatever the steps
-        before it cost (§12.3, §18.5)."""
+    def enable_steps(self, *, protected: Decimal, leaving: Decimal = Decimal(0)) -> None:
+        """Hold what each call is predicted to cost before it is made, keeping `protected`
+        credits aside for a final step — Deep Research's report — that must be affordable
+        whatever the steps before it cost (§12.3, §18.5). `leaving` is the room kept for it
+        under the 31-day ceiling: the most it can cost (§32.108)."""
         self._stepped = True
         self._protected = protected
+        self._leaving = leaving
 
     def release_protection(self) -> None:
         """Let the final step draw on what was kept aside for it."""
-        self._protected = Decimal(0)
+        self._protected = self._leaving = Decimal(0)
 
     @asynccontextmanager
     async def _hold_step(self, request: InferenceRequest, at: datetime) -> AsyncIterator[None]:
@@ -867,76 +895,78 @@ class Turn:
     ) -> Completion:
         """`complete`'s call to the provider: cleared, admitted, and recorded however it ends."""
         await self._clear(request, started, absorbed=absorbed is not None)
-        priority = entitlements_for(self._subscription).queue_priority
-        dispatched = False
-        try:
-            async with (
-                self._admission.admit(priority, on_queued=on_queued) as lease,
-                reported(self._admission, self._client, lease, request),
-            ):
-                self.admitted_at = lease.admitted_at
-                dispatched = True
-                with _filing_retried_server_errors(self._file_server_error(request, started)):
-                    completion = await self._client.complete(self._attributed(request))
-        except EmptyResponseError as empty:
-            # **The one failure with counts to file, and that is the whole difference from
-            # the timeout below.** The provider answered, billed, and reported its usage;
-            # `record_abandoned` would write the request's estimate plus the full output cap
-            # — thousands of tokens this call never generated — against Eulen's absorbed
-            # budget. The student is charged nothing either way: the caller fails the turn
-            # and `release` re-attributes every line here to platform.
+        async with self._admitted(request, on_queued) as lease:
+            self.admitted_at = lease.admitted_at
+            try:
+                async with reported(self._admission, self._client, lease, request):
+                    with _filing_retried_server_errors(self._file_server_error(request, started)):
+                        completion = await self._client.complete(self._attributed(request))
+            except EmptyResponseError as empty:
+                # **The one failure with counts to file, and that is the whole difference from
+                # the ones below.** The provider answered, billed, and reported its usage;
+                # `record_abandoned` would write the request's estimate plus the full output cap
+                # — thousands of tokens this call never generated — against Eulen's absorbed
+                # budget. The student is charged nothing either way: the caller fails the turn
+                # and `release` re-attributes every line here to platform.
+                self._record(
+                    request,
+                    empty.usage,
+                    started=started,
+                    provider_request_id=empty.provider_request_id,
+                    absorbed=AbsorbedCause.FAILED_ACTION,
+                )
+                raise
+            except (InferenceError, asyncio.CancelledError) as failure:
+                self._settle_unseen(request, failure, started=started)
+                raise
             self._record(
                 request,
-                empty.usage,
+                completion.usage,
                 started=started,
-                provider_request_id=empty.provider_request_id,
-                absorbed=AbsorbedCause.FAILED_ACTION,
+                provider_request_id=completion.provider_request_id,
+                absorbed=absorbed,
             )
-            raise
-        except (ProviderTimeoutError, asyncio.CancelledError):
-            # **Only a call that was dispatched can have been generated.** A cancellation
-            # while the request was still queued for admission never reached the provider:
-            # `admit` withdrew the waiter (`_ABANDON`), so there is no invoice line to
-            # reconcile and nothing to estimate — recording the request's full bound there
-            # charged Eulen for a call nobody made. `dispatched` is set inside the admitted
-            # block, so it separates waiting from execution exactly.
-            #
-            # **The provider may still be generating a dispatched one, and may still bill for
-            # it.** A timeout is never retried (a second copy beside the first is worse than one
-            # unknown outcome), and the slot is kept by `reported`; this is the same judgement on
-            # the ledger. Both exits — the timeout and the shutdown — are ambiguous, and both are
-            # exactly the case a caller cannot record for itself: nobody saw any output.
-            self._settle_unseen(request, started=started, dispatched=dispatched)
-            raise
-        except (ProviderConnectionLostError, WireContractViolationError):
-            # The same unknown from the other direction: the request was delivered, and either
-            # the connection died before the answer or the answer carried no count of itself.
-            self._settle_unseen(request, started=started, dispatched=dispatched)
-            raise
-        except ProviderServerError:
-            self.record_abandoned(request, started=started, output_tokens=0)
-            raise
-        except InferenceError:
-            # Refused with nothing run: a `429`, a rejected request.
-            self._resolve(request.purpose, request=request)
-            raise
-        self._record(
-            request,
-            completion.usage,
-            started=started,
-            provider_request_id=completion.provider_request_id,
-            absorbed=absorbed,
-        )
         return completion
 
+    @asynccontextmanager
+    async def _admitted(
+        self, request: InferenceRequest, on_queued: QueuedCallback | None
+    ) -> AsyncIterator[Lease]:
+        """§20.2's admission for a call the ceiling has cleared.
+
+        **One that is never admitted never left**: it was stopped while it waited, or the broker
+        failed. It ran nothing, so its clearance is given back (§32.110).
+        """
+        priority = entitlements_for(self._subscription).queue_priority
+        admitted = False
+        try:
+            async with self._admission.admit(priority, on_queued=on_queued) as lease:
+                admitted = True
+                yield lease
+        finally:
+            if not admitted:
+                self._resolve(request.purpose, request=request)
+
     def _settle_unseen(
-        self, request: InferenceRequest, *, started: datetime, dispatched: bool
+        self,
+        request: InferenceRequest,
+        failure: BaseException,
+        *,
+        started: datetime,
+        output_tokens: int | None = None,
     ) -> None:
-        """File a call nobody saw the end of at its bound, or forget one that never left."""
-        if dispatched:
-            self.record_abandoned(request, started=started)
-        else:
+        """Settle an admitted call that ended in `failure` with no usage reported (§32.110).
+
+        One that may have been billed is filed at the most it can have cost, and one that ran
+        nothing gives its clearance back. `output_tokens` is what a stream was seen to write; a
+        `5xx` returned nothing, so no output is filed for it (`_file_server_error`).
+        """
+        if not may_have_been_billed(failure):
             self._resolve(request.purpose, request=request)
+            return
+        if output_tokens is None and isinstance(failure, ProviderServerError):
+            output_tokens = 0
+        self.record_abandoned(request, started=started, output_tokens=output_tokens)
 
     async def stream(
         self,
@@ -960,8 +990,7 @@ class Turn:
             # A stream's own report is what `record_interrupted` asks about, so the answer starts
             # as "not yet" for this stream rather than carrying a previous one's.
             self._usage_reported.discard(request.purpose)
-            priority = entitlements_for(self._subscription).queue_priority
-            async with self._admission.admit(priority, on_queued=on_queued) as lease:
+            async with self._admitted(request, on_queued) as lease:
                 self.admitted_at = lease.admitted_at
                 answered = False
                 seen = ""
@@ -1003,7 +1032,7 @@ class Turn:
                 except ProviderBusyError:
                     self._resolve(request.purpose, request=request)
                     raise
-                except ProviderError:
+                except ProviderError as failure:
                     await self._admission.record_failure(lease)
                     # **A stream that broke part-way is not the same unknown as a timeout, and the
                     # estimate says so.** The prompt was certainly sent and the tokens that arrived
@@ -1017,10 +1046,8 @@ class Turn:
                     # the provider sends, so a break after it is a call already filed at the exact
                     # count, and this estimate would be a second line for the same tokens.
                     if request.purpose not in self._usage_reported:
-                        self.record_abandoned(
-                            request,
-                            started=started,
-                            output_tokens=count_text(seen),
+                        self._settle_unseen(
+                            request, failure, started=started, output_tokens=count_text(seen)
                         )
                     raise
                 except InferenceError:
@@ -1078,42 +1105,27 @@ class Turn:
                 started=started,
                 provider_request_id=None,
                 absorbed=AbsorbedCause.STRUCTURED_RETRY,
+                retried=True,
             )
 
-        priority = entitlements_for(self._subscription).queue_priority
-        dispatched = False
-        try:
-            async with (
-                self._admission.admit(priority, on_queued=on_queued) as lease,
-                reported(self._admission, self._client, lease, request),
-            ):
-                dispatched = True
-                result = await self._structured.parse(
-                    self._attributed(request),
-                    response_model,
-                    allow_retry=allow_retry,
-                    on_discarded=record_discarded,
-                )
-        except (ProviderTimeoutError, asyncio.CancelledError):
-            # Same ambiguity, same answer as `complete`: an abandoned structured call is recorded
-            # so the provider's invoice reconciles, and every discarded attempt is already filed
-            # by `record_discarded` — including the ones a `StructuredOutputError` used to carry
-            # and this path used to drop. A call cancelled while still queued was never made, so
-            # there is no unknown to estimate.
-            self._settle_unseen(request, started=started, dispatched=dispatched)
-            raise
-        except (ProviderConnectionLostError, WireContractViolationError):
-            self._settle_unseen(request, started=started, dispatched=dispatched)
-            raise
-        except ProviderServerError:
-            self.record_abandoned(request, started=started, output_tokens=0)
-            raise
-        except InferenceError:
-            self._resolve(request.purpose, request=request)
-            raise
-        self._record(
-            request, result.usage, started=started, provider_request_id=None, absorbed=None
-        )
+        async with self._admitted(request, on_queued) as lease:
+            try:
+                async with reported(self._admission, self._client, lease, request):
+                    with _filing_retried_server_errors(self._file_server_error(request, started)):
+                        result = await self._structured.parse(
+                            self._attributed(request),
+                            response_model,
+                            allow_retry=allow_retry,
+                            on_discarded=record_discarded,
+                        )
+            except (InferenceError, asyncio.CancelledError) as failure:
+                # `complete`'s answer for the attempt that failed. Every discarded one is already
+                # filed, by `record_discarded`.
+                self._settle_unseen(request, failure, started=started)
+                raise
+            self._record(
+                request, result.usage, started=started, provider_request_id=None, absorbed=None
+            )
         return result
 
 
@@ -1211,15 +1223,15 @@ class PlatformWork:
                 provider_request_id=empty.provider_request_id,
             )
             raise
-        except (ProviderTimeoutError, asyncio.CancelledError):
+        except ProviderServerError:
+            self._abandoned(request, started=started, output_tokens=0)
+            raise
+        except (InferenceError, asyncio.CancelledError) as failure:
             # A call cancelled while still queued never reached the provider, so there is
             # nothing to estimate; a dispatched one may still be generating and still be
             # billed, so it is filed at the request's own bound.
-            if dispatched:
+            if dispatched and may_have_been_billed(failure):
                 self._abandoned(request, started=started)
-            raise
-        except ProviderServerError:
-            self._abandoned(request, started=started, output_tokens=0)
             raise
         self._result(
             request,
@@ -1254,23 +1266,21 @@ class PlatformWork:
                 reported(self._admission, self._client, lease, request),
             ):
                 dispatched = True
-                result = await self._structured.parse(
-                    self._attributed(request),
-                    response_model,
-                    allow_retry=True,
-                    on_discarded=record_discarded,
-                )
-        except (
-            ProviderTimeoutError,
-            asyncio.CancelledError,
-            ProviderConnectionLostError,
-            WireContractViolationError,
-        ):
-            if dispatched:
-                self._abandoned(request, started=started)
-            raise
+                with _filing_retried_server_errors(
+                    lambda: self._abandoned(request, started=started, output_tokens=0)
+                ):
+                    result = await self._structured.parse(
+                        self._attributed(request),
+                        response_model,
+                        allow_retry=True,
+                        on_discarded=record_discarded,
+                    )
         except ProviderServerError:
             self._abandoned(request, started=started, output_tokens=0)
+            raise
+        except (InferenceError, asyncio.CancelledError) as failure:
+            if dispatched and may_have_been_billed(failure):
+                self._abandoned(request, started=started)
             raise
         self._result(request, result.usage, started=started, provider_request_id=None)
         return result
@@ -1352,8 +1362,7 @@ class MeteredInference:
         return self._structured
 
     def open(self, subscription: Subscription, reservation: Reservation) -> Turn:
-        """A `Turn` over a hold its caller charges itself — Deep Research and Council, which
-        charge whatever their steps did however they end (§12.3, §13.2)."""
+        """A `Turn` over a hold its caller closes."""
         return Turn(
             client=self._client,
             structured=self._structured,
@@ -1402,7 +1411,7 @@ class MeteredInference:
         """
         turn = self.open(subscription, reservation)
         try:
-            await self._require_open_account()
+            await _require_open_account(self._credits, self._client)
             yield turn
         except BaseException:
             # `BaseException` rather than `Exception`, deliberately: a cancelled turn — a
@@ -1460,7 +1469,7 @@ class MeteredInference:
         )
         if dimensions is not None:
             turn.dimensions = dimensions
-        await self._require_open_account()
+        await _require_open_account(self._credits, self._client)
         try:
             yield turn
         finally:
@@ -1484,7 +1493,7 @@ class MeteredInference:
         names the student whose content the call carries — a recap of their week, the follow-up
         questions beneath their answer — so the provider isolates it as theirs.
         """
-        await self._require_open_account()
+        await _require_open_account(self._credits, self._client)
         work = PlatformWork(
             client=self._client,
             structured=self._structured,
@@ -1500,12 +1509,6 @@ class MeteredInference:
                 await self._credits.record_platform_call(
                     purpose=call.purpose, call=call, at=recorded_at
                 )
-
-    async def _require_open_account(self) -> None:
-        """Refuse work while the chat model's account is over its daily spend ceiling."""
-        account = self._credits.model_account(self._client.model)
-        if await self._credits.fuse.closed(account, datetime.now(UTC)):
-            raise ProviderPausedError
 
     def _retention_level(self, turn: Turn) -> str:
         """The level a chat turn's retention is held at: the level its answer was sent at, which
@@ -1532,6 +1535,7 @@ class MeteredInference:
                 at=settled_at,
                 dimensions=turn.dimensions,
                 retain_level=retain_level,
+                resolved=turn.resolved,
                 unresolved=turn.unresolved,
             )
 
@@ -1546,6 +1550,7 @@ class MeteredInference:
                 calls=turn.recorded,
                 at=released_at,
                 dimensions=turn.dimensions,
+                resolved=turn.resolved,
                 unresolved=turn.unresolved,
             )
         logger.info(
@@ -1563,6 +1568,7 @@ __all__ = [
     "PlatformWork",
     "ProviderPausedError",
     "Turn",
+    "call_bound",
     "predicted_cost",
     "request_bound",
     "request_prediction",

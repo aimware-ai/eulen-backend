@@ -181,12 +181,11 @@ each embedded on its own, and they take no slot of their own: a fact is a senten
 tokens, and the one embedding slot is bounded at a whole context budget, which covers the three
 more many thousands of times over.
 
-**Four, because the retention pays for the memory embeddings too.** The architecture's
-attribution rule says so twice — the message the judge compares is embedded and "charged to
-the turn's retention", and memory operations including "embedding on write" run "through the
-turn's retention" — while the sentence sizing this bound named only the judge and the title.
-Bounding two calls left the other two to be debited the moment they landed, which is the one
-direction that costs the student rather than Eulen.
+**Two of them are the memory embeddings, because the retention pays for those too.** The
+architecture's attribution rule says so twice — the message the judge compares is embedded and
+"charged to the turn's retention", and memory operations including "embedding on write" run
+"through the turn's retention". Left out of this bound they would be debited the moment they
+landed, which is the one direction that costs the student rather than Eulen.
 
 **Bounded at the turn's own rate, which is generous on purpose.** An embedding consumes a
 message's tokens, not a context budget's, so a chat-model bound overstates each of the two by

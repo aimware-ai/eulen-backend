@@ -71,7 +71,8 @@ from eulen.accounts.send_email_hook import (
     verify,
 )
 from eulen.accounts.service import create_account
-from eulen.data import Database, RedisConnection
+from eulen.data.engine import Database
+from eulen.data.redis import RedisConnection
 from eulen.main import create_app
 from eulen.security.abuse import RequestFingerprint
 from eulen.services.mail import ResendMailer

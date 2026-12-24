@@ -15,6 +15,7 @@ from __future__ import annotations
 import inspect
 import threading
 import uuid
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import timedelta
 from typing import Any
@@ -28,7 +29,6 @@ from eulen.chat.compaction import (
     CACHE_SEGMENT,
     COMPACTION_THRESHOLD,
     COMPACTION_TOKENS,
-    CURRENT_SEGMENT,
     SUMMARY_TTL,
     Span,
     SummaryCache,
@@ -40,6 +40,7 @@ from eulen.chat.turn import Prepared, TurnRunner
 from eulen.inference import context as assembly
 from eulen.inference.client import Completion, InferenceRequest, ProviderError, Usage
 from eulen.inference.context import VERBATIM_TAIL
+from eulen.inference.prompt import region_a
 from eulen.inference.reasoning import effort_for
 from eulen.inference.tokens import count_text
 from eulen.inference.wire import Message
@@ -98,7 +99,7 @@ def test_a_second_compaction_reads_the_originals_again() -> None:
     assert first_span is not None and second_span is not None
     assert all(isinstance(source, MessageRow) for source in first_sources)
     assert all(isinstance(source, MessageRow) for source in second_sources)
-    assert second_span.through_sequence > first_span.through_sequence
+    assert second_span.messages > first_span.messages
     assert len(second_sources) > len(first_sources)
 
 
@@ -190,9 +191,7 @@ async def test_a_summary_restarts_the_weighing() -> None:
     stretch of new text and not on every turn."""
     rows = _long_messages(24, COMPACTION_TOKENS // 10)
     summaries = _summaries()
-    await summaries.set(
-        Span(thread_id=str(rows[0].thread_id), through_sequence=rows[14].sequence), "held"
-    )
+    await summaries.set(Span.of(rows[:15]), "held")
 
     summary, covered, pending = await _plan(rows, summaries)
 
@@ -213,17 +212,6 @@ def test_the_instruction_is_appended_never_prepended() -> None:
     assert request[: len(history)] == history
     assert request[-1].content == compaction.COMPACTION_INSTRUCTION
     assert len(request) == len(history) + 1
-
-
-def test_a_span_is_identified_by_depth_rather_than_by_message_ids() -> None:
-    """Forking means two branches share a prefix (§7.3).
-
-    A span expressed as "everything through sequence N" is true of whichever branch is
-    active; a list of ids would be true of one of them.
-    """
-    span = Span(thread_id="abc", through_sequence=12)
-
-    assert span.key == ("compaction", "abc", "12")
 
 
 # ------------------------------------------------------ what a turn does with it ---
@@ -279,24 +267,22 @@ async def _plan(
 
 
 async def test_a_summary_is_found_by_its_thread_rather_than_by_its_span() -> None:
-    """A span's key moves as a thread grows, so a lookup by the current head would miss every
-    turn and recompute the whole conversation each time."""
+    """A thread's head moves as it grows, so a lookup by the current one would miss every turn
+    and recompute the whole conversation each time."""
     summaries = _summaries()
-    span = Span(thread_id="t", through_sequence=40)
+    span = Span.of(_thread(40))
 
-    assert await summaries.latest("t") is None
+    assert await summaries.latest(span.thread_id) is None
     await summaries.set(span, "the summary")
 
-    assert await summaries.latest("t") == (span, "the summary")
-    assert await summaries.get(Span(thread_id="t", through_sequence=41)) is None
+    assert await summaries.latest(span.thread_id) == (span, "the summary")
 
 
-@pytest.mark.parametrize("recorded", ["40", "later"])
-async def test_a_pointer_that_names_no_summary_is_not_a_summary(recorded: str) -> None:
-    """The pointer is a hint: unparseable, or naming a summary that has expired, it says only
-    that there is nothing to reuse — and the cost of believing it wrongly is one call."""
+@pytest.mark.parametrize("recorded", ["40", "later", "{}"])
+async def test_a_held_value_that_cannot_be_read_is_not_a_summary(recorded: str) -> None:
+    """It says only that there is nothing to reuse, which costs one call."""
     stub = _StubCache()
-    await stub.set(CACHE_SEGMENT, "t", CURRENT_SEGMENT, value=recorded, ttl=SUMMARY_TTL)
+    await stub.set(CACHE_SEGMENT, "t", value=recorded, ttl=SUMMARY_TTL)
 
     assert await SummaryCache(stub).latest("t") is None  # type: ignore[arg-type]
 
@@ -314,7 +300,7 @@ async def test_a_long_thread_asks_for_a_compaction_of_everything_but_the_tail() 
 
     assert (summary, covered) == (None, 0)
     assert pending is not None
-    assert pending.span.through_sequence == rows[-VERBATIM_TAIL - 1].sequence
+    assert pending.span == Span.of(rows[:-VERBATIM_TAIL])
     assert pending.covers == len(rows) - VERBATIM_TAIL
 
 
@@ -322,15 +308,12 @@ async def test_a_summary_already_held_is_sent_instead_of_recomputed() -> None:
     """The economy: the call happens when the span moves, and not once per turn."""
     rows = _thread(COMPACTION_THRESHOLD + 20)
     summaries = _summaries()
-    boundary = rows[20]
-    await summaries.set(
-        Span(thread_id=str(rows[0].thread_id), through_sequence=boundary.sequence), "held"
-    )
+    await summaries.set(Span.of(rows[:21]), "held")
 
     summary, covered, pending = await _plan(rows, summaries)
 
     assert summary == "held"
-    assert covered == 21  # every wire message through the boundary row, inclusive
+    assert covered == 21  # every wire message the summary was written from
     assert pending is None  # what is left of the thread does not justify another call
 
 
@@ -339,31 +322,36 @@ async def test_the_messages_beyond_a_held_summary_bring_it_back_to_compaction() 
     thread's *first* message, not from the boundary the held summary stopped at."""
     rows = _thread(COMPACTION_THRESHOLD + 40)
     summaries = _summaries()
-    await summaries.set(
-        Span(thread_id=str(rows[0].thread_id), through_sequence=rows[20].sequence), "held"
-    )
+    await summaries.set(Span.of(rows[:21]), "held")
 
     summary, covered, pending = await _plan(rows, summaries)
 
     assert (summary, covered) == ("held", 21)
     assert pending is not None
-    assert pending.span.through_sequence == rows[-VERBATIM_TAIL - 1].sequence
+    assert pending.span == Span.of(rows[:-VERBATIM_TAIL])
     assert pending.covers == len(rows) - VERBATIM_TAIL
 
 
-async def test_a_summary_whose_boundary_is_not_on_this_lineage_is_not_reused() -> None:
-    """A fork (§7.3) makes a span that was true of one branch name a row another never had.
-
-    Covering from a boundary that is not here would drop messages the summary never
-    described, so the summary is simply not reused — at the cost of one call."""
+@pytest.mark.parametrize(
+    "lineage",
+    [
+        pytest.param(lambda rows: [*rows[:10], *_thread(len(rows))[10:]], id="another branch"),
+        pytest.param(lambda rows: [*rows[:10], *rows[12:]], id="an exchange deleted"),
+        pytest.param(lambda rows: rows[:20], id="a branch that parted before its end"),
+    ],
+)
+async def test_a_summary_stands_in_only_for_the_messages_it_was_written_from(
+    lineage: Callable[[list[MessageRow]], list[MessageRow]],
+) -> None:
+    """Another branch holds other messages at the same depths (§7.3), and a deleted exchange
+    leaves the depths after it as they were: the summary says what neither holds."""
     rows = _thread(COMPACTION_THRESHOLD + 20)
     summaries = _summaries()
-    await summaries.set(Span(thread_id=str(rows[0].thread_id), through_sequence=9_999), "stale")
+    await summaries.set(Span.of(rows[:21]), "held")
 
-    summary, covered, pending = await _plan(rows, summaries)
+    summary, covered, _ = await _plan(lineage(rows), summaries)
 
     assert (summary, covered) == (None, 0)
-    assert pending is not None  # the thread is long enough on its own account
 
 
 class _RecordingTurn:
@@ -447,12 +435,16 @@ async def test_the_compaction_call_carries_the_turn_s_own_dial() -> None:
     request = turn.requests[0]
     assert request.purpose is Purpose.COMPACTION
     assert request.effort == effort_for(Purpose.COMPACTION, "max", LEVELS) == "max"
-    assert request.messages[-1].content == compaction.COMPACTION_INSTRUCTION
-    assert request.messages[: pending.covers] == compacted.history[: pending.covers]
+    # §8.6 rule 1: the system prompt and the history as every turn sends them, then one message.
+    assert request.messages == (
+        region_a(Language.EN),
+        *compacted.history[: pending.covers],
+        Message.user(compaction.COMPACTION_INSTRUCTION),
+    )
     assert compacted.summary == "a summary"
     assert compacted.summarised_prefix == pending.covers
     assert compacted.compaction is None
-    assert await summaries.get(pending.span) == "a summary"
+    assert await summaries.latest(pending.span.thread_id) == (pending.span, "a summary")
 
 
 async def test_a_compaction_that_fails_leaves_the_turn_uncollapsed() -> None:
@@ -491,7 +483,7 @@ async def test_a_compaction_that_answered_nothing_is_not_stored() -> None:
     )
 
     assert compacted.summary is None
-    assert await summaries.get(pending.span) is None
+    assert await summaries.latest(pending.span.thread_id) is None
 
 
 async def test_a_compaction_cut_off_at_its_output_bound_is_not_stored() -> None:
@@ -512,7 +504,7 @@ async def test_a_compaction_cut_off_at_its_output_bound_is_not_stored() -> None:
     assert compacted.summary is None
     assert compacted.summarised_prefix == 0
     assert compacted.compaction is None
-    assert await summaries.get(pending.span) is None
+    assert await summaries.latest(pending.span.thread_id) is None
 
 
 # ---------------------------------------------------------------------- titling ---

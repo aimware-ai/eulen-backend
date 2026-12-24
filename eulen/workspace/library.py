@@ -18,21 +18,24 @@ which `_bookmarkable` refuses before a row is written.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from bisect import bisect_right
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
+from itertools import accumulate, pairwise
 from typing import Final, Literal
 
-from sqlalchemy import ColumnElement, delete, func, literal, or_, select
+from sqlalchemy import ColumnElement, Row, delete, func, literal, or_, select
 from sqlalchemy import update as sql_update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from eulen.accounts import errors
 from eulen.accounts.entitlements import entitlements_for
+from eulen.accounts.storage import still_named
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat import service as chat_service
 from eulen.chat.attachment_context import reassemble
@@ -41,6 +44,7 @@ from eulen.chat.models import Message, MessageCitation
 from eulen.data.locks import lock_content_address
 from eulen.knowledge import corpus, lifecycle
 from eulen.knowledge import text as knowledge_text
+from eulen.knowledge.ingestion.upload import staged_key
 from eulen.knowledge.models import (
     CorpusChunk,
     CorpusDocument,
@@ -49,8 +53,6 @@ from eulen.knowledge.models import (
 )
 from eulen.services import pagination
 from eulen.workspace import citation_styles
-from eulen.workspace.bibliography import author_name
-from eulen.workspace.indexing import Indexing
 from eulen.workspace.models import (
     DocumentCitation,
     LibraryIngestStatus,
@@ -61,6 +63,7 @@ from eulen.workspace.models import (
     ReferenceImportRecord,
 )
 from eulen.workspace.reference_fields import ReferenceFields, fields_of
+from eulen.workspace.reference_manager.entries import stored_names
 
 MAX_COURSES: Final = 20
 """How many courses one item can be filed under: more than any student takes at once, and few
@@ -443,16 +446,17 @@ async def erase_item(
     are nulled by the foreign key (the citation row and the student's own quotation survive —
     they are their content, not the source's), `message_citations` to the purged chunks go,
     chunks, chunk vectors, page vectors, page-address rows and the OCR checkpoint go, the
-    student's place in the file and the pages they read go, the document row goes, the
-    bibliographic record backing a `reference_import` goes (so the entry can be imported again,
-    §16.1), and the item row goes.
+    student's place in the file and the pages they read go, a bookmark of the document goes, the
+    document row goes, the bibliographic record backing a `reference_import` goes (so the entry
+    can be imported again, §16.1), and the item row goes.
 
     **The stored bytes go only when nothing else names them.** User uploads are content-addressed
     (`att/<sha256>`), so two students who uploaded the same file share one object, and a stored
     page render can be shared the same way; deleting one account's item must never delete
     another's file. The check runs **after** this item's own rows are gone, so what it finds is
     another row's claim, and the keys it returns are deleted by the caller once this transaction
-    has committed — a bucket delete cannot be rolled back with a database that then fails.
+    has committed — a bucket delete cannot be rolled back with a database that then fails. The
+    copy the file was sent as (`staged_key`) is this item's alone, and always goes.
 
     **Ownership is the lock's predicate**, unchanged from every other path here. Irreversible by
     construction, so a second call finds no row and is `not_found`: the resource is gone, and
@@ -465,6 +469,9 @@ async def erase_item(
         await lifecycle.purge(session, item.id)
         await session.execute(delete(ReadingPosition).where(ReadingPosition.document_id == item.id))
         await session.execute(delete(PageRead).where(PageRead.document_id == item.id))
+        await session.execute(
+            delete(LibraryItem).where(LibraryItem.bookmarked_document_id == item.id)
+        )
         await session.execute(delete(CorpusDocument).where(CorpusDocument.id == item.id))
     record_id = item.source_record_id
     upload_key = item.storage_key
@@ -477,24 +484,11 @@ async def erase_item(
             delete(ReferenceImportRecord).where(ReferenceImportRecord.id == record_id)
         )
         await session.flush()
-    if upload_key is not None and not await _still_named(session, upload_key):
-        orphaned.append(upload_key)
+    if upload_key is not None:
+        orphaned.append(staged_key(item_id))
+        if not await still_named(session, upload_key):
+            orphaned.append(upload_key)
     return tuple(orphaned)
-
-
-async def _still_named(session: AsyncSession, key: str) -> bool:
-    """Whether any remaining row still names this object.
-
-    `.objects.delete`'s precondition, asked of the content-addressed `att/` keys: the only two
-    tables that ever name one are `library_items` (another item for the same bytes) and
-    `attachments` (the same file sent in a chat). Nothing else in the schema holds an `att/`
-    key, so two `EXISTS` probes are the whole question.
-    """
-    for column in (LibraryItem.storage_key, Attachment.storage_key):
-        found = await session.scalar(select(literal(True)).where(column == key).limit(1))
-        if found:
-            return True
-    return False
 
 
 class NotBookmarkableError(ValueError):
@@ -528,6 +522,9 @@ class Saved:
 
     item: LibraryItem
     outcome: SaveOutcome
+    chunk: CorpusChunk | None = None
+    """The passage this wrote, still to be embedded once it is committed
+    (`eulen.workspace.indexing`)."""
 
 
 async def _already_saved(
@@ -677,7 +674,6 @@ async def pin_passage(
     note: str | None = None,
     english_configuration: str,
     arabic_configuration: str,
-    indexing: Indexing | None = None,
 ) -> Saved:
     """Save one cited passage as a new, personal document — never the whole source
     (§16.1).
@@ -697,15 +693,12 @@ async def pin_passage(
     §10.12's second check. A pinned passage is therefore an unpaginated chunk of its own
     document, and the original's page survives on `message_citations` where it is still
     checkable.
-
-    Embedded through `indexing`, charged to the student who pinned it
-    (`eulen.workspace.indexing`); without it the passage is lexically rankable only.
     """
     chunk, source_document = await _owned_citation(session, owner_user_id, message_citation_id)
     saved = await _already_saved(session, owner_user_id, LibraryItemKind.PINNED_PASSAGE, chunk.id)
     if saved is not None:
         return saved
-    item = await _copy_passage(
+    return await _copy_passage(
         session,
         owner_user_id,
         source_document=source_document,
@@ -715,9 +708,7 @@ async def pin_passage(
         note=note,
         english_configuration=english_configuration,
         arabic_configuration=arabic_configuration,
-        indexing=indexing,
     )
-    return Saved(item=item, outcome="created")
 
 
 async def _copy_passage(
@@ -731,12 +722,10 @@ async def _copy_passage(
     note: str | None,
     english_configuration: str,
     arabic_configuration: str,
-    indexing: Indexing | None,
-) -> LibraryItem:
+) -> Saved:
     """`body` as a new `pinned_passage`: its own personal corpus document holding one
-    unpaginated chunk, lexed in the source's language and embedded through `indexing` where
-    there is one, named by the source's own title — the one write `pin_passage` and
-    `save_passage` share."""
+    unpaginated chunk, lexed in the source's language and named by the source's own title — the
+    one write `pin_passage` and `save_passage` share."""
     document_id = uuid.uuid4()
     document = await corpus.add_document(
         session,
@@ -755,9 +744,6 @@ async def _copy_passage(
         english_configuration=english_configuration,
         arabic_configuration=arabic_configuration,
     )
-    if indexing is not None:
-        await indexing.embed(session, (written,))
-
     item = LibraryItem(
         id=document_id,
         user_id=owner_user_id,
@@ -770,7 +756,7 @@ async def _copy_passage(
     )
     session.add(item)
     await session.flush()
-    return item
+    return Saved(item=item, outcome="created", chunk=written)
 
 
 MAX_PASSAGE_CHARACTERS: Final = 2_000
@@ -802,10 +788,10 @@ async def find_in_file(
     no page — a file whose format has none — is in every window.
 
     **Which chunk a match opens in** is read off the same function rather than a second copy of
-    its rule: reassembly only ever appends, so chunk `i`'s part of the text starts where the
-    reassembly of the chunks before it ends. The blank line set before a chunk that repeats
-    nothing falls inside that chunk's part, which is harmless — a match never opens or closes on
-    white space (`knowledge.text.selection_spans`).
+    its rule: reassembly only ever appends, so a chunk's part of the text is as long as what it
+    adds to the chunk before it. The blank line set before a chunk that repeats nothing falls
+    inside that chunk's part, which is harmless — a match never opens or closes on white space
+    (`knowledge.text.selection_spans`).
 
     Compared in `knowledge.text.selection_form`, so the white space, line-end hyphenation,
     ligatures and quotation marks a viewer's text layer differs by do not refuse a true
@@ -825,9 +811,18 @@ async def find_in_file(
     rows = found.all()
     if not rows:
         return None
+    # A file without pages is searched whole, which takes seconds for a long one.
+    return await asyncio.to_thread(_find_among, rows, page, selection)
+
+
+def _find_among(
+    rows: Sequence[Row[tuple[uuid.UUID, str, int, int | None]]], page: int, selection: str
+) -> Found | None:
+    """`find_in_file` in the chunks it read."""
     pieces = [(row.text, row.carried_characters) for row in rows]
     whole = reassemble(pieces)
-    starts = [len(reassemble(pieces[:index])) for index in range(len(pieces))]
+    added = (len(reassemble(pair)) - len(pair[0][0]) for pair in pairwise(pieces))
+    starts = [0, *accumulate(added, initial=len(pieces[0][0]))]
     best: tuple[int, int, int] | None = None
     for start, end in knowledge_text.selection_spans(whole, selection):
         opening = bisect_right(starts, start) - 1
@@ -856,7 +851,6 @@ async def save_passage(
     note: str | None = None,
     english_configuration: str,
     arabic_configuration: str,
-    indexing: Indexing | None = None,
 ) -> Saved:
     """Save words the student selected while reading their own file, as a pinned passage
     (§16.1).
@@ -880,7 +874,7 @@ async def save_passage(
 
     Written exactly as `pin_passage` writes (`_copy_passage`): its source is the file's
     document, its source chunk the one the match opens in — which is the page the Library
-    then shows for it — and it is embedded through `indexing`, charged to the student.
+    then shows for it.
     """
     file = await own_file(session, owner_user_id, kind, file_id)
     require_page(file, page)
@@ -920,7 +914,7 @@ async def save_passage(
     saved = await _kept(session, owner_user_id, same)
     if saved is not None:
         return saved
-    item = await _copy_passage(
+    return await _copy_passage(
         session,
         owner_user_id,
         source_document=source_document,
@@ -930,9 +924,7 @@ async def save_passage(
         note=note,
         english_configuration=english_configuration,
         arabic_configuration=arabic_configuration,
-        indexing=indexing,
     )
-    return Saved(item=item, outcome="created")
 
 
 # ----------------------------------------------------------- the student's own files ---
@@ -1081,7 +1073,7 @@ async def cited_source(
 
     **Why this exists.** §6.2 promises "exactly where the claim came from", and for a
     born-digital upload no page is rendered (`knowledge/ingestion/upload.py`
-    `_store_page_images`: the student's own file is what a highlight is drawn over), so
+    `_Pages`: the student's own file is what a highlight is drawn over), so
     `GET /v1/citations/{id}/page` has nothing to serve. The file is the page: a client opens
     it at `page` and draws `bbox` over it. This says which file, and nothing that would let
     anyone read it — the URL is signed by the item's or the attachment's own read, after that
@@ -1285,9 +1277,8 @@ async def details(session: AsyncSession, items: Sequence[LibraryItem]) -> dict[u
             select(ReferenceImportRecord).where(ReferenceImportRecord.id.in_(records))
         )
         for record in found_records.scalars():
-            names = (author_name(author) for author in record.authors)
             references[record.id] = Reference(
-                authors=tuple(name for name in names if name),
+                authors=tuple(name.display() for name in stored_names(record.authors)),
                 year=record.year,
                 venue=record.venue,
                 doi=record.doi,

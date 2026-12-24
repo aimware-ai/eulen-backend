@@ -2,7 +2,7 @@
 
 **What it is for, precisely.** A student's own spending is already bounded exactly: every
 action is held before it runs, charged what it cost, and drawn from windows sized so a paid
-tier's worst month costs at most half its price (§18.1). What those bounds cannot see is
+plan's worst month stays inside its cost ceiling (§18.1). What those bounds cannot see is
 spend that no student's window pays for, or that escaped metering — a retry loop in a
 worker, a platform job run too wide, a defect that calls a vendor outside the metered path,
 an evaluation left running, or simply more students at once than a vendor contract was

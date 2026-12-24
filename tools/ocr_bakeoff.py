@@ -30,14 +30,10 @@ here without this file changing.
 scanned Jordanian page is a file and a line rather than a release — and so a score can be tied
 to the set that produced it through the report's fingerprint.
 
-**Its spend is §18.9 Group D, `activity = ocr_bakeoff`** (§32.72), and it is the one
-activity that spends in *both* of §25.2's cost shapes. The adopted engine bills per **page**
-and is filed as vendor spend against `azure_document_intelligence`; `paddleocr-vl` runs on
-`INFERENCE_BASE_URL` and is filed as token spend from its own reported usage; the three local
-engines spend CPU on hardware the image already pays for and are filed as nothing, which is a
-measured zero rather than an unrecorded one. Until this shipped the whole line reached only
-`report.json`, so §18.9's register — where Group C calls book-library OCR its largest single
-item — reported it as zero.
+**Its spend is §18.9 Group D, `activity = ocr_bakeoff`** (§32.72). The two hosted engines bill
+per **page** and are filed as vendor spend against their own vendor; the three local engines
+spend CPU on hardware the image already pays for and are filed as nothing, which is a measured
+zero rather than an unrecorded one.
 
 **Three exit codes, deliberately distinct**, following `tools/retrieval_eval.py`: zero is a
 completed run, one is a run where no engine cleared §7.6's handwriting bar, and two is a run
@@ -70,7 +66,7 @@ from eulen.knowledge.ingestion.bakeoff import (
 )
 from eulen.knowledge.ingestion.parsers import OcrEngine
 from eulen.knowledge.ingestion.runtime import BILLED_OCR_ENGINES, OCR_ENGINES, build_ocr_engine
-from tools.spend import Usage, recorder
+from tools.spend import recorder
 
 CASES_FILE: Final = "cases.json"
 
@@ -215,17 +211,15 @@ def report_lines(report: RunReport) -> list[str]:
 async def _record_spend(report: RunReport) -> dict[str, object]:
     """File every engine's spend against `activity = ocr_bakeoff` (§32.72, §18.9 Group D).
 
-    **Both cost shapes, from one run, which is the clearest demonstration that §25.2 can now
-    hold both.** A page read by the hosted OCR service is a vendor unit priced from the
-    price catalog's Azure Document Intelligence entry; a page read by `paddleocr-vl` is a
-    model call priced from the catalog like every other token row; a page read by
-    a local engine is neither, and recording a zero-unit row for it would inflate the call
-    count with calls nobody was billed for.
+    A page read by a hosted engine is a vendor unit, priced from that vendor's entry in the
+    price catalog. A page read by a local engine is not, and recording a zero-unit row for it
+    would inflate the call count with calls nobody was billed for.
 
     Engines are filed by name through `BILLED_OCR_ENGINES`, not by guessing from a non-zero
     `cost_usd`: an engine on a free tier legitimately reports zero and still consumed billable
     pages against a quota, and the distinction between "free at this tier" and "cost nothing"
-    is the one this mechanism exists to keep.
+    is the one this mechanism exists to keep. A resumed run files only the pages it read: the
+    ones it kept were filed by the run that read them.
     """
     settings = load_settings(Environment.LOCAL)
     async with httpx2.AsyncClient() as http:
@@ -233,11 +227,7 @@ async def _record_spend(report: RunReport) -> dict[str, object]:
         for engine in report.engines:
             vendor = BILLED_OCR_ENGINES.get(engine.engine)
             if vendor is not None:
-                await spend.record_vendor(vendor, engine.pages)
-                continue
-            usage = Usage(input_tokens=engine.input_tokens, output_tokens=engine.output_tokens)
-            if not usage.empty:
-                await spend.record(usage)
+                await spend.record_vendor(vendor, engine.pages_read)
         return spend.report()
 
 

@@ -147,8 +147,9 @@ def is_expired(export: Export, now: datetime) -> bool:
     return expiry_of(export.completed_at or export.created_at) <= now
 
 
-async def settle(export: Export, storage: ObjectStorage, now: datetime) -> Export:
-    """Bring a `ready` export's status in line with whether its file can still be downloaded.
+async def settle(export: Export, storage: ObjectStorage, now: datetime) -> bool:
+    """Bring a `ready` export's status in line with whether its file can still be downloaded, and
+    say whether that changed it.
 
     **The object is the authority, not the clock.** A row past its retention is expired; so is
     one whose object is missing for any reason (the bucket's rule ran early, someone deleted it,
@@ -157,20 +158,20 @@ async def settle(export: Export, storage: ObjectStorage, now: datetime) -> Expor
     unreachable bucket says nothing about whether the object exists, and expiring a good export
     on a blip would be worse than the brief uncertainty.
 
-    Mutates `export`; the caller's transaction commits it. Idempotent.
+    Mutates `export`, which the caller stores. Idempotent.
     """
     if export.status is not ExportStatus.READY:
-        return export
+        return False
     expired = is_expired(export, now)
     if not expired and storage.is_configured() and export.storage_key is not None:
         try:
             expired = not await storage.exists(export.storage_key)
         except Exception:
-            return export
+            return False
     if expired:
         export.status = ExportStatus.EXPIRED
         export.status_changed_at = now
-    return export
+    return expired
 
 
 async def regenerate(
@@ -460,19 +461,17 @@ def content_disposition(title: str | None, export_format: ExportFormat) -> str:
 
     `filename*` carries the title as written, Arabic included, percent-encoded as UTF-8
     (RFC 8187); `filename` is the ASCII fallback for a client that reads only that, and is
-    `DOWNLOAD_FALLBACK` where nothing of the title is ASCII.
+    `DOWNLOAD_FALLBACK` where nothing of the title is ASCII. It is cleaned again once folded,
+    because a full-width quotation mark folds to a plain one.
     """
     extension = EXTENSIONS[export_format]
     name = download_name(title)
-    ascii_name = " ".join(
-        unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode("ascii").split()
-    ).strip(". ")
-    fallback = ascii_name if any(character.isalnum() for character in ascii_name) else None
+    folded = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode("ascii")
+    ascii_name = download_name(folded)
+    if not any(character.isalnum() for character in ascii_name):
+        ascii_name = DOWNLOAD_FALLBACK
     encoded = quote(f"{name}.{extension}", safe="")
-    return (
-        f'attachment; filename="{fallback or DOWNLOAD_FALLBACK}.{extension}"; '
-        f"filename*=UTF-8''{encoded}"
-    )
+    return f"attachment; filename=\"{ascii_name}.{extension}\"; filename*=UTF-8''{encoded}"
 
 
 async def title_of(

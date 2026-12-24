@@ -49,8 +49,14 @@
 #
 # `--factory` is deliberate: `eulen.main` exposes `create_app` and no module-level `app`,
 # so importing the module configures nothing (see `eulen/main.py`).
+#
+# `--forwarded-allow-ips` names the proxies `uvicorn` believes about who sent a request and
+# whether it came over HTTPS. The platform's edge reaches this process on a private address, and
+# unnamed it is not believed: every request reads as plain HTTP, so no answer carries
+# `Strict-Transport-Security` and a redirect points at `http://`. The list is
+# `trusted_proxy_networks`' own default (`config/base.py`), in `railway.json` as well.
 
-api: uvicorn eulen.main:create_app --factory --host 0.0.0.0 --port $PORT
+api: uvicorn eulen.main:create_app --factory --host 0.0.0.0 --port $PORT --forwarded-allow-ips 127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,169.254.0.0/16,fc00::/7,fe80::/10
 
 scheduler: python -m eulen.scheduler
 

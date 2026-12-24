@@ -406,6 +406,21 @@ async def test_a_run_resumed_with_nothing_past_its_checkpoint_publishes_no_reset
     assert EventKind.RESEARCH_TRAIL_RESET not in {e.kind for e in _stream(world, run_id)}
 
 
+async def test_a_stored_sub_question_that_names_no_number_is_passed_over(world: World) -> None:
+    """A superscript two is a digit that `int` refuses, and the run must still resume."""
+    run_id = await _start(world)
+    listed = [{"id": "1", "text": SEPARATES}, {"id": "²", "text": FORMS}]
+    async with world.database.session() as session:
+        session.add(
+            DeepResearchTrailItem(
+                run_id=run_id, seq=1, round=1, kind="plan", data={"sub_questions": listed}
+            )
+        )
+        await session.flush()
+
+        assert (await trail.known(session, run_id)).sub_questions == {1}
+
+
 # ------------------------------------------------------------------- cancellation ---
 
 

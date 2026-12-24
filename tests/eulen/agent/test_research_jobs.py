@@ -71,6 +71,7 @@ from tests.eulen.agent.conftest import (
     tool_call,
     unavailable,
 )
+from tests.eulen.chat.conftest import recorded
 
 Subscribe = Callable[..., Awaitable[Subscription]]
 
@@ -314,13 +315,14 @@ async def test_a_reports_reference_list_keeps_only_the_labels_it_can_prove(
 
 
 async def _first_events(
-    runtime: AgentRuntime, key: str, stop: Callable[[Event], bool]
+    runtime: AgentRuntime, key: str, stop: Callable[[Event], bool], *, after: str | None = None
 ) -> list[Event]:
-    """What a client following `key` from the start is sent, up to and including the first
-    event `stop` accepts -- read through the same `StreamHub` the SSE routes follow with."""
+    """What a client following `key` from the start, or past `after`, is sent, up to and including
+    the first event `stop` accepts -- read through the same `StreamHub` the SSE routes follow
+    with."""
     assert runtime.hub is not None
     seen: list[Event] = []
-    events = runtime.hub.follow(key, after=None)
+    events = runtime.hub.follow(key, after=after)
     try:
         async with asyncio.timeout(10):
             async for event in events:
@@ -369,7 +371,13 @@ async def test_a_runs_progress_reaches_its_own_stream_and_the_threads_activity_c
     )
     # Resumable: a client that saw the first event is sent the rest and not the first again.
     assert own[0].id is not None
-    assert (await bounded.stream.replay(str(run_id), after=own[0].id)) == own[1:]
+    resumed = await _first_events(
+        bounded,
+        GenerationStream.key(str(run_id)),
+        lambda event: event.kind in TERMINAL,
+        after=own[0].id,
+    )
+    assert resumed == own[1:]
 
     activity = await _first_events(
         bounded,
@@ -836,7 +844,7 @@ async def test_council_takes_review_the_others_and_synthesises_in_one_voice(
     assert read.json()["message_id"] is not None
     assert [
         event
-        for event in await bounded.notifications.since(str(user_id), after=None)
+        for event in await recorded(bounded.notifications, str(user_id))
         if event.kind is not EventKind.NOTIFICATION
     ] == []
 
@@ -889,7 +897,7 @@ async def test_a_failed_review_fails_the_session_and_releases_its_hold(
     assert stages == {CouncilStage.TAKE}
     # A session with no answer delivers nothing and says nothing is ready.
     assert row.message_id is None
-    assert await bounded.notifications.since(str(row.user_id), after=None) == []
+    assert await recorded(bounded.notifications, str(row.user_id)) == []
 
 
 async def test_a_council_synthesis_reads_back_with_its_diagrams_judged(

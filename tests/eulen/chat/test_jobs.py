@@ -16,6 +16,7 @@ Two properties carry the module, and both are invisible until they fail in produ
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from collections.abc import Callable
@@ -46,8 +47,8 @@ from eulen.accounts.subscriptions import Tier
 from eulen.blocks import JobQueue
 from eulen.chat import jobs
 from eulen.chat import service as chat_service
+from eulen.chat.models import Generation, MessageRole, Thread
 from eulen.chat.models import Message as MessageRow
-from eulen.chat.models import MessageRole, Thread
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
 from eulen.data.engine import Database
 from eulen.inference import structured
@@ -778,18 +779,41 @@ async def test_a_stored_fact_is_queued_for_its_embedding(
     installed = install(
         api_app, _transport(_judgement(MemoryAction.ADD, content="Studies biology"))
     )
-    enqueued: list[tuple[str, str]] = []
+    enqueued: list[tuple[str, str, bool]] = []
 
     class _Queue:
-        async def enqueue_job(self, name: str, *args: str, _queue_name: str) -> None:
-            enqueued.append((name, _queue_name))
+        async def enqueue_job(self, name: str, *args: str, _queue_name: str, panel: bool) -> None:
+            enqueued.append((name, _queue_name, panel))
 
     runtime = replace(_with_embedder(installed, _vector), queue=cast("ArqRedis", _Queue()))
     _, message_id = await _turn(api, identity, "I'm studying biology")
 
     await jobs.extract_memory(_ctx(runtime), str(message_id))
 
-    assert enqueued == [("embed_memory", JobQueue.POST_TURN.value)]
+    assert enqueued == [("embed_memory", JobQueue.POST_TURN.value, False)]
+
+
+async def test_a_fact_whose_embedding_cannot_be_queued_is_still_remembered(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """§11.6: it ranks on its words and its age. The job goes on to the review it makes next."""
+    installed = install(
+        api_app, _transport(_judgement(MemoryAction.ADD, content="Studies biology"))
+    )
+
+    class _Queue:
+        async def enqueue_job(self, *_: object, **__: object) -> None:
+            raise ConnectionError("Redis is not answering")
+
+    runtime = replace(_with_embedder(installed, _vector), queue=cast("ArqRedis", _Queue()))
+    _, message_id = await _turn(api, identity, "I'm studying biology")
+
+    outcome = await jobs.extract_memory(_ctx(runtime), str(message_id))
+
+    assert outcome == MemoryAction.ADD.value
+    async with runtime.database.session() as session:
+        stored = (await session.scalars(select(UserMemory.content))).all()
+    assert stored == ["Studies biology"]
 
 
 async def test_every_fact_one_message_states_is_remembered_and_embedded(
@@ -809,7 +833,7 @@ async def test_every_fact_one_message_states_is_remembered_and_embedded(
     enqueued: list[tuple[str, tuple[str, ...]]] = []
 
     class _Queue:
-        async def enqueue_job(self, name: str, *args: str, _queue_name: str) -> None:
+        async def enqueue_job(self, name: str, *args: str, _queue_name: str, panel: bool) -> None:
             enqueued.append((name, args))
 
     runtime = replace(_with_embedder(installed, _vector), queue=cast("ArqRedis", _Queue()))
@@ -843,7 +867,7 @@ async def test_a_fact_the_judge_retires_is_never_queued_for_a_vector(
     enqueued: list[tuple[str, tuple[str, ...]]] = []
 
     class _Queue:
-        async def enqueue_job(self, name: str, *args: str, _queue_name: str) -> None:
+        async def enqueue_job(self, name: str, *args: str, _queue_name: str, panel: bool) -> None:
             enqueued.append((name, args))
 
     runtime = replace(_with_embedder(judged, _vector), queue=cast("ArqRedis", _Queue()))
@@ -939,13 +963,23 @@ async def test_a_fact_the_student_writes_or_corrects_is_queued_as_their_own_acti
 # -------------------------------------------------------------- generate_title (§18.3) ---
 
 
+async def _title_after(runtime: ChatRuntime, message_id: uuid.UUID) -> str:
+    """Run the title job for the answer beneath a student's message, as the queue does."""
+    async with runtime.database.session() as session:
+        found = await session.execute(
+            select(MessageRow.id).where(MessageRow.parent_message_id == message_id)
+        )
+        answer_id = found.scalars().one()
+    return await jobs.generate_title(_ctx(runtime), str(answer_id))
+
+
 async def test_a_thread_is_titled_from_its_own_turn(
     api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
 ) -> None:
     runtime = install(api_app, _transport("Mitosis explained"))
-    thread_id, _ = await _turn(api, identity, "what is mitosis?")
+    thread_id, message_id = await _turn(api, identity, "what is mitosis?")
 
-    assert await jobs.generate_title(_ctx(runtime), str(thread_id)) == "titled"
+    assert await _title_after(runtime, message_id) == "titled"
 
     async with runtime.database.session() as session:
         thread = await session.get(Thread, thread_id)
@@ -958,12 +992,38 @@ async def test_a_thread_is_never_titled_twice(
 ) -> None:
     """§18.3: once per thread. The second run is a retry, and a retry must not re-bill."""
     runtime = install(api_app, _transport("Mitosis explained"))
-    thread_id, _ = await _turn(api, identity, "what is mitosis?")
+    _, message_id = await _turn(api, identity, "what is mitosis?")
 
-    first = await jobs.generate_title(_ctx(runtime), str(thread_id))
-    second = await jobs.generate_title(_ctx(runtime), str(thread_id))
+    first = await _title_after(runtime, message_id)
+    second = await _title_after(runtime, message_id)
 
     assert (first, second) == ("titled", "skipped")
+
+
+async def test_a_title_is_charged_to_the_turn_it_follows(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider, subscribe: Any
+) -> None:
+    """Another turn can be answered before the title is written, and in a shared thread that turn
+    is another member's (§16.5's no pooling)."""
+    runtime = install(api_app, _transport("Mitosis explained"))
+    await _sign_in(api, identity)
+    await _on_plus(api, subscribe)
+    thread_id, message_id = await _turn(api, identity, "what is mitosis?")
+    await _follow_up(api, thread_id, "and meiosis?")
+
+    assert await _title_after(runtime, message_id) == "titled"
+
+    async with runtime.database.session() as session:
+        paid_by = await session.scalar(
+            select(Generation.reservation_id)
+            .join(MessageRow, MessageRow.id == Generation.message_id)
+            .where(MessageRow.parent_message_id == message_id)
+        )
+        charged = await session.scalar(
+            select(LedgerLine.reservation_id).where(LedgerLine.purpose == Purpose.TITLE.value)
+        )
+    assert paid_by is not None
+    assert charged == paid_by
 
 
 async def test_a_name_the_student_chose_is_never_overwritten(
@@ -971,14 +1031,14 @@ async def test_a_name_the_student_chose_is_never_overwritten(
 ) -> None:
     """A generated title losing to a student's own is the whole point of the flag."""
     runtime = install(api_app, _transport("Something Else"))
-    thread_id, _ = await _turn(api, identity, "what is mitosis?")
+    thread_id, message_id = await _turn(api, identity, "what is mitosis?")
 
     renamed = await api.patch(
         f"/v1/threads/{thread_id}", json={"title": "My revision"}, headers=bearer(TOKEN)
     )
     assert renamed.status_code == status.HTTP_200_OK
 
-    assert await jobs.generate_title(_ctx(runtime), str(thread_id)) == "skipped"
+    assert await _title_after(runtime, message_id) == "skipped"
     async with runtime.database.session() as session:
         thread = await session.get(Thread, thread_id)
         assert thread is not None and thread.title == "My revision"
@@ -991,9 +1051,9 @@ async def test_an_empty_title_leaves_the_thread_untitled(
     no name, and an empty string in the student's sidebar is worse than the fallback the
     client already renders."""
     runtime = install(api_app, _transport('""'))
-    thread_id, _ = await _turn(api, identity, "what is mitosis?")
+    _, message_id = await _turn(api, identity, "what is mitosis?")
 
-    assert await jobs.generate_title(_ctx(runtime), str(thread_id)) == "unusable"
+    assert await _title_after(runtime, message_id) == "unusable"
 
 
 async def test_a_title_answer_of_whitespace_is_the_provider_answering_nothing(
@@ -1003,9 +1063,9 @@ async def test_a_title_answer_of_whitespace_is_the_provider_answering_nothing(
     as `EmptyResponseError` — filed as Eulen's, like any empty response — and the thread stays
     untitled."""
     runtime = install(api_app, _transport("   "))
-    thread_id, _ = await _turn(api, identity, "what is mitosis?")
+    _, message_id = await _turn(api, identity, "what is mitosis?")
 
-    assert await jobs.generate_title(_ctx(runtime), str(thread_id)) == "failed"
+    assert await _title_after(runtime, message_id) == "failed"
 
 
 async def test_a_title_cut_off_at_its_output_bound_leaves_the_thread_untitled(
@@ -1014,9 +1074,9 @@ async def test_a_title_cut_off_at_its_output_bound_leaves_the_thread_untitled(
     """A name that stops mid-word would sit in the student's sidebar as if it were finished;
     the thread stays untitled and nothing is marked generated, as for any other failed call."""
     runtime = install(api_app, _transport("Mitosis and the", non_streamed_finish="length"))
-    thread_id, _ = await _turn(api, identity, "what is mitosis?")
+    thread_id, message_id = await _turn(api, identity, "what is mitosis?")
 
-    assert await jobs.generate_title(_ctx(runtime), str(thread_id)) == "failed"
+    assert await _title_after(runtime, message_id) == "failed"
 
     async with runtime.database.session() as session:
         thread = await session.get(Thread, thread_id)
@@ -1024,7 +1084,7 @@ async def test_a_title_cut_off_at_its_output_bound_leaves_the_thread_untitled(
         assert thread.title_generated is False
 
 
-async def test_a_thread_that_no_longer_exists_is_not_an_error(api_app: FastAPI) -> None:
+async def test_an_answer_that_no_longer_exists_names_no_thread(api_app: FastAPI) -> None:
     runtime = install(api_app, _transport("Mitosis explained"))
 
     assert await jobs.generate_title(_ctx(runtime), str(uuid.uuid4())) == "skipped"
@@ -1036,9 +1096,9 @@ async def test_a_provider_failure_leaves_the_thread_untitled(
     """The turn streams; the title call refuses. A thread with no name is a cosmetic loss
     and the student's answer already arrived (§11.6)."""
     runtime = install(api_app, _transport("", non_streamed_status=503))
-    thread_id, _ = await _turn(api, identity, "what is mitosis?")
+    _, message_id = await _turn(api, identity, "what is mitosis?")
 
-    assert await jobs.generate_title(_ctx(runtime), str(thread_id)) == "failed"
+    assert await _title_after(runtime, message_id) == "failed"
 
 
 # ---------------------------------------------------------------- embed_memory (§11.4) ---
@@ -1173,6 +1233,28 @@ async def test_an_unreachable_embedding_model_leaves_the_row_rankable(
         assert stored is not None
         assert stored.embedding is None
         assert stored.status is MemoryStatus.ACTIVE, "still readable, still rankable"
+
+
+async def test_a_panel_embedding_cut_short_gives_its_hold_back(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider, subscribe: Any
+) -> None:
+    """A worker shutting down cancels the call. The job runs again with a hold of its own, so
+    this one would only count against the student until its lease ran out."""
+    runtime = install(api_app, _transport("unused"))
+    await _sign_in(api, identity)
+    await _on_plus(api, subscribe)
+    memory_id = await _remembered(api)
+
+    async def cancelled(_text: str) -> Embedded:
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await jobs.embed_memory(
+            _ctx(_with_embedder(runtime, cancelled)), str(memory_id), panel=True
+        )
+
+    [entry] = await _panel_entries(runtime)
+    assert entry.status is LedgerStatus.RELEASED
 
 
 async def test_a_fact_deleted_before_the_job_ran_is_not_an_error(api_app: FastAPI) -> None:

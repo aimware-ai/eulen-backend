@@ -25,13 +25,23 @@ from typing import Any, cast
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from config.base import AppSettings
-from eulen.accounts.ledger import ComputePurpose
-from eulen.accounts.metering import Attribution, CreditLedgerEntry, LedgerLine, LedgerStatus
+from eulen.accounts.credits import Recorded
+from eulen.accounts.errors import ApiError, ErrorCode
+from eulen.accounts.ledger import ComputePurpose, ModelCall, Purpose
+from eulen.accounts.metering import (
+    AbsorbedCause,
+    Attribution,
+    CreditLedgerEntry,
+    LedgerLine,
+    LedgerStatus,
+)
 from eulen.accounts.models import Language, User
-from eulen.agent import deep_research, runs
+from eulen.agent import deep_research, runs, study_groups
 from eulen.agent.checkpoint import RunCheckpoint
+from eulen.agent.findings import MAX_ANGLES
 from eulen.agent.models import (
     DeepResearchRun,
     DeepResearchStatus,
@@ -45,10 +55,10 @@ from eulen.agent.models import (
     TaskStatus,
 )
 from eulen.chat import service as chat_service
-from eulen.chat.models import Message, MessageRole
+from eulen.chat.models import Message, MessageRole, Thread
 from eulen.chat.streaming import EventKind
 from eulen.data.engine import Database
-from eulen.inference.client import ProviderError
+from eulen.inference.client import InferenceError, ProviderError
 from eulen.inference.metered import HoldExhaustedError
 from eulen.inference.prompt import region_a
 from eulen.knowledge import retrieval
@@ -58,6 +68,7 @@ from eulen.services import skills as skill_library
 from eulen.services.models import Notification, NotificationCategory
 from tests.conftest import until_waiting_on_a_lock
 from tests.eulen.agent.harness import (
+    EMBEDDING_MODEL,
     Call,
     Embedder,
     Fail,
@@ -69,6 +80,7 @@ from tests.eulen.agent.harness import (
     Say,
     World,
     build_world,
+    leave_room,
     passage,
 )
 from tests.eulen.agent.stop_corpus import AR, EN, Corpus
@@ -122,6 +134,7 @@ async def _start(
     query: str = QUERY,
     origin: dict[str, str] | None = None,
     skills: tuple[str, ...] = (),
+    key: str | None = None,
 ) -> uuid.UUID:
     async with world.database.session() as session:
         user = await session.get(User, world.user.id)
@@ -138,6 +151,7 @@ async def _start(
             settings=world.settings,
             origin=origin,
             skills=skill_library.checked(skills),
+            idempotency_key=key,
         )
         return run.id
 
@@ -376,6 +390,67 @@ async def test_a_transient_failure_is_retried_from_the_last_finished_round(world
     # Every call the provider answered is charged once; the one it refused cost nothing.
     answered = len(world.client.requests) - 1
     assert len([line for line in lines if line.model_requested]) == answered
+
+
+async def test_work_an_interruption_lost_is_done_again_at_eulens_cost(world: World) -> None:
+    """A student pays for a piece of work once, however many attempts it took."""
+    world.client.say("plan", Say(PLAN))
+    world.client.say(ROUND_PURPOSE, Call(("mitosis",)), Fail(), Call(("mitosis",)), Say("note one"))
+    world.client.say(SYNTHESIS_PURPOSE, Say(""), Say("The report."))
+    _index(world).table = {"mitosis": [passage("m1")]}
+    run_id = await _start(world)
+    collaborators = _collaborators(world)
+
+    for _ in range(2):  # its first round is cut short, and then its report comes back empty
+        with pytest.raises(InferenceError):
+            await deep_research.execute(run_id, collaborators, final_attempt=False)
+    assert (await deep_research.execute(run_id, collaborators)).status == "completed"
+
+    run = await _run(world, run_id)
+    lines = await _lines(world, run)
+    lost = [line for line in lines if line.attribution is Attribution.PLATFORM]
+    assert sorted(line.purpose for line in lost) == [ROUND_PURPOSE, SYNTHESIS_PURPOSE]
+    assert {line.cause for line in lost} == {AbsorbedCause.FAILED_ACTION}
+    assert (await _entry(world, run)).charged_credits == _student_credits(lines)
+    # Whoever pays for it, every call the provider answered is on the ledger once.
+    assert len(lines) == len(world.client.requests) - 1
+
+
+@pytest.mark.parametrize("ending", ["completed", "cancelled"])
+async def test_a_call_a_replaced_executor_finishes_late_is_eulens_cost(
+    world: World, ending: str
+) -> None:
+    """It was still out when another executor took the run over and did its work again."""
+    _script_two_rounds(world)
+    run_id = await _start(world)
+    run = await _run(world, run_id)
+    reservation_id = run.reservation_id
+    assert reservation_id is not None
+    late = ModelCall(
+        purpose=Purpose.DEEP_RESEARCH_ROUND,
+        model_requested=world.client.model,
+        occurred_at=datetime.now(UTC),
+        input_tokens=1_000,
+        output_tokens=200,
+        provider_request_id="late",
+    )
+
+    async def reports() -> None:
+        await world.credits.record_calls(reservation_id, [Recorded(call=late)])
+        if ending == "cancelled":
+            async with world.database.session() as session:
+                row = await session.get(DeepResearchRun, run_id)
+                assert row is not None
+                row.cancel_requested_at = datetime.now(UTC)
+
+    world.client.script[SYNTHESIS_PURPOSE] = [Say("The report.", before=reports)]
+
+    assert (await deep_research.execute(run_id, _collaborators(world))).status == ending
+
+    lines = await _lines(world, run)
+    [lost] = [line for line in lines if line.attribution is Attribution.PLATFORM]
+    assert (lost.provider_request_id, lost.cause) == ("late", AbsorbedCause.FAILED_ACTION)
+    assert (await _entry(world, run)).charged_credits == _student_credits(lines)
 
 
 async def test_the_last_attempt_failing_fails_the_run_and_returns_the_whole_hold(
@@ -1138,6 +1213,27 @@ async def test_a_search_whose_query_cannot_be_embedded_ranks_lexically_and_costs
     assert [line for line in lines if line.purpose == ComputePurpose.EMBEDDING.value] == []
 
 
+async def test_a_run_computes_no_vector_while_the_account_that_bills_them_is_closed(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One provider's daily ceiling does not end a run: its searches go by the words alone."""
+    closed = world.credits.model_account(EMBEDDING_MODEL)
+
+    async def is_closed(account: str, at: datetime) -> bool:
+        return account == closed
+
+    monkeypatch.setattr(world.credits.fuse, "closed", is_closed)
+    _script_two_rounds(world)
+    embedder = Embedder()
+    run_id = await _start(world)
+
+    outcome = await deep_research.execute(run_id, _collaborators(world, embedder))
+
+    assert outcome.status == "completed"
+    assert embedder.queries == []
+    assert _index(world).vectors == [None, None]
+
+
 async def test_a_deployment_with_no_embedder_searches_lexically_as_before(world: World) -> None:
     _script_two_rounds(world)
     run_id = await _start(world)
@@ -1297,6 +1393,98 @@ async def test_a_resumed_run_sizes_its_steps_against_what_it_has_already_spent(
 
     assert not isinstance(resumed, runs.Outcome)
     assert resumed.carried == spent
+
+
+async def test_a_run_that_cannot_be_stored_gives_its_hold_back(world: World) -> None:
+    """The hold is committed on its own, before the run that would name it."""
+    before = world.buckets.credits_of(world.user.id)
+    world.thread_id = uuid.uuid4()  # its thread is gone by the time the run is written
+
+    with pytest.raises(IntegrityError):
+        await _start(world)
+
+    async with world.database.session() as session:
+        [entry] = (
+            await session.scalars(
+                select(CreditLedgerEntry).where(CreditLedgerEntry.user_id == world.user.id)
+            )
+        ).all()
+        assert entry.status is LedgerStatus.RELEASED
+    assert world.buckets.credits_of(world.user.id) == before
+
+
+async def test_a_blank_key_is_no_key(world: World) -> None:
+    assert await _start(world, key="") != await _start(world, key="")
+
+
+# --------------------------------------------------------------- the 31-day ceiling ---
+
+
+def _report_bound(world: World) -> Decimal:
+    """What the report may cost at most, where an answer may run as long as production lets it."""
+    world.client.longest_answer = 64_000
+    return deep_research.report_bound(
+        world.credits,
+        world.client,  # type: ignore[arg-type]
+        world.client.levels.resolve(world.user.reasoning_default),
+        datetime.now(UTC),
+    )
+
+
+async def _left_with(world: World, room: Decimal) -> uuid.UUID:
+    """A run whose student spends all but `room` elsewhere while its first round is working."""
+    async with world.database.session() as session:
+        session.add(world.subscription())  # the executor reads the plan from its row
+    world.client.say("plan", Say(PLAN))
+    world.client.say(
+        ROUND_PURPOSE,
+        Call(("mitosis",)),
+        Say("note one", before=lambda: leave_room(world, room)),
+        Say("note two"),
+    )
+    world.client.say(SYNTHESIS_PURPOSE, Say("The report."))
+    _index(world).table = {"mitosis": [passage("m1")]}
+    return await _start(world)
+
+
+async def test_a_run_that_could_not_write_its_report_is_refused_before_it_spends(
+    world: World,
+) -> None:
+    """Room for what it holds, or for its report alone, is not room for one piece of research
+    and its report: admitted on that, it would spend and have nothing to give."""
+    await leave_room(world, _report_bound(world))
+
+    with pytest.raises(ApiError) as refused:
+        await _start(world)
+
+    assert refused.value.code is ErrorCode.COST_CEILING_REACHED
+    assert world.client.requests == []
+
+
+async def test_a_run_stops_researching_while_its_report_still_fits(world: World) -> None:
+    run_id = await _left_with(world, _report_bound(world) + 50)
+
+    assert (await deep_research.execute(run_id, _collaborators(world))).status == "completed"
+
+    run = await _run(world, run_id)
+    assert run.stop_reason is DeepResearchStopReason.CREDIT_CEILING
+    assert run.batches_completed == 1
+    assert [message.content for message in await _messages(world)] == ["The report."]
+
+
+async def test_a_run_whose_report_no_longer_fits_fails_at_once_and_is_refunded(
+    world: World,
+) -> None:
+    """The ceiling lifts over days, so an attempt made again would only be refused again."""
+    run_id = await _left_with(world, Decimal(0))
+
+    outcome = await deep_research.execute(run_id, _collaborators(world), final_attempt=False)
+
+    assert outcome.status == "failed"
+    assert world.client.calls(SYNTHESIS_PURPOSE) == []
+    run = await _run(world, run_id)
+    assert run.status is DeepResearchStatus.FAILED
+    assert (await _entry(world, run)).status is LedgerStatus.RELEASED
 
 
 # --------------------------------------------- a stopping measurement that cannot be used ---
@@ -1622,6 +1810,82 @@ async def test_a_plan_with_no_angles_researches_the_question_itself(world: World
     assert (await deep_research.execute(run_id, _collaborators(world))).status == "completed"
 
     assert (await _run(world, run_id)).plan == {"angles": [QUERY]}
+
+
+async def test_a_plan_with_too_many_angles_keeps_the_first(world: World) -> None:
+    angles = [f"part {number}" for number in range(MAX_ANGLES + 2)]
+    world.client.say("plan", Say(json.dumps({"angles": angles})))
+    world.client.say(ROUND_PURPOSE, Call(("mitosis",)), Say("note one"))
+    world.client.say(SYNTHESIS_PURPOSE, Say("The report."))
+    _index(world).table = {"mitosis": [passage("m1")]}
+    run_id = await _start(world)
+
+    assert (await deep_research.execute(run_id, _collaborators(world))).status == "completed"
+
+    assert (await _run(world, run_id)).plan == {"angles": angles[:MAX_ANGLES]}
+
+
+async def _share(world: World) -> None:
+    """The student shares the run's thread with a group of theirs."""
+    async with world.database.session() as session:
+        user = await session.get(User, world.user.id)
+        thread = await session.get(Thread, world.thread_id)
+        assert user is not None and thread is not None
+        group = await study_groups.create_group(
+            session, owner=user, subscription=world.subscription(), name="Biology", max_owned=1
+        )
+        await study_groups.share_thread(session, group, thread, user_id=user.id)
+
+
+async def test_a_report_kept_from_a_thread_shared_since_ends_the_run_in_both_threads(
+    world: World,
+) -> None:
+    """It searched while the thread was private, so the group is not shown what it found
+    (§16.5.1): only the copy that holds the report is told which message it is."""
+    _script_two_rounds(world)
+    world.client.script[SYNTHESIS_PURPOSE] = [Say("The report.", before=lambda: _share(world))]
+    run_id = await _start(world)
+
+    assert (await deep_research.execute(run_id, _collaborators(world))).status == "completed"
+
+    assert await _messages(world) == []
+    message_id = (await _run(world, run_id)).message_id
+    async with world.database.session() as session:
+        report = await session.get(Message, message_id)
+        assert report is not None
+        copy = await session.get(Thread, report.thread_id)
+        assert copy is not None
+        assert copy.snapshot_of_thread_id == world.thread_id
+        assert copy.user_id == world.user.id and copy.shared_thread_id is None
+    ending = {
+        key: event.data.get("message_id")
+        for key, event in world.activity.published
+        if event.data["status"] == "completed"
+    }
+    assert ending == {str(copy.id): str(message_id), str(world.thread_id): None}
+
+
+async def test_a_thread_shared_during_the_delivery_waits_for_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Whether the report may be shown there is decided under the lock a share takes too, so the
+    thread is still private when it lands."""
+    _script_two_rounds(world)
+    run_id = await _start(world)
+    real_deliver = chat_service.deliver
+    sharing: list[asyncio.Task[None]] = []
+
+    async def deliver_while_a_share_waits(*args: Any, **kwargs: Any) -> Any:
+        sharing.append(asyncio.create_task(_share(world)))
+        await until_waiting_on_a_lock(world.database)
+        return await real_deliver(*args, **kwargs)
+
+    monkeypatch.setattr(chat_service, "deliver", deliver_while_a_share_waits)
+
+    assert (await deep_research.execute(run_id, _collaborators(world))).status == "completed"
+
+    await sharing[0]
+    assert [message.content for message in await _messages(world)] == ["The report."]
 
 
 async def test_a_run_requested_before_its_dial_was_recorded_takes_the_students_own(

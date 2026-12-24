@@ -65,7 +65,7 @@ from enum import StrEnum
 from typing import Annotated, Any, Final
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import literal, select, tuple_
 
 from eulen.accounts import errors
@@ -305,10 +305,10 @@ class EventPage(BaseModel):
 @router.get("/events", summary="Outbox envelopes for reconciliation", dependencies=[TrackARequest])
 async def read_events(
     request: Request,
-    since: datetime | None = None,
-    until: datetime | None = None,
-    recorded_since: datetime | None = None,
-    recorded_until: datetime | None = None,
+    since: AwareDatetime | None = None,
+    until: AwareDatetime | None = None,
+    recorded_since: AwareDatetime | None = None,
+    recorded_until: AwareDatetime | None = None,
     cursor: str | None = None,
     limit: int = Query(default=DEFAULT_PAGE, ge=1, le=MAX_PAGE),
 ) -> EventPage:
@@ -429,11 +429,13 @@ class ExportRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     subject_user_id: uuid.UUID
-    requested_by: str = Field(min_length=1, max_length=200)
+    requested_by: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)
+    ]
     """Who is running this. Required, because "who ran it" is one of the four things
     §25.4's audit row exists to record."""
 
-    reason: str = Field(min_length=1, max_length=1_000)
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1_000)]
     """Why. Also required, and for the stronger reason: a purpose nobody has to state is a
     purpose nobody states, and §25.4 names the control "Purpose and audit"."""
 
@@ -517,8 +519,7 @@ async def request_account_export(request: Request, body: ExportRequest) -> Expor
 
     # An unreachable broker leaves the audit row at `requested`, which is exactly what that
     # state means. The alternative -- assembling a complete account record inside a request
-    # handler -- is the one thing this endpoint must not do. That holds whether the broker
-    # was never reached at startup or fails on this dispatch, so both answer the same way.
+    # handler -- is the one thing this endpoint must not do.
     dispatched = False
     if runtime.queue is not None and runtime.queue_of is not None:
         try:
@@ -574,21 +575,10 @@ async def list_account_exports(
     return responses
 
 
-def default_window(now: datetime) -> tuple[datetime, datetime]:
-    """The day Track A's nightly reconciliation would ask for.
-
-    Exported so the contract test double and the reconciliation harness agree on what
-    "yesterday" means without either of them choosing.
-    """
-    end = datetime.combine(now.date(), datetime.min.time(), tzinfo=UTC)
-    return end - timedelta(days=1), end
-
-
 __all__ = [
     "ADMIN_SIGNATURE_HEADER",
     "RUN_ACCOUNT_EXPORT",
     "Axis",
     "Cursor",
-    "default_window",
     "router",
 ]

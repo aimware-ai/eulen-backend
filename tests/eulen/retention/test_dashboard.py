@@ -833,6 +833,42 @@ async def test_an_exam_stays_until_it_happens_though_its_preparation_has_run(
     assert [card.task_id for card in built.upcoming_deadlines] == [done.id]
 
 
+async def test_an_exams_preparation_does_not_take_a_later_deadlines_place(
+    session: AsyncSession, api_settings: AppSettings, database: Database
+) -> None:
+    """As many exams, each with its preparation, as the list has places for deadlines."""
+    course = await catalogue_course(database)
+    user = await account(session, Tier.MAX, status=SubscriptionStatus.ACTIVE)
+    ahead = range(1, dashboards.UPCOMING_DEADLINES + 1)
+    for days in ahead:
+        due = NOW + timedelta(days=days)
+        session.add(
+            Exam(
+                user_id=user.id,
+                course_id=course,
+                title=f"Exam {days}",
+                on_date=due.astimezone(ZoneInfo(AMMAN)).date(),
+                timezone=AMMAN,
+                updated_at=NOW,
+            )
+        )
+        await _prep(session, user, TaskStatus.ACTIVE, days=days, course=course)
+    later = await _prep(session, user, TaskStatus.ACTIVE, days=len(ahead) + 1, course=None)
+
+    built = await dashboards.build(
+        session,
+        metering(api_settings),
+        DueCards(),
+        user=user,
+        subscription=await subscription_of(session, user),
+        now=NOW,
+    )
+
+    assert built is not None
+    assert len(built.upcoming_exams) == len(ahead)
+    assert [card.task_id for card in built.upcoming_deadlines] == [later.id]
+
+
 @pytest.mark.parametrize("tier", [Tier.PLUS, Tier.PRO, Tier.MAX])
 async def test_saved_exams_are_listed_once_on_every_plan_with_a_dashboard(
     session: AsyncSession, api_settings: AppSettings, database: Database, tier: Tier

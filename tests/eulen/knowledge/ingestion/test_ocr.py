@@ -17,9 +17,11 @@ double cannot: that the pipeline's coordinate space and the engine's actually ag
 from __future__ import annotations
 
 import io
+from typing import Any
 
 import pytest
 
+from eulen.knowledge.ingestion import capture, render
 from eulen.knowledge.ingestion.decoders import HEIC_CANARY
 from eulen.knowledge.ingestion.ocr import (
     OcrParser,
@@ -33,6 +35,7 @@ from eulen.knowledge.ingestion.render import (
 )
 from tests.eulen.knowledge.ingestion.conftest import (
     born_digital_pdf,
+    declared_png,
     imageless_pdf,
     png,
     require_module,
@@ -122,25 +125,44 @@ def test_a_heic_photograph_is_decoded_to_the_same_png_every_other_image_becomes(
     assert (image.width, image.height) == (64, 32)
 
 
-def test_a_page_declaring_an_impossible_size_is_skipped_rather_than_allocated() -> None:
-    """A declared page size is not an allocation instruction.
-
-    A malformed or hostile file can declare a `MediaBox` of arbitrary size, and rendering it
-    at 200 DPI would allocate a bitmap sized by the file rather than by the page. The ceiling
-    is far past any real scan -- an A0 poster at 200 DPI is about 30 megapixels -- so it is
-    never reached by a document and always reached by an attack.
-    """
+def _sized_pdf(width: int, height: int) -> bytes:
     from tests.eulen.knowledge.ingestion.conftest import _assemble
 
-    enormous = _assemble(
+    return _assemble(
         [
             b"<< /Type /Catalog /Pages 2 0 R >>",
             b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200000 200000] >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d %d] >>" % (width, height),
         ]
     )
 
-    assert render_pages(enormous) == ()
+
+@pytest.mark.parametrize(
+    ("width", "height"),
+    [(612, 792), (2384, 3370), (200_000, 200_000)],
+    ids=["letter", "a0-poster", "impossible"],
+)
+def test_a_page_past_the_ceiling_is_drawn_smaller_rather_than_skipped(
+    width: int, height: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A declared page size is not an allocation instruction, and no reason to lose the page."""
+    monkeypatch.setattr(render, "MAXIMUM_RENDER_PIXELS", 250_000)
+
+    (image,) = render_pages(_sized_pdf(width, height))
+
+    assert image.width * image.height == pytest.approx(250_000, rel=0.01)
+    assert image.width / image.height == pytest.approx(width / height, rel=0.01)
+
+
+def test_a_page_that_cannot_be_opened_is_skipped() -> None:
+    """The pages around a damaged one are still read, and the job is not tried again over it."""
+    damaged = imageless_pdf(2).replace(b"/Count 2", b"/Count 3")
+
+    assert [image.number for image in render_pages(damaged)] == [1, 2]
+
+
+def test_a_page_with_no_area_is_skipped() -> None:
+    assert render_pages(_sized_pdf(1_000_000_000, 1)) == ()
 
 
 def test_bytes_that_are_not_an_image_are_refused() -> None:
@@ -310,18 +332,9 @@ def test_the_parser_adapter_routes_a_pdf_and_an_image_alike(engine: RapidOcrEngi
 # ------------------------------------------------- hostile images and engine output ---
 
 
-def _declared_png(width: int, height: int) -> bytes:
-    """A real, valid PNG of `width` x `height` one-bit pixels: kilobytes on the wire."""
-    from PIL import Image
-
-    buffer = io.BytesIO()
-    Image.new("1", (width, height), 0).save(buffer, format="PNG", optimize=True)
-    return buffer.getvalue()
-
-
 @pytest.mark.parametrize(
     ("side", "reason"),
-    [(7_000, "larger than any page"), (20_000, "DecompressionBombError")],
+    [(9_000, "larger than any page"), (20_000, "DecompressionBombError")],
     ids=["past-the-ceiling", "past-pillows-own-limit"],
 )
 def test_an_upload_declaring_a_huge_bitmap_is_refused_before_it_is_decoded(
@@ -330,11 +343,75 @@ def test_an_upload_declaring_a_huge_bitmap_is_refused_before_it_is_decoded(
     """A few kilobytes of compressed PNG can declare hundreds of megabytes of bitmap. The
     ceiling is read off the header, before a pixel is decoded — and past Pillow's own limit
     the refusal is still this module's typed one rather than Pillow's exception escaping."""
-    data = _declared_png(side, side)
-    assert len(data) < 100_000
+    data = declared_png(side, side)
 
     with pytest.raises(PageRenderError, match=reason):
         single_image(data)
+    assert capture.assess(data).reasons == ("undecodable (PageRenderError)",)
+
+
+def test_a_photograph_past_the_page_ceiling_is_shrunk_to_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What a 48-megapixel phone camera writes."""
+    monkeypatch.setattr(render, "MAXIMUM_RENDER_PIXELS", 5_000)
+
+    image = single_image(png(width=200, height=100))
+
+    assert (image.width, image.height) == (100, 50)
+
+
+def _drawn(form: str) -> bytes:
+    """A black bar on nothing, saved in each way a PNG can say "nothing" — or, for the last, a
+    grey one on grey paper in sixteen bits a pixel."""
+    from PIL import Image, ImageDraw
+
+    picture = Image.new("RGBA", (300, 200), (0, 0, 0, 0))
+    ImageDraw.Draw(picture).rectangle((40, 80, 260, 120), fill=(0, 0, 0, 255))
+    options: dict[str, Any] = {}
+    if form == "grey-alpha":
+        picture = picture.convert("LA")
+    elif form == "palette":
+        picture = picture.quantize(4)
+    elif form == "key-colour":
+        flat = Image.new("RGB", picture.size, (0, 0, 1))
+        flat.paste(picture, mask=picture)
+        picture, options = flat, {"transparency": (0, 0, 1)}
+    elif form == "sixteen-bit":
+        grey = Image.new("L", picture.size, 225)
+        grey.paste(30, mask=picture)
+        picture = Image.frombytes(
+            "I;16", grey.size, bytes(b for v in grey.tobytes() for b in (v, v))
+        )
+    buffer = io.BytesIO()
+    picture.save(buffer, format="PNG", **options)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize("form", ["alpha", "grey-alpha", "palette", "key-colour", "sixteen-bit"])
+def test_a_picture_reaches_the_engine_as_a_person_sees_it(form: str) -> None:
+    """Ink on a transparent ground is ink on white, never black on black; and a scanner's
+    sixteen bits a pixel are scaled to eight, never cut off at white."""
+    from PIL import Image
+
+    data = _drawn(form)
+    seen = Image.open(io.BytesIO(single_image(data).content)).convert("L")
+
+    ink, paper = seen.getpixel((150, 100)), seen.getpixel((5, 5))
+    assert (ink, paper) == ((30, 225) if form == "sixteen-bit" else (0, 255))
+    assert capture.measure(data).contrast > 0.1
+
+
+def test_a_picture_damaged_between_its_chunks_is_a_typed_refusal() -> None:
+    """Pillow reports this one as a `SyntaxError`."""
+    whole = png(width=64, height=64)
+    at = whole.index(b"IDAT")
+    size = int.from_bytes(whole[at - 4 : at])
+    body = whole[at + 4 : at + 4 + size // 2]
+    broken = whole[: at - 4] + len(body).to_bytes(4) + b"IDAT" + body + bytes(4) + b"\0\0\0\1ID\0T"
+
+    with pytest.raises(PageRenderError, match="SyntaxError"):
+        single_image(broken + bytes(32))
 
 
 def test_a_polygon_that_cannot_address_a_rectangle_is_none() -> None:
@@ -374,20 +451,12 @@ def test_engine_output_keeps_every_line_and_only_the_rectangles_it_can_address()
 
 def test_the_ocr_adapter_names_its_engine_and_refuses_a_pdf_with_no_renderable_page() -> None:
     from eulen.knowledge.ingestion.parsers import DocumentParseError
-    from tests.eulen.knowledge.ingestion.conftest import _assemble
 
-    enormous = _assemble(
-        [
-            b"<< /Type /Catalog /Pages 2 0 R >>",
-            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200000 200000] >>",
-        ]
-    )
     parser = OcrParser(RapidOcrEngine())
 
     assert parser.name == RapidOcrEngine().name
     with pytest.raises(DocumentParseError, match="rendered no pages"):
-        parser.parse(enormous)
+        parser.parse(_sized_pdf(1_000_000_000, 1))
 
 
 @real_engine

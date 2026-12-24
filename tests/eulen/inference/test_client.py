@@ -1127,8 +1127,14 @@ def _status(code: int) -> openai.APIStatusError:
 
 
 def _connection_failure(cause: Exception) -> openai.APIConnectionError:
-    """As the SDK raises it: a connection error from the transport failure beneath it."""
-    error = openai.APIConnectionError(request=httpx.Request("POST", "http://x"))
+    """As the SDK raises it: a connection error from the transport failure beneath it, and its
+    own timeout for any of the transport's."""
+    request = httpx.Request("POST", "http://x")
+    error = (
+        openai.APITimeoutError(request)
+        if isinstance(cause, httpx.TimeoutException)
+        else openai.APIConnectionError(request=request)
+    )
     error.__cause__ = cause
     return error
 
@@ -1137,6 +1143,8 @@ def _connection_failure(cause: Exception) -> openai.APIConnectionError:
     ("error", "expected", "rejected"),
     [
         (_connection_failure(httpx.ConnectError("refused")), "reached", False),
+        (_connection_failure(httpx.ConnectTimeout("no route")), "reached", False),
+        (_connection_failure(httpx.ReadTimeout("silent")), "did not answer", False),
         (_connection_failure(httpx.ReadError("reset")), "ended", False),
         (_status(403), "INFERENCE_API_KEY", True),
         (_status(404), "status 404", True),
@@ -1144,7 +1152,17 @@ def _connection_failure(cause: Exception) -> openai.APIConnectionError:
         (openai.APIError("odd", httpx.Request("POST", "http://x"), body=None), "failed", False),
         (RuntimeError("not the SDK's"), "failed", False),
     ],
-    ids=["unreachable", "lost", "forbidden", "not-found", "bad-gateway", "sdk-other", "foreign"],
+    ids=[
+        "unreachable",
+        "never-opened",
+        "silent",
+        "lost",
+        "forbidden",
+        "not-found",
+        "bad-gateway",
+        "sdk-other",
+        "foreign",
+    ],
 )
 def test_every_failure_lands_on_one_side_of_the_transient_split(
     error: Exception, expected: str, rejected: bool
@@ -1354,6 +1372,51 @@ async def test_a_completion_with_no_choices_violates_the_wire_contract() -> None
 
     with pytest.raises(WireContractViolationError, match="no choices"):
         await client.complete(chat())
+
+
+@pytest.mark.parametrize(
+    "unreadable",
+    [
+        httpx.Response(200, html="<html>Service restarting</html>"),
+        httpx.Response(200, json={"error": {"message": "overloaded"}}),
+        httpx.Response(200, content=b'{"id": "x', headers={"content-type": "application/json"}),
+    ],
+    ids=["a web page", "an error object", "cut off"],
+)
+async def test_an_answer_the_sdk_cannot_read_violates_the_wire_contract(
+    unreadable: httpx.Response,
+) -> None:
+    """The SDK reads a `200` without wrapping what goes wrong, so its `ValueError` or
+    `AttributeError` is the provider's broken contract: transient, and possibly billed."""
+    client = build_client(lambda _: unreadable)
+
+    with pytest.raises(WireContractViolationError):
+        await client.complete(chat())
+    with pytest.raises(WireContractViolationError):
+        await client.embed(("a",), model="qwen/qwen3-embedding-4b")
+
+
+async def test_a_streamed_line_that_is_not_json_violates_the_wire_contract() -> None:
+    client = build_client(
+        lambda _: httpx.Response(
+            200, content=b'data: {"id": "x\n\n', headers={"content-type": "text/event-stream"}
+        )
+    )
+
+    with pytest.raises(WireContractViolationError):
+        _ = [event async for event in client.stream(chat())]
+
+
+async def test_a_text_that_cannot_be_encoded_is_a_refusal_and_never_sent() -> None:
+    """Half an emoji has no UTF-8 form. Asking again cannot fix it and nothing left, so it is
+    neither an outage nor a call that may have been billed."""
+    recorder = Recorder()
+    client = build_client(recorder=recorder)
+
+    with pytest.raises(ProviderRejectedRequestError):
+        await client.complete(chat(Message.user("what is \ud83d?")))
+
+    assert recorder.requests == []
 
 
 async def test_embedding_refuses_unconfigured_and_translates_a_provider_failure() -> None:

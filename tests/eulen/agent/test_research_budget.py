@@ -15,12 +15,21 @@ from typing import Any
 
 import pytest
 
+from eulen.accounts.ledger import Purpose
 from eulen.agent import research_tools
-from eulen.agent.research_tools import ResearchBudget, SearchContext
+from eulen.agent.research_tools import (
+    SEARCH_TOOL_NAME,
+    ResearchBudget,
+    SearchContext,
+    build_search_tool,
+)
+from eulen.agent.toolloop import ToolRunSet, run_tool_loop
+from eulen.inference.wire import Message
 from eulen.knowledge import passages, retrieval, sources
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.retrieval import Grounding
 from eulen.knowledge.sources import SourceKind
+from tests.eulen.agent.test_toolloop import _call, _completion, _ScriptedTurn
 
 
 def _passage(label: str, *, size: int = 300, document: uuid.UUID | None = None) -> Passage:
@@ -501,6 +510,26 @@ async def test_a_search_that_failed_may_be_asked_again(index: _Index) -> None:
     index.failing = set()
 
     assert "a1:" in (await _search(budget, "a"))[0]
+
+
+async def test_a_model_that_asks_a_failed_search_again_has_it_run_again(index: _Index) -> None:
+    """The tool loop's reminder points at a result above, and there is none (§14.4)."""
+    index.failing = {"a"}
+    asks = _completion(content="", tool_calls=(_call(SEARCH_TOOL_NAME, '{"query": "a"}'),))
+
+    result = await run_tool_loop(
+        _ScriptedTurn([asks, asks, _completion(content="done")]),  # type: ignore[arg-type]
+        messages=(Message.user("go"),),
+        purpose=Purpose.DEEP_RESEARCH_ROUND,
+        effort="high",
+        tools=ToolRunSet((build_search_tool(KNOWLEDGE, context=CONTEXT, budget=_budget()),)),
+        call_ceiling=10,
+        default_timeout_seconds=5.0,
+    )
+
+    assert index.asked == ["a", "a"]
+    answers = [message.content for message in result.messages if message.tool_call_id]
+    assert answers == [research_tools.SEARCH_FAILED] * 2
 
 
 async def test_a_search_whose_find_did_not_fit_may_be_asked_again(index: _Index) -> None:

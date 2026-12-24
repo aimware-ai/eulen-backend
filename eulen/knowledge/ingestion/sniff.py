@@ -28,19 +28,18 @@ decompressed to decide what a file is, so a zip bomb is never inflated by the sn
 **A text-family row has no signature, and pretending otherwise would be the mistake.**
 There is no magic number for a Python file. What is checked is what actually protects the
 reader downstream: that the bytes decode as text and carry no NUL or stray control bytes,
-so nothing binary reaches something that will treat it as prose. `decode` returns the
-decoded text alongside the verdict, because the sniff has already paid for the decode and
-`pipeline.py` would otherwise do it twice.
+so nothing binary reaches something that will treat it as prose.
 """
 
 from __future__ import annotations
 
+import codecs
 import io
 import unicodedata
 import zipfile
-from dataclasses import dataclass
 from typing import Final
 
+from eulen.knowledge.ingestion.hardening import RecordingBytes
 from eulen.knowledge.ingestion.registry import (
     ACCEPTED_TYPES,
     AcceptedType,
@@ -90,19 +89,6 @@ class UnrecognisedUploadError(Exception):
         super().__init__(f"An upload declared as {declared!r} was refused: {reason}")
 
 
-@dataclass(frozen=True, slots=True)
-class Sniffed:
-    """What the bytes turned out to be."""
-
-    entry: AcceptedType
-    text: str | None = None
-    """The decoded content, for a text-family row. `None` for a binary row.
-
-    Carried out of the sniff because the decode has already happened here and repeating it
-    in the parser would decode a 25 MB file twice for one answer.
-    """
-
-
 def is_zip(head: bytes) -> bool:
     # A local file header, an empty archive, or a spanned/split marker. All three are
     # legitimate first bytes of a ZIP container, and only the first is the familiar one.
@@ -122,21 +108,33 @@ def _zip_member_type(data: bytes) -> AcceptedType | None:
     return None
 
 
+def _is_recording(data: bytes) -> bool:
+    """Whether an MP4 container holds sound and no picture, by the tracks it declares."""
+    from mutagen.mp4._atom import AtomError, Atoms
+
+    stream = RecordingBytes(data)
+    try:
+        tracks = Atoms(stream)[b"moov"].findall(b"trak")
+        kinds = {track[b"mdia", b"hdlr"].read(stream)[1][8:12] for track in tracks}
+    except (AtomError, KeyError, OverflowError, RecursionError):
+        return False
+    return b"soun" in kinds and b"vide" not in kinds
+
+
 def decode(data: bytes) -> str | None:
     """`data` as text, or `None` if it is not text (§7.6's text-family check).
 
-    UTF-8 strictly first, then UTF-8 with a BOM, then UTF-16 — the three encodings a
-    student's editor actually produces — and nothing else. A permissive fallback such as
-    latin-1 decodes *every* byte sequence, which would turn this check into a no-op that
-    still looked like one.
+    UTF-8, with or without a byte order mark, and UTF-16 behind one — what a student's
+    editor actually produces — and nothing else. A permissive fallback such as latin-1
+    decodes *every* byte sequence, which would turn this check into a no-op that still looked
+    like one, and UTF-16 without its mark reads half of all older encodings as Chinese.
     """
-    for encoding in ("utf-8", "utf-8-sig", "utf-16"):
-        try:
-            text = data.decode(encoding)
-        except (UnicodeDecodeError, UnicodeError):
-            continue
-        return text if _reads_as_text(text) else None
-    return None
+    marked = data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
+    try:
+        text = data.decode("utf-16" if marked else "utf-8-sig")
+    except UnicodeDecodeError:
+        return None
+    return text if _reads_as_text(text) else None
 
 
 def _reads_as_text(text: str) -> bool:
@@ -154,8 +152,8 @@ def _reads_as_text(text: str) -> bool:
     return "\x00" not in sample and stray / len(sample) <= _MAX_CONTROL_RATIO
 
 
-def sniff(data: bytes, *, declared: str) -> Sniffed:
-    """What `data` is, checked against what it was declared to be (§7.6).
+def sniff(data: bytes, *, declared: str) -> AcceptedType:
+    """The row `data` belongs to, checked against what it was declared to be (§7.6).
 
     Two failures, and they are one code to a client and two facts in a log: bytes that
     match no accepted row at all, and bytes that match a row other than the declared one.
@@ -177,11 +175,7 @@ def sniff(data: bytes, *, declared: str) -> Sniffed:
         raise UnrecognisedUploadError(
             declared, "the bytes are not of the declared type"
         )  # Deliberately not naming what they are: see §21.2.
-
-    text = decode(data) if actual.sniff is SniffKind.TEXT else None
-    if actual.sniff is SniffKind.TEXT and text is None:
-        raise UnrecognisedUploadError(declared, "the bytes are not text")
-    return Sniffed(entry=actual, text=text)
+    return actual
 
 
 def _identify(data: bytes, expected: AcceptedType) -> AcceptedType | None:
@@ -204,10 +198,13 @@ def _identify(data: bytes, expected: AcceptedType) -> AcceptedType | None:
             continue
         if signature_matches(entry, head):
             return entry
+    # Recorders other than Apple's write a brand that any MP4 may carry, video included.
+    if head[4:8] == b"ftyp" and _is_recording(data):
+        return by_mime("audio/mp4")
 
     if expected.sniff is SniffKind.TEXT and decode(data) is not None:
         return expected
     return None
 
 
-__all__ = ["Sniffed", "UnrecognisedUploadError", "decode", "is_zip", "sniff"]
+__all__ = ["UnrecognisedUploadError", "decode", "is_zip", "sniff"]

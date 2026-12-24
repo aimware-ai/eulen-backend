@@ -476,9 +476,8 @@ async def with_match_strengths(
     twice would be two chances for the two arms to disagree about one number.
 
     The statement is `match_strength`'s definition executed rather than described: the
-    query's lexemes — the same `to_tsvector` lexing `to_tsquery` matches with, so the
-    terms weighed are the terms the arm searches for — weighed by `idf` from
-    `corpus_lexeme_frequencies` and `corpus_lexeme_totals`, summed over the lexemes the
+    query's lexemes, from the `to_tsvector` lexing `to_tsquery` matches with, weighed by `idf`
+    from `corpus_lexeme_frequencies` and `corpus_lexeme_totals`, summed over the lexemes the
     chunk's own `search_vector` carries, and divided by the sum over the query's. Both
     divisions are `float8` on purpose: the counts are integers, and Postgres integer
     division would truncate `ln(1 + N / (1 + df))` to `ln(1 + floor(N / (1 + df)))` —
@@ -488,8 +487,8 @@ async def with_match_strengths(
     `relevance` then reads alongside the vector arm rather than instead of it.
 
     A query that lexes to nothing (every term a stop word) has no discriminating terms to
-    share; the denominator is guarded and every strength is `0.0`, which leaves the vector
-    arm ranking as it does today.
+    share; the denominator is guarded and every strength is `0.0`, which leaves a candidate's
+    similarity as the only thing the floor weighs (`relevance`).
 
     **A configuration whose shared corpus is empty weighs every query term equally.** The
     statistics count only documents that belong to no one (§32.97), so `N` is `0` wherever no
@@ -598,7 +597,7 @@ def relevance(candidate: Candidate) -> float:
     """One candidate's **absolute** relevance, in `[0, 1]`: what
     `retrieval_relevance_floor` governs.
 
-    `LEXICAL_WEIGHT * match_strength + VECTOR_WEIGHT * vector_score` — the same two arms
+    `LEXICAL_WEIGHT * match_strength + VECTOR_WEIGHT * similarity` — the same two arms
     the ordering blends, in the same weights, on absolute scales instead of set-normalised
     ones. The floor governs this and not `blend`'s score, which is the whole fix the
     relevance floor needed: `blend`'s arms are normalised within the candidate set, so its
@@ -654,8 +653,8 @@ def _normalised(values: Sequence[float]) -> float:
     **This normalisation serves the ordering, and only the ordering.** A set-normalised
     number cannot say anything about whether a match is good — the set's own best hit is
     `1.0` whatever it matched — so it must never decide admission: `relevance` and the
-    floor beneath `rank` read absolute numbers (`match_strength`, raw `vector_score`) for
-    exactly this reason.
+    floor beneath `rank` read absolute numbers (`match_strength`, `similarity`) for exactly
+    this reason.
     """
     largest = max(values, default=0.0)
     return largest if largest > 0.0 else 1.0
@@ -743,7 +742,8 @@ async def rank(
     query with *something*, and a rung that always returned its worst matches would satisfy
     §10.1.1's descent at the first rung and never fall through. Applying it first also keeps
     the cross-encoder's input to material that is plausibly relevant, which is where its
-    compute is worth spending.
+    compute is worth spending. A caller with nowhere to fall through to passes zero, which
+    admits every candidate (`library.CorpusSource._consult`).
 
     **The floor reads `relevance` — the absolute number — and never the blended score.**
     The blend is normalised within the candidate set, so its top hit always scored as if it

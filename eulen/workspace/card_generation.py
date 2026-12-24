@@ -160,8 +160,8 @@ to move."""
 
 
 class GenerationRefusedError(ValueError):
-    """The generated set could not be used — it did not parse, or a card failed the same shape
-    rules a student's own set passes."""
+    """What was asked, or what came back, could not be used: a source with nothing to make cards
+    from, or a card that failed the shape rules a student's own set passes."""
 
     def __init__(self, reason: str) -> None:
         self.reason = reason
@@ -328,7 +328,6 @@ async def message_text(
 
 async def generate(
     database: Database,
-    session: AsyncSession,
     *,
     metered: MeteredInference,
     subscription: Subscription,
@@ -361,7 +360,8 @@ async def generate(
     was not charged for: a refusal inside the block releases the reservation whole and records
     what the provider billed as Eulen's (`AbsorbedCause.FAILED_ACTION`). Writing after the block
     would charge for an answer nothing came of — the failure mode this module's first version
-    had.
+    had. It is made in a session of its own on `database`, opened once the cards are written, so
+    no connection is held while the model answers (`inference/metered.py`).
 
     `idempotency_key` makes a retry return the set the first attempt wrote rather than buying a
     second answer (`cards.create_set`). `origin` is what the set was made from, stored on it so
@@ -435,18 +435,19 @@ async def generate(
             )
             # Off the event loop for `Material.evidence`'s reason.
             rows, set_kind = await asyncio.to_thread(rows_for, generated, material, asked=kind)
-            return await cards.create_set(
-                session,
-                owner_user_id,
-                title=generated.title.strip()[:300] or title[:300],
-                kind=set_kind,
-                created_by=CardSetCreator.GENERATED,
-                skills=skill_library.identifiers(applied),
-                cards=rows,
-                idempotency_key=idempotency_key,
-                source=origin,
-                course_id=course_id,
-            )
+            async with database.session() as session:
+                return await cards.create_set(
+                    session,
+                    owner_user_id,
+                    title=generated.title.strip()[:300] or title[:300],
+                    kind=set_kind,
+                    created_by=CardSetCreator.GENERATED,
+                    skills=skill_library.identifiers(applied),
+                    cards=rows,
+                    idempotency_key=idempotency_key,
+                    source=origin,
+                    course_id=course_id,
+                )
     except cards.DuplicateSetError as lost:
         # **The lease lapsed and someone else wrote the set under this key.** The write raised
         # *inside* the hold, so `adopt` has already released it: the student is charged nothing

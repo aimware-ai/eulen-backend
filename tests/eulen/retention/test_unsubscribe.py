@@ -14,12 +14,15 @@ import base64
 import hashlib
 import re
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import httpx2
 import pytest
+from fastapi import FastAPI
 
 from config.base import AppSettings
+from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
 from eulen.accounts.email_layout import PAGE_CONTENT_SECURITY_POLICY
 from eulen.accounts.models import Language, User
 from eulen.data.engine import Database
@@ -27,7 +30,7 @@ from eulen.retention.router import UNSUBSCRIBE_LIMIT_PER_MINUTE
 from eulen.security.body_limit import UNSUBSCRIBE_BODY_BYTES
 from eulen.services import notifications
 from eulen.services.models import NotificationCategory, NotificationChannel
-from tests.conftest import StubIdentityProvider, bearer
+from tests.conftest import StubIdentityProvider, bearer, unreachable_limiter
 
 KEY = bytes(range(32))
 SIGNER = notifications.UnsubscribeTokens([KEY])
@@ -336,6 +339,19 @@ async def test_links_that_do_not_verify_are_limited_per_address(
     assert all((await _email_switches(database, student)).values())
 
 
+async def test_a_link_that_does_not_verify_is_refused_even_uncounted(
+    api_app: FastAPI, api: httpx2.AsyncClient
+) -> None:
+    """With the limiter unreachable the page still answers as it always does."""
+    runtime = getattr(api_app.state, STATE_ATTRIBUTE)
+    setattr(api_app.state, STATE_ATTRIBUTE, replace(runtime, limiter=unreachable_limiter()))
+
+    refused = await api.get(PATH, params={"token": "probe"}, headers=_from())
+
+    assert refused.status_code == 400
+    assert "<h1>This link doesn&#x27;t work anymore</h1>" in refused.text
+
+
 async def test_a_mail_provider_s_shared_address_is_never_refused_a_valid_link(
     api: httpx2.AsyncClient, identity: StubIdentityProvider, database: Database
 ) -> None:
@@ -358,17 +374,13 @@ async def test_a_mail_provider_s_shared_address_is_never_refused_a_valid_link(
 
 
 async def test_a_deployment_with_no_key_turns_nothing_off(
-    api_app: object, api: httpx2.AsyncClient, identity: StubIdentityProvider, database: Database
+    api_app: FastAPI, api: httpx2.AsyncClient, identity: StubIdentityProvider, database: Database
 ) -> None:
     """No key configured means no link was ever issued here: every token is refused."""
-    from dataclasses import replace
-
-    from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
-
-    runtime = getattr(api_app.state, STATE_ATTRIBUTE)  # type: ignore[attr-defined]
+    runtime = getattr(api_app.state, STATE_ATTRIBUTE)
     assert isinstance(runtime, AccountsRuntime)
     setattr(
-        api_app.state,  # type: ignore[attr-defined]
+        api_app.state,
         STATE_ATTRIBUTE,
         replace(
             runtime,

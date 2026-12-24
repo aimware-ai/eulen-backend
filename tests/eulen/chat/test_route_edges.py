@@ -46,7 +46,14 @@ from eulen.chat.turn import TurnRunner
 from eulen.inference import context as assembly
 from eulen.knowledge.corpus import Embedded
 from tests.conftest import StubIdentityProvider, bearer, unreachable_broker
-from tests.eulen.chat.conftest import InlineQueue, answering, install, paused, summaries_of
+from tests.eulen.chat.conftest import (
+    InlineQueue,
+    answering,
+    install,
+    paused,
+    recorded,
+    summaries_of,
+)
 
 TOKEN = "edges-student"
 
@@ -116,7 +123,7 @@ async def _until_published(runtime: ChatRuntime, generation_id: uuid.UUID, text:
     together are written as one (`eulen/chat/turn.py`, `STREAM_BATCH_WINDOW`).
     """
     for _ in range(500):
-        events = await runtime.stream.replay(str(generation_id), after=None)
+        events = await recorded(runtime.stream, str(generation_id))
         if (
             "".join(str(event.data["text"]) for event in events if event.kind is EventKind.DELTA)
             == text

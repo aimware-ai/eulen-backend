@@ -31,6 +31,7 @@ from eulen.chat.attachment_references import ReferenceFormat
 from eulen.knowledge.models import CorpusDocumentReferences
 from eulen.workspace import bibliography
 from eulen.workspace.reference_manager.entries import canonical_type
+from eulen.workspace.reference_manager.file_import import bibtex_name
 
 BIBTEX_MEDIA_TYPE = "application/x-bibtex"
 RIS_MEDIA_TYPE = "application/x-research-info-systems"
@@ -73,8 +74,9 @@ def _citable(document_id: uuid.UUID, index: int, entry: dict[str, Any]) -> bibli
     return bibliography.Citable(
         key=bibliography.key_for(f"{index:04d}{document_id.hex}", title),
         title=title or "Untitled reference",
-        authors=tuple(str(author) for author in entry.get("authors") or ()),
-        year=int(year) if year.isdigit() else None,
+        # Grobid gives a name as the paper prints it, given names first, as BibTeX takes one.
+        authors=tuple(bibtex_name(str(author)) for author in entry.get("authors") or ()),
+        year=int(year) if year.isdecimal() else None,
         venue=str(entry.get("journal") or "").strip() or None,
         doi=str(entry.get("doi") or "").strip() or None,
         item_type=canonical_type("journalArticle" if entry.get("journal") else None).value,

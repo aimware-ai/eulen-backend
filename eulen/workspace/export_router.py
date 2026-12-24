@@ -21,9 +21,10 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, Request, status
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy import update
 
 from eulen.accounts import errors
-from eulen.accounts.dependencies import PrincipalDep, enforce_workload_limit
+from eulen.accounts.dependencies import Principal, PrincipalDep, enforce_workload_limit
 from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.workspace import exports
 from eulen.workspace.exports import ExportErrorReason
@@ -200,23 +201,35 @@ async def create_export(
     return await _response(request, export)
 
 
-@router.get("/exports/{export_id}", summary="Check an export's status")
-async def read_export(
-    request: Request, principal: PrincipalDep, export_id: uuid.UUID
-) -> ExportResponse:
+async def _settled(request: Request, principal: Principal, export_id: uuid.UUID) -> Export:
+    """The student's export as it stands. A `ready` one whose retention has run out, or whose file
+    is gone, is `expired` — and recorded as such — rather than handed a link to nothing.
+
+    The store is asked with no transaction open: one that is slow to answer holds no database
+    connection while it is waited for."""
     runtime = runtime_of(request)
+    now = datetime.now(UTC)
     async with runtime.database.session() as session:
         export = await session.get(Export, export_id)
         if export is None or export.user_id != principal.user_id:
             raise errors.not_found()
-        # A `ready` export whose retention has run out, or whose file is gone, is reported as
-        # `expired` — and recorded as such — rather than handed a link to nothing.
-        await exports.settle(export, runtime.storage, datetime.now(UTC))
-        # Flushed before the row is detached: an expunged instance's pending change is dropped,
-        # and this is the change that records the export as expired.
-        await session.flush()
-        session.expunge_all()
-    return await _response(request, export)
+    as_read = export.status_changed_at
+    if await exports.settle(export, runtime.storage, now):
+        async with runtime.database.session() as session:
+            # Only the row that was read: one asked for again meanwhile is a new file's.
+            await session.execute(
+                update(Export)
+                .where(Export.id == export_id, Export.status_changed_at == as_read)
+                .values(status=export.status, status_changed_at=now)
+            )
+    return export
+
+
+@router.get("/exports/{export_id}", summary="Check an export's status")
+async def read_export(
+    request: Request, principal: PrincipalDep, export_id: uuid.UUID
+) -> ExportResponse:
+    return await _response(request, await _settled(request, principal, export_id))
 
 
 @router.post(
@@ -233,19 +246,12 @@ async def regenerate_export(
     still downloadable returns it as it is. The subject is checked afresh: if it has been
     deleted, or is no longer the student's to export, this is a `404` and not a render.
     """
-    runtime = runtime_of(request)
-    now = datetime.now(UTC)
+    await _settled(request, principal, export_id)
     try:
-        async with runtime.database.session() as session:
-            export = await session.get(Export, export_id, with_for_update=True)
-            if export is None or export.user_id != principal.user_id:
-                raise errors.not_found()
-            await exports.settle(export, runtime.storage, now)
+        async with runtime_of(request).database.session() as session:
             export, reset = await exports.regenerate(
-                session, owner_id=principal.user_id, export_id=export_id, now=now
+                session, owner_id=principal.user_id, export_id=export_id, now=datetime.now(UTC)
             )
-            await session.flush()  # before detaching: an expunged row's pending reset is dropped
-            session.expunge_all()
     except exports.SubjectNotFoundError as error:
         raise errors.not_found() from error
     except exports.NotExportableError as error:

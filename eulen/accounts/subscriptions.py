@@ -56,12 +56,11 @@ logger = logging.getLogger(__name__)
 
 
 class Tier(StrEnum):
-    """§19.2's three plans.
+    """§19.2's four plans, the free one included.
 
     **Compare tiers with `rank`, never with `<` and `>`.** This is a
-    `StrEnum`, so the inherited comparison operators compare the *strings*. That
-    `idle < plus < pro` happens to match the ladder is an accident of three names, and a
-    fourth plan would silently break it. The operators are
+    `StrEnum`, so the inherited comparison operators compare the *strings*, and those
+    put `max` below `plus`. The operators are
     deliberately not overridden: overriding `__lt__` alone leaves `>` inherited and
     wrong, and a comparison that is correct in one direction is worse than one that is
     obviously absent in both.
@@ -623,10 +622,10 @@ async def transition(
     after the other under the same lock append two snapshots that describe what actually
     happened, rather than one snapshot of an interleaving.
 
-    **The period only moves forward.** Stripe delivers at least once and says nothing about
-    order, so an event for an older period can arrive after a newer one. The stored period
-    is a fact about the end of the paid term, which advances; an older event's end must not
-    walk the record back to it.
+    **The period is the one the call names, sooner or later than the one on file.** A yearly
+    plan changed to monthly ends sooner, and so does a plan bought while on a seat. Stripe
+    delivers in no particular order, so a webhook asks whether its event is the newest
+    before it comes here (`subscription_event_at`).
 
     **`clear_stripe_subscription` is the one exception to carrying identifiers forward**, and
     it is a caller's *assertion*, never a webhook's. A seat redemption moves an account onto
@@ -658,9 +657,7 @@ async def transition(
     if institution_seat_id is not None:
         subscription.institution_seat_id = institution_seat_id
     if current_period_end is not None:
-        stored_end = subscription.current_period_end
-        if stored_end is None or current_period_end > stored_end:
-            subscription.current_period_end = current_period_end
+        subscription.current_period_end = current_period_end
     if ends_at_period_end is not None:
         subscription.ends_at_period_end = ends_at_period_end
     if status not in PAYING_STATUSES:

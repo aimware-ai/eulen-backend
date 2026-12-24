@@ -40,9 +40,10 @@ superseding — the system's operation, with the audit trail it keeps (§11.3) �
 **The student's own facts are never retired** (§32.77's line, held here by code, not by the
 prompt): a fact they wrote, or a fact Eulen learned and they corrected (`service.evictable`), is
 shown so the reviewer can see what it duplicates, and may be the fact that stays, but an answer
-naming one as retired is not carried out. Neither is any entry about a fact that changed while the
-reviewer read it, or one whose kept fact has gone: the rows are the authority, and the answer is a
-proposal about them, as the judge's is (`lifecycle._as_shown`).
+naming one as retired is not carried out. Neither is any entry whose fact, or whose kept fact,
+changed while the reviewer read it, nor a duplicate whose kept fact reaches fewer answers
+(`_covers`): the rows are the authority, and the answer is a proposal about them, as the judge's is
+(`lifecycle._as_shown`).
 
 **Rare by construction.** Each fact records when a review last read it (`UserMemory.reviewed_at`),
 and a review is due only when enough are unread or the last reading is old (`due`), and only where
@@ -245,7 +246,8 @@ async def apply(
     judge's own writes and the student's panel cannot interleave with it: the fact retired must
     be one the reviewer was shown, still active, still reading as it was shown, and still the
     system's to give up (`service.evictable`); the fact that stays, where there is one, must be
-    one it was shown and still active. Anything else is skipped and logged, never forced.
+    one it was shown, still active and still reading as it was shown, and in a duplicate's place it
+    must reach as far (`_covers`). Anything else is skipped and logged, never forced.
 
     Then every shown fact still active and still worded as it was read is marked read at `at` —
     those retired are superseded and need no mark, and one rewritten meanwhile is unread again
@@ -273,8 +275,15 @@ async def apply(
             continue
         if entry.kept_id is not None:
             keeper = await service.locked(session, user_id, entry.kept_id)
-            if keeper is None or keeper.status is not MemoryStatus.ACTIVE:
-                logger.info("Memory review's kept fact is gone; skipped")
+            if (
+                keeper is None
+                or keeper.status is not MemoryStatus.ACTIVE
+                or keeper.content != by_id[entry.kept_id].content
+            ):
+                logger.info("Memory review's kept fact is not there as read; skipped")
+                continue
+            if entry.reason is RetireReason.DUPLICATE and not _covers(keeper, target):
+                logger.info("Memory review's kept fact reaches fewer answers; skipped")
                 continue
         retired.append(await service.supersede(session, target))
     gone = {fact.id for fact in retired}
@@ -285,6 +294,21 @@ async def apply(
         at=at,
     )
     return tuple(retired)
+
+
+def _covers(kept: UserMemory, retired: UserMemory) -> bool:
+    """Whether `kept` reaches every answer `retired` does, so that nothing is lost with it.
+
+    The reviewer reads words alone. Two facts may say the same while one is standing (§11.5),
+    while one is tied to the student's present university or major and will not apply after a move
+    (§11.7), or while one is withheld from every turn (`service.applicable`).
+    """
+    return (
+        (service.applicable(kept) or not service.applicable(retired))
+        and (kept.standing or not retired.standing)
+        and kept.university_id in (None, retired.university_id)
+        and kept.major_id in (None, retired.major_id)
+    )
 
 
 __all__ = [

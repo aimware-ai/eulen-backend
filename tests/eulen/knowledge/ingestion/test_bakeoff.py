@@ -17,10 +17,12 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from eulen.knowledge.geometry import Rect
+from eulen.knowledge.ingestion import bakeoff
 from eulen.knowledge.ingestion.bakeoff import (
     ACTIVITY,
     DEFAULT_GROUNDING_LIMIT,
@@ -549,6 +551,59 @@ def test_a_reference_engine_turns_geometry_into_a_measurement(assets: Path) -> N
     assert report.as_json()["engines"][0]["grounding"]["well_grounded"] == pytest.approx(1.0)
 
 
+@pytest.mark.parametrize("source", ["photo.jpg", "book.pdf"])
+def test_a_rectangle_is_read_back_from_the_page_the_engine_saw(assets: Path, source: str) -> None:
+    """A phone photo is stored on its side and turned as it is read, and a PDF has no pixels until
+    it is rendered: a crop out of the file itself is a crop of some other page."""
+    from PIL import Image
+
+    class Looking(BoxedEngine):
+        def recognise(
+            self, images: Sequence[PageImage], *, language: str | None = None
+        ) -> ParsedDocument:
+            looked_at.setdefault(self.name, []).append((images[0].width, images[0].height))
+            return super().recognise(images, language=language)
+
+    looked_at: dict[str, list[tuple[int, int]]] = {}
+    path = assets / source
+    if path.suffix == ".pdf":
+        path.write_bytes(born_digital_pdf([TRUTH]))
+    else:
+        turned = Image.Exif()
+        turned[0x0112] = 6
+        Image.new("RGB", (120, 60), (255, 255, 255)).save(path, exif=turned)
+
+    report = run([Looking("engine", TRUTH)], _perfect_set(path), reference=Looking("verifier", ""))
+
+    assert looked_at["verifier"] == looked_at["engine"]
+    assert all(width < height for width, height in looked_at["engine"])
+    assert report.engines[0].failures == 0
+
+
+def test_an_engines_seconds_are_its_own_and_not_its_verifiers(
+    assets: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The figure a local engine's cost is worked out from, whoever checks its rectangles."""
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(bakeoff, "time", SimpleNamespace(monotonic=lambda: clock.now))
+
+    class Taking(BoxedEngine):
+        def recognise(
+            self, images: Sequence[PageImage], *, language: str | None = None
+        ) -> ParsedDocument:
+            clock.now += 2.0 if self.name == "engine" else 50.0
+            return super().recognise(images, language=language)
+
+    image = assets / "page.png"
+    image.write_bytes(png())
+
+    report = run(
+        [Taking("engine", TRUTH)], _perfect_set(image), reference=Taking("verifier", TRUTH)
+    )
+
+    assert report.engines[0].seconds_per_page == 2.0
+
+
 def test_an_engine_never_verifies_its_own_rectangles(assets: Path) -> None:
     """An engine confirming its own boxes measures its consistency, not their correctness.
 
@@ -787,13 +842,32 @@ def test_a_resumed_run_keeps_its_scored_cases_and_rescores_only_the_failed_one(
     repaired = run([second], case_set, checkpoint=checkpoint)
     assert second.calls == len(case_set.cases)
     assert repaired.engines[0].cost_usd == pytest.approx(0.04)
+    assert repaired.engines[0].pages_read == repaired.engines[0].pages == len(case_set.cases)
 
     # A third run has nothing left to do: every case is kept, at what it cost.
     third = _PricedEngine("hosted", TRUTH)
     resumed = run([third], case_set, checkpoint=checkpoint)
     assert third.calls == 0
+    assert (resumed.engines[0].pages, resumed.engines[0].pages_read) == (len(case_set.cases), 0)
     assert resumed.engines[0].scores == repaired.engines[0].scores
     assert resumed.engines[0].cost_usd == pytest.approx(0.04)
+    assert resumed.engines[0].seconds == repaired.engines[0].seconds
+
+
+def test_a_line_cut_off_half_way_is_the_one_case_a_resumed_run_scores_again(
+    image: Path, tmp_path: Path
+) -> None:
+    checkpoint = tmp_path / "checkpoint.jsonl"
+    case_set = _perfect_set(image)
+    run([_PricedEngine("hosted", TRUTH)], case_set, checkpoint=checkpoint)
+    checkpoint.write_text(checkpoint.read_text(encoding="utf-8")[:-20], encoding="utf-8")
+
+    second = _PricedEngine("hosted", TRUTH)
+    run([second], case_set, checkpoint=checkpoint)
+    third = _PricedEngine("hosted", TRUTH)
+    run([third], case_set, checkpoint=checkpoint)
+
+    assert (second.calls, third.calls) == (1, 0)
 
 
 def test_a_checkpoint_from_another_case_set_is_not_reused(image: Path, tmp_path: Path) -> None:

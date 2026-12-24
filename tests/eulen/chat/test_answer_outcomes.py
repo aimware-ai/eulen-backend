@@ -17,17 +17,19 @@ decides — a `length` stop, kept and charged by the founder's 2026-10-17 decisi
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import httpx
 import httpx2
+import pytest
 from fastapi import FastAPI, status
 from sqlalchemy import select
 
 from eulen.accounts.metering import CreditLedgerEntry, LedgerStatus
 from eulen.chat.models import Generation, GenerationStatus, MessageRole
 from eulen.chat.models import Message as MessageRow
+from eulen.chat.streaming import Event, EventKind, GenerationStream
 from tests.conftest import bearer
 from tests.eulen.chat.conftest import frames, install
 from tests.eulen.inference.conftest import (
@@ -128,6 +130,38 @@ async def test_an_answer_that_carried_nothing_fails_rather_than_completing_empty
     assert code == "empty_response"
     assert answer == ""  # nothing to read, so nothing is stored as an answer
     assert ledger == [LedgerStatus.RELEASED]  # and nothing was charged
+
+
+async def test_an_answer_redis_could_not_show_is_kept_whole_and_charged(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stream is how an answer is watched and its message is the answer (§4.4). A Redis that
+    dropped one piece of it used to end the turn as the provider's failure, free, with the answer
+    thrown away."""
+    publish_many = GenerationStream.publish_many
+
+    async def dropped(
+        self: GenerationStream, generation_id: str, events: Sequence[Event]
+    ) -> list[Event]:
+        if any(event.kind is EventKind.DELTA for event in events):
+            raise ConnectionError("Redis is not answering")
+        return await publish_many(self, generation_id, events)
+
+    monkeypatch.setattr(GenerationStream, "publish_many", dropped)
+    identity.issue(TOKEN, email="unshown-answer@example.edu.jo")
+    runtime = install(api_app, stopping("The spindle ", "pulls them apart.", finish_reason="stop"))
+    thread_id = await _thread(api, TOKEN)
+
+    events = await _answered(api, TOKEN, thread_id)
+
+    kinds = [kind for kind, _ in events]
+    assert "delta" not in kinds
+    assert kinds[-1] == "done"  # so whoever watched goes to the message
+
+    generation, code, answer, ledger = await _stored(runtime)
+    assert (generation, code) == (GenerationStatus.COMPLETE, None)
+    assert answer == "The spindle pulls them apart."
+    assert ledger == [LedgerStatus.SETTLED]
 
 
 async def test_an_answer_of_whitespace_alone_is_nothing_to_read(

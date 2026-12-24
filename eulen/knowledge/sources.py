@@ -405,7 +405,8 @@ class SourceRequest:
 
     about: str | None = None
     """The course a turn is about, by every name it has: added to whatever is asked, never asked
-    alone. A bare course name in place of the question finds pages about the course's title."""
+    alone, and left out of what a match is weighed by (`library._question`). A bare course name in
+    place of the question finds pages about the course's title."""
 
     place: str | None = None
     """The university a message asks about, by name (`inference.campus`), for the web rung alone:

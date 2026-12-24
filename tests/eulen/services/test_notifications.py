@@ -864,11 +864,12 @@ async def test_marking_read_through_is_idempotent_and_never_un_reads(
     assert point.read_at == first
 
 
-async def test_marking_read_through_touches_only_the_callers_in_app_rows(
+async def test_marking_read_through_touches_only_the_rows_the_caller_was_shown(
     session: AsyncSession,
 ) -> None:
     """A point that is another student's row, or one recorded only for email, is not found;
-    and a valid point never reaches another student's rows or an email-only row."""
+    and a valid point never reaches another student's rows, an email-only row or one the
+    caller's plan hides, which is back unread with the plan (§32.142)."""
     user = await account(session)
     stranger = await account(session)
     theirs = Notification(
@@ -881,10 +882,16 @@ async def test_marking_read_through_touches_only_the_callers_in_app_rows(
         created_at=_at(0),
         in_app=False,
     )
+    milestone = Notification(
+        user_id=user.id,
+        category=NotificationCategory.STREAK_MILESTONE,
+        payload={},
+        created_at=_at(0),
+    )
     point = Notification(
         user_id=user.id, category=NotificationCategory.BILLING, payload={}, created_at=_at(1)
     )
-    session.add_all([theirs, email_only, point])
+    session.add_all([theirs, email_only, milestone, point])
     await session.flush()
     at = datetime.now(UTC)
 
@@ -892,13 +899,16 @@ async def test_marking_read_through_touches_only_the_callers_in_app_rows(
     assert await notifications.mark_read_through(session, user.id, email_only.id, at=at) is None
     assert await notifications.mark_read_through(session, user.id, uuid.uuid4(), at=at) is None
     assert await notifications.mark_read_through(
-        session, user.id, point.id, at=at
+        session,
+        user.id,
+        point.id,
+        at=at,
+        hidden=frozenset({NotificationCategory.STREAK_MILESTONE}),
     ) == notifications.ReadThrough(remaining=0, read_at=at)
-    await session.refresh(theirs)
-    await session.refresh(email_only)
+    for unshown in (theirs, email_only, milestone):
+        await session.refresh(unshown)
 
-    assert theirs.read_at is None
-    assert email_only.read_at is None
+    assert [row.read_at for row in (theirs, email_only, milestone)] == [None, None, None]
 
 
 # ------------------------------------------------------------------- the SSE event ---

@@ -28,6 +28,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
+from itertools import accumulate
 from typing import Any, Final, Literal
 
 from pydantic import BaseModel
@@ -116,10 +117,10 @@ async def _gate(
     checks are synchronous CPU work over up to the whole bound, and a large edit must never
     hold the event loop every other request shares.
 
-    `carried_from` is the stored content an edit starts from, or the revision a revert restores:
-    a spreadsheet's tabs that are byte-for-byte ones it holds are carried over without meeting
-    write rules they predate (`writer_content.check_sheet`); the ones that change meet all of
-    them.
+    `carried_from` is the stored content an edit starts from or a copy is made of, or the
+    revision a revert restores: a spreadsheet's tabs that are byte-for-byte ones it holds are
+    carried over without meeting write rules they predate (`writer_content.check_sheet`); the
+    ones that change meet all of them.
     """
     unchanged = (
         writer_content.unchanged_tabs(carried_from)
@@ -337,6 +338,7 @@ async def create_document(
         content,
         diagram_max_characters=diagram_max_characters,
         max_content_bytes=max_content_bytes,
+        carried_from=None if copied_from is None else content,
     )
     stored = _stored(parsed, max_content_bytes)
     document = Document(
@@ -536,7 +538,7 @@ async def update_document(
             carried_from=document.content,
         )
         stored = _stored(parsed, max_content_bytes)
-        if stored != document.content:
+        if writer_content.differs(document.content, stored):
             await _check_references(session, owner_user_id, parsed, before=document.content)
             document.content = stored
             document.version += 1
@@ -842,16 +844,40 @@ async def diff(
     document = await get_document(session, owner_user_id, document_id)
     target = await _revision_of(session, document.id, revision_id)
     other = await _revision_of(session, document.id, against_id)
-    before = writer_content.plain_text_of(document.kind, other.content)
-    after = writer_content.plain_text_of(document.kind, target.content)
-    return "".join(
-        difflib.unified_diff(
-            before.splitlines(keepends=True),
-            after.splitlines(keepends=True),
-            fromfile=str(against_id),
-            tofile=str(revision_id),
-        )
+    return await asyncio.to_thread(_unified, document.kind, other, target)
+
+
+MAX_LINES_WEIGHED: Final = 4_000_000
+"""The most lines and pairs of equal lines a diff may weigh, about a second of work. An ordinary
+edit weighs a few times its document; lines that repeat, or change every other one, multiply."""
+
+
+class _WeighedMatcher(difflib.SequenceMatcher[str]):
+    """A line matcher that refuses once it has weighed `MAX_LINES_WEIGHED`."""
+
+    def __init__(self, old: list[str], new: list[str]) -> None:
+        super().__init__(None, old, new)
+        places = self.b2j  # type: ignore[attr-defined]
+        self._weight = [0, *accumulate(1 + len(places.get(line, ())) for line in old)]
+        self._weighed = 0
+
+    def find_longest_match(
+        self, alo: int = 0, ahi: int | None = None, blo: int = 0, bhi: int | None = None
+    ) -> difflib.Match:
+        self._weighed += self._weight[-1 if ahi is None else ahi] - self._weight[alo]
+        if self._weighed > MAX_LINES_WEIGHED:
+            raise writer_content.ContentTooLargeError("the revisions are too long to compare")
+        return super().find_longest_match(alo, ahi, blo, bhi)
+
+
+def _unified(kind: EditorKind, before: DocumentRevision, after: DocumentRevision) -> str:
+    """`diff`'s text. CPU work over both revisions: call it off the event loop."""
+    old, new = (
+        writer_content.plain_text_of(kind, revision.content).splitlines()
+        for revision in (before, after)
     )
+    _WeighedMatcher(old, new).get_matching_blocks()
+    return "\n".join(difflib.unified_diff(old, new, str(before.id), str(after.id), lineterm=""))
 
 
 async def revert_to(

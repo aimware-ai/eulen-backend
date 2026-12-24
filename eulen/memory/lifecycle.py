@@ -30,9 +30,11 @@ nothing to the prompt:** the application, not the model, decides what happens at
 **KV cache effect:** positive, and that is the point of the shape. §9.4's rule is that
 auxiliary calls **append, never prepend** — this replays the turn's unchanged system prompt and
 history, the prefix the turn's router call sent and the provider persisted, and adds one
-trailing message, so the shared prefix in front of it is read from the cache. Prepending, or
-introducing a distinct system prompt for the judge, would invalidate the cache before the
-shared content on every turn that produced a memory.
+trailing message, so the shared prefix in front of it is read from the cache. That prefix ends
+at the first message the turn sent otherwise: one marked with its author in a shared thread, one
+carrying a file, or a compaction summary standing for the oldest. Prepending, or introducing a
+distinct system prompt for the judge, would invalidate the cache before the shared content on
+every turn that produced a memory.
 
 ---
 
@@ -77,6 +79,7 @@ from typing import Final
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts.ledger import lock_account
 from eulen.accounts.models import Role
 from eulen.memory import service
 from eulen.memory.models import (
@@ -465,8 +468,20 @@ async def apply_all(
     In one transaction, the caller's: a fact is learned from a message whole or not at all, and
     the memory events of every operation are kept or discarded together.
 
+    **The student's lock is taken before any fact's**, as `service.make_room` and the store's
+    review take it. An answer may revise one fact and add another, which needs both; holding the
+    fact first, it would wait for a review that is waiting for that fact.
+
     Never empty: an answer with nothing to do is one NOOP, which is what the caller logs.
     """
+    operations = [
+        judgement
+        for judgement in judgements.operations
+        if judgement.action is not MemoryAction.NOOP
+    ]
+    if not operations:
+        return (Outcome(action=MemoryAction.NOOP),)
+    await lock_account(session, user_id)
     outcomes = [
         await apply(
             session,
@@ -476,10 +491,9 @@ async def apply_all(
             existing=existing,
             context=context,
         )
-        for judgement in judgements.operations
-        if judgement.action is not MemoryAction.NOOP
+        for judgement in operations
     ]
-    return tuple(outcomes) if outcomes else (Outcome(action=MemoryAction.NOOP),)
+    return tuple(outcomes)
 
 
 def summary(outcomes: Sequence[Outcome]) -> str:

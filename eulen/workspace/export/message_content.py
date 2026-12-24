@@ -21,15 +21,16 @@ size failed permanently, because the same text produces the same refusal.
 
 **A citation becomes structure, and only a verified one.** The text carries §10.12's
 `"quote" [n]` markers; each is lifted into a run carrying its `Citation`, so the renderers
-number it and list its source the same way a Writer document's citations are listed. A
-marker is matched to the message's stored, verified citations by the words it quotes,
-compared the way verification compared them (`knowledge.text.comparable`) so a quotation
-the answer wrapped across a line still matches. Each stored row is handed to exactly one
-marker, in the order the answer stated them: two markers quoting one passage can name two
-different chunks — two ingested copies of a paper carry the same sentence — and keying by
-the quote alone gave both markers the same source. A marker with no verified row left is
-dropped rather than printed — the quoted words stay, the claim of a source goes — which is
-§10.12's own degradation (`citations.strip`) applied to the export.
+number it and list its source the same way a Writer document's citations are listed. The
+markers are read by the parser verification used (`citations.markers`), so a run of numbers,
+`[2]–[4]`, is one marker naming several sources, and a bracket in code is the code's. Each is
+matched to the message's stored, verified citations by the words it quotes, compared the way
+verification compared them (`knowledge.text.comparable`) so a quotation the answer wrapped
+across a line still matches, and by its number: two ingested copies of a paper carry the same
+sentence, so the same words under two numbers are two sources. A marker with no verified row
+left is dropped rather than printed — the quoted words stay, the claim of a source goes —
+which is §10.12's own degradation (`citations.strip_all`) applied to the export, and so is one
+in a heading, which has nowhere to carry a source.
 
 **A reference list's labels take the export's numbers.** An answer may end with its own
 numbered list — `[4] A. Author, "Title," …` — whose labels are the answer's passage numbers
@@ -59,17 +60,22 @@ from __future__ import annotations
 
 import re
 import uuid
+from bisect import bisect_right
+from collections import deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import accumulate
 from typing import Any, Final, Literal
 
 from markdown_it import MarkdownIt
+from markdown_it.rules_block import StateBlock
 from markdown_it.rules_inline import StateInline
 from markdown_it.token import Token
 from mdit_py_plugins.dollarmath.index import math_block_dollar, math_inline_dollar
 
 from eulen.knowledge import text as text_tools
-from eulen.knowledge.citations import CITATION_PATTERN, REFERENCE_LABEL, extract
+from eulen.knowledge.citations import REFERENCE_LABEL, extract, markers
+from eulen.knowledge.citations import Citation as AnswerCitation
 from eulen.services import diagrams
 from eulen.workspace.writer_content import (
     DIAGRAM_SPEC_CHARACTERS,
@@ -113,11 +119,20 @@ def _inline_formula(state: StateInline, silent: bool) -> bool:
     return state.src.startswith("$$", state.pos) and _dollar_math(state, silent)
 
 
+_dollar_block: Final = math_block_dollar(allow_labels=False)
+
+
+def _block_formula(state: StateBlock, start: int, end: int, silent: bool) -> bool:
+    """`$$…$$` on its own. A line that starts in one formula and ends in another is a sentence."""
+    line = state.src[state.bMarks[start] : state.eMarks[start]]
+    return line.count("$$") <= 2 and _dollar_block(state, start, end, silent)
+
+
 def _parser() -> MarkdownIt:
     """CommonMark, with the tables and formulas an answer is written with."""
     parser = MarkdownIt("commonmark").enable("table")
     parser.inline.ruler.before("escape", "math_inline", _inline_formula)
-    parser.block.ruler.before("fence", "math_block", math_block_dollar(allow_labels=False))
+    parser.block.ruler.before("fence", "math_block", _block_formula)
     return parser
 
 
@@ -126,13 +141,16 @@ _PARSER: Final = _parser()
 _WITHIN: Final = r"(?:(?!\n[ \t]*\n)[\s\S])+?"
 """Anything up to the end of the paragraph, which no formula or inline code crosses."""
 
+_FORMULA: Final = r"(?:(?!\n[ \t]*\n|(?<!\\)\\[(\[])[\s\S])+?"
+"""The same, up to where another bracketed formula opens."""
+
 _DELIMITED: Final = re.compile(
     r"^ {0,3}(?P<fence>`{3,}|~{3,})[\s\S]*?(?:^ {0,3}(?P=fence)[`~]*[ \t]*$|\Z)"
     rf"|(?<!`)(?P<ticks>`+)(?!`){_WITHIN}(?<!`)(?P=ticks)(?!`)"
     rf"|\$\${_WITHIN}\$\$"
     r"|\\\\"
-    rf"|\\\((?P<inline>{_WITHIN})\\\)"
-    rf"|\\\[(?P<display>{_WITHIN})\\\]",
+    rf"|\\\((?P<inline>{_FORMULA})\\\)"
+    rf"|\\\[(?P<display>{_FORMULA})\\\]",
     re.MULTILINE,
 )
 """Code, `$$` formulas and an escaped backslash, each read past, and then the two bracketed
@@ -165,19 +183,20 @@ class StoredCitation:
 
 @dataclass(slots=True)
 class _Verified:
-    """The message's verified citations, each available to exactly one marker.
+    """The message's verified citations, each source of a quotation available to one number.
 
     Grouped by the comparable form of the quote — the form verification itself compared
     (`knowledge.text.comparable`, NFC and collapsed whitespace), so a quotation the answer
     wrapped over a line break still matches the row that checked out. Within a group the
-    rows are handed out in the order they were supplied — the message's own citation order,
-    as `chat.service` reads it — so the first marker quoting a passage gets the first row
-    for it. Two rows with the same quote are told apart only by that order, which is why
-    the caller reads them in one.
+    sources are handed out in the order they were supplied — the message's own citation order,
+    as `chat.service` reads it — so the first number beside a quotation gets the first source
+    stored for it. Two sources of one quote are told apart only by that order, which is why
+    the caller reads them in one. A quotation repeated under the same number names the same
+    source again, whether its writer stored the repeat or not (`chat.service.citation_markers`).
     """
 
     _available: dict[str, list[StoredCitation]] = field(default_factory=dict)
-    _taken: dict[str, int] = field(default_factory=dict)
+    _taken: dict[tuple[str, int], StoredCitation | None] = field(default_factory=dict)
 
     labels: frozenset[int] = frozenset()
     """The answer's passage numbers a quotation carries: the reference labels the export
@@ -194,21 +213,22 @@ class _Verified:
     def of(cls, citations: Sequence[StoredCitation], text: str = "") -> _Verified:
         available: dict[str, list[StoredCitation]] = {}
         for citation in citations:
-            available.setdefault(text_tools.comparable(citation.quote), []).append(citation)
+            rows = available.setdefault(text_tools.comparable(citation.quote), [])
+            if all(row.chunk_id != citation.chunk_id for row in rows):
+                rows.append(citation)
         labels = frozenset(found.index for found in extract(text)) if citations else frozenset()
         return cls(_available=available, labels=labels)
 
-    def take(self, quote: str) -> StoredCitation | None:
-        """The next stored citation quoting `quote`, or `None` where none is left."""
-        key = text_tools.comparable(quote)
-        rows = self._available.get(key)
-        if not rows:
-            return None
-        position = self._taken.get(key, 0)
-        if position >= len(rows):
-            return None
-        self._taken[key] = position + 1
-        return rows[position]
+    def take(self, citation: AnswerCitation) -> StoredCitation | None:
+        """The stored citation `citation` was verified as, or `None` where none is left."""
+        quote = text_tools.comparable(citation.quote)
+        key = (quote, citation.index)
+        if key not in self._taken:
+            rows = self._available.get(quote)
+            self._taken[key] = found = rows.pop(0) if rows else None
+            if found is not None:
+                self.passages.setdefault(citation.index, found.chunk_id)
+        return self._taken[key]
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,21 +251,31 @@ def document_from(text: str, citations: Sequence[StoredCitation]) -> DocContent:
     """`text`'s structure as blocks, its verified citations as citation runs."""
     text = _one_delimiter(text)
     verified = _Verified.of(citations, text)
-    lines = diagrams.markdown_lines(text)
+    _, blocks = _blocks(_PARSER.parse(text), 0, verified, diagrams.markdown_lines(text))
+    if verified.relabelled:
+        # Numbered from the document as it will be bounded, because that is what the renderer
+        # numbers; written before the bounding that is kept, so no label is cut by its splitting.
+        blocks = _relabelled(blocks, _label_numbers(_bounded(blocks), verified.passages))
+    return DocContent(blocks=tuple(_bounded(blocks)))
+
+
+def _blocks(
+    tokens: list[Token], index: int, verified: _Verified, lines: Sequence[str]
+) -> tuple[int, list[Block]]:
+    """The blocks from `index` to the end of the list item it stands in, or of the text."""
     blocks: list[Block] = []
-    tokens = _PARSER.parse(text)
-    index = 0
-    while index < len(tokens):
+    while index < len(tokens) and tokens[index].type != "list_item_close":
         token = tokens[index]
         if token.type == "heading_open":
             level = min(int(token.tag[1:]), 3)
-            heading = _plain(tokens[index + 1])
+            runs = _runs(tokens[index + 1], verified)
+            heading = "".join(f"$${run.text}$$" if run.math else run.text for run in runs).strip()
             if len(heading) <= MAX_HEADING_TEXT:
                 blocks.append(HeadingBlock(level=level, text=heading))
             else:
                 # Not a heading any more, but every word of it — and a report is not failed
                 # over the length of one of its own titles.
-                blocks.extend(_paragraphs(_plain_runs(heading)))
+                blocks.extend(_paragraphs(runs))
             index += 3
         elif token.type == "paragraph_open":
             runs = _runs(tokens[index + 1], verified)
@@ -254,86 +284,56 @@ def document_from(text: str, citations: Sequence[StoredCitation]) -> DocContent:
             else:
                 blocks.extend(_paragraphs(runs))
             index += 3
-        elif token.type in ("bullet_list_open", "ordered_list_open"):
-            kind: Literal["bullet_list", "numbered_list"] = (
-                "bullet_list" if token.type == "bullet_list_open" else "numbered_list"
-            )
-            declared = token.attrGet("start") if kind == "numbered_list" else None
-            # `markdown-it` omits the attribute for a list beginning at 1, and `0.` is a
-            # real start that is falsy — so absence is `None` and nothing else.
-            first = int(declared) if declared is not None else 1
-            index, items, nested = _list_items(tokens, index, verified, lines)
-            blocks.extend(_lists(kind, items, start=first))
-            blocks.extend(nested)
+        elif token.type in _LISTS:
+            index, listed = _list(tokens, index, verified, lines)
+            blocks.extend(listed)
         elif token.type == "table_open":
             index, table = _table(tokens, index, verified)
             blocks.extend(table)
-        elif token.type in _WHOLE:
-            blocks.extend(_whole_blocks(token, lines))
-            index += 1
         else:
+            if token.type in _WHOLE:
+                blocks.extend(_whole_blocks(token, lines))
             index += 1
-    if verified.relabelled:
-        # Numbered from the document as it will be bounded, because that is what the renderer
-        # numbers; written before the bounding that is kept, so no label is cut by its splitting.
-        blocks = _relabelled(blocks, _label_numbers(_bounded(blocks), verified.passages))
-    return DocContent(blocks=tuple(_bounded(blocks)))
+    return index, blocks
 
 
-def _list_items(
-    tokens: list[Token], start: int, verified: _Verified, lines: Sequence[str]
-) -> tuple[int, tuple[tuple[Run, ...], ...], list[Block]]:
-    """Every item of the list opening at `start`, nested lists flattened into it.
+def _list(
+    tokens: list[Token], index: int, verified: _Verified, lines: Sequence[str]
+) -> tuple[int, list[Block]]:
+    """The list opening at `index`, and the index after it.
 
-    Flattened because `ListBlock` is one level deep; a nested item keeps its own text and
-    position rather than being lost, which is what matters in a handed-in report. An item
-    written as several paragraphs — a blank line between them — stays *one* item, its
-    paragraphs joined by the line break that separated them, rather than becoming bullets
-    the report never wrote.
-
-    **A fenced block, a table or a formula of its own inside an item is not an item.** It
-    carries no text a bullet could hold — a diagram's specification is not a sentence — so it is
-    returned as its own block to follow the list instead of being dropped with the token.
+    `ListBlock` is one level deep and holds words alone. So what follows an item's words inside
+    it — a list of its own, a table, a diagram — ends the list there and keeps its place, and the
+    list goes on after it from the number it had reached. An item written as several paragraphs —
+    a blank line between them — stays *one* item, its paragraphs joined by the line break that
+    separated them, rather than becoming bullets the report never wrote.
     """
-    depth = 0
+    kind = _LISTS[tokens[index].type]
+    # `markdown-it` omits the attribute for a list beginning at 1, and `0.` is a real start that
+    # is falsy — so absence is `None` and nothing else.
+    declared = tokens[index].attrGet("start")
+    number = int(declared) if declared is not None else 1
+    blocks: list[Block] = []
     items: list[tuple[Run, ...]] = []
-    inside: list[Block] = []
-    current: list[Run] = []
-    index = start
-
-    def flush() -> None:
-        if current:
-            items.append(tuple(current))
-            current.clear()
-
-    while index < len(tokens):
-        token = tokens[index]
-        if token.type in ("bullet_list_open", "ordered_list_open"):
-            depth += 1
-            flush()
-        elif token.type in ("bullet_list_close", "ordered_list_close"):
-            depth -= 1
-            if depth == 0:
-                flush()
-                return index + 1, tuple(items), inside
-            flush()
-        elif token.type in ("list_item_open", "list_item_close"):
-            flush()
-        elif token.type == "inline":
-            runs = _runs(token, verified)
-            if runs:
-                if current:
-                    current.append(Run(text="\n"))
-                current.extend(runs)
-        elif token.type == "table_open":
-            index, table = _table(tokens, index, verified)
-            inside.extend(table)
-            continue
-        elif token.type in _WHOLE:
-            inside.extend(_whole_blocks(token, lines))
+    index += 1
+    while tokens[index].type == "list_item_open":
+        words: list[Run] = []
+        while tokens[index].type not in _AFTER_WORDS:
+            if tokens[index].type == "inline" and (runs := _runs(tokens[index], verified)):
+                words += [Run(text="\n"), *runs] if words else runs
+            index += 1
+        index, inside = _blocks(tokens, index, verified, lines)
+        if not words and inside and isinstance(inside[0], MathBlock):
+            # An item that opens with a formula is that formula, beside its number.
+            words.append(Run(text=inside[0].tex, math=True))
+            del inside[0]
+        items.append(tuple(words))
+        if inside:
+            blocks += [*_lists(kind, items, start=number), *inside]
+            number += len(items)
+            items = []
         index += 1
-    flush()
-    return index, tuple(items), inside
+    return index + 1, [*blocks, *_lists(kind, items, start=number)]
 
 
 def editable(content: DocContent, *, diagram_max_characters: int) -> dict[str, Any]:
@@ -389,6 +389,15 @@ def _cell(runs: tuple[Run, ...]) -> tuple[Run, ...]:
 _WHOLE: Final = frozenset({"fence", "code_block", "html_block", "math_block"})
 """The tokens that are a whole block on their own."""
 
+_LISTS: Final[Mapping[str, Literal["bullet_list", "numbered_list"]]] = {
+    "bullet_list_open": "bullet_list",
+    "ordered_list_open": "numbered_list",
+}
+"""The tokens that open a list, and the block each becomes."""
+
+_AFTER_WORDS: Final = frozenset({*_WHOLE, *_LISTS, "table_open", "list_item_close"})
+"""The tokens that end a list item's own words."""
+
 
 def _whole_blocks(token: Token, lines: Sequence[str]) -> list[Block]:
     """A block written whole: a formula, a diagram, or code. Raw HTML is its text."""
@@ -423,13 +432,6 @@ def _code(text: str, language: str) -> list[Block]:
         blocks.append(CodeBlock(language=language or None, text=text[:end].removesuffix("\n")))
         text = text[end:]
     return blocks
-
-
-def _plain(inline: Token) -> str:
-    """An inline token's text without its formatting — a heading's own words."""
-    return "".join(
-        f"$${piece.text}$$" if piece.math else piece.text for piece in _inline_pieces(inline)
-    ).strip()
 
 
 def _inline_pieces(inline: Token) -> list[_Piece]:
@@ -507,36 +509,38 @@ def _attribute(token: Token, name: str) -> str | None:
 def _runs(inline: Token, verified: _Verified) -> tuple[Run, ...]:
     """An inline token's text as runs: emphasis and links kept, citation markers lifted."""
     pieces = _inline_pieces(inline)
-    joined = "".join(piece.text for piece in pieces)
-    labels = _labels(pieces, verified.labels)
+    ends = list(accumulate(len(piece.text) for piece in pieces))
+    prose = _prose(pieces)
+    labels = deque(_labels(prose, verified.labels))
     runs: list[Run] = []
-    for start, end, stored in _cited_spans(joined, verified, _breaks(pieces)):
+    for start, end, stored in _cited_spans(prose, verified):
         opening = len(runs)
         cursor = start
-        for label_start, label_end, number in labels:
-            if label_start < cursor or label_end > end:
+        while labels and labels[0][1] <= end:
+            label_start, label_end, number = labels.popleft()
+            if label_start < cursor:
                 continue
-            runs.extend(_runs_between(pieces, cursor, label_start))
-            written = _runs_between(pieces, label_start, label_end)[0]
+            runs.extend(_runs_between(pieces, ends, cursor, label_start))
+            written = _runs_between(pieces, ends, label_start, label_end)[0]
             runs.append(written.model_copy(update={"text": _LABEL_SLOT.format(number)}))
             verified.relabelled = True
             cursor = label_end
-        runs.extend(_runs_between(pieces, cursor, end))
-        citation = _citation(stored) if stored is not None else None
-        if citation is not None and len(runs) > opening:
-            runs[-1] = runs[-1].model_copy(update={"citation": citation})
+        runs.extend(_runs_between(pieces, ends, cursor, end))
+        citations = [citation for row in stored if (citation := _citation(row)) is not None]
+        if citations and len(runs) > opening:
+            runs[-1] = runs[-1].model_copy(update={"citation": citations[0]})
+            # A run cites one source, so the others a marker names follow it with no words.
+            runs.extend(Run(text="", citation=citation) for citation in citations[1:])
     return tuple(_merged(runs))
 
 
-def _breaks(pieces: Sequence[_Piece]) -> frozenset[int]:
-    """Where, in the pieces' joined text, a soft line break stands."""
-    found: set[int] = set()
-    offset = 0
-    for piece in pieces:
-        if piece.breaks:
-            found.add(offset)
-        offset += len(piece.text)
-    return frozenset(found)
+def _prose(pieces: Sequence[_Piece]) -> str:
+    """The pieces' joined text as its numbers are read: a soft break the line break it was
+    written as, and code and formulas blanked out, because a number in one is its own."""
+    return "".join(
+        "_" * len(piece.text) if piece.literal else "\n" if piece.breaks else piece.text
+        for piece in pieces
+    )
 
 
 _LABEL_SLOT: Final = "\x00{:08d}\x00"
@@ -548,30 +552,18 @@ label that replaces it, so writing the label cannot push a run past its bound.""
 _LABEL_SLOT_PATTERN: Final = re.compile("\x00(\\d+)\x00([^\\S\\n]*)")
 
 
-def _labels(pieces: Sequence[_Piece], wanted: frozenset[int]) -> list[tuple[int, int, int]]:
-    """The reference labels in `pieces`' joined text to renumber: `(start, end, number)`.
+def _labels(prose: str, wanted: frozenset[int]) -> list[tuple[int, int, int]]:
+    """The reference labels in `prose` to renumber: `(start, end, number)`.
 
     Read as `citations.strip_bare` reads them — a number at the start of a line with an entry
-    after it — over the text with its soft breaks as the line breaks they were written as; a
-    list item's own marker is already gone, so its label starts its text. Only a number in
-    `wanted` is one of the answer's passage numbers, and one inside inline code is the code's.
+    after it; a list item's own marker is already gone, so its label starts its text. Only a
+    number in `wanted` is one of the answer's passage numbers.
     """
-    if not wanted:
-        return []
-    lined = "".join("\n" if piece.breaks else piece.text for piece in pieces)
-    literal: list[tuple[int, int]] = []
-    offset = 0
-    for piece in pieces:
-        if piece.literal:
-            literal.append((offset, offset + len(piece.text)))
-        offset += len(piece.text)
-    found: list[tuple[int, int, int]] = []
-    for match in REFERENCE_LABEL.finditer(lined):
-        start, end = match.span("label")
-        number = int(match.group("index"))
-        if number in wanted and not any(low <= start < high for low, high in literal):
-            found.append((start, end, number))
-    return found
+    return [
+        (*match.span("label"), number)
+        for match in REFERENCE_LABEL.finditer(prose)
+        if (number := int(match.group("index"))) in wanted
+    ]
 
 
 def _label_numbers(blocks: Sequence[Block], passages: Mapping[int, uuid.UUID]) -> dict[int, int]:
@@ -601,7 +593,10 @@ def _relabelled(blocks: Sequence[Block], numbers: Mapping[int, int]) -> list[Blo
 
     result: list[Block] = []
     for block in blocks:
-        if isinstance(block, ParagraphBlock):
+        if isinstance(block, HeadingBlock):
+            text = _LABEL_SLOT_PATTERN.sub(label, block.text)
+            result.append(block.model_copy(update={"text": text}))
+        elif isinstance(block, ParagraphBlock):
             result.append(block.model_copy(update={"runs": written(block.runs)}))
         elif isinstance(block, ListBlock):
             result.append(
@@ -617,69 +612,47 @@ def _relabelled(blocks: Sequence[Block], numbers: Mapping[int, int]) -> list[Blo
     return result
 
 
-def _cited_spans(
-    joined: str, verified: _Verified, breaks: frozenset[int] = frozenset()
-) -> list[tuple[int, int, StoredCitation | None]]:
-    """`joined` as the spans that are kept, each with the citation covering it.
+def _cited_spans(prose: str, verified: _Verified) -> list[tuple[int, int, list[StoredCitation]]]:
+    """`prose` as the spans that are kept, each with the sources of the quotation it ends in.
 
     **The marker itself is dropped, from every span.** The number a reader sees is printed
     by the renderer from the citation (`export/references.py`), so keeping the written one
     would number the source twice and disagree with the bibliography whenever the answer's
     own numbering is not the export's. A marker with nothing verified behind it is dropped
     the same way, and the words it quoted stay in the span before it.
-
-    **A number on the line after a quotation is not its marker unless a stored row says so.**
-    `breaks` are the soft line breaks, which `joined` carries as spaces: a reference entry
-    ending in a quoted title is followed by the next entry's label, and read across that break
-    the label is the title's marker — dropped, and the next entry left unnumbered
-    (`citations.CITATION_PATTERN` refuses the same reading). A row that verified for those
-    words is an answer stored when a marker could wrap, and is still lifted.
     """
-    spans: list[tuple[int, int, StoredCitation | None]] = []
+    spans: list[tuple[int, int, list[StoredCitation]]] = []
     cursor = 0
-    for match in CITATION_PATTERN.finditer(joined):
-        quote = next(
-            (value for key, value in match.groupdict().items() if key.startswith("q") and value),
-            None,
-        )
-        stored = verified.take(quote) if quote is not None else None
-        marker = joined.rfind("[", match.start(), match.end())
-        end = marker
-        while end > cursor and joined[end - 1].isspace():
-            end -= 1
-        if stored is None and any(position in breaks for position in range(end, marker)):
-            continue
-        if stored is not None:
-            verified.passages.setdefault(int(match.group("index")), stored.chunk_id)
-        if end > cursor:
-            spans.append((cursor, end, stored))
-        cursor = match.end()
-    if cursor < len(joined):
-        spans.append((cursor, len(joined), None))
+    for marker in markers(prose):
+        found = [verified.take(citation) for citation in marker.citations]
+        end = cursor + len(prose[cursor : marker.start].rstrip())
+        spans.append((cursor, end, [stored for stored in found if stored is not None]))
+        cursor = marker.end
+    if cursor < len(prose):
+        spans.append((cursor, len(prose), []))
     return spans
 
 
-def _runs_between(pieces: Sequence[_Piece], start: int, end: int) -> list[Run]:
-    """`pieces` as runs over the character range `[start, end)` of their joined text."""
+def _runs_between(pieces: Sequence[_Piece], ends: Sequence[int], start: int, end: int) -> list[Run]:
+    """`pieces` as runs over the character range `[start, end)` of their joined text, in which
+    each stops at its place in `ends`."""
     runs: list[Run] = []
-    offset = 0
-    for piece in pieces:
-        piece_end = offset + len(piece.text)
-        if piece_end > start and offset < end:
-            text = piece.text[max(start, offset) - offset : min(end, piece_end) - offset]
-            runs.extend(
-                Run(
-                    text=text[at : at + RUN_CHARACTERS],
-                    bold=piece.bold,
-                    italic=piece.italic,
-                    link=piece.link,
-                    math=piece.math,
-                )
-                for at in range(0, len(text), RUN_CHARACTERS)
-            )
-        offset = piece_end
+    for index in range(bisect_right(ends, start), len(pieces)):
+        piece = pieces[index]
+        offset = ends[index] - len(piece.text)
         if offset >= end:
             break
+        text = piece.text[max(start - offset, 0) : end - offset]
+        runs.extend(
+            Run(
+                text=text[at : at + RUN_CHARACTERS],
+                bold=piece.bold,
+                italic=piece.italic,
+                link=piece.link,
+                math=piece.math,
+            )
+            for at in range(0, len(text), RUN_CHARACTERS)
+        )
     return runs
 
 
@@ -697,10 +670,10 @@ def _citation(stored: StoredCitation) -> Citation | None:
 
 def _merged(runs: Sequence[Run]) -> list[Run]:
     """Adjacent uncited runs with the same emphasis and link, joined — fewer runs, same
-    document. Empty runs are dropped: they carry nothing a renderer could print."""
+    document. Empty uncited runs are dropped: they carry nothing a renderer could print."""
     merged: list[Run] = []
     for run in runs:
-        if not run.text:
+        if not run.text and run.citation is None:
             continue
         previous = merged[-1] if merged else None
         if (
@@ -734,12 +707,9 @@ def _plain_runs(text: str) -> tuple[Run, ...]:
 
 def _paragraphs(runs: Sequence[Run]) -> list[Block]:
     """`runs` as paragraph blocks, split to the schema's run bound rather than refused."""
-    kept = [run for run in runs if run.text]
-    if not kept:
-        return []
     return [
-        ParagraphBlock(runs=tuple(kept[start : start + MAX_PARAGRAPH_RUNS]))
-        for start in range(0, len(kept), MAX_PARAGRAPH_RUNS)
+        ParagraphBlock(runs=tuple(runs[start : start + MAX_PARAGRAPH_RUNS]))
+        for start in range(0, len(runs), MAX_PARAGRAPH_RUNS)
     ]
 
 
@@ -752,15 +722,16 @@ def _lists(
     """`items` as list blocks, split to the schema's item bound.
 
     `start` carries the numbering across the split, so a two-hundred-and-first item
-    continues the list rather than beginning a second one at 1.
+    continues the list rather than beginning a second one at 1. Bullets have no number.
     """
-    blocks: list[Block] = []
-    number = start
-    for offset in range(0, len(items), MAX_LIST_ITEMS):
-        chunk = tuple(items[offset : offset + MAX_LIST_ITEMS])
-        blocks.append(ListBlock(type=kind, items=chunk, start=number))
-        number += len(chunk)
-    return blocks
+    return [
+        ListBlock(
+            type=kind,
+            items=tuple(items[offset : offset + MAX_LIST_ITEMS]),
+            start=start + offset if kind == "numbered_list" else 1,
+        )
+        for offset in range(0, len(items), MAX_LIST_ITEMS)
+    ]
 
 
 def _bounded(blocks: list[Block]) -> list[Block]:

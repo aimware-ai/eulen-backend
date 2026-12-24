@@ -32,14 +32,10 @@ guards is a *reference* appearing where it should not.
 
 **The same rule covers skills** (§15.2, §32.50). A skill's content enters the request as
 ordinary user-role content; the tool-selection function receives no skill-derived input,
-for the same reason it receives no reasoning-derived input. Phase 10 adds skills without
-adding a parameter here.
+for the same reason it receives no reasoning-derived input.
 
-**No tool is registered at this phase, and the registry is not therefore decorative.**
-Phase 7 registers retrieval, Phase 8 web search and the source stack, Phase 10 the
-agentic surface. What exists now is the shape they register into and the rule they
-inherit — established here because §29.2's decoupling test is not optional and a rule
-introduced alongside its first violation-shaped feature is a rule introduced too late.
+**One surface offers tools**: Deep Research's rounds, which register theirs in a `ToolRegistry`
+of their own (`agent/toolloop.py`, §14.4). A chat turn offers none.
 """
 
 from __future__ import annotations

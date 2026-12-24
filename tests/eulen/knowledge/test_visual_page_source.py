@@ -284,8 +284,7 @@ async def test_a_visually_unmatched_query_falls_back_rather_than_reporting_empty
     database: Database,
     metering: CreditService,
 ) -> None:
-    """No visually-embedded page cleared the floor — mid-rollout, or an ingestion that
-    has not yet embedded this document — and the hybrid arm still has full coverage."""
+    """No page of the library has a vector yet, and the hybrid arm still has full coverage."""
     document_id = await _cleared_document(database)
     await _chunk(database, document_id, page=1, text="Mitosis separates chromosomes.")
     # No page embedding exists at all for this document.
@@ -295,6 +294,25 @@ async def test_a_visually_unmatched_query_falls_back_rather_than_reporting_empty
 
     assert outcome.state is CapabilityState.OK
     assert any("Mitosis" in p.text for p in outcome.passages)
+    assert embedder.calls == 0
+
+
+async def test_a_book_still_waiting_for_its_vectors_is_not_left_out(
+    database: Database, metering: CreditService
+) -> None:
+    """The visual arm ranks only what has been embedded. While one book has not been, the hybrid
+    ranking answers from the whole library, and no query embedding is paid for."""
+    vector = _visual_unit_vector(0)
+    embedded = await _cleared_document(database)
+    await _chunk(database, embedded, page=1, text="Ohm's law relates voltage and current.")
+    await _page_embedding(database, embedded, page=1, vector=vector)
+    waiting = await _cleared_document(database)
+    await _chunk(database, waiting, page=1, text="Mitosis separates chromosomes.")
+    embedder = FakeEmbedder(vector=vector)
+
+    outcome = await _rung(database, metering, embedder).search(_request())
+
+    assert [passage.document_id for passage in outcome.passages] == [waiting]
     assert embedder.calls == 0
 
 
@@ -320,6 +338,7 @@ async def test_ineligible_pages_do_not_trigger_paid_visual_queries(
     from eulen.knowledge.models import CorpusDocument, CorpusPageEmbedding
 
     document_id = await _cleared_document(database)
+    await _chunk(database, document_id, page=1, text="Mitosis separates chromosomes.")
     await _page_embedding(database, document_id, page=1, vector=_visual_unit_vector(0))
     request = _request()
     async with database.session() as session:

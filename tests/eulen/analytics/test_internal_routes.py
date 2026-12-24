@@ -377,15 +377,16 @@ async def test_a_requested_export_is_audited_before_it_runs(
     assert response.json()["reason"] == "quality complaint"
 
 
+@pytest.mark.parametrize("reason", ["", "  "], ids=["empty", "spaces"])
 async def test_the_export_request_requires_a_stated_reason(
-    internal: httpx2.AsyncClient,
+    internal: httpx2.AsyncClient, reason: str
 ) -> None:
     """§25.4 names the control "Purpose and audit", and a purpose nobody has to state is a
     purpose nobody states."""
     import json
 
     raw = json.dumps(
-        {"subject_user_id": str(uuid.uuid4()), "requested_by": "ops@aimware", "reason": ""}
+        {"subject_user_id": str(uuid.uuid4()), "requested_by": "ops@aimware", "reason": reason}
     ).encode("utf-8")
     response = await internal.post(
         EXPORTS,
@@ -572,17 +573,6 @@ async def test_a_signed_read_of_one_export_cannot_read_another(
     assert replayed.status_code == 401
 
 
-def test_the_default_reconciliation_window_is_yesterday() -> None:
-    """Exported so the contract test double and the reconciliation harness agree on what
-    "yesterday" means without either of them choosing."""
-    from eulen.analytics.router import default_window
-
-    since, until = default_window(datetime(2026, 9, 7, 3, 30, tzinfo=UTC))
-
-    assert since == datetime(2026, 9, 6, tzinfo=UTC)
-    assert until == datetime(2026, 9, 7, tzinfo=UTC)
-
-
 def test_a_cursor_round_trips_and_a_foreign_one_does_not() -> None:
     """Opaque on purpose: a cursor a caller can construct is a cursor a caller will
     construct, and then its encoding is API surface. What the route must still read off it
@@ -754,8 +744,10 @@ async def test_an_unsigned_caller_is_refused_before_it_can_learn_the_parameter_s
 async def test_a_half_stated_time_pair_is_a_validation_error(
     internal: httpx2.AsyncClient,
 ) -> None:
-    """Half a pair is half a request — on either axis, and however it is halved."""
+    """Half a pair is half a request — on either axis, and however it is halved. An instant with
+    no offset is half of one too."""
     for shape in (
+        {"since": "2026-08-31T00:00:00", "until": "2026-09-02T00:00:00"},
         {"since": "2026-08-31T00:00:00Z"},
         {"until": "2026-09-02T00:00:00Z"},
         {"recorded_since": "2026-09-05T00:00:00Z"},

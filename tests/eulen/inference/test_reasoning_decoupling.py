@@ -8,14 +8,12 @@ convention — a convention would not survive that change.
 
 **Both halves are here, and the second is the one that lasts.** The behavioural assertion
 proves today's tool set does not vary. The source-level assertion proves the tool module
-cannot see the reasoning parameter at all, which is what will still be true after Phase 7
-registers retrieval tools, Phase 8 registers search, and Phase 10 registers the agentic
-surface. Asserting only behaviour would pass a codebase where the coupling exists but is
-not yet exercised.
+cannot see the reasoning parameter at all, whatever tools are registered later. Asserting only
+behaviour would pass a codebase where the coupling exists but is not yet exercised.
 
 The same rule covers skills (§15.2, §32.50): a skill's content is ordinary user-role
-content and the selection function receives no skill-derived input either. Phase 10 adds
-that assertion to this module rather than starting a second one.
+content and the selection function receives no skill-derived input either.
+`tests/eulen/agent/test_skill_privilege.py` holds that half.
 """
 
 from __future__ import annotations
@@ -113,12 +111,8 @@ def test_the_selection_functions_signature_cannot_carry_a_reasoning_parameter() 
 
 @pytest.fixture
 def registry() -> ToolRegistry:
-    """Two real tool declarations, so the behavioural assertion is not vacuous.
-
-    Registered by the test rather than by the application because no tool exists until
-    Phase 7 — and a decoupling assertion over an empty set would pass for the wrong
-    reason and keep passing after the coupling arrived.
-    """
+    """Two tool declarations, so the behavioural assertion is not vacuous: over an empty set it
+    would pass for the wrong reason, and keep passing after the coupling arrived."""
     built = ToolRegistry()
     built.register(
         ToolDefinition(

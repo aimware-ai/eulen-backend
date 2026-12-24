@@ -4,10 +4,10 @@
 body splits into two columns — bullets first in the slide's reading direction, so an Arabic
 slide puts them on the right and the diagram on the left. With a diagram alone, it takes the
 whole body. The picture is the PNG the export job rendered — a chart rasterised to match the
-PDF, a Mermaid diagram as the diagram browser drew it — scaled to fit its column and never
-enlarged past the resolution it was drawn at. **Where there is no picture** — Mermaid with no
-browser reachable, or a specification that fails validation — the column carries the
-diagram's labelled source, exactly as DOCX and PDF do.
+PDF, a Mermaid diagram or a chart with Arabic in it as the diagram browser drew it — scaled to
+fit its column and never enlarged past the resolution it was drawn at. **Where there is no
+picture** — no browser reachable for one that needs it, or a specification that fails
+validation — the column carries the diagram's labelled source, exactly as DOCX and PDF do.
 
 **No empty placeholder is left behind.** A slide with nothing in its body — no bullets and
 no diagram, or a diagram alone — has the layout's body placeholder removed rather than left

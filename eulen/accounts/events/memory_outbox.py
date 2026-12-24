@@ -62,15 +62,12 @@ class PendingMemoryEvent(Base):
     """One memory transition not yet in the event log (§11.6).
 
     **Not a user-scoped table, and no foreign key to `users`, deliberately** (founder decision
-    2026-10-22). A key would make every insert here take `FOR KEY SHARE` on the student's
-    `users` row, and that row is what `lock_account` holds `FOR UPDATE` while the judge makes
-    room (`memory.service.make_room`). A panel edit holding the fact's row lock and then
-    recording its event would wait on the account lock while the judge, holding it, waited on
-    the fact: a deadlock, measured in `tests/eulen/memory/test_ceiling.py`. The row carries ids
-    only and is deleted once sent, so the key would protect nothing. Without the key the column
-    is not §4.2's `user_id` — "this row is that student's data" — but `subject_user_id`: the
-    account an event is *about*, as `account_exports.subject_user_id` is, so no user-scoped read
-    reaches this queue and the convention's name keeps meaning what it says.
+    2026-10-22). The row carries ids only and is deleted once sent, so a key would protect
+    nothing, and every insert here would lock the student's `users` row to check it. Without the
+    key the column is not §4.2's `user_id` — "this row is that student's data" — but
+    `subject_user_id`: the account an event is *about*, as `account_exports.subject_user_id` is,
+    so no user-scoped read reaches this queue and the convention's name keeps meaning what it
+    says.
     """
 
     __tablename__ = "memory_event_outbox"

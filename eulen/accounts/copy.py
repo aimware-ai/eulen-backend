@@ -1,4 +1,4 @@
-"""Every user-visible string this phase emits, in both languages (§22.1, §22.3).
+"""The sentences the API answers a student with, in both languages (§22.1, §22.3).
 
 **English and MSA are equal, not primary-and-afterthought.** There is no English-only
 error path, and no string reaches a client without having been written in both. The
@@ -81,7 +81,7 @@ class CountedText:
 
     **A category with no authored form raises.** The lookup is the mapping's own, so a
     count whose category nobody wrote is a `KeyError` naming it — the same loud failure
-    `retention/copy.py`'s `_BODIES` gives a category without copy — never a sentence that
+    `services/copy.py`'s `_BODIES` gives a category without copy — never a sentence that
     quietly reuses a neighbouring category's noun form, which is the defect this type
     exists to make impossible.
 
@@ -745,14 +745,15 @@ the categories are what a student needs, and the exact list is one request away 
 """
 
 STORAGE_FULL: Final = LocalisedText(
-    en="Your uploads have filled your storage. Delete files you no longer need to make room.",
-    ar="امتلأت مساحة التخزين بملفاتك المرفوعة. احذف الملفات التي لم تعد تحتاجها لإفساح المجال.",
+    en="This file is larger than the storage your account has left.",
+    ar="هذا الملف أكبر من مساحة التخزين المتبقية في حسابك.",
 )
 """The account-wide storage allowance, refused (`eulen.accounts.storage`).
 
-Says what happened and the one remedy the student controls, and nothing about plans: the
-allowance is the same on every tier, so there is nothing to buy. The number is in `details`
-for a client to render, for the reason `ATTACHMENT_TOO_LARGE` gives."""
+Says what happened, which is as true of a small file at the end of the allowance as of a large
+one, and offers neither remedy a student might expect: a file they remove is kept (§4.6) and
+still counts, and the allowance is the same on every tier, so there is nothing to buy. The
+numbers are in `details` for a client to render, for the reason `ATTACHMENT_TOO_LARGE` gives."""
 
 PICTURE_REJECTED: Final = LocalisedText(
     en="I can't use that file as a picture. Choose a photo or a screenshot instead.",

@@ -576,6 +576,9 @@ async def test_a_provider_failure_is_reported_and_charges_nothing(
     assert events[-1][1]["code"] == "provider_unavailable"
     # A failed turn is still a generation response, and its budget is what it left: all of it.
     assert kinds[-2] == BUDGET
+    # Nothing was said, so the thread shows the question and no blank answer beneath it.
+    detail = (await api.get(f"/v1/threads/{thread_id}", headers=bearer(TOKEN))).json()
+    assert [message["content"] for message in detail["messages"]] == ["what is mitosis?"]
 
     runtime = getattr(api_app.state, STATE_ATTRIBUTE)
     async with runtime.database.session() as session:
@@ -793,14 +796,12 @@ async def test_a_verified_account_still_dispatches_the_embedding(
     assert dispatched == [uuid.UUID(created.json()["id"])]
 
 
-async def test_a_panel_edit_waits_for_the_judges_change_and_keeps_it(
+async def test_a_panel_edit_waits_for_the_judge_and_does_not_find_a_fact_it_retired(
     api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
 ) -> None:
-    """The route used to read the fact in one session and merge that copy back in another,
-    which writes the copy's every field over whatever changed in between — a supersession
-    the judge committed there came back `active`, a fact deleted there was inserted again.
-    It now reads and locks the row in the session that changes it, so an edit arriving while
-    the judge holds the fact waits, then changes the fact as the judge left it."""
+    """The route reads and locks the fact in the session that changes it, so an edit arriving
+    while the judge holds the fact waits and then sees it as the judge left it. Retired, it is on
+    no panel and in no answer: the edit is refused as a deleted fact's is, and changes nothing."""
     created = await api.post(
         "/v1/memories", json={"content": "I prefer worked examples"}, headers=bearer(TOKEN)
     )
@@ -821,11 +822,14 @@ async def test_a_panel_edit_waits_for_the_judges_change_and_keeps_it(
         )
         await until_waiting_on_a_lock(runtime.database)
 
-    assert (await edit).status_code == status.HTTP_200_OK
+    assert (await edit).status_code == status.HTTP_404_NOT_FOUND
     async with runtime.database.session() as session:
         stored = await session.get(UserMemory, memory_id)
         assert stored is not None
-        assert (stored.content, stored.status) == ("I prefer diagrams", MemoryStatus.SUPERSEDED)
+        assert (stored.content, stored.status) == (
+            "I prefer worked examples",
+            MemoryStatus.SUPERSEDED,
+        )
 
 
 async def test_a_panel_delete_of_a_fact_already_gone_is_not_found_and_inserts_nothing(

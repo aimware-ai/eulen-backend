@@ -18,6 +18,7 @@ import pytest
 from fastapi import status
 from sqlalchemy import select
 
+from eulen.accounts.credits import CreditService
 from eulen.accounts.metering import Action, CreditLedgerEntry
 from eulen.accounts.models import Role
 from eulen.accounts.subscriptions import Subscription, Tier
@@ -538,6 +539,29 @@ async def test_feedback_that_never_came_leaves_nothing_and_can_be_asked_again(
     answering.failing.clear()
     answering.say(PURPOSE, _reading())
     assert (await _ask(api, document["id"], key="k")).status_code == status.HTTP_201_CREATED
+
+
+async def test_feedback_kept_before_its_charge_failed_is_what_a_retry_is_handed(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    answering: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document = await _create(api)
+    answering.say(PURPOSE, _reading())
+
+    async def broken(*_: Any, **__: Any) -> None:
+        raise RuntimeError("the charge broke")
+
+    with monkeypatch.context() as patched, pytest.raises(RuntimeError):
+        patched.setattr(CreditService, "settle", broken)
+        await _ask(api, document["id"], key="k")
+
+    retried = await _ask(api, document["id"], key="k")
+
+    assert retried.status_code == status.HTTP_201_CREATED, retried.text
+    assert retried.json()["summary"] == "A clear start."
+    assert len(answering.bodies(PURPOSE)) == 1
 
 
 async def test_nothing_is_said_of_an_empty_document_or_to_a_stranger(

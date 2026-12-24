@@ -37,9 +37,12 @@ async def test_exchange_code_returns_credentials() -> None:
     assert credentials.refresh_token == "rt"
 
 
-async def test_exchange_code_refuses_a_non_200() -> None:
+@pytest.mark.parametrize(
+    "answer", [httpx2.Response(400), httpx2.Response(200, text="<html>Down for repairs</html>")]
+)
+async def test_exchange_code_refuses_anything_but_tokens(answer: httpx2.Response) -> None:
     async def respond(_request: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(400)
+        return answer
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
         with pytest.raises(mendeley.MendeleyError):
@@ -250,9 +253,11 @@ async def test_a_refresh_under_a_rate_limit_waits_as_told() -> None:
     assert limited.value.retry_after_seconds == 42
 
 
-@pytest.mark.parametrize("failure", [500, 502, 503])
-async def test_a_failing_provider_is_a_plain_retryable_error(failure: int) -> None:
-    transport, _ = _refresh_calls([httpx2.Response(failure)])
+@pytest.mark.parametrize(
+    "failure", [*map(httpx2.Response, (500, 502, 503)), httpx2.Response(200, text="<html></html>")]
+)
+async def test_a_failing_provider_is_a_plain_retryable_error(failure: httpx2.Response) -> None:
+    transport, _ = _refresh_calls([failure])
 
     with pytest.raises(mendeley.MendeleyError) as raised:
         await _refresh(transport)
@@ -302,8 +307,11 @@ async def test_documents_report_a_refused_token_and_a_rate_limit_distinctly(
             await mendeley.fetch_documents(http, credentials=credentials, max_entries=10)
 
 
-async def test_a_server_error_on_documents_stays_a_plain_error() -> None:
-    transport, _ = _refresh_calls([httpx2.Response(500)])
+@pytest.mark.parametrize(
+    "answer", [httpx2.Response(500), httpx2.Response(200, text="<html></html>")]
+)
+async def test_a_server_error_on_documents_stays_a_plain_error(answer: httpx2.Response) -> None:
+    transport, _ = _refresh_calls([answer])
     credentials = mendeley.MendeleyCredentials(access_token="at", refresh_token="rt")
 
     async with httpx2.AsyncClient(transport=transport) as http:

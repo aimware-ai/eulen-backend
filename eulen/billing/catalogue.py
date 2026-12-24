@@ -48,8 +48,8 @@ class StripeCatalogue:
 
         Returns an empty tuple when Stripe is unconfigured — the honest state, and the
         one the capabilities endpoint renders as a pricing surface with no prices rather
-        than as an error (§32.44). A read that raised (the price cache's broker is down) is
-        not held: it reached no processor, and the next request asks again.
+        than as an error (§32.44). A read that raised is not held: the next request asks
+        again.
         """
         if not self._gateway.is_configured:
             return ()

@@ -8,7 +8,7 @@ no automatic action to take, regardless of what a signature database thinks of i
 content disarm and reconstruction (OWASP's File Upload Cheat Sheet names it for PDF and
 DOCX), and the removal list follows the one `pikepdf`'s documented sanitiser applies.
 
-**Four things carry a mitigation, and each closes a different thing** (§7.6):
+**Five things carry a mitigation, and each closes a different thing** (§7.6):
 
 1. **PDF** — every action that makes a viewer *do* something is removed wherever it hangs
    (document, page, annotation, outline item, form field, chained `/Next`), together with
@@ -16,6 +16,9 @@ DOCX), and the removal list follows the one `pikepdf`'s documented sanitiser app
    `/AF` associated-file list, portfolio `/Collection`) and every media annotation. What the
    targeted pass removes, a second walk over the finished file *verifies* is gone — a
    structure the first pass did not know about fails the file rather than reaching a parser.
+   A font's map to Unicode goes too where it lists half a pair: the native reader runs past the
+   end of one and takes the process with it, and a page that loses its text to this is read by
+   OCR (`branch.py`).
    Eulen's own parsers execute none of these, so the removal is not protecting this
    pipeline's code from a macro; it is what lets "no parser, OCR engine or reference service
    was handed active content" be a property of the bytes instead of a claim about each reader
@@ -37,6 +40,9 @@ DOCX), and the removal list follows the one `pikepdf`'s documented sanitiser app
    There is no transformation to perform, which is exactly why it is stated: the mitigation
    for the one accepted type whose content is executable *elsewhere* is a property of what
    this code does not do, and a property nobody wrote down is a property somebody removes.
+5. **Recordings** — read only for what kind of track they hold and how long it runs, with a
+   bound on the parts met on the way (`RecordingBytes`), and never for their tags
+   (`transcribe.recording_seconds`).
 
 **Encryption.** A PDF protected only by an owner password opens in every viewer with no
 prompt — it has an empty *user* password — and that is how a large share of lecture notes and
@@ -91,6 +97,12 @@ of declared content is far past any, and a member that claims a thousand-fold ra
 megabytes is the shape of a bomb rather than of a document. `zipfile` reads exactly the size a
 member declares, so a header that understates its content is truncated by the reader rather
 than inflated — which makes the declared sizes the right quantity to bound."""
+
+RECORDING_MAXIMUM_READS: Final = 2_000_000
+"""How often a recording's container is read from before it is refused.
+
+A part of one can be eight bytes, and its reader makes an object of each, thirty times that size.
+A real recording has a few hundred parts; one written live has some fifty a second."""
 
 _PDF_WHITESPACE: Final = b"\x00\t\n\x0c\r "
 """The six white-space bytes of ISO 32000-1 §7.2.2 — the only bytes a conforming file may carry
@@ -151,6 +163,13 @@ _REMOVED_ANNOTATION_SUBTYPES: Final = frozenset(
 
 _OUTLINE_KEYS: Final = ("/A", "/AA")
 _ENDLESS_TREE: Final = 100_000
+
+_CHARACTER_LISTS: Final = re.compile(rb"beginbfchar(.*?)endbfchar", re.DOTALL)
+_WHOLE_PAIRS: Final = re.compile(
+    rb"\s*(?:<[0-9A-Fa-f\s]*>\s*(?:<[0-9A-Fa-f\s]*>|/\w+)\s*)*+",
+)
+"""The lists of a font's map to Unicode, and all that one may hold: a code, then its characters
+or their name (ISO 32000-1 §9.10.3)."""
 
 _LEADING_BLANK_LINES: Final = re.compile(r"\A(?:[^\S\n]*\n)+")
 """The blank lines that open a notebook cell, and nothing of the line after them."""
@@ -234,9 +253,23 @@ def _strip_annotations(page: Any) -> int:
     return removed
 
 
+def _lists_half_a_pair(font: Any) -> bool:
+    """Whether a font's map to Unicode is one `docling-parse` cannot be handed."""
+    characters = _resolve(font.get("/ToUnicode"))
+    if not hasattr(characters, "get_data"):
+        return False
+    try:
+        lists = _CHARACTER_LISTS.findall(characters.get_data())
+    except Exception:
+        # Not readable here, so nothing says it is safe to read there.
+        return True
+    return not all(_WHOLE_PAIRS.fullmatch(pairs) for pairs in lists)
+
+
 def _neutralise(graph_root: Any, *, repair: bool) -> int:
     """Walk everything reachable from `graph_root`; count (and, when `repair`, empty) every
-    action of a forbidden type and every embedded-file reference still present.
+    action of a forbidden type, every embedded-file reference and every map to Unicode that lists
+    half a pair still present.
 
     **This is the guarantee, and the targeted passes above are the means.** A structure the
     removal list did not anticipate — an action reached through a path nobody enumerated, a
@@ -271,6 +304,10 @@ def _neutralise(graph_root: Any, *, repair: bool) -> int:
                     found += 1
                     if repair:
                         del current[forbidden]
+            if _lists_half_a_pair(current):
+                found += 1
+                if repair:
+                    del current["/ToUnicode"]
             stack.extend(
                 value
                 for name, value in current.items()
@@ -377,9 +414,9 @@ def sanitise_pdf(data: bytes) -> bytes:
 
     root = writer.root_object
     removed = _strip_keys(root, _ROOT_KEYS)
-    names = root.get("/Names")
-    if names is not None and hasattr(names, "get_object"):
-        removed += _strip_keys(names.get_object(), _NAME_TREE_KEYS)
+    names = _resolve(root.get("/Names"))
+    if hasattr(names, "get"):
+        removed += _strip_keys(names, _NAME_TREE_KEYS)
     removed += _strip_outline(root)
     for page in writer.pages:
         removed += _strip_keys(page, _PAGE_KEYS)
@@ -454,6 +491,20 @@ def check_archive(data: bytes) -> None:
         total += member.file_size
         if total > ARCHIVE_MAXIMUM_UNCOMPRESSED_BYTES:
             raise SanitisationError("its container expands beyond what any document does")
+
+
+class RecordingBytes(io.BytesIO):
+    """A recording for `mutagen` to read, which stops answering once it has been asked too often."""
+
+    def __init__(self, data: bytes) -> None:
+        super().__init__(data)
+        self._reads = 0
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        self._reads += 1
+        if self._reads > RECORDING_MAXIMUM_READS:
+            raise OSError("the recording is in more parts than any real one")
+        return super().read(size)
 
 
 # ---------------------------------------------------------------------- notebooks ---

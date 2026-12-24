@@ -12,8 +12,9 @@ import uuid
 import pytest
 from pydantic import BaseModel
 
+from eulen.workspace import writer
 from eulen.workspace import writer_content as content
-from eulen.workspace.models import EditorKind
+from eulen.workspace.models import DocumentRevision, EditorKind
 
 DIAGRAM_BOUND = 20_000
 """`diagram_max_characters`'s default, which every write path passes."""
@@ -104,6 +105,20 @@ def test_slides_hold_titles_bullets_and_notes() -> None:
     )
     assert isinstance(parsed, content.SlidesContent)
     assert parsed.slides[0].bullets == ("Point one", "Point two")
+
+
+def test_a_decks_plain_text_holds_its_speaker_notes() -> None:
+    """They are words the student wrote: a change to them alone is a change to the document."""
+    slides = [
+        {"title": "Cells", "bullets": ["They divide"], "notes": "Ask who has seen one."},
+        {"title": "Phases"},
+    ]
+    assert content.plain_text_of(EditorKind.SLIDES, {"slides": slides}).splitlines() == [
+        "[slide 1] Cells",
+        "- They divide",
+        "[notes] Ask who has seen one.",
+        "[slide 2] Phases",
+    ]
 
 
 def test_a_diagram_block_carries_its_raw_specification_not_a_render() -> None:
@@ -602,3 +617,43 @@ def test_a_whole_float_and_the_equal_int_are_one_cell_value() -> None:
     assert content.foreign_unit(sent_back, stored, proposed) is None
     assert content.foreign_unit(as_number, stored, proposed) == "cell C1 of tab 'Data'"
     assert content.foreign_unit(rounded, stored, proposed) == "cell D1 of tab 'Data'"
+
+
+def test_what_counts_as_a_change_to_stored_content() -> None:
+    """A boolean is not the number Python calls it equal to; a whole float is the int it equals,
+    and the order keys are written in says nothing."""
+
+    def holding(value: object) -> dict[str, object]:
+        return {"sheets": [{"name": "Data", "cells": {"A1": {"value": value}}}]}
+
+    assert content.differs(holding(1), holding(True))
+    assert content.differs(holding(False), holding(0))
+    assert content.differs(holding(1), holding(2))
+    assert not content.differs(holding(1), holding(1.0))
+    assert not content.differs({"a": 1, "b": [2]}, {"b": [2], "a": 1})
+
+
+def _revision(lines: list[str]) -> DocumentRevision:
+    """A document of these lines, a thousand to a code block."""
+    blocks = [
+        {"type": "code", "text": "\n".join(lines[start : start + 1_000])}
+        for start in range(0, len(lines), 1_000)
+    ]
+    return DocumentRevision(id=uuid.uuid4(), content={"blocks": blocks})
+
+
+def test_a_long_document_with_one_changed_line_is_compared() -> None:
+    lines = [f"line {number}" for number in range(20_000)]
+    before, after = _revision(lines), _revision([*lines[:9_000], "changed", *lines[9_001:]])
+    assert "\n+changed" in writer._unified(EditorKind.DOC, before, after)
+
+
+@pytest.mark.parametrize("distinct", [150, 10_000])
+def test_a_comparison_that_would_run_for_minutes_is_refused(distinct: int) -> None:
+    """Every other line changed, between lines that repeat and between lines that do not."""
+    before, after = (
+        _revision([line for n in range(10_000) for line in (f"line {n % distinct}", changed)])
+        for changed in ("before", "after")
+    )
+    with pytest.raises(content.ContentTooLargeError):
+        writer._unified(EditorKind.DOC, before, after)

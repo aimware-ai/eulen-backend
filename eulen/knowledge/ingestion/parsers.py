@@ -15,10 +15,9 @@ that has to be re-ingested to add them. `corpus_chunks`' check constraint is the
 half of the same rule; `ParsedBlock` is the parse half, so a block cannot be constructed
 with a rectangle it cannot address.
 
-**A rectangle arrives here already normalised.** `geometry.normalise` reconciles `/Rotate`,
-`CropBox`-versus-`MediaBox` and the PDF-point-versus-fraction question once, so an OCR
-engine reporting pixels on a rendered image and a structural parser reporting points in
-content space produce the same `Rect` and no consumer has to know which.
+**A rectangle arrives here already normalised.** `geometry.normalise` settles the axis and the
+scale once, so an OCR engine reporting pixels on a rendered image and a structural parser
+reporting points on the page produce the same `Rect` and no consumer has to know which.
 
 **Confidence is per page and is published, not inferred** (§10.3.3). A parser reports what
 it actually knows: a structural parser reading a text layer reports the extraction signals,

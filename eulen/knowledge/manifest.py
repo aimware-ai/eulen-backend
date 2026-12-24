@@ -34,9 +34,9 @@ MANIFEST: Final = BlockManifest(
         # no retractions and the exclusion excludes nothing, so a fresh deployment that waited a
         # day would spend that day able to ground answers in withdrawn papers.
         ensure_knowledge_schedules,
-        # The superseded-chunk retention sweep and the stalled-ingestion sweep, due in a day rather
-        # than immediately: a fresh deployment has nothing superseded, and nothing is wrong while
-        # they have not run.
+        # The superseded-chunk retention sweep, due in a day, and the stalled-ingestion sweep, due
+        # in ten minutes: a fresh deployment has nothing superseded and nothing stalled, and
+        # nothing is wrong while they have not run.
         ensure_corpus_schedules,
     ),
     settings=frozenset(

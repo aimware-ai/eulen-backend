@@ -35,6 +35,7 @@ from eulen.chat import jobs
 from eulen.chat.compaction import SummaryCache
 from eulen.chat.conductor import RUN_TURN
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime, memory_lexing
+from eulen.chat.streaming import Event, GenerationStream, NotificationStream, _parse
 from eulen.chat.turn import TurnRunner
 from eulen.data.objects import ObjectStorage
 from eulen.data.redis import Cache
@@ -60,6 +61,13 @@ from tests.eulen.inference.conftest import (
 
 ANSWER = "Mitosis is how one cell becomes two."
 """What the stubbed provider says, split across chunks so streaming is real."""
+
+
+async def recorded(stream: GenerationStream | NotificationStream, identifier: str) -> list[Event]:
+    """What `stream` holds for a generation or a student: everything a job or a turn published,
+    without following it."""
+    entries = await stream._connection.client.xrange(stream.key(identifier))
+    return [event for key, fields in entries if (event := _parse(str(key), fields))]
 
 
 def frames(body: str) -> list[tuple[str, dict[str, Any]]]:

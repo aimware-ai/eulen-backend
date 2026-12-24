@@ -39,7 +39,13 @@ from eulen.accounts.dependencies import PrincipalDep, runtime_of
 from eulen.accounts.models import Language, Major, University, User
 from eulen.accounts.reference import Entity, display_language, display_name
 from eulen.memory import service
-from eulen.memory.models import MAX_FACT_LENGTH, MemoryAnchor, MemoryCategory, StudentContext
+from eulen.memory.models import (
+    MAX_FACT_LENGTH,
+    MemoryAnchor,
+    MemoryCategory,
+    MemoryStatus,
+    StudentContext,
+)
 from eulen.memory.runtime import memory_runtime
 
 router = APIRouter(prefix="/v1", tags=["memory"])
@@ -340,13 +346,16 @@ async def edit_memory(
     aside by a move is brought back (`general`) or re-tied to where the student is now. A new
     text with no `depends_on` keeps what the fact depended on, and is tied as well to the
     present university or major it names (`service.bound`); a stated `depends_on` is final.
+
+    A fact Eulen has retired (§11.3) is not found, as a deleted one is: it is on no panel and
+    in no answer, so an edit to it would change nothing the student could see.
     """
     arabic = principal.user.preferred_language is Language.AR
     async with runtime_of(request).database.session() as session:
         # Read and locked in the session that changes it (`service.locked`): a copy read
         # earlier and merged back would write its every field over a change made since.
         memory = await service.locked(session, principal.user_id, memory_id)
-        if memory is None:
+        if memory is None or memory.status is not MemoryStatus.ACTIVE:
             raise errors.not_found()
         student = await session.get(User, principal.user_id)
         if student is None:  # pragma: no cover — the principal is an account

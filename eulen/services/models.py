@@ -185,7 +185,7 @@ class Notification(Base, UserScopedMixin):
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
     """The facts the client renders from — a streak length, a task id, a reset instant.
 
-    **Facts, never prose.** The authored bilingual copy lives in `retention/copy.py` and
+    **Facts, never prose.** The authored bilingual copy lives in `services/copy.py` and
     is resolved by `users.preferred_language` (§22.1); a stored sentence would freeze one
     language into the row and would make a copy revision a data migration.
     """

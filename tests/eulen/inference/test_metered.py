@@ -617,9 +617,8 @@ async def test_a_structured_call_cancelled_while_queued_records_nothing(
     """A call that never left the queue cannot have been billed, so nothing is filed.
 
     `admit` withdraws a waiting request rather than sending it (§20.2's `_ABANDON`), so the
-    provider saw no request and its invoice will carry no line. `parse` filed the request's
-    full bound here all the same, charging Eulen for a call nobody made; the dispatch flag
-    inside the admitted block separates waiting from execution, exactly as `complete` does.
+    provider saw no request and its invoice will carry no line. Its clearance against the
+    student's ceiling is given back with its place.
     """
     admission = controller(redis, capacity=1)
     service = metered(database, redis, metering, admission=admission)
@@ -640,6 +639,7 @@ async def test_a_structured_call_cancelled_while_queued_records_nothing(
                 await call
 
         assert turn.recorded == ()
+        assert turn.unresolved == ()
 
 
 async def test_a_broken_stream_records_the_prompt_and_the_tokens_that_arrived(
@@ -664,7 +664,7 @@ async def test_a_broken_stream_records_the_prompt_and_the_tokens_that_arrived(
     ) -> AsyncIterator[StreamEvent]:
         yield ContentDelta(text="Enthalpy is ")
         yield ContentDelta(text="the heat content")
-        raise ProviderError("the stream dropped")
+        raise ProviderConnectionLostError("the stream dropped")
 
     service = metered(database, redis, metering)
     plan = subscription(student)

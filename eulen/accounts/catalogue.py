@@ -255,9 +255,21 @@ def course_code(code: str | None) -> str | None:
     return " ".join(code.split()).upper() if code is not None else None
 
 
-def search_key(*known_by: str | None) -> str:
-    """What a course search matches (`models.Course.search_key`): every name and code, once."""
-    return " ".join(dict.fromkeys(normalise(part) for part in known_by if part))
+_ARABIC_DIGITS: Final = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+
+
+def _folded(text: str) -> str:
+    """`reference.normalise`, with Arabic digits folded too: how what a person types is compared
+    with a course's names and codes."""
+    return normalise(text.translate(_ARABIC_DIGITS))
+
+
+def search_key(name_en: str | None, name_ar: str | None, *codes: str | None) -> str:
+    """What a course search matches (`models.Course.search_key`): both names and every code, once,
+    and each code without its spaces too, because `CS 101` is as often typed `cs101`."""
+    known_by = [_folded(part) for part in (name_en, name_ar, *codes) if part]
+    joined = [_folded(code).replace(" ", "") for code in codes if code]
+    return " ".join(dict.fromkeys([*known_by, *joined]))
 
 
 def _keys(name_en: str | None, name_ar: str | None, aliases: Iterable[str]) -> set[str]:
@@ -469,7 +481,9 @@ async def _apply_university(
     by_name = {course.match_key: course for course in existing if course.code is None}
     courses = {
         course_entry.key: _course(course_entry, university, by_code, by_name, session, report)
-        for course_entry in entry.courses
+        # Those with no code first: each keeps its own row, and one that has since been given a
+        # code finds, by its name, only a row that none of them holds.
+        for course_entry in sorted(entry.courses, key=lambda each: each.code is not None)
     }
     await session.flush()
     listed = {course.id for course in courses.values()}
@@ -547,10 +561,13 @@ def _course(
     """The course row for one catalogue course, created or brought up to date.
 
     A course first imported without a code and later with one is the same row, found by its name.
+    A row is found by name once: two courses of one name are two rows.
     """
     code = course_code(entry.code)
     match_key = normalise(entry.name_en or entry.name_ar or "")
-    course = (by_code.get(code) if code is not None else None) or by_name.get(match_key)
+    course = by_code.get(code) if code is not None else None
+    if course is None:
+        course = by_name.pop(match_key, None)
     values: dict[str, Any] = {
         "code": code,
         "match_key": match_key,
@@ -567,15 +584,9 @@ def _course(
         session.add(course)
         report.courses_created += 1
     elif any(getattr(course, column) != value for column, value in values.items()):
-        if course.code is None and code is not None:
-            by_name.pop(course.match_key, None)
         for column, value in values.items():
             setattr(course, column, value)
         report.courses_updated += 1
-    if code is not None:
-        by_code[code] = course
-    else:
-        by_name[match_key] = course
     return course
 
 
@@ -721,20 +732,17 @@ MAX_MENTIONED: Final = 2
 """How many courses a message is taken to be about. One that names more is about none of them in
 particular, and gets none."""
 
-_CODE_LIKE: Final = re.compile(r"(?:[^\W\d_]{1,8}[ -]?)?(\d{3,12}[A-Za-z]?)")
-_ARABIC_DIGITS: Final = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+_CODE_LIKE: Final = re.compile(r"(?:([^\W\d_]{1,8})[ -]?)?(\d{3,12}[A-Z]?)")
 
 
 def _codes_in(message: str) -> set[str]:
-    """Everything in `message` that could be a course code: with the letters before it and
-    without, since "in 3400100" and "CS 101" look alike."""
-    matches = _CODE_LIKE.finditer(message.translate(_ARABIC_DIGITS))
-    return {
-        code
-        for match in matches
-        for code in (course_code(match.group(0)), course_code(match.group(1)))
-        if code is not None
-    }
+    """Everything in `message` that could be a course code: with the letters before it, however
+    they are joined, and without, since "in 3400100" and "CS 101" look alike."""
+    codes: set[str] = set()
+    for match in _CODE_LIKE.finditer(message.translate(_ARABIC_DIGITS).upper()):
+        letters, number = match.group(1) or "", match.group(2)
+        codes |= {match.group(0), number, letters + number, f"{letters} {number}"}
+    return codes
 
 
 async def mentioned(
@@ -751,7 +759,7 @@ async def mentioned(
         return ()
     codes = _codes_in(message)
     if user.role is Role.STUDENT and user.major_id is not None:
-        said = f" {normalise(message.translate(_ARABIC_DIGITS))} "
+        said = f" {_folded(message)} "
         planned = await courses_of_programme(session, user.university_id, user.major_id)
         found = [
             entry.course
@@ -777,11 +785,7 @@ async def mentioned(
 
 def _spoken(course: Course) -> list[str]:
     """The names of a course distinctive enough to be taken for it in a sentence."""
-    names = (
-        normalise(name.translate(_ARABIC_DIGITS))
-        for name in (course.name_en, course.name_ar)
-        if name
-    )
+    names = (_folded(name) for name in (course.name_en, course.name_ar) if name)
     return [name for name in names if " " in name]
 
 
@@ -875,18 +879,21 @@ async def search(
     either keyboard's spelling; within one university when one is given.
 
     Codes first where the query is one exactly, then by English name. Not restricted to the
-    student's own programme: any course of the catalogue can be opened.
+    student's own programme: any course of the catalogue can be opened. A query with no letter or
+    digit in it names no course.
     """
-    words = normalise(query).split()
+    words = _folded(query).split()
+    if not words:
+        return ()
     statement = select(Course).where(Course.withdrawn_at.is_(None))
     for word in words:
         escaped = word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         statement = statement.where(Course.search_key.like(f"%{escaped}%", escape="\\"))
     if university_id is not None:
         statement = statement.where(Course.university_id == university_id)
-    exact = course_code(query.strip()) if query.strip() else None
+    exact = "".join(query.translate(_ARABIC_DIGITS).split()).upper()
     statement = statement.order_by(
-        (func.coalesce(Course.code, "") != (exact or "")).asc(),
+        (func.replace(func.coalesce(Course.code, ""), " ", "") != exact).asc(),
         func.coalesce(Course.name_en, Course.name_ar),
         Course.id,
     ).limit(limit)
@@ -934,7 +941,7 @@ def _read(path: Path) -> Catalogue:
         ) from error
 
 
-LOADER_REVISION: Final = 1
+LOADER_REVISION: Final = 2
 """Part of the bundled catalogue's digest. Raised when `apply` comes to store the same files
 differently, so the next release loads them again."""
 

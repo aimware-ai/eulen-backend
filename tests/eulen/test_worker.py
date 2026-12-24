@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import contextlib
 import dataclasses
 import inspect
 import logging
@@ -26,7 +27,9 @@ import subprocess
 import sys
 import uuid
 from collections.abc import Callable, Coroutine, Mapping, Sequence
+from datetime import timedelta
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx2
 import pytest
@@ -71,7 +74,13 @@ from eulen.chat.jobs import (
 )
 from eulen.chat.runtime import IngestionNotBuiltError
 from eulen.data.engine import Database
-from eulen.data.redis import NAMESPACE, KeyRole, RedisConnection, RedisNotConfiguredError
+from eulen.data.redis import (
+    BROKER_UNAVAILABLE,
+    NAMESPACE,
+    KeyRole,
+    RedisConnection,
+    queue_client,
+)
 from eulen.knowledge.external.jobs import refresh_retractions
 from eulen.knowledge.ingestion.jobs import (
     CONTEXT_INGESTION,
@@ -117,10 +126,10 @@ from eulen.worker import (
     main,
     on_shutdown,
     on_startup,
+    poll_through_outages,
     queue_discipline,
     queue_for,
     queue_of,
-    redis_settings,
     resolve_queue,
     retry_delay,
     retrying,
@@ -141,7 +150,7 @@ from eulen.workspace.jobs import (
     sweep_exports,
     sweep_reference_connections,
 )
-from tests.conftest import REPOSITORY_ROOT
+from tests.conftest import REPOSITORY_ROOT, unreachable_broker
 
 
 def test_the_classes_of_work_are_section_24_1s_four() -> None:
@@ -381,6 +390,12 @@ def test_an_upload_ingestion_has_a_longer_time_limit_than_a_memory_write(
     assert registered["ingest_library_item"] == INGESTION_JOB_TIMEOUT_SECONDS
 
 
+def test_the_retraction_sweep_has_time_to_read_the_whole_feed() -> None:
+    """Tens of thousands of notices at Crossref's pace do not fit the worker-wide limit, and a
+    sweep cut short every time would never learn all that is retracted (§32.40)."""
+    assert JOB_TIMEOUTS[refresh_retractions] > JOB_TIMEOUT_SECONDS
+
+
 def test_every_queue_class_now_has_work() -> None:
     """Every class has work — §24.1's four since Phase 9, and §7.9's turns since it.
 
@@ -501,8 +516,6 @@ def test_arq_refuses_a_worker_with_no_functions() -> None:
 
 
 def _procfile_entries() -> dict[str, str]:
-    from tests.conftest import REPOSITORY_ROOT
-
     procfile = (REPOSITORY_ROOT / "Procfile").read_text(encoding="utf-8")
     live = [line for line in procfile.splitlines() if line.strip() and not line.startswith("#")]
     return {line.split(":", 1)[0].strip(): line.split(":", 1)[1].strip() for line in live}
@@ -535,26 +548,6 @@ def test_the_always_on_roles_are_live() -> None:
 
     assert "api" in entries
     assert "scheduler" in entries
-
-
-def test_connection_settings_come_from_the_one_redis_url() -> None:
-    """ARQ builds its own pool because it needs raw bytes for its pickled payloads while
-    Eulen's own client decodes to text (§4.4). One URL, two pools, and no second
-    variable to keep in step."""
-    settings = load_settings(Environment.TEST).model_copy(
-        update={"redis_url": "redis://localhost:6379/3"}
-    )
-
-    connection = redis_settings(settings)
-
-    assert connection.host == "localhost"
-    assert connection.port == 6379
-    assert connection.database == 3
-
-
-def test_connection_settings_refuse_an_unconfigured_redis() -> None:
-    with pytest.raises(RedisNotConfiguredError):
-        redis_settings(load_settings(Environment.TEST))
 
 
 def test_job_discipline_is_bounded_in_every_direction() -> None:
@@ -1022,7 +1015,7 @@ async def test_shutdown_releases_eulens_connection_and_leaves_arqs_alone(
         pool_closes.append(self)
 
     settings = load_settings(Environment.TEST).model_copy(update={"redis_url": redis_url})
-    pool = await create_pool(redis_settings(settings))
+    pool = queue_client(settings)
     context: dict[str, Any] = {"redis": pool}
     try:
         await on_startup(context)
@@ -1040,9 +1033,9 @@ async def test_shutdown_releases_eulens_connection_and_leaves_arqs_alone(
 
 # ------------------------------------------ every dispatch names the queue it means ---
 #
-# The second defect this module exists for, and the larger one. `create_pool` defaults
-# `default_queue_name` to ARQ's own `arq:queue` (`arq.constants`), and every dispatch in
-# the API omitted `_queue_name` — so a turn's memory extraction, a Deep Research run, an
+# The second defect this module exists for, and the larger one. The API's client has no
+# queue of its own, so its default is ARQ's `arq:queue` (`arq.constants`), and every dispatch
+# there omitted `_queue_name` — so a turn's memory extraction, a Deep Research run, an
 # attachment ingestion and a Stripe event were all written to a list no Eulen worker
 # consumes. Nothing raised, because writing to a queue nobody reads is a successful write.
 #
@@ -1132,8 +1125,8 @@ DISPATCHING_MODULES: frozenset[str] = frozenset(
         "eulen/billing/router.py",
         "eulen/chat/attachment_router.py",
         "eulen/chat/conductor.py",
-        "eulen/chat/jobs.py",
         "eulen/chat/runtime.py",
+        "eulen/data/redis.py",
         "eulen/knowledge/ingestion/jobs.py",
         "eulen/scheduler.py",
         "eulen/workspace/export_router.py",
@@ -1162,13 +1155,12 @@ def test_the_parse_finds_every_module_that_dispatches() -> None:
 async def test_a_dispatch_lands_on_eulens_queue_and_not_arqs(redis_url: str) -> None:
     """The same claim, once, against real Redis.
 
-    The pool is built exactly as `eulen/main.py` builds the API's — `create_pool` with no
-    `default_queue_name` — so what this measures is the defect's actual mechanism: the
-    default that was silently in force at every API dispatch for as long as the routers
-    omitted `_queue_name`.
+    The client is built exactly as `eulen/main.py` builds the API's, naming no queue, so
+    what this measures is the defect's actual mechanism: the default that was silently in
+    force at every API dispatch for as long as the routers omitted `_queue_name`.
     """
     settings = load_settings(Environment.TEST).model_copy(update={"redis_url": redis_url})
-    pool = await create_pool(redis_settings(settings))
+    pool = queue_client(settings)
     target = f"{queue_for('extract_memory').value}:test:{uuid.uuid4().hex}"
     try:
         assert pool.default_queue_name == "arq:queue"
@@ -1403,17 +1395,20 @@ def test_every_job_that_waits_for_capacity_is_registered() -> None:
 
 
 async def test_a_running_job_holds_a_short_renewed_claim(
-    redis_url: str, settings: AppSettings
+    redis_url: str, settings: AppSettings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """ARQ sizes a job's claim to the longest timeout its worker registers; a job renews its
-    own instead, so a crashed worker's jobs are taken over within `CLAIM_TTL` however long
-    any job may run — and a live job keeps its claim past it."""
+    """ARQ sizes a job's claim to the longest timeout its worker registers. `serve` makes it
+    `CLAIM_TTL`, so a crashed worker's jobs are taken over within that however long any job
+    may run — and a live job, renewing its own, keeps its claim past it."""
+    monkeypatch.setattr(worker_module, "CLAIM_RENEW_INTERVAL", timedelta(milliseconds=50))
+    ttl_ms = int(CLAIM_TTL.total_seconds() * 1000)
     observed: list[int] = []
 
     async def long_job(ctx: dict[str, Any]) -> str:
         key = in_progress_key_prefix + ctx["job_id"]
         observed.append(await ctx["redis"].pttl(key))
-        await asyncio.sleep(0.2)
+        await ctx["redis"].pexpire(key, ttl_ms // 4)
+        await asyncio.sleep(0.5)
         observed.append(await ctx["redis"].pttl(key))
         return "done"
 
@@ -1430,6 +1425,7 @@ async def test_a_running_job_holds_a_short_renewed_claim(
             burst=True,
             poll_delay=0.05,
         )
+        worker.in_progress_timeout_s = CLAIM_TTL.total_seconds()
         try:
             await worker.async_run()
         finally:
@@ -1437,9 +1433,9 @@ async def test_a_running_job_holds_a_short_renewed_claim(
         assert worker.jobs_complete == 1
     finally:
         await pool.aclose()
-    ttl_ms = int(CLAIM_TTL.total_seconds() * 1000)
-    assert len(observed) == 2
-    assert all(0 < value <= ttl_ms for value in observed), observed
+    taken, renewed = observed
+    assert 0 < taken <= ttl_ms
+    assert ttl_ms // 4 < renewed <= ttl_ms
 
 
 async def test_a_job_called_directly_holds_no_claim() -> None:
@@ -1458,23 +1454,28 @@ async def test_a_claim_that_cannot_be_renewed_does_not_stop_the_job(
     the job itself kept running. The claim then lapsed under it and another worker took the
     job over, running the same work twice.
     """
+    monkeypatch.setattr(worker_module, "CLAIM_RENEW_INTERVAL", timedelta(milliseconds=1))
+    asked_again = asyncio.Event()
+    failures = 0
 
     async def unreachable(self: ArqRedis, *arguments: Any, **keywords: Any) -> None:
+        nonlocal failures
         del self, arguments, keywords
+        failures += 1
+        if failures == 2:
+            asked_again.set()
         raise OSError("the broker is not answering")
 
     monkeypatch.setattr(ArqRedis, "pexpire", unreachable)
     pool = ArqRedis()
-    ran: list[str] = []
 
     try:
         with caplog.at_level(logging.WARNING, logger="eulen.worker"):
             async with claimed({"redis": pool, "job_id": "job-1", "job_try": 1}):
-                ran.append("body")
+                await asyncio.wait_for(asked_again.wait(), timeout=5)
     finally:
         await pool.aclose()
 
-    assert ran == ["body"]
     assert "Job claim renewal failed; retrying" in caplog.text
 
 
@@ -1642,6 +1643,131 @@ async def test_a_pool_that_fails_stops_the_others_and_the_failure_is_raised(
     assert lifecycle == ["startup", "shutdown"]
 
 
+async def test_an_outage_costs_a_worker_neither_its_polling_nor_a_slot(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The worker polls until Redis answers, and then has every slot it had. ARQ keeps the one
+    it took for a job whose claim Redis failed: the scheduled worker has ten, so after ten
+    outages it would have polled and taken nothing."""
+    monkeypatch.setattr(worker_module, "BROKER_RETRY_SECONDS", 0.01)
+
+    async def job(ctx: dict[str, Any]) -> str:
+        return "done"
+
+    pool = unreachable_broker()
+    worker = _pool_worker(pool, {"redis": pool}, "q", job, 2)
+    with pytest.raises(BROKER_UNAVAILABLE):
+        await worker.start_jobs([b"job"])
+    assert worker.job_counter == 1, "ARQ kept the slot"
+
+    with caplog.at_level(logging.WARNING, logger="eulen.worker"):
+        polling = asyncio.create_task(poll_through_outages(worker))
+        async with asyncio.timeout(30):
+            while len(caplog.records) < 2:
+                await asyncio.sleep(0.05)
+        assert not polling.done()
+        polling.cancel()
+        await asyncio.gather(polling, return_exceptions=True)
+    await pool.aclose(close_connection_pool=True)
+
+    assert polling.cancelled()
+    assert worker.job_counter == 0
+    assert caplog.records[0].getMessage().startswith("Redis is not answering")
+
+
+class _Cable:
+    """The connection between a worker and Redis, which a test can cut and join."""
+
+    def __init__(self, redis_url: str) -> None:
+        self._redis = urlsplit(redis_url)
+        self._port = 0
+        self._server: asyncio.Server | None = None
+        self._open: set[asyncio.StreamWriter] = set()
+
+    @property
+    def url(self) -> str:
+        credentials, at, _ = self._redis.netloc.rpartition("@")
+        return urlunsplit(self._redis._replace(netloc=f"{credentials}{at}127.0.0.1:{self._port}"))
+
+    async def join(self) -> None:
+        self._server = await asyncio.start_server(self._carry, "127.0.0.1", self._port)
+        self._port = self._server.sockets[0].getsockname()[1]
+
+    def cut(self) -> None:
+        assert self._server is not None
+        self._server.close()
+        for writer in self._open:
+            writer.transport.abort()
+
+    async def _carry(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        beyond = await asyncio.open_connection(self._redis.hostname, self._redis.port or 6379)
+        self._open |= {writer, beyond[1]}
+
+        async def pump(source: asyncio.StreamReader, sink: asyncio.StreamWriter) -> None:
+            with contextlib.suppress(OSError):
+                while data := await source.read(65536):
+                    sink.write(data)
+            sink.close()
+
+        await asyncio.gather(pump(reader, beyond[1]), pump(beyond[0], writer))
+        self._open -= {writer, beyond[1]}
+
+
+async def test_a_worker_outlives_a_redis_that_goes_away(
+    redis_url: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A job that is running when Redis goes away finishes, and the queue is served again once
+    Redis is back. The process used to end on the first command that failed, cancelling the
+    answer it was writing, and the platform restarts one only three times."""
+    monkeypatch.setattr(worker_module, "BROKER_RETRY_SECONDS", 0.05)
+    queue_name = f"{NAMESPACE}:test:{uuid.uuid4().hex}"
+    settings = load_settings(Environment.TEST)
+    cable = _Cable(redis_url)
+    await cable.join()
+    pool = queue_client(settings.model_copy(update={"redis_url": cable.url}), queue_name)
+    observer = queue_client(settings.model_copy(update={"redis_url": redis_url}), queue_name)
+    running, release, served = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    finished: list[str] = []
+
+    async def job(ctx: dict[str, Any], name: str) -> str:
+        if name == "long":
+            running.set()
+            await release.wait()
+        finished.append(name)
+        if name == "later":
+            served.set()
+        return name
+
+    async def lifecycle(ctx: dict[str, Any]) -> None:
+        return None
+
+    worker = _pool_worker(pool, ctx := {"redis": pool}, queue_name, job, 2)
+    supervising = asyncio.create_task(
+        supervise([worker], pool, ctx, startup=lifecycle, shutdown=lifecycle)
+    )
+    try:
+        with caplog.at_level(logging.WARNING, logger="eulen.worker"):
+            async with asyncio.timeout(30):
+                await observer.enqueue_job("job", "long", _queue_name=queue_name)
+                await running.wait()
+
+                cable.cut()
+                while len(caplog.records) < 2:
+                    await asyncio.sleep(0.05)
+                release.set()
+                await observer.enqueue_job("job", "later", _queue_name=queue_name)
+                await cable.join()
+                await served.wait()
+        assert finished == ["long", "later"]
+        assert not supervising.done()
+    finally:
+        supervising.cancel()
+        await asyncio.gather(supervising, return_exceptions=True)
+        cable.cut()
+        await observer.delete(queue_name)
+        await observer.aclose()
+
+
 def test_the_long_running_entry_point_serves_both_of_its_pools(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1783,6 +1909,9 @@ async def test_serve_puts_every_queue_of_the_process_on_one_pool_and_ctx(
     assert all(worker.pool is seen["pool"] for worker in seen["workers"])
     assert all(worker.ctx is seen["ctx"] for worker in seen["workers"])
     assert all(worker.functions for worker in seen["workers"])
+    assert all(
+        worker.in_progress_timeout_s == CLAIM_TTL.total_seconds() for worker in seen["workers"]
+    ), "a job is claimed for no longer than it is renewed for"
     assert seen["ctx"]["redis"] is seen["pool"]
     assert started == [(seen["ctx"], queues, blocks)], (
         "the startup hook builds for the queues and the blocks served"

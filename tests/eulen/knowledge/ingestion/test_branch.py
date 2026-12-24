@@ -30,6 +30,7 @@ from eulen.knowledge.ingestion.branch import (
 )
 from eulen.knowledge.ingestion.quality import score_triage
 from tests.eulen.knowledge.ingestion.conftest import (
+    _assemble,
     born_digital_pdf,
     embedded_cmap_pdf,
     identity_font_pdf,
@@ -134,6 +135,43 @@ def test_a_full_bleed_image_page_routes_to_ocr() -> None:
     """A photograph with a caption: plenty of characters, none of them the page."""
     assert not _probe(image_area_ratio=MAXIMUM_IMAGE_AREA_RATIO + 0.01).carries_text
     assert _probe(image_area_ratio=MAXIMUM_IMAGE_AREA_RATIO).carries_text
+
+
+@pytest.mark.parametrize(
+    ("figures", "share"),
+    [
+        ([(0, 0, 600, 400)], 0.5),
+        ([(0, 0, 600, 400)] * 2, 0.5),
+        ([(0, 0, 600, 400), (0, 200, 600, 400)], 0.75),
+        ([(0, 8 * row, 600, 8) for row in range(50)], 0.5),
+        ([(-300, -400, 600, 800)], 0.25),
+        ([], 0.0),
+    ],
+    ids=["once", "twice", "overlapping", "in-strips", "off-the-edge", "none"],
+)
+def test_image_area_counts_each_spot_of_the_page_once(
+    figures: list[tuple[int, int, int, int]], share: float
+) -> None:
+    """A picture and its shadow, or one drawn twice in place, cover what one of them covers. The
+    page here is cropped and starts away from the origin, as a printer's page does."""
+    draws = b"".join(
+        b"q %d 0 0 %d %d %d cm /I Do Q\n" % (width, height, 200 + left, 300 + bottom)
+        for left, bottom, width, height in figures
+    )
+    data = _assemble(
+        [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [100 200 900 1200] "
+            b"/CropBox [200 300 800 1100] /Contents 4 0 R "
+            b"/Resources << /XObject << /I 5 0 R >> >> >>",
+            b"<< /Length %d >>\nstream\n%s\nendstream" % (len(draws), draws),
+            b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray "
+            b"/BitsPerComponent 8 /Length 1 >>\nstream\n\x80\nendstream",
+        ]
+    )
+
+    assert probe_pdf(data).pages[0].image_area_ratio == pytest.approx(share, abs=0.01)
 
 
 def test_only_characters_a_reader_could_read_count_towards_the_floor() -> None:

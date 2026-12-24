@@ -157,11 +157,7 @@ def test_production_stops_before_serving_when_it_cannot_read_a_scan(
     def without_ocr(self: IngestionRuntime) -> dict[str, bool]:
         return {**states(self), "ocr": False}
 
-    async def no_queue(_settings: AppSettings) -> None:
-        return None
-
     monkeypatch.setattr(IngestionRuntime, "extension_states", without_ocr)
-    monkeypatch.setattr(eulen.main, "_open_queue", no_queue)
 
     with pytest.raises(RequiredExtensionError, match="ocr"):
         _start_api(load_settings(Environment.PRODUCTION))
@@ -190,11 +186,6 @@ def test_production_stops_before_serving_when_it_cannot_send_account_emails(
     accept sign-ups whose confirmation could never be sent, so it never serves (§32.115)."""
     _production_environment(monkeypatch)
     monkeypatch.delenv(missing)
-
-    async def no_queue(_settings: AppSettings) -> None:
-        return None
-
-    monkeypatch.setattr(eulen.main, "_open_queue", no_queue)
 
     with pytest.raises(RequiredExtensionError, match="account_email"):
         _start_api(load_settings(Environment.PRODUCTION))

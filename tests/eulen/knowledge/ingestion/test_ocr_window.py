@@ -33,7 +33,7 @@ from eulen.knowledge.ingestion.parsers import DocumentParseError, PageImage, Par
 from eulen.knowledge.ingestion.pipeline import Extraction, ExtractionCancelledError, Pipeline
 from eulen.knowledge.ingestion.registry import IngestionRoute
 from eulen.knowledge.ingestion.runtime import build_ocr_engine
-from tests.eulen.knowledge.ingestion.conftest import scanned_pdf
+from tests.eulen.knowledge.ingestion.conftest import imageless_pdf, scanned_pdf
 from tests.eulen.knowledge.ingestion.test_checkpoint import MemoryCheckpoint, _page
 from tests.eulen.knowledge.ingestion.test_pipeline_closure import PDF, StubPaged
 
@@ -100,9 +100,7 @@ def _pipeline(engine: Pool, *, batch: int) -> Pipeline:
 
 
 def _extract(engine: Pool, pages: int, *, batch: int, **keywords: Any) -> Extraction:
-    return _pipeline(engine, batch=batch).extract(
-        scanned_pdf(pages), declared_mime=PDF, keep_page_images=False, **keywords
-    )
+    return _pipeline(engine, batch=batch).extract(scanned_pdf(pages), declared_mime=PDF, **keywords)
 
 
 # --------------------------------------------------------- the configured width is the width ---
@@ -179,7 +177,7 @@ def test_the_setting_is_the_width_at_every_value_it_accepts(
     assert engine is not None
     pipeline = Pipeline(parsers={IngestionRoute.PAGED: StubPaged(1)}, ocr_engine=engine)
 
-    extraction = pipeline.extract(scanned_pdf(3 * width), declared_mime=PDF, keep_page_images=False)
+    extraction = pipeline.extract(scanned_pdf(3 * width), declared_mime=PDF)
 
     assert peak == width
     assert extraction.ocr_billed == 3 * width
@@ -403,8 +401,6 @@ def test_a_cancelled_extraction_stops_at_the_next_page_and_reports_what_it_bille
 def test_identical_pages_in_different_batches_are_still_read_once() -> None:
     """A blank leaf is one piece of work wherever it sits, including in a batch the first copy
     was not rendered with."""
-    from tests.eulen.knowledge.ingestion.conftest import imageless_pdf
-
     engine = Pool(concurrency=2)
     checkpoint = MemoryCheckpoint()
 
@@ -507,8 +503,6 @@ def test_a_copy_within_one_batch_is_left_to_the_retention_pass() -> None:
     call, so the stream never holds its pixels and a reading of its own together; the caller
     renders it, as it renders anything a sink was not handed. A copy in a later batch is the
     checkpoint's by then, and is handed over like every page the checkpoint held."""
-    from tests.eulen.knowledge.ingestion.conftest import imageless_pdf
-
     engine = Pool(concurrency=2)
     sink = _Sink()
 
@@ -518,3 +512,19 @@ def test_a_copy_within_one_batch_is_left_to_the_retention_pass() -> None:
 
     assert engine.started == [1]
     assert sorted(sink.offered) == [1, 3, 4, 5]
+
+
+def test_a_page_the_engine_is_never_shown_is_still_stored() -> None:
+    """Five identical pages are read once, and a highlight may be drawn over any of them."""
+    engine = Pool(concurrency=2)
+    kept: list[int] = []
+
+    _pipeline(engine, batch=2).extract(
+        imageless_pdf(5),
+        declared_mime=PDF,
+        checkpoint=MemoryCheckpoint(),
+        keep_page=lambda page: kept.append(page.number),
+    )
+
+    assert engine.started == [1]
+    assert kept == [1, 2, 3, 4, 5]

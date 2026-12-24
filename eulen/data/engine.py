@@ -14,24 +14,26 @@ accept at all. Requiring an operator to hand-edit the string their platform gene
 would put a manual transformation between "the provider changed" and "the backend
 works" — the exact cost §32.67 exists to avoid. So the driver is imposed here and
 `sslmode` is translated to the connect argument `asyncpg` does understand.
+
+**So is what Postgres cannot store.** A Python string can hold a NUL and half of a surrogate pair,
+and a request, a model's answer and a parsed PDF have all been known to; Postgres refuses the whole
+statement over either. Both are taken out of every value on its way through (`storable`), whatever
+column or query it is for.
 """
 
 from __future__ import annotations
 
+import json
 import logging
+import re
 import ssl
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Any, Final
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import (
-    AsyncEngine,
-    AsyncSession,
-    async_sessionmaker,
-    create_async_engine,
-)
+from sqlalchemy import event, text
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
 from config.base import AppSettings
 
@@ -66,6 +68,9 @@ deploy that doubles its replicas.
 
 POOL_MAX_OVERFLOW: Final = 5
 """Extra connections a process may open under burst, returned to nothing when idle."""
+
+APART_POOL_SIZE: Final = 3
+"""Connections kept beside those for `Database.apart`, whose transactions last milliseconds."""
 
 POOL_RECYCLE_SECONDS: Final = 1800
 """Age at which a pooled connection is replaced rather than reused.
@@ -167,6 +172,76 @@ def normalise_database_url(url: str) -> tuple[str, dict[str, Any]]:
     return urlunsplit(parts._replace(scheme=DRIVER, query=urlencode(retained))), connect_args
 
 
+_SURROGATE: Final = re.compile("[\ud800-\udfff]")
+
+
+def storable(value: Any) -> Any:
+    """`value` with every string in it one Postgres accepts: a NUL becomes a space, so the words
+    around it stay two, and half of a surrogate pair, which stands for no character, goes."""
+    if isinstance(value, str):
+        if "\x00" in value:
+            value = value.replace("\x00", " ")
+        return value if value.isascii() else _SURROGATE.sub("", value)
+    if isinstance(value, dict):
+        return {storable(key): storable(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [storable(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(storable(item) for item in value)
+    return value
+
+
+def _json(value: Any) -> str:
+    """How a JSON column's value is written. JSON spells a NUL as an escape, which has to be found
+    in the value; what else `storable` takes out it still finds in the text."""
+    written = json.dumps(value, ensure_ascii=False)
+    return json.dumps(storable(value), ensure_ascii=False) if "\\u0000" in written else written
+
+
+def _storable_parameters(
+    _connection: Any, _cursor: Any, statement: str, parameters: Any, _context: Any, _many: bool
+) -> tuple[str, Any]:
+    """Every statement's parameters, one row or many, as Postgres accepts them."""
+    return statement, storable(parameters)
+
+
+def _engine(url: str, connect_args: dict[str, Any], *, size: int, overflow: int) -> AsyncEngine:
+    engine = create_async_engine(
+        url,
+        connect_args=connect_args,
+        pool_size=size,
+        max_overflow=overflow,
+        pool_recycle=POOL_RECYCLE_SECONDS,
+        pool_pre_ping=True,
+        json_serializer=_json,
+        # A failed statement's error otherwise quotes its values into the log: a student's
+        # message, or their email address (§25.1).
+        hide_parameters=True,
+    )
+    event.listen(engine.sync_engine, "before_cursor_execute", _storable_parameters, retval=True)
+    return engine
+
+
+@asynccontextmanager
+async def _unit_of_work(engine: AsyncEngine | None) -> AsyncIterator[AsyncSession]:
+    if engine is None:
+        raise DatabaseNotConfiguredError
+    async with AsyncSession(engine, expire_on_commit=False) as session:
+        try:
+            yield session
+        except Exception:
+            await session.rollback()
+            raise
+        await session.commit()
+        queued = session.info.pop(AFTER_COMMIT, None)
+    if queued:
+        for callback in queued:
+            try:
+                await callback()
+            except Exception:
+                logger.exception("A post-commit effect failed; its sweeper will retry it")
+
+
 class Database:
     """The process's Postgres connection.
 
@@ -179,23 +254,13 @@ class Database:
 
     def __init__(self, settings: AppSettings) -> None:
         self._engine: AsyncEngine | None = None
-        self._sessions: async_sessionmaker[AsyncSession] | None = None
+        self._apart: AsyncEngine | None = None
         if settings.database_url is None:
             return
 
         url, connect_args = normalise_database_url(settings.database_url)
-        self._engine = create_async_engine(
-            url,
-            connect_args=connect_args,
-            pool_size=POOL_SIZE,
-            max_overflow=POOL_MAX_OVERFLOW,
-            pool_recycle=POOL_RECYCLE_SECONDS,
-            pool_pre_ping=True,
-        )
-        self._sessions = async_sessionmaker(
-            self._engine,
-            expire_on_commit=False,
-        )
+        self._engine = _engine(url, connect_args, size=POOL_SIZE, overflow=POOL_MAX_OVERFLOW)
+        self._apart = _engine(url, connect_args, size=APART_POOL_SIZE, overflow=0)
 
     @property
     def engine(self) -> AsyncEngine:
@@ -205,8 +270,7 @@ class Database:
             raise DatabaseNotConfiguredError
         return self._engine
 
-    @asynccontextmanager
-    async def session(self) -> AsyncIterator[AsyncSession]:
+    def session(self) -> AbstractAsyncContextManager[AsyncSession]:
         """A session that commits on success and rolls back on any exception.
 
         Transaction scope is the block, not the request, and not the statement. §23.3
@@ -222,22 +286,17 @@ class Database:
         logged and the rest still run — because a failed post-commit effect is a job for
         the sweeper, not a reason to abandon the others.
         """
-        if self._sessions is None:
-            raise DatabaseNotConfiguredError
-        async with self._sessions() as session:
-            try:
-                yield session
-            except Exception:
-                await session.rollback()
-                raise
-            await session.commit()
-            queued = session.info.pop(AFTER_COMMIT, None)
-        if queued:
-            for callback in queued:
-                try:
-                    await callback()
-                except Exception:
-                    logger.exception("A post-commit effect failed; its sweeper will retry it")
+        return _unit_of_work(self._engine)
+
+    def apart(self) -> AbstractAsyncContextManager[AsyncSession]:
+        """`session` on a connection of its own, for a transaction opened inside another.
+
+        An admission commits while its caller still holds a transaction (`CreditService.reserve`).
+        From one pool, as many such callers as it has connections would each wait for one that
+        only another of them could give back, and the process would serve nobody until the waits
+        timed out. Nothing opens a session of either kind inside this one.
+        """
+        return _unit_of_work(self._apart)
 
     async def probe(self) -> None:
         """Readiness probe: take a connection from the pool and ask the server (§25.5).
@@ -251,5 +310,6 @@ class Database:
 
     async def dispose(self) -> None:
         """Close every pooled connection. Called at shutdown; safe when unconfigured."""
-        if self._engine is not None:
-            await self._engine.dispose()
+        for engine in (self._engine, self._apart):
+            if engine is not None:
+                await engine.dispose()

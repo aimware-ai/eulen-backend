@@ -753,8 +753,9 @@ def may_have_been_billed(error: BaseException) -> bool:
     """Whether a failed call may still be on the provider's invoice (§32.110).
 
     It reached the provider and ended without a usage report: a `5xx`, a timeout, a connection
-    lost after the request left, or an answer that broke the contract. A refusal (`4xx`, `429`)
-    and a request that never left ran nothing.
+    lost after the request left, an answer that broke the contract, or a cancellation, which says
+    nothing about what the provider went on to do. A refusal (`4xx`, `429`) and a request that
+    never left ran nothing.
     """
     return isinstance(
         error,
@@ -763,6 +764,7 @@ def may_have_been_billed(error: BaseException) -> bool:
             ProviderTimeoutError,
             ProviderConnectionLostError,
             WireContractViolationError,
+            asyncio.CancelledError,
         ),
     )
 
@@ -1151,17 +1153,23 @@ def translate(
     provider failure — a shape the measured corpus caught (`RemoteProtocolError` ending a
     streamed turn) rather than one reasoned about.
 
+    So are plain Python errors, because the SDK does not wrap its own reading of a `200`: a body
+    that is not JSON, or an embedding answer with no vector in it, fails inside it. The provider
+    did answer, so the call may have been billed. A text with no UTF-8 form fails earlier, while
+    the request is being written, so that one was never sent.
+
     **`prompt_tokens` and `window_tokens` are optional because they are the caller's facts,
     not the failure's.** The client passes what it measured the request to cost and the window
     it configured, which is what makes an overflow classification independent of the
     provider's wording; a caller with neither (an embedding call, a test of this function)
     still gets the structured-code and phrase signals, and every other branch is unaffected.
     """
+    if isinstance(error, openai.APIConnectionError) and isinstance(error.__cause__, _NEVER_SENT):
+        # Before the timeout, which the SDK also raises for a connection that took too long to open.
+        return ProviderError("The provider endpoint could not be reached.")
     if isinstance(error, openai.APITimeoutError):
         return ProviderTimeoutError("The provider did not answer within the request timeout.")
     if isinstance(error, openai.APIConnectionError):
-        if isinstance(error.__cause__, _NEVER_SENT):
-            return ProviderError("The provider endpoint could not be reached.")
         return ProviderConnectionLostError("The connection ended before the provider answered.")
     if isinstance(error, openai.APIStatusError):
         status = error.status_code
@@ -1209,6 +1217,14 @@ def translate(
         return ProviderConnectionLostError(
             "The provider connection failed before the response was complete."
         )
+    if isinstance(error, UnicodeEncodeError):
+        return ProviderRejectedRequestError(
+            None,
+            "The request holds text with no UTF-8 form, so it was not sent.",
+            refusal=ProviderRefusal.INVALID_REQUEST,
+        )
+    if isinstance(error, ValueError | AttributeError):
+        return WireContractViolationError("The provider's answer could not be read.")
     return ProviderServerError("The provider call failed.")
 
 
@@ -1529,7 +1545,7 @@ class InferenceClient:
         body = self.prepare(request)
         try:
             async with asyncio.timeout(self._timeout):
-                response: ChatCompletion = await self.attempts(
+                response: object = await self.attempts(
                     lambda: self.sdk_for(request).chat.completions.create(
                         stream=False, timeout=self.transport_timeout, **body
                     )
@@ -1538,13 +1554,16 @@ class InferenceClient:
             raise ProviderTimeoutError(
                 "The provider did not answer within the request timeout."
             ) from expired
-        except (openai.OpenAIError, httpx.HTTPError) as error:
+        except (openai.OpenAIError, httpx.HTTPError, ValueError) as error:
             raise translate(
                 error,
                 prompt_tokens=_prompt_tokens(error, body),
                 window_tokens=self._context_window,
             ) from error
 
+        if not isinstance(response, ChatCompletion):
+            # The SDK hands back a `200` that is not JSON as its bare text.
+            raise WireContractViolationError("The provider's answer was not a completion.")
         usage = usage_from(response.usage, model_served=response.model)
         if usage is None:
             raise WireContractViolationError(
@@ -1658,7 +1677,7 @@ class InferenceClient:
                     yield event
                 if chunk.choices and chunk.choices[0].finish_reason is not None:
                     finish_reason = chunk.choices[0].finish_reason
-        except (openai.OpenAIError, httpx.HTTPError) as error:
+        except (openai.OpenAIError, httpx.HTTPError, ValueError) as error:
             raise translate(
                 error,
                 prompt_tokens=_prompt_tokens(error, body),
@@ -1785,7 +1804,7 @@ class InferenceClient:
             response = await self.attempts(
                 lambda: self.sdk.embeddings.create(model=model, input=list(texts), **options)
             )
-        except (openai.OpenAIError, httpx.HTTPError) as error:
+        except (openai.OpenAIError, httpx.HTTPError, ValueError, AttributeError) as error:
             raise _after(translate(error), retried) from error
         finally:
             attempt_failed.reset(token)

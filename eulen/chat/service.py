@@ -53,7 +53,7 @@ from datetime import UTC, datetime
 from typing import Any, Final
 
 import sqlalchemy as sa
-from sqlalchemy import Select, and_, func, or_, select
+from sqlalchemy import Select, and_, func, or_, select, update
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -459,7 +459,8 @@ async def deliver(
     part of either. It goes to the snapshot their departure left them; where none exists —
     a departure that raced the run's start — to a new private thread of their own, empty
     but for the report, because a copy made now would include what the group said after
-    they left.
+    they left. Where it goes is decided under the thread's lock, which a departure takes too, so
+    a report finishing while its payer leaves is never left behind them.
 
     **`private` forces that private destination even though the author can still read the
     thread.** A run that began before its thread was shared may have read the student's own
@@ -468,6 +469,7 @@ async def deliver(
     `eulen.agent.deep_research`). The same applies to a standing task whose output derives
     from the student's own material (`eulen.agent.tasks`).
     """
+    await hold(session, thread_id)
     thread = None if private else await thread_for_participant(session, thread_id, author)
     if thread is None:
         thread = await _latest_snapshot(session, thread_id, author)
@@ -492,9 +494,15 @@ async def deliver(
 async def _latest_snapshot(
     session: AsyncSession, thread_id: uuid.UUID, user_id: uuid.UUID
 ) -> Thread | None:
+    """`user_id`'s newest copy of a thread that is still theirs alone — one they have since
+    shared with another group is not."""
     found = await session.execute(
         select(Thread)
-        .where(Thread.snapshot_of_thread_id == thread_id, Thread.user_id == user_id)
+        .where(
+            Thread.snapshot_of_thread_id == thread_id,
+            Thread.user_id == user_id,
+            Thread.shared_thread_id.is_(None),
+        )
         .order_by(Thread.snapshot_at.desc())
         .limit(1)
     )
@@ -619,8 +627,10 @@ async def snapshot(
         )
     await session.flush()
 
+    # An answer's sources are recorded before its words are (`turn`), so one still being written
+    # may have them already: `complete_copies` brings both, once.
     cited = await session.execute(
-        select(MessageCitation).where(MessageCitation.message_id.in_(shown))
+        select(MessageCitation).where(MessageCitation.message_id.in_(set(shown) - in_flight))
     )
     for citation in cited.scalars().all():
         session.add(_copied_citation(citation, new_ids[citation.message_id]))
@@ -705,7 +715,8 @@ def record_citations(
 async def complete_copies(session: AsyncSession, message: Message) -> None:
     """Finish a departed participant's copy of their own answer as the original finishes
     (§16.5.1): its words, its skills, its reasoning and its sources — or, for an answer that never
-    came and was hidden for it, hidden the same way.
+    came and was hidden for it, hidden the same way. An answer that did come stays theirs, even
+    where someone still in the group has hidden the original.
 
     Only a copy still shown is touched. The placeholder a snapshot keeps for another
     participant's answer in flight is hidden for good: those words postdate its owner's
@@ -737,10 +748,21 @@ async def complete_copies(session: AsyncSession, message: Message) -> None:
         copy.skills = list(message.skills)
         copy.follow_ups = list(message.follow_ups)
         copy.reasoning_content = message.reasoning_content
-        copy.deleted_at = message.deleted_at
+        if not message.content:
+            copy.deleted_at = message.deleted_at
         for citation in cited:
             session.add(_copied_citation(citation, copy.id))
     await session.flush()
+
+
+async def hide_unanswered(session: AsyncSession, message_id: uuid.UUID, at: datetime) -> None:
+    """Hide an answer whose turn ended before a word of it was kept, here and in a departed
+    member's copy (§16.5.1): shown, it would read as an answer that said nothing. One that has
+    words is left as it is."""
+    message = await session.get(Message, message_id)
+    if message is not None and not message.content:
+        await soft_delete(session, message, at)
+        await complete_copies(session, message)
 
 
 async def record_follow_ups(
@@ -845,17 +867,19 @@ async def shared_threads(
     group_id: uuid.UUID,
     *,
     limit: int,
-    before: datetime | None = None,
+    after: pagination.Cursor | None = None,
 ) -> list[Thread]:
-    """A page of the threads shared through a group, newest first (§16.5, §26.3).
-
-    Cursor-based for the reason `threads_for` is: a list that grows at the head skips rows
-    under offset pagination whenever something is shared between two page loads.
-    """
-    query = select(Thread).where(Thread.shared_thread_id == group_id)
-    if before is not None:
-        query = query.where(Thread.created_at < before)
-    found = await session.execute(query.order_by(Thread.created_at.desc()).limit(limit))
+    """A page of the threads shared through a group, newest first (§16.5, §26.3): a keyset on
+    `(created_at, id)`, for the reasons `threads_for` gives."""
+    found = await session.execute(
+        select(Thread)
+        .where(
+            Thread.shared_thread_id == group_id,
+            *pagination.after(Thread.created_at, Thread.id, after),
+        )
+        .order_by(Thread.created_at.desc(), Thread.id.desc())
+        .limit(limit)
+    )
     return list(found.scalars().all())
 
 
@@ -1033,8 +1057,8 @@ async def tree_of(session: AsyncSession, thread_id: uuid.UUID) -> Tree:
 async def active_path(session: AsyncSession, thread_id: uuid.UUID) -> list[Message]:
     """The thread's current view: one root-to-leaf path, deleted messages excluded (§7.1).
 
-    What context assembly, titles and every other reader of "the conversation" go through,
-    so §7.4's exclusion happens here once rather than at each call site that might forget.
+    What context assembly and every other reader of "the conversation" go through, so §7.4's
+    exclusion happens here once rather than at each call site that might forget.
     """
     return (await tree_of(session, thread_id)).active()
 
@@ -1534,12 +1558,14 @@ async def file_under(session: AsyncSession, thread: Thread, course_id: uuid.UUID
 
 
 async def record_generated_title(session: AsyncSession, thread: Thread, title: str) -> Thread:
-    """Set a title Eulen produced, unless the student has already named the thread."""
-    if thread.title_generated:
-        return thread
-    thread.title = title
-    thread.title_generated = True
-    await session.flush()
+    """Set a title Eulen produced, unless the student has already named the thread — asked and
+    written in one statement, so a name they give in the same moment stands."""
+    await session.execute(
+        update(Thread)
+        .where(Thread.id == thread.id, Thread.title_generated.is_(False))
+        .values(title=title, title_generated=True)
+    )
+    await session.refresh(thread)
     return thread
 
 
@@ -1664,15 +1690,15 @@ def citation_markers(content: str, cited: Sequence[CitedPassage]) -> tuple[Cited
     """Each citation marker in an answer's `content`, tied to its verified rows (§10.12).
 
     **The rows are matched to the answer by the order they were written in, never by guessing.**
-    Both writers number an answer's rows (`ordinal`) in `citations.extract` order over the answer
+    Every writer numbers an answer's rows (`ordinal`) in `citations.extract` order over the answer
     whose every quotation verified — the answer that was released, before `strip_bare`, which
     removes only numbers no quotation carries and so leaves `extract` reading what it read then.
     They differ in one thing:
 
     - a chat turn (`turn.TurnRunner._enforce`) writes a span once (`turn._span`), so a quotation
       cited twice to the same passage is one row, numbered where it first appeared;
-    - a Deep Research report (`agent.deep_research`) writes one row per citation, repeats
-      included.
+    - a Deep Research report (`agent.deep_research`) and a task's result (`agent.tasks`) write one
+      row per citation, repeats included.
 
     Each passage in a turn's material is a different chunk (retrieval keeps one passage per
     document; a report's material is keyed by chunk), so two citations are the same span exactly
@@ -1688,9 +1714,6 @@ def citation_markers(content: str, cited: Sequence[CitedPassage]) -> tuple[Cited
     existed (each numbered `0`, so their order among themselves is arbitrary) mean the order
     cannot be trusted, and a marker pointed at the wrong source is worse than a marker shown as
     text. So none is returned for that answer, and its `citations` are unaffected.
-
-    A marker inside code is matched like any other — it was verified and has its row — but not
-    returned: a client shows code as code.
     """
     if not cited:
         return ()
@@ -1713,8 +1736,7 @@ def citation_markers(content: str, cited: Sequence[CitedPassage]) -> tuple[Cited
     for marker in found:
         ids = tuple(row.id for row in rows[position : position + len(marker.citations)])
         position += len(marker.citations)
-        if not marker.in_code:
-            resolved.append(CitedMarker(start=marker.start, end=marker.end, citation_ids=ids))
+        resolved.append(CitedMarker(start=marker.start, end=marker.end, citation_ids=ids))
     return _in_utf16(content, resolved)
 
 

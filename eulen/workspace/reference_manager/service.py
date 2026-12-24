@@ -30,7 +30,6 @@ from eulen.knowledge import corpus, lifecycle
 from eulen.knowledge.external.preprints import is_preprint
 from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind
 from eulen.workspace import library
-from eulen.workspace.indexing import Indexing
 from eulen.workspace.models import (
     LibraryItem,
     LibraryItemKind,
@@ -44,6 +43,7 @@ from eulen.workspace.reference_manager.entries import (
     canonical_type,
     normalise_doi,
     normalise_title,
+    stored_names,
 )
 
 
@@ -51,6 +51,8 @@ from eulen.workspace.reference_manager.entries import (
 class ImportResult:
     imported: int
     skipped_duplicates: int
+    written: tuple[CorpusChunk, ...] = ()
+    """The new entries' metadata chunks, still to be embedded."""
 
 
 def _is_title_key(normalised_title: str) -> bool:
@@ -77,17 +79,7 @@ def _same_work(
     if doi is not None and held_doi is not None and held_doi != doi:
         return False
     wanted = {key for author in authors if (key := author.family_key())}
-    held = {
-        key
-        for stored in record.authors
-        if (
-            key := Author(
-                given=stored.get("given", ""),
-                family=stored.get("family", ""),
-                literal=stored.get("literal", ""),
-            ).family_key()
-        )
-    }
+    held = {key for author in stored_names(record.authors) if (key := author.family_key())}
     return not wanted or not held or not wanted.isdisjoint(held)
 
 
@@ -104,14 +96,14 @@ async def _same_record(
     entry: ImportedEntry,
     vendor: ReferenceManagerVendor | None,
 ) -> ReferenceImportRecord | None:
-    """The record this one already is, for an entry with nothing to dedup it by (§16.1).
+    """The record this one already is, for an entry neither its DOI nor its title finds (§16.1).
 
-    Neither a DOI nor a title identifies it, yet a second sync of the same library must not add
-    it again. A connected vendor's own item id does that exactly. A file export has no such id,
-    so the same record uploaded again is recognised by being identical: a different untitled
-    record differs in some field, and so is not mistaken for it. Neither key is a guess about
-    what two records mean, which is what keeps this from re-creating the old behaviour of
-    merging every untitled record a student has into the first.
+    It may have neither, or the student may have corrected them since, yet a second sync of the
+    same library must not add it again. A connected vendor's own item id does that exactly. A
+    file export has no such id, so the same record uploaded again is recognised by being
+    identical: a different untitled record differs in some field, and so is not mistaken for it.
+    Neither key is a guess about what two records mean, which is what keeps every untitled record
+    a student has from being merged into the first.
     """
     if vendor in _CONNECTED:
         if not entry.vendor_item_id:
@@ -143,9 +135,9 @@ async def _existing(
     doi: str | None,
     title: str,
 ) -> ReferenceImportRecord | None:
-    """§16.1's dedup: by DOI first, then by normalised title+year where `_same_work` allows —
-    both scoped to this student alone — and, for an entry that has no title to match on, by
-    the identity of the record itself (`_same_record`)."""
+    """§16.1's dedup: by DOI first, then by normalised title+year where `_same_work` allows,
+    and last by the identity of the record itself (`_same_record`) — each scoped to this
+    student alone."""
     if doi is not None:
         found = await session.execute(
             select(ReferenceImportRecord).where(
@@ -156,25 +148,20 @@ async def _existing(
         row = found.scalars().first()
         if row is not None:
             return row
-    if not _is_title_key(title):
-        return await _same_record(session, owner_user_id=owner_user_id, entry=entry, vendor=vendor)
-    candidates = await session.execute(
-        select(ReferenceImportRecord)
-        .where(
-            ReferenceImportRecord.user_id == owner_user_id,
-            ReferenceImportRecord.normalised_title == title,
-            ReferenceImportRecord.year == entry.year,
+    if _is_title_key(title):
+        candidates = await session.execute(
+            select(ReferenceImportRecord)
+            .where(
+                ReferenceImportRecord.user_id == owner_user_id,
+                ReferenceImportRecord.normalised_title == title,
+                ReferenceImportRecord.year == entry.year,
+            )
+            .order_by(ReferenceImportRecord.id)
         )
-        .order_by(ReferenceImportRecord.id)
-    )
-    return next(
-        (
-            record
-            for record in candidates.scalars()
-            if _same_work(record, doi=doi, authors=entry.authors)
-        ),
-        None,
-    )
+        for record in candidates.scalars():
+            if _same_work(record, doi=doi, authors=entry.authors):
+                return record
+    return await _same_record(session, owner_user_id=owner_user_id, entry=entry, vendor=vendor)
 
 
 async def _item_for_record(session: AsyncSession, record_id: uuid.UUID) -> LibraryItem | None:
@@ -239,6 +226,20 @@ def _item_title(title: str) -> str:
 
 def _people(names: Sequence[Author]) -> list[dict[str, Any]]:
     return [{"given": name.given, "family": name.family, "literal": name.literal} for name in names]
+
+
+def _labelled_preprint(doi: str | None, preprints: Mapping[str, bool] | None) -> bool:
+    """Whether the work a DOI names is described as the preprint it is (§22.4).
+
+    An arXiv or SSRN record is the same kind of source whichever way it reached the Library.
+    Both rungs of `external.preprints` decide which records those are: the venue from the
+    identifier alone, and — where the venue is silent, as it is for a Zenodo deposit under a
+    general repository — the registrant's own record. `is True` is deliberate: a DOI the
+    registrant never spoke about is `None`, and silence must not decide the label either way.
+    """
+    return doi is not None and (
+        is_preprint(f"doi:{doi}") or (preprints is not None and preprints.get(doi) is True)
+    )
 
 
 def _describe(record: ReferenceImportRecord, entry: ImportedEntry) -> None:
@@ -318,15 +319,7 @@ async def save_entry(
         language="",
         licence_cleared_at=datetime.now(UTC),
         owner_user_id=owner_user_id,
-        # An imported arXiv or SSRN record is the same kind of source whichever way it
-        # reached the Library, and is described as the preprint it is (§22.4). Both rungs
-        # of `external.preprints` decide which records those are: the venue from the
-        # identifier alone, and — where the venue is silent, as it is for a Zenodo deposit
-        # under a general repository — the registrant's own record. `is True` is
-        # deliberate: a DOI the registrant never spoke about is `None`, and silence must
-        # not decide the label either way, so such a row is written exactly as before.
-        preprint=doi is not None
-        and (is_preprint(f"doi:{doi}") or (preprints is not None and preprints.get(doi) is True)),
+        preprint=_labelled_preprint(doi, preprints),
         document_id=document_id,
     )
     chunk = await corpus.add_chunk(
@@ -357,14 +350,15 @@ async def edit_entry(
     entry: ImportedEntry,
     english_configuration: str,
     arabic_configuration: str,
-    indexing: Indexing | None = None,
-) -> LibraryItem:
+    preprints: Mapping[str, bool] | None = None,
+) -> tuple[LibraryItem, CorpusChunk | None]:
     """Correct a reference's own fields; `not_found` for an item that is not one.
 
     The item keeps a title the student gave it, and follows the reference's where it had that. What
     the source sent stays in `raw_metadata`, and a later sync skips the record as one it already
-    has, so a correction is never overwritten. The text it is found by is replaced: the old passage
-    stays resolvable for an answer that quoted it (`lifecycle.supersede`)."""
+    has (`_same_record`), so a correction is never overwritten. The text it is found by is
+    replaced: the old passage stays resolvable for an answer that quoted it
+    (`lifecycle.supersede`), and the new one is returned, still to be embedded."""
     item = await library.get_item(session, owner_user_id, item_id)
     record = (
         await session.get(ReferenceImportRecord, item.source_record_id, with_for_update=True)
@@ -375,13 +369,17 @@ async def edit_entry(
     if record is None or document is None:
         raise errors.not_found()
     before = _metadata_text(_stored_entry(record))
+    held_doi = normalise_doi(record.doi)
     if item.title == _item_title(record.title):
         item.title = _item_title(entry.title)
     if canonical_type(record.item_type) is not canonical_type(entry.item_type):
         # A source's own word says more than Eulen's (`mastersthesis`), so it stays while true.
         record.item_type = entry.item_type
     _describe(record, entry)
+    if record.doi != held_doi:
+        document.preprint = _labelled_preprint(record.doi, preprints)
     document.title = _item_title(entry.title)
+    chunk: CorpusChunk | None = None
     body = _metadata_text(entry)
     if body != before:
         await lifecycle.supersede(session, document.id)
@@ -393,24 +391,15 @@ async def edit_entry(
             english_configuration=english_configuration,
             arabic_configuration=arabic_configuration,
         )
-        if indexing is not None:
-            await indexing.embed(session, [chunk])
     await session.flush()
-    return item
+    return item, chunk
 
 
 def _stored_entry(record: ReferenceImportRecord) -> ImportedEntry:
     """The fields `_metadata_text` reads, from the record as it stands."""
     return ImportedEntry(
         title=record.title,
-        authors=tuple(
-            Author(
-                given=stored.get("given", ""),
-                family=stored.get("family", ""),
-                literal=stored.get("literal", ""),
-            )
-            for stored in record.authors
-        ),
+        authors=stored_names(record.authors),
         year=record.year,
         doi=record.doi,
         venue=record.venue,
@@ -427,14 +416,13 @@ async def import_entries(
     max_entries: int,
     english_configuration: str,
     arabic_configuration: str,
-    indexing: Indexing | None = None,
     preprints: Mapping[str, bool] | None = None,
 ) -> ImportResult:
     """Write every new entry as a Library item, skipping what this student already has
     (§16.1).
 
-    The new entries are embedded together at the end, as one charged batch, through
-    `indexing` (`eulen.workspace.indexing`); without it they are lexically rankable only.
+    What it wrote is lexically rankable until the caller, having committed it, has it embedded
+    (`eulen.workspace.indexing`).
 
     `preprints` is §22.4's record rung, already asked — a bare DOI to the registrant's verdict
     on it, looked up *before* the write rather than inside it, so an import that could not
@@ -462,10 +450,7 @@ async def import_entries(
         imported += 1
         if saved.chunk is not None:
             written.append(saved.chunk)
-
-    if indexing is not None:
-        await indexing.embed(session, written)
-    return ImportResult(imported=imported, skipped_duplicates=skipped)
+    return ImportResult(imported=imported, skipped_duplicates=skipped, written=tuple(written))
 
 
 __all__ = [

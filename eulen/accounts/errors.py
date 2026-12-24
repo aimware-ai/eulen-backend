@@ -3,7 +3,7 @@
 **Errors are typed and honest. Never a generic 500 where a specific truth exists.** §26.3
 enumerates the distinctions that must survive to the client — not entitled, window
 exhausted, unverified email, queued, provider failure, retrieval-source degraded — and
-this module carries the ones Phase 3 can raise. Later phases extend `ErrorCode`; they do
+this module carries them for the whole API. A new refusal extends `ErrorCode`; it does
 not invent a second error shape, because a client that has to recognise two failure
 envelopes recognises neither reliably.
 
@@ -91,7 +91,7 @@ logger = logging.getLogger(__name__)
 
 
 class ErrorCode(StrEnum):
-    """The typed codes this phase can return (§26.3).
+    """The typed codes a refusal carries (§26.3).
 
     Values are stable API surface. Renaming one is a breaking change to every client
     that branches on it, which is the point of enumerating them here rather than writing
@@ -142,15 +142,20 @@ class ErrorCode(StrEnum):
     because there is none."""
 
     TOO_MANY_ACTIONS = "too_many_actions"
-    COST_CEILING_REACHED = "cost_ceiling_reached"
-    FREE_ALLOWANCE_EXHAUSTED = "free_allowance_exhausted"
     """§18.5's concurrency limit: the student already has the most metered actions running
     at once that one account may. Its remedy is letting one finish — not waiting for a
     window, and not upgrading."""
 
+    COST_CEILING_REACHED = "cost_ceiling_reached"
+    """The plan's rolling 31-day ceiling (§32.107). Its remedy is waiting, or credits where they
+    can be bought, and `details` carries when it opens again."""
+
+    FREE_ALLOWANCE_EXHAUSTED = "free_allowance_exhausted"
+    """Idle's one free session, or its dollar cap, is used (§32.110). Its remedy is upgrading."""
+
     BILLING_UNAVAILABLE = "billing_unavailable"
-    """The payment processor is unconfigured or unreachable (§32.44). Nothing was
-    charged, and the copy says so."""
+    """The payment processor is unconfigured or unreachable (§32.44), or Redis is where a billing
+    route cannot do without it. Nothing was charged, and the copy says so."""
 
     OVERAGE_UNAVAILABLE = "overage_unavailable"
     """This account may not buy overage: a dispute of an earlier purchase was lost (§18.7).

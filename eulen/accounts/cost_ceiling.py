@@ -11,9 +11,11 @@ decisions, 2026-11-08 and 2026-12-15.
   every window of a 31-day month that began with them full stays inside the ceiling. They shape
   ordinary use, but they cannot be the guarantee: a failed call is free to the student, so it
   never touches a window, and a turn that costs more than its hold is only debited afterwards.
-- *The gate* (`CreditService.reserve`, `top_up`) is the guarantee. It refuses an action unless
-  what the student really cost over the trailing 31 days — charged and absorbed alike — plus
-  the worst case of everything still running, plus this action's worst case, fits the cap.
+- *The gate* is the guarantee, asked before every provider call (`CreditService.open_call`,
+  §32.108). A call leaves only if what the student really cost over the trailing 31 days —
+  charged and absorbed alike — plus what everything unfinished can still cost, plus this
+  call's own worst case, fits the cap. An action's hold is asked the same first (`reserve`,
+  `top_up`), so one there is no room for is refused before it starts.
 
 **Deductions come off the cap before any usage does.** `ceiling_breakdown` subtracts what a
 student costs whether or not they send a message: the card processor's fee, a bounded weekly

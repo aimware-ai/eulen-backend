@@ -39,6 +39,7 @@ from eulen.data.objects import (
     sha256_digest,
 )
 from eulen.knowledge.ingestion.registry import AUDIO_MAX_BYTES, DOCUMENT_MAX_BYTES
+from eulen.knowledge.ingestion.upload import staged_key
 from eulen.knowledge.models import CorpusDocument, CorpusDocumentReferences, DocumentKind
 from tests.conftest import StubIdentityProvider, bearer, unreachable_broker
 
@@ -233,6 +234,20 @@ async def test_a_malformed_digest_fails_validation(
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
 
 
+@pytest.mark.parametrize(
+    "filename", ["", "   ", "\u200b\u2060", "\u200f"], ids=["none", "space", "unseen", "mark"]
+)
+async def test_a_file_with_no_visible_name_fails_validation(
+    api: httpx2.AsyncClient, student: uuid.UUID, filename: str
+) -> None:
+    """The name is what a citation of the file is recognised by, so there has to be one."""
+    response = await api.post(
+        "/v1/attachments", json=_body(filename=filename), headers=bearer(TOKEN)
+    )
+
+    assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
 async def test_an_upload_requires_a_verified_account(
     api: httpx2.AsyncClient, identity: StubIdentityProvider
 ) -> None:
@@ -328,7 +343,13 @@ async def test_a_repeated_upload_of_the_same_bytes_returns_the_same_row(
     assert len(ledger) == 1
 
 
-async def _fill_storage(database: Database, owner: uuid.UUID, total: int) -> None:
+async def _fill_storage(
+    database: Database,
+    owner: uuid.UUID,
+    total: int,
+    *,
+    ingested: IngestStatus = IngestStatus.READY,
+) -> None:
     """Store `total` bytes for `owner` as rows of at most 1.9 GB — the column is 32-bit and
     no single upload approaches it."""
     async with database.session() as session:
@@ -345,7 +366,7 @@ async def _fill_storage(database: Database, owner: uuid.UUID, total: int) -> Non
                     mime=PDF,
                     bytes=size,
                     sha256=digest,
-                    ingest_status=IngestStatus.READY,
+                    ingest_status=ingested,
                 )
             )
             remaining -= size
@@ -371,6 +392,19 @@ async def test_an_upload_past_the_storage_allowance_is_refused_before_anything_i
     async with database_from.session() as session:
         ledger = list((await session.execute(select(CreditLedgerEntry))).scalars())
     assert ledger == []
+
+
+async def test_a_file_that_failed_takes_up_no_room(
+    api: httpx2.AsyncClient, student: uuid.UUID, database_from: Database
+) -> None:
+    """Nothing is kept of a file that could not be read, and a student has no way to delete
+    the record of it: counted, enough failures would lock them out of uploading for good."""
+    allowance = load_settings(Environment.TEST).storage_allowance_bytes
+    await _fill_storage(database_from, student, allowance, ingested=IngestStatus.FAILED)
+
+    response = await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))
+
+    assert response.status_code == status.HTTP_201_CREATED
 
 
 async def test_bytes_already_stored_count_once(
@@ -585,7 +619,9 @@ def queue(api_app: FastAPI) -> RecordingQueue:
 async def test_an_upload_returns_a_presigned_put_where_a_bucket_exists(
     api: httpx2.AsyncClient, student: uuid.UUID, with_storage: ObjectStorage
 ) -> None:
-    """§26.2's presigned upload. The bytes never cross this process (§4.3)."""
+    """§26.2's presigned upload. The bytes never cross this process (§4.3), and land in a place
+    of their own: a URL to the file's content address would let whoever declares a digest write
+    over the copy everyone who uploaded that file shares (§32.22)."""
     digest = sha256_digest(f"a unique handout {uuid.uuid4()}".encode())
 
     body = (
@@ -594,7 +630,8 @@ async def test_an_upload_returns_a_presigned_put_where_a_bucket_exists(
 
     assert body["upload"]["method"] == "PUT"
     assert body["upload"]["headers"]["Content-Type"] == PDF
-    assert digest in body["upload"]["url"]
+    assert staged_key(uuid.UUID(body["id"])) in body["upload"]["url"]
+    assert digest not in body["upload"]["url"]
 
 
 async def test_no_bucket_means_no_upload_url_rather_than_a_failure(
@@ -608,23 +645,38 @@ async def test_no_bucket_means_no_upload_url_rather_than_a_failure(
     assert body["upload"] is None
 
 
-async def test_an_upload_already_in_the_bucket_needs_no_second_transfer(
+async def test_a_file_someone_else_uploaded_is_asked_for_like_any_other(
     api: httpx2.AsyncClient, student: uuid.UUID, with_storage: ObjectStorage
 ) -> None:
-    """§32.22 paying for itself: the second student to upload a 200 MB lecture recording
-    uploads nothing."""
-    data = f"an already-stored handout {uuid.uuid4()}".encode()
+    """A digest is not a file. Told "no need to send it", someone who only knows the digest of
+    another student's file would learn that it is here, and be given it to read (§21.3)."""
+    data = f"another student's handout {uuid.uuid4()}".encode()
     key = await with_storage.put(StoragePrefix.ATTACHMENT, data, content_type=PDF)
     try:
         body = (
             await api.post(
-                "/v1/attachments",
-                json=_body(sha256=sha256_digest(data)),
-                headers=bearer(TOKEN),
+                "/v1/attachments", json=_body(sha256=sha256_digest(data)), headers=bearer(TOKEN)
             )
         ).json()
 
-        assert body["upload"] is None
+        assert body["upload"] is not None
+    finally:
+        await with_storage.delete(key)
+
+
+async def test_a_file_this_student_has_sent_needs_no_second_transfer(
+    api: httpx2.AsyncClient, student: uuid.UUID, with_storage: ObjectStorage
+) -> None:
+    """A client that lost the response asks again, and is not made to send the file again."""
+    data = f"a handout {uuid.uuid4()}".encode()
+    request = _body(sha256=sha256_digest(data))
+    first = (await api.post("/v1/attachments", json=request, headers=bearer(TOKEN))).json()
+    key = await with_storage.put_named(StoragePrefix.TEMPORARY, first["id"], data, content_type=PDF)
+    try:
+        again = (await api.post("/v1/attachments", json=request, headers=bearer(TOKEN))).json()
+
+        assert first["upload"] is not None
+        assert (again["id"], again["upload"]) == (first["id"], None)
     finally:
         await with_storage.delete(key)
 
@@ -712,6 +764,25 @@ async def test_an_unreachable_broker_fails_the_row_and_returns_the_reservation(
     assert body["upload"] is None
     read = await api.get(f"/v1/attachments/{body['id']}", headers=bearer(TOKEN))
     assert read.json()["ingest_status"] == IngestStatus.FAILED.value
+    async with database_from.session() as session:
+        entry = (await session.execute(select(CreditLedgerEntry))).scalars().one()
+    assert entry.status is LedgerStatus.RELEASED
+
+
+async def test_a_request_that_breaks_after_its_hold_returns_it(
+    api: httpx2.AsyncClient, student: uuid.UUID, queue: RecordingQueue, database_from: Database
+) -> None:
+    """The hold is a worker's to close only once a worker has the job. Until then every way out
+    of the request returns it: left open, it would take credits for a file nobody will read."""
+
+    async def broken(name: str, *arguments: str, _queue_name: str) -> None:
+        raise RuntimeError("a defect")
+
+    queue.enqueue_job = broken  # type: ignore[method-assign]
+
+    with pytest.raises(RuntimeError):
+        await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))
+
     async with database_from.session() as session:
         entry = (await session.execute(select(CreditLedgerEntry))).scalars().one()
     assert entry.status is LedgerStatus.RELEASED

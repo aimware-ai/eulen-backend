@@ -35,6 +35,7 @@ from eulen.accounts.institutions import (
     InstitutionSeat,
     InstitutionStatus,
     ProvisionedSeats,
+    Renewal,
     cover,
     designate_admin,
     held_seat,
@@ -454,6 +455,52 @@ async def test_a_renewal_extends_every_seat_and_resumes_only_what_the_seat_cover
         InstitutionStatus.ACTIVE,
     )
     assert renewed[0].evidence == "Renewal PO 2027"
+
+
+async def test_a_renewal_leaves_a_plan_bought_at_the_same_moment_alone(
+    database: Database,
+) -> None:
+    """The seat's end had paused the holder, and their own purchase is being recorded while
+    the institution renews. The renewal waits for it and finds nobody paused: the plan the
+    student has just paid for stays theirs, and the seat waits behind it."""
+    provisioned = await _institution(database, seats=1)
+    holder = await _account(database)
+    await _on_seat(database, provisioned.keys[0], holder)
+    async with database.session() as session:
+        await pause(session, holder, reason=TransitionReason.SEAT_LAPSED, at=datetime.now(UTC))
+
+    async def renewal() -> Renewal | None:
+        async with database.session() as session:
+            return await renew(
+                session,
+                provisioned.institution.id,
+                paid_through=datetime.now(UTC) + timedelta(days=400),
+                actor=OPERATOR,
+                evidence=EVIDENCE,
+                at=datetime.now(UTC),
+            )
+
+    async with database.session() as session:
+        await transition(
+            session,
+            holder,
+            tier=Tier.MAX,
+            status=SubscriptionStatus.ACTIVE,
+            reason=TransitionReason.CHECKOUT,
+            at=datetime.now(UTC),
+            stripe_customer_id="cus_personal",
+            stripe_subscription_id="sub_personal",
+        )
+        renewing = asyncio.create_task(renewal())
+        await until_waiting_on_a_lock(database)
+
+    outcome = await renewing
+    assert outcome is not None
+    assert outcome.holders_resumed == 0
+    async with database.session() as session:
+        plan = await resolve(session, holder)
+        assert (plan.tier, plan.status) == (Tier.MAX, SubscriptionStatus.ACTIVE)
+        assert plan.stripe_subscription_id == "sub_personal"
 
 
 async def test_a_renewal_reinstates_a_lapsed_institution(database: Database) -> None:

@@ -410,20 +410,23 @@ _COURSEWORK: Final = _words(
     r"explain|define|definition|summari[sz]e|translate|solve|prove|derive|calculate"
     r"|compute|compare|discuss|essay|article"
     r"|(?:write|code|implement) (?:\w+ ){0,3}(?:in|a|an|program|function|script)|python"
-    r"|java(?:script)?|c|sql|algorithm|theor(?:y|em)"
+    r"|java(?:script)?|in c|sql|algorithm|theor(?:y|em)"
     r"|(?:micro|macro)?economics|psychology|physics|chemistry|biology"
     r"|in (?:the )?(?:context|case|theory) of|quiz me|simulation|code|queue\w*|model"
     r"|econ|patient|trademark|notes|module|template|draft|chi square|test on|sunk cost"
     r"|walk me through|cite|citation|spss|variables|schema|database|assignment requires"
-    r"|structure my|flask|gym|plan my week|review for|history",
-    r"اشرح\w*|عرف|لخص\w*|ترجم\w*|حل|اثبت|احسب|قارن|ناقش|مقال\w*|بحث|اكتب\w*|كود|برنامج"
-    r"|نظريه|علم (?:ال)?\w+|قانون|بايثون|اسئله علي|دراسه (?:حاله|ميدانيه|تحليليه)|فاعليه"
-    r"|اثر|مساله|مريض|جافا|قواعد (?:ال)?بيانات|محاسبه|منحني|عرض وطلب|طلب|بالميزانيه|سرعه"
+    r"|structure my|flask|plan my week|review for|history",
+    r"اشرح\w*|(?<!ب)(?:عرف|حل|اثر)|لخص\w*|ترجم\w*|اثبت|احسب|قارن|ناقش|مقال\w*|بحث|اكتب\w*"
+    r"|كود|برنامج|نظريه|علم (?:ال)?\w+|قانون|بايثون|اسئله علي|دراسه (?:حاله|ميدانيه|تحليليه)|فاعليه"
+    r"|مساله|مريض|جافا|قواعد (?:ال)?بيانات|محاسبه|منحني|عرض وطلب|(?<=ال)طلب|بالميزانيه|سرعه"
     r"|سرعته|حكومه|سوال من|تشرحلي|لخصلي|لخصي|شو يعني|بنظام apa|apa|اعراض|افكار|محاسبي"
     r"|راجع|اراجع",
 )
 """Words of a subject or an exercise. Beside them a university's word is taken as the subject's,
-unless the message says outright that a university is meant."""
+unless the message says outright that a university is meant.
+
+With ب before them, عرف, حل and اثر are everyday verbs ("I know", "sorts out", "affects"), and
+without its article طلب is a form to hand in, not demand."""
 
 _CUE: Final = _words(
     r"(?:my|our|the|at) (?:uni|university|college|campus|faculty)|on campus|registrar"
@@ -811,6 +814,17 @@ def _cited(book: Handbook, key: str) -> str:
 _ORDINARY: Final = frozenset({"just", "wise"})
 """Abbreviations that are also English words, which name a university only in capitals."""
 
+_SHARED: Final = _ORDINARY | {"ahu", "aum", "bau", "htu", "hu", "iu", "mutah", "philadelphia"}
+"""Those that coursework uses for something else, such as a unit, a battle or a chromosome. Each
+names a university only where it is spoken of as one (`_AS_ONE`)."""
+
+_AS_ONE: Final = (
+    r"(?i:\b(?:at|stud(?:y|ying|ent) in|graduat\w+ from"
+    r"|(?:transfer\w*|bus(?:es)?)(?: \w+){{0,5}} (?:to|from)"
+    r"|[وبل]?(?:جامع[ةه]|طلاب)|بـ?|في|من|لـ?|على|[إا]لى) ){0}\b"
+    r"|\b{0}(?i: (?:uni|university|students?|campus))\b"
+)
+
 
 def names_it(message: str, known_by: Iterable[str]) -> bool:
     """Whether `message` names the university known by `known_by`.
@@ -821,10 +835,11 @@ def names_it(message: str, known_by: Iterable[str]) -> bool:
     text = f" {_folded(message)} "
     for name in known_by:
         if name.isascii() and " " not in name:
-            small = len(name) >= 3 and name.casefold() not in _ORDINARY
-            if re.search(rf"\b{re.escape(name.upper())}\b", message) or (
-                small and f" {name.casefold()} " in text
-            ):
+            written = re.escape(name.upper())
+            if len(name) >= 3 and name.casefold() not in _ORDINARY:
+                written = f"(?i:{written})"
+            said = _AS_ONE if name.casefold() in _SHARED else r"\b{0}\b"
+            if re.search(said.format(written), message):
                 return True
         elif re.search(rf" [وفبلك]?{re.escape(_folded(name))} ", text):
             return True

@@ -33,7 +33,8 @@ records the next instant at which the state could change by itself (a lease runn
 threshold passing), and compares the state with the one last shown. Only a real change is
 published, and each carries a **version** that only grows (`max(previous + 1, now in ms)`, from the
 Redis clock), so a client applying changes that raced across two servers keeps the newest whatever
-order they arrive in.
+order they arrive in. Someone with no last shown state is offline to everyone already, so a hidden
+person who connects changes nothing, and nobody is told that they did.
 
 **Time-driven changes are found by a sweep** (`PresenceService.sweep`). The step records each
 person's next deadline in one sorted set; every API process looks for passed deadlines every
@@ -117,7 +118,8 @@ snapshot."""
 STATE_TTL: Final = timedelta(days=1)
 """How long the mode mirror, the activity instant and the last shown state outlive their last
 write. Renewed on every step, so only a person nobody has computed for a day loses them — and a
-person with no lease reads as offline whatever these say."""
+person with no lease reads as offline whatever these say. A last shown state of offline is not
+renewed: everyone who may see the person reads its version."""
 
 ACTIVITY_EVERY: Final = timedelta(seconds=60)
 """How often a client is expected to report activity while the student is active: published so a
@@ -298,9 +300,18 @@ if record then
   local at = string.find(record, ':', 1, true)
   previous_state = string.sub(record, 1, at - 1)
   previous_version = tonumber(string.sub(record, at + 1))
+elseif op ~= 'mode' then
+  -- Nothing is recorded, which every reader takes for offline: saying so would tell them only
+  -- that someone hidden is here. A choice of mode is always said, so that one made after Redis
+  -- lost the record still hides a person who was being shown.
+  previous_state = 'offline'
 end
 if previous_state == state then
-  redis.call('PEXPIRE', shown, ttl_ms)
+  -- A last shown offline runs out by itself: its version, kept past that, would say that
+  -- someone hidden is still connected.
+  if state ~= 'offline' then
+    redis.call('PEXPIRE', shown, ttl_ms)
+  end
   return {0, state, previous_version, mode_known}
 end
 local version = math.max(previous_version + 1, now)
@@ -561,7 +572,7 @@ class PresenceService:
             found = await session.execute(
                 select(User.presence_mode, User.deleted_at)
                 .where(User.id == user_id)
-                .with_for_update()
+                .with_for_update(key_share=True)
             )
             row = found.one_or_none()
             mode = (

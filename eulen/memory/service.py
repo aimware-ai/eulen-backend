@@ -55,6 +55,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -370,8 +371,29 @@ def naming(content: str, names: Mapping[str, uuid.UUID]) -> frozenset[uuid.UUID]
     Normalised by the reference resolver's own `normalise`, so a fact names "جامعة اليرموك"
     however its alef or its teh marbuta was typed, exactly as a profile edit resolves it.
     """
-    text = f" {normalise(content)} "
-    return frozenset(entity for name, entity in names.items() if f" {name} " in text)
+    text = normalise(content)
+    return frozenset(entity for name, entity in names.items() if _named(name, text))
+
+
+def _named(name: str, text: str) -> bool:
+    """Whether `text` holds `name` as whole words, alone or behind what Arabic joins to a word.
+
+    "And", "in", "like" and "to" are letters on the front of the next word: "بجامعة اليرموك" names
+    the university as "at Yarmouk University" does. "To the" also drops the article's alef, and one
+    lam of a word that starts with its own ("للجامعة الأردنية", "للغة العربية").
+
+    **A single word without the article counts only alone.** With a letter in front it is as
+    likely another word: "بتاريخ" dates an exam rather than naming history, and "كفن" is a shroud.
+    """
+    if name.startswith("ال"):
+        rest = name[2:].removeprefix("ل")
+        written = f"[وف]?(?:[بك]?{name}|لل{rest})"
+    elif " " in name:
+        rest, written = name, f"[وف]?[بكل]?{name}"
+    else:
+        rest = written = name
+    # Few of the names are in the text at all, and only those need their pattern built.
+    return rest in text and re.search(rf"(?<!\S){written}(?!\S)", text) is not None
 
 
 def bound(

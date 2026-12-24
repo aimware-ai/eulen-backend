@@ -1,6 +1,6 @@
-"""§26.2's Session routes: `GET /v1/me`, the two edits, and the soft delete.
+"""§26.2's Session routes: `GET /v1/me`, the two edits, the picture and the soft delete.
 
-Four routes, all under §5.3's deny-by-default dependency. There is no signup route, no
+Every route is under §5.3's deny-by-default dependency. There is no signup route, no
 sign-in route, no password-reset route and no OAuth callback: the identity provider hosts
 all four (§5.2), and this backend never stores a password hash or mints a session
 credential of its own.
@@ -26,11 +26,13 @@ from datetime import UTC, datetime
 from zoneinfo import available_timezones
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import content_language, errors, pictures
 from eulen.accounts.copy import CONTEXT_CHANGED_SIGNAL
 from eulen.accounts.dependencies import (
     DepartingPrincipalDep,
+    Principal,
     PrincipalDep,
     enforce_workload_limit,
     runtime_of,
@@ -74,7 +76,7 @@ def is_known_timezone(name: str) -> bool:
 
     Checked against `zoneinfo`'s own set rather than by constructing a `ZoneInfo`, because
     construction caches and a route that accepted arbitrary strings would let a caller
-    populate that cache. The set is computed once by the standard library and read here.
+    populate that cache.
 
     §14.2 refuses a task whose timezone is unknown; a *stored* preference that only failed
     later would move the same refusal somewhere nobody is looking — a streak quietly
@@ -159,6 +161,18 @@ async def _me(
     ), languages
 
 
+async def _own_account(session: AsyncSession, principal: Principal) -> User:
+    """The signed-in account's row, read again under its lock, for an edit.
+
+    The principal's copy was read before this transaction began: an edit made on it would write
+    back whatever another request has changed since, a deletion included.
+    """
+    user = await session.get(User, principal.user_id, with_for_update={"key_share": True})
+    if user is None or user.deleted_at is not None:
+        raise errors.account_deleted()
+    return user
+
+
 def _edit_from(patch: ProfilePatch) -> ProfileEdit:
     """Turn a validated body into an edit that distinguishes absent from null.
 
@@ -212,25 +226,23 @@ async def update_profile(
     """
     database = runtime_of(request).database
     async with database.session() as session:
-        # Read again under its lock: the edit's fields are checked against one another, so two
-        # edits at once must not each check the profile the other is about to change.
-        merged = await session.get(User, principal.user.id, with_for_update=True)
-        if merged is None:  # pragma: no cover — accounts are never removed, only marked deleted
-            raise errors.unauthenticated()
+        # Under its lock, because the edit's fields are checked against one another: two edits at
+        # once must not each check the profile the other is about to change.
+        user = await _own_account(session, principal)
         try:
-            update = await apply_profile_edit(session, merged, _edit_from(patch))
+            update = await apply_profile_edit(session, user, _edit_from(patch))
         except NotInCatalogueError as error:
             raise errors.invalid_scope(str(error)) from error
         except IncompleteProfileError as error:
             raise errors.invalid_scope(str(error), code=PROFILE_INCOMPLETE) from error
         signal = update.context_signal
-        session.expunge(merged)
+        session.expunge(user)
 
     signals: tuple[SignalResponse, ...] = ()
     if signal is not None:
         signals = (SignalResponse(name=CONTEXT_CHANGED_SIGNAL, message=signal),)
     levels = reasoning_levels(runtime_of(request).settings)
-    me, languages = await _me(database, merged, levels)
+    me, languages = await _me(database, user, levels)
     content_language.mark(response.headers, languages | update.context_signal_languages)
     return ProfileResponse(me=me, signals=signals)
 
@@ -296,10 +308,10 @@ async def update_preferences(
 
     database = runtime_of(request).database
     async with database.session() as session:
-        merged = await session.merge(principal.user)
+        user = await _own_account(session, principal)
         await apply_preference_edit(
             session,
-            merged,
+            user,
             language=patch.preferred_language,
             reasoning_default=patch.reasoning_default,
             web_search_enabled=patch.web_search_enabled,
@@ -314,9 +326,9 @@ async def update_preferences(
                 else UNSET
             ),
         )
-        session.expunge(merged)
+        session.expunge(user)
 
-    me, languages = await _me(database, merged, levels)
+    me, languages = await _me(database, user, levels)
     content_language.mark(response.headers, languages)
     return me
 
@@ -342,10 +354,13 @@ async def delete_me(request: Request, principal: DepartingPrincipalDep) -> Respo
     The row is read again under its lock rather than merged from the principal: a retry sent
     while the first request was still running resolved its principal before that one
     committed, and merging that copy would write its `deleted_at = NULL` back over the
-    committed instant and delete the account a second time.
+    committed instant and delete the account a second time. The lock is `FOR NO KEY UPDATE`,
+    as `ledger.lock_account` takes it: the stronger form would also exclude the foreign-key
+    check that an insert of this student's child rows takes, and whoever is making one may
+    hold a study group or a thread that this deletion is waiting for.
     """
     async with runtime_of(request).database.session() as session:
-        user = await session.get(User, principal.user.id, with_for_update=True)
+        user = await session.get(User, principal.user.id, with_for_update={"key_share": True})
         if user is None:  # pragma: no cover — accounts are never removed, only marked deleted
             raise errors.unauthenticated()
         aftermath = await soft_delete(session, user, datetime.now(UTC))
@@ -364,7 +379,7 @@ async def _body_within(request: Request, limit: int) -> bytes:
     misstate; a declared length over the limit is refused before a byte is read. The transport's
     own bound (`security.body_limit`) sits above this one and is never what answers."""
     declared = request.headers.get("content-length")
-    if declared is not None and declared.isdigit() and int(declared) > limit:
+    if declared is not None and declared.isdecimal() and int(declared) > limit:
         raise errors.picture_too_large(limit)
     received = bytearray()
     async for chunk in request.stream():

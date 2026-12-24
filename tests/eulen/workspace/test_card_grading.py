@@ -57,6 +57,16 @@ def test_a_short_answer_is_graded_leniently_but_exactly() -> None:
     assert verdict(card, Submitted(answer="The cell divides")).correct is False
 
 
+@pytest.mark.parametrize(
+    ("right", "wrong"), [("n!", "n"), ("5!", "5"), ("!=", "="), (".5", "5"), (";", ":")]
+)
+def test_punctuation_that_is_part_of_a_typed_answer_counts(right: str, wrong: str) -> None:
+    card = _card(CardKind.SHORT_ANSWER, answer=right)
+
+    assert verdict(card, Submitted(answer=f" {right} ")).correct is True
+    assert verdict(card, Submitted(answer=wrong)).correct is False
+
+
 def test_arabic_punctuation_is_trimmed_too() -> None:
     card = _card(CardKind.SHORT_ANSWER, answer="الخلية")
 

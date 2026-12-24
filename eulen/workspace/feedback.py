@@ -172,7 +172,6 @@ class Feedback(BaseModel):
 
 async def give(
     database: Database,
-    session: AsyncSession,
     *,
     metered: MeteredInference,
     subscription: Subscription,
@@ -186,17 +185,21 @@ async def give(
 ) -> DocumentFeedback:
     """Read the document as it is now and keep what there is to say about it.
 
-    A retry under `idempotency_key` is handed the reading the first attempt kept.
+    A retry under `idempotency_key` is handed the reading the first attempt kept. Each step takes
+    a short session of its own on `database`, so no connection is held while the model answers
+    (`inference/metered.py`).
     """
-    document = await writer.get_document(session, owner_user_id, document_id)
-    text = _text_of(document)
     instructions = (instructions or "").strip() or None
-    rubric_title, rubric = await _rubric(session, owner_user_id, rubric_item_id)
-    if len(text) > MAX_TEXT_CHARACTERS or (
-        len(instructions or "") + len(rubric or "") > MAX_RUBRIC_CHARACTERS
-    ):
-        raise FeedbackTooLongError
-    earlier = await _comparable(session, document, instructions, rubric_item_id)
+    async with database.session() as session:
+        document = await writer.get_document(session, owner_user_id, document_id)
+        text = _text_of(document)
+        rubric_title, rubric = await _rubric(session, owner_user_id, rubric_item_id)
+        if len(text) > MAX_TEXT_CHARACTERS or (
+            len(instructions or "") + len(rubric or "") > MAX_RUBRIC_CHARACTERS
+        ):
+            raise FeedbackTooLongError
+        earlier = await _comparable(session, document, instructions, rubric_item_id)
+        revision_id = await writer.latest_revision_id(session, document.id)
     row = await _reserve(
         database,
         DocumentFeedback(
@@ -204,7 +207,7 @@ async def give(
             user_id=owner_user_id,
             document_id=document.id,
             version=document.version,
-            revision_id=await writer.latest_revision_id(session, document.id),
+            revision_id=revision_id,
             instructions=instructions,
             rubric_item_id=rubric_item_id,
             rubric_title=rubric_title,
@@ -215,21 +218,22 @@ async def give(
     if row.result is not None:
         return row
 
-    before = Feedback.model_validate(earlier.result) if earlier is not None else None
-    request = await asyncio.to_thread(
-        _request,
-        document=document,
-        text=text,
-        instructions=instructions,
-        rubric=rubric,
-        before=before,
-        language=language,
-        levels=metered.client.levels,
-        audience=audience,
-    )
-    now = datetime.now(UTC)
-    hold = hold_credits(usd_of(request_prediction(metered.credits, metered.client, request, now)))
     try:
+        before = Feedback.model_validate(earlier.result) if earlier is not None else None
+        request = await asyncio.to_thread(
+            _request,
+            document=document,
+            text=text,
+            instructions=instructions,
+            rubric=rubric,
+            before=before,
+            language=language,
+            levels=metered.client.levels,
+            audience=audience,
+        )
+        now = datetime.now(UTC)
+        predicted = request_prediction(metered.credits, metered.client, request, now)
+        hold = hold_credits(usd_of(predicted))
         admission = await metered.credits.reserve(
             subscription, action=Action.WRITER_DRAFT, now=now, hold=hold
         )
@@ -238,18 +242,23 @@ async def give(
         async with metered.adopt(subscription, admission.reservation) as turn:
             answer = (await turn.parse(request, GeneratedFeedback)).value
             said = await asyncio.to_thread(_checked, answer, text, before)
-            await session.execute(
-                update(DocumentFeedback)
-                .where(DocumentFeedback.id == row.id)
-                .values(result=said.model_dump(mode="json"))
-            )
+            async with database.session() as session:
+                await session.execute(
+                    update(DocumentFeedback)
+                    .where(DocumentFeedback.id == row.id)
+                    .values(result=said.model_dump(mode="json"))
+                )
+                return await one(session, owner_user_id, document_id, row.id)
     except BaseException:
-        # Nothing was kept and nothing was charged, so the key names nothing: the row goes, and
-        # asking again asks. In a transaction of its own, as the caller's is about to roll back.
-        async with database.session() as own:
-            await own.execute(delete(DocumentFeedback).where(DocumentFeedback.id == row.id))
+        # No reading was kept, so the key names nothing: the row goes, and asking again asks. One
+        # that was kept stays: where only its charge failed after, it is what a retry is handed.
+        async with database.session() as session:
+            await session.execute(
+                delete(DocumentFeedback).where(
+                    DocumentFeedback.id == row.id, DocumentFeedback.result.is_(None)
+                )
+            )
         raise
-    return await one(session, owner_user_id, document_id, row.id)
 
 
 async def listed(

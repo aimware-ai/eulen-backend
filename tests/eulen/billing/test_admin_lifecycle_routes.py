@@ -27,7 +27,7 @@ from typing import Any
 
 import httpx2
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from eulen.accounts.institutions import (
     HeldSeat,
@@ -111,6 +111,18 @@ async def test_provisioning_needs_the_term_the_operator_and_the_evidence(
     assumed, and the institution's history has to say who opened it and on what."""
     body = signed_contract() | {"name": "X", "tier": Tier.PLUS.value, "seats": 2}
     del body[missing]
+
+    response = await _post(api, PROVISION, body)
+
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize("blank", ["name", "operator", "evidence"])
+async def test_a_blank_name_operator_or_evidence_is_refused(
+    api: httpx2.AsyncClient, blank: str
+) -> None:
+    """Spaces name no institution, and tell an audit neither who acted nor on what."""
+    body = signed_contract() | {"name": "X", "tier": Tier.PLUS.value, "seats": 2, blank: "  "}
 
     response = await _post(api, PROVISION, body)
 
@@ -457,6 +469,35 @@ async def test_a_provisioning_that_names_the_admin_shows_it_in_the_history(
         None,
         None,
     )
+
+
+async def test_a_provisioning_cannot_name_an_admin_who_cannot_sign_in(
+    api: httpx2.AsyncClient, database: Database
+) -> None:
+    """An id no account has, and a deleted account's: either way nobody could ever open the
+    institution's page, so nothing is provisioned and no key is minted."""
+    departed = await _account(database, "former@ju.edu.jo")
+    async with database.session() as session:
+        user = await session.get(User, departed)
+        assert user is not None
+        user.deleted_at = datetime.now(UTC)
+
+    for admin in (uuid.uuid4(), departed):
+        response = await _post(
+            api,
+            PROVISION,
+            signed_contract()
+            | {
+                "name": "University of Jordan",
+                "tier": Tier.PLUS.value,
+                "seats": 1,
+                "admin_user_id": str(admin),
+            },
+        )
+        assert response.status_code == 422
+
+    async with database.session() as session:
+        assert await session.scalar(select(func.count(Institution.id))) == 0
 
 
 async def test_designating_the_current_admin_again_changes_and_records_nothing(

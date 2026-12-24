@@ -109,7 +109,7 @@ DEVELOPMENT_ACTIVITIES: Final[frozenset[Activity]] = frozenset(
 """§18.9 Group D, as a set.
 
 Derived from the enum rather than listed a second time: a hand-kept copy is exactly what
-lets a ninth member be added without becoming summable, which is the failure §18.9's
+lets a member be added without becoming summable, which is the failure §18.9's
 "tagged so it can be summed independently" exists to prevent.
 """
 

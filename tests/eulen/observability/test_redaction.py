@@ -6,10 +6,13 @@ line that Eulen retains indefinitely (§4.6, §21.1).
 
 from __future__ import annotations
 
+import traceback
 import uuid
 from enum import Enum
 
+import asyncpg  # type: ignore[import-untyped]
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from eulen.observability.redaction import (
     REDACTED,
@@ -216,6 +219,7 @@ def test_live_configured_secret_is_scrubbed_from_free_text(redactor: Redactor) -
         ("hook secret v1,whsec_q+Zr/9Kp2LmN4xTy7UwB= refused", "Kp2LmN4xTy7UwB"),
         ("connect postgresql://eulen:hunter2hunter2@db.internal:5432/eulen", "hunter2hunter2"),
         ("connect rediss://default:AXbQm9ZkQ0NkYw@cache.internal:6379", "AXbQm9ZkQ0NkYw"),
+        ("connect redis://:AXbQm9ZkQ0NkYw@cache.internal:6379", "AXbQm9ZkQ0NkYw"),
     ],
 )
 def test_credential_shaped_text_is_scrubbed(
@@ -229,6 +233,33 @@ def test_scrubbing_keeps_the_part_that_makes_an_error_diagnosable(redactor: Reda
     scrubbed = redactor.text("connect postgresql://eulen:hunter2hunter2@db.internal:5432/eulen")
     assert "db.internal:5432/eulen" in scrubbed
     assert scrubbed.startswith("connect postgresql://")
+
+
+def test_a_refused_row_is_not_quoted_and_what_refused_it_still_is(redactor: Redactor) -> None:
+    """Postgres quotes the row a constraint refused: on `messages`, what a student wrote. Raised
+    for real, so the text is the driver's own and the traceback has every link of the chain."""
+
+    def refused() -> None:
+        try:
+            raise asyncpg.NotNullViolationError.new(
+                {
+                    "C": "23502",
+                    "M": 'null value in column "role" violates not-null constraint',
+                    "D": "Failing row contains (7, My exam\n\nis on [Monday]. (Help.), null).",
+                }
+            )
+        except asyncpg.PostgresError as error:
+            raise IntegrityError("INSERT INTO messages", None, error) from error
+
+    with pytest.raises(IntegrityError) as raised:
+        refused()
+    logged = redactor.text("".join(traceback.format_exception(raised.value)))
+
+    assert "exam" not in logged
+    assert "Monday" not in logged
+    assert logged.count('null value in column "role" violates not-null constraint') == 2
+    assert logged.count(REDACTED) == 2
+    assert "[SQL: INSERT INTO messages]" in logged
 
 
 def test_ordinary_text_is_untouched(redactor: Redactor) -> None:

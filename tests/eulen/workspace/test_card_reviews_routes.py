@@ -24,6 +24,7 @@ from sqlalchemy import func, select, update
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.chat import service as chat_service
 from eulen.chat.models import MessageRole, Thread
+from eulen.workspace import cards
 from eulen.workspace.models import CardAttempt, CardSchedule, CardSet, CardSetAttempt
 from eulen.workspace.runtime import WorkspaceRuntime
 from tests.conftest import StubIdentityProvider, bearer, catalogue_course
@@ -567,6 +568,36 @@ async def test_the_due_queue_interleaves_sets_and_counts_everything_due(
     assert limited.json()["total_due"] == 6
     over = await api.get("/v1/card-reviews/due", params={"limit": 201}, headers=bearer(TOKEN))
     assert over.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
+async def test_a_card_deleted_while_the_queue_is_read_is_left_out(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    workspace: WorkspaceRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The queue is counted, then read, and another tab can delete a card between the two."""
+    card_set_id, ids = await _set(api, _flashcards(3))
+    await _review(api, card_set_id, [{"card_id": card_id, "correct": True} for card_id in ids])
+    await _age(workspace, ids, timedelta(days=30))
+
+    async with workspace.database.session() as session:
+        read = session.execute
+
+        async def deleted_after_the_count(*args: Any, **kwargs: Any) -> Any:
+            counted = await read(*args, **kwargs)
+            monkeypatch.setattr(session, "execute", read)
+            removed = await api.delete(
+                f"/v1/card-sets/{card_set_id}/cards/{ids[0]}", headers=bearer(TOKEN)
+            )
+            assert removed.is_success, removed.text
+            return counted
+
+        monkeypatch.setattr(session, "execute", deleted_after_the_count)
+        queue, total = await cards.due_queue(session, student, limit=10, now=datetime.now(UTC))
+
+    assert {str(due.card.id) for due in queue} == set(ids[1:])
+    assert total == 3
 
 
 async def test_the_due_queue_is_empty_with_nothing_due(

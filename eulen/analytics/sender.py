@@ -335,5 +335,4 @@ __all__ = [
     "OutboxSender",
     "TrackANotConfiguredError",
     "envelopes",
-    "retry_delay",
 ]

@@ -365,6 +365,10 @@ class Prepared:
     """This conversation's latest answers, newest first, at most `recall.CITED_ANSWERS`: where a
     turn looks for evidence already cited that its message needs again (`_cited`)."""
 
+    parent_message_id: uuid.UUID | None = None
+    """The message this turn's own stands beneath, or `None` where it opens the conversation: the
+    same words beneath the same message are classified once (`routing.cache_key`)."""
+
     work: str | None = None
     """The conversation's work record as this turn reads it (`chat.work.render`), or `None` where
     the thread has none on this turn's lineage or its record holds no piece of work (§8.6.1).
@@ -701,11 +705,11 @@ class TurnRunner:
         self._embedding_model = embedding_model
         """The model `embed` uses, which a fact's vector must share to be ranked (§32.14)."""
         self._diagram_max_characters = diagram_max_characters
+        """`diagram_max_characters`, the bound an answer's diagram blocks are judged by."""
         self._attachment_byte_budget = attachment_byte_budget
         """`inference_attachment_byte_budget`, the most attachment text one request carries
         (§9.3). Read here as well as at the wire so that only the files that will fit are ever
         read out of the database."""
-        """`diagram_max_characters`, the bound an answer's diagram blocks are judged by."""
         self._storage = storage
         """Where uploads are kept, so an image attachment reaches the model as its pixels too
         (`attachment_context.wire_attachments`); `None` sends every attachment as text alone."""
@@ -1002,12 +1006,12 @@ class TurnRunner:
                 raise RuntimeError("A started turn's message no longer exists.")
             path = await service.lineage(session, written)
             history = [row for row in path if row.id != written.id]
-            carried = await attachment_context.wire_attachments(
-                session,
-                [row.id for row in history if row.role is MessageRole.USER] + [written.id],
-                byte_budget=self._attachment_byte_budget,
-                storage=self._storage,
-            )
+        carried = await attachment_context.wire_attachments(
+            self._database,
+            [row.id for row in history if row.role is MessageRole.USER] + [written.id],
+            byte_budget=self._attachment_byte_budget,
+            storage=self._storage,
+        )
         depth = sum(1 for row in history if row.role is MessageRole.USER) + 1
         answered = [row for row in history if row.role is MessageRole.ASSISTANT]
         previous_skills = skill_library.recall(answered[-1].skills) if answered else ()
@@ -1145,6 +1149,7 @@ class TurnRunner:
             answers=tuple(row.id for row in reversed(answered) if row.content)[
                 : recall.CITED_ANSWERS
             ],
+            parent_message_id=written.parent_message_id,
             work=work_block,
         )
 
@@ -1220,20 +1225,15 @@ class TurnRunner:
         it means §7.3's edit-forks-the-thread is already the retry — they trim the message
         in place and it answers. No new surface, no re-paste.
 
-        It releases nothing itself. On `prepare`'s path nothing was reserved yet; on the
-        conductor's, the reservation was taken when the turn started and the conductor
-        releases it beside this call, since only it holds the reservation. That is why this
-        is not `_fail`, whose log line reports a released reservation truthfully only for a
-        turn that got as far as settlement.
+        It releases nothing: `prepare` is refused before anything is reserved. That is why
+        this is not `_fail`, whose log line reports a released reservation.
         """
         async with self._database.session() as session:
             generation = await session.get(Generation, generation_id)
             if generation is not None:
                 generation.status = GenerationStatus.FAILED
                 generation.error_code = ErrorCode.CONTEXT_TOO_LARGE.value
-            message = await session.get(MessageRow, assistant_message_id)
-            if message is not None:
-                await service.soft_delete(session, message, now())
+            await service.hide_unanswered(session, assistant_message_id, now())
             await session.flush()
         logger.info(
             "Turn refused before admission; nothing was reserved",
@@ -1274,6 +1274,7 @@ class TurnRunner:
             registered=registered,
             escalation=routing.escalation_applies(access),
             thread_id=str(prepared.thread.id),
+            parent_id=prepared.parent_message_id,
             content=prepared.content,
             on_queued=on_queued,
             previous_skills=prepared.previous_skills,
@@ -1293,12 +1294,16 @@ class TurnRunner:
         `not_checked` rows about a decision nobody acted on would make §25.3's distribution
         mostly noise about greetings.
 
+        **A turn about a file the student named always walks** (`Scope.names_files`). Naming it
+        says where the answer is to come from, and the classifier is shown only the words.
+
         **Either way, what this conversation already found is looked through too** (`_cited`).
         A question about a source cited two messages ago needs that passage and no search; and
         one that does search, to compare, needs the old passage beside the new ones. They go
         last, so a tight budget drops them first.
         """
-        if decision.needs_retrieval:
+        names_files = prepared.scope is not None and prepared.scope.names_files
+        if decision.needs_retrieval or names_files:
             grounding = await self._descend(prepared, decision, reservation_id)
         else:
             grounding = retrieval.Grounding(needed=False)
@@ -1517,12 +1522,10 @@ class TurnRunner:
           thread's first message (§32.31), because a summary of a summary degrades and a
           thread is retained indefinitely (§4.6).
 
-        **Usability is checked, not assumed.** A span names the *sequence* of the last message
-        it covers, so a summary is only applied where that row is genuinely on this lineage: a
-        fork (§7.3) means a span that was true of one branch can name a row another branch
-        never had, and a cover computed from a boundary that is not here would drop messages
-        the summary never described. A boundary that is absent costs one compaction call, and
-        the alternative is context the model never actually had.
+        **Usability is checked, not assumed.** A summary is only applied where this turn's
+        history opens with exactly the messages it was written from: on another branch (§7.3), or
+        once one of them is deleted, it says what this conversation does not hold. One that does
+        not fit costs one compaction call.
 
         **No cache is no compaction** (`TurnRunner.summaries`): a deployment that could not
         remember a summary would pay the call on every turn of a long thread.
@@ -1531,25 +1534,14 @@ class TurnRunner:
             return None, 0, None
         latest = await self._summaries.latest(thread_id)
         summary: str | None = None
-        boundary: int | None = None
+        boundary = 0
         if latest is not None:
             span, text = latest
-            boundary = next(
-                (
-                    position
-                    for position, row in enumerate(history)
-                    if row.sequence == span.through_sequence
-                ),
-                None,
-            )
-            if boundary is not None:
-                summary = text
-        covered = (
-            len(wire_history(history[: boundary + 1], label=label, attachments=carried))
-            if boundary is not None
-            else 0
-        )
-        uncovered = history[boundary + 1 :] if boundary is not None else history
+            replaced = history[: span.messages]
+            if replaced and compaction.Span.of(replaced) == span:
+                summary, boundary = text, span.messages
+        covered = len(wire_history(history[:boundary], label=label, attachments=carried))
+        uncovered = history[boundary:]
         # On a worker thread: a long thread's text is counted here, and counting on the loop would
         # stall every other request this process is serving (§32.120).
         if not await asyncio.to_thread(compaction.due, (*uncovered, path[-1])):
@@ -1579,9 +1571,9 @@ class TurnRunner:
         call like the router's, and an auxiliary call is billed to the turn that caused it at
         exactly what it cost.
 
-        **The call appends, never prepends** (§32.32). It replays the head the summary is to
-        replace — which is a prefix of the answer's own request, so that much is read from the
-        provider's cache — and adds one trailing instruction.
+        **The call appends, never prepends** (§32.32). It replays the system prompt and the head
+        the summary is to replace, as the turns before it sent them, so what the provider still
+        holds of that prefix is read from its cache, and adds one trailing instruction.
 
         **A compaction that fails is not a failed turn.** A provider that refuses the call, or
         answers it with nothing, leaves the turn exactly as it would have been without one:
@@ -1591,7 +1583,9 @@ class TurnRunner:
         message it covers for the thirty days it is cached, and nobody has read it.
         """
         request = InferenceRequest(
-            messages=compaction.request_messages(prepared.history[: pending.covers]),
+            messages=compaction.request_messages(
+                (region_a(prepared.language), *prepared.history[: pending.covers])
+            ),
             purpose=Purpose.COMPACTION,
             # The turn's own level, not `None`: compaction is summarisation rather than
             # classification, so §9.5's internal level is deliberately not open to it
@@ -1642,9 +1636,9 @@ class TurnRunner:
     ) -> AsyncIterator[Event]:
         """Run the generation, mirroring every event (§7.5, §10.12, §20.3, §7.9).
 
-        Each released event is written to the Redis stream **before** it is yielded, so an
-        event a client saw is always an event a reattachment can replay — the other order
-        leaves a window in which a chunk was delivered and then lost.
+        Each released event is offered to the Redis stream (`AnswerStream`) **before** it is
+        yielded, so an event a client saw is always an event a reattachment can replay — the
+        other order leaves a window in which a chunk was delivered and then lost.
 
         **A grounded turn's content deltas are not released as they arrive.** They are
         neither yielded nor mirrored, because §10.12's remedy for a fabricated citation is
@@ -1671,11 +1665,11 @@ class TurnRunner:
         """
         record = TurnRecord()
         marks = Marks(queued_at=now())
-        generation_id = str(prepared.generation_id)
+        live = streaming.AnswerStream(self._stream, prepared.generation_id)
         stopped_by: uuid.UUID | None = None
 
         async def on_queued() -> None:
-            await self._publish(generation_id, streaming.queued())
+            await live.publish(streaming.queued())
 
         block = (
             self._metered.adopt(subscription, reservation)
@@ -1743,7 +1737,7 @@ class TurnRunner:
                     )
 
                     if record.skills:
-                        yield await self._publish(generation_id, streaming.skills(record.skills))
+                        yield await live.publish(streaming.skills(record.skills))
                     if research_suggestion_applies(
                         decision,
                         entitlements_for(subscription).deep_research,
@@ -1752,13 +1746,10 @@ class TurnRunner:
                         # §12.2's auto-suggested door: the router's second threshold crossed and
                         # this tier can act on it, so the choice is surfaced rather than the
                         # tier-gated quota spent silently (`EventKind.DEEP_RESEARCH_SUGGESTED`).
-                        yield await self._publish(
-                            generation_id, streaming.deep_research_suggested()
-                        )
+                        yield await live.publish(streaming.deep_research_suggested())
                     if grounding.is_grounded:
-                        yield await self._publish(
-                            generation_id,
-                            streaming.grounding(passage_count=len(grounding.passages)),
+                        yield await live.publish(
+                            streaming.grounding(passage_count=len(grounding.passages))
                         )
 
                     request = InferenceRequest(
@@ -1788,19 +1779,18 @@ class TurnRunner:
                             for event in translate(provided, record)
                             if not (held and event.kind is streaming.EventKind.DELTA)
                         ]
-                        for event in await self._stream.publish_many(
-                            generation_id, streaming.merged(produced)
-                        ):
+                        for event in await live.publish_many(streaming.merged(produced)):
                             yield event
 
                     if held:
                         _check(interrupt)
-                        answer, verified = await self._enforce(
-                            metered, prepared, assembled, grounding, record.answer
+                        answer, verified = await _racing(
+                            self._enforce(metered, prepared, assembled, grounding, record.answer),
+                            interrupt,
                         )
                         record.content = [answer]
                         await self._record_citations(prepared, verified)
-                        yield await self._publish(generation_id, streaming.delta(answer))
+                        yield await live.publish(streaming.delta(answer))
                 except _StoppedError:
                     stopped_by = interrupt.by if interrupt is not None else None
                     generation_started = marks.generation_started_at
@@ -1816,7 +1806,7 @@ class TurnRunner:
                         # Never verified, so never released with its citation markers.
                         partial = citation_rules.strip_all(record.answer)
                         record.content = [partial]
-                        yield await self._publish(generation_id, streaming.delta(partial))
+                        yield await live.publish(streaming.delta(partial))
 
                 # Inside the block, so a persistence failure releases the reservation
                 # rather than charging for an answer no thread can read.
@@ -1841,15 +1831,13 @@ class TurnRunner:
                 marks=marks,
                 facts=failure_facts(failure),
             ):
-                for event in await self._end(
-                    generation_id, subscription, streaming.error(code.value)
-                ):
+                for event in await self._end(live, subscription, streaming.error(code.value)):
                     yield event
             return
         except TurnSupersededError:
             logger.warning(
                 "A turn finished after the sweeper had closed it; its result was discarded",
-                extra={"generation_id": generation_id},
+                extra={"generation_id": str(prepared.generation_id)},
             )
             return
 
@@ -1858,11 +1846,11 @@ class TurnRunner:
         # verified text rather than what streamed from the provider.
         judged = inline_diagrams(record.answer, max_characters=self._diagram_max_characters)
         if judged:
-            yield await self._publish(generation_id, streaming.diagrams(judged))
+            yield await live.publish(streaming.diagrams(judged))
 
         if stopped_by is not None:
             for event in await self._end(
-                generation_id,
+                live,
                 subscription,
                 streaming.stopped(
                     message_id=str(prepared.assistant_message_id), by=str(stopped_by)
@@ -1880,26 +1868,23 @@ class TurnRunner:
             # turn is charged for what it generated: this was the student's dial's choice, and
             # `config/base.py` records the same rule for the cap itself.
             for event in await self._end(
-                generation_id, subscription, streaming.error(ErrorCode.OUTPUT_TRUNCATED.value)
+                live, subscription, streaming.error(ErrorCode.OUTPUT_TRUNCATED.value)
             ):
                 yield event
             return
         for event in await self._end(
-            generation_id,
-            subscription,
-            streaming.done(message_id=str(prepared.assistant_message_id)),
+            live, subscription, streaming.done(message_id=str(prepared.assistant_message_id))
         ):
             yield event
 
     async def _end(
-        self, generation_id: str, subscription: Subscription, terminal: Event
+        self, live: streaming.AnswerStream, subscription: Subscription, terminal: Event
     ) -> list[Event]:
         """Publish how this generation's stream ends: the budget it left the student (§18.8,
         `EventKind.BUDGET`), then `terminal`. After the hold has settled, so the budget counts
         what this turn was charged — or, for a turn that failed, that it was charged nothing."""
         budget = await remaining_budget(self._database, self._metered.credits, subscription)
-        ending = [terminal] if budget is None else [budget, terminal]
-        return [await self._publish(generation_id, event) for event in ending]
+        return await live.publish_many([terminal] if budget is None else [budget, terminal])
 
     async def _enforce(
         self,
@@ -2031,9 +2016,6 @@ class TurnRunner:
 
     # ------------------------------------------------------------------ persistence ---
 
-    async def _publish(self, generation_id: str, event: Event) -> Event:
-        return await self._stream.publish(generation_id, event)
-
     async def _begin(self, generation_id: uuid.UUID, reservation_id: uuid.UUID) -> None:
         """Mark the generation streaming and record what it was admitted against.
 
@@ -2129,7 +2111,9 @@ class TurnRunner:
         never told one outcome and charged for another.
 
         A departed participant's snapshot copy of this answer (§16.5.1) is completed in the
-        same transaction: it was their turn, and the work is theirs.
+        same transaction: it was their turn, and the work is theirs. The thread's lock is taken
+        first, as a departure takes it, so the copy is made either before the answer is
+        written and completed here, or after it and whole.
 
         **The status is read from the provider's own finish reason**, which is the one thing
         that separates a turn the model chose to end from a turn it ran out of room on
@@ -2151,6 +2135,7 @@ class TurnRunner:
         )
         finished_at = now()
         async with self._database.session() as session:
+            await service.hold(session, prepared.thread.id)
             claimed = await session.execute(
                 update(Generation)
                 .where(
@@ -2260,9 +2245,11 @@ class TurnRunner:
         §4a).
 
         Claimed like `_finish`, and returns whether it won: a generation the sweeper
-        already closed has already told its client why.
+        already closed has already told its client why. What it had streamed is not kept, as it
+        is not charged for, so the empty answer is hidden with it (`service.hide_unanswered`).
         """
         async with self._database.session() as session:
+            await service.hold(session, prepared.thread.id)
             claimed = await session.execute(
                 update(Generation)
                 .where(
@@ -2285,6 +2272,8 @@ class TurnRunner:
                 .returning(Generation.id)
             )
             won = claimed.scalars().first() is not None
+            if won:
+                await service.hide_unanswered(session, prepared.assistant_message_id, now())
         logger.info(
             "Generation failed; the reservation was released",
             extra={

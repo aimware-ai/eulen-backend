@@ -9,7 +9,7 @@ process and there is no "try uploading it anyway" state to design
 endpoint is a client that can be wrong — but they are not a state the product has to explain.
 
 **The bytes never cross this process** (§4.3). `POST /v1/attachments` validates what it can
-see, opens the row, reserves the credit, and returns a short-lived presigned `PUT`; the client
+see, reserves the credit, opens the row, and returns a short-lived presigned `PUT`; the client
 uploads straight to the bucket. Streaming a 200 MB lecture recording through a request handler
 would occupy an API worker for the whole transfer and put a student's slowest link on the
 busiest process in the product.
@@ -27,10 +27,11 @@ binding window and reset instant (§18.8); the ingestion job closes the reservat
 and returns it in full on every failure path. A failed ingestion never leaves a student
 charged.
 
-**Content addressing means the second upload of a file is free** (§32.22). Where the object
-already exists under its digest, no presigned URL is issued and the ingestion job is enqueued
-immediately — the student uploads nothing and the corpus gains a second, separately-owned
-document over one stored object.
+**A file the student already has is answered, not read again** (§32.22): a repeat `POST` of the
+same bytes returns the row the first one made, and asks for them again only where they never
+arrived. A file only *somebody else* has uploaded is sent like any other. Their copies are stored
+as one object, but an answer that said so would tell anyone holding a digest that the file is
+here — and then read it to them.
 
 **No internal mechanics are disclosed** (§26.3). The registry publishes MIME types,
 extensions and caps; it publishes no engine name, no ingestion route and no vendor.
@@ -43,18 +44,17 @@ import uuid
 from datetime import UTC, datetime
 from typing import Annotated, Final
 
-from fastapi import APIRouter, Header, Query, Request, Response, status
+from fastapi import APIRouter, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
-from eulen.accounts.credits import refusal_error
 from eulen.accounts.dependencies import (
     ConsumingPrincipalDep,
+    IdempotencyKey,
     PrincipalDep,
-    release_reservation,
+    hold_for_worker,
 )
 from eulen.accounts.dependencies import runtime_of as accounts_runtime_of
 from eulen.accounts.metering import Action
@@ -73,7 +73,7 @@ from eulen.knowledge.ingestion.registry import (
     AcceptedType,
     by_mime,
 )
-from eulen.knowledge.ingestion.upload import IngestErrorReason
+from eulen.knowledge.ingestion.upload import FileName, IngestErrorReason, awaited_upload
 
 logger = logging.getLogger(__name__)
 
@@ -136,7 +136,7 @@ class AttachmentRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    filename: str = Field(min_length=1, max_length=255)
+    filename: FileName
     mime: str = Field(min_length=1, max_length=255)
     """The type the client believes it is uploading.
 
@@ -149,10 +149,10 @@ class AttachmentRequest(BaseModel):
     sha256: str = Field(pattern=_DIGEST_PATTERN)
     """The lowercase hex SHA-256 of the content.
 
-    Required because a presigned upload means the API never sees the bytes, and the object's
-    key *is* its digest (§32.22). Recomputed by the ingestion job from what actually landed,
-    so a client that lied about it produces a `digest_mismatch` rather than a corpus document
-    whose address is false about its contents.
+    Required because a presigned upload means the API never sees the bytes, and the stored
+    object's key *is* its digest (§32.22). Recomputed by the ingestion job from what actually
+    landed, so a client that lied about it produces a `digest_mismatch` rather than a corpus
+    document whose address is false about its contents.
     """
 
 
@@ -190,9 +190,8 @@ class AttachmentResponse(BaseModel):
     upload: UploadInstruction | None = None
     """Where to send the bytes, or null.
 
-    Null on `GET`, and null on `POST` when the object is already stored under this digest —
-    which is content addressing paying for itself: the second student to upload a 200 MB
-    lecture recording uploads nothing (§32.22).
+    Null on `GET`, and null on `POST` when there is nothing left to send: this student's own copy
+    has arrived, or has already been read.
     """
 
     url: str | None = None
@@ -209,12 +208,7 @@ def _accepted(entry: AcceptedType) -> AcceptedTypeResponse:
     )
 
 
-def _response(
-    attachment: Attachment,
-    *,
-    upload: UploadInstruction | None = None,
-    url: str | None = None,
-) -> AttachmentResponse:
+def _response(attachment: Attachment, *, url: str | None = None) -> AttachmentResponse:
     return AttachmentResponse(
         id=attachment.id,
         filename=attachment.filename,
@@ -223,7 +217,6 @@ def _response(
         ingest_status=attachment.ingest_status,
         page_count=attachment.page_count,
         error_reason=attachment.error_reason,
-        upload=upload,
         url=url,
     )
 
@@ -252,7 +245,7 @@ async def create_attachment(
     request: Request,
     principal: ConsumingPrincipalDep,
     body: AttachmentRequest,
-    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    idempotency_key: IdempotencyKey = None,
 ) -> AttachmentResponse:
     """§26.2's presigned upload (§4.3, §7.6, §18.5).
 
@@ -274,14 +267,10 @@ async def create_attachment(
         raise errors.attachment_too_large(entry.max_bytes)
 
     digest = body.sha256.casefold()
-    retrying: uuid.UUID | None = None
     async with runtime.database.session() as session:
-        # Serialised on the content address (`data/locks.py`): the dedupe below is a read followed
-        # by a write, so two requests for one file must not both read "no" before either writes.
-        await lock_content_address(session, str(principal.user_id), digest)
-        answered, retrying = await _settle_existing(request, session, principal, digest)
-    if answered is not None:
-        return answered
+        answer = await _answered(session, principal.user_id, digest)
+    if answer is not None:
+        return await _awaiting(request, answer)
 
     async with runtime.database.session() as session:
         await require_room(
@@ -294,92 +283,60 @@ async def create_attachment(
 
     # One page's bound: the bytes do not exist yet, and the job tops the hold up to the
     # file's own bound before anything is billed (`eulen/knowledge/ingestion/metering.py`).
-    now = datetime.now(UTC)
-    admission = await accounts.credits.reserve(
+    async with hold_for_worker(
+        request,
         principal.entitlements.subscription,
         action=Action.ATTACHMENT_PROCESSING,
-        now=now,
-        hold=one_page_hold(
-            accounts.credits, runtime.require_ingestion().pipeline.ocr_engine_name, now
+        bound=one_page_hold(
+            accounts.credits,
+            runtime.require_ingestion().pipeline.ocr_engine_name,
+            datetime.now(UTC),
         ),
-    )
-    if admission.reservation is None:
-        # §18.8's hard block, carrying its binding window and exact reset instant. Nothing has
-        # been stored and nothing has been charged.
-        raise refusal_error(admission)
-
-    key = content_addressed_key(StoragePrefix.ATTACHMENT, digest)
-    already_stored = await runtime.storage.exists(key) if runtime.storage.is_configured() else False
-
-    try:
+    ) as hold:
         async with runtime.database.session() as session:
-            # **Serialised on the content address before deciding to insert.** The read above and
-            # this write are separate transactions, so a request for the same bytes may have
-            # committed in between — and the answer then is that request's row, not a second
-            # ingestion of a file the student already has.
-            await lock_content_address(session, str(principal.user_id), digest)
-            # Re-applied under the lock, through the *same* function the read above used: between
-            # that read and here the request this one is racing may have committed, and the answer
-            # is then its row — or its id to retry, where that is what its state means. A second
-            # copy of that rule is how the retry stopped working.
-            answered, discovered = await _settle_existing(request, session, principal, digest)
-            if answered is not None:
-                await release_reservation(
-                    request, principal.entitlements.subscription, admission.reservation.id
-                )
-                return answered
-            retrying = discovered if discovered is not None else retrying
-
-            attachment = await session.get(Attachment, retrying) if retrying is not None else None
-            if attachment is None:
-                attachment = Attachment(
-                    id=uuid.uuid4(),
-                    owner_user_id=principal.user_id,
-                    filename=body.filename.strip(),
-                    storage_key=key,
-                    mime=entry.mime,
-                    bytes=body.bytes,
-                    sha256=digest,
-                    ingest_status=IngestStatus.PENDING,
-                )
-                session.add(attachment)
-            else:
-                attachment.mime = entry.mime
-                attachment.ingest_status = IngestStatus.PENDING
-                attachment.ingest_status_changed_at = datetime.now(UTC)
-                attachment.error_reason = None
-            await session.flush()
-            created = _response(
-                attachment,
-                upload=None if already_stored else await _upload_for(request, attachment),
+            # Asked again: a request for the same bytes may have committed since the read above,
+            # and the answer then is its row, not a second reading of a file the student has.
+            answer = await _answered(session, principal.user_id, digest)
+            unread = answer is None
+            if answer is None:
+                attachment = await _existing(session, principal.user_id, digest)
+                if attachment is None:
+                    attachment = Attachment(
+                        id=uuid.uuid4(),
+                        owner_user_id=principal.user_id,
+                        filename=body.filename,
+                        storage_key=content_addressed_key(StoragePrefix.ATTACHMENT, digest),
+                        mime=entry.mime,
+                        bytes=body.bytes,
+                        sha256=digest,
+                        ingest_status=IngestStatus.PENDING,
+                    )
+                    session.add(attachment)
+                else:
+                    attachment.mime = entry.mime
+                    attachment.bytes = body.bytes
+                    attachment.ingest_status = IngestStatus.PENDING
+                    attachment.ingest_status_changed_at = datetime.now(UTC)
+                    attachment.error_reason = None
+                await session.flush()
+                answer = _response(attachment)
+        if unread:
+            hold.taken = await _enqueue(
+                request,
+                attachment_id=answer.id,
+                reservation_id=hold.reservation_id,
+                language=principal.user.preferred_language.value,
             )
-    except IntegrityError:
-        # The unique index is the invariant, and this is its one legitimate refusal: a writer that
-        # did not take the lock above inserted the row first. The reservation is returned in full
-        # (nothing was ingested) and the answer is the row that won.
-        settled = await _after_duplicate(request, principal, digest, admission.reservation.id)
-        if settled is None:
-            raise  # a constraint violation with no competing row: a real defect, not this race
-        return settled
-
-    dispatched = await _enqueue(
-        request,
-        attachment_id=created.id,
-        reservation_id=admission.reservation.id,
-        language=principal.user.preferred_language.value,
-        principal=principal,
-    )
-    if dispatched:
-        return created
-    # Failed rather than pending, with nothing to upload to: the response says what the row
-    # now says.
-    return created.model_copy(
-        update={
-            "ingest_status": IngestStatus.FAILED,
-            "error_reason": IngestErrorReason.NOT_DISPATCHED,
-            "upload": None,
-        }
-    )
+            if not hold.taken:
+                # Failed rather than pending, with nothing to upload to: the response says what
+                # the row now says.
+                return answer.model_copy(
+                    update={
+                        "ingest_status": IngestStatus.FAILED,
+                        "error_reason": IngestErrorReason.NOT_DISPATCHED,
+                    }
+                )
+    return await _awaiting(request, answer)
 
 
 @router.get("/attachments/{attachment_id}", summary="One attachment")
@@ -437,15 +394,11 @@ async def read_attachment_references(
     return references.render(attachment_id, entries, format)
 
 
-async def _settle_existing(
-    request: Request, session: AsyncSession, principal: ConsumingPrincipalDep, digest: str
-) -> tuple[AttachmentResponse | None, uuid.UUID | None]:
-    """What this student's existing row for these bytes means for *this* request (§32.22).
-
-    Reads the row under the caller's lock and applies the one policy both reads need — which is why
-    it is a function rather than a block. The read before the reservation and the re-read under the
-    lock have to reach the same conclusion, and a second copy of this rule is how the retry below
-    stops working.
+async def _answered(
+    session: AsyncSession, user_id: uuid.UUID, digest: str
+) -> AttachmentResponse | None:
+    """The answer this student's row for these bytes already is, or `None` where the file is to be
+    read: there is no row, or its last reading failed (§32.22).
 
     **A failed upload is retried by uploading it again, not returned.** Returning the dead row would
     make every failure permanent: a transient one (`not_dispatched` after a broker blip,
@@ -454,62 +407,27 @@ async def _settle_existing(
     thing they cannot change. The row, and so the document id it aliases, is reused: one upload, one
     document.
 
-    Anything else is answered exactly as a repeat `POST` of the same file would be, with an upload
-    URL only where the object is still missing — a re-`POST` after a completed upload is a client
-    that lost the response, not one that needs to send the bytes again. `(None, None)` means there
-    is no row and the caller creates one.
+    Serialised on the content address (`data/locks.py`): a `None` is followed by a write, so two
+    requests for one file must not both read it before either writes.
     """
-    existing = await _existing(session, principal.user_id, digest)
-    if existing is None:
-        return None, None
-    if existing.ingest_status is IngestStatus.FAILED:
-        return None, existing.id
-    session.expunge_all()
-    runtime = runtime_of(request)
-    stored = (
-        await runtime.storage.exists(existing.storage_key)
-        if runtime.storage.is_configured()
-        else False
-    )
-    return _response(
-        existing, upload=None if stored else await _upload_for(request, existing)
-    ), None
-
-
-async def _after_duplicate(
-    request: Request,
-    principal: ConsumingPrincipalDep,
-    digest: str,
-    reservation_id: uuid.UUID,
-) -> AttachmentResponse | None:
-    """What a request that lost the race for its own content address answers with (§32.22).
-
-    The reservation is returned first and unconditionally: nothing was ingested either way. Then the
-    row that won is read back through the same policy a repeat `POST` gets — the same id, and an
-    upload URL only where the bytes are still missing. Where they have not landed, that URL is the
-    right answer: the row that won has a job of its own waiting on that exact object, so a client
-    sending them now is completing the upload already in flight rather than starting a second one.
-
-    `None` where no competing row exists, which is not this race at all but a genuine constraint
-    violation; the caller re-raises rather than disguising a defect as a success.
-    """
-    await release_reservation(request, principal.entitlements.subscription, reservation_id)
-    async with runtime_of(request).database.session() as session:
-        answered, _ = await _settle_existing(request, session, principal, digest)
-    return answered
-
-
-async def _upload_for(request: Request, attachment: Attachment) -> UploadInstruction | None:
-    runtime = runtime_of(request)
-    if not runtime.storage.is_configured():
-        # No bucket, no upload URL. The row still exists and the ingestion job will report an
-        # upload that never arrived, which is the honest failure for a deployment that has not
-        # provisioned storage rather than a 500 at the moment of asking.
+    await lock_content_address(session, str(user_id), digest)
+    existing = await _existing(session, user_id, digest)
+    if existing is None or existing.ingest_status is IngestStatus.FAILED:
         return None
-    url = await runtime.storage.presigned_write_url(
-        attachment.storage_key, content_type=attachment.mime, content_length=attachment.bytes
+    return _response(existing)
+
+
+async def _awaiting(request: Request, answer: AttachmentResponse) -> AttachmentResponse:
+    """`answer`, with where to send the file if its bytes are still to come."""
+    if answer.ingest_status is IngestStatus.READY:
+        return answer
+    url = await awaited_upload(
+        runtime_of(request).storage, answer.id, mime=answer.mime, size=answer.bytes
     )
-    return UploadInstruction(url=url, headers={"Content-Type": attachment.mime})
+    if url is None:
+        return answer
+    upload = UploadInstruction(url=url, headers={"Content-Type": answer.mime})
+    return answer.model_copy(update={"upload": upload})
 
 
 async def _existing(session: AsyncSession, user_id: uuid.UUID, digest: str) -> Attachment | None:
@@ -529,16 +447,14 @@ async def _enqueue(
     attachment_id: uuid.UUID,
     reservation_id: uuid.UUID,
     language: str,
-    principal: ConsumingPrincipalDep,
 ) -> bool:
     """Hand the ingestion to §24.1's long-running queue, and say whether it arrived.
 
     An unreachable broker does not fail the request — the student is told what happened by
     the attachment's own state, `GET /v1/attachments/{id}`, which is the visible state §7.7
     requires. **But it does not leave the row `pending` either.** Nothing sweeps a pending
-    attachment back into the queue and the row holds a reservation, so "pending" would mean
-    an upload that never ingests with the credits spent (§18.5). It is failed as
-    `not_dispatched` and the reservation returned in full.
+    attachment back into the queue, so "pending" would mean an upload that never ingests. It is
+    failed as `not_dispatched`, and its hold goes back with the request (`hold_for_worker`).
     """
     runtime = runtime_of(request)
     if runtime.queue is not None and runtime.queue_of is not None:
@@ -567,7 +483,6 @@ async def _enqueue(
         if attachment is not None and attachment.ingest_status is IngestStatus.PENDING:
             attachment.ingest_status = IngestStatus.FAILED
             attachment.error_reason = IngestErrorReason.NOT_DISPATCHED
-    await release_reservation(request, principal.entitlements.subscription, reservation_id)
     return False
 
 

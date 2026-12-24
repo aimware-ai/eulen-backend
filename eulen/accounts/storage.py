@@ -15,47 +15,66 @@ a plan sells.
 
 **Counted by content, once.** Uploads are content-addressed (§32.22): the same bytes in a
 chat attachment and a Library upload are one stored object, so a student's usage is the sum
-over their *distinct* digests across both. The tables are named rather than imported —
-`accounts` sits beneath both packages that own them.
+over their *distinct* digests across both. An upload that failed stored nothing, and counts for
+nothing. The tables are named rather than imported — `accounts` sits beneath both packages that
+own them.
 """
 
 from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import column, func, literal_column, select, table, union
+from sqlalchemy import (
+    ColumnClause,
+    column,
+    exists,
+    func,
+    literal_column,
+    select,
+    table,
+    union,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
 
-_ATTACHMENTS = table("attachments", column("owner_user_id"), column("sha256"), column("bytes"))
+_ATTACHMENTS = table(
+    "attachments",
+    column("owner_user_id"),
+    column("sha256"),
+    column("bytes"),
+    column("ingest_status"),
+    column("storage_key"),
+)
 _LIBRARY_ITEMS = table(
     "library_items",
     column("user_id"),
     column("kind"),
     column("sha256"),
     column("bytes"),
+    column("ingest_status"),
+    column("storage_key"),
 )
+_FAILED: ColumnClause[str] = literal_column("'failed'")
 
 
-async def stored_bytes(session: AsyncSession, user_id: uuid.UUID) -> tuple[int, frozenset[str]]:
-    """The bytes this student stores, and the digests they are stored under."""
+async def stored_bytes(session: AsyncSession, user_id: uuid.UUID) -> dict[str, int]:
+    """The files this student stores, or is sending: the size of each, by its digest."""
     uploads = union(
         select(_ATTACHMENTS.c.sha256, _ATTACHMENTS.c.bytes).where(
-            _ATTACHMENTS.c.owner_user_id == user_id
+            _ATTACHMENTS.c.owner_user_id == user_id,
+            _ATTACHMENTS.c.ingest_status != _FAILED,
         ),
         select(_LIBRARY_ITEMS.c.sha256, _LIBRARY_ITEMS.c.bytes).where(
             _LIBRARY_ITEMS.c.user_id == user_id,
             _LIBRARY_ITEMS.c.kind == literal_column("'upload'"),
-            _LIBRARY_ITEMS.c.sha256.is_not(None),
+            _LIBRARY_ITEMS.c.ingest_status != _FAILED,
         ),
     ).subquery()
-    rows = (
-        await session.execute(
-            select(uploads.c.sha256, func.max(uploads.c.bytes)).group_by(uploads.c.sha256)
-        )
-    ).all()
-    return sum(int(size or 0) for _, size in rows), frozenset(str(digest) for digest, _ in rows)
+    rows = await session.execute(
+        select(uploads.c.sha256, func.max(uploads.c.bytes)).group_by(uploads.c.sha256)
+    )
+    return {str(digest): int(size) for digest, size in rows}
 
 
 async def require_room(
@@ -64,9 +83,26 @@ async def require_room(
     """Refuse an upload of `size` bytes under `digest` that would take the student past
     `allowance` (`errors.storage_full`). Bytes they already store under that digest are
     already counted, and add nothing."""
-    stored, digests = await stored_bytes(session, user_id)
-    if digest not in digests and stored + size > allowance:
+    files = await stored_bytes(session, user_id)
+    stored = sum(files.values())
+    added = size - files.get(digest, 0)
+    if added > 0 and stored + added > allowance:
         raise errors.storage_full(allowance_bytes=allowance, stored_bytes=stored)
 
 
-__all__ = ["require_room", "stored_bytes"]
+async def still_named(session: AsyncSession, key: str) -> bool:
+    """Whether any upload, whoever's it is, still names the stored object at `key`.
+
+    Asked before a shared object is deleted: these two tables are the only ones that ever name
+    an `att/` key."""
+    return bool(
+        await session.scalar(
+            select(
+                exists().where(_ATTACHMENTS.c.storage_key == key)
+                | exists().where(_LIBRARY_ITEMS.c.storage_key == key)
+            )
+        )
+    )
+
+
+__all__ = ["require_room", "still_named", "stored_bytes"]

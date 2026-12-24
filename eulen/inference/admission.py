@@ -85,15 +85,6 @@ from eulen.data.redis import BROKER_UNAVAILABLE, KeyRole, RedisConnection, names
 
 logger = logging.getLogger(__name__)
 
-QUEUED_EVENT: Final = "queued"
-"""The name of §20.3's event, as it will appear on the SSE stream.
-
-Declared here rather than in the streaming layer because the fact it names is this
-module's: the turn was admitted to a queue rather than to the provider. Phase 6 emits it;
-Phase 5 decides that it exists, that it is distinct from ordinary latency and from a
-usage-limit block, and that it carries nothing.
-"""
-
 CLASS_OFFSET: Final[dict[QueuePriority, float]] = {
     QueuePriority.HIGHEST: 0.0,
     QueuePriority.PRIORITY: 0.5,
@@ -520,7 +511,7 @@ class AdmissionController:
         Waits rather than refusing: §20.1 absorbs load by queueing, and there is no
         timeout here for the same reason there is no ETA — a deadline would turn
         saturation back into the hard failure the commitment rules out. A caller that
-        gives up cancels this task, and the `finally` below gives the place back.
+        gives up cancels this task, and its place is given back below.
 
         While the block runs, the lease is renewed in the background (`_keep`), so it is
         held for exactly as long as the call is, never shorter.
@@ -547,6 +538,8 @@ class AdmissionController:
                 await asyncio.sleep(poll_delay(rank, free))
         except BaseException:
             await self._abandon(waiter)
+            # The broker may have granted the slot in a reply that never arrived.
+            await self._release(token)
             raise
 
         admitted_at = datetime.now(UTC)

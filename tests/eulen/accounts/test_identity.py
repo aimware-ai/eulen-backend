@@ -15,6 +15,7 @@ interface exists.
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 from collections.abc import Callable
@@ -359,20 +360,23 @@ async def test_a_still_unknown_key_id_after_a_refetch_is_rejected() -> None:
 
 
 async def test_a_failed_refresh_falls_back_to_the_cached_key_set() -> None:
-    """A provider blip must not sign every student out.
+    """A provider blip must not sign every student out, nor make every request wait for it.
 
     Key material does not stop being valid because a fetch failed, so the cached set is
-    used until the endpoint answers again.
+    used until the endpoint answers again. While it does not, one request tries and the others
+    go on, whether they arrive during the try or after it; and so with the refetch a key id
+    nobody published asks for.
     """
     key = _keypair()
     document = _jwks((KEY_ID, key))
     calls = 0
 
-    def respond(_request: httpx2.Request) -> httpx2.Response:
+    async def respond(_request: httpx2.Request) -> httpx2.Response:
         nonlocal calls
         calls += 1
         if calls == 1:
             return httpx2.Response(200, json=document)
+        await asyncio.sleep(0.01)
         return httpx2.Response(503)
 
     provider = OidcIdentityProvider(
@@ -381,14 +385,21 @@ async def test_a_failed_refresh_falls_back_to_the_cached_key_set() -> None:
         issuer=ISSUER,
         jwks_url=JWKS_URL,
         audience=AUDIENCE,
-        # Expired immediately, so the second verification must attempt a refresh.
-        cache_seconds=1,
+        # Expired as soon as it is fetched, so the next verification must attempt a refresh.
+        cache_seconds=0,
     )
+    await provider.verify(_token(key))
 
-    assert (await provider.verify(_token(key))).subject == "provider-subject-1"
-    time.sleep(1.1)
-    assert (await provider.verify(_token(key))).subject == "provider-subject-1"
-    assert calls >= 2
+    during = await asyncio.gather(*(provider.verify(_token(key)) for _ in range(5)))
+    after = await provider.verify(_token(key))
+
+    assert {each.subject for each in (*during, after)} == {"provider-subject-1"}
+    assert calls == 2
+
+    for _ in range(3):
+        with pytest.raises(IdentityVerificationError):
+            await provider.verify(_token(key, kid="never-published"))
+    assert calls == 3
 
 
 async def test_an_unavailable_jwks_endpoint_on_the_first_fetch_is_a_rejection() -> None:

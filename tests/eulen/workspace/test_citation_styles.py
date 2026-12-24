@@ -152,27 +152,83 @@ def test_an_arabic_book_keeps_arabic_terms_whatever_the_document_is_in(
     assert (said(written.entry), said(written.in_text)) == (entry, in_text)
 
 
+def _in_every_field(text: str) -> Reference:
+    return Reference(
+        key="x",
+        title=text,
+        kind=ItemType.CHAPTER,
+        authors=(Name(text, text),),
+        editors=(Name(text),),
+        published_on="2020",
+        venue=text,
+        volume=text,
+        issue=text,
+        pages=text,
+        publisher=text,
+        place=text,
+        edition=text,
+        doi=text,
+    )
+
+
 def test_a_title_that_looks_like_code_is_printed_and_never_run() -> None:
     hostile = 'Cost $#read("/etc/passwd")$ {a} \\ #b *c* _d_ <e> @f'
-    every = Reference(
-        key="x",
-        title=hostile,
-        kind=ItemType.CHAPTER,
-        authors=(Name(hostile, hostile),),
-        editors=(Name(hostile),),
-        published_on="2020",
-        venue=hostile,
-        volume=hostile,
-        issue=hostile,
-        pages=hostile,
-        publisher=hostile,
-        place=hostile,
-        edition=hostile,
-        doi='10.1/$x$"',
-    )
     for style in (CitationStyle.APA, CitationStyle.IEEE, CitationStyle.HARVARD):
-        (written,) = write([every], style, language=Language.EN)
+        (written,) = write([_in_every_field(hostile)], style, language=Language.EN)
         assert hostile in said(written.entry)
+
+
+@pytest.mark.parametrize("character", ["\x01", "\x7f", "\ufffe", "\n"])
+def test_a_character_no_page_can_hold_does_not_stop_the_list(character: str) -> None:
+    (written,) = write([_in_every_field(f"a{character}b")], CitationStyle.APA, language=Language.EN)
+    assert said(written.entry).startswith("a b, ")
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["n/a", "http://ex.org:99999/", "<Go to ISI>://WOS:000271", "http://a b", "mailto:a@b.org"],
+)
+def test_an_address_that_is_not_one_is_left_out_and_does_not_stop_the_list(url: str) -> None:
+    page = Reference(key="page", title="A page", kind=ItemType.WEBPAGE, url=url)
+    written = write([page, ARTICLE], CitationStyle.APA, language=Language.EN)
+    assert [each.key for each in written] == ["page", "article"]
+    assert said(written[0].entry) == "A page. (n.d.)."
+
+
+@pytest.mark.parametrize(
+    ("url", "printed"),
+    [
+        ("https://example.org/x", "https://example.org/x"),
+        ("https://example.org", "https://example.org/"),
+        ("https://example.org/a b", "https://example.org/a%20b"),
+        ("www.example.org/x", "https://www.example.org/x"),
+    ],
+)
+def test_nothing_is_written_on_to_an_address(url: str, printed: str) -> None:
+    """IEEE ends an entry with the address, and a full stop after it would become part of it."""
+    page = Reference(key="page", title="A page", kind=ItemType.WEBPAGE, url=url)
+    (written,) = write([page], CitationStyle.IEEE, language=Language.EN)
+    assert said(written.entry).endswith(f" {printed}")
+
+
+@pytest.mark.parametrize("style", list(CitationStyle))
+def test_an_arabic_reference_joins_its_authors_and_leaves_a_publishers_name(
+    style: CitationStyle,
+) -> None:
+    published_abroad = replace(ARABIC_BOOK, publisher="Taylor & Francis")
+    (written,) = write([published_abroad], style, language=Language.AR)
+    entry, kept, _ = said(written.entry).partition("Taylor & Francis")
+    assert kept
+    assert " و" in entry
+    assert "&" not in entry
+
+
+def test_an_ampersand_in_an_arabic_title_stays_in_it() -> None:
+    by_a_ministry = replace(
+        ARABIC_BOOK, title="البرمجة بلغة C & .NET", authors=(Name("وزارة التعليم"),)
+    )
+    (written,) = write([by_a_ministry], CitationStyle.APA, language=Language.AR)
+    assert "C & .NET" in said(written.entry)
 
 
 def test_two_works_of_one_year_are_told_apart_by_title() -> None:
@@ -255,7 +311,13 @@ def test_a_web_page_says_when_it_was_opened() -> None:
 
 @pytest.mark.parametrize(
     ("published", "year"),
-    [("2020-13-45", "2020"), ("2020-02-31", "2020, February"), ("soon", "n.d."), ("", "n.d.")],
+    [
+        ("2020-13-45", "2020"),
+        ("2020-02-31", "2020, February"),
+        ("٢٠٢٠", "n.d."),
+        ("soon", "n.d."),
+        ("", "n.d."),
+    ],
 )
 def test_a_date_that_is_not_one_does_not_stop_the_list(published: str, year: str) -> None:
     page = Reference(
@@ -272,7 +334,10 @@ def test_a_stored_record_is_cited_from_its_own_fields() -> None:
     record = ReferenceImportRecord(
         title="On theses",
         normalised_title="on theses",
-        authors=[{"literal": "Kuhn, Thomas S."}, {"literal": "World Health Organization"}],
+        authors=[
+            {"given": "Thomas S.", "family": "Kuhn"},
+            {"literal": "Ministry of Education, Jordan"},
+        ],
         year=1962,
         venue="Univ. of X",
         item_type="mastersthesis",
@@ -280,7 +345,8 @@ def test_a_stored_record_is_cited_from_its_own_fields() -> None:
     )
     (written,) = write([reference_of(item, record)], CitationStyle.APA, language=Language.EN)
     assert said(written.entry) == (
-        "Kuhn, T. S., & World Health Organization. (1962). On theses [Master's thesis]. Univ. of X."
+        "Kuhn, T. S., & Ministry of Education, Jordan. (1962). On theses [Master's thesis]. "
+        "Univ. of X."
     )
 
 

@@ -11,7 +11,7 @@ because both are session-bricking when violated: assistant `content` is `not nul
 `reasoning_content` round-trips on every reasoning-carrying turn.
 
 Owns `threads`, `messages`, `generations`, `message_citations`, `attachments`,
-`message_attachments` (§4.2).
+`message_attachments`, `turn_requests`, `work_records`, `answer_feedback` (§4.2).
 
 **`attachments` is `chat`'s table, and that is why `ingestion.py` is here** rather than
 beside the book-library pipeline it shares a parse contract with (§32.28). The direction

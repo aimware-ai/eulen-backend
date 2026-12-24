@@ -60,6 +60,14 @@ def test_only_a_course_leaves_the_rest_of_the_conversation_in_reach() -> None:
     assert Scope(kind=ScopeKind.DOCUMENT, ids=(uuid.uuid4(),)).names_sources
 
 
+def test_a_file_is_named_and_a_field_of_study_is_not() -> None:
+    """A named file is searched alone and under no floor, so what counts as one is exact: a
+    course or what the student studies says what is preferred, and names no file."""
+    named = {kind for kind in ScopeKind if Scope(kind=kind, ids=(uuid.uuid4(),)).names_files}
+
+    assert named == {ScopeKind.LIBRARY_ITEM, ScopeKind.ATTACHMENT, ScopeKind.DOCUMENT}
+
+
 @pytest.mark.parametrize("tier", [kind.value for kind in SourceKind])
 def test_no_retrieval_tier_is_a_scope_kind(tier: str) -> None:
     """The failure this guards is not a malicious client — it is a future phase adding

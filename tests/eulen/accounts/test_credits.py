@@ -13,6 +13,7 @@ bucket moves by exactly what the action cost, whatever it held.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from dataclasses import replace
@@ -25,9 +26,17 @@ from sqlalchemy import select
 
 from config.base import AppSettings
 from eulen.accounts import credits as credits_module
+from eulen.accounts import ledger
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.cost_ceiling import absorbed_budget_credits
-from eulen.accounts.credits import CreditService, Recorded, Refusal, refusal_error
+from eulen.accounts.credits import (
+    AudioUse,
+    CreditService,
+    Recorded,
+    Refusal,
+    VendorUse,
+    refusal_error,
+)
 from eulen.accounts.errors import ErrorCode
 from eulen.accounts.events.tinybird import CostLedgerStream
 from eulen.accounts.ledger import CallPurpose, ComputePurpose, ModelCall, Purpose
@@ -35,6 +44,7 @@ from eulen.accounts.metering import (
     AbsorbedCause,
     Action,
     Attribution,
+    BalanceMovement,
     CreditLedgerEntry,
     LedgerLine,
     LedgerStatus,
@@ -48,9 +58,11 @@ from eulen.accounts.pricing.catalog import parse as parse_catalog
 from eulen.accounts.pricing.holds import calibration_for, serving_configuration
 from eulen.accounts.pricing.readiness import UnpricedConfigurationError
 from eulen.accounts.pricing.units import charge_credits
+from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
+from tests.conftest import until_waiting_on_a_lock
 
 pytestmark = pytest.mark.usefixtures("database", "redis")
 
@@ -595,6 +607,39 @@ async def test_eulens_own_regeneration_is_absorbed_not_charged(
     assert settlement.absorbed_usd > 0
 
 
+async def test_an_embedding_nobody_answered_is_eulens_and_a_stopped_stream_the_students(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    """§32.110: an attempt that may have been billed is on the ledger at its bound, and the
+    student is never charged for it. A stream they stopped is estimated too, and is theirs."""
+    subscription = plan(student)
+    now = datetime.now(UTC)
+    answered = call(3_000, 0, at=now, purpose=ComputePurpose.EMBEDDING)
+    lost = replace(call(4_000, 0, at=now, purpose=ComputePurpose.EMBEDDING), estimated=True)
+    stopped = replace(call(5_000, 700, at=now), estimated=True)
+    admission = await metering.reserve(subscription, action=Action.REASONING_MESSAGE, now=now)
+    assert admission.reservation is not None
+    async with database.session() as session:
+        settlement = await metering.settle(
+            session,
+            subscription,
+            reservation=admission.reservation,
+            calls=[Recorded(call=made) for made in (answered, lost, stopped)],
+            at=now,
+        )
+
+    theirs = {made.step_key: credits_of(metering, made) for made in (answered, stopped)}
+    assert settlement is not None
+    assert settlement.charged_credits == sum(theirs.values())
+    lines = {line.step_key: line for line in await _lines(database, admission.reservation.id)}
+    assert {
+        key: line.credits for key, line in lines.items() if line.attribution is Attribution.STUDENT
+    } == theirs
+    absorbed = lines[lost.step_key]
+    assert absorbed.cause is AbsorbedCause.FAILED_ACTION
+    assert absorbed.credits == credits_of(metering, lost)
+
+
 async def test_a_turns_retention_pays_for_its_post_turn_work_and_the_rest_returns(
     metering: CreditService, database: Database, student: uuid.UUID
 ) -> None:
@@ -637,6 +682,35 @@ async def test_a_turns_retention_pays_for_its_post_turn_work_and_the_rest_return
     assert entry.retention_charged_credits == post_turn
     assert entry.charged_credits == charge + post_turn
     assert entry.retention_closed_at is not None
+
+
+async def test_a_retention_is_closed_after_the_charge_it_met_on_the_way(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    """A memory judge that is being charged as the sweep reaches its turn is paid for: what the
+    sweep returns is what the retention holds once that charge has committed."""
+    subscription = plan(student, Tier.IDLE)
+    now = datetime.now(UTC)
+    admission = await metering.reserve(subscription, action=Action.REASONING_MESSAGE, now=now)
+    assert admission.reservation is not None
+    turn = admission.reservation.id
+    async with database.session() as session:
+        settlement = await metering.settle(
+            session, subscription, reservation=admission.reservation, at=now, retain_level="high"
+        )
+    assert settlement is not None
+
+    async with database.session() as charging:
+        await ledger.charge_retention(charging, reservation_id=turn, amount=Decimal(1))
+        closing = asyncio.create_task(metering.close_retentions(now + timedelta(hours=1)))
+        await until_waiting_on_a_lock(database)
+    assert await closing == 1
+
+    async with database.session() as session:
+        returned = await session.scalar(
+            select(BalanceMovement.amount).where(BalanceMovement.op_id == f"close:{turn}")
+        )
+    assert returned == settlement.retained_credits - 1
 
 
 async def test_post_turn_work_is_marked_whatever_its_purpose_says(
@@ -789,15 +863,13 @@ async def test_a_stranded_hold_is_released_after_its_lease(
     assert await _lines(database, admission.reservation.id) == []
 
 
-async def test_work_that_reports_after_a_swept_hold_resolves_its_unaccounted_bound(
+async def test_what_reports_after_a_swept_hold_comes_out_of_its_unaccounted_bound(
     metering: CreditService, database: Database, student: uuid.UUID, api_settings: AppSettings
 ) -> None:
-    """**The bound has a lifecycle: it goes when the unknown is answered.**
-
-    A swept hold carries what its action may have cost (§24.3.1) — and where the work was not
-    dead after all and reports in, the cost becomes *measured*. The bound is cleared then, because
-    a bound beside real lines would double-count Eulen's exposure — and the student's charge
-    stays at zero, because their refund never depended on any of this.
+    """A swept hold carries what its action may have cost (§24.3.1). Where the work was not dead
+    after all and reports in, what it cost is *measured* and leaves the bound, because the two
+    together would count it twice. The rest stays: another of its calls may have been billed. The
+    student's charge stays at zero, because their refund never depended on any of this.
     """
     subscription = plan(student, Tier.IDLE)
     now = datetime.now(UTC)
@@ -821,12 +893,12 @@ async def test_work_that_reports_after_a_swept_hold_resolves_its_unaccounted_bou
             is None
         )
 
-    resolved = await _entry(database, admission.reservation.id)
-    assert resolved.unaccounted_credits is None
-    assert resolved.charged_credits == Decimal(0)
     [line] = await _lines(database, admission.reservation.id)
     assert line.attribution is Attribution.PLATFORM
     assert line.cause is AbsorbedCause.FAILED_ACTION
+    reported = await _entry(database, admission.reservation.id)
+    assert reported.unaccounted_credits == admission.reservation.credits - line.credits
+    assert reported.charged_credits == Decimal(0)
 
 
 # ------------------------------------------------------------- late-landing uses ---
@@ -869,6 +941,88 @@ async def test_a_rung_call_after_settlement_is_charged_at_once(
 
     # Delivered twice, charged once.
     assert before - after == credits_of(metering, rung)
+
+
+@pytest.mark.parametrize("closing", ["settle", "release"])
+async def test_work_written_as_it_is_bought_is_closed_with_its_action(
+    metering: CreditService, database: Database, student: uuid.UUID, closing: str
+) -> None:
+    """§18.6, §18.9: a file's pages, its audio and its embedding are on the ledger before the
+    job that bought them ends, so whoever ends it charges for them, or absorbs them, without
+    having to know of them."""
+    subscription = plan(student)
+    now = datetime.now(UTC)
+    embedding = call(3_000, 0, at=now, purpose=ComputePurpose.EMBEDDING)
+    pages = VendorUse(
+        vendor=Vendor.AZURE_DOCUMENT_INTELLIGENCE,
+        units=3,
+        purpose=Purpose.CHAT,
+        occurred_at=now,
+        step_key="pages",
+    )
+    audio = AudioUse(
+        model="openai/whisper-large-v3-turbo", seconds=600, occurred_at=now, step_key="audio"
+    )
+    cost = (
+        credits_of(metering, embedding)
+        + metering.vendor_credits(pages.vendor, pages.units, now)
+        + charge_credits(
+            metering.meter.model_price(audio.model, now).cost_usd_for_audio(audio.seconds)
+        )
+    )
+    before = await _remaining_5h(metering, database, subscription, now)
+    admission = await metering.reserve(
+        subscription, action=Action.ATTACHMENT_PROCESSING, now=now, hold=Decimal(5)
+    )
+    assert admission.reservation is not None
+    await metering.record_work(
+        admission.reservation.id,
+        calls=[Recorded(call=embedding)],
+        vendor=[pages],
+        audio=[audio],
+        at=now,
+    )
+    async with database.session() as session:
+        close = metering.settle if closing == "settle" else metering.release
+        await close(session, subscription, reservation=admission.reservation, at=now)
+    after = await _remaining_5h(metering, database, subscription, now)
+
+    lines = await _lines(database, admission.reservation.id)
+    assert sum(line.credits for line in lines) == cost
+    assert before - after == (cost if closing == "settle" else 0)
+    assert {(line.attribution, line.cause) for line in lines} == {
+        (Attribution.STUDENT, None)
+        if closing == "settle"
+        else (Attribution.PLATFORM, AbsorbedCause.FAILED_ACTION)
+    }
+
+
+async def test_work_bought_again_by_a_later_attempt_is_the_students_once(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    """§18.9: they needed it once. What buying it a second time cost is Eulen's."""
+    subscription = plan(student)
+    now = datetime.now(UTC)
+    first = call(3_000, 0, at=now, purpose=ComputePurpose.EMBEDDING)
+    second = replace(first, input_tokens=5_000)
+    admission = await metering.reserve(
+        subscription, action=Action.ATTACHMENT_PROCESSING, now=now, hold=Decimal(5)
+    )
+    assert admission.reservation is not None
+    for bought in (first, second):
+        await metering.record_work(admission.reservation.id, calls=[Recorded(call=bought)], at=now)
+    async with database.session() as session:
+        settlement = await metering.settle(
+            session, subscription, reservation=admission.reservation, at=now
+        )
+
+    assert settlement is not None
+    assert settlement.charged_credits == credits_of(metering, first)
+    lines = await _lines(database, admission.reservation.id)
+    assert {(line.attribution, line.cause, line.credits) for line in lines} == {
+        (Attribution.STUDENT, None, credits_of(metering, first)),
+        (Attribution.PLATFORM, AbsorbedCause.FAILED_ACTION, credits_of(metering, second)),
+    }
 
 
 # --------------------------------------------------------------- stepped actions ---

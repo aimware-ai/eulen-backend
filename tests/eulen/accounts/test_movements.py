@@ -27,6 +27,7 @@ import pytest
 from sqlalchemy import select, update
 
 from config.base import AppSettings
+from eulen.accounts import movements
 from eulen.accounts.credits import CreditService
 from eulen.accounts.entitlements import capacities_for
 from eulen.accounts.metering import (
@@ -77,7 +78,7 @@ async def _owed(
     amount: Decimal,
     at: datetime,
     pool: Pool | None = None,
-    from_overage: bool = True,
+    from_overage: bool | None = True,
 ) -> None:
     """Record an effect and leave it owed — the state a crash between the commit and its
     after-commit work leaves behind.
@@ -202,6 +203,32 @@ async def test_the_sweep_lands_what_a_killed_process_left_owed(
 
     assert await metering.movements.sweep(now) == 0
     assert await _overage(metering, database, student) == Decimal("70")
+
+
+async def test_a_movement_that_cannot_land_keeps_nothing_behind_it_waiting(
+    metering: CreditService, database: Database, student: uuid.UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sweep reads oldest first, so if it read one page alone, a page of movements that fail
+    every time would be the only one it ever read."""
+    monkeypatch.setattr(movements, "SWEEP_BATCH", 1)
+    now = datetime.now(UTC)
+    # It names no ledger, so nothing can land it.
+    await _owed(
+        metering,
+        database,
+        student,
+        op_id="grant:cs_stuck",
+        amount=Decimal("10"),
+        at=now,
+        from_overage=None,
+    )
+    await _owed(metering, database, student, op_id="grant:cs_behind", amount=Decimal("70"), at=now)
+
+    assert await metering.movements.sweep(now) == 1
+
+    assert await _overage(metering, database, student) == Decimal("70")
+    stuck = await _movement(database, "grant:cs_stuck")
+    assert stuck is not None and stuck.state is MovementState.PENDING
 
 
 async def test_a_replay_after_a_crash_between_the_two_writes_lands_nothing_twice(

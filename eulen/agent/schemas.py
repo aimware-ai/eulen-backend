@@ -23,7 +23,7 @@ from eulen.agent.models import (
 )
 from eulen.agent.presence import PresenceState
 from eulen.agent.scheduling import MAX_RULE_CHARACTERS
-from eulen.chat.schemas import MAX_MESSAGE_CHARACTERS, DeepResearchResponse
+from eulen.chat.schemas import MAX_MESSAGE_CHARACTERS, DeepResearchResponse, TurnText
 from eulen.services.diagrams import InlineDiagram
 from eulen.services.skills import SkillCategory, SkillChoice
 
@@ -35,6 +35,9 @@ loop before any admission — so an unbounded one is a request that can spend th
 time on a body nobody would read. Twelve thousand characters is a long essay's worth,
 comfortably past any question a student types, and small enough that the estimate it feeds
 is cheap."""
+
+RequestText = Annotated[TurnText, Field(max_length=MAX_REQUEST_CHARACTERS)]
+"""One of those: written as a message is, with something in it to see, and shorter."""
 
 # --------------------------------------------------------------------- Deep Research ---
 
@@ -48,7 +51,7 @@ class DeepResearchRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    query: str = Field(min_length=1, max_length=MAX_REQUEST_CHARACTERS)
+    query: RequestText
     confirmed: bool = False
 
     skills: SkillChoice = ()
@@ -72,7 +75,7 @@ class CouncilRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    question: str = Field(min_length=1, max_length=MAX_REQUEST_CHARACTERS)
+    question: RequestText
 
     skills: SkillChoice = ()
     """Eulen's skills for this deliberation, by identifier, at most one per category (§15.6).
@@ -174,7 +177,7 @@ class _TaskSchedule(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    instruction: str = Field(min_length=1, max_length=MAX_REQUEST_CHARACTERS)
+    instruction: RequestText
     schedule_kind: ScheduleKind
     timezone: str
     rrule: str | None = Field(default=None, max_length=MAX_RULE_CHARACTERS)
@@ -611,8 +614,9 @@ class GroupCardSetPage(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     card_sets: tuple[GroupCardSetResponse, ...]
-    next_cursor: datetime | None
-    """The last set's `shared_at` when another page may follow, else null."""
+    next_cursor: str | None
+    """Where the next page starts, sent back unchanged as `cursor`, or null on the last page. Any
+    other value is `422`."""
 
 
 class GroupCardResponse(BaseModel):

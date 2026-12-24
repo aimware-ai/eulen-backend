@@ -39,16 +39,17 @@ const maxClients = process.env.DIAGRAM_BROWSER_MAX_CLIENTS ?? "10";
 /** The one path that authenticates, as a digest so the comparison leaks no length or content. */
 const credential = createHash("sha256").update(`/${token}`, "utf8").digest();
 
-function authenticates(pathname) {
-  const presented = createHash("sha256").update(pathname, "utf8").digest();
+function authenticates(path) {
+  const presented = createHash("sha256").update(path, "utf8").digest();
   return timingSafeEqual(presented, credential);
 }
 
 function refuse(socket, status) {
-  socket.end(
+  socket.write(
     `HTTP/1.1 ${status} ${STATUS_CODES[status]}\r\n` +
       "Connection: close\r\nContent-Length: 0\r\n\r\n",
   );
+  socket.destroySoon();
 }
 
 /**
@@ -117,29 +118,34 @@ const server = createServer((request, response) => {
 });
 
 server.on("upgrade", (request, socket, head) => {
-  if (!authenticates(new URL(request.url, "http://localhost").pathname)) {
+  // Node stops listening for this socket's errors once it upgrades, and an error nobody
+  // listens for ends the process: one client that resets its connection would take every
+  // export's browser with it. An errored socket closes, and `close` below does the rest.
+  socket.on("error", () => {});
+  // Split rather than parsed: `new URL` throws on a path such as `//`.
+  if (!authenticates(request.url.split("?", 1)[0])) {
     refuse(socket, 404);
     return;
   }
   const upstream = connectSocket(internalPort, "127.0.0.1");
+  let tunnelled = false;
   upstream.on("error", () => {
     // Before the tunnel is up an HTTP status can still be spoken, and a 502 fails the
     // worker's export at once with a reason; after that the socket carries WebSocket frames,
-    // so the client learns from the reset.
-    if (upstream.connecting) refuse(socket, 502);
-    socket.destroy();
+    // so the client learns from the close.
+    if (!tunnelled) refuse(socket, 502);
   });
-  socket.on("error", () => upstream.destroy());
   upstream.on("connect", () => {
+    tunnelled = true;
     // The path is rewritten to the internal server's own, so the credential is not carried
     // any further than this process.
-    upstream.write(`${request.method} ${"/"} HTTP/${request.httpVersion}\r\n`);
+    upstream.write(`${request.method} / HTTP/${request.httpVersion}\r\n`);
     upstream.write(forwardedHeaders(request));
     upstream.write(head);
     upstream.pipe(socket);
     socket.pipe(upstream);
   });
-  upstream.on("close", () => socket.destroy());
+  upstream.on("close", () => socket.destroySoon());
   socket.on("close", () => upstream.destroy());
 });
 

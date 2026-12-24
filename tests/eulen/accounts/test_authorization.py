@@ -20,8 +20,10 @@ unrelated reason and still be missing it), and **dynamically**, that it actually
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx2
@@ -33,18 +35,22 @@ from starlette.routing import BaseRoute
 from config import Environment, load_settings
 from eulen.accounts.dependencies import (
     PUBLIC_PATHS,
+    STATE_ATTRIBUTE,
+    _reconcile,
     require_credit_consumption,
     require_departing_principal,
     require_principal,
 )
 from eulen.accounts.errors import ErrorCode
+from eulen.accounts.models import User
 from eulen.agent.admin import require_signed_request as require_signed_picture_act
 from eulen.analytics.router import require_operator, require_track_a
 from eulen.billing.admin import require_signed_request
+from eulen.data.engine import Database
 from eulen.main import create_app
 from eulen.retention.admin import require_signed_request as require_signed_announcement
 from eulen.security.headers import ALLOWED_METHODS
-from tests.conftest import StubIdentityProvider, bearer
+from tests.conftest import StubIdentityProvider, bearer, unreachable_limiter
 
 PLACEHOLDER_PATH_VALUE = "00000000-0000-0000-0000-000000000000"
 """What a `{parameter}` in a route template is filled with to call it.
@@ -75,7 +81,7 @@ and §15.4's review surface is explicit that there is no `users` row behind the 
 attribute it to — so the principal rule above can only exempt it, through `PUBLIC_PATHS`. That
 exemption was the whole of the check: a route added under `/internal/` and listed there was
 verified to be mounted and to have been listed, and *nothing asserted it authenticated at
-all*. Each of these four refuses a request that is not signed with its own secret before the
+all*. Each of these refuses a request that is not signed with its own secret before the
 handler runs, which is what makes "exempt from the bearer dependency" a different mechanism
 rather than a weaker one (`accounts/dependencies.py`).
 
@@ -181,6 +187,21 @@ def test_a_browser_may_send_every_method_a_product_route_accepts() -> None:
     }
 
     assert accepted <= set(ALLOWED_METHODS)
+
+
+def test_every_idempotency_key_is_bounded() -> None:
+    """It is stored under a unique index and handed to Stripe, and neither takes any length."""
+    keys = {
+        path: parameter
+        for path, operations in _application().openapi()["paths"].items()
+        for operation in operations.values()
+        for parameter in operation.get("parameters", ())
+        if parameter["name"].casefold() == "idempotency-key"
+    }
+
+    assert keys
+    for path, parameter in keys.items():
+        assert parameter["schema"]["anyOf"][0]["maxLength"] == 255, path
 
 
 def test_every_public_path_that_is_declared_is_mounted() -> None:
@@ -399,3 +420,46 @@ async def test_what_the_provider_later_asserts_about_the_address_is_carried_forw
     identity.issue("reconcile", email="moved@example.edu.jo", email_verified=False)
     kept = (await api.get("/v1/me", headers=bearer("reconcile"))).json()
     assert kept["email_verified"] is True
+
+
+async def test_carrying_an_address_forward_undoes_nothing_that_changed_meanwhile(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider, database: Database
+) -> None:
+    """The account is read before its new address is written. What another request committed in
+    between — here a deletion and a settings change — stays as it committed it."""
+    issued = identity.issue("meanwhile", subject=f"meanwhile-{uuid.uuid4().hex}")
+    account = (await api.get("/v1/me", headers=bearer("meanwhile"))).json()
+    async with database.session() as session:
+        read = await session.get(User, uuid.UUID(account["id"]))
+        assert read is not None
+        session.expunge(read)
+    async with database.session() as session:
+        changed = await session.get(User, read.id)
+        assert changed is not None
+        changed.deleted_at = datetime.now(UTC)
+        changed.sounds_enabled = False
+
+    await _reconcile(
+        getattr(api_app.state, STATE_ATTRIBUTE), read, replace(issued, email="moved@example.edu.jo")
+    )
+
+    async with database.session() as session:
+        kept = await session.get(User, read.id)
+    assert kept is not None
+    assert kept.email == "moved@example.edu.jo"
+    assert kept.deleted_at is not None
+    assert kept.sounds_enabled is False
+
+
+async def test_a_signed_in_request_is_served_while_the_limiter_is_unreachable(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
+) -> None:
+    """Every authenticated route passes the per-principal count, so it must not take them all with
+    it when Redis goes (§6.4)."""
+    identity.issue("uncounted", subject=f"uncounted-{uuid.uuid4().hex}")
+    runtime = getattr(api_app.state, STATE_ATTRIBUTE)
+    setattr(api_app.state, STATE_ATTRIBUTE, replace(runtime, limiter=unreachable_limiter()))
+
+    response = await api.get("/v1/me", headers=bearer("uncounted"))
+
+    assert response.status_code == 200

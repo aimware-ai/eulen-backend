@@ -389,6 +389,8 @@ async def test_a_credit_refusal_is_not_swallowed_as_an_empty_selection() -> None
         ("notes and bibliography, please", ["chicago"]),
         ("I need Turabian for my thesis", ["turabian"]),
         ("Harvard referencing for this essay", ["harvard"]),
+        ("references in APA 7th edition", ["apa"]),
+        ("a report on IEEE 802.11, cited in IEEE", ["ieee"]),
         ("وثّق المراجع بنظام APA", ["apa"]),
         ("أريد التوثيق بأسلوب شيكاغو", ["chicago"]),
         ("اريد التوثيق باسلوب شيكاغو", ["chicago"]),
@@ -405,6 +407,9 @@ def test_a_style_named_in_the_draft_is_offered(text: str, expected: list[str]) -
     [
         "I live in Chicago and study at Harvard",
         "apathy is common in exam season",
+        "How does IEEE 754 represent NaN?",
+        "Explain the IEEE-802.11 frame format",
+        "How does a CMOS inverter work?",
         "What is entropy?",
         "",
     ],

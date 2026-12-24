@@ -6,11 +6,10 @@ answer already carries keeps resolving. That guarantee has a cost: every re-inge
 changed document leaves its previous text behind, and nothing in the write path ever
 removes it. This is what bounds that.
 
-**What it deletes, and what it will not.** A superseded chunk that no `message_citations`
-row references is kept by nothing — the only reason to retain it was the citation, and
-there is none. A superseded chunk that *is* cited is kept for as long as the citation
-exists, whatever its age. That asymmetry is the whole point: retention here is a
-consequence of the citation guarantee, never an exception to it.
+**What it deletes, and what it will not.** A superseded chunk that nothing names is kept by
+nothing. One an answer or a Writer document cites, or a saved passage was taken from, is kept
+for as long as that exists, whatever its age. That asymmetry is the whole point: retention
+here is a consequence of the citation guarantee, never an exception to it.
 
 **Why it is scheduled rather than done at supersession time.** A citation is written
 *after* the turn that made it finishes streaming, so a document re-ingested during a turn
@@ -105,7 +104,7 @@ class CorpusRetention:
 
 
 async def sweep_superseded_chunks(ctx: dict[str, Any]) -> int:
-    """Delete superseded chunks past the horizon that nothing cites (§10.3).
+    """Delete superseded chunks past the horizon that nothing names (§10.3).
 
     Three sweeps under one schedule, because they are the same kind of question — what does the
     corpus no longer need — asked of the three places ingestion leaves something behind: the
@@ -237,19 +236,22 @@ async def sweep_stalled_ingestions(ctx: dict[str, Any]) -> int:
     if ended:
         logger.warning(
             "Stalled ingestions were ended",
-            extra={"ingestions_ended": ended, "ingestion_horizon_seconds": sweep.horizon.seconds},
+            extra={
+                "ingestions_ended": ended,
+                "ingestion_horizon_seconds": int(sweep.horizon.total_seconds()),
+            },
         )
     return ended
 
 
 async def ensure_corpus_schedules(database: Database, now: datetime) -> None:
-    """Make sure the retention sweep has a pending row (§24.4).
+    """Make sure both sweeps have a pending row (§24.4).
 
     **Due at one interval rather than immediately**, unlike §32.40's sweep. Nothing is
-    wrong while this has not run: an unswept corpus is merely larger than it needs to be,
-    and every guarantee — the citation resolves, the superseded text is unreachable from
-    retrieval — already holds without it. A fresh deployment has nothing superseded at all,
-    so a sweep at boot would be a table scan that could not find anything.
+    wrong while the retention sweep has not run: an unswept corpus is merely larger than it
+    needs to be, and every guarantee — the citation resolves, the superseded text is
+    unreachable from retrieval — already holds without it. A fresh deployment has nothing
+    superseded at all, so a sweep at boot would be a table scan that could not find anything.
     """
     await ensure_system_schedule(database, SWEEP_SUPERSEDED_CHUNKS, now + timedelta(days=1))
     await ensure_system_schedule(database, SWEEP_STALLED_INGESTIONS, now + STALLED_SWEEP_INTERVAL)

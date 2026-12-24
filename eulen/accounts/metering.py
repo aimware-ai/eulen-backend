@@ -211,9 +211,10 @@ class AbsorbedCause(StrEnum):
     (§9.6). At most one per structured call."""
 
     FAILED_ACTION = "failed_action"
-    """The calls an action had already made when it failed on Eulen's or the provider's
-    side (§20.5). A student is never charged for an action that did not complete for a
-    reason that was not theirs."""
+    """Work that failed on Eulen's or the provider's side: the calls an action had already made
+    when it failed (§20.5), an attempt nobody answered (§32.110), work done again because its
+    result was lost (`CreditService.record_work`, a resumed run). A student is never charged for
+    what did not complete for a reason that was not theirs."""
 
 
 class FailureCause(StrEnum):
@@ -450,7 +451,8 @@ class MovementKind(StrEnum):
     """An admission's hold (§18.5). Debits `-amount` from whichever ledger can afford it — or,
     where the admission named one, from that ledger alone — and is what turns its
     `credit_ledger` row from `pending` into `reserved`, or into `released`, holding nothing,
-    when it cannot."""
+    when it cannot. Like a top-up, it gives back what it took for an action that closed
+    first."""
 
     TOP_UP = "top_up"
     """A stepped action's next step (§18.5). Debits `-amount` from the ledger the action
@@ -605,8 +607,9 @@ class LedgerStatus(StrEnum):
     the row is committed first, in this state, and the hold's movement turns it into
     `reserved` (allowed) or `released` (refused) once the bucket has answered.
 
-    Nothing is held while a row is `pending`, and nothing but the movement that created it
-    may move it: `settle`, `release`, `extend_hold` and `stranded` all require `reserved`,
+    Nothing is held while a row is `pending`, and only its own admission may move it: the
+    movement as it lands, or `CreditService.reserve` closing it when its caller will never
+    have the answer. `settle`, `release`, `extend_hold` and `stranded` all require `reserved`,
     so a hold that was never granted cannot be refunded by any of them. The row is not left
     behind by a crash either — its movement is `pending` too, and the sweeper lands it
     (`eulen.accounts.movements`)."""
@@ -623,11 +626,11 @@ class LedgerStatus(StrEnum):
     """Nothing is held and nothing was charged, for one of two reasons.
 
     The work failed on Eulen's or the provider's side, or never started, and the hold was
-    returned (§18.5); or the admission the row was opened for was refused, so there was
-    never a hold to return — `eulen.accounts.movements` voids it as the bucket's answer
-    lands. The two are told apart by `held_credits`: a refused admission was never granted
-    one and records zero, while a released action keeps the hold it was given and the
-    amount is returned from it."""
+    returned (§18.5); or the admission the row was opened for was refused, or ended before
+    its caller had the answer, so there was never a hold to return
+    (`ledger.void_reservation`). The two are told apart by `held_credits`: such an admission
+    was never granted one and records zero, while a released action keeps the hold it was
+    given and the amount is returned from it."""
 
 
 class CreditLedgerEntry(Base, UserScopedMixin):
@@ -731,9 +734,9 @@ class CreditLedgerEntry(Base, UserScopedMixin):
     the work starts and §30.4 keeps it readable forever: the swept release records the hold less
     whatever the action did manage to record, which is the most it can have spent and no more.
 
-    Cleared where the work reports in late and the unknown resolves (`CreditService._write_late`),
-    because from that moment the action's cost *is* measured and a bound beside it would
-    double-count Eulen's exposure.
+    What the work reports late comes out of it (`CreditService._write_late`), because a bound
+    beside the measured cost would count it twice. The rest stays: another call may still have
+    been billed.
 
     Deliberately **not** folded into `absorbed_usd`: that column is and stays the sum of the
     action's platform lines, so a reader can tell a measured cost from an upper bound. These
@@ -753,7 +756,8 @@ class CreditLedgerEntry(Base, UserScopedMixin):
     """
 
     settled_at: Mapped[datetime | None] = mapped_column(default=None)
-    """When the action settled or was released, or null while it is still held."""
+    """When the action settled or was released. Null while it is still held, and for an
+    admission that never held anything."""
 
     retained_credits: Mapped[Decimal | None] = mapped_column(_credits(), default=None)
     """What a settled turn kept back for its post-turn work (§11.3), or null."""
@@ -808,9 +812,9 @@ class LedgerLine(Base, UserScopedMixin):
     from its lines alone, and a discrepancy between what was charged and what the catalog
     says is a query rather than an investigation.
 
-    Append-only: a line is written once and its cost never changes. Its payer changes in
-    exactly one case — an action released after a failure on Eulen's side, whose lines
-    become Eulen's at the moment the failure is known (`eulen.accounts.ledger.release`).
+    Append-only: a line is written once and its cost never changes. Its payer changes only ever
+    to Eulen (`eulen.accounts.ledger.absorb_lines`), in two cases: an action released after a
+    failure on Eulen's side, and work an interrupted run lost and does again.
     """
 
     __tablename__ = "ledger_lines"
@@ -879,8 +883,9 @@ class LedgerLine(Base, UserScopedMixin):
     estimated: Mapped[bool] = mapped_column(
         Boolean, server_default=sql_text("false"), nullable=False
     )
-    """True where the measure is the local estimate rather than the provider's report: a
-    stream the student stopped before the provider's `usage` block arrived (§18.5)."""
+    """True where the measure is an estimate rather than the provider's report: a stream stopped
+    before the provider's `usage` block arrived (§18.5), or an attempt nobody answered, at the
+    most it could have cost (§32.110)."""
 
     post_turn: Mapped[bool] = mapped_column(
         Boolean, server_default=sql_text("false"), nullable=False

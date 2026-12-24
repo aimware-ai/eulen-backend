@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Mapping
+from typing import Any
 
 import pytest
 from sqlalchemy import select
@@ -490,6 +491,79 @@ async def test_the_same_untitled_file_record_uploaded_again_is_recognised(
     again = await _import(session, user, record, vendor=ReferenceManagerVendor.ENDNOTE)
 
     assert (again.imported, again.skipped_duplicates) == (0, 1)
+
+
+@pytest.mark.parametrize(
+    ("vendor", "identity"),
+    [
+        (ReferenceManagerVendor.ZOTERO, {"vendor_item_id": "ABCD1234"}),
+        (ReferenceManagerVendor.ENDNOTE, {"raw": {"rec_number": "1", "title": "Mitosis"}}),
+    ],
+    ids=["connected", "file"],
+)
+async def test_a_record_the_student_corrected_is_still_the_one_the_next_sync_sends(
+    session: AsyncSession, vendor: ReferenceManagerVendor, identity: dict[str, Any]
+) -> None:
+    """Its DOI, title and year may all be the student's own now, so none of them says that the
+    source's copy is already here."""
+    user = await _user(session)
+    sent = ImportedEntry(title="Mitosis", year=2019, doi="10.1000/wrong", **identity)
+    await _import(session, user, sent, vendor=vendor)
+    [item] = await session.scalars(select(LibraryItem).where(LibraryItem.user_id == user.id))
+    await reference_service.edit_entry(
+        session,
+        owner_user_id=user.id,
+        item_id=item.id,
+        entry=ImportedEntry(title="Mitosis in plant cells", year=2020, doi="10.1000/right"),
+        english_configuration="english",
+        arabic_configuration="arabic",
+    )
+
+    again = await _import(session, user, sent, vendor=vendor)
+
+    assert (again.imported, again.skipped_duplicates) == (0, 1)
+    [record] = await session.scalars(
+        select(ReferenceImportRecord).where(ReferenceImportRecord.user_id == user.id)
+    )
+    assert (record.title, record.year, record.doi) == (
+        "Mitosis in plant cells",
+        2020,
+        "10.1000/right",
+    )
+
+
+async def test_a_corrected_doi_corrects_the_preprint_label(session: AsyncSession) -> None:
+    """The article replaces the preprint a student first saved, and the other way about; a
+    correction that leaves the DOI alone leaves what a registrant said of it alone."""
+    user = await _user(session)
+    deposit = "10.5281/zenodo.23451666"
+    await _import(
+        session,
+        user,
+        ImportedEntry(title="A deposit", year=2024, doi=deposit),
+        preprints={deposit: True},
+    )
+    [document] = await session.scalars(
+        select(CorpusDocument).where(CorpusDocument.owner_user_id == user.id)
+    )
+
+    async def corrected(doi: str | None, preprints: Mapping[str, bool] | None = None) -> bool:
+        await reference_service.edit_entry(
+            session,
+            owner_user_id=user.id,
+            item_id=document.id,
+            entry=ImportedEntry(title="A deposit, corrected", year=2024, doi=doi),
+            english_configuration="english",
+            arabic_configuration="arabic",
+            preprints=preprints,
+        )
+        return document.preprint
+
+    assert await corrected(deposit) is True
+    assert await corrected("10.1016/j.cell.2024.01.001") is False
+    assert await corrected("10.48550/arXiv.1706.03762") is True
+    assert await corrected(None) is False
+    assert await corrected(deposit, {deposit: True}) is True
 
 
 async def test_a_file_counter_is_not_an_identity(session: AsyncSession) -> None:

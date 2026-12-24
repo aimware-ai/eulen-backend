@@ -1,9 +1,9 @@
 """`MessageResponse.citation_markers`: each marker in an answer, tied to its verified rows.
 
-The rows are built here exactly as the two writers number them (`MessageCitation.ordinal`):
-a chat turn writes a span once, a Deep Research report writes one row per citation. What every
-test pins is the one property a client relies on — a marker names the source its own number
-and quotation name, or it is not listed at all.
+The rows are built here exactly as the writers number them (`MessageCitation.ordinal`): a chat
+turn writes a span once, a Deep Research report and a task's result write one row per citation.
+What every test pins is the one property a client relies on — a marker names the source its own
+number and quotation name, or it is not listed at all.
 """
 
 from __future__ import annotations
@@ -11,6 +11,7 @@ from __future__ import annotations
 import uuid
 
 from eulen.chat.service import CitedMarker, CitedPassage, citation_markers
+from eulen.knowledge import citations
 
 MESSAGE_ID = uuid.UUID("22222222-2222-5222-8222-222222222222")
 
@@ -153,17 +154,16 @@ def test_offsets_are_utf16_code_units_after_an_astral_character() -> None:
     assert found[0].start == content.index("[1, p. 41]") + 2
 
 
-def test_a_marker_inside_code_is_matched_but_not_returned() -> None:
-    """`extract` reads it, so it was verified and has the first row; skipping it in the
-    matching would hand that row to the marker after it."""
-    content = 'In code: `"cell division" [1]`. In prose: "two nuclei" [1].'
-    cited = rows("cell division", "two nuclei")
+def test_a_citation_inside_code_has_no_row_and_no_marker() -> None:
+    """The rows are what the writers number, so the citation after the code has the second."""
+    content = '"identical sets" [1], in code `"cell division" [1]`, then "two nuclei" [1].'
+    cited = rows(*(citation.quote for citation in citations.extract(content)))
 
-    (marker,) = citation_markers(content, cited)
+    found = citation_markers(content, cited)
 
-    assert content[marker.start : marker.end] == "[1]"
-    assert marker.start > content.index("In prose")
-    assert marker.citation_ids == (cited[1].id,)
+    assert [source.quote for source in cited] == ["identical sets", "two nuclei"]
+    assert [marker.citation_ids for marker in found] == [(source.id,) for source in cited]
+    assert [marker.start for marker in found] == [content.index("[1]"), content.rindex("[1]")]
 
 
 def test_a_reference_list_label_is_not_a_marker() -> None:

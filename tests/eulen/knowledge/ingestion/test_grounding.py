@@ -30,8 +30,9 @@ from eulen.knowledge.ingestion.bakeoff import (
     score_grounding,
 )
 from eulen.knowledge.ingestion.parsers import PageImage, ParsedBlock, ParsedDocument
+from tests.eulen.knowledge.ingestion.conftest import png
 
-WIDTH, HEIGHT = 400.0, 200.0
+WIDTH, HEIGHT = 400, 200
 
 
 class Verifier:
@@ -63,20 +64,16 @@ class Verifier:
 
 
 @pytest.fixture
-def page(tmp_path: Path) -> Path:
-    from PIL import Image
-
-    target = tmp_path / "page.png"
-    Image.new("RGB", (int(WIDTH), int(HEIGHT)), (255, 255, 255)).save(target)
-    return target
+def page() -> PageImage:
+    return PageImage(number=1, content=png(WIDTH, HEIGHT), width=WIDTH, height=HEIGHT)
 
 
-def case_for(page: Path, truth: str) -> Case:
+def case_for(truth: str) -> Case:
     return Case(
         identifier="ar-1",
         language="ar",
         modality=Modality.TYPESET,
-        source=page,
+        source=Path("page.png"),
         truth=truth,
     )
 
@@ -140,7 +137,7 @@ def test_a_page_with_no_truth_is_fully_covered_rather_than_zero() -> None:
 # -------------------------------------------------------------------- localisation ---
 
 
-def test_a_rectangle_whose_region_reads_back_the_same_text_scores_one(page: Path) -> None:
+def test_a_rectangle_whose_region_reads_back_the_same_text_scores_one(page: PageImage) -> None:
     blocks = [GroundedBlock("mitochondrion", (10.0, 10.0, 200.0, 60.0))]
 
     mean, cleared = localisation(blocks, page, Verifier(["mitochondrion"]))
@@ -149,7 +146,7 @@ def test_a_rectangle_whose_region_reads_back_the_same_text_scores_one(page: Path
     assert cleared == 1.0
 
 
-def test_a_rectangle_over_the_wrong_region_scores_near_zero(page: Path) -> None:
+def test_a_rectangle_over_the_wrong_region_scores_near_zero(page: PageImage) -> None:
     """The failure the measure exists for: correct prose, wrong geometry.
 
     Nothing in `text_fidelity` can see this, because the string the engine returned is right.
@@ -162,7 +159,7 @@ def test_a_rectangle_over_the_wrong_region_scores_near_zero(page: Path) -> None:
     assert cleared == 0.0
 
 
-def test_the_two_aggregates_separate_blurry_from_misplaced(page: Path) -> None:
+def test_the_two_aggregates_separate_blurry_from_misplaced(page: PageImage) -> None:
     """A mean alone cannot tell one engine slightly wrong everywhere from another exactly
     right on half its boxes and pointing elsewhere on the rest."""
     blocks = [
@@ -176,7 +173,7 @@ def test_the_two_aggregates_separate_blurry_from_misplaced(page: Path) -> None:
     assert 0.0 < mean < 1.0
 
 
-def test_the_largest_rectangles_are_the_ones_scored(page: Path) -> None:
+def test_the_largest_rectangles_are_the_ones_scored(page: PageImage) -> None:
     """`limit` samples by area, because the biggest blocks carry most of the page's text and
     a page can hold more rectangles than there is time to verify."""
     verifier = Verifier(["big"])
@@ -192,7 +189,7 @@ def test_the_largest_rectangles_are_the_ones_scored(page: Path) -> None:
 
 
 def test_a_verifier_that_cannot_read_the_crop_scores_zero_rather_than_raising(
-    page: Path,
+    page: PageImage,
 ) -> None:
     """Arabic handwriting is the real case: the crop is legible to a person and not to the
     reference engine, and the run has to continue and say so."""
@@ -210,15 +207,14 @@ def test_a_verifier_that_cannot_read_the_crop_scores_zero_rather_than_raising(
 # ----------------------------------------------------------------- the whole score ---
 
 
-def test_text_without_geometry_scores_zero_on_every_grounding_measure(page: Path) -> None:
+def test_text_without_geometry_scores_zero_on_every_grounding_measure(page: PageImage) -> None:
     """The measured shape of the engine that won the previous round on accuracy.
 
     It returns blocks, so it is not a failure to read; it returns no rectangles, so it is a
     total failure to address, and the gate now says so in a number instead of a footnote.
     """
-    case = case_for(page, "alpha beta")
     score = score_grounding(
-        [GroundedBlock("alpha beta")], case, Verifier(["alpha beta"]), width=WIDTH, height=HEIGHT
+        [GroundedBlock("alpha beta")], case_for("alpha beta"), page, Verifier(["alpha beta"])
     )
 
     assert score.blocks == 1
@@ -231,14 +227,12 @@ def test_text_without_geometry_scores_zero_on_every_grounding_measure(page: Path
     )
 
 
-def test_a_well_grounded_page_scores_one_throughout(page: Path) -> None:
-    case = case_for(page, "alpha beta")
+def test_a_well_grounded_page_scores_one_throughout(page: PageImage) -> None:
     score = score_grounding(
         [GroundedBlock("alpha beta", (10.0, 10.0, 200.0, 60.0))],
-        case,
+        case_for("alpha beta"),
+        page,
         Verifier(["alpha beta"]),
-        width=WIDTH,
-        height=HEIGHT,
     )
 
     assert score.boxed == 1

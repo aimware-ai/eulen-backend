@@ -31,7 +31,7 @@ from eulen.data.scheduling import DueWork
 from eulen.security.email_domains import (
     DisposableDomain,
     DisposableDomainRepository,
-    EmptyDomainListError,
+    UnusableDomainListError,
 )
 from eulen.security.jobs import (
     CONTEXT_DATABASE,
@@ -120,7 +120,7 @@ async def test_the_job_schedules_its_successor_before_working(
     Asserted through a handler that fails *after* the successor would have been
     scheduled: if the scheduling happened at the end, this row would not exist.
     """
-    with pytest.raises(EmptyDomainListError):
+    with pytest.raises(UnusableDomainListError):
         await refresh_disposable_domains(
             _context(database, lambda _r: httpx2.Response(200, text="<html>404</html>"))
         )

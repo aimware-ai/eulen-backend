@@ -6,12 +6,12 @@ every cited passage's source is appended (`references.py`), because a DOCX expor
 student submits and a stripped citation would silently discard the attribution the document
 earned.
 
-**A diagram is embedded as the PNG the export job rendered** (§16.4.1): a chart always,
-rasterised by `pdf_export.rasterise` so it matches the PDF's; a Mermaid diagram wherever the
-deployment configured its renderer. It is laid out at its own size, scaled down only to fit
-the page's text width. A formula is a picture too (`formulas.py`), standing on the line of the
-words beside it, with its TeX as its description. **Where there is no picture** — Mermaid
-with no renderer, or a specification that fails validation — the diagram is carried as its
+**A diagram is embedded as the PNG the export job rendered** (§16.4.1): a chart rasterised by
+`pdf_export.rasterise` so it matches the PDF's; a Mermaid diagram, or a chart with a word written
+from the right, wherever the deployment configured its renderer. It is laid out at its own size,
+scaled down only to fit the page's text width. A formula is a picture too (`formulas.py`),
+standing on the line of the words beside it, with its TeX as its description. **Where there is no
+picture** — no renderer, or a specification that fails validation — the diagram is carried as its
 specification, labelled as such and set in a monospaced face. Writing a placeholder in its
 place would drop what the student wrote from the one copy they hand in. A formula that could not
 be set is its TeX, in the same face.
@@ -87,15 +87,13 @@ def render_doc_docx(
     stamp_docx(document, title=title_text)
     numbering = _Numbering(document)
     text_width = _text_width(document)
-    heading = document.add_heading(title_text, level=0)
-    apply_docx_paragraph_direction(heading, rtl=is_rtl(title_text))
+    _direct(document.add_heading(title_text, level=0), title_text)
     references = collect(content, sources=sources, language=language)
 
     for index, block in enumerate(content.blocks):
         if isinstance(block, HeadingBlock):
             block_text = xml_safe(block.text)
-            heading = document.add_heading(block_text, level=block.level)
-            apply_docx_paragraph_direction(heading, rtl=is_rtl(block_text))
+            _direct(document.add_heading(block_text, level=block.level), block_text)
         elif isinstance(block, ParagraphBlock):
             _add_runs(document.add_paragraph(), block.runs, references, formulas)
         elif isinstance(block, ListBlock):
@@ -127,25 +125,30 @@ def render_doc_docx(
                 document.add_picture(io.BytesIO(rendered.data), width=Emu(min(width, text_width)))
             else:
                 label = xml_safe(EXPORT_DIAGRAM_SOURCE.resolve(language))
-                labelled = document.add_paragraph(label)
-                apply_docx_paragraph_direction(labelled, rtl=is_rtl(label))
+                _direct(document.add_paragraph(label), label)
                 source = document.add_paragraph()
                 source.add_run(xml_safe(block.spec)).font.name = MONOSPACE
 
     if references.lines:
         heading_text = xml_safe(EXPORT_REFERENCES.resolve(language))
-        heading = document.add_heading(heading_text, level=1)
-        apply_docx_paragraph_direction(heading, rtl=is_rtl(heading_text))
+        _direct(document.add_heading(heading_text, level=1), heading_text)
         for line in references.lines:
             text = xml_safe(line)
-            paragraph = document.add_paragraph(text)
-            apply_docx_paragraph_direction(paragraph, rtl=is_rtl(text))
+            _direct(document.add_paragraph(text), text)
 
     buffer = io.BytesIO()
     document.save(buffer)
     # `docProps/app.xml` still says the template's authoring application wrote the file; the
     # package is rewritten so it says Eulen did (§26.3), as the XLSX writer's is.
     return rewrite_application(buffer.getvalue())
+
+
+def _direct(paragraph: DocxParagraph, text: str) -> None:
+    """Give a paragraph written whole, and the run that holds it, the direction of its `text`."""
+    rtl = is_rtl(text)
+    apply_docx_paragraph_direction(paragraph, rtl=rtl)
+    for run in paragraph.runs:
+        apply_docx_run_direction(run, rtl=rtl)
 
 
 def _text_width(document: DocxDocumentType) -> int:
@@ -240,11 +243,11 @@ def _add_citation(paragraph: DocxParagraph, run: Run, references: References) ->
 class _Numbering:
     """One numbering instance per numbered list, so two lists count independently.
 
-    Every "List Number" paragraph in a document shares the one `w:num` its style names, so a
-    second numbered list continued the first — 4, 5, 6 where the student wrote 1, 2, 3, and a
-    list the model split at its item bound ran on instead of restarting. A fresh `w:num` over
-    the style's own `w:abstractNum` is a separate list to Word with the same marker and the
-    same indent; `w:startOverride` is how the part says one begins at 3.
+    Every "List Number" paragraph in a document shares the one `w:num` its style names, so
+    unbound a second numbered list would run on from the first — 4, 5, 6 where the student wrote
+    1, 2, 3. A fresh `w:num` over the style's own `w:abstractNum` keeps the style's marker and
+    indent, and it too counts on from the last list over that definition unless
+    `w:startOverride` says where it begins. So every list says so, at 1 as at 3.
     """
 
     def __init__(self, document: DocxDocumentType) -> None:
@@ -283,13 +286,12 @@ class _Numbering:
         abstract = OxmlElement("w:abstractNumId")
         abstract.set(qn("w:val"), self._abstract)
         instance.append(abstract)
-        if start != 1:
-            override = OxmlElement("w:lvlOverride")
-            override.set(qn("w:ilvl"), "0")
-            beginning = OxmlElement("w:startOverride")
-            beginning.set(qn("w:val"), str(start))
-            override.append(beginning)
-            instance.append(override)
+        override = OxmlElement("w:lvlOverride")
+        override.set(qn("w:ilvl"), "0")
+        beginning = OxmlElement("w:startOverride")
+        beginning.set(qn("w:val"), str(start))
+        override.append(beginning)
+        instance.append(override)
         self._numbering.append(instance)
         return number_id
 

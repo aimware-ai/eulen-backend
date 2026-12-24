@@ -466,6 +466,22 @@ async def test_a_tab_changed_in_an_older_sheet_meets_the_current_rules(
         )
 
 
+async def test_an_older_sheet_can_be_copied(session: AsyncSession) -> None:
+    user = await _user(session)
+    document = await _legacy_sheet(session, user)
+
+    copy = await writer.copy_document(
+        session,
+        user.id,
+        document.id,
+        title="Copy",
+        diagram_max_characters=DIAGRAM_BOUND,
+        max_content_bytes=CONTENT_BOUND,
+    )
+
+    assert copy.content == document.content
+
+
 async def test_an_older_sheet_revision_can_be_restored(session: AsyncSession) -> None:
     user = await _user(session)
     document = await _legacy_sheet(session, user)
@@ -802,8 +818,43 @@ async def test_a_revision_is_inspectable_and_diffable(session: AsyncSession) -> 
     assert inspected.revision.content["blocks"][0]["runs"][0]["text"] == "Original sentence."
 
     text = await writer.diff(session, user.id, document.id, second.id, first.id)
-    assert "-Original sentence." in text
-    assert "+Changed sentence." in text
+    assert text.splitlines() == [
+        f"--- {first.id}",
+        f"+++ {second.id}",
+        "@@ -1 +1 @@",
+        "-Original sentence.",
+        "+Changed sentence.",
+    ]
+
+
+async def test_a_cell_changed_from_one_to_true_is_saved(session: AsyncSession) -> None:
+    """They are different cells to a spreadsheet, and equal values to Python."""
+
+    def holding(value: object) -> dict[str, object]:
+        return {"sheets": [{"name": "Lab", "cells": {"A1": {"value": value}}}]}
+
+    user = await _user(session)
+    document = await writer.create_document(
+        session,
+        user.id,
+        kind=EditorKind.SHEET,
+        title="Results",
+        content=holding(1),
+        diagram_max_characters=DIAGRAM_BOUND,
+        max_content_bytes=CONTENT_BOUND,
+    )
+
+    updated = await writer.update_document(
+        session,
+        user.id,
+        document.id,
+        content=holding(True),
+        diagram_max_characters=DIAGRAM_BOUND,
+        max_content_bytes=CONTENT_BOUND,
+    )
+
+    assert updated.content["sheets"][0]["cells"]["A1"]["value"] is True
+    assert updated.version == 2
 
 
 async def test_a_save_at_a_stale_version_is_refused(session: AsyncSession) -> None:

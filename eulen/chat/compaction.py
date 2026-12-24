@@ -6,9 +6,9 @@
 **Model-visible text:** `COMPACTION_INSTRUCTION`, appended as one trailing user message
 after the spans being summarised.
 
-**Token effect:** about 230 tokens of instruction, plus the spans themselves, paid once per
-compaction rather than per turn — which is the whole economics of the feature: it spends
-one call to stop paying for a growing history on every call after it.
+**Token effect:** about 230 tokens of instruction, plus the system prompt and the spans
+themselves, paid once per compaction rather than per turn — which is the whole economics of the
+feature: it spends one call to stop paying for a growing history on every call after it.
 
 **KV cache effect:** none. §9.4's rule is that auxiliary calls **append, never prepend**,
 and this replays the unchanged prefix and adds one trailing message. `deepseek-harness`'s
@@ -48,6 +48,8 @@ messages it is about to send it will replace.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -55,7 +57,7 @@ from datetime import timedelta
 from typing import Final
 
 from eulen.chat.models import Message as MessageRow
-from eulen.data.redis import Cache
+from eulen.data.redis import BROKER_UNAVAILABLE, Cache
 from eulen.inference.context import VERBATIM_TAIL
 from eulen.inference.tokens import count_text
 from eulen.inference.wire import Message
@@ -99,13 +101,6 @@ outlives the thread it described.
 
 CACHE_SEGMENT: Final = "compaction"
 
-CURRENT_SEGMENT: Final = "current"
-"""The cache segment a thread's newest span is recorded under (§4.4, §8.6).
-
-A pointer rather than a second copy: the summary itself lives under its span's own key, and
-this holds only the sequence that names it, so the two can never disagree about the text —
-only about which span is newest, and a stale answer there costs one recomputation."""
-
 COMPACTION_INSTRUCTION: Final = (
     "Write working notes on the conversation above for your own future reference. You will "
     "continue from these notes and the last few messages alone, so keep what would change how "
@@ -137,20 +132,25 @@ conversation when it is replayed as context on the next turn.
 
 @dataclass(frozen=True, slots=True)
 class Span:
-    """The range of a thread a summary covers.
+    """The messages a summary covers: a thread's first `messages`, and a digest of which they are.
 
-    Identified by depth rather than by message id, because §7.3's forking means two
-    branches share a prefix: a span expressed as "everything up to sequence N" is true of
-    whichever branch is active, while a list of ids would be true of one of them.
+    Which they are, because how far they reach does not say it: two branches hold different
+    messages at the same depth (§7.3), and a deleted message leaves the depths after it as they
+    were. Branches that part after the span share it.
     """
 
     thread_id: str
-    through_sequence: int
+    messages: int
+    digest: str
 
-    @property
-    def key(self) -> tuple[str, ...]:
-        """The cache key segments for this span."""
-        return (CACHE_SEGMENT, self.thread_id, str(self.through_sequence))
+    @classmethod
+    def of(cls, rows: Sequence[MessageRow]) -> Span:
+        """The span `rows` are: a lineage's messages, from its first."""
+        return cls(
+            thread_id=str(rows[0].thread_id),
+            messages=len(rows),
+            digest=hashlib.sha256(b"".join(row.id.bytes for row in rows)).hexdigest(),
+        )
 
 
 def due(path: Sequence[MessageRow]) -> bool:
@@ -183,7 +183,7 @@ def sources_for(path: Sequence[MessageRow]) -> tuple[tuple[MessageRow, ...], Spa
     head = tuple(path[:-VERBATIM_TAIL])
     if not head:
         return (), None
-    return head, Span(thread_id=str(head[0].thread_id), through_sequence=head[-1].sequence)
+    return head, Span.of(head)
 
 
 def request_messages(history: Sequence[Message]) -> tuple[Message, ...]:
@@ -218,47 +218,41 @@ class Pending:
 class SummaryCache:
     """Where a computed summary lives between turns (§4.4's application-cache role).
 
-    **Two keys per summary, and the second is what makes the feature economical.** The
-    summary itself is stored under its span (`Span.key`), and the span of the newest one is
-    recorded under the thread (`CURRENT_SEGMENT`) so a later turn can *find* it: a span's key
-    moves as the thread grows, so a lookup by the current head would miss every turn and
-    recompute the whole conversation each time. `latest` is the read side of that pointer.
+    **One a thread, its newest, held with the span it covers.** The head of a thread moves with
+    every turn, so a lookup by the current head would miss each time and recompute the whole
+    conversation. A turn reads what is held and checks the span against its own history.
     """
 
     def __init__(self, cache: Cache) -> None:
         self._cache = cache
 
-    async def get(self, span: Span) -> str | None:
-        return await self._cache.get(*span.key)
-
     async def set(self, span: Span, summary: str) -> None:
-        await self._cache.set(*span.key, value=summary, ttl=SUMMARY_TTL)
-        await self._cache.set(
-            CACHE_SEGMENT,
-            span.thread_id,
-            CURRENT_SEGMENT,
-            value=str(span.through_sequence),
-            ttl=SUMMARY_TTL,
-        )
+        """Hold `summary`, or go on without: a turn never fails for one the next writes again."""
+        value = json.dumps({"messages": span.messages, "digest": span.digest, "summary": summary})
+        try:
+            await self._cache.set(CACHE_SEGMENT, span.thread_id, value=value, ttl=SUMMARY_TTL)
+        except BROKER_UNAVAILABLE:
+            logger.warning("A compaction summary could not be held", exc_info=True)
 
     async def latest(self, thread_id: str) -> tuple[Span, str] | None:
         """This thread's newest summary and the span it covers, or `None`.
 
-        The pointer is a hint and is treated as one: a value that is absent, unparseable, or
-        whose summary has expired says only that there is nothing to reuse, and the cost of
-        believing it wrongly is one compaction call rather than a wrong answer.
+        A value that is absent or cannot be read says only that there is nothing to reuse, which
+        costs one compaction call.
         """
-        recorded = await self._cache.get(CACHE_SEGMENT, thread_id, CURRENT_SEGMENT)
+        try:
+            recorded = await self._cache.get(CACHE_SEGMENT, thread_id)
+        except BROKER_UNAVAILABLE:
+            logger.warning("A held compaction summary could not be fetched", exc_info=True)
+            return None
         if recorded is None:
             return None
         try:
-            sequence = int(recorded)
-        except ValueError:
+            held = json.loads(recorded)
+            return Span(thread_id, held["messages"], held["digest"]), held["summary"]
+        except (KeyError, TypeError, ValueError):
             logger.warning(
-                "A compaction pointer was not a sequence; the summary will be recomputed",
+                "A held compaction summary could not be read; it will be recomputed",
                 extra={"thread_id": thread_id},
             )
             return None
-        span = Span(thread_id=thread_id, through_sequence=sequence)
-        summary = await self.get(span)
-        return None if summary is None else (span, summary)

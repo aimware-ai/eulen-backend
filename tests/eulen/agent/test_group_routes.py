@@ -12,6 +12,7 @@ them — is `test_shared_threads.py`.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import uuid
 from collections.abc import Awaitable, Callable
@@ -22,17 +23,22 @@ import pytest
 from fastapi import status
 from sqlalchemy import select
 
+from eulen.accounts.errors import ErrorCode
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
+from eulen.agent import study_groups
 from eulen.agent.models import (
     GroupRole,
     StudyGroup,
     StudyGroupEvent,
     StudyGroupEventKind,
     StudyGroupInvite,
+    StudyGroupMember,
 )
 from eulen.agent.runtime import AgentRuntime
-from tests.conftest import StubIdentityProvider, bearer
+from eulen.chat import service as chat_service
+from eulen.chat.models import MessageRole, Thread
+from tests.conftest import StubIdentityProvider, bearer, until_waiting_on_a_lock
 from tests.eulen.agent.conftest import signed_in_fresh
 
 Subscribe = Callable[..., Awaitable[Subscription]]
@@ -758,6 +764,101 @@ async def test_deleting_an_account_takes_it_out_of_its_groups(
         (StudyGroupEventKind.LEFT, joiner_id),
         (StudyGroupEventKind.DELETED, owner_id),
     }
+
+
+async def test_an_account_may_be_deleted_while_the_owner_is_removing_it(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """The deletion holds the account and waits for the group; the removal holds the group and
+    writes the account's copy of a thread. Neither may wait for the other for ever."""
+    owner_id = await _on(api, identity, subscribe, OWNER, Tier.MAX)
+    group_id = uuid.UUID(await _group(api))
+    joiner_id = await _on(api, identity, subscribe, JOINER, Tier.PLUS)
+    joined = await _join(api, await _invite(api, str(group_id)))
+    assert joined.status_code == status.HTTP_200_OK, joined.text
+    async with agent.database.session() as session:
+        thread = Thread(user_id=owner_id, shared_thread_id=group_id)
+        session.add(thread)
+        await session.flush()
+        await chat_service.append(
+            session, thread, role=MessageRole.USER, content="Mine", parent=None, author=joiner_id
+        )
+        thread_id = thread.id
+
+    async with agent.database.session() as removal:
+        group = await removal.get(StudyGroup, group_id, with_for_update=True)
+        assert group is not None
+        deleting = asyncio.create_task(api.delete("/v1/me", headers=bearer(JOINER)))
+        await until_waiting_on_a_lock(agent.database)
+        await study_groups.remove_member(
+            removal, group, requesting_user_id=owner_id, target_user_id=joiner_id
+        )
+
+    assert (await deleting).status_code == status.HTTP_204_NO_CONTENT
+    async with agent.database.session() as session:
+        copies = await session.execute(
+            select(Thread.user_id).where(Thread.snapshot_of_thread_id == thread_id)
+        )
+        assert copies.scalars().all() == [joiner_id]
+        departed = await session.get(User, joiner_id)
+        assert departed is not None and departed.deleted_at is not None
+
+
+async def _seated(agent: AgentRuntime, user_id: uuid.UUID) -> bool:
+    """Whether the account holds a seat in any group, as stored: no member list shows a deleted
+    account."""
+    async with agent.database.session() as session:
+        seat = select(StudyGroupMember.id).where(StudyGroupMember.user_id == user_id)
+        return await session.scalar(seat) is not None
+
+
+async def test_an_account_deleted_while_it_joins_a_group_leaves_that_group_too(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """The deletion waits for the join under way, and then finds the group it has to leave."""
+    await _on(api, identity, subscribe, OWNER, Tier.MAX)
+    token = await _invite(api, await _group(api))
+    joiner_id = await signed_in_fresh(api, identity, JOINER)
+    plan = await subscribe(joiner_id, Tier.PLUS)
+
+    async with agent.database.session() as joining:
+        joiner = await joining.get(User, joiner_id)
+        assert joiner is not None
+        await study_groups.redeem_invite(joining, token=token, user=joiner, subscription=plan)
+        deleting = asyncio.create_task(api.delete("/v1/me", headers=bearer(JOINER)))
+        await until_waiting_on_a_lock(agent.database)
+
+    assert (await deleting).status_code == status.HTTP_204_NO_CONTENT
+    assert not await _seated(agent, joiner_id)
+
+
+async def test_a_join_that_waited_for_its_account_to_be_deleted_is_refused(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    await _on(api, identity, subscribe, OWNER, Tier.MAX)
+    token = await _invite(api, await _group(api))
+    joiner_id = await _on(api, identity, subscribe, JOINER, Tier.PLUS)
+
+    async with agent.database.session() as deletion:
+        departing = await deletion.get(User, joiner_id, with_for_update={"key_share": True})
+        assert departing is not None
+        departing.deleted_at = datetime.now(UTC)
+        joining = asyncio.create_task(_join(api, token))
+        await until_waiting_on_a_lock(agent.database)
+
+    refused = await joining
+    assert refused.status_code == status.HTTP_403_FORBIDDEN
+    assert refused.json()["error"]["code"] == ErrorCode.ACCOUNT_DELETED.value
+    assert not await _seated(agent, joiner_id)
 
 
 # ---------------------------------------------------------------------- settings ---

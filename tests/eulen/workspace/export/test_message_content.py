@@ -7,11 +7,15 @@ a source is attributed only where a verified citation stands behind it.
 
 from __future__ import annotations
 
+import io
+import time
 import uuid
 
 import pytest
+from docx import Document as DocxDocument
 
 from eulen.accounts.models import Language
+from eulen.workspace.export.docx_export import render_doc_docx
 from eulen.workspace.export.message_content import (
     RUN_CHARACTERS,
     StoredCitation,
@@ -35,6 +39,7 @@ from eulen.workspace.writer_content import (
     ParagraphBlock,
     Run,
     TableBlock,
+    citations_in,
     run_groups,
     validate,
 )
@@ -86,22 +91,59 @@ def test_an_unverified_marker_is_dropped_and_its_words_are_kept() -> None:
     assert all(run.citation is None for run in paragraph.runs)
 
 
-def test_lists_keep_their_kind_and_nested_items_are_kept_in_place() -> None:
+def test_a_nested_list_keeps_its_place_and_the_steps_around_it_their_numbers() -> None:
+    """`ListBlock` is one level deep, so a list inside a step is a list between two others."""
     content = document_from(
-        '1. first "separates the chromosomes" [1]\n2. second\n   - nested\n\n- other', [VERIFIED]
+        '1. first "separates the chromosomes" [1]\n   - nested\n     1. deeper\n   - again\n'
+        "2. second\n3. third\n\n- other",
+        [VERIFIED],
     )
 
-    numbered, bullets = content.blocks
-    assert isinstance(numbered, ListBlock)
-    assert numbered.type == "numbered_list"
-    assert ["".join(run.text for run in item) for item in numbered.items] == [
-        'first "separates the chromosomes"',
-        "second",
-        "nested",
+    assert [
+        (block.type, block.start, ["".join(run.text for run in item) for item in block.items])
+        for block in content.blocks
+        if isinstance(block, ListBlock)
+    ] == [
+        ("numbered_list", 1, ['first "separates the chromosomes"']),
+        ("bullet_list", 1, ["nested"]),
+        ("numbered_list", 1, ["deeper"]),
+        ("bullet_list", 1, ["again"]),
+        ("numbered_list", 2, ["second", "third"]),
+        ("bullet_list", 1, ["other"]),
     ]
-    assert numbered.items[0][0].citation is not None
-    assert isinstance(bullets, ListBlock)
-    assert bullets.type == "bullet_list"
+    assert [citation.chunk_id for citation in citations_in(content)] == [CHUNK]
+
+
+def test_a_quotation_repeated_under_one_number_names_its_source_each_time() -> None:
+    """A chat turn stores the repeat once and a Deep Research report stores it every time; the
+    same words under another number are another source either way."""
+    text = 'A "it divides" [1], B "it divides" [1], C "it divides" [2].'
+    other = uuid.uuid4()
+
+    for chunks in ((CHUNK, other), (CHUNK, CHUNK, other)):
+        stored = [StoredCitation(quote="it divides", chunk_id=chunk, page=None) for chunk in chunks]
+        [paragraph] = document_from(text, stored).blocks
+
+        assert isinstance(paragraph, ParagraphBlock)
+        cited = [run.citation.chunk_id for run in paragraph.runs if run.citation]
+        assert cited == [CHUNK, CHUNK, other]
+
+
+def test_a_run_of_numbers_after_a_quotation_names_every_source_in_it() -> None:
+    first, last = uuid.uuid4(), uuid.uuid4()
+    stored = [
+        StoredCitation(quote="it divides", chunk_id=chunk, page=None)
+        for chunk in (first, CHUNK, last)
+    ]
+
+    content = document_from('A cell: "it divides" [2]–[4] in two.', stored)
+
+    data = render_doc_docx(
+        content, title="Cells", language=Language.EN, sources={}, diagrams={}, formulas={}
+    )
+    printed = [paragraph.text for paragraph in DocxDocument(io.BytesIO(data)).paragraphs]
+    assert 'A cell: "it divides" [1] [2] [3] in two.' in printed
+    assert [citation.chunk_id for citation in citations_in(content)] == [first, CHUNK, last]
 
 
 def test_a_fenced_diagram_becomes_a_diagram_block() -> None:
@@ -231,6 +273,14 @@ def test_a_formula_on_its_own_line_is_a_formula_however_it_was_delimited(text: s
     assert document_from(text, []).blocks == (MathBlock(tex="\\int_0^1 x\\,dx"),)
 
 
+def test_a_line_that_starts_and_ends_in_a_formula_is_a_sentence() -> None:
+    assert document_from("\\(a\\) is at least $$b$$", []).blocks == (
+        ParagraphBlock(
+            runs=(Run(text="a", math=True), Run(text=" is at least "), Run(text="b", math=True))
+        ),
+    )
+
+
 def test_a_formula_in_a_sentence_and_in_a_cell_keeps_its_tex() -> None:
     [paragraph, table] = document_from(
         "So $$a_1 * b * c$$ and \\(x\\) hold.\n\n| f |\n|---|\n| $$\\{1\\}$$ |", []
@@ -264,6 +314,19 @@ def test_what_is_not_a_formula_stays_words(text: str, shown: str) -> None:
     assert isinstance(paragraph, ParagraphBlock)
     assert not any(run.math for run in paragraph.runs)
     assert "".join(run.text for run in paragraph.runs) == shown
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["\\(x " * 15_000, "\\[x " * 15_000, '"a b" [1]\n\n' + "[1] a\n" * 15_000],
+    ids=["unfinished-inline", "unfinished-display", "reference-list"],
+)
+def test_a_long_answer_is_read_in_one_pass(text: str) -> None:
+    started = time.thread_time()
+
+    document_from(text, [StoredCitation(quote="a b", chunk_id=uuid.uuid4(), page=None)])
+
+    assert time.thread_time() - started < 10
 
 
 def test_a_line_break_inside_a_paragraph_reads_as_a_space() -> None:
@@ -345,17 +408,35 @@ def test_a_marker_with_no_source_left_is_dropped_rather_than_borrowing_one() -> 
     assert "two" in "".join(run.text for run in paragraph.runs)
 
 
-def test_a_fenced_diagram_inside_a_list_item_is_exported_as_the_diagram() -> None:
-    """A step list with a diagram is the ordinary shape of a study plan; the fence carried
-    no bullet's text, so it was dropped with the token it arrived in."""
-    text = "1. draw it\n2. label it\n\n   ```mermaid\n   flowchart TD\n     A --> B\n   ```\n"
-
-    blocks = document_from(text, []).blocks
-
-    assert blocks[0] == ListBlock(
-        type="numbered_list", items=((Run(text="draw it"),), (Run(text="label it"),))
+def test_what_stands_inside_a_step_keeps_its_place_and_the_steps_their_numbers() -> None:
+    """A step list with a diagram, a table or code in it is the ordinary shape of a study plan."""
+    text = (
+        "1. draw it\n\n   ```mermaid\n   flowchart TD\n     A --> B\n   ```\n\n   as shown\n"
+        "2. ```python\n   x = 1\n   ```\n"
+        "3. compare\n\n   | a |\n   |---|\n   | b |\n\n"
+        "4. label it\n"
     )
-    assert blocks[1] == DiagramBlock(format="mermaid", spec="flowchart TD\n  A --> B")
+
+    assert document_from(text, []).blocks == (
+        ListBlock(type="numbered_list", items=((Run(text="draw it"),),)),
+        DiagramBlock(format="mermaid", spec="flowchart TD\n  A --> B"),
+        ParagraphBlock(runs=(Run(text="as shown"),)),
+        ListBlock(type="numbered_list", items=((),), start=2),
+        CodeBlock(language="python", text="x = 1"),
+        ListBlock(type="numbered_list", items=((Run(text="compare"),),), start=3),
+        TableBlock(rows=(((Run(text="a"),),), ((Run(text="b"),),))),
+        ListBlock(type="numbered_list", items=((Run(text="label it"),),), start=4),
+    )
+
+
+def test_a_step_that_is_a_formula_is_a_step() -> None:
+    assert document_from("1. $$a^2$$\n2. $$b^2$$\n\n   as shown\n", []).blocks == (
+        ListBlock(
+            type="numbered_list",
+            items=((Run(text="a^2", math=True),), (Run(text="b^2", math=True),)),
+        ),
+        ParagraphBlock(runs=(Run(text="as shown"),)),
+    )
 
 
 def test_a_list_item_written_as_two_paragraphs_stays_one_item() -> None:
@@ -569,14 +650,6 @@ def test_an_entry_ending_in_a_quoted_title_keeps_the_next_entrys_label() -> None
     assert _lines(content)[1] == '[2] B. Author, "Genetics today." [1] A. Author, "Cell biology."'
 
 
-def test_a_marker_that_wrapped_onto_the_next_line_is_still_lifted_where_it_verified() -> None:
-    """An answer stored when a marker could follow its quotation across a line break."""
-    content = document_from('Mitosis "separates the chromosomes"\n[4] in every cell.', CITED)
-
-    assert _printed(content) == {CELLS: 1}
-    assert _lines(content) == ['Mitosis "separates the chromosomes" in every cell.']
-
-
 def test_a_label_whose_source_the_export_does_not_number_is_dropped() -> None:
     """Its in-text marker lost its number here — nothing verified stands behind it — so the
     label would name a source the body does not cite, under a number that is another's."""
@@ -605,6 +678,22 @@ def test_a_number_inside_inline_code_is_the_codes() -> None:
     content = document_from(f"{BODY}\n\n`[4] = first` and then prose.", CITED)
 
     assert _lines(content)[1] == "[4] = first and then prose."
+
+    content = document_from(f'{BODY}\n\nTake `"separates the chromosomes"[4]` in code.', CITED)
+
+    assert _lines(content)[1] == 'Take "separates the chromosomes"[4] in code.'
+
+
+def test_a_heading_takes_no_number_the_export_does_not_print() -> None:
+    """A heading has nowhere to carry a source, so its marker goes and its words stay."""
+    content = document_from(
+        f'## How it "separates the chromosomes" [4]\n\n{BODY}\n\n### [4] A. Author', CITED
+    )
+
+    first, _, last = content.blocks
+    assert first == HeadingBlock(level=2, text='How it "separates the chromosomes"')
+    assert _printed(content) == {CELLS: 1, GENES: 2}
+    assert last == HeadingBlock(level=3, text="[1] A. Author")
 
 
 def test_a_number_inside_a_sentence_is_not_a_label() -> None:

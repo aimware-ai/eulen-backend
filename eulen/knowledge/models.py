@@ -673,9 +673,9 @@ class CorpusChunk(Base):
     is a different lexeme, so `corpus_lexeme_frequencies` counts `(config_name, lexeme)`
     and retiring a chunk must decrement exactly the rows its write incremented — which
     needs the configuration the row was written under, not one recomputed later from a
-    language guess. It is written in the same statement as `search_vector`, by the only
-    function that writes either (`corpus.add_chunk`), and the two can therefore never
-    disagree; a row with one null has the other null too.
+    language guess. It is written in the same statement as `search_vector` wherever either is
+    written (`corpus.add_chunk`, `corpus.relex`), so the two can never disagree; a row with one
+    null has the other null too.
 
     Nullable, like `search_vector` and for the same reason: a chunk inserted without
     going through `add_chunk` has no lexed vector to account for and no configuration to
@@ -694,9 +694,10 @@ class CorpusLexemeFrequency(Base):
     counting `search_vector` matches per query lexeme — a count the GIN index serves, but
     at a cost that grows with how common the lexeme is, on the request path, on every turn.
 
-    **Maintained at the two points a chunk enters or leaves the current corpus**
+    **Maintained wherever a chunk enters or leaves the current corpus, or is lexed again**
     (`corpus.add_chunk` counts a chunk in, `knowledge/lifecycle.py` counts it out at
-    supersession and at purge), and backfilled by migration `0043`. The invariant is the
+    supersession and at purge, `corpus.relex` does both when a document's language is
+    corrected), and backfilled by migration `0043`. The invariant is the
     same one `search_vector` itself rests on — every chunk is written through `add_chunk`
     and retired through `supersede`/`purge` — and, like that vector, a row written around
     those functions leaves the statistic wrong for its own lexemes and nothing else.
@@ -739,7 +740,7 @@ class CorpusLexemeTotal(Base):
     """How many current chunks each text-search configuration has lexed — `idf`'s `N`.
 
     The denominator every strength is relative to, maintained beside
-    `corpus_lexeme_frequencies` by the same two write points and backfilled by the same
+    `corpus_lexeme_frequencies` at the same points and backfilled by the same
     migration. Per configuration because the statistic it feeds is per configuration:
     an Arabic query's discriminating terms are weighed against the Arabic corpus, and
     §10.13 scores every metric per language for exactly this reason (§22.1).
@@ -872,9 +873,9 @@ class CorpusPageEmbedding(Base):
         HALFVEC(VISUAL_EMBEDDING_DIMENSIONS), nullable=False
     )
     """Non-null, matching `corpus_chunk_embeddings`'s own reasoning: this row *is* the
-    vector, so a page not yet embedded has no row here, which the book-library rung reads
+    vector, so a book not yet embedded has no rows here, which the book-library rung reads
     as "not visually rankable yet" and falls back to the existing hybrid ranking rather
-    than treating an unembedded page as a genuine non-match."""
+    than leaving the book out (`library.VisualPageSource`)."""
 
 
 class CorpusPageImage(Base):
@@ -891,7 +892,7 @@ class CorpusPageImage(Base):
     belongs to and a page commonly holds several chunks (`CorpusPageEmbedding`'s own reason).
     The same bytes may be referenced by many rows — two students uploading one scan share one
     object — which is why removing a document removes its rows and only deletes an object that
-    no remaining row names (`lifecycle.orphaned_page_keys`).
+    no remaining row names (`lifecycle.unnamed_page_objects`).
     """
 
     __tablename__ = "corpus_page_images"

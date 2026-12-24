@@ -81,8 +81,16 @@ def test_a_finding_its_passages_do_not_say_is_dropped_and_counted(line: str) -> 
         ("Sleep helps by 45% in adults aged 18 to 30", "45"),
         ("In 1,200 adults followed for 2.5 years", "1,200, 2.5"),
         ("Trial 20 says “200 percent” loosely", None),
+        ("لدى ١٢٬٣٤٬٥٦٧ شخصا و 12٬5 بالمئة", "١٢٬٣٤٬٥٦٧, 12٬5"),
     ],
-    ids=["all-stated", "arabic-digits", "one-invented", "two-invented", "a-quoted-term-is-not-it"],
+    ids=[
+        "all-stated",
+        "arabic-digits",
+        "one-invented",
+        "two-invented",
+        "a-quoted-term-is-not-it",
+        "a-separator-that-groups-no-thousands",
+    ],
 )
 def test_a_figure_the_source_does_not_state_is_marked_and_the_finding_kept(
     claim: str, marked: str | None

@@ -24,11 +24,14 @@ import uuid
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any, cast
 
+import pytest
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from config import Environment, load_settings
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.models import User
 from eulen.chat.models import (
@@ -59,6 +62,8 @@ from eulen.knowledge.models import (
     DocumentKind,
     PageEmbeddingRole,
 )
+from eulen.workspace import writer
+from eulen.workspace.models import EditorKind, LibraryItem, LibraryItemKind
 
 BODY = "Ribosomes translate messenger RNA into polypeptide chains during elongation."
 QUERY = "ribosomes translate messenger RNA polypeptide"
@@ -347,8 +352,7 @@ async def test_purging_takes_the_page_vectors_so_the_document_can_be_removed(
     `corpus_page_embeddings` references `corpus_documents` with no `ondelete`, and removing
     the document is exactly the next thing the Library path does (`workspace/library.py`).
     A purge that left the page vectors behind would raise a foreign-key violation on the
-    student's own deletion — the same failure `_supersede_document` already guards against
-    on the replace path (§33.1 item 5). Nothing else in the knowledge layer deletes them.
+    student's own deletion (§33.1 item 5).
     """
     owner = User(email=f"owner-{uuid.uuid4().hex[:8]}@example.test")
     session.add(owner)
@@ -385,6 +389,49 @@ async def test_the_sweep_keeps_a_cited_chunk_however_old_it_is(session: AsyncSes
 
     assert removed == 0
     assert await session.get(CorpusChunk, chunk_id) is not None
+
+
+async def test_the_sweep_keeps_what_a_document_cites_and_what_a_passage_was_saved_from(
+    session: AsyncSession,
+) -> None:
+    """An answer is not the only thing that names a chunk: a Writer document's citation opens its
+    source by it, and a saved passage reads its page from it."""
+    student = User(email=f"keeps-{uuid.uuid4().hex[:8]}@example.test")
+    session.add(student)
+    await session.flush()
+    sources = [await _document(session) for _ in range(3)]
+    (_, quoted), (_, saved), (_, unnamed) = sources
+    citation = {"chunk_id": str(quoted), "quote": BODY}
+    await writer.create_document(
+        session,
+        student.id,
+        kind=EditorKind.DOC,
+        title="Notes",
+        content={
+            "blocks": [
+                {"type": "paragraph", "runs": [{"text": "Elongation.", "citation": citation}]}
+            ]
+        },
+        diagram_max_characters=1_000,
+        max_content_bytes=100_000,
+    )
+    session.add(
+        LibraryItem(
+            user_id=student.id,
+            kind=LibraryItemKind.PINNED_PASSAGE,
+            title="A cell biology textbook",
+            source_chunk_id=saved,
+        )
+    )
+    await session.flush()
+    for document_id, _ in sources:
+        await lifecycle.supersede(session, document_id, now=datetime(2020, 1, 1, tzinfo=UTC))
+
+    assert await lifecycle.sweep(session, older_than_days=30) == 1
+
+    assert await session.get(CorpusChunk, quoted) is not None
+    assert await session.get(CorpusChunk, saved) is not None
+    assert await session.get(CorpusChunk, unnamed) is None
 
 
 async def test_the_sweep_removes_an_uncited_chunk_past_the_horizon_only(
@@ -543,6 +590,51 @@ async def test_the_page_sweep_removes_only_what_is_unnamed_and_old_enough(
     assert removed == 1
     assert storage.deleted == [leftover]
     assert set(storage.objects) == {named, fresh}
+
+
+async def test_a_page_stored_again_is_dated_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its date is all that keeps a page from the sweep until a row names it, so one an earlier
+    upload left behind is written again. An attachment, which nothing ages, is not sent twice."""
+    sent: list[str] = []
+    client = SimpleNamespace(
+        head_object=lambda **_: {}, put_object=lambda **call: sent.append(call["Key"])
+    )
+    monkeypatch.setattr("eulen.data.objects.boto3.client", lambda *_, **__: client)
+    storage = ObjectStorage(
+        load_settings(Environment.TEST).model_copy(
+            update={
+                "object_storage_endpoint": "https://storage.test",
+                "object_storage_access_key_id": "id",
+                "object_storage_secret_access_key": "secret",
+                "object_storage_bucket": "bucket",
+            }
+        )
+    )
+
+    await storage.put(StoragePrefix.ATTACHMENT, b"slides", content_type="application/pdf")
+    page = await storage.put(StoragePrefix.PAGE_IMAGE, b"page", content_type="image/png")
+
+    assert sent == [page]
+
+
+async def test_the_page_sweep_reaches_past_the_renders_in_use(database: Database) -> None:
+    """The library's own renders outnumber any limit, so one that a row names is passed over and
+    not counted: counted, every pass would stop at the same ones and never reach the rest."""
+    now = datetime(2026, 6, 1, tzinfo=UTC)
+    named = [_page_key(digit * 64) for digit in "123"]
+    leftover = _page_key("f" * 64)
+    storage = _PagePrefix()
+    for key in named:
+        await _named_render(database, key=key)
+    for key in (*named, leftover):
+        storage.keep(key, at=now - timedelta(days=90))
+
+    removed = await lifecycle.sweep_orphaned_page_images(
+        database, storage.as_storage(), older_than_days=14, limit=1, now=now
+    )
+
+    assert removed == 1
+    assert set(storage.objects) == set(named)
 
 
 async def test_the_page_sweep_is_bounded_per_pass_and_convergent_across_them(

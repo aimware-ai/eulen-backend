@@ -75,6 +75,7 @@ from eulen.data.scheduling import DueWork
 from eulen.main import create_app
 from eulen.observability.health import registry
 from eulen.security.ratelimit import SEGMENT as RATE_LIMIT_SEGMENT
+from eulen.security.ratelimit import RateLimiter
 from eulen.security.turnstile import TurnstileVerifier
 
 REPOSITORY_ROOT = Path(__file__).resolve().parent.parent
@@ -384,6 +385,14 @@ def unreachable_broker() -> ArqRedis:
             host="127.0.0.1", port=port, socket_connect_timeout=1.0, socket_timeout=1.0
         )
     )
+
+
+def unreachable_limiter() -> RateLimiter:
+    """The real rate limiter over a Redis that is not there: port 1 is reserved and never served."""
+    settings = load_settings(Environment.TEST).model_copy(
+        update={"redis_url": "redis://127.0.0.1:1/0"}
+    )
+    return RateLimiter(RedisConnection(settings))
 
 
 @pytest.fixture

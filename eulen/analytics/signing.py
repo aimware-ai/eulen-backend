@@ -39,13 +39,6 @@ SIGNATURE_HEADER: Final = "X-Aimware-Signature"
 """The header Track A's receiver reads, and the one Eulen's own reconciliation endpoint
 requires (§23.2, §23.4)."""
 
-TOLERANCE_SECONDS: Final = 300
-"""§23.2's timestamp tolerance, in seconds.
-
-Five minutes, as published. Wide enough for ordinary clock skew between two hosts,
-narrow enough that a captured request is not replayable for long.
-"""
-
 
 def signature_header(secret: str, body: bytes, *, at: int | None = None) -> str:
     """The `t=<unix-ts>,v1=<hex hmac-sha256>` value for `body` (§23.2).
@@ -60,4 +53,4 @@ def signature_header(secret: str, body: bytes, *, at: int | None = None) -> str:
     return f"t={issued},v1={digest}"
 
 
-__all__ = ["SIGNATURE_HEADER", "TOLERANCE_SECONDS", "signature_header"]
+__all__ = ["SIGNATURE_HEADER", "signature_header"]

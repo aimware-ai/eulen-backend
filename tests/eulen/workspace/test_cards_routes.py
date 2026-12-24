@@ -974,20 +974,19 @@ async def test_a_second_winner_under_one_key_stores_nothing_and_is_charged_nothi
     async def generate() -> str:
         async with workspace.database.session() as session:
             subscription = await resolve_subscription(session, user_id)
-            card_set = await card_generation.generate(
-                workspace.database,
-                session,
-                metered=workspace.metered,
-                subscription=subscription,
-                owner_user_id=user_id,
-                material=whole("Cells divide."),
-                title="Cells",
-                kind=CardSetKind.FLASHCARDS,
-                count=1,
-                language=Language.EN,
-                idempotency_key="race-1",
-            )
-            return str(card_set.id)
+        card_set = await card_generation.generate(
+            workspace.database,
+            metered=workspace.metered,
+            subscription=subscription,
+            owner_user_id=user_id,
+            material=whole("Cells divide."),
+            title="Cells",
+            kind=CardSetKind.FLASHCARDS,
+            count=1,
+            language=Language.EN,
+            idempotency_key="race-1",
+        )
+        return str(card_set.id)
 
     first = await generate()
     second = await generate()
@@ -1030,18 +1029,18 @@ def _long_document(paragraphs: int = 40) -> str:
 async def _generate_long(api_app: FastAPI, user_id: uuid.UUID) -> None:
     workspace = workspace_of(api_app)
     async with workspace.database.session() as session:
-        await card_generation.generate(
-            workspace.database,
-            session,
-            metered=workspace.metered,
-            subscription=await resolve_subscription(session, user_id),
-            owner_user_id=user_id,
-            material=whole(_long_document()),
-            title="Cells",
-            kind=CardSetKind.FLASHCARDS,
-            count=5,
-            language=Language.EN,
-        )
+        subscription = await resolve_subscription(session, user_id)
+    await card_generation.generate(
+        workspace.database,
+        metered=workspace.metered,
+        subscription=subscription,
+        owner_user_id=user_id,
+        material=whole(_long_document()),
+        title="Cells",
+        kind=CardSetKind.FLASHCARDS,
+        count=5,
+        language=Language.EN,
+    )
 
 
 async def test_a_long_source_is_read_to_its_end_under_one_hold(

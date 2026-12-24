@@ -97,6 +97,9 @@ not lower, because a legitimate full-width diagram with two paragraphs beneath i
 be sent to OCR — the text under it is real and exact.
 """
 
+_CELLS: Final = 200
+"""The cells across, and down, a page its images are counted in: to half a percent each way."""
+
 SCRIPT_COVERAGE_FLOOR: Final = 0.2
 """The share of a page's letters that must belong to the declared script.
 
@@ -299,6 +302,26 @@ def printable_characters(text: str) -> int:
     return sum(1 for character in text if unicodedata.category(character)[0] in "LNPS")
 
 
+def _image_area_ratio(page: Any) -> float:
+    """The share of a page its images cover, a spot under two of them counted once.
+
+    Counted in cells, a row of them to an integer, because some producers draw a page as
+    thousands of strips. The parser reports each image clipped to the page and from its corner.
+    """
+    box = page.dimension.crop_bbox
+    width, height = abs(box.r - box.l), abs(box.t - box.b)
+    if not width * height > 0:
+        return 1.0
+    rows = [0] * _CELLS
+    for resource in page.bitmap_resources:
+        rect = resource.rect.to_bounding_box()
+        left, right = (round(edge / width * _CELLS) for edge in (rect.l, rect.r))
+        bottom, top = (round(edge / height * _CELLS) for edge in (rect.b, rect.t))
+        for row in range(bottom, top):
+            rows[row] |= (1 << right) - (1 << left)
+    return sum(row.bit_count() for row in rows) / _CELLS**2
+
+
 def probe_pdf(data: bytes, *, language: str | None = None) -> Triage:
     """Measure a PDF's text layer, page by page (§10.3.2).
 
@@ -355,11 +378,7 @@ def probe_pdf(data: bytes, *, language: str | None = None) -> Triage:
                         for cell in page.char_cells
                     ),
                 )
-                box = page.dimension.crop_bbox
-                area = abs(box.r - box.l) * abs(box.t - box.b)
-                covered = sum(
-                    resource.rect.to_bounding_box().area() for resource in page.bitmap_resources
-                )
+                image_area = _image_area_ratio(page)
             except Exception:
                 logger.warning(
                     "A page could not be probed; it routes to OCR",
@@ -388,7 +407,7 @@ def probe_pdf(data: bytes, *, language: str | None = None) -> Triage:
                     character_count=printable_characters(text),
                     replacement_ratio=_replacement_ratio(text),
                     script_coverage=script_coverage(text, language),
-                    image_area_ratio=min(1.0, covered / area) if area > 0 else 1.0,
+                    image_area_ratio=image_area,
                     tagged=tagged,
                 )
             )

@@ -15,6 +15,7 @@ line performs is proved where the wiring is not.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -29,6 +30,7 @@ import pytest
 from fastapi import FastAPI, status
 from sqlalchemy import select, update
 
+from eulen.accounts import errors
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.catalogue import CourseContext
 from eulen.accounts.credits import Admission, CreditService, Refusal
@@ -44,6 +46,7 @@ from eulen.accounts.metering import (
 from eulen.accounts.models import Course, Language, Role, User
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import Subscription, Tier
+from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.agent import deep_research, monitoring, recovery, runs, tasks
 from eulen.agent.checkpoint import RunCheckpoint
 from eulen.agent.jobs import RUN_DEEP_RESEARCH
@@ -81,6 +84,7 @@ from eulen.knowledge.external.throttle import ThrottleDecision
 from eulen.knowledge.models import DocumentKind
 from eulen.services import skills as skill_library
 from eulen.services.models import Notification, NotificationCategory
+from eulen.services.notifications import Notifier
 from eulen.worker import queue_of
 from eulen.workspace import cards as card_store
 from eulen.workspace.card_generation import TaskCards
@@ -426,6 +430,16 @@ async def _task_row(runtime: AgentRuntime, task_id: uuid.UUID) -> ScheduledTask:
         assert task is not None
         session.expunge(task)
         return task
+
+
+async def _failed_before(runtime: AgentRuntime, task_id: uuid.UUID, times: int) -> None:
+    """The task's last `times` checks each lost its page: the count §14.3's self-pause reads."""
+    async with runtime.database.session() as session:
+        await session.execute(
+            update(ScheduledTask)
+            .where(ScheduledTask.id == task_id)
+            .values(consecutive_failures=times)
+        )
 
 
 async def _notifications(runtime: AgentRuntime, user_id: uuid.UUID) -> list[Notification]:
@@ -2220,6 +2234,155 @@ async def test_a_redelivered_deadline_prep_is_charged_and_delivered_once(
     assert action.status is LedgerStatus.SETTLED
 
 
+async def test_a_preparation_interrupted_after_its_delivery_is_not_delivered_twice(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A worker stopped while its cards were being made. The message was recorded as it was
+    delivered, so the next attempt concludes the occurrence, and what the first one cost is
+    Eulen's."""
+    user_id = await _student(api, identity, subscribe)
+    await _grounded_on_one_chunk(agent, monkeypatch)
+    task_id, thread_id = await _task(api, **_deadline_prep())
+    provider.say(AGENT_TASK, answer("Tonight: five practice questions on hypothesis tests."))
+    collaborators = _collaborators(agent)
+    run_id = await _pending_run(agent, task_id)
+
+    async def stopped(*args: Any, **kwargs: Any) -> None:
+        raise asyncio.CancelledError
+
+    with monkeypatch.context() as patch:
+        patch.setattr(tasks, "_store_cards", stopped)
+        with pytest.raises(asyncio.CancelledError):
+            await tasks.run_scheduled_task(_ctx(collaborators), str(run_id))
+    assert await tasks.run_scheduled_task(_ctx(collaborators), str(run_id)) == "ok"
+
+    [message] = await _thread_messages(agent, thread_id)
+    [run, _] = await _runs(agent, task_id)
+    assert run.surfaced is True and run.result_message_id == message.id
+    assert run.credits_settled == 0
+    assert len(provider.bodies(AGENT_TASK)) == 1
+    [action] = await _actions(agent, user_id)
+    assert action.status is LedgerStatus.RELEASED
+
+
+async def test_a_delivered_preparation_whose_charge_cannot_be_closed_is_not_told_as_failed(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its student has it. The hold is the sweep's to give back."""
+    user_id = await _student(api, identity, subscribe)
+    task_id, thread_id = await _task(api, **_deadline_prep())
+    provider.say(AGENT_TASK, answer("Tonight: five practice questions on hypothesis tests."))
+    _fail_once(monkeypatch, "_close")
+
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+
+    [message] = await _thread_messages(agent, thread_id)
+    [run, _] = await _runs(agent, task_id)
+    assert run.status is TaskRunStatus.SUCCEEDED and run.failure_code is None
+    assert run.surfaced is True and run.result_message_id == message.id
+    [notice] = await _notifications(agent, user_id)
+    assert notice.payload["degraded"] is False
+
+
+async def test_a_preparation_whose_thread_is_shared_as_it_is_written_is_its_students_alone(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """It was retrieved for while the thread was private, so it may rest on the student's own
+    files, which a group is not shown (§16.5.1)."""
+    user_id = await _student(api, identity, subscribe)
+    task_id, thread_id = await _task(api, **_deadline_prep())
+
+    async def shared() -> None:
+        async with agent.database.session() as session:
+            thread = await session.get(Thread, thread_id)
+            assert thread is not None
+            thread.shared_thread_id = uuid.uuid4()
+
+    provider.before(AGENT_TASK, shared)
+    provider.say(AGENT_TASK, answer("A revision sheet."))
+
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+
+    assert await _thread_messages(agent, thread_id) == []
+    [run, _] = await _runs(agent, task_id)
+    async with agent.database.session() as session:
+        message = await session.get(Message, run.result_message_id)
+        assert message is not None and message.content == "A revision sheet."
+        copy = await session.get(Thread, message.thread_id)
+        assert copy is not None and copy.snapshot_of_thread_id == thread_id
+        assert copy.user_id == user_id and copy.shared_thread_id is None
+
+
+async def test_a_notice_that_cannot_be_delivered_leaves_its_occurrence_concluded(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    priced: CreditService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The notice is recorded with the ending it tells of (§17.4), so a channel that cannot be
+    reached costs the announcement and not the notice."""
+    user_id = await _student(api, identity, subscribe)
+    task_id, _ = await _task(api)
+
+    async def unreachable(*args: Any, **kwargs: Any) -> None:
+        raise ConnectionError("the notification stream is unreachable")
+
+    monkeypatch.setattr(Notifier, "deliver", unreachable)
+
+    assert await _run_next(agent, task_id, _collaborators(agent, _Firecrawl(None), priced)) == "ok"
+
+    [_, following] = await _runs(agent, task_id)
+    assert following.status is TaskRunStatus.RUNNING
+    [notice] = await _notifications(agent, user_id)
+    assert notice.payload["degraded"] is True
+
+
+async def test_an_occurrence_the_queue_gave_up_on_is_concluded_and_not_run_again(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    priced: CreditService,
+) -> None:
+    """A job began it and is gone, so the recovery sweep sent it back in a new one
+    (`recovery.recover_occurrences`). Whatever ended every attempt of the first could end every
+    worker it is given: the student is told, and the next occurrence is booked."""
+    user_id = await _student(api, identity, subscribe)
+    task_id, _ = await _task(api)
+    hosted = _Firecrawl(ScrapedPage(url=URL, html=PAGE))
+    run_id = await _pending_run(agent, task_id)
+    async with agent.database.session() as session:
+        begun = await session.get(TaskRun, run_id)
+        assert begun is not None
+        begun.started_at = datetime.now(UTC) - timedelta(hours=1)
+
+    first_attempt = {**_ctx(_collaborators(agent, hosted, priced)), "job_try": 1}
+    assert await tasks.run_scheduled_task(first_attempt, str(run_id)) == "failed"
+
+    assert hosted.fetched == []
+    [run, following] = await _runs(agent, task_id)
+    assert run.failure_code == TaskRunFailure.INTERNAL_ERROR
+    assert following.status is TaskRunStatus.RUNNING
+    [notice] = await _notifications(agent, user_id)
+    assert notice.payload["degraded"] is True
+
+
 async def test_a_deadline_prep_increment_lost_before_delivery_is_not_charged(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
@@ -2932,6 +3095,7 @@ async def test_a_check_the_window_cannot_hold_is_skipped_with_its_code(
 ) -> None:
     await _student(api, identity, subscribe)
     task_id, _ = await _task(api)
+    await _failed_before(agent, task_id, 1)
     hosted = _Firecrawl(ScrapedPage(url=URL, html=PAGE))
     _window_full(monkeypatch)
 
@@ -2942,8 +3106,8 @@ async def test_a_check_the_window_cannot_hold_is_skipped_with_its_code(
     assert run.credits_settled == 0
     assert hosted.fetched == []
     assert following.status is TaskRunStatus.RUNNING
-    # Eulen's condition, not the page's: it never counts toward the self-pause.
-    assert (await _task_row(agent, task_id)).consecutive_failures == 0
+    # Eulen's condition, not the page's: it neither counts toward the self-pause nor clears it.
+    assert (await _task_row(agent, task_id)).consecutive_failures == 1
 
 
 def _window_full_until(monkeypatch: pytest.MonkeyPatch, reopens: datetime) -> None:
@@ -3002,6 +3166,96 @@ async def test_a_check_the_window_cannot_hold_is_booked_again_when_it_can(
         assert following.scheduled_instant == pending.scheduled_instant + timedelta(days=1)
     assert (await _task_row(agent, task_id)).next_run_at == following.scheduled_instant
     assert (await _task_row(agent, task_id)).consecutive_failures == 0
+
+
+def _research_refused_until(reopens: datetime) -> Callable[..., Awaitable[DeepResearchRun]]:
+    """`deep_research.start`, refused for a window that can hold a run again at `reopens`."""
+
+    async def refused(*_: object, **__: object) -> DeepResearchRun:
+        raise errors.window_exhausted(
+            pool="general",
+            binding_window="5h",
+            reset_at=reopens,
+            overage_available=False,
+            remaining_5h="0",
+            remaining_5d="0",
+        )
+
+    return refused
+
+
+async def test_a_research_run_the_window_cannot_hold_is_booked_again_when_it_can(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The full window the other two kinds meet, said and waited for as theirs is."""
+    await _student(api, identity, subscribe)
+    task_id = await _research_task(api)
+    [pending] = await _runs(agent, task_id)
+    reopens = pending.scheduled_instant + timedelta(minutes=30)
+    monkeypatch.setattr(deep_research, "start", _research_refused_until(reopens))
+
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+
+    [run, following] = await _runs(agent, task_id)
+    assert run.failure_code == TaskRunFailure.WINDOW_FULL
+    assert following.scheduled_instant == reopens
+
+
+@pytest.mark.parametrize("kind", list(TaskKind))
+async def test_an_occurrence_with_no_room_beside_its_students_work_waits_for_it(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+    priced: CreditService,
+    kind: TaskKind,
+) -> None:
+    """As many actions as the account may run at once are running (§18.5), which passes within
+    minutes: the occurrence is kept as it was and tried again, and nothing is skipped or told."""
+    user_id = await _student(api, identity, subscribe)
+    task_id, _ = await _task(
+        api,
+        kind=kind.value,
+        monitoring_target_url=URL if kind is TaskKind.RECURRING_MONITORING else None,
+    )
+    due = (await _task_row(agent, task_id)).next_run_at
+    provider.say(AGENT_TASK, answer("Tonight: five practice questions."))
+    collaborators = _collaborators(agent, _Firecrawl(ScrapedPage(url=URL, html=PAGE)), priced)
+    async with agent.database.session() as session:
+        subscription = await resolve_subscription(session, user_id)
+    running = []
+    for _ in range(agent.settings.metering_max_concurrent_actions):
+        admission = await priced.reserve(
+            subscription,
+            action=Action.ATTACHMENT_PROCESSING,
+            now=datetime.now(UTC),
+            hold=Decimal(1),
+        )
+        assert admission.reservation is not None
+        running.append(admission.reservation)
+    before = datetime.now(UTC)
+
+    assert await _run_next(agent, task_id, collaborators) == "waiting_for_room"
+
+    [waiting] = await _runs(agent, task_id)
+    assert waiting.status is TaskRunStatus.RUNNING and waiting.started_at is None
+    assert (await _task_row(agent, task_id)).next_run_at == due
+    assert await _notifications(agent, user_id) == []
+    async with agent.database.session() as session:
+        again = await session.get(DueWork, waiting.id)
+        assert again is not None
+        assert before <= again.next_run_at - tasks.BUSY_RECHECK <= datetime.now(UTC)
+        await priced.release(session, subscription, reservation=running[0], at=datetime.now(UTC))
+
+    assert await _run_next(agent, task_id, collaborators) == "ok"
+    ran, _ = await _runs(agent, task_id)
+    assert ran.id == waiting.id
+    assert ran.status is TaskRunStatus.SUCCEEDED and ran.failure_code is None
 
 
 async def test_a_retry_past_the_series_next_occurrence_is_not_booked(
@@ -3075,6 +3329,7 @@ async def test_a_redelivered_check_that_did_not_happen_does_not_count_toward_the
     would have advanced the self-pause on a redelivery and on nothing else."""
     await _student(api, identity, subscribe)
     task_id, _ = await _task(api)
+    await _failed_before(agent, task_id, 1)
     hosted = _Firecrawl(ScrapedPage(url=URL, html=PAGE))
     collaborators = _collaborators(
         agent, hosted, priced, ladder=_ladder(hosted, pacer=_Pacer(allowed=False))
@@ -3088,7 +3343,7 @@ async def test_a_redelivered_check_that_did_not_happen_does_not_count_toward_the
 
     [run, _] = await _runs(agent, task_id)
     assert run.failure_code == TaskRunFailure.NOT_ATTEMPTED
-    assert (await _task_row(agent, task_id)).consecutive_failures == 0
+    assert (await _task_row(agent, task_id)).consecutive_failures == 1
 
 
 async def test_a_research_report_that_lands_before_its_occurrence_concludes_is_kept(
@@ -3237,6 +3492,42 @@ async def test_a_run_now_task_paused_before_it_ran_runs_once_resumed_and_then_co
     assert task.last_run_at is not None
 
 
+async def test_a_run_now_task_the_window_could_not_hold_runs_once_resumed(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its one occurrence began and did nothing, and the pause withdrew the retry booked for it:
+    the student is still owed the work, so a resume books it rather than closing the task."""
+    await _student(api, identity, subscribe)
+    task_id, _ = await _task(
+        api,
+        kind=TaskKind.PARALLEL_RESEARCH.value,
+        instruction="Compare three theories of motivation",
+        schedule_kind=ScheduleKind.DEADLINE.value,
+        rrule=None,
+        monitoring_target_url=None,
+        run_now=True,
+    )
+    with monkeypatch.context() as patch:
+        reopens = datetime.now(UTC) + timedelta(hours=2)
+        patch.setattr(deep_research, "start", _research_refused_until(reopens))
+        assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+    path = f"/v1/tasks/{task_id}"
+    await api.patch(path, params={"action": "pause"}, headers=bearer(TOKEN))
+
+    resumed = await api.patch(path, params={"action": "resume"}, headers=bearer(TOKEN))
+
+    assert resumed.json()["status"] == TaskStatus.ACTIVE.value
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+    [skipped, run] = await _runs(agent, task_id)
+    assert skipped.failure_code == TaskRunFailure.WINDOW_FULL
+    assert run.research_run_id is not None
+    assert (await _task_row(agent, task_id)).status is TaskStatus.COMPLETED
+
+
 async def test_a_run_now_task_paused_while_it_ran_completes_on_resume(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
@@ -3324,3 +3615,79 @@ async def test_an_edit_made_while_an_occurrence_runs_leaves_one_next_occurrence(
     assert task.next_run_at == runs_now[1].scheduled_instant
     assert task.next_run_at == datetime.fromisoformat(edited.json()["next_run_at"])
     assert task.last_run_at is not None
+
+
+class _EditedMeanwhile(_Firecrawl):
+    """A page whose task its student edits while the check is reading it."""
+
+    def __init__(
+        self, page: ScrapedPage | None, api: httpx2.AsyncClient, task_id: uuid.UUID, *, watch: str
+    ) -> None:
+        super().__init__(page)
+        self.api, self.task_id, self.watch = api, task_id, watch
+
+    async def scrape(
+        self,
+        url: str,
+        *,
+        track_changes: bool = False,
+        unconfirmed: Callable[[], None] = lambda: None,
+    ) -> ScrapedPage | None:
+        edited = await self.api.put(
+            f"/v1/tasks/{self.task_id}",
+            json={
+                "instruction": "Tell me when the syllabus changes",
+                "schedule_kind": ScheduleKind.RECURRING.value,
+                "timezone": "Asia/Amman",
+                "rrule": "FREQ=WEEKLY;BYDAY=TU;BYHOUR=8;BYMINUTE=0",
+                "monitoring_target_url": self.watch,
+            },
+            headers=bearer(TOKEN),
+        )
+        assert edited.status_code == 200, edited.text
+        return self.page
+
+
+@pytest.mark.parametrize("page", [ScrapedPage(url=URL, html=PAGE), None], ids=["read", "lost"])
+async def test_a_check_says_nothing_of_a_page_the_task_was_turned_to_meanwhile(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    priced: CreditService,
+    page: ScrapedPage | None,
+) -> None:
+    """The edit starts the new page from nothing (`tasks.update`). The old one's fingerprint
+    would make its first check a change, and the old one's loss would count against it."""
+    await _student(api, identity, subscribe)
+    task_id, _ = await _task(api)
+    other = "https://example.edu/timetable"
+    hosted = _EditedMeanwhile(page, api, task_id, watch=other)
+
+    assert await _run_next(agent, task_id, _collaborators(agent, hosted, priced)) == "ok"
+
+    task = await _task_row(agent, task_id)
+    assert task.monitoring_target_url == other
+    assert task.monitoring_fingerprint is None
+    assert task.consecutive_failures == 0
+
+
+async def test_a_self_pause_withdraws_what_an_edit_booked_while_the_check_ran(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    priced: CreditService,
+) -> None:
+    """A paused task has no next occurrence, whoever paused it (§14.3)."""
+    await _student(api, identity, subscribe)
+    task_id, _ = await _task(api)
+    limit = agent.settings.monitoring_max_consecutive_failures
+    await _failed_before(agent, task_id, limit - 1)
+    run_id = await _pending_run(agent, task_id)
+    hosted = _EditedMeanwhile(None, api, task_id, watch=URL)
+
+    assert await _run_next(agent, task_id, _collaborators(agent, hosted, priced)) == "ok"
+
+    assert (await _task_row(agent, task_id)).status is TaskStatus.PAUSED
+    assert [run.id for run in await _runs(agent, task_id)] == [run_id]

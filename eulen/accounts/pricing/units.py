@@ -21,7 +21,7 @@ are whole credits, rounded up, and refunded. Nothing else is rounded.
 
 from __future__ import annotations
 
-from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
+from decimal import ROUND_CEILING, Decimal
 from typing import Final
 
 CREDIT_USD: Final = Decimal("0.001")
@@ -38,13 +38,6 @@ def charge_credits(usd: Decimal) -> Decimal:
     if usd < 0:
         raise ValueError("A cost is never negative.")
     return (usd / CREDIT_USD).quantize(MICRO_CREDIT, rounding=ROUND_CEILING)
-
-
-def grant_credits(usd: Decimal, *, price_per_credit_usd: Decimal) -> Decimal:
-    """How many credits `usd` of payment buys at `price_per_credit_usd`: rounded down."""
-    if usd < 0 or price_per_credit_usd <= 0:
-        raise ValueError("A grant needs a non-negative amount and a positive price.")
-    return (usd / price_per_credit_usd).quantize(MICRO_CREDIT, rounding=ROUND_FLOOR)
 
 
 def hold_credits(usd: Decimal) -> Decimal:
@@ -67,7 +60,6 @@ __all__ = [
     "CREDIT_USD",
     "MICRO_CREDIT",
     "charge_credits",
-    "grant_credits",
     "hold_credits",
     "usd_of",
 ]

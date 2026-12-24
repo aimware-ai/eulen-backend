@@ -98,6 +98,11 @@ _PLACES: Final[Mapping[Language, Mapping[str, str]]] = {
 
 _CHANGE: Final = r"(?:change|switch|set|update|edit|reset|turn (?:on|off)|enable|disable|use)"
 _CHANGE_AR: Final = r"(?:اغير|غير|تغيير|ابدل|احول|اعدل|تعديل|اشغل|تشغيل|اطفي|ايقاف|افعل|تفعيل)"
+_EMAILS: Final = r"(?: me)? from (?:\w+ ){0,3}(?:e ?mails?|newsletters?|notifications?|reminders?)"
+_EMAILS_AR: Final = (
+    r" (?:(?:من|في|عن) (?:\w+ )?|ب)(?:ال)?(?:ايميل\w*|رسا(?:ي|ئ)ل|اشعارات|نشره|تذكير\w*)"
+)
+"""What follows "unsubscribe" and "الغي الاشتراك" where the emails are meant, not the plan."""
 
 
 def _words(english: str, arabic: str) -> re.Pattern[str]:
@@ -119,11 +124,12 @@ _GUIDE: Final[tuple[_Line, ...]] = (
     _Line(
         _words(
             r"(?:cancel|stop|end) (?:my|the) (?:eulen )?(?:plan|subscription|membership)"
-            r"|unsubscribe|(?:change|upgrade|downgrade|switch) (?:my|the) (?:eulen )?(?:plan|"
-            r"subscription)|upgrade (?:to (?:plus|pro|max)|eulen)"
+            rf"|unsubscribe(?!{_EMAILS})"
+            r"|(?:change|upgrade|downgrade|switch) (?:my|the) (?:eulen )?(?:plan|subscription)"
+            r"|upgrade (?:to (?:plus|pro|max)|eulen)"
             r"|(?:update|change|replace) my (?:card|payment(?: method)?|billing)"
             r"|(?:get|want) (?:a|my) refund|my (?:invoices?|receipts?|billing)",
-            r"(?:الغي|الغاء|اوقف|ايقاف) (?:ال)?(?:اشتراك\w*|خطه|خطتي)"
+            rf"(?:الغي|الغاء|اوقف|ايقاف) (?:ال)?(?:اشتراك\w*(?!{_EMAILS_AR})|خطه|خطتي)"
             r"|(?:اغير|تغيير|ارقي|ترقيه|ارفع) (?:ال)?(?:اشتراك\w*|خطه|خطتي)"
             r"|(?:اغير|تغيير|تحديث|احدث) (?:ال)?(?:بطاقه (?:ال)?(?:دفع|بنكيه|ائتمان)|بطاقتي)"
             r"|(?:فاتورتي|فواتيري)|استرداد (?:ال)?(?:مبلغ|فلوس|اشتراك)",
@@ -193,9 +199,11 @@ _GUIDE: Final[tuple[_Line, ...]] = (
         _words(
             r"(?:turn off|stop|mute|disable|turn on|change|manage) (?:the |your |my |all |these |"
             r"getting |sending me |eulen )*(?:e ?mails?|notifications?|reminders?)"
-            r"|stop e ?mailing me|remind me (?:to study|(?:every|each) day)|study reminders?",
+            r"|stop e ?mailing me|remind me (?:to study|(?:every|each) day)|study reminders?"
+            rf"|unsubscribe{_EMAILS}",
             r"(?:اطفي|ايقاف|اوقف|وقف|الغي) (?:ال)?(?:اشعارات|ايميلات"
-            r"|رسا(?:ي|ئ)ل (?:ال)?بريد|تذكير\w*)",
+            r"|رسا(?:ي|ئ)ل (?:ال)?بريد|تذكير\w*)"
+            rf"|(?:الغي|الغاء|اوقف|ايقاف) (?:ال)?اشتراك\w*{_EMAILS_AR}",
         ),
         "Each kind of notification is turned on or off, in Eulen and by email, at "
         "{notifications}, and so is a daily study reminder at a time they choose. Emails the "

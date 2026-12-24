@@ -18,7 +18,7 @@ import pytest
 from pydantic import BaseModel
 
 from eulen.accounts.ledger import Purpose
-from eulen.inference.client import InferenceError, InferenceRequest
+from eulen.inference.client import InferenceError, InferenceRequest, InterruptedResponseError
 from eulen.inference.structured import (
     SCHEMA_INSTRUCTION,
     StructuredOutput,
@@ -302,6 +302,35 @@ async def test_an_attempt_is_reported_when_it_is_discarded_not_when_the_call_end
     # Not a `StructuredOutputError`: the provider is what failed, and §20.5's breaker is for
     # exactly this.
     assert not isinstance(failed.value, StructuredOutputError)
+
+
+@pytest.mark.parametrize("content", ["", '{"needs_grounding": tr'], ids=["empty", "cut off"])
+async def test_an_answer_the_provider_interrupted_leaves_as_the_outage_it_is(content: str) -> None:
+    """Asking again would meet the same outage, and §20.5's breaker counts a provider failure
+    only if it arrives as one. It was billed, so it is reported before it leaves."""
+    reported: list[tuple[int, int]] = []
+    recorder = Recorder()
+    client = build_client(
+        _answers(
+            _ok(
+                content,
+                prompt_tokens=120,
+                completion_tokens=30,
+                finish_reason="insufficient_system_resource",
+            )
+        ),
+        recorder=recorder,
+    )
+
+    with pytest.raises(InterruptedResponseError):
+        await StructuredOutput(client).parse(
+            router_request(),
+            GroundingDecision,
+            on_discarded=lambda usage: reported.append((usage.input_tokens, usage.output_tokens)),
+        )
+
+    assert reported == [(120, 30)]
+    assert len(recorder.requests) == 1
 
 
 async def test_the_callback_reports_exactly_what_the_failure_carries() -> None:

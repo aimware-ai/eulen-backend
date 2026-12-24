@@ -31,12 +31,15 @@ in a generated answer is checked before the answer is finalised:
    stripped and the turn is regenerated once with a corrective trailing instruction; a
    second violation degrades to an explicitly uncited answer rather than shipping a
    fabricated citation.
-4. **A numeric bracket after a quotation that the grammar cannot read is a violation, not
-   prose.** `[1, ch. 3]`, a page list, a malformed run: each is corrected once like any other
+4. **A passage's number after a quotation that the grammar cannot read is a violation, not
+   prose.** `[1, ch. 3]`, `[1, 2]`, a malformed run: each is corrected once like any other
    failure, and the terminal degradation strips it. `Verification.passed` therefore cannot be
    true merely because the answer was not understood — the failure mode that looks like
    success. Page ranges (`pp. 14–15`) and runs (`[2]–[5]`) are read and checked, each source of
    a run on its own; anything else fails closed.
+5. **Every other bracket is the answer's own.** An interval `[0, 1]`, a confidence interval, a
+   year, `[2 marks]`, whatever stands in code or a formula: none of them names a passage, so
+   none is checked and none is removed.
 
 **The consequence for streaming, stated plainly because it is a real cost.** §7.5 streams
 every turn, and §10.12 requires that a fabricated citation never reach a student. Those two
@@ -63,12 +66,13 @@ fuzzy match; widening it would be widening the guarantee.
 
 from __future__ import annotations
 
+import bisect
 import difflib
 import itertools
 import logging
 import re
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final
@@ -129,32 +133,41 @@ only `"` would read a correctly-cited Arabic answer as having no citations at al
 the failure mode that looks like success: nothing to verify, so nothing fails.
 """
 
+_STRAIGHT: Final = r'"(?=[^\w\s"]*\w)'
+"""A straight mark that opens a quotation. The same character closes one, and only an opening one
+has words straight after it."""
+
 _MARK_PATTERN: Final = "|".join(
-    f"{re.escape(opening)}(?P<q{index}>[^{re.escape(closing)}]+){re.escape(closing)}"
-    for index, (opening, closing) in enumerate(QUOTATION_MARKS)
+    (
+        rf'{_STRAIGHT}(?P<q0>[^"]+(?:(?<=[\s(\[]){_STRAIGHT}[^"]+"[^"]*){{0,8}})"',
+        *(
+            f"{opening}(?P<q{index}>[^{opening}{closing}]+){closing}"
+            for index, (opening, closing) in enumerate(QUOTATION_MARKS[1:], start=1)
+        ),
+    )
 )
+"""One quotation, its words in a `q` group. A straight one may hold others, a few, and is read
+whole: `"all cells are "immortal"."` read from its last pair of marks is a quotation of a full stop,
+which every passage holds."""
 
 _PAGE_PREFIXES: Final = r"(?:p\.?|pp\.?|pages?|ص|صفحة)"
-_PAGE_NUMBER: Final = r"\d+"
+_PAGE_NUMBER: Final = r"\d{1,6}"
 _PAGE_SPAN: Final = (
     rf"(?P<page>{_PAGE_NUMBER})"
     rf"(?:\s*(?:[-–—]|to|through)\s*(?P<page_end>{_PAGE_NUMBER}))?"
 )
 
-CITATION_PATTERN: Final = re.compile(
-    rf"(?:{_MARK_PATTERN})[^\S\r\n]*\[\s*(?P<index>\d+)\s*"
-    rf"(?:[,،]\s*{_PAGE_PREFIXES}\s*{_PAGE_SPAN}\s*)?\]",
-    re.IGNORECASE,
-)
-"""`"quote" [2]`, `"quote" [2, p. 14]`, and `"quote" [2, pp. 14–15]`, in either language.
+_GAP: Final = r"[^\S\r\n]*"
+_COMMA: Final = r"[,،;؛]"
+_DASH: Final = r"[-–—]"
+_REST: Final = r"[^\]\n]{0,200}\]"
+"""What closes a bracket that says more than its number."""
 
-**The number is on the quotation's own line** — `CITATION_INSTRUCTION` puts it "straight after
-the closing quotation mark" — so only spaces may stand between them, never a line break. A
-reference list is why (§32.112): an entry ending in a quoted title, `[2] "Cell division."`, is
-followed by the next entry's `[3]`, and read across the line break that is a quotation of
-"Cell division." cited to passage 3 — a check that fails, a regeneration, and in the end an
-answer released uncited. A line-leading number is a reference label (`strip_bare`), never a
-quotation's marker.
+_NUMBER: Final = r"(?![0٠])\d{1,3}(?!\d)"
+"""A passage's number, counted from 1: never the 0 an interval starts at, and never a year."""
+
+_SOURCE: Final = rf"\[\s*(?P<index>{_NUMBER})\s*(?:[,،]\s*{_PAGE_PREFIXES}\s*{_PAGE_SPAN}\s*)?\]"
+"""`[2]`, `[2, p. 14]`, and `[2, pp. 14–15]`, in either language.
 
 **A page range is one citation, not two.** `pp. 14–15` names a span the chunk's own page must
 fall inside (`verify`), which is the honest reading of a quotation that crosses a page break:
@@ -167,12 +180,6 @@ for why — but the *separator* accepts the Arabic comma and the page prefix acc
 `صفحة`, because those are what a model writing Arabic produces inside the brackets even
 when the digits are Western. Accepting them costs one alternation and prevents a whole
 class of Arabic citations parsing as uncited prose.
-
-A quotation with no bracket after it is not a citation and is not checked: a student's own
-words quoted back, or a term in scare quotes, is not a claim about a source. A bracket that
-*is* a citation claim but this pattern cannot read — `[1, ch. 3]`, `[1, p. 14, 15]` — is a
-violation (`_unparseable`), never silent prose: the guarantee cannot be "whatever parses is
-checked".
 """
 
 MAX_SOURCE_RUN: Final = 64
@@ -180,40 +187,79 @@ MAX_SOURCE_RUN: Final = 64
 refused as unparseable rather than expanded: it is not a citation of many sources but a
 malformed marker, and expanding it would let one answer pay for thousands of checks."""
 
-_RUN_PATTERN: Final = re.compile(
-    rf"(?:{_MARK_PATTERN})[^\S\r\n]*"
-    rf"(?P<run>\[\s*(?P<run_start>\d+)\s*\]"
-    rf"[^\S\r\n]*(?:[-–—]|to|through)[^\S\r\n]*"
-    rf"\[\s*(?P<run_end>\d+)\s*\])",
-    re.IGNORECASE,
+_RUN: Final = (
+    rf"\[\s*(?P<first>{_NUMBER})\s*\]{_GAP}(?:{_DASH}|to|through){_GAP}"
+    rf"\[\s*(?P<last>\d{{1,6}})\s*\]"
 )
-"""`"quote" [2]–[5]`, and the same run written `[2] - [5]` or `[2] to [5]`.
+"""`[2]–[5]`, and the same run written `[2] - [5]` or `[2] to [5]`.
 
 **Each source in a run is checked on its own** (`extract` emits one citation per number), so
-a quotation that is in the first source and not the fourth fails on the fourth. The marker is
-one span, so stripping any of its failures removes the run rather than leaving a number
-behind. IEEE — the style the product ships — writes runs this way (`skills.py`)."""
+a quotation that is in the first source and not the fourth fails on the fourth. A run is one
+marker, kept or removed whole. IEEE — the style the product ships — writes runs this way
+(`skills.py`)."""
 
-_NUMERIC_BRACKET: Final = r"\[\s*\d[^\]\n]*\]"
-_QUOTED_NUMERIC_BRACKET: Final = re.compile(
-    rf"(?:{_MARK_PATTERN})[^\S\r\n]*(?P<marker>{_NUMERIC_BRACKET})",
+_QUOTED: Final = re.compile(
+    rf"(?:{_MARK_PATTERN}|\"[^\w\"]*\""
+    rf"|(?<=[^\s(\[–—])[{''.join(closing for _, closing in QUOTATION_MARKS)}])"
+    rf"{_GAP}"
+    rf"(?:{_RUN}|{_SOURCE}"
+    rf"|\[\s*(?P<claim>{_NUMBER})\s*"
+    rf"(?:[^\w\s.:%/\]]|(?:and|و|to|through|{_PAGE_PREFIXES})\s*\d){_REST})",
     re.IGNORECASE,
 )
-"""A numeric bracket after a quotation, whether or not the grammar above accepted it.
+"""A passage's number straight after a quotation, whether or not the grammar above accepts it.
 
-A bracket that starts with a digit and follows a quotation is a citation claim. One this
-module cannot read must fail closed (`_unparseable`), because the alternative is what the
-guarantee's own docstring names: nothing parsed, so nothing failed."""
+**The number is on the quotation's own line** — `CITATION_INSTRUCTION` puts it "straight after
+the closing quotation mark" — so only spaces may stand between them, never a line break. A
+reference list is why (§32.112): an entry ending in a quoted title, `[2] "Cell division."`, is
+followed by the next entry's `[3]`, and read across the line break that is a quotation of
+"Cell division." cited to passage 3 — a check that fails, a regeneration, and in the end an
+answer released uncited. A line-leading number is a reference label (`strip_bare`), never a
+quotation's marker.
 
-_FIRST_NUMBER: Final = re.compile(r"\d+")
+**Such a number is a citation claim.** One this module cannot read, or one whose quotation it
+cannot (no words between its marks, or only the closing one), must fail closed (`_cited`), because
+the alternative is what the guarantee's own docstring names: nothing parsed, so nothing failed.
+What is left out counts or measures something: `[2 marks]`, `[95% CI …]`, `[1.4, 3.2]`, the verse
+`[2:255]`. A quotation with no bracket after it is left out too: a student's own words quoted
+back, or a term in scare quotes, is not a claim about a source."""
+
+_MARKER: Final = (
+    rf"\[\s*{_NUMBER}\s*"
+    rf"(?:\]|(?:{_COMMA}?\s*{_PAGE_PREFIXES}\s*\d|{_COMMA}\s*(?:§|[^\W\d_]{{2}})){_REST})"
+)
+_SIDE_BY_SIDE: Final = (
+    rf"{_MARKER}(?:{_GAP}(?:(?:{_COMMA}|{_DASH}|to|through){_GAP})?(?:(?:and|و){_GAP})?{_MARKER})*"
+)
+_MARKERS: Final = rf"(?:\({_GAP}{_SIDE_BY_SIDE}{_GAP}\)|{_SIDE_BY_SIDE}(?!-?\w|\())"
+"""Passage numbers wherever they stand, side by side as one, with the parentheses round them where
+those hold nothing else: `[2]`, `[2, p. 14]`, `[1, ch. 3]`, `[2][3]`, `[1] و[2]`, `([1], [3])`.
+
+**One number to a bracket.** `[1, 3]` and `[2–5]` are written the same whether they name passages
+or an interval, and taking an interval out of an answer takes its meaning too. So they are the
+answer's own, except after a quotation, where they are a claim (`_QUOTED`). So is a number joined
+to the word after it, `[6]-gingerol`, and one that is the text of a link."""
+
+_NUMBERS: Final = re.compile(_MARKERS, re.IGNORECASE)
+_NUMBERS_BESIDE_CODE: Final = re.compile(rf"(?<![a-z0-9_\])]){_MARKERS}", re.IGNORECASE)
+"""The same in an answer that writes code or formulas, where a number straight after a Latin word,
+a bracket or a parenthesis is an index: `items[2]`, `f(x)[3]`. In any other answer it is a passage's
+number written without its space."""
+
+_FORMULA: Final = r"(?<!\\)\\[(\[]"
+_VERBATIM: Final = re.compile(
+    r"^[ \t>]*(?P<fence>`{3,}+(?!.*`)|~{3,})[\s\S]*?(?:^[ \t>]*(?P=fence)|\Z)"
+    r"|(?<!`)(?P<mark>`++|\$\$)(?:(?!\n[ \t]*\n)[\s\S])+?(?<!`)(?P=mark)(?!`)"
+    rf"|{_FORMULA}(?:(?!\n[ \t]*\n|{_FORMULA})[\s\S])+?\\[)\]]",
+    re.MULTILINE,
+)
+"""Code and formulas, as the page and the export read them: a fence to its end, or to the answer's
+where it is never closed, and inline code or a formula within its paragraph."""
 
 
-def _quotation(match: re.Match[str]) -> str | None:
-    """The quoted words in a match built from `_MARK_PATTERN`, whichever mark wrapped them."""
-    return next(
-        (value for key, value in match.groupdict().items() if key.startswith("q") and value),
-        None,
-    )
+def _prose(answer: str) -> str:
+    """`answer` with its code and formulas blanked out, and all else where it stood."""
+    return _VERBATIM.sub(lambda match: "_" * len(match[0]), answer)
 
 
 class Verdict(StrEnum):
@@ -237,10 +283,10 @@ class Verdict(StrEnum):
     page and finds nothing."""
 
     UNPARSEABLE_MARKER = "unparseable_marker"
-    """A numeric bracket after a quotation that this module cannot read — `[1, ch. 3]`,
-    `[1, p. 14, 15]`, a run longer than `MAX_SOURCE_RUN`. It is a violation rather than
-    prose, so the answer is corrected once and then released uncited: a citation nothing
-    can parse must never pass as an answer with nothing to check."""
+    """A passage's number after a quotation that this module cannot read — `[1, ch. 3]`,
+    `[1, p. 14, 15]`, a run backwards or longer than `MAX_SOURCE_RUN`. It is a violation
+    rather than prose, so the answer is corrected once and then released uncited: a citation
+    nothing can parse must never pass as an answer with nothing to check."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -255,13 +301,15 @@ class Citation:
     """The page the answer cited, or `None` where it cited none."""
 
     span: tuple[int, int]
-    """Where the quote sits in the answer text — used to strip the marker (§10.12)."""
+    """Where the citation stands in the answer, from its quotation to the end of its marker. The
+    citations of one run share it."""
 
     verdict: Verdict = Verdict.VERIFIED
     chunk_id: uuid.UUID | None = None
     char_start: int = -1
     char_end: int = -1
-    """Where the quote sits inside the chunk, or `(-1, -1)` where it does not.
+    """Where the quote sits inside the chunk's text in the form the check compares
+    (`text.comparable`), or `(-1, -1)` where it does not.
 
     The sentinel rather than zero, for the reason `message_citations` records: a failed
     citation has no position in the chunk, and a fabricated zero would read as the first
@@ -299,86 +347,48 @@ class Verification:
         uncited answer — is *defined* as the acceptable end state, so treating "no
         citations" as a failure would make the fallback unreachable.
 
-        **"No citations" means no numeric bracket after a quotation either.** A marker the
-        grammar cannot read is a citation claim (`_unparseable`), so it is a violation and
-        this cannot be true while one is present.
+        **"No citations" means no passage's number after a quotation either.** One the
+        grammar cannot read is a citation claim (`_QUOTED`), so it is a violation and this
+        cannot be true while one is present.
         """
         return not self.violations
 
 
-def extract(answer: str) -> tuple[Citation, ...]:
-    """Every citation span in an answer, in the order it appears.
+def _cited(answer: str) -> list[Citation]:
+    """Every quotation with a passage's number after it, in the order the answer makes them.
 
-    A run (`[2]–[5]`) becomes one citation per number, all carrying the run's own span: each
-    source is checked independently, and stripping any failure removes the whole run rather
-    than leaving a number behind. A single citation keeps the quotation in its span, because
-    `strip` finds the bracket with `rfind` and the existing reference-label rules read the
-    quotation's number from this list.
+    A run (`[2]–[5]`) is one citation per number. A citation that cannot be read is among them,
+    already `UNPARSEABLE_MARKER`; one inside code or a formula is not a citation.
     """
     found: list[Citation] = []
-    runs: list[tuple[int, int]] = []
-    for match in _RUN_PATTERN.finditer(answer):
-        quote = _quotation(match)
-        if quote is None:  # pragma: no cover — the pattern requires one of the groups
-            continue
-        first, last = int(match.group("run_start")), int(match.group("run_end"))
-        if first > last or last - first > MAX_SOURCE_RUN:
-            # A malformed or absurd run is not expanded. `_unparseable` sees its first
-            # bracket and refuses it, which is the fail-closed answer.
-            continue
-        span = match.span("run")
-        runs.append(span)
-        for index in range(first, last + 1):
-            found.append(Citation(quote=quote, index=index, page=None, span=span))
-    for match in CITATION_PATTERN.finditer(answer):
-        if any(match.start() < end and match.end() > start for start, end in runs):
-            continue
-        quote = _quotation(match)
-        if quote is None:  # pragma: no cover — the pattern requires one of the groups
-            continue
-        page = match.group("page")
-        page_end = match.group("page_end")
-        found.append(
+    for match in _QUOTED.finditer(_prose(answer)):
+        start, end = max(match.span(name) for name in match.groupdict() if name[0] == "q")
+        quote = answer[start:end]
+        first = int(match["index"] or match["first"] or match["claim"])
+        last = int(match["last"] or first)
+        read = quote and not match["claim"] and first <= last <= first + MAX_SOURCE_RUN
+        page, page_end = match["page"], match["page_end"]
+        found += [
             Citation(
                 quote=quote,
-                index=int(match.group("index")),
-                page=int(page) if page is not None else None,
-                page_end=int(page_end) if page_end is not None else None,
-                span=(match.start(), match.end()),
+                index=index,
+                page=int(page) if page else None,
+                page_end=int(page_end) if page_end else None,
+                span=match.span(),
+                verdict=Verdict.VERIFIED if read else Verdict.UNPARSEABLE_MARKER,
             )
-        )
-    found.sort(key=lambda citation: citation.span[0])
-    return tuple(found)
-
-
-def _unparseable(answer: str, parsed: Sequence[Citation]) -> list[Citation]:
-    """Numeric brackets after a quotation that `extract` did not read, as violations.
-
-    A parsed citation's span contains its bracket (a single one starts at the quotation; a
-    run starts at the first bracket), so a marker inside one is already accounted for. What
-    is left is a citation claim the grammar cannot express — and treating it as prose is the
-    exact failure `Verification.passed`'s docstring warns about.
-    """
-    spans = [citation.span for citation in parsed]
-    found: list[Citation] = []
-    for match in _QUOTED_NUMERIC_BRACKET.finditer(answer):
-        span = match.span("marker")
-        if any(start <= span[0] and span[1] <= end for start, end in spans):
-            continue
-        quote = _quotation(match)
-        if quote is None:  # pragma: no cover — the pattern requires one of the groups
-            continue
-        digits = _FIRST_NUMBER.search(match.group("marker"))
-        found.append(
-            Citation(
-                quote=quote,
-                index=int(digits.group()) if digits is not None else 0,
-                page=None,
-                span=span,
-                verdict=Verdict.UNPARSEABLE_MARKER,
-            )
-        )
+            for index in range(first, (last if read else first) + 1)
+        ]
     return found
+
+
+def extract(answer: str) -> tuple[Citation, ...]:
+    """Every citation in an answer that can be read, in the order the answer makes them."""
+    return tuple(
+        citation
+        for citation in _cited(answer)
+        if citation.verdict is not Verdict.UNPARSEABLE_MARKER
+    )
 
 
 def verify(
@@ -398,9 +408,11 @@ def verify(
     not a verified one, and defaulting the other way would make a race condition into a
     silent hole in the guarantee.
     """
-    parsed = extract(answer)
-    checked: list[Citation] = _unparseable(answer, parsed)
-    for citation in parsed:
+    checked: list[Citation] = []
+    for citation in _cited(answer):
+        if citation.verdict is Verdict.UNPARSEABLE_MARKER:
+            checked.append(citation)
+            continue
         if not 1 <= citation.index <= len(passages):
             checked.append(_failed(citation, Verdict.UNKNOWN_PASSAGE))
             continue
@@ -447,60 +459,52 @@ def _failed(citation: Citation, verdict: Verdict, chunk_id: uuid.UUID | None = N
     )
 
 
-def strip(answer: str, citations: Sequence[Citation]) -> str:
-    """Remove the `[n]` markers of `citations`, keeping the words around them (§10.12).
+def _marker(answer: str, citation: Citation) -> tuple[int, int]:
+    """The brackets of `citation`, without the quotation in front of them."""
+    start, end = citation.span
+    return answer.index("[", start + len(citation.quote) + 1), end
 
-    **The quotation stays and the attribution goes.** The offending citation is what
-    §10.12 strips, not the sentence: the model may well have written something true and
-    attributed it wrongly, and deleting the claim would be Eulen editing an answer rather
-    than correcting a reference.
 
-    Applied right to left, so each removal leaves the offsets of the ones before it intact
-    — the alternative is recomputing every span after every edit, which is the same
-    operation with a place for an off-by-one to hide.
-    """
-    edited = answer
-    # A run's citations share one span, so the span set is deduplicated: removing a marker
-    # twice would find the previous marker and cut into the answer.
-    for start, end in sorted({citation.span for citation in citations}, reverse=True):
-        # A run's span begins at its first bracket, a single citation's at the quotation:
-        # start there when the span does, and find the bracket otherwise.
-        marker = start if edited.startswith("[", start) else edited.rfind("[", start, end)
-        if marker < 0:  # pragma: no cover — every match contains its bracket
-            continue
-        edited = edited[:marker].rstrip() + edited[end:]
-    return edited
+def _numbers(answer: str, kept: Sequence[tuple[int, int]] = ()) -> Iterator[tuple[int, int]]:
+    """Where the passage numbers of `answer` stand, less what `kept` covers of them."""
+    prose, spans = _prose(answer), sorted(kept)
+    pattern = _NUMBERS if prose == answer else _NUMBERS_BESIDE_CODE
+    for match in pattern.finditer(prose):
+        start, end = match.span()
+        before = bisect.bisect_left(spans, (end, 0))
+        start = max(start, spans[before - 1][1]) if before else start
+        if start < end:
+            yield start, end
+
+
+def _without(answer: str, spans: Iterable[tuple[int, int]]) -> str:
+    """`answer` less `spans`, which may overlap, and the spaces in front of each."""
+    left, cursor = "", 0
+    for start, end in sorted(spans):
+        left += answer[cursor:start].rstrip(" \t\u00a0")
+        cursor = max(cursor, end)
+    return left + answer[cursor:]
 
 
 def strip_all(answer: str) -> str:
-    """Remove every citation marker — §10.12's second-violation degradation.
+    """Remove every passage number — §10.12's second-violation degradation.
 
     "A second violation degrades to an explicitly uncited answer rather than shipping a
     fabricated citation." This is the mechanical half of that; the honest half is that no
     `message_citations` row survives as verified, so nothing downstream renders a source
-    for a claim that has none. Bare markers go too (`strip_bare`): every marker means every
-    one.
+    for a claim that has none.
+
+    **The quotation stays and the attribution goes**, whether or not either could be read: the
+    model may well have written something true and attributed it wrongly, and deleting the claim
+    would be Eulen editing an answer rather than correcting a reference.
     """
-    return strip_bare(strip(answer, extract(answer)))
+    quoted = (_marker(answer, citation) for citation in _cited(answer))
+    return _without(answer, [*quoted, *_numbers(answer)])
 
-
-_BARE_MARKER: Final = re.compile(r"(?<![\w\]\)])\[\s*\d+[^\]\n]{0,48}\](?!\()", re.IGNORECASE)
-"""A citation number, whatever follows the first digit: `[2]`, `[2, p. 14]`,
-`[2, pp. 14–15]`, `[2, ch. 3]`. Not straight after a word, a bracket or a parenthesis, so
-`items[2]` and `f(x)[1]` are not markers, and not followed by `(`, so a markdown link whose
-text is a number is not one either.
-
-**The widening is the fail-closed half of the guarantee.** The grammar (`CITATION_PATTERN`)
-reads the forms the product asks for and the ranges above; a number in any other form is a
-citation claim nothing verified, and `strip_bare` must not leave it in the answer just
-because the parser did not recognise it."""
-
-_CODE: Final = re.compile(r"```.*?```|`[^`\n]*`", re.DOTALL)
-"""Fenced and inline code, where a bracketed number is the code's, not a citation."""
 
 REFERENCE_LABEL: Final = re.compile(
     r"^[^\S\r\n]*(?:(?:[-*+]|\d+[.)])[^\S\r\n]+)?"
-    r"(?P<label>\[[ \t]*(?P<index>\d+)[ \t]*\])[^\S\r\n]+(?P<entry>\S[^\r\n]*)",
+    r"(?P<label>\[[ \t]*(?P<index>\d{1,3})[ \t]*\])[^\S\r\n]+(?P<entry>\S[^\r\n]*)",
     re.MULTILINE,
 )
 """A number that starts a line and has an entry after it: `[1] J. A. Smith, "Title," 2020.`
@@ -524,8 +528,8 @@ def _reference_labels(answer: str, passages: Sequence[Passage]) -> list[tuple[in
       (`extract`), which by the time this runs has verified — so a label never names a passage the
       answer has not quoted, nor one the retrieved material does not hold.
     - **It starts its line**, or its list item (`REFERENCE_LABEL`). A number in a sentence is the
-      bare marker the 2026-10-23 rule removes, whatever it names (`CITATION_PATTERN` keeps a
-      line-leading number from being read as a quotation's marker).
+      bare marker the 2026-10-23 rule removes, whatever it names (`_QUOTED` keeps a line-leading
+      number from being read as a quotation's marker).
     - **The rest of the line names that passage's title** — the title the passage block showed the
       model (`passages.MAX_TITLE_CHARACTERS`), compared as §10.12 compares text but ignoring case,
       because a style's capitalisation rules recase titles. A line that names some other source,
@@ -559,22 +563,14 @@ def strip_bare(answer: str, passages: Sequence[Passage] = ()) -> str:
     `CITATION_INSTRUCTION` now asks for none (founder decision, 2026-10-23); this is what makes
     that true of what a student receives.
 
-    Markers that belong to a quoted citation (`extract`) and anything inside code are left as
-    they are, and so is a reference-list label that `_reference_labels` proves against
-    `passages`, the material the answer was verified against. Called on an answer whose every
-    quotation verified — a failed one is stripped first, or the answer released uncited
-    (`strip_all`, which passes no passages, so no label survives it). The spaces before a
-    removed marker go with it, a line break does not.
+    A quoted citation (`extract`) keeps its marker, and a number in its quotation is the
+    source's own. A reference-list label that `_reference_labels` proves against `passages`, the
+    material the answer was verified against, stays too. Called on an answer whose every
+    quotation verified; any other is released uncited (`strip_all`). What joins a removed
+    number to the one before it goes with it, and so do the spaces in front; a line break stays.
     """
     kept = [citation.span for citation in extract(answer)]
-    kept += _reference_labels(answer, passages)
-    kept += [(match.start(), match.end()) for match in _CODE.finditer(answer)]
-    edited = answer
-    for match in reversed(list(_BARE_MARKER.finditer(answer))):
-        if any(start <= match.start() < end for start, end in kept):
-            continue
-        edited = edited[: match.start()].rstrip(" \t") + edited[match.end() :]
-    return edited
+    return _without(answer, _numbers(answer, [*kept, *_reference_labels(answer, passages)]))
 
 
 @dataclass(frozen=True, slots=True)
@@ -590,35 +586,19 @@ class Marker:
     """What `extract` read from this marker: one citation, or one per number of a run, in the
     run's own order."""
 
-    in_code: bool
-    """Whether the bracket sits inside fenced or inline code (`_CODE`), where `strip_bare` leaves
-    a bracketed number alone because it is the code's. `extract` still reads it, so it may have
-    a stored row; a client shows it as code rather than as a source."""
-
 
 def markers(answer: str) -> tuple[Marker, ...]:
     """Every citation marker in `answer`, in order, each with the citations it carries.
 
-    One `extract` pass, grouped by span: a run's citations share one span, and a single
-    citation's span runs from its quotation to its bracket. So the citations of the markers,
-    taken in order, are `extract(answer)` exactly, which is the order the writers number their
-    rows in (`MessageCitation.ordinal`). The bracket is found the way `strip` finds it: a run's
-    span starts at its first bracket, and a single citation's bracket is the last `[` in its
-    span, since nothing after that `[` may hold another.
+    One `extract` pass, grouped by the span a run's citations share. So the citations of the
+    markers, taken in order, are `extract(answer)` exactly, which is the order the writers
+    number their rows in (`MessageCitation.ordinal`).
     """
-    code = [match.span() for match in _CODE.finditer(answer)]
     found: list[Marker] = []
-    for span, grouped in itertools.groupby(extract(answer), key=lambda citation: citation.span):
-        start, end = span
-        bracket = start if answer.startswith("[", start) else answer.rfind("[", start, end)
-        found.append(
-            Marker(
-                start=bracket,
-                end=end,
-                citations=tuple(grouped),
-                in_code=any(first <= bracket < last for first, last in code),
-            )
-        )
+    for _, grouped in itertools.groupby(extract(answer), key=lambda citation: citation.span):
+        cited = tuple(grouped)
+        start, end = _marker(answer, cited[0])
+        found.append(Marker(start=start, end=end, citations=cited))
     return tuple(found)
 
 
@@ -754,7 +734,6 @@ def log_outcome(verification: Verification, *, attempt: int) -> None:
 
 
 __all__ = [
-    "CITATION_PATTERN",
     "CLOSEST_FLOOR",
     "CORRECTIVE_INSTRUCTION",
     "QUOTATION_MARKS",
@@ -769,7 +748,6 @@ __all__ = [
     "extract",
     "log_outcome",
     "markers",
-    "strip",
     "strip_all",
     "strip_bare",
     "verify",

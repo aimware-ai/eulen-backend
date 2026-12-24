@@ -50,6 +50,7 @@ from sqlalchemy import delete, select
 
 from eulen.accounts import errors
 from eulen.accounts.dependencies import PrincipalDep, enforce_workload_limit
+from eulen.accounts.ledger import lock_account
 from eulen.data.objects import StoragePrefix, named_key
 from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.security.secretbox import SecretBoxError
@@ -74,6 +75,10 @@ _COMPLETION_TTL = timedelta(minutes=10)
 """How long a finished vendor grant waits for the app to claim it (`complete_connection`)."""
 
 _COMPLETION_PATTERN = r"^[A-Za-z0-9_-]{20,128}$"
+
+_FILE_LIFETIME = timedelta(days=1)
+"""How long an uploaded file is kept (`tmp/`, §4.3). An import still `pending` past it was lost
+with the worker that ran it, and nothing can finish it."""
 
 
 class ConnectResult(StrEnum):
@@ -151,11 +156,16 @@ class FileImportView(BaseModel):
 
 
 def _file_import_view(row: ReferenceFileImport) -> FileImportView:
+    lost = (
+        row.status is ReferenceFileImportStatus.PENDING
+        and row.created_at < datetime.now(UTC) - _FILE_LIFETIME
+    )
+    reason = ReferenceFileImportReason.IMPORT_FAILED if lost else row.reason
     return FileImportView(
         id=row.id,
         filename=row.filename,
-        status=row.status,
-        reason=ReferenceFileImportReason(row.reason) if row.reason is not None else None,
+        status=ReferenceFileImportStatus.FAILED if lost else row.status,
+        reason=ReferenceFileImportReason(reason) if reason is not None else None,
         imported=row.imported,
         skipped=row.skipped,
         created_at=row.created_at,
@@ -250,14 +260,17 @@ async def disconnect_reference_manager(
         tokens = await connections.remove(session, runtime.secrets, principal.user_id, vendor)
     if tokens is None:
         raise errors.not_found()
+    return DisconnectResponse(revoked=await _revoke(runtime, vendor, tokens))
+
+
+async def _revoke(
+    runtime: WorkspaceRuntime, vendor: ReferenceManagerVendor, tokens: connections.Tokens
+) -> bool:
+    """Ask the vendor to end a grant, over the process's shared client (§21.4)."""
     application = connections.VendorApplication(
         zotero_client_id=runtime.zotero_client_id, zotero_client_secret=runtime.zotero_client_secret
     )
-    # The process's shared client, as every other vendor call in this module uses (§21.4). A
-    # fresh client here was one connection lifecycle per disconnect, and put the revocation
-    # outside the transport the rest of the deployment's outbound calls are configured with.
-    revoked = await connections.revoke(runtime.http, vendor, tokens, application)
-    return DisconnectResponse(revoked=revoked)
+    return await connections.revoke(runtime.http, vendor, tokens, application)
 
 
 # ------------------------------------------------------------------ the pending flow ---
@@ -620,7 +633,7 @@ async def complete_connection(
     Only the student who called `/connect` may claim it, and only once: a handle that is unknown,
     already claimed, expired, for another vendor or someone else's is `not_found`, and the grant
     it held is discarded — for Zotero, revoked at Zotero (this module's docstring). On success the
-    connection is saved and its first import dispatched, exactly as the callback used to."""
+    connection is saved, the Zotero key it replaces revoked, and its first import dispatched."""
     runtime = runtime_of(request)
     if vendor is ReferenceManagerVendor.ENDNOTE or runtime.secrets is None:
         raise errors.not_found()
@@ -643,23 +656,29 @@ async def complete_connection(
             "A reference-manager grant was claimed by an account that did not start it",
             extra={"vendor": grant.vendor.value},
         )
-        application = connections.VendorApplication(
-            zotero_client_id=runtime.zotero_client_id,
-            zotero_client_secret=runtime.zotero_client_secret,
-        )
-        await connections.revoke(runtime.http, grant.vendor, tokens, application)
+        await _revoke(runtime, grant.vendor, tokens)
         raise errors.not_found()
 
+    replaced: connections.Tokens | None = None
     async with runtime.database.session() as session:
-        await connections.save(
-            session,
-            runtime.secrets,
-            user_id=principal.user_id,
-            vendor=vendor,
-            tokens=tokens,
-            external_account_id=grant.external_account_id,
-            expires_at=datetime.fromisoformat(grant.expires_at) if grant.expires_at else None,
-        )
+        # A deletion takes the same lock and ends the connections it finds, so one saved after it
+        # would be a grant that nothing ends.
+        still_open = await lock_account(session, principal.user_id)
+        if still_open:
+            replaced = await connections.save(
+                session,
+                runtime.secrets,
+                user_id=principal.user_id,
+                vendor=vendor,
+                tokens=tokens,
+                external_account_id=grant.external_account_id,
+                expires_at=datetime.fromisoformat(grant.expires_at) if grant.expires_at else None,
+            )
+    if not still_open:
+        await _revoke(runtime, vendor, tokens)
+        raise errors.account_deleted()
+    if replaced is not None and replaced.access_token_secret != tokens.access_token_secret:
+        await _revoke(runtime, vendor, replaced)
     is_zotero = vendor is ReferenceManagerVendor.ZOTERO
     job = import_zotero.__name__ if is_zotero else import_mendeley.__name__
     await _dispatch_import(request, job, str(principal.user_id))

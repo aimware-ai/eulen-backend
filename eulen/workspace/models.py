@@ -270,7 +270,7 @@ class LibraryItem(Base, UserScopedMixin):
     )
     """When `ingest_status` last changed.
 
-    What the stalled-ingestion sweeper reads (`knowledge/ingestion/sweep.py`): a row that has
+    What the stalled-ingestion sweeper reads (`knowledge/jobs.py`): a row that has
     sat `pending` or `processing` for longer than any job can legitimately run is a row whose
     worker died, whose job was lost or whose time limit expired, and it needs a terminal state
     rather than a spinner. Written wherever the status is, by the ingestion store."""
@@ -391,9 +391,10 @@ class ReferenceImportRecord(Base, UserScopedMixin):
     Eulen's dedup key — §16.1 specifies DOI then normalised title+year, not a vendor id,
     because the same paper synced from two vendors must still dedupe to one entry.
 
-    One narrow exception: a Zotero or Mendeley item with neither a title nor a DOI has nothing
-    else to be recognised by, and its id, which is unique per item in the student's library, is
-    how a second sync knows it already holds it (`reference_manager.service._same_record`)."""
+    One narrow exception: where neither finds a Zotero or Mendeley item, because it has no title
+    and no DOI or the student has corrected them since, its id, which is unique per item in the
+    student's library, is how a second sync knows it already holds it
+    (`reference_manager.service._same_record`)."""
 
     doi: Mapped[str | None] = mapped_column(default=None)
     normalised_title: Mapped[str] = mapped_column(nullable=False)
@@ -439,7 +440,8 @@ class ReferenceImportRecord(Base, UserScopedMixin):
     """The imported record in full, as its source gave it. The normalised columns above are
     what dedup, search and BibTeX/RIS export read; export reads this only for a thesis's
     degree, which no column holds (`bibliography._thesis_degree`), and a file import's
-    record with nothing else to dedup by is recognised by it (`service._same_record`)."""
+    record that neither its DOI nor its title and year finds, because it has none or the student
+    has corrected them, is recognised by it (`service._same_record`)."""
 
 
 class ReferenceManagerConnection(Base, UserScopedMixin):
@@ -467,9 +469,9 @@ class ReferenceManagerConnection(Base, UserScopedMixin):
     else may select these three columns and use the value."""
 
     access_token_secret: Mapped[str | None] = mapped_column(default=None)
-    """Zotero's OAuth1 token secret, paired with `access_token` (§32.53). OAuth1 tokens
-    are issued in pairs and Zotero's do not expire, so this is null for Mendeley's plain
-    OAuth2 `access_token`, which carries a `refresh_token` instead. Stored encrypted."""
+    """Zotero's API key, which it returns as the token and its secret alike and every read
+    presents (§32.53). It does not expire. Null for Mendeley, whose `access_token` carries a
+    `refresh_token` instead. Stored encrypted."""
 
     refresh_token: Mapped[str | None] = mapped_column(default=None)
     """Mendeley's refresh token. Stored encrypted; replaced whenever Mendeley rotates it."""
@@ -699,15 +701,14 @@ class DocumentCitation(Base):
     chunk_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     """References `corpus_chunks` by name rather than by import, exactly as
     `message_citations.chunk_id` does — the direction of the dependency stays the one §1
-    draws. `ON DELETE SET NULL` (migration 0029), so a source a student deletes purges its
-    chunks and this row keeps the quoted words with only its pointer cleared
-    (`knowledge/lifecycle.purge`) — the guarantee `message_citations` gives a released
-    answer, made declarative here. Also null for a citation whose verification never
-    resolved a chunk."""
+    draws. `ON DELETE SET NULL` (migration 0029), so when a source is erased
+    (`knowledge/lifecycle.purge`) this row keeps the quoted words with only its pointer
+    cleared, where an answer's citation goes with its source. Also null for a citation whose
+    verification never resolved a chunk."""
 
     source_chunk_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     """The chunk the citation named **as written**, which outlives the pointer above
-    (migration 0032). A deleted source nulls `chunk_id` through the foreign key; this keeps the
+    (migration 0032). An erased source nulls `chunk_id` through the foreign key; this keeps the
     identity the snapshot belongs to, so the export can tell "the source is gone" from "there
     never was one"."""
     source_document_id: Mapped[uuid.UUID | None] = mapped_column(default=None)

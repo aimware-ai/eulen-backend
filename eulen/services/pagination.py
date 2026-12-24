@@ -76,7 +76,8 @@ class Cursor:
         """The cursor `value` encodes, or `None` where this module did not produce it.
 
         Strict on every part: a timestamp with no offset would be compared in whatever zone
-        the database session happens to use, so it is refused rather than guessed at.
+        the database session happens to use, so it is refused rather than guessed at, and one
+        with no UTC form is no instant a row could hold.
         """
         try:
             padded = value + "=" * (-len(value) % 4)
@@ -87,8 +88,8 @@ class Cursor:
             at = datetime.fromisoformat(instant)
             if at.tzinfo is None:
                 return None
-            return Cursor(at=at, id=uuid.UUID(identifier))
-        except (binascii.Error, UnicodeError, ValueError):
+            return Cursor(at=at.astimezone(UTC), id=uuid.UUID(identifier))
+        except (binascii.Error, UnicodeError, ValueError, OverflowError):
             return None
 
 
@@ -120,7 +121,7 @@ class SequenceCursor:
             if not raw.startswith(_SEQUENCE_PREFIX):
                 return None
             number, separator, identifier = raw[len(_SEQUENCE_PREFIX) :].partition("|")
-            if not separator or not number.isdigit():
+            if not separator or not number.isdigit() or int(number) > _SEQUENCE_MAX:
                 return None
             return SequenceCursor(sequence=int(number), id=uuid.UUID(identifier))
         except (binascii.Error, UnicodeError, ValueError):
@@ -128,6 +129,9 @@ class SequenceCursor:
 
 
 _SEQUENCE_PREFIX: Final = "seq:"
+
+_SEQUENCE_MAX: Final = 2**31 - 1
+"""The most a counter's `integer` column holds. The driver refuses to send it a larger one."""
 
 
 def parse_sequence(value: str | None) -> SequenceCursor | None:

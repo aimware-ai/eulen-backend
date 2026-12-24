@@ -4,6 +4,7 @@ direction, asserted against the produced file's own markup rather than assumed.
 
 from __future__ import annotations
 
+import csv
 import io
 import uuid
 import zipfile
@@ -32,6 +33,8 @@ from eulen.workspace.export.xlsx_export import (
     render_sheet_xlsx,
 )
 from eulen.workspace.writer_content import (
+    BibliographyBlock,
+    BibliographyEntry,
     Citation,
     DiagramBlock,
     DocContent,
@@ -93,6 +96,7 @@ def test_docx_export_sets_bidi_on_arabic_paragraphs_and_not_on_english_ones() ->
     english_paragraph_xml = by_text[ENGLISH_PARAGRAPH]._p.xml
 
     assert _bidi_present(arabic_heading_xml)
+    assert "w:rtl" in arabic_heading_xml
     assert _bidi_present(arabic_paragraph_xml)
     assert not _bidi_present(english_paragraph_xml)
 
@@ -130,7 +134,7 @@ def test_docx_directs_a_latin_span_inside_an_arabic_paragraph_from_its_own_text(
     arabic, latin = paragraph.runs
 
     assert _bidi_present(paragraph._p.xml)
-    assert "w:jc" in paragraph._p.xml and 'w:val="right"' in paragraph._p.xml
+    assert "w:jc" not in paragraph._p.xml, "`right` is the left margin of such a paragraph"
     assert '<w:rtl w:val="1"/>' in arabic._r.xml
     assert '<w:rtl w:val="1"/>' not in latin._r.xml
 
@@ -281,10 +285,9 @@ def test_an_arabic_students_export_heads_its_sources_in_arabic() -> None:
 
     reopened = DocxDocument(io.BytesIO(data))
     by_text = {paragraph.text: paragraph for paragraph in reopened.paragraphs}
-    assert "المراجع" in by_text
-    assert _bidi_present(by_text["المراجع"]._p.xml)
-    assert "[1] علم الأحياء, ص. 12" in by_text
-    assert _bidi_present(by_text[ARABIC_HEADING]._p.xml)
+    for text in (ARABIC_HEADING, "المراجع", "[1] علم الأحياء, ص. 12"):
+        assert _bidi_present(by_text[text]._p.xml)
+        assert "w:rtl" in by_text[text]._p.xml
 
 
 def test_citations_in_a_list_are_numbered_like_any_other() -> None:
@@ -431,13 +434,30 @@ def test_xlsx_export_sets_right_to_left_only_on_arabic_sheets() -> None:
     assert workbook["Arabic"]["A1"].value == "المجموع"
 
 
-def test_xlsx_export_writes_formulas_with_a_leading_equals_sign() -> None:
-    content = SheetContent(
-        sheets=(SheetTab(name="Sheet1", cells={"A1": SheetCell(formula="SUM(B1:B2)")}),)
-    )
-    data = render_sheet_xlsx(content)
-    workbook = load_workbook(io.BytesIO(data))
-    assert workbook["Sheet1"]["A1"].value == "=SUM(B1:B2)"
+@pytest.mark.parametrize(
+    ("formula", "kept"),
+    [
+        ("SUM(B1:B2)", "=SUM(B1:B2)"),
+        ("STDEV.S(B1:B2)", "=_xlfn.STDEV.S(B1:B2)"),
+        (
+            "IF(B1>2,ifs (B1>1,2),T.INV.2T(B1,2))",
+            "=IF(B1>2,_xlfn.IFS(B1>1,2),_xlfn.T.INV.2T(B1,2))",
+        ),
+        ("SUM(FILTER(B1:B9,C1:C9>1))", "=SUM(_xlfn._xlws.FILTER(B1:B9,C1:C9>1))"),
+        ("_xlfn.CONCAT(B1:B2)", "=_xlfn.CONCAT(B1:B2)"),
+        ("\"IFS(\"&'IFS (old)'!B1", "=\"IFS(\"&'IFS (old)'!B1"),
+        ("AVERGE(B1:B2)", "=AVERGE(B1:B2)"),
+    ],
+)
+def test_a_formula_is_written_as_a_workbook_stores_it(formula: str, kept: str) -> None:
+    """A function newer than the file format opens as `#NAME?` unless it carries Excel's prefix.
+    Quoted text, a tab's name and a name Excel does not know are written as they are, and a CSV,
+    which holds the formula's text, never shows the prefix."""
+    content = SheetContent(sheets=(SheetTab(name="S", cells={"A1": SheetCell(formula=formula)}),))
+
+    assert load_workbook(io.BytesIO(render_sheet_xlsx(content)))["S"]["A1"].value == kept
+    text = render_sheet_csv(content).decode("utf-8-sig")
+    assert next(csv.reader([text])) == [f"'={formula}"]
 
 
 def test_sheet_csv_export_orders_rows_and_columns() -> None:
@@ -706,6 +726,27 @@ def test_docx_export_names_eulen_and_not_its_library() -> None:
     assert properties.created is not None and properties.created.year > 2013
 
 
+def test_a_long_title_is_whole_on_the_page_and_cut_in_the_file_properties() -> None:
+    """A report's title is its question, which may be longer than a core property holds."""
+    title = "س" * 256
+
+    document = DocxDocument(
+        io.BytesIO(
+            render_doc_docx(
+                DocContent(blocks=()),
+                title=title,
+                language=Language.AR,
+                sources={},
+                diagrams={},
+                formulas={},
+            )
+        )
+    )
+
+    assert document.paragraphs[0].text == title
+    assert document.core_properties.title == title[:255]
+
+
 def test_pptx_export_names_eulen_and_not_its_library() -> None:
     data = render_slides_pptx(
         SlidesContent(slides=(Slide(title="Overview"),)), language=Language.EN, diagrams={}
@@ -803,12 +844,13 @@ def _number_id(paragraph: Any) -> str | None:
 
 
 def test_two_numbered_lists_count_independently() -> None:
-    """Every "List Number" paragraph shared the one numbering instance its style named, so a
-    second list continued the first's sequence (§16.4)."""
+    """Every "List Number" paragraph shares the one numbering instance its style names, and a new
+    instance over the same definition counts on unless it says where it begins (§16.4)."""
     content = DocContent(
         blocks=(
             ListBlock(type="numbered_list", items=((Run(text="first"),), (Run(text="second"),))),
             ParagraphBlock(runs=(Run(text="A break."),)),
+            ListBlock(type="numbered_list", items=((Run(text="again"),),)),
             ListBlock(type="numbered_list", items=((Run(text="third"),),), start=3),
         )
     )
@@ -822,19 +864,17 @@ def test_two_numbered_lists_count_independently() -> None:
     )
     by_text = {paragraph.text: paragraph for paragraph in reopened.paragraphs}
 
-    first, second, third = (_number_id(by_text[text]) for text in ("first", "second", "third"))
-    assert first is not None
-    assert first == second, "one list is one numbering instance"
-    assert third is not None and third != first, "the second list is its own instance"
+    first, second = (_number_id(by_text[text]) for text in ("first", "second"))
+    assert first is not None and first == second, "one list is one numbering instance"
 
-    numbering = reopened.part.numbering_part.element
-    instance = next(
-        number for number in numbering.findall(qn("w:num")) if number.get(qn("w:numId")) == third
-    )
-    override = instance.find(f"{qn('w:lvlOverride')}/{qn('w:startOverride')}")
-    assert override is not None and override.get(qn("w:val")) == "3", (
-        "a list the model wrote from 3 begins at 3"
-    )
+    begins = {
+        number.get(qn("w:numId")): override.get(qn("w:val"))
+        for number in reopened.part.numbering_part.element.findall(qn("w:num"))
+        for override in number.findall(f"{qn('w:lvlOverride')}/{qn('w:startOverride')}")
+    }
+    lists = [_number_id(by_text[text]) for text in ("first", "again", "third")]
+    assert len(set(lists)) == 3, "each list is its own instance"
+    assert [begins.get(number) for number in lists] == ["1", "1", "3"]
 
 
 # ------------------------------------------------------------- spreadsheet safety ---
@@ -934,12 +974,16 @@ def test_a_link_in_a_report_is_a_link_in_the_docx() -> None:
 
 
 def test_run_properties_are_written_in_the_order_their_schema_declares() -> None:
-    """`w:rPr` and `w:pPr` are sequences: `w:bCs` after `w:rtl`, or `w:bidi` after `w:jc`, is a
+    """`w:rPr` and `w:pPr` are sequences: `w:bCs` after `w:rtl`, or `w:bidi` after `w:ind`, is a
     part out of the order its schema declares, which Word may refuse to open."""
+    entry = "الخطيب، س. (2023). الخلية."
     content = DocContent(
         blocks=(
             ParagraphBlock(runs=(Run(text=ARABIC_PARAGRAPH, bold=True, italic=True),)),
             ListBlock(type="numbered_list", items=((Run(text=ARABIC_HEADING),),)),
+            BibliographyBlock(
+                entries=(BibliographyEntry(reference=uuid.uuid4(), runs=(Run(text=entry),)),)
+            ),
         )
     )
 
@@ -951,14 +995,14 @@ def test_run_properties_are_written_in_the_order_their_schema_declares() -> None
         )
     )
     by_text = {paragraph.text: paragraph for paragraph in reopened.paragraphs}
-    run_properties = by_text[ARABIC_PARAGRAPH].runs[0]._r.rPr
-    paragraph_properties = by_text[ARABIC_HEADING]._p.pPr
 
     def _tags(properties: Any) -> list[str]:
         return [child.tag.split("}")[1] for child in properties]
 
+    run_properties = by_text[ARABIC_PARAGRAPH].runs[0]._r.rPr
     assert _tags(run_properties) == ["b", "bCs", "i", "iCs", "rtl"]
-    assert _tags(paragraph_properties)[-3:] == ["numPr", "bidi", "jc"]
+    assert _tags(by_text[ARABIC_HEADING]._p.pPr) == ["pStyle", "numPr", "bidi"]
+    assert _tags(by_text[entry]._p.pPr) == ["bidi", "ind"]
 
 
 # ------------------------------------------------------- a multiline bullet in PPTX ---

@@ -13,6 +13,7 @@ holds one, which is why the same fixture is also asserted to *pass* on the true 
 
 from __future__ import annotations
 
+import time
 import uuid
 
 import pytest
@@ -199,7 +200,25 @@ def test_a_run_verifies_when_every_source_holds_the_quote() -> None:
     assert citations.strip_bare(answer, [passage(), other]) == answer
 
 
-@pytest.mark.parametrize("marker", ["[1, ch. 3]", "[1, p. 41, 42]", "[1, § 3]"])
+@pytest.mark.parametrize(
+    "marker",
+    [
+        "[1, ch. 3]",
+        "[1, p. 41, 42]",
+        "[1, § 3]",
+        "[1, see the discussion of mitochondrial membranes in chapter 3]",
+        "[1, 2]",
+        "[1، 2]",
+        "[1; 2]",
+        "[1–3]",
+        "[1 and 2]",
+        "[1 و2]",
+        "[1 (p. 41)]",
+        "[1]–[200]",
+        "[3]–[1]",
+        "[1, p. 41414141414]",
+    ],
+)
 def test_a_numeric_marker_the_grammar_cannot_read_is_refused(marker: str) -> None:
     """A citation claim nothing can parse is a violation, never prose: otherwise
     `Verification.passed` is true precisely because the answer was not understood."""
@@ -212,8 +231,52 @@ def test_a_numeric_marker_the_grammar_cannot_read_is_refused(marker: str) -> Non
     assert citations.strip_all(answer) == 'The text says "is generally followed by".'
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        'The review says "[12] showed that it divides" and moves on.',
+        'It is debated ("[12] showed that it divides").',
+        'Another view—"[12] showed that it divides"—is older.',
+    ],
+)
+def test_a_quotation_that_opens_with_the_sources_own_number_is_not_a_claim(answer: str) -> None:
+    """The mark in front of that number opens the quotation; only one that closes a quotation
+    has a citation after it."""
+    assert citations.verify(answer, [passage()], chunks()).passed
+
+
 def test_an_editorial_bracket_after_a_quotation_is_not_a_citation_claim() -> None:
     assert citations.verify('It "matters" [sic].', [passage()], chunks()).passed
+
+
+@pytest.mark.parametrize(
+    ("answer", "body"),
+    [
+        ('It says "cells divide "every day" in two nuclei" [1].', BODY),
+        ('It says "all cells are "immortal"." [1]', BODY),
+        ('يقول النص "تنقسم "كل خلية" إلى مجموعتين" [1].', ARABIC_BODY),
+        ('It says "cells(see "mitosis")" [1].', BODY),
+    ],
+)
+def test_a_quotation_holding_a_quotation_is_checked_whole(answer: str, body: str) -> None:
+    """Read from its last pair of marks, each is a few words, or a full stop, the passage does
+    hold, and the invented words in front of them pass as quoted."""
+    verification = citations.verify(answer, [passage()], chunks(body=body))
+
+    assert not verification.passed
+    assert "[1]" not in citations.strip_all(answer)
+
+
+def test_a_true_quotation_holding_a_quotation_verifies() -> None:
+    body = 'It is the "fight or flight" response, a "stress" reaction.'
+    answer = 'The body has "the "fight or flight" response, a "stress" reaction" [1].'
+
+    verification = citations.verify(answer, [passage()], chunks(body=body))
+
+    assert verification.passed
+    cited = verification.citations[0]
+    assert body[cited.char_start : cited.char_end] == cited.quote
+    assert citations.strip_bare(answer, [passage()]) == answer
 
 
 def test_a_paraphrase_presented_as_a_quotation_is_refused() -> None:
@@ -309,8 +372,7 @@ def test_an_empty_quotation_never_verifies() -> None:
 
 
 def test_a_quotation_blank_once_compared_never_verifies() -> None:
-    """Spaces, or marks that render as nothing, compare as `""`: the same hole by another way in,
-    and the parser does extract them as citations."""
+    """Spaces, or marks that render as nothing, compare as `""`: the same hole by another way in."""
     for blank in ("   ", "\u200b\u200f"):
         assert text_tools.contains(BODY, blank) == -1
         assert not citations.verify(f'"{blank}" [1]', [passage()], chunks()).passed
@@ -326,18 +388,78 @@ def test_stripping_removes_the_marker_and_keeps_the_words() -> None:
     claim would be Eulen editing an answer rather than correcting a reference.
     """
     answer = 'It says "a fabricated span" [1] and continues.'
-    stripped = citations.strip(answer, citations.extract(answer))
 
-    assert '"a fabricated span"' in stripped
-    assert "[1]" not in stripped
+    assert citations.strip_all(answer) == 'It says "a fabricated span" and continues.'
 
 
 def test_stripping_several_citations_leaves_the_earlier_ones_intact() -> None:
-    """Applied right to left, so each removal leaves the offsets before it valid."""
     answer = 'First "one" [1], then "two" [2], then "three" [3].'
 
-    assert "[" not in citations.strip_all(answer)
-    assert '"one"' in citations.strip_all(answer)
+    assert citations.strip_all(answer) == 'First "one", then "two", then "three".'
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        # Mathematics and statistics.
+        "Let f be continuous on [0, 1]. Then f attains its maximum on [0, 1].",
+        'The "unit interval" [0, 1] is closed, and so is [1, 3].',
+        "الفترة [0، 1] مغلقة، وكذلك [2، 5].",
+        "A hazard ratio of 0.72 [0.61, 0.85], or 2.3 (95% CI [1.4, 3.2], p < .05).",
+        "| A | 2.1 [1.4, 3.2] |",
+        "كانت النسبة 0.72 [95% CI 0.61–0.85].",
+        "Sort the list [3, 1, 2] to get [1, 2, 3].",
+        r"Take \(x[1] + x[2]\), then $$\int_{[0, 1]} f\,dx$$ and \[ a \\[4pt] [1] \].",
+        # Years, counts and labels.
+        'The Act of [2019] followed Paris [1889]; "To be, or not to be" [3:1] is a scene.',
+        '"Explain osmosis" [2 marks]',
+        "«عرّف الخاصية الأسموزية» [4 درجات].",
+        "[18F]FDG, [4Fe-4S] clusters and [6]-gingerol.",
+        "Read [2](https://example.org/a) for more.",
+        # Code, closed or cut short.
+        "Take `items[2]`, then data[0], f(x)[3] and items[2].",
+        'Print `f"{a}" [1]` here.',
+        "> ~~~\n> x = [1]\n> ~~~\nThen rest.",
+        '1. Run:\n    ```python\n    print("Python"[1], "a" [2])\n\n    return [1]',
+    ],
+)
+def test_a_bracket_that_names_no_passage_is_the_answers_own(answer: str) -> None:
+    """An interval, a measurement or a line of code is not checked, and is never taken out."""
+    assert citations.extract(answer) == ()
+    assert citations.verify(answer, [passage()], chunks()).passed
+    assert citations.strip_bare(answer, [passage()]) == answer
+    assert citations.strip_all(answer) == answer
+
+
+def test_code_and_formulas_beside_a_citation_are_left_alone() -> None:
+    code = (
+        '```python\nprint("Python"[0], "Python"[1:2])\nx = f"{a}" [1]\n'
+        're.sub("a", "[0-9]+", s)\nre.split("b", "[1, 2]")\n```'
+    )
+    answer = f'Mitosis "is generally followed by" [1] cytokinesis [2], on [0, 1]:\n\n{code}'
+
+    verification = citations.verify(answer, [passage()], chunks())
+
+    assert verification.passed
+    assert len(verification.citations) == 1
+    assert citations.strip_bare(answer, [passage()]) == answer.replace(" [2]", "")
+    assert citations.strip_all(answer) == answer.replace(" [2]", "").replace(" [1] c", " c")
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["\\(", "\\[", "$$ ", '"a ', "“", "«a", "`a ``", "[1, p. 1", '"a" [1, ', '"a" [1]–[64] '],
+)
+def test_a_long_answer_of_unfinished_marks_is_read_in_one_pass(unit: str) -> None:
+    """A model repeats what it is asked to, and an answer is read on the event loop: a walk that
+    starts over at every mark held it for minutes."""
+    answer = unit * (60_000 // len(unit))
+    started = time.thread_time()
+
+    citations.verify(answer, [passage()], chunks())
+    citations.strip_bare(answer, [passage()])
+
+    assert time.thread_time() - started < 10
 
 
 class TestBareMarkers:
@@ -357,9 +479,45 @@ class TestBareMarkers:
             citations.strip_bare(answer) == 'It "divides the nucleus" [1], and the cell then rests.'
         )
 
-    def test_a_page_marker_goes_in_either_language(self) -> None:
-        assert citations.strip_bare("Mitosis [2, p. 14] ends.") == "Mitosis ends."
-        assert citations.strip_bare("الانقسام [1، ص 3] ينتهي.") == "الانقسام ينتهي."
+    @pytest.mark.parametrize(
+        ("answer", "released"),
+        [
+            # A page or another locator.
+            ("Mitosis [2, p. 14] ends.", "Mitosis ends."),
+            ("الانقسام [1، ص 3] ينتهي.", "الانقسام ينتهي."),
+            ("Mitosis [1, ch. 3] ends [2, § 4].", "Mitosis ends."),
+            (
+                "Cells rest [1, see the discussion of membranes in the third chapter].",
+                "Cells rest.",
+            ),
+            # Several side by side, and what joins them.
+            ("The cell divides [2][3].", "The cell divides."),
+            ("Cells rest [1], [3]. They divide [1]–[3].", "Cells rest. They divide."),
+            ("Cells rest [1] and [2, p. 4], and divide.", "Cells rest, and divide."),
+            ("المقطعان [1] و[2] عن الخلية [3]، و[4].", "المقطعان عن الخلية."),
+            ("Both agree (see [6][7]).", "Both agree (see)."),
+            ("Two abstracts ([2] and [3]) agree ([4]).", "Two abstracts agree."),
+            ("يتفق المقطعان ([1] و[2]) على ذلك.", "يتفق المقطعان على ذلك."),
+            ('It "divides the nucleus" [1][3], [4].', 'It "divides the nucleus" [1].'),
+            # Written without the space, which only an answer with code uses for an index.
+            (
+                "Many samples[4] of 1987[2], in mice (n = 9)[3].",
+                "Many samples of 1987, in mice (n = 9).",
+            ),
+            ("تنقسم الخلية[2] ثم تستريح[٣].", "تنقسم الخلية ثم تستريح."),
+            ("تطبع `x[1]` العنصر الثاني[2].", "تطبع `x[1]` العنصر الثاني."),
+        ],
+    )
+    def test_every_form_of_a_number_goes_and_the_words_stay(
+        self, answer: str, released: str
+    ) -> None:
+        assert citations.strip_bare(answer) == released
+
+    def test_a_number_inside_a_cited_quotation_is_the_sources_own(self) -> None:
+        for marker in ("[1]", "[1]–[2]"):
+            answer = f'Both state "Metformin lowers glucose [12] in most patients" {marker}.'
+
+            assert citations.strip_bare(answer) == answer
 
     def test_an_index_in_code_or_after_a_word_is_not_a_marker(self) -> None:
         answer = "Use `items[2]` here, then data[0]:\n```\nreturn [1]\n```\nand f(x)[3]."
@@ -450,7 +608,7 @@ class TestReferenceLabels:
         )
 
     def test_without_the_material_no_label_survives(self) -> None:
-        """`strip_all` passes none, so an answer released uncited carries no number at all."""
+        """An answer released uncited (`strip_all`) is given none, and carries no number at all."""
         answer = f"{self.QUOTED}\n[1] Introduction to Cell Biology."
 
         assert citations.strip_bare(answer) == f"{self.QUOTED}\n Introduction to Cell Biology."
@@ -690,7 +848,6 @@ def test_markers_are_the_brackets_extract_reads_grouped_by_span() -> None:
         [1],
     ]
     assert [c for marker in found for c in marker.citations] == list(citations.extract(answer))
-    assert not any(marker.in_code for marker in found)
 
 
 def test_a_quotation_holding_a_bracket_keeps_its_marker_at_the_end() -> None:
@@ -701,16 +858,12 @@ def test_a_quotation_holding_a_bracket_keeps_its_marker_at_the_end() -> None:
     assert answer[marker.start : marker.end] == "[1, p. 3]"
 
 
-def test_a_marker_inside_code_is_flagged() -> None:
+def test_a_marker_inside_code_is_not_a_citation() -> None:
     answer = 'Code `"x" [1]`, then\n```\n"y" [2]\n```\nand prose "z" [3].'
 
-    found = citations.markers(answer)
+    (marker,) = citations.markers(answer)
 
-    assert [(answer[m.start : m.end], m.in_code) for m in found] == [
-        ("[1]", True),
-        ("[2]", True),
-        ("[3]", False),
-    ]
+    assert answer[marker.start : marker.end] == "[3]"
 
 
 def test_an_answer_with_no_quoted_marker_has_none() -> None:

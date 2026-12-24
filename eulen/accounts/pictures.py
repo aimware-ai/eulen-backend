@@ -179,6 +179,18 @@ def _has_alpha(image: Image.Image) -> bool:
     )
 
 
+def _upright(image: Image.Image) -> Image.Image:
+    """`image` turned the way its EXIF orientation says, or as stored where its EXIF cannot be read.
+
+    A camera or an editor may write a damaged block, and Pillow raises whatever reading it led to.
+    The pixels are whole all the same."""
+    try:
+        return ImageOps.exif_transpose(image)
+    except Exception:
+        logger.info("A picture's EXIF could not be read; kept as stored")
+        return image
+
+
 def render(data: bytes) -> dict[int, bytes]:
     """Decode `data` and return it re-encoded at each of `PICTURE_SIZES`, keyed by size.
 
@@ -189,7 +201,9 @@ def render(data: bytes) -> dict[int, bytes]:
     try:
         with Image.open(io.BytesIO(data), formats=ACCEPTED_FORMATS) as image:
             width, height = image.size
-            limit = MAX_PICTURE_PIXELS if image.format == "JPEG" else MAX_LOSSLESS_PICTURE_PIXELS
+            # `MPO` is a JPEG with further pictures after the first, as many phones write them.
+            jpeg = image.format in ("JPEG", "MPO")
+            limit = MAX_PICTURE_PIXELS if jpeg else MAX_LOSSLESS_PICTURE_PIXELS
             if width * height > limit:
                 raise PictureRejectedError(
                     PictureRejection.TOO_LARGE, f"{width}x{height} is more pixels than allowed"
@@ -222,7 +236,7 @@ def render(data: bytes) -> dict[int, bytes]:
                 )
                 small = whole.reduce(factor)
                 small.info = dict(image.info)
-            oriented = ImageOps.exif_transpose(small)
+            oriented = _upright(small)
             mode = "RGBA" if _has_alpha(oriented) else "RGB"
             colour = _to_srgb(oriented, mode)
     except PictureRejectedError:
@@ -377,7 +391,9 @@ class PictureOwnerGoneError(RuntimeError):
 async def _locked_user(session: AsyncSession, user_id: uuid.UUID) -> User:
     """The account row, locked for this transaction: two uploads, an upload and a removal, or an
     upload and a provider picture landing at once are applied one after the other."""
-    found = await session.execute(select(User).where(User.id == user_id).with_for_update())
+    found = await session.execute(
+        select(User).where(User.id == user_id).with_for_update(key_share=True)
+    )
     return found.scalar_one()
 
 
@@ -606,7 +622,9 @@ class Moderated:
 
 async def _live_locked_user(session: AsyncSession, user_id: uuid.UUID) -> User:
     found = await session.execute(
-        select(User).where(User.id == user_id, User.deleted_at.is_(None)).with_for_update()
+        select(User)
+        .where(User.id == user_id, User.deleted_at.is_(None))
+        .with_for_update(key_share=True)
     )
     user = found.scalar_one_or_none()
     if user is None:

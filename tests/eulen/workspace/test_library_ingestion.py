@@ -10,7 +10,7 @@ so the two paths are held to one fixture.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from typing import cast
 
 import httpx2
@@ -24,8 +24,9 @@ from eulen.data.objects import StoragePrefix, content_addressed_key, sha256_dige
 from eulen.knowledge.corpus import Embedded
 from eulen.knowledge.ingestion.grobid import GrobidClient
 from eulen.knowledge.ingestion.metering import UploadMetering
-from eulen.knowledge.ingestion.upload import IngestErrorReason
+from eulen.knowledge.ingestion.upload import IngestErrorReason, staged_key
 from eulen.knowledge.models import CorpusChunk, CorpusChunkEmbedding, CorpusDocument
+from eulen.workspace import library
 from eulen.workspace.ingestion import LibraryIngestor
 from eulen.workspace.models import LibraryIngestStatus, LibraryItem, LibraryItemKind
 from tests.eulen.chat.test_ingestion import LINES, PDF, TEXT, FakeStorage, _pipeline
@@ -48,10 +49,9 @@ async def _item(
     *,
     mime: str | None = PDF,
     title: str = "Cell structure.pdf",
-    stored: bool = True,
 ) -> tuple[uuid.UUID, str]:
+    """An upload's row before it is read, and where its owner's copy of the file is sent."""
     digest = sha256_digest(data)
-    key = content_addressed_key(StoragePrefix.ATTACHMENT, digest)
     identifier = uuid.uuid4()
     async with database.session() as session:
         session.add(
@@ -64,11 +64,11 @@ async def _item(
                 mime=mime,
                 bytes=len(data),
                 sha256=digest,
-                storage_key=key if stored else None,
+                storage_key=content_addressed_key(StoragePrefix.ATTACHMENT, digest),
                 ingest_status=LibraryIngestStatus.PENDING,
             )
         )
-    return identifier, key
+    return identifier, staged_key(identifier)
 
 
 def _ingestor(
@@ -121,7 +121,7 @@ async def test_a_type_mismatch_is_refused_on_the_bytes_that_landed(
 async def test_an_item_with_nothing_to_read_is_refused_before_downloading(
     database: Database, owner: uuid.UUID
 ) -> None:
-    identifier, _key = await _item(database, owner, b"text", mime=None, stored=False)
+    identifier, _key = await _item(database, owner, b"text", mime=None)
 
     result = await _ingestor(database, FakeStorage()).run(identifier)
 
@@ -193,7 +193,7 @@ async def test_a_re_run_after_a_failure_replaces_rather_than_appends(
     database: Database, owner: uuid.UUID
 ) -> None:
     document = born_digital_pdf(LINES)
-    identifier, key = await _item(database, owner, document, title="  ")
+    identifier, key = await _item(database, owner, document)
     ingestor = _ingestor(database, FakeStorage({key: document}))
 
     first = await ingestor.run(identifier, language="en")
@@ -205,7 +205,7 @@ async def test_a_re_run_after_a_failure_replaces_rather_than_appends(
 
     async with database.session() as session:
         stored = await session.get(CorpusDocument, identifier)
-        assert stored is not None and stored.title == "Untitled upload"
+        assert stored is not None and stored.title == "Cell structure.pdf"
         chunks = (
             await session.execute(
                 select(CorpusChunk.superseded_at).where(CorpusChunk.document_id == identifier)
@@ -213,6 +213,71 @@ async def test_a_re_run_after_a_failure_replaces_rather_than_appends(
         ).all()
     assert sum(1 for (superseded,) in chunks if superseded is None) == first.chunks
     assert sum(1 for (superseded,) in chunks if superseded is not None) == first.chunks
+
+
+def _while_embedding(act: Callable[[], Awaitable[object]]) -> object:
+    """An embedder during whose call something else happens: reading a file takes minutes."""
+
+    async def embed(texts: Sequence[str]) -> Embedded:
+        await act()
+        return Embedded(vectors=tuple([0.1] * 1024 for _ in texts), calls=())
+
+    return embed
+
+
+async def test_an_item_removed_while_it_is_read_stays_out_of_reach_until_it_is_restored(
+    database: Database, owner: uuid.UUID
+) -> None:
+    """Its text is written, so that restoring the item gives it back whole — but written where a
+    search and an answer cannot reach it, as the text of every removed item is (§16.1)."""
+    document = born_digital_pdf(LINES)
+    identifier, key = await _item(database, owner, document)
+
+    async def remove() -> None:
+        async with database.session() as session:
+            await library.remove_item(session, owner, identifier)
+
+    ingestor = _ingestor(
+        database,
+        FakeStorage({key: document}),
+        embed=_while_embedding(remove),
+        embedding_model="embedder",
+    )
+
+    assert (await ingestor.run(identifier)).status is LibraryIngestStatus.READY
+
+    async with database.session() as session:
+        written = await session.get(CorpusDocument, identifier)
+        assert written is not None and written.deleted_at is not None
+        await library.restore_item(session, owner, identifier)
+        assert written.deleted_at is None
+
+
+async def test_an_item_erased_while_it_is_read_leaves_nothing_behind(
+    database: Database, owner: uuid.UUID
+) -> None:
+    """A takedown that lands in the middle of an ingestion is still a takedown: neither the text
+    nor the file comes back with the ingestion's last write."""
+    document = born_digital_pdf(LINES)
+    identifier, key = await _item(database, owner, document)
+    storage = FakeStorage({key: document})
+
+    async def erase() -> None:
+        async with database.session() as session:
+            released = await library.erase_item(session, owner, identifier)
+        for name in released:
+            await storage.delete(name)
+
+    ingestor = _ingestor(
+        database, storage, embed=_while_embedding(erase), embedding_model="embedder"
+    )
+
+    result = await ingestor.run(identifier)
+
+    assert (result.status, result.error_reason) == (LibraryIngestStatus.FAILED, None)
+    assert storage.objects == {}
+    async with database.session() as session:
+        assert await session.get(CorpusDocument, identifier) is None
 
 
 @pytest.mark.parametrize(

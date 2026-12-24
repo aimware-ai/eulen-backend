@@ -87,7 +87,7 @@ class UnstorableEmbeddingError(ValueError):
     arrive as a pgvector error — "expected 2048 dimensions, not 1024", or an overflow — in
     the middle of a transaction that then rolls back everything written with it. That is the
     failure `docs/evaluations/tessera/EVALUATION.md` problem 4 records: a bad vector aborting
-    `_retain_pages` and taking a document's chunks with it.
+    the write and taking a document's chunks with it.
 
     The provider paths never reach this. `build_embedder` and
     `ingest.build_page_embedder` drop an unstorable vector as the degradation they already
@@ -376,9 +376,36 @@ async def add_chunk(
         )
     )
     if document.owner_user_id is None:
-        await _count_in(session, configuration=configuration, body=body)
+        await _count_in(session, [chunk.id])
     await session.refresh(chunk)
     return chunk
+
+
+async def relex(session: AsyncSession, document: CorpusDocument, *, configuration: str) -> None:
+    """Lex a document's current chunks again under `configuration`, after its declared language
+    was corrected (§10.3.7, §10.5).
+
+    Counted out under the configuration that lexed them and back in under the new one, so the
+    shared statistics end as if the document had been written this way.
+    """
+    chunk_ids = list(
+        await session.scalars(
+            select(CorpusChunk.id).where(
+                CorpusChunk.document_id == document.id, CorpusChunk.superseded_at.is_(None)
+            )
+        )
+    )
+    await retire_chunk_lexemes(session, chunk_ids)
+    await session.execute(
+        update(CorpusChunk)
+        .where(CorpusChunk.id.in_(chunk_ids))
+        .values(
+            search_vector=text_config.to_tsvector(configuration, CorpusChunk.text),
+            search_config=configuration,
+        )
+    )
+    if document.owner_user_id is None:
+        await _count_in(session, chunk_ids)
 
 
 _LEXEME_STATISTICS_LOCK: Final = "corpus-lexeme-statistics"
@@ -418,8 +445,8 @@ async def lock_lexeme_statistics(session: AsyncSession) -> None:
     )
 
 
-async def _count_in(session: AsyncSession, *, configuration: str, body: str) -> None:
-    """One chunk's lexemes, counted into `corpus_lexeme_frequencies` and its total.
+async def _count_in(session: AsyncSession, chunk_ids: Sequence[uuid.UUID]) -> None:
+    """Chunks' lexemes, counted into `corpus_lexeme_frequencies` and their totals.
 
     **Called only for a document that belongs to no one** — a book, a cached page, a paper
     a rung fetched; never a student's upload or imported reference (`owner_user_id` set).
@@ -441,53 +468,55 @@ async def _count_in(session: AsyncSession, *, configuration: str, body: str) -> 
     text-search surface around it already keeps PostgreSQL-specific (`ts_rank_cd`,
     `unnest(tsvector)`, `set_config`).
 
-    One statement per table, and the lexemes come from the same `to_tsvector` call the
-    chunk's own `search_vector` does — one lexer, one dictionary, one stop-word list, so
-    the counts and the vectors can never describe different words (`text.py`).
-
-    The configuration travels as two parameters carrying one value — `:cfg` where a
-    `regconfig` cast is wanted, `:name` where a text value is — because one parameter used
-    in both positions is typed by the cast and then fails every text comparison beside it
-    (`operator does not exist: text = regconfig`, measured).
+    One statement per table, over the `search_vector` and `search_config` the rows hold — so
+    the counts and the vectors can never describe different words, and what
+    `retire_chunk_lexemes` later reads from the same columns is what was counted here.
 
     **Under `lock_lexeme_statistics`**, taken here before either statement, so every writer
     holds it before it holds a statistics row.
     """
     await lock_lexeme_statistics(session)
+    parameters = {"ids": list(chunk_ids)}
     await session.execute(
         sql_text(
             """
             INSERT INTO corpus_lexeme_frequencies (config_name, lexeme, chunk_count)
-            SELECT :name, t.word, 1
-            FROM unnest(to_tsvector(CAST(:cfg AS regconfig), :body)) AS t(word, positions, weights)
+            SELECT c.search_config, t.word, count(*)
+            FROM corpus_chunks AS c
+            JOIN unnest(c.search_vector) AS t(word, positions, weights) ON TRUE
+            WHERE c.id IN :ids
+            GROUP BY c.search_config, t.word
             ON CONFLICT (config_name, lexeme) DO UPDATE
-            SET chunk_count = corpus_lexeme_frequencies.chunk_count + 1
+            SET chunk_count = corpus_lexeme_frequencies.chunk_count + excluded.chunk_count
             """
-        ),
-        {"cfg": configuration, "name": configuration, "body": body},
+        ).bindparams(bindparam("ids", expanding=True)),
+        parameters,
     )
     await session.execute(
         sql_text(
             """
             INSERT INTO corpus_lexeme_totals (config_name, chunk_count)
-            VALUES (:name, 1)
+            SELECT c.search_config, count(*)
+            FROM corpus_chunks AS c
+            WHERE c.id IN :ids
+            GROUP BY c.search_config
             ON CONFLICT (config_name) DO UPDATE
-            SET chunk_count = corpus_lexeme_totals.chunk_count + 1
+            SET chunk_count = corpus_lexeme_totals.chunk_count + excluded.chunk_count
             """
-        ),
-        {"name": configuration},
+        ).bindparams(bindparam("ids", expanding=True)),
+        parameters,
     )
 
 
 async def retire_chunk_lexemes(session: AsyncSession, chunk_ids: Sequence[uuid.UUID]) -> None:
-    """One chunk's lexemes, counted back out — the mirror of `_count_in`.
+    """Chunks' lexemes, counted back out — the mirror of `_count_in`.
 
     **Called exactly once per chunk, at the moment it leaves the current corpus**: a
-    document's first supersession of it, or its purge while still current. The statement
-    selects only rows that are still `superseded_at IS NULL`, which is what makes the
-    contract self-enforcing — a caller that passes a mixed set retires exactly the current
-    half, and a caller that passes the same chunk twice counts it out once, because the
-    second call finds nothing current to retake.
+    document's first supersession of it, or its purge while still current. (`relex` calls it
+    too, and counts the same chunks straight back in.) The statement selects only rows that are
+    still `superseded_at IS NULL`, which is what makes the contract self-enforcing — a caller
+    that passes a mixed set retires exactly the current half, and a caller that passes the same
+    chunk twice counts it out once, because the second call finds nothing current to retake.
 
     `eulen/knowledge/lifecycle.py` calls this **before** it stamps `superseded_at` or
     deletes rows, for the same reason: the counts are about the *current* corpus, and the
@@ -687,15 +716,17 @@ async def coverage(
 
     any_document = bool(await session.scalar(select(base.exists())))
 
-    scoped = base
+    # Either one, as either earns the silo's boost: a book of the student's major is in their
+    # scope whichever university it came from.
+    layers: list[ColumnElement[bool]] = []
     if silo.university_id is not None:
-        scoped = scoped.where(CorpusDocument.university_id == silo.university_id)
+        layers.append(CorpusDocument.university_id == silo.university_id)
     if silo.major_id is not None:
-        scoped = scoped.where(CorpusDocument.major_id == silo.major_id)
+        layers.append(CorpusDocument.major_id == silo.major_id)
     scoped_document = (
-        any_document
-        if not silo.is_specific
-        else bool(await session.scalar(select(scoped.exists())))
+        bool(await session.scalar(select(base.where(or_(*layers)).exists())))
+        if layers
+        else any_document
     )
     return Coverage(any_document=any_document, scoped_document=scoped_document)
 
@@ -728,7 +759,7 @@ class CitableChunk:
     (`retrieval.recover`).
 
     The source's id and title travel with the text because a citation keeps a **snapshot** of
-    them: when the source is later deleted its chunks are purged and the citation's pointer to
+    them: when the source is later erased its chunks are purged and the citation's pointer to
     them goes with it, and what keeps the bibliography honest afterwards is the title captured
     at the moment the citation was verified.
     """

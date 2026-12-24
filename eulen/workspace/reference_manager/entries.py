@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date
 from enum import StrEnum
@@ -47,12 +48,21 @@ _TYPE_ALIASES: Final[dict[str, ItemType]] = {
     "journal": ItemType.ARTICLE,
     "jour": ItemType.ARTICLE,
     "ejour": ItemType.ARTICLE,
+    "electronicarticle": ItemType.ARTICLE,
     "magazinearticle": ItemType.ARTICLE,
+    "mgzn": ItemType.ARTICLE,
     "newspaperarticle": ItemType.ARTICLE,
+    "news": ItemType.ARTICLE,
     "pressarticle": ItemType.ARTICLE,
     "preprint": ItemType.ARTICLE,
     # Book.
     "book": ItemType.BOOK,
+    "ebook": ItemType.BOOK,
+    "electronicbook": ItemType.BOOK,
+    "edbook": ItemType.BOOK,
+    "editedbook": ItemType.BOOK,
+    "collection": ItemType.BOOK,
+    "mvbook": ItemType.BOOK,
     "monograph": ItemType.BOOK,
     "manual": ItemType.BOOK,
     "booklet": ItemType.BOOK,
@@ -62,6 +72,16 @@ _TYPE_ALIASES: Final[dict[str, ItemType]] = {
     "incollection": ItemType.CHAPTER,
     "chap": ItemType.CHAPTER,
     "chapter": ItemType.CHAPTER,
+    "echap": ItemType.CHAPTER,
+    "electronicbooksection": ItemType.CHAPTER,
+    # An entry in a reference work, by the name of the work in RIS and EndNote.
+    "encyc": ItemType.CHAPTER,
+    "encyclopedia": ItemType.CHAPTER,
+    "encyclopediaarticle": ItemType.CHAPTER,
+    "dict": ItemType.CHAPTER,
+    "dictionary": ItemType.CHAPTER,
+    "dictionaryentry": ItemType.CHAPTER,
+    "inreference": ItemType.CHAPTER,
     # A conference paper.
     "conferencepaper": ItemType.CONFERENCE,
     "conferenceproceedings": ItemType.CONFERENCE,
@@ -80,12 +100,17 @@ _TYPE_ALIASES: Final[dict[str, ItemType]] = {
     "report": ItemType.REPORT,
     "techreport": ItemType.REPORT,
     "rprt": ItemType.REPORT,
+    "govdoc": ItemType.REPORT,
+    "governmentdocument": ItemType.REPORT,
+    "workingpaper": ItemType.REPORT,
     # A dataset.
     "dataset": ItemType.DATASET,
     "data": ItemType.DATASET,
     # A web page.
     "webpage": ItemType.WEBPAGE,
     "website": ItemType.WEBPAGE,
+    "web": ItemType.WEBPAGE,
+    "blog": ItemType.WEBPAGE,
     "blogpost": ItemType.WEBPAGE,
     "online": ItemType.WEBPAGE,
     "electronic": ItemType.WEBPAGE,
@@ -123,7 +148,7 @@ def year_from_date(value: str | None) -> int | None:
     if not value:
         return None
     found = _YEAR_PATTERN.search(value)
-    return int(found.group(1)) if found else None
+    return (int(found.group(1)) or None) if found else None
 
 
 _ISO_DATE: Final = re.compile(r"(\d{4})(?:[-/](\d{1,2})(?:[-/](\d{1,2}))?)?(?!\d)")
@@ -134,9 +159,9 @@ def iso_date(value: object) -> str | None:
 
     Any other order is `None`: `5/1/2019` is May in one country and January in another."""
     found = _ISO_DATE.match(stated(value) or "")
-    if found is None:
+    if found is None or not (year := int(found[1])):
         return None
-    written = found[1]
+    written = f"{year:04d}"
     for part, highest in ((found[2], 12), (found[3], 31)):
         if part is None or not 0 < int(part) <= highest:
             break
@@ -166,9 +191,9 @@ class Author:
     given: str = ""
     family: str = ""
     literal: str = ""
-    """The whole name as one string, for a source that does not split given/family —
-    RIS's bare `AU` tag, an organisation as an author. Non-empty exactly when `given`
-    and `family` are both empty."""
+    """The whole name as one string, where it does not come in two parts: an organisation, or a
+    person whose source does not say which part is which. Non-empty exactly when `given` and
+    `family` are both empty."""
 
     def display(self) -> str:
         if self.literal:
@@ -178,20 +203,32 @@ class Author:
     def family_key(self) -> str:
         """The family name in its comparable form, or empty where none can be read.
 
-        Three sources write the same author three ways: Zotero and Mendeley split the name,
-        and a file import keeps it whole as `Kuhn, Thomas S.` or `Thomas S. Kuhn`. Before the
-        first comma (the Arabic one too), or else the last word, is the family name in each —
-        which also holds for an Arabic name, so no list of particles or honorifics is needed and
-        none favours a script.
+        One source gives an author in two parts and another whole, as `Kuhn, Thomas S.` or
+        `Thomas S. Kuhn`. Before the first comma (the Arabic one too), or else the last word, is
+        the family name in each — which also holds for an Arabic name, so no list of particles or
+        honorifics is needed and none favours a script.
         """
         if self.family:
             name = self.family
-        elif _NAME_SEPARATOR.search(self.literal):
-            name = _NAME_SEPARATOR.split(self.literal, maxsplit=1)[0]
+        elif NAME_SEPARATOR.search(self.literal):
+            name = NAME_SEPARATOR.split(self.literal, maxsplit=1)[0]
         else:
             words = self.literal.split()
             name = words[-1] if words else ""
         return normalise_title(name)
+
+
+def stored_names(names: Iterable[Mapping[str, str]]) -> tuple[Author, ...]:
+    """The names a record holds (`ReferenceImportRecord.authors`), without an empty one."""
+    read = (
+        Author(
+            given=name.get("given", ""),
+            family=name.get("family", ""),
+            literal=name.get("literal", ""),
+        )
+        for name in names
+    )
+    return tuple(name for name in read if name.display())
 
 
 @dataclass(frozen=True, slots=True)
@@ -246,7 +283,7 @@ def stated(value: object) -> str | None:
     return text or None
 
 
-_NAME_SEPARATOR = re.compile(r"[,\N{ARABIC COMMA}]")
+NAME_SEPARATOR: Final = re.compile(r"[,\N{ARABIC COMMA}]")
 """What ends a family name in a name written family-first: the comma, and the Arabic comma."""
 
 _PUNCTUATION_PATTERN = re.compile(r"[^\w\s]", re.UNICODE)
@@ -283,6 +320,7 @@ def normalise_doi(doi: str | None) -> str | None:
 
 
 __all__ = [
+    "NAME_SEPARATOR",
     "UNTITLED",
     "Author",
     "ImportedEntry",
@@ -293,6 +331,7 @@ __all__ = [
     "normalise_title",
     "page_range",
     "stated",
+    "stored_names",
     "whole_date",
     "year_from_date",
 ]

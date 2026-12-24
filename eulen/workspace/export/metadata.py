@@ -23,6 +23,10 @@ EXPORT_AUTHOR: Final = "Eulen"
 _APPLICATION: Final = re.compile(rb"<Application>.*?</Application>", re.DOTALL)
 """`docProps/app.xml`'s application element, which every Office writer names itself in."""
 
+_TITLE_PROPERTY: Final = 255
+"""The most characters `python-docx` writes in a core property; it refuses a longer one. The page
+itself carries the whole title."""
+
 
 def _times(properties: Any, now: datetime) -> None:
     """The created/modified pair, snake_cased, as `python-docx` and `python-pptx` name them."""
@@ -33,7 +37,7 @@ def _times(properties: Any, now: datetime) -> None:
 def stamp_docx(document: Any, *, title: str, now: datetime | None = None) -> None:
     """The core properties of a `python-docx` document."""
     properties = document.core_properties
-    properties.title = title
+    properties.title = title[:_TITLE_PROPERTY]
     properties.author = EXPORT_AUTHOR
     properties.last_modified_by = EXPORT_AUTHOR
     properties.comments = ""

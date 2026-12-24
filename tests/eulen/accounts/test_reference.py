@@ -18,6 +18,7 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts.ledger import lock_account
 from eulen.accounts.models import Major, University, User
 from eulen.accounts.reference import (
     MAX_NAME_LENGTH,
@@ -31,6 +32,7 @@ from eulen.data.engine import Database
 from eulen.knowledge.models import CorpusDocument, DocumentKind
 from eulen.knowledge.silos import UNIVERSITY_AND_MAJOR_BOOST, Silo
 from eulen.memory.models import MemoryCategory, MemoryStatus, UserMemory
+from tests.conftest import until_waiting_on_a_lock
 
 JUST_EN = "Jordan University of Science and Technology"
 JUST_AR = "جامعة العلوم والتكنولوجيا الأردنية"
@@ -215,6 +217,41 @@ async def test_folding_moves_every_reference_onto_the_curated_row(session: Async
     )
     assert boost == UNIVERSITY_AND_MAJOR_BOOST
     assert await fold(session) == 0
+
+
+async def test_folding_waits_for_an_account_before_it_touches_the_accounts_facts(
+    database: Database,
+) -> None:
+    """Whoever writes a student's facts holds their account first. A fold that took a fact and
+    then wanted the account would leave each waiting for the other."""
+    async with database.session() as session:
+        resolver = ReferenceResolver(session)
+        typed = await resolver.resolve(University, "JUST")
+        student = await _student(session, typed, await resolver.resolve(Major, "Physics"))
+        fact = UserMemory(
+            user_id=student.id,
+            content="Their physics labs are on Tuesdays",
+            category=MemoryCategory.PREFERENCE,
+            status=MemoryStatus.ACTIVE,
+            university_id=typed.id,
+        )
+        session.add(fact)
+        await _curated(session)
+
+    async def folding() -> int:
+        async with database.session() as session:
+            return await fold(session)
+
+    async with database.session() as learning:
+        assert await lock_account(learning, student.id)
+        folded = asyncio.create_task(folding())
+        await until_waiting_on_a_lock(database)
+        free = await learning.scalar(
+            select(UserMemory.id).where(UserMemory.id == fact.id).with_for_update(skip_locked=True)
+        )
+
+    assert free == fact.id
+    assert await folded == 2
 
 
 async def test_folding_leaves_a_name_two_curated_rows_claim(session: AsyncSession) -> None:

@@ -27,6 +27,9 @@ four are enforced here rather than trusted to the client:
    renewal later bridged, while paused, or on another institution's seat is the student's
    own (`seat_usage`).
 
+**A deleted account is hidden from its institution too** (§4.6). The seat it held stays
+redeemed and counted, with no address, and the usage view and the export have no row for it.
+
 **The export is the usage view as a file, and it is audited.** The same rows and figures,
 the same refusal; each download is recorded in `institution_exports` in the transaction that
 read the rows (`export_usage`).
@@ -77,6 +80,9 @@ router = APIRouter(prefix="/v1/institution", tags=["institution"])
 
 CSV_MEDIA_TYPE: Final = "text/csv; charset=utf-8"
 
+_HOLDER: Final = (User.id == InstitutionSeat.redeemed_by_user_id) & User.deleted_at.is_(None)
+"""How a seat finds the account that holds it: never one that has been deleted."""
+
 
 class SeatResponse(BaseModel):
     """One seat, and who holds it (§19.6's "who holds each seat")."""
@@ -87,7 +93,8 @@ class SeatResponse(BaseModel):
     status: SeatStatus
     holder_user_id: uuid.UUID | None
     holder_email: str | None
-    """The address the identity provider asserted, or null on an unredeemed seat.
+    """The address the identity provider asserted, or null: on an unredeemed seat, and on
+    one whose holder has deleted their account.
 
     Disclosed because §19.6's dashboard shows who holds each seat, and an institution
     reconciling its pool against its own roster needs an identifier it recognises. The
@@ -169,9 +176,10 @@ async def read_seats(request: Request, principal: PrincipalDep) -> SeatsResponse
         rows = (
             await session.execute(
                 select(InstitutionSeat, User.email)
-                .outerjoin(User, User.id == InstitutionSeat.redeemed_by_user_id)
+                .outerjoin(User, _HOLDER)
                 .where(InstitutionSeat.institution_id == institution.id)
-                .order_by(InstitutionSeat.created_at)
+                # By id within one `created_at`: seats minted together share it.
+                .order_by(InstitutionSeat.created_at, InstitutionSeat.id)
             )
         ).all()
 
@@ -366,8 +374,8 @@ first renewal — the same value its seats carried."""
 
 
 async def seat_usage(session: AsyncSession, institution_id: uuid.UUID) -> tuple[SeatUsage, ...]:
-    """Every seat of the institution in use, with the actions and credits **the seat paid
-    for** — in email order, then seat id (§19.6; the founders' decision of 2026-12-12).
+    """Every seat of the institution an account holds, with the actions and credits **the
+    seat paid for** — in email order, then seat id (§19.6; the founders' decision of 2026-12-12).
 
     A seat holder's account has a life around the seat: a plan they paid for themselves before
     redeeming it or bought while on it, the personal-card fallback after its term, a pause,
@@ -533,7 +541,7 @@ async def seat_usage(session: AsyncSession, institution_id: uuid.UUID) -> tuple[
                 func.count(CreditLedgerEntry.id),
                 func.coalesce(func.sum(CreditLedgerEntry.charged_credits), 0),
             )
-            .join(User, User.id == InstitutionSeat.redeemed_by_user_id)
+            .join(User, _HOLDER)
             .outerjoin(covered, covered.c.seat_id == InstitutionSeat.id)
             .outerjoin(
                 CreditLedgerEntry,

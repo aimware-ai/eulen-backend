@@ -13,7 +13,7 @@ shaping and bidi reordering achievable at all (§32.18). `pdf_export.py` emits
 `dir="rtl"`/`direction: rtl` in the generated HTML for Arabic content, which is the
 standard, WeasyPrint-documented mechanism for the same guarantee in that format.
 
-**One rule about the text itself, applied in every format** (`eulen/workspace/xml_text.py`):
+**One rule about the text itself, applied in every format** (`eulen/services/xml_text.py`):
 a document may hold a character no XML writer will accept, and an export that raised for one
 would lose the whole document to a character that renders as nothing. The ASCII formats CSV
 writes are the sole exception, because there is no XML for a character to be illegal in.

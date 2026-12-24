@@ -35,12 +35,21 @@ def test_an_http_date_is_honoured_too() -> None:
 
 @pytest.mark.parametrize(
     "value",
-    [None, "", "   ", "not-a-number", "-30", "0", "Fri, 28 Aug 2020 12:00:00 GMT"],
+    [
+        None,
+        "",
+        "   ",
+        "not-a-number",
+        "-30",
+        "0",
+        "Fri, 28 Aug 2020 12:00:00 GMT",
+        "1766534400000000",  # an epoch in microseconds: past the longest duration there is
+    ],
 )
 def test_an_absent_or_useless_value_yields_nothing(value: str | None) -> None:
-    """A value in the past, a negative delta or an unparseable string means "overloaded,
-    duration unstated" — which the caller answers with the configured penalty rather than by
-    inventing one."""
+    """A value in the past, a negative delta, an unparseable string or a number too large to be
+    a duration means "overloaded, duration unstated" — which the caller answers with the
+    configured penalty rather than by inventing one."""
     assert retry_after_delay(value, now=NOW) is None
 
 

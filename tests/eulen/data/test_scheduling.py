@@ -26,7 +26,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -253,6 +253,7 @@ async def test_completing_a_row_removes_it(database: Database) -> None:
     work_id = await _schedule(database, "due.now", PAST)
 
     async with database.session() as session:
+        await DueWorkRepository(session).claim("dispatcher-a", NOW)
         await DueWorkRepository(session).complete(work_id)
 
     assert await _rows(database) == []
@@ -311,8 +312,10 @@ async def test_release_without_an_error_leaves_the_previous_one_intact(
     record of why (§24.3)."""
     work_id = await _schedule(database, "due.now", PAST)
     async with database.session() as session:
+        await DueWorkRepository(session).claim("dispatcher-a", NOW)
         await DueWorkRepository(session).release(work_id, NOW, error="ConnectionError()")
     async with database.session() as session:
+        await DueWorkRepository(session).claim("dispatcher-a", NOW)
         await DueWorkRepository(session).release(work_id, NOW + timedelta(seconds=5))
 
     (row,) = await _rows(database)
@@ -406,3 +409,29 @@ async def test_a_successor_scheduled_while_its_predecessor_is_claimed_survives_t
         None,
     )
     assert (successor.attempts, successor.last_error) == (0, None)
+
+
+async def test_a_row_written_again_under_its_own_id_survives_the_drop(database: Database) -> None:
+    """A standing task's occurrence is left for later under the id its run has
+    (`eulen.agent.tasks.rearm`), and the job that does so can finish before the dispatcher
+    settles the row it was dispatched from."""
+    occurrence = await _schedule(database, "run_scheduled_task", PAST, reference="task-7")
+    async with database.session() as session:
+        await DueWorkRepository(session).claim("dispatcher-a", NOW)
+    async with database.session() as session:
+        await session.execute(delete(DueWork).where(DueWork.id == occurrence))
+        session.add(
+            DueWork(
+                id=occurrence,
+                kind="run_scheduled_task",
+                reference="task-7:again",
+                next_run_at=FUTURE,
+            )
+        )
+
+    async with database.session() as session:
+        await DueWorkRepository(session).complete(occurrence)
+        await DueWorkRepository(session).release(occurrence, NOW, error="late")
+
+    [row] = await _rows(database)
+    assert (row.id, row.next_run_at, row.attempts, row.last_error) == (occurrence, FUTURE, 0, None)

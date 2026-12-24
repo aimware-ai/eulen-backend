@@ -14,9 +14,10 @@ Four rules govern this module, each from a recorded decision:
    implementations -- Stripe (§19.1), Firecrawl (§32.42), Sentry
    (§32.17) -- the vendor name is the capability's name and is used as such.
 2. **Production refuses to boot without the secrets that must never silently fall
-   back** -- `DATABASE_URL`, `REDIS_URL`, the provider key, the Stripe secrets and the
-   Track A shared secret. `config/production.py` narrows those six fields to required;
-   local and test take documented fallbacks so a fresh checkout runs (§30.3).
+   back** -- `DATABASE_URL`, `REDIS_URL`, the provider key, the Stripe secrets, the
+   Track A shared secret and the OCR service's endpoint and key. `config/production.py`
+   narrows those fields to required; local and test take documented fallbacks so a fresh
+   checkout runs (§30.3).
 3. **A blank value is never treated as an unset one** (§30.3, §32.66). A declared
    variable that is present in the environment but empty or whitespace-only is a
    configuration error naming that variable -- never a silent fall-through to a
@@ -993,7 +994,7 @@ class AppSettings(BaseSettings):
 
     visual_embedding_request_timeout_seconds: float = Field(default=60.0, gt=0.0)
     """How long one page- or query-embedding call may take. Shorter than
-    `inference_request_timeout_seconds` (600s) because this is a single-image embedding
+    `inference_request_timeout_seconds` because this is a single-image embedding
     request, not a long-reasoning chat completion — the two calls have different latency
     profiles and a shared timeout would be tuned for the wrong one either way."""
 
@@ -1020,13 +1021,10 @@ class AppSettings(BaseSettings):
     number protects."""
 
     router_cache_seconds: int = Field(default=300, gt=0)
-    """How long one routing classification is reused, per (thread, normalised turn).
-
-    §10.2: "Results are cached briefly per (thread, normalised turn) so a resend or a
-    regenerate does not re-pay for classification." Brief rather than long, because the
-    thread the key names keeps moving: five minutes covers a student pressing regenerate
-    or editing a message, and expires long before the same words could mean something
-    different later in the same conversation."""
+    """How long one routing classification is reused, per (thread, the message above, normalised
+    turn) (§10.2), so a resend or a regenerate does not re-pay for classification. Five minutes
+    covers a student pressing regenerate or sending a message again; the same words after another
+    answer are classified again whatever this is."""
 
     retrieval_text_search_config_en: str = "english"
     """The Postgres text-search configuration the lexical arm lexes English with (§10.5).
@@ -1719,7 +1717,7 @@ class AppSettings(BaseSettings):
     without it."""
 
     corpus_retention_days: int = Field(default=30, gt=0)
-    """How long a superseded chunk is kept before an *uncited* one may be swept.
+    """How long a superseded chunk is kept before one that nothing names may be swept.
 
     **Not a data-retention policy; a race horizon.** A cited chunk is kept for as long as
     its citation exists, whatever this is set to, which is the guarantee superseding exists
@@ -1785,7 +1783,7 @@ class AppSettings(BaseSettings):
 
     **The wild is the reason the check exists, and it was measured too.** Of 150 records
     drawn live from DOAJ's Arabic-designated journals, **59 -- 39.3% -- are not Arabic**, and
-    0.25 drops every one. §10.7.1 previously rested this on one anecdote ("the first sampled
+    0.25 tells every one. §10.7.1 previously rested this on one anecdote ("the first sampled
     article was Indonesian"); it is now a rate. The check does not separate Arabic from
     Persian, which shares the script -- `ar-065` is that limit inside the gold set itself --
     and §10.7.1 does not ask it to, because the product's failure mode is English text
@@ -1825,10 +1823,11 @@ class AppSettings(BaseSettings):
     `EULEN_UX_BLUEPRINT.md` §6.2's highlight depends on. They remain selectable because
     §33.1 item 1's gate is a standing measurement, not a one-time decision.
 
-    Unset removes the image, handwriting and scanned-PDF routes from the accepted-type
-    registry entirely (§7.6, §32.44) -- the composer stops offering them rather than a
-    student discovering the gap on upload. So does an engine whose own configuration is
-    absent, which is why the two values below are not deployment blockers.
+    Unset removes images and handwriting from the accepted-type registry (§7.6, §32.44) --
+    the composer stops offering them rather than a student discovering the gap on upload.
+    So does an engine whose own configuration is absent. A scanned PDF is still accepted,
+    because a PDF with a text layer needs no engine, and is refused only once it is read,
+    which is why production requires the two values below (`config/production.py`).
 
     **Capture quality is the other half of this decision, and it is not configuration.**
     §33.1 item 1 calls scan capture quality the irreversible variable of the book-library
@@ -1847,12 +1846,12 @@ class AppSettings(BaseSettings):
     to happen. For the adopted engine this is the Azure AI Document Intelligence resource
     endpoint, `https://<resource>.cognitiveservices.azure.com/`.
 
-    Unset with a hosted engine configured is **not a broken deployment**: the engine reports
-    unavailable, the image and scanned-PDF routes leave the accepted-type registry, and the
-    composer stops offering them (§32.44). A local engine ignores it."""
+    Required in production. Elsewhere, unset with a hosted engine configured means the engine
+    reports unavailable and images leave the accepted-type registry (§32.44). A local engine
+    ignores it."""
 
     ingestion_ocr_api_key: str | None = None
-    """The OCR service's credential.
+    """The OCR service's credential. Required in production.
 
     Resolved per request from a reference, never captured as a literal, and never named in
     an error -- errors name this entry point instead (§9.3, §21.1). It is scrubbed from

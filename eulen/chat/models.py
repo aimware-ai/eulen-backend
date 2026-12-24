@@ -181,17 +181,17 @@ class Thread(Base, UserScopedMixin):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
 
     title: Mapped[str | None] = mapped_column(default=None)
-
-    course_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
-    """The catalogue course this belongs to (`accounts.models.Course`), or null. Set by the
-    student, from a course's page or a picker; it changes what a course page lists and, for a
-    conversation, what its turns are about. Never anyone else's to read."""
     """What the thread is called, or null until the first turn names it.
 
     Null is a real state rather than a placeholder: a thread exists from its first
     message, and the title is generated afterwards off the response path. A client
     renders the absence rather than a fabricated stand-in.
     """
+
+    course_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The catalogue course this belongs to (`accounts.models.Course`), or null. Set by the
+    student, from a course's page or a picker; it changes what a course page lists and, for a
+    conversation, what its turns are about. Never anyone else's to read."""
 
     title_generated: Mapped[bool] = mapped_column(
         Boolean, server_default=text("false"), nullable=False
@@ -467,28 +467,8 @@ class MessageCitation(Base):
 
     A real foreign key, unlike `generations.reservation_id`: a citation whose chunk has
     been deleted is a citation that can no longer be verified or rendered, and the
-    constraint is what stops one existing.
-
-    **This paragraph used to end "corpus chunks are replaced by re-ingestion rather than
-    deleted, so this constrains nothing the product actually does." That was false, and it
-    was measured false** during the reasoning-effort sweep (`eval/thinking/REPORT.md`
-    §3.6). Three paths delete chunks outright, and every one of them can reach a chunk a
-    released answer already cites:
-
-    - `eulen/knowledge/external/materialise.py` deletes and rewrites a document's chunks
-      when the source's body changes, deliberately, so superseded text cannot stay citable;
-    - `eulen/chat/ingestion.py` and `eulen/workspace/ingestion.py` do the same when an
-      attachment or a library item is re-ingested.
-
-    When the constraint fires there, Postgres raises `ForeignKeyViolationError` and the
-    external rung swallows it as "an external result could not be materialised" — so the
-    student silently loses that source, and loses it again on every later turn, because the
-    body will still differ.
-
-    **The repair is a founder decision and is open**, because the two guarantees in tension
-    are both real: a citation must stay resolvable, and superseded text must not stay
-    retrievable. Superseding rather than deleting satisfies both and needs a column and a
-    retrieval predicate; nothing here should be changed without that decision.
+    constraint is what stops one existing. So a document whose text changes keeps the chunks
+    it had, superseded, and one that is erased takes its citations with it (§10.3.6).
     """
 
     quote: Mapped[str] = mapped_column(nullable=False)
@@ -496,7 +476,8 @@ class MessageCitation(Base):
 
     char_start: Mapped[int] = mapped_column(Integer, nullable=False)
     char_end: Mapped[int] = mapped_column(Integer, nullable=False)
-    """Where `quote` sits inside the chunk's own `text`, or `(-1, -1)` where it does not.
+    """Where `quote` sits inside the chunk's text in the form the check compares
+    (`knowledge.text.comparable`), or `(-1, -1)` where it does not.
 
     Offsets into the chunk rather than into the answer, because what a reader needs from
     a citation is the passage: §6.2 promises "exactly where the claim came from", and an
@@ -506,11 +487,10 @@ class MessageCitation(Base):
     """
 
     page: Mapped[int | None] = mapped_column(Integer, default=None)
-    """The page the answer cited, or null where it cited none (§10.12 check 2).
+    """The page the quotation is on, or null where the answer cited none (§10.12 check 2).
 
-    Stored as claimed rather than as corrected: the check is that the *cited* page falls
-    within the chunk's span, and a column holding the chunk's own page would make that
-    check compare a value against itself.
+    For a span that passed, the chunk's own page, which is the one a cited range such as
+    `pp. 14–15` really means; for one that did not, the page the answer claimed.
     """
 
     verified: Mapped[bool] = mapped_column(Boolean, nullable=False)
@@ -933,10 +913,11 @@ class TurnRequest(Base):
     (`users.auto_resume`, founder decision 2026-12-13).
 
     Set when the request's turn came and the window was full, to the instant the window can hold
-    it again (`Admission.reset_at`); the queue passes over it until then and starts it at that
-    instant — the stalled-turn sweep finds it within a minute. Its author's later submissions wait
-    behind it, so their order holds; other participants' turns in a shared thread go ahead. Still
-    `pending`: its author may reword or withdraw it while it waits, never charged."""
+    it again (`Admission.reset_at`). The queue passes over it while the window is full, and the
+    stalled-turn sweep starts it within a minute of there being room: at that instant, or sooner
+    where a new plan or bought credits make it. Its author's later submissions wait behind it, so
+    their order holds; other participants' turns in a shared thread go ahead. Still `pending`: its
+    author may reword or withdraw it while it waits, never charged."""
 
     updated_at: Mapped[datetime] = mapped_column(
         server_default=func.now(), onupdate=func.now(), nullable=False
@@ -985,8 +966,9 @@ class WorkRecordRow(Base):
     through_sequence: Mapped[int] = mapped_column(Integer, nullable=False)
     """The covered message's `sequence`: the depth a turn orders its candidates by."""
 
-    record: Mapped[dict[str, Any] | None] = mapped_column(JSONB, default=None)
-    """The record (`work.Record`), or null for a claim whose call has not landed or failed."""
+    record: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True), default=None)
+    """The record (`work.Record`), or null for a claim whose call has not landed or failed — SQL's
+    `NULL`, by which `work.latest_on` passes a claim over, never the JSON value `null`."""
 
 
 class AnswerRating(StrEnum):

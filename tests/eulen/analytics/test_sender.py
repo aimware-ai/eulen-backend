@@ -34,6 +34,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.events.outbox import DeliveryStatus, EventType, OutboundEvent, Outbox
+from eulen.accounts.events.retry import retry_delay
 from eulen.analytics.sender import (
     ACCEPTED,
     DEFAULT_BATCH,
@@ -45,10 +46,10 @@ from eulen.analytics.sender import (
     OutboxSender,
     TrackANotConfiguredError,
     envelopes,
-    retry_delay,
 )
-from eulen.analytics.signing import SIGNATURE_HEADER, TOLERANCE_SECONDS
+from eulen.analytics.signing import SIGNATURE_HEADER
 from eulen.data.engine import Database
+from eulen.security.signed_requests import TOLERANCE_SECONDS
 
 SECRET = "track-a-shared-secret-for-the-suite"
 WEBHOOK = "https://track-a.example/webhooks/eulen/"

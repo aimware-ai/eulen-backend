@@ -211,7 +211,7 @@ def _figures(text: str) -> dict[str, str]:
     """The numbers in `text` by value, each with how it was written: `1,200` and `١٢٠٠` are one."""
     found: dict[str, str] = {}
     for match in _FIGURE.finditer(text):
-        value = re.sub(r"[,\u066b]", ".", _GROUPED.sub("", match.group()))
+        value = re.sub(r"[,\u066b\u066c]", ".", _GROUPED.sub("", match.group()))
         digits = "".join(c if c == "." else str(unicodedata.decimal(c)) for c in value)
         found.setdefault(digits, match.group())
     return found

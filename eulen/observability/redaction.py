@@ -26,7 +26,8 @@ Three things are redacted:
    tokens, JWTs, Stripe keys, and credentials embedded in connection-string userinfo.
    Plus every live configured secret value (§21.1's "any error names the failing entry
    point and never the key"), so a provider that echoes a key back inside an error
-   cannot write it to the log.
+   cannot write it to the log. And the row a Postgres error quotes when it refuses one,
+   which is content nobody chose to log.
 
 The same redactor is what Sentry's `before_send` hook applies (`sentry.py`), so an
 exception reaches Sentry scrubbed exactly as it reaches the log.
@@ -146,8 +147,18 @@ _TEXT_PATTERNS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
     # A one-time or signed token carried in a query string — the notification unsubscribe link's
     # `token=` (§32.117), which the access log would otherwise write with its request line.
     (re.compile(r"(?i)([?&]token=)[^&\s\"']+"), r"\1" + REDACTED),
-    # Credentials embedded in connection-string userinfo, e.g. postgres://u:p@host.
-    (re.compile(r"(?<=://)[^/\s:@]+:[^/\s@]+(?=@)"), REDACTED),
+    # Credentials embedded in connection-string userinfo, e.g. postgres://u:p@host, or
+    # redis://:p@host, which names no user.
+    (re.compile(r"(?<=://)[^/\s:@]*:[^/\s@]+(?=@)"), REDACTED),
+    # The refused row or key a Postgres error quotes in its DETAIL, up to whatever follows it: the
+    # statement, a hint, or the next traceback. The constraint's name comes before it and stays.
+    (
+        re.compile(
+            r"(?s)(\bDETAIL:  ).*?"
+            r"(?=\n\[SQL: |\nHINT:  |\n\n(?:The above exception|During handling)|\s*\Z)"
+        ),
+        r"\1" + REDACTED,
+    ),
 )
 
 

@@ -30,6 +30,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.events import streams
+from eulen.accounts.models import Major
 from eulen.data.engine import Database
 from eulen.knowledge import corpus, events, ranking
 from eulen.knowledge.models import (
@@ -663,6 +664,24 @@ async def test_coverage_distinguishes_the_scope_from_the_corpus(
 
     assert found.any_document
     assert not found.scoped_document
+
+
+async def test_a_book_of_the_students_major_is_in_their_scope_whoever_teaches_it(
+    session: AsyncSession,
+) -> None:
+    """The university and the major are two layers and either is this student's (§10.5): a
+    university with no books of its own does not make the ones on their subject `absent`."""
+    major = Major(match_key="biology", canonical_name_en="Biology")
+    session.add(major)
+    await session.flush()
+    await _document(session, major_id=major.id)
+    silo = Silo(university_id=uuid.uuid4(), major_id=major.id)
+
+    found = await corpus.coverage(
+        session, kinds=(DocumentKind.BOOK,), silo=silo, owner_user_id=None
+    )
+
+    assert not found.state_for_no_results(silo)
 
 
 # ------------------------------------------------------------------- the telemetry ---

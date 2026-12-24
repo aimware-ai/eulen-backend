@@ -8,11 +8,17 @@ from typing import Any, cast
 
 from config import Environment, load_settings
 from eulen.accounts.credits import CreditService
+from eulen.accounts.ledger import Purpose
 from eulen.accounts.models import Language
 from eulen.accounts.pricing.catalog import ModelKey, ModelPrice, default_catalog
 from eulen.accounts.pricing.holds import HoldPolicy
 from eulen.accounts.pricing.units import hold_credits
-from eulen.agent.council import opening_hold
+from eulen.agent.council import opening_hold, review_message, reviews_bound
+from eulen.inference.client import InferenceRequest
+from eulen.inference.metered import request_bound
+from eulen.inference.prompt import region_a
+from eulen.inference.reasoning import effort_for
+from eulen.inference.wire import Message as WireMessage
 from eulen.services import skills as skill_library
 from eulen.services.skills import Skill
 from tests.eulen.inference.conftest import build_client
@@ -55,6 +61,18 @@ def held(
         language=Language.EN,
         question=question,
         dial=dial,
+        at=AT,
+        skills=skills,
+    )
+
+
+def reviews(*, skills: tuple[Skill, ...] = ()) -> Decimal:
+    return reviews_bound(
+        cast("CreditService", Metering()),
+        build_client(),
+        language=Language.EN,
+        question=QUESTION,
+        dial="high",
         at=AT,
         skills=skills,
     )
@@ -103,3 +121,31 @@ def test_a_panel_no_session_was_measured_with_is_built_call_by_call() -> None:
 
 def test_a_panel_of_another_size_is_built_call_by_call() -> None:
     assert held(council_panelist_count=2) != held()
+
+
+def test_a_session_needs_room_for_its_reviews_beyond_what_it_holds() -> None:
+    """They go out together and each may write to its cap, so a student whose 31-day ceiling had
+    room for the hold alone would pay for takes nobody could then review (§32.108)."""
+    metering, client = cast("CreditService", Metering()), build_client()
+    effort = effort_for(Purpose.COUNCIL_REVIEW, "high", client.levels)
+    written = metering.predicted_output(
+        Purpose.COUNCIL_TAKE.value, effort, cap=client.max_output_tokens(effort), at=AT
+    )
+    review = InferenceRequest(
+        messages=(
+            region_a(Language.EN),
+            WireMessage.user(QUESTION),
+            WireMessage.user(review_message("mass " * 3 * written)),
+        ),
+        purpose=Purpose.COUNCIL_REVIEW,
+        effort=effort,
+    )
+
+    panelists = metering.settings.council_panelist_count
+    assert reviews() >= panelists * request_bound(metering, client, review, AT)
+    assert reviews() > held()
+
+
+def test_the_room_for_reviews_counts_the_instruction_they_carry() -> None:
+    shorter = (skill_library.get("harvard"),)
+    assert reviews(skills=APA) > reviews(skills=shorter)

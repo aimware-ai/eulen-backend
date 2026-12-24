@@ -45,9 +45,11 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import timedelta
 
 import httpx2
-from arq import ArqRedis, create_pool
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.middleware.errors import ServerErrorMiddleware
 
 from config import get_settings
 from config.base import AppSettings, Environment
@@ -78,7 +80,6 @@ from eulen.agent.runtime import build_agent_runtime
 from eulen.analytics.manifest import MANIFEST as ANALYTICS
 from eulen.analytics.runtime import STATE_ATTRIBUTE as ANALYTICS_STATE_ATTRIBUTE
 from eulen.analytics.runtime import build_analytics_runtime
-from eulen.analytics.sender import OutboxSender
 from eulen.billing import departures as billing_departures
 from eulen.billing.catalogue import StripeCatalogue
 from eulen.billing.factories import build_overage_rate, build_stripe_gateway
@@ -91,8 +92,10 @@ from eulen.chat.attachment_references import register_attachment_references
 from eulen.chat.runtime import STATE_ATTRIBUTE as CHAT_STATE_ATTRIBUTE
 from eulen.chat.runtime import build_chat_runtime
 from eulen.chat.streaming import GenerationStream, NotificationStream
-from eulen.data import Database, ObjectStorage, RedisConnection, register_dependencies
-from eulen.data.redis import BROKER_UNAVAILABLE
+from eulen.data import register_dependencies
+from eulen.data.engine import Database
+from eulen.data.objects import ObjectStorage
+from eulen.data.redis import RedisConnection, queue_client
 from eulen.inference.client import (
     CostCeilingReachedError,
     FreeAllowanceSpentError,
@@ -110,22 +113,25 @@ from eulen.knowledge.runtime import STATE_ATTRIBUTE as KNOWLEDGE_STATE_ATTRIBUTE
 from eulen.knowledge.runtime import build_knowledge_runtime
 from eulen.memory.runtime import STATE_ATTRIBUTE as MEMORY_STATE_ATTRIBUTE
 from eulen.memory.runtime import MemoryRuntime
-from eulen.observability import CorrelationIdMiddleware, configure_observability
+from eulen.observability import configure_observability
+from eulen.observability.middleware import CorrelationIdMiddleware
 from eulen.registry import MANIFESTS
 from eulen.retention import announcements
 from eulen.retention.runtime import STATE_ATTRIBUTE as RETENTION_STATE_ATTRIBUTE
 from eulen.retention.runtime import build_retention_runtime
-from eulen.security import CorrelationThresholds, RateLimiter, TurnstileVerifier
+from eulen.security.abuse import CorrelationThresholds
 from eulen.security.body_limit import BodyLimitMiddleware
 from eulen.security.headers import (
     DOCUMENTATION_PATHS,
     SecurityHeadersMiddleware,
     cors_middleware,
 )
+from eulen.security.ratelimit import RateLimiter
+from eulen.security.turnstile import TurnstileVerifier
 from eulen.services.diagrams import PictureRenderer
 from eulen.services.mail import build_mailer
 from eulen.services.notifications import UnsubscribeLinks, build_notifier
-from eulen.worker import MAX_TRIES, queue_of, redis_settings
+from eulen.worker import MAX_TRIES, queue_of
 from eulen.workspace.cards import DueCards, SharedCardSets
 from eulen.workspace.chat_reads import ChatReads
 from eulen.workspace.filed_work import FiledWork
@@ -220,7 +226,9 @@ def _build_lifespan(
         register_inference_dependency(inference)
         setattr(app.state, INFERENCE_STATE_ATTRIBUTE, inference)
 
-        queue = await _open_queue(settings)
+        # The queue every request hands its longer work to. `None` only without a `REDIS_URL`,
+        # which production requires: work is then recorded and left for a sweep, or refused.
+        queue = None if settings.redis_url is None else queue_client(settings)
 
         # §10, built before the conversation layer because a turn's first act after
         # admission is to classify and retrieve (§10.2, §10.1.1). Which sources exist and
@@ -386,11 +394,10 @@ def _build_lifespan(
             build_retention_runtime(database, metering, notifier, DueCards(), FiledWork()),
         )
 
-        # §23 and §25.4. `register_streams` is what connects §4.5's memory-event and
-        # retrieval-telemetry sinks to the write paths that produce them: both are reached
-        # from a request handler, a worker job and a scheduled sweep through three
-        # different runtimes, so the sinks are a process-level registration rather than a
-        # nullable parameter on every memory mutation (`analytics/streams.py`).
+        # §23 and §25.4. `register_streams` is what connects §4.5's retrieval-telemetry sink to
+        # the write path that produces it: a request handler, a worker job and a scheduled sweep
+        # reach it through three different runtimes, so the sink is a process-level registration
+        # rather than a nullable parameter on every retrieval path (`accounts/events/streams.py`).
         streams = build_streams(settings, http)
         register_streams(streams)
 
@@ -411,12 +418,6 @@ def _build_lifespan(
                     settings,
                     database,
                     storage,
-                    streams,
-                    OutboxSender(
-                        http,
-                        webhook_url=settings.track_a_webhook_url,
-                        secret=settings.track_a_shared_secret,
-                    ),
                     queue,
                     queue_of,
                     RateLimiter(redis),
@@ -466,27 +467,6 @@ def _build_lifespan(
             await redis.close()
 
     return lifespan
-
-
-async def _open_queue(settings: AppSettings) -> ArqRedis | None:
-    """The ARQ connection webhook processing is dispatched onto, or `None`.
-
-    Optional deliberately. §19.2's ordering makes the durable `stripe_events` row the
-    real queue and the dispatch an optimisation on top of it, so an unreachable Redis
-    costs latency on a plan change rather than the plan change itself — the scheduled
-    sweeper collects whatever was never dispatched. Failing startup here would convert a
-    broker outage into a service outage for no gain.
-    """
-    if settings.redis_url is None:
-        return None
-    try:
-        return await create_pool(redis_settings(settings))
-    except BROKER_UNAVAILABLE as error:
-        logger.warning(
-            "Webhook dispatch queue unavailable; the sweeper will process events",
-            extra={"queue_error": type(error).__name__},
-        )
-        return None
 
 
 def build_accounts_runtime(
@@ -556,6 +536,23 @@ async def handle_inference_error(request: Request, exc: Exception) -> JSONRespon
     return await handle_api_error(request, refusal)
 
 
+async def handle_validation_error(_request: Request, exc: Exception) -> JSONResponse:
+    """FastAPI's own `422`, without the values it refused.
+
+    A refused value is whatever the client sent: as large as the body, or something a response
+    cannot carry back at all, such as `NaN` or half of an emoji, which made the refusal a `500`.
+    """
+    if not isinstance(exc, RequestValidationError):  # pragma: no cover — registered for this only
+        raise exc
+    problems = [
+        {name: value for name, value in problem.items() if name != "input"}
+        for problem in exc.errors()
+    ]
+    return JSONResponse(
+        {"detail": jsonable_encoder(problems)}, status.HTTP_422_UNPROCESSABLE_CONTENT
+    )
+
+
 def create_app(settings: AppSettings | None = None) -> FastAPI:
     """Build the application. Pass `settings` to build against a specific profile."""
     resolved = settings if settings is not None else get_settings()
@@ -585,8 +582,11 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     # else touches the request, and the security headers are applied to whatever comes
     # back, including a CORS rejection. The body bound is registered first and therefore
     # runs last, just outside the routes: the `413` it writes still passes back through the
-    # correlation id, the security headers and CORS, exactly like any other answer.
+    # correlation id, the security headers and CORS, exactly like any other answer. So does the
+    # `500` for a failure nothing handled, which is why it is written here: Starlette's own is
+    # outside all of these, and a browser cannot read an answer CORS never touched.
     app.add_middleware(BodyLimitMiddleware)
+    app.add_middleware(ServerErrorMiddleware)
     app.add_middleware(CorrelationIdMiddleware)
     app.add_middleware(
         SecurityHeadersMiddleware,
@@ -599,6 +599,7 @@ def create_app(settings: AppSettings | None = None) -> FastAPI:
     )
     app.add_exception_handler(ApiError, handle_api_error)
     app.add_exception_handler(InferenceError, handle_inference_error)
+    app.add_exception_handler(RequestValidationError, handle_validation_error)
     # Every enabled block's routers, the kernel's first (`eulen/registry.py`): the published ones,
     # then the machine-only ones outside `/v1` and the schema, authenticated by signed request
     # rather than bearer token (§19.6).

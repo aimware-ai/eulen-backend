@@ -12,8 +12,11 @@ is quotable.
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import io
+import time
+import zipfile
 
 import pytest
 
@@ -139,6 +142,26 @@ def test_a_csv_is_read_as_a_table() -> None:
     assert "proton\t1.007" in document.text
 
 
+@pytest.mark.parametrize(
+    ("body", "lines"),
+    [
+        (
+            # Doubled quotes that first appear after the sample the dialect is read from.
+            b"text,ok\n" + b"plain,yes\n" * 1_000 + b'"He said ""no"", then left",ok\n',
+            ['He said "no", then left\tok'],
+        ),
+        (b"Haddad, N\t12\nKuhn, T\t15\nPopper, K\t9\n", ["Haddad, N\t12", "Kuhn, T\t15"]),
+        (b"name,mass\rproton,1.007\r", ["name\tmass", "proton\t1.007"]),
+        ("\ufeffname,mass\nproton,1.007\n".encode(), ["name\tmass"]),
+    ],
+    ids=["late-quotes", "tabs-round-commas", "old-mac-line-ends", "byte-order-mark"],
+)
+def test_a_delimited_file_is_read_as_its_program_wrote_it(body: bytes, lines: list[str]) -> None:
+    rendered = SpreadsheetParser().parse(body).text.splitlines()
+
+    assert [line for line in lines if line not in rendered] == []
+
+
 def test_a_semicolon_delimited_csv_is_read_correctly() -> None:
     """The delimiter is sniffed from the content, because a European export uses `;`."""
     document = SpreadsheetParser().parse(b"name;mass\nproton;1.007\nelectron;0.00055\n")
@@ -152,12 +175,35 @@ def test_a_single_column_file_is_not_an_error() -> None:
 
 
 def test_a_workbook_keeps_its_sheet_name_and_header_row() -> None:
-    """Shared with the Writer spreadsheet import path (§16.2), which needs both: a column
-    heading is what makes a cell mean something."""
+    """A column heading is what makes a cell mean something."""
     document = SpreadsheetParser().parse(xlsx("Constants", [["name", "mass"], ["proton", 1.007]]))
 
     assert "Constants" in document.text
     assert "name\tmass" in document.text
+
+
+def test_a_row_ends_at_its_last_filled_cell() -> None:
+    """The reader hands every row over at full width; the empty cells after the last filled one
+    are tabs a student pays to embed, and no reason to say the sheet was cut."""
+    document = SpreadsheetParser().parse(
+        xlsx("Marks", [["name", "", "mark"], ["Ali", None, 90], ["Sara", 95, None]])
+    )
+
+    assert document.blocks[1].text == "name\t\tmark\nAli\t\t90\nSara\t95"
+    assert document.warnings == ()
+
+
+def test_a_sheet_is_read_whole_whatever_size_it_declares() -> None:
+    """Some exporters write `A1` as the extent of every sheet."""
+    whole = xlsx("Log", [["n"], [1], [2], [3]])
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(whole)) as source, zipfile.ZipFile(buffer, "w") as target:
+        for name in source.namelist():
+            body = source.read(name).replace(b'<dimension ref="A1:A4"', b'<dimension ref="A1"')
+            target.writestr(name, body)
+    assert buffer.getvalue() != whole
+
+    assert SpreadsheetParser().parse(buffer.getvalue()).blocks[1].text == "n\n1\n2\n3"
 
 
 def test_a_date_cell_renders_as_a_date() -> None:
@@ -242,6 +288,100 @@ def test_a_nested_brace_does_not_end_the_record_early() -> None:
     text = CitationParser().parse(body).text
 
     assert "publisher: Elsevier" in text
+
+
+def test_a_bibtex_file_gives_every_reference_as_it_was_written() -> None:
+    """What reference managers write around and inside the references: abbreviations, comments,
+    braces inside braces, joined strings, and BibDesk's encoded bookmark of the PDF."""
+    body = rb"""
+@comment{jabref-meta: databaseType:bibtex;}
+@string{jacm = "Journal of the ACM"}
+@preamble{"\newcommand{\noop}[1]{}"}
+@article{a, title = {On {DNA}, {RNA} and Proteins}, journal = jacm, year = 2020,
+  month = jan # "~1", bdsk-file-1 = {YnBsaXN0MDDSAQID}, date-added = {2020-05-01}}
+@inproceedings{b, title = "Schr{\"o}dinger, Revisited", booktitle = "Proc. " # jacm}
+"""
+
+    assert [block.text for block in CitationParser().parse(body).blocks] == [
+        "type: article\ntitle: On DNA, RNA and Proteins\njournal: Journal of the ACM\n"
+        "year: 2020\nmonth: jan~1\ndate-added: 2020-05-01",
+        'type: inproceedings\ntitle: Schr\\"odinger, Revisited\n'
+        "booktitle: Proc. Journal of the ACM",
+    ]
+
+
+def test_a_left_out_comma_does_not_join_two_fields() -> None:
+    body = b"@article{k, title={A} year=2020}"
+
+    assert CitationParser().parse(body).text == "type: article\ntitle: A\nyear: 2020"
+
+
+def test_an_abbreviation_named_as_a_field_does_not_rename_it() -> None:
+    body = b"@string{series = {Lecture Notes}}\n@book{k, series = series, title = {A}}"
+
+    assert CitationParser().parse(body).text == "type: book\nseries: Lecture Notes\ntitle: A"
+
+
+def test_abbreviations_made_of_others_do_not_grow_without_end() -> None:
+    """Each is twice the one before it, so the last stands for more than there is memory for."""
+    body = b"@string{a0 = {text}}\n" + b"".join(
+        b"@string{a%d = a%d # a%d}\n" % (n + 1, n, n) for n in range(40)
+    )
+
+    text = CitationParser().parse(body + b"@article{k, title = {A}, note = a40}").text
+
+    assert "title: A" in text
+    assert len(text) < 2_000_000
+
+
+def test_a_bibtex_entry_that_never_closes_costs_no_other() -> None:
+    body = (
+        b"@article{a, title = {Cut short, year = {2020}\n\n"
+        b"@book{b, title = {Whole}}\n@misc{c, title={Last}}"
+    )
+
+    assert [block.text for block in CitationParser().parse(body).blocks] == [
+        "type: article\ntitle: Cut short, year = 2020",
+        "type: book\ntitle: Whole",
+        "type: misc\ntitle: Last",
+    ]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"@a{" * 330_000,
+        b"@a{x," + b"a" * 1_000_000 + b"}",
+        b"@a{x, t = " + b"{" * 1_000_000,
+        b"@article{k, title = {T}}\n" * 40_000,
+        b"TY  - JOUR\nAB  - a\n" + b"wrapped\n" * 125_000 + b"ER  - \n",
+        b"TY  - JOUR\n" + b"AU  - A\n" * 125_000 + b"ER  - \n",
+    ],
+    ids=["open-entries", "one-name", "open-braces", "small-entries", "wrapped", "repeated"],
+)
+def test_a_megabyte_built_to_stall_the_citation_reader_is_read_in_linear_time(body: bytes) -> None:
+    """A step that grows with the square of the file takes minutes here, and holds every other
+    job in the worker while it does."""
+    started = time.perf_counter()
+    with contextlib.suppress(DocumentParseError):  # Some of these hold no reference at all.
+        CitationParser().parse(body)
+
+    assert time.perf_counter() - started < 20
+
+
+def test_a_wrapped_ris_abstract_and_a_record_that_never_ends_are_kept_whole() -> None:
+    body = (
+        b"TY  - JOUR\nTI  - A paper\nAB  - The first line\nof a wrapped abstract\n"
+        b"   and its end.\nN1  - a note\nand its second line\nSP  - 12\nEP  - 19\n"
+        b"TY  - BOOK\nTI  - A book\nN2  - Its blurb.\nER  - \n\n2.\n"
+    )
+
+    assert [block.text for block in CitationParser().parse(body).blocks] == [
+        "type: jour\ntitle: A paper\n"
+        "abstract: The first line of a wrapped abstract and its end.\n"
+        "pages: 12\nlast page: 19",
+        "type: book\ntitle: A book\nabstract: Its blurb.",
+    ]
 
 
 def test_a_ris_record_produces_the_same_shape() -> None:

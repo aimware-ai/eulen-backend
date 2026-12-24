@@ -218,6 +218,24 @@ async def test_provisioning_creates_an_institution_and_returns_its_keys(
     assert seats == 12
 
 
+async def test_an_operator_whose_answer_was_lost_asks_again_and_sells_nothing_twice(
+    api: httpx2.AsyncClient, database: Database
+) -> None:
+    """The keys are shown once, in an answer that can be lost on the way. Under an id the
+    operator chose, asking again is refused rather than sold as a second pool."""
+    chosen = str(uuid.uuid4())
+    sale = {"institution_id": chosen, "name": "X", "tier": Tier.PLUS.value, "seats": 2}
+
+    sold = await _provision(api, sale)
+    again = await _provision(api, sale)
+
+    assert (sold.status_code, sold.json()["institution_id"]) == (200, chosen)
+    assert again.status_code == 422
+    assert "already provisioned" in again.json()["detail"]
+    async with database.session() as session:
+        assert await session.scalar(select(func.count()).select_from(InstitutionSeat)) == 2
+
+
 async def test_a_stripe_customer_id_beyond_its_ceiling_is_refused(
     api: httpx2.AsyncClient,
 ) -> None:

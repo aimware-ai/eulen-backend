@@ -21,10 +21,13 @@ import zlib
 
 import pytest
 from PIL import Image, ImageCms
+from starlette.requests import Request
+from starlette.types import Message
 
 from eulen.accounts import pictures
 from eulen.accounts.identity import provider_name, provider_picture
 from eulen.accounts.pictures import PictureRejectedError, PictureRejection, render
+from eulen.accounts.router import _body_within
 
 
 def _encoded(image: Image.Image, image_format: str, **options: object) -> bytes:
@@ -219,6 +222,17 @@ def test_a_header_declaring_too_many_pixels_is_refused_without_decoding() -> Non
     assert _rejection(bomb) is PictureRejection.TOO_LARGE
 
 
+async def test_a_declared_length_that_is_no_number_is_counted_as_it_arrives() -> None:
+    """`²` is a digit to `str.isdigit` and nothing `int` can read."""
+
+    async def receive() -> Message:
+        return {"type": "http.request", "body": b"picture"}
+
+    request = Request({"type": "http", "headers": [(b"content-length", b"\xb2")]}, receive)
+
+    assert await _body_within(request, limit=7) == b"picture"
+
+
 # -------------------------------------------------------------------------- the keys ---
 
 
@@ -259,6 +273,9 @@ def test_the_provider_name_is_trimmed_and_bounded() -> None:
     assert provider_name({"full_name": "x" * 201}) is None
     assert provider_name({"full_name": "Lina\u0000Farah"}) is None
     assert provider_name(None) is None
+    # A zero-width non-joiner and a right-to-left mark: invisible, and part of how it is written.
+    assert provider_name({"name": "علی\u200cرضا\u200f"}) == "علی\u200cرضا\u200f"
+    assert provider_name({"name": "\u200f\u200c"}) is None
 
 
 def test_a_lossless_picture_is_held_to_its_own_lower_pixel_limit() -> None:
@@ -268,6 +285,29 @@ def test_a_lossless_picture_is_held_to_its_own_lower_pixel_limit() -> None:
 
     assert _rejection(_png_declaring(side, side)) is PictureRejection.TOO_LARGE
     assert side * side < pictures.MAX_PICTURE_PIXELS
+
+
+def test_a_photograph_with_a_second_picture_in_it_is_held_to_a_jpeg_s_limit() -> None:
+    """Many phones write a second picture, a gain or depth map, after the photograph. Pillow calls
+    the file `MPO`; its first picture is a JPEG, decoded at a reduced scale like any other."""
+    side = int(pictures.MAX_LOSSLESS_PICTURE_PIXELS**0.5) + 1
+    photograph = _encoded(
+        Image.new("RGB", (side, side), (40, 90, 200)),
+        "MPO",
+        save_all=True,
+        append_images=[Image.new("RGB", (64, 64))],
+    )
+
+    assert Image.open(io.BytesIO(photograph)).format == "MPO"
+    assert sorted(render(photograph)) == [96, 192, 384]
+
+
+@pytest.mark.parametrize("exif", [b"Exif\x00\x00MM\x00*", b"Exif\x00\x00neither byte order"])
+def test_a_picture_whose_exif_is_damaged_is_kept_as_stored(exif: bytes) -> None:
+    """What cannot be read says nothing about the pixels, which are whole."""
+    data = _encoded(Image.new("RGB", (200, 200), (120, 60, 30)), "PNG", exif=exif)
+
+    assert _opened(render(data)[96]).size == (96, 96)
 
 
 def test_orientation_and_colour_survive_the_shrink_after_decoding() -> None:

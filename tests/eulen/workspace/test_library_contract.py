@@ -771,7 +771,7 @@ async def test_the_library_publishes_the_limits_its_routes_enforce(
 
     assert published.status_code == status.HTTP_200_OK, published.text
     async with workspace.database.session() as session:
-        used, _ = await stored_bytes(session, student)
+        used = sum((await stored_bytes(session, student)).values())
     assert used == 4096
     body = published.json()
     allowance = body["storage"].pop("allowance_bytes")

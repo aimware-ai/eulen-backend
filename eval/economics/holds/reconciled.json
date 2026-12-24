@@ -30,11 +30,35 @@
     "produces now."
   ],
   "modules": {
+    "eulen/inference/structured.py": {
+      "measured": "4b182ae3d3d4772bfba3979cba6da5eb90527c200238f81f473ba9e8f6f0df32",
+      "current": "98b23d32b1cd0b422c25b8214cd05c449a32c97efca86a7b7c3658f8f1e39ee3",
+      "commit": "a322159110d1de30ef19ef0f2519eea3484c3927",
+      "surface": "b8ffdb1ce104637ad6c684352ec676e11cc279b5de680ec6dbf30c04bf5080c4"
+    },
+    "eulen/knowledge/citations.py": {
+      "measured": "c28f6a49b0a9ae20a5a7591b27a1fb8ad6846da9580f09f41300a78f840e8841",
+      "current": "d66616333e2e5202c7b80d6ab157cb33a9371effd4a018fd2383e0bacea2a709",
+      "commit": "a322159110d1de30ef19ef0f2519eea3484c3927",
+      "surface": "8fe93616e39ee8e5b794aeaaf1601369d3e13f5903335bb98ba0a4d960149d17"
+    },
+    "eulen/knowledge/external/boundary.py": {
+      "measured": "30aa277316105c7089e760ff29a2a37ed60f2fa84d9ab21fff5625b3e356952d",
+      "current": "bd2bb7f418f993a64e8fa47a8fd2852445d369358840c8b3a748d488074d4ca7",
+      "commit": "a322159110d1de30ef19ef0f2519eea3484c3927",
+      "surface": "e34907c8cdb5837b475dc877bd50943cbc86c7e1a9246a768cb9bec949aa097a"
+    },
     "eulen/knowledge/ingestion/chunking.py": {
       "measured": "1aad49b8002603045f74dac443ad8fedc3284a62b9cbd073cb833a547cf99fd1",
-      "current": "2bb8f30c0b1843bb9fa06ad8b68813369799993996618d110ddb5aab602a4125",
+      "current": "6d19ba1305784acf30c4abf71644f543f94bc84c41dcee12726ce0b26decad10",
       "commit": "a322159110d1de30ef19ef0f2519eea3484c3927",
       "surface": "237c04c9619e0f44bdf2fe5607ea0912d6603cfa700174a8ac8b83ea1ad27c7c"
+    },
+    "eulen/knowledge/ingestion/source.py": {
+      "measured": "7f9d7a8aa91e7ca0ef112c966d25cd034a42fb19c65322d0f77e327db8ed6c64",
+      "current": "0ef954919d2e0758e047d41bbb884c525168b108479435581d34c54933171fd3",
+      "commit": "a322159110d1de30ef19ef0f2519eea3484c3927",
+      "surface": "77df9fc2adc8b9615d382dd9ef6449cce0769bca2cc6613bf842c4a3f3d82bf1"
     }
   }
 }

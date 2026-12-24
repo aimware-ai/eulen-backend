@@ -12,7 +12,9 @@ from __future__ import annotations
 import ssl
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import Text, cast, literal, select, text
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import Environment, load_settings
@@ -22,6 +24,7 @@ from eulen.data.engine import (
     DatabaseNotConfiguredError,
     UnsupportedDatabaseUrlError,
     normalise_database_url,
+    storable,
 )
 
 BARE = "postgresql://user:secret@host:5432/eulen"
@@ -121,9 +124,10 @@ def test_an_unconfigured_database_is_built_but_refuses_to_be_used() -> None:
 async def test_an_unconfigured_database_refuses_a_session() -> None:
     database = Database(load_settings(Environment.TEST))
 
-    with pytest.raises(DatabaseNotConfiguredError):
-        async with database.session():
-            pass  # pragma: no cover — the context manager raises before the body runs.
+    for session in (database.session, database.apart):
+        with pytest.raises(DatabaseNotConfiguredError):
+            async with session():
+                pass  # pragma: no cover — the context manager raises before the body runs.
 
 
 async def test_disposing_an_unconfigured_database_is_harmless() -> None:
@@ -169,6 +173,43 @@ async def test_a_session_rolls_back_when_the_body_raises(database: Database) -> 
 
     async with database.session() as session:
         assert await _count(session, "rollback-probe") == 0
+
+
+BROKEN = "one\x00two \ud83dthree 🙂 ثلاثة \\u0000"
+"""A NUL, and the first half of an emoji a client cut in two; then what must come through: a whole
+emoji, Arabic, and the six characters a student writes to ask what a NUL is."""
+
+WHOLE = "one two three 🙂 ثلاثة \\u0000"
+
+
+def test_what_postgres_cannot_store_is_taken_out_of_any_value() -> None:
+    assert storable(BROKEN) == WHOLE
+    assert storable(({BROKEN: [BROKEN, 1]}, None, b"\x00")) == ({WHOLE: [WHOLE, 1]}, None, b"\x00")
+
+
+async def test_text_postgres_would_refuse_is_stored_without_it(database: Database) -> None:
+    """One such character in a message, a model's answer or a PDF would fail the whole statement."""
+    async with database.session() as session:
+        words, document = (
+            await session.execute(
+                select(cast(literal(BROKEN), Text), cast(literal({BROKEN: [BROKEN]}, JSONB), JSONB))
+            )
+        ).one()
+
+    assert words == WHOLE
+    assert document == {WHOLE: [WHOLE]}
+
+
+async def test_a_failed_statement_does_not_quote_its_values(database: Database) -> None:
+    """The error goes to the log and the error monitor, and the values are a student's words."""
+    with pytest.raises(DBAPIError) as failed:
+        async with database.session() as session:
+            await session.execute(
+                text("SELECT CAST(:said AS text), 1 / 0"), {"said": "something private"}
+            )
+
+    assert "division by zero" in str(failed.value)
+    assert "something private" not in str(failed.value)
 
 
 async def _count(session: AsyncSession, kind: str) -> int:

@@ -30,9 +30,9 @@ rather than an unmetered action. Ingestion failures are logged and swallowed for
 that reason, and the reconciliation is what notices the gap.
 
 **Every row carries `activity` as well as `purpose`** (§32.72, §4.5). The second
-dimension is what makes §18.9's register — product cost and the eight Group D development
+dimension is what makes §18.9's register — product cost and Group D's development
 activities alike — one `GROUP BY` on one stream rather than two systems. See
-`eulen/analytics/activity.py` for why it is a dimension and not a `purpose`.
+`eulen/accounts/events/activity.py` for why it is a dimension and not a `purpose`.
 
 **And every row declares its `cost_kind`, because not everything Eulen pays for is a model
 call.** §25.2 was written when "one row per model call" and "one row per billed call" were
@@ -46,10 +46,10 @@ most.
 
 The fix is one stream with a discriminated measure, not a second stream. `CostEvent`
 carries the envelope every billed call shares — when, what for, which activity, which
-student, which reservation, what it cost — and a `measure` that is either a `TokenMeasure`
-or a `VendorMeasure`. Dollars sum across both, which is what makes "how much did activity X
-cost" one question with one answer; tokens and vendor units are counted apart, because
-adding a page to a token is not an operation. See `eulen/analytics/vendors.py` for the
+student, which reservation, what it cost — and a `measure`: tokens, a vendor's units or
+seconds of audio (`Measure`). Dollars sum across them all, which is what makes "how much did
+activity X cost" one question with one answer; the measures are counted apart, because
+adding a page to a token is not an operation. See `eulen/accounts/pricing/vendors.py` for the
 vendor taxonomy and `eulen.accounts.pricing.catalog` for how a unit becomes a dollar.
 
 **An unpriced vendor is recorded, not dropped, and never reported as free.** A deployment
@@ -109,12 +109,12 @@ delay a turn, and a nightly aggregate that may legitimately take a while."""
 class CostKind(StrEnum):
     """Which shape of cost a row carries (§25.2).
 
-    **The discriminator, and the reason one stream can hold two cost shapes without either
-    pretending to be the other.** A model call is measured in tokens and a vendor call in
-    requests or pages, and both are priced by the catalog (`eulen.accounts.pricing`). Summing
-    dollars across both is the whole point — "what did activity X
-    cost" has one answer — but summing *tokens* across both would be summing a number
-    against a blank, and summing units across both would be worse.
+    **The discriminator, and the reason one stream can hold several cost shapes without any
+    pretending to be another.** A model call is measured in tokens, a vendor call in requests or
+    pages and a transcription in seconds, and all are priced by the catalog
+    (`eulen.accounts.pricing`). Summing dollars across them is the whole point — "what did
+    activity X cost" has one answer — but summing *tokens* across them would be summing a number
+    against a blank, and summing units across them would be worse.
 
     Wire values, stable in §26.3's sense, and read back by the aggregates below.
     """
@@ -131,7 +131,7 @@ MODEL_CALL_ROWS: Final = f"(cost_kind = '{CostKind.MODEL_CALL.value}' OR cost_ki
 default.** Every row written before this column existed was a model call — it was the only
 shape the ledger could represent — and Tinybird backfills a new String column with the
 empty string on the rows that predate it. So the predicate has to accept both, and stating
-it once here is what keeps the three aggregates from disagreeing about what history was.
+it once here is what keeps the aggregates from disagreeing about what history was.
 
 Not a parameter: a caller that could pass its own predicate is a caller that can
 accidentally reconcile Postgres against a population Postgres does not hold.
@@ -206,11 +206,11 @@ class AudioMeasure:
 Measure = TokenMeasure | VendorMeasure | AudioMeasure
 """The three cost shapes §25.2 records.
 
-A union rather than one class with two sets of optional fields, because `mypy --strict`
+A union rather than one class with three sets of optional fields, because `mypy --strict`
 can then refuse a vendor call carrying token counts at the point it is written rather than
 at the point somebody reads the aggregate — by which time the row is already in an
-append-only store and cannot be corrected. A third shape, if a vendor ever bills in one,
-is a third member here and a third `case` in `as_row`; nothing else moves.
+append-only store and cannot be corrected. Another shape, if a vendor ever bills in one,
+is another member here and another `case` in `as_row`; nothing else moves.
 """
 
 
@@ -224,12 +224,8 @@ class CostEvent:
     reservation, what it cost — is identical for both, and `measure` carries the part that
     is not.
 
-    Deliberately built from primitives rather than from the metering types. `analytics`
-    and `accounts` are both functional areas, and `accounts` already imports this
-    package's outbox — so a type flowing the other way would make the two mutually
-    dependent for the sake of a serialization detail. `measure` is the one exception and
-    it points the permitted way: `Vendor` lives in this package, so `accounts` importing
-    it is the dependency that already exists rather than a new one.
+    Built from primitives, as the row it becomes: whoever records it (`accounts.credits`)
+    turns the metering types into their wire values.
     """
 
     occurred_at: datetime
@@ -1160,8 +1156,8 @@ class CostLedgerStream:
     async def _rows(self, query: str) -> list[dict[str, Any]] | None:
         """Run one aggregate and return its rows, or `None` where it could not be run.
 
-        Shared by the three read paths above rather than repeated in each, because the
-        failure posture is the same in all three and is the part that is easy to get
+        Shared by the read paths above rather than repeated in each, because the
+        failure posture is the same in all of them and is the part that is easy to get
         subtly different: a query that could not run must be distinguishable from one
         that ran and found nothing (§32.44), and a read that raised would turn a missing
         measurement into a failed job.

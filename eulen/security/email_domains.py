@@ -27,6 +27,7 @@ configured list URL is not a loaded list.
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Final
@@ -70,6 +71,9 @@ The maintained list is on the order of a hundred kilobytes. A ceiling two orders
 magnitude above that costs nothing and stops a compromised or redirected endpoint from
 streaming an unbounded body into a job that would happily parse all of it.
 """
+
+_DOMAIN: Final = re.compile(r"[\w-]+(?:\.[\w-]+)+")
+"""What a line of the list has to be: labels joined by dots, and nothing else."""
 
 
 class DisposableDomain(Base):
@@ -139,17 +143,12 @@ def parse_domain_list(body: str) -> frozenset[str]:
 
     Tolerant on purpose. The list is a third-party file that this backend does not
     control the format of, and a stray comment or a trailing blank line must not empty
-    the blocklist. Anything that does not look like a domain — no dot, or whitespace
-    inside it — is dropped rather than stored, so a fetched HTML error page parses to
-    nothing and the refresh below then refuses to apply it.
+    the blocklist. Anything that does not look like a domain (`_DOMAIN`) is dropped rather
+    than stored, so a fetched error page parses to nothing and the refresh below then
+    refuses to apply it.
     """
-    domains: set[str] = set()
-    for raw in body.splitlines():
-        line = raw.split("#", 1)[0].strip().lower().rstrip(".")
-        if not line or " " in line or "\t" in line or "." not in line:
-            continue
-        domains.add(line)
-    return frozenset(domains)
+    lines = (raw.split("#", 1)[0].strip().lower().rstrip(".") for raw in body.splitlines())
+    return frozenset(line for line in lines if _DOMAIN.fullmatch(line))
 
 
 class DisposableDomainRepository:
@@ -205,34 +204,36 @@ class DisposableDomainRepository:
         return len(incoming)
 
 
-class EmptyDomainListError(RuntimeError):
-    """The fetched list parsed to nothing.
+class UnusableDomainListError(RuntimeError):
+    """What was fetched is not the list: it holds no domains, or runs past `MAX_LIST_BYTES`.
 
     Refusing to apply it is the point. An endpoint that has been redirected, rate-
     limited, or replaced with an error page parses to zero domains, and applying that
     would silently disarm the blocklist — a signal that fails closed to "no signal" is
-    the failure this exception exists to make loud (§24.3).
+    the failure this exception exists to make loud (§24.3). A body cut off at the ceiling
+    would do the same to every domain past the cut.
     """
 
-    def __init__(self, url: str) -> None:
-        self.url = url
+    def __init__(self, url: str, why: str) -> None:
         super().__init__(
-            f"The disposable-domain list at {url} parsed to no domains; the stored list "
-            "is left unchanged rather than emptied."
+            f"The disposable-domain list at {url} {why}; the stored list is left unchanged."
         )
 
 
 async def fetch_domain_list(client: httpx2.AsyncClient, url: str) -> frozenset[str]:
-    """Fetch and parse the maintained list, refusing an empty result.
+    """Fetch and parse the maintained list, refusing what is not one.
 
-    The body is read with an explicit ceiling rather than trusted, because this is an
-    outbound fetch of a third-party file into a parser (§21.4's posture, applied to the
-    one outbound fetch this phase makes).
+    The body is read up to an explicit ceiling rather than trusted, because this is an
+    outbound fetch of a third-party file into a parser (§21.4's posture).
     """
-    response = await client.get(url, timeout=LIST_FETCH_TIMEOUT_SECONDS)
-    response.raise_for_status()
-    body = response.content[:MAX_LIST_BYTES].decode("utf-8", errors="replace")
-    domains = parse_domain_list(body)
+    body = bytearray()
+    async with client.stream("GET", url, timeout=LIST_FETCH_TIMEOUT_SECONDS) as response:
+        response.raise_for_status()
+        async for chunk in response.aiter_bytes():
+            body += chunk
+            if len(body) > MAX_LIST_BYTES:
+                raise UnusableDomainListError(url, "ran past its ceiling")
+    domains = parse_domain_list(body.decode("utf-8", errors="replace"))
     if not domains:
-        raise EmptyDomainListError(url)
+        raise UnusableDomainListError(url, "held no domains")
     return domains

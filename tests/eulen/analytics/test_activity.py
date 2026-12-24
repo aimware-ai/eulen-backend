@@ -11,7 +11,7 @@ Phase 12's plan names five tests for this dimension and every one of them is her
    does for product spend.
 
 Tier 2's own criterion — recorded token counts equal to the provider's reported usage —
-lives in `tests/eulen/knowledge/test_evaluation.py`, beside the judge it measures.
+lives in `tests/tools/test_evaluation.py`, beside the judge it measures.
 """
 
 from __future__ import annotations

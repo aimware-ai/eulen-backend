@@ -25,7 +25,7 @@ from eulen.data.engine import Database
 from eulen.security import secretbox
 from eulen.security.secretbox import SecretBox, SecretBoxError
 from eulen.workspace.models import ReferenceManagerConnection, ReferenceManagerVendor
-from eulen.workspace.reference_manager import connections
+from eulen.workspace.reference_manager import connections, rotate
 from eulen.workspace.reference_manager.connections import (
     ConnectionStatus,
     SyncOutcome,
@@ -150,6 +150,22 @@ async def test_only_zotero_can_be_revoked_and_only_with_its_application() -> Non
     assert [request.method for request in calls] == ["DELETE"]
 
 
+@pytest.mark.parametrize(("counted", "status"), [((3, 0), 0), ((0, 0), 0), ((2, 1), 1)])
+def test_the_rotation_command_fails_while_a_connection_cannot_be_opened(
+    monkeypatch: pytest.MonkeyPatch, counted: tuple[int, int], status: int
+) -> None:
+    async def run() -> tuple[int, int]:
+        return counted
+
+    monkeypatch.setattr(rotate, "run", run)
+    monkeypatch.setattr(rotate, "configure_observability", lambda _settings: None)
+
+    with pytest.raises(SystemExit) as ended:
+        rotate.main()
+
+    assert ended.value.code == status
+
+
 async def test_deletion_hooks_compose_and_one_failure_does_not_skip_the_rest() -> None:
     ran: list[str] = []
 
@@ -209,7 +225,9 @@ async def _stored(
         return dict(row)
 
 
-async def _save(database: Database, box: SecretBox, user_id: uuid.UUID, **overrides: Any) -> None:
+async def _save(
+    database: Database, box: SecretBox, user_id: uuid.UUID, **overrides: Any
+) -> Tokens | None:
     arguments: dict[str, Any] = {
         "vendor": ZOTERO,
         "tokens": Tokens(access_token="the-access", access_token_secret="the-secret"),
@@ -217,7 +235,7 @@ async def _save(database: Database, box: SecretBox, user_id: uuid.UUID, **overri
     }
     arguments.update(overrides)
     async with database.session() as session:
-        await connections.save(session, box, user_id=user_id, **arguments)
+        return await connections.save(session, box, user_id=user_id, **arguments)
 
 
 async def test_tokens_are_stored_encrypted_and_come_back_whole(database: Database) -> None:
@@ -241,16 +259,17 @@ async def test_connecting_again_renews_the_one_connection_and_clears_what_was_wr
     database: Database,
 ) -> None:
     box, user = _box("k1"), await _student(database)
-    await _save(
-        database, box, user, vendor=MENDELEY, tokens=Tokens("old-at", refresh_token="old-rt")
-    )
+    old = Tokens("old-at", refresh_token="old-rt")
+    assert await _save(database, box, user, vendor=MENDELEY, tokens=old) is None
     async with database.session() as session:
         await connections.record_sync(session, user, MENDELEY, SyncOutcome.UNAUTHORIZED, now=NOW)
     assert (await _stored(database, user, MENDELEY))["status"] == "reauthorization_required"
 
-    await _save(
+    replaced = await _save(
         database, box, user, vendor=MENDELEY, tokens=Tokens("new-at", refresh_token="new-rt")
     )
+
+    assert replaced == old
 
     async with database.session() as session:
         rows = list((await session.execute(select(ReferenceManagerConnection))).scalars())
@@ -431,11 +450,28 @@ async def test_rotation_reseals_everything_and_then_finds_nothing_left(database:
     async with database.session() as session:
         second = await connections.rotate(session, rotated)
 
-    assert (first, second) == (3, 0)
+    assert (first, second) == ((3, 0), (0, 0))
     only_new = SecretBox(keys={"new": rotated.keys["new"]}, primary="new")
     async with database.session() as session:
         loaded = await connections.load(session, only_new, user, MENDELEY)
     assert loaded is not None and loaded[1].refresh_token == "rt"  # the old key is no longer needed
+
+
+async def test_a_row_no_key_opens_is_counted_and_holds_back_no_other(database: Database) -> None:
+    old = _box("old")
+    unreadable, user = await _student(database), await _student(database)
+    await _save(database, _box("lost"), unreadable)
+    await _save(database, old, user)
+    before = await _stored(database, unreadable, ZOTERO)
+    rotated = SecretBox(keys={"new": secrets.token_bytes(32), **old.keys}, primary="new")
+
+    async with database.session() as session:
+        assert await connections.rotate(session, rotated) == (1, 1)
+
+    assert await _stored(database, unreadable, ZOTERO) == before
+    assert (await _stored(database, user, ZOTERO))["access_token"].startswith(
+        secretbox.PREFIX + "new:"
+    )
 
 
 # --------------------------------------------------------------- account deletion ---
@@ -472,7 +508,7 @@ async def test_deleting_an_account_removes_its_connections_and_revokes_the_zoter
     await aftermath()
 
     assert [(request.method, request.url.path) for request in requests] == [
-        ("DELETE", "/keys/the-access")
+        ("DELETE", "/keys/the-secret")
     ]
 
 

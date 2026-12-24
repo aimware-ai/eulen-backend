@@ -161,21 +161,6 @@ async def test_readiness_reports_failing_where_the_provider_is_unreachable(
     assert registry.aggregate(states) is ReadinessStatus.READY
 
 
-def test_the_runtime_exposes_a_tool_registry_for_later_phases_to_fill(
-    settings: AppSettings, metering: CreditService
-) -> None:
-    """Empty here, and registered into by Phases 7, 8 and 10 (§32.33).
-
-    What matters is that there is exactly one registry and that `select_tools` reads it —
-    a second registry somewhere else would be a second answer to "what tools does this
-    turn offer", and the day they disagree is the day one of them is the real one and
-    nobody knows which.
-    """
-    runtime = _runtime(settings, metering)
-
-    assert runtime.tools.tools == ()
-
-
 def test_the_readiness_name_discloses_no_vendor(
     settings: AppSettings, metering: CreditService
 ) -> None:

@@ -38,6 +38,7 @@ from eulen.knowledge.ingestion.upload import (
     GrobidClient,
     IngestErrorReason,
     Pipeline,
+    Standing,
     UploadIngestor,
     UploadOutcome,
     UploadSubject,
@@ -69,9 +70,9 @@ class LibraryStore:
                 return UploadOutcome(
                     ready=True, engine=item.ingest_engine or "", page_count=item.page_count
                 )
-            if item.storage_key is None or item.mime is None or item.sha256 is None:
-                # Not an upload at all (a bookmark has nothing to ingest), or one whose row was
-                # never given its object: there is nothing to read, and saying so is the state.
+            if item.mime is None or item.bytes is None or item.sha256 is None:
+                # Not an upload at all — a bookmark has nothing to ingest — and saying so is the
+                # state.
                 item.ingest_status = LibraryIngestStatus.FAILED
                 item.ingest_status_changed_at = datetime.now(UTC)
                 item.error_reason = IngestErrorReason.TYPE_REJECTED
@@ -83,8 +84,8 @@ class LibraryStore:
                 id=item.id,
                 owner_user_id=item.user_id,
                 title=item.title,
-                storage_key=item.storage_key,
                 mime=item.mime,
+                bytes=item.bytes,
                 sha256=item.sha256,
             )
 
@@ -92,6 +93,12 @@ class LibraryStore:
         async with self._database.session() as session:
             item = await session.get(LibraryItem, subject_id)
             return item.user_id if item is not None else None
+
+    async def standing(self, session: AsyncSession, subject_id: uuid.UUID) -> Standing | None:
+        """The item, locked as removal, restoration and erasure lock it (`library._locked_item`),
+        and in their order: the item, then its document."""
+        item = await session.get(LibraryItem, subject_id, with_for_update={"key_share": True})
+        return None if item is None else Standing(removed_at=item.deleted_at)
 
     async def mark_ready(self, subject_id: uuid.UUID, extraction: Extraction) -> None:
         async with self._database.session() as session:

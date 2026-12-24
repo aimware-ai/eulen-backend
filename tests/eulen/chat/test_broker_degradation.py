@@ -1,5 +1,5 @@
-"""What a turn's control link and its stream reader do when the broker stops answering
-(§7.5, §7.9, §20.5).
+"""What a turn's control link, its stream, its summary and the stream reader do when the broker
+stops answering (§7.5, §7.9, §8.6, §20.5).
 
 Deliberately without Redis, like `tests/eulen/inference/test_admission_degradation.py`. The
 claim here is not what the broker does with a command but what these loops do when the
@@ -18,16 +18,30 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from dataclasses import replace
 from typing import Any, cast
 
 import pytest
 
+from eulen.chat.compaction import Span, SummaryCache
 from eulen.chat.conductor import TurnControl
-from eulen.chat.streaming import StreamHub, _Follower
-from eulen.data.redis import RedisConnection
+from eulen.chat.streaming import (
+    FIELD,
+    AnswerStream,
+    Event,
+    EventKind,
+    GenerationStream,
+    StreamHub,
+    _Follower,
+    budget,
+    delta,
+    done,
+)
+from eulen.data.redis import Cache, RedisConnection
 
 
 class _Broker:
@@ -41,6 +55,8 @@ class _Broker:
         self.outage = outage
         self.broken: set[str] = set()
         self.calls: list[str] = []
+        self.held: str | None = None
+        """What `get` answers."""
 
     @property
     def client(self) -> _Broker:
@@ -54,9 +70,9 @@ class _Broker:
     async def get(self, key: str) -> str | None:
         del key
         await self._answer("get")
-        return None
+        return self.held
 
-    async def set(self, key: str, value: str, *, ex: int) -> None:
+    async def set(self, key: str, value: str, *, ex: Any) -> None:
         del key, value, ex
         await self._answer("set")
 
@@ -141,6 +157,98 @@ async def test_the_interrupt_watcher_keeps_watching_through_a_broken_socket(
     assert "Turn control unreachable; retrying" in caplog.text
 
 
+async def test_a_turn_starts_though_its_stop_flag_cannot_be_read() -> None:
+    """Whether it was already asked to stop is asked once before it starts. Raised from there, an
+    outage of a second closed a turn that had everything it needed; the watcher asks again."""
+    broker = _Broker()
+    broker.broken.add("get")
+    control = _control(broker)
+
+    async with control:
+        assert not control.interrupt.requested
+        broker.broken.clear()
+        broker.held = str(uuid.uuid4())
+        await _within(lambda: control.interrupt.requested)
+
+    assert str(control.interrupt.by) == broker.held
+
+
+# ------------------------------------------------------------------ the answer's stream ---
+
+
+class _Stream:
+    """A generation's stream that takes events, or stops taking them, on demand."""
+
+    def __init__(self) -> None:
+        self.broken = False
+        self.offered: list[list[EventKind]] = []
+
+    async def publish_many(self, _generation_id: str, events: Sequence[Event]) -> list[Event]:
+        self.offered.append([event.kind for event in events])
+        if self.broken:
+            raise ConnectionError("the broker is not answering")
+        return [replace(event, id=f"{len(self.offered)}-0") for event in events]
+
+
+async def test_an_outage_costs_an_answer_its_live_text_and_not_its_end(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The pieces after a lost one stay unsent even once the broker is back: a reader joins what
+    it was sent, and the answer with a hole in it is one nobody wrote. The end is still offered,
+    so the reader goes to the message."""
+    stream = _Stream()
+    live = AnswerStream(cast("GenerationStream", stream), uuid.uuid4())
+
+    with caplog.at_level(logging.WARNING, logger="eulen.chat.streaming"):
+        sent = await live.publish(delta("one "))
+        stream.broken = True
+        lost = [await live.publish(delta("two ")), await live.publish(delta("three "))]
+        stream.broken = False
+        lost.append(await live.publish(delta("four")))
+        ending = await live.publish_many([budget({}), done(message_id="m")])
+
+    assert sent.id == "1-0"
+    assert [(event.data["text"], event.id) for event in lost] == [
+        ("two ", None),
+        ("three ", None),
+        ("four", None),
+    ]
+    assert [event.kind for event in ending] == [EventKind.BUDGET, EventKind.DONE]
+    assert stream.offered == [
+        [EventKind.DELTA],
+        [EventKind.DELTA],
+        [EventKind.BUDGET, EventKind.DONE],
+    ]
+    assert caplog.text.count("An answer could not be streamed") == 1
+
+
+async def test_an_end_nobody_can_be_told_of_does_not_fail_the_answer() -> None:
+    """Whoever follows it reads the outcome from the generation's row (`follow_generation`)."""
+    stream = _Stream()
+    stream.broken = True
+    live = AnswerStream(cast("GenerationStream", stream), uuid.uuid4())
+
+    assert (await live.publish(done(message_id="m"))).id is None
+
+
+# ---------------------------------------------------------------- the held summary ---
+
+
+async def test_a_summary_that_cannot_be_held_or_fetched_costs_a_turn_nothing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    broker = _Broker()
+    broker.broken.update(("get", "set"))
+    summaries = SummaryCache(Cache(cast("RedisConnection", broker)))
+
+    with caplog.at_level(logging.WARNING, logger="eulen.chat.compaction"):
+        await summaries.set(Span("thread", 40, "digest"), "what was said")
+        assert await summaries.latest("thread") is None
+
+    assert broker.calls == ["set", "get"]
+    assert len(caplog.records) == 2
+
+
 # ----------------------------------------------------------------- the stream reader ---
 
 
@@ -169,3 +277,37 @@ async def test_the_stream_reader_keeps_reading_after_a_broken_socket(
                 await reading
 
     assert "Stream read failed; retrying" in caplog.text
+
+
+async def test_the_stream_reader_passes_over_an_event_a_newer_release_wrote() -> None:
+    """While a deployment replaces a release, the newer one writes to streams the older one is
+    still reading. An event of a kind this process does not know is one it cannot show; it must
+    not end the reader every follower shares."""
+
+    class Newer(_Broker):
+        async def xread(self, streams: Any, *, block: int, count: int) -> Any:
+            await super().xread(streams, block=block, count=count)
+            await asyncio.sleep(0)
+            [(key, cursor)] = streams.items()
+            entries = [("1-0", "of_a_newer_release"), ("2-0", "done")]
+            return [
+                (
+                    key,
+                    [
+                        (entry_id, {FIELD: json.dumps({"kind": kind, "data": {}})})
+                        for entry_id, kind in entries
+                        if entry_id > cursor
+                    ],
+                )
+            ]
+
+    hub = StreamHub(cast("RedisConnection", Newer()))
+    events = hub.follow("eulen:test:stream", after=None)
+    try:
+        event = await asyncio.wait_for(anext(events), timeout=5.0)
+    finally:
+        await events.aclose()
+        await hub.close()
+
+    assert event is not None
+    assert (event.kind, event.id) == (EventKind.DONE, "2-0")

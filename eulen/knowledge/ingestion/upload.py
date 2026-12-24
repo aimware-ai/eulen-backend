@@ -9,19 +9,25 @@ genuinely differ are which table holds the row and what a student calls the file
 what `UploadStore` is — everything else is here.
 
 ```
-claim → download → digest → bound → hold → extract → write → references → ready
+claim → download → verify → bound → hold → extract → embed → store → write → references → ready
 ```
 
 **The digest and the type are both re-derived here, and that is the point of doing it here.** A
-presigned upload means the API never saw the bytes; the client declared a MIME type and a
-digest, and §7.6 refuses to trust either. This is the first and only place both claims meet the
-thing they describe — before any parser touches them.
+presigned upload means the API never saw the bytes; the client declared a MIME type, a size and a
+digest, and §7.6 refuses to trust any of them. This is the first and only place those claims meet
+the thing they describe — before any parser touches them.
+
+**A student's bytes wait in a place of their own until then** (`staged_key`). An object under its
+content address is shared by everyone who uploaded the same file (§32.22), so nothing but this
+flow writes one, and only from bytes it has verified: a URL that let a client write there would
+let one student replace another's file, and an answer of "already stored" would tell anyone who
+knows a file's digest that somebody has it — and hand it to them.
 
 **Held before every billed step, and charged exactly** (§18.5, §18.6): a top-up the student's
 window cannot afford stops there honestly — before extraction as `insufficient_credits`, before
-embedding by leaving the chunks lexically rankable. **A failed run never leaves a student
-charged**, and what a failed run had already been billed — OCR pages a hosted service read
-before the one that failed — is recorded as Eulen's.
+embedding by leaving the chunks lexically rankable. **A failed upload never leaves a student
+charged**, and what it had already been billed — OCR pages a hosted service read before the one
+that failed — is recorded as Eulen's.
 
 **Idempotent, and safe to run twice** (§24.3). The corpus document's id *is* the upload's id, so
 a re-run is an update: the previous run's chunks are superseded rather than deleted
@@ -44,31 +50,38 @@ import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
-from typing import Final, Protocol
+from typing import Annotated, Final, Protocol
 
+from pydantic import AfterValidator, StringConstraints
 from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.ledger import Reservation, reservation_for
+from eulen.accounts.storage import still_named
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.data.engine import Database
-from eulen.data.objects import ObjectStorage, StoragePrefix, sha256_digest
+from eulen.data.objects import ObjectStorage, StoragePrefix, named_key, sha256_digest
 from eulen.knowledge import corpus, lifecycle
 from eulen.knowledge import text as text_config
 from eulen.knowledge.corpus import EmbedManyFn
+from eulen.knowledge.external.sanitize import is_blank
 from eulen.knowledge.ingestion import INGESTION_VERSION
 from eulen.knowledge.ingestion import pages as page_log
 from eulen.knowledge.ingestion.checkpoint import DatabaseCheckpoint
 from eulen.knowledge.ingestion.grobid import GrobidClient, has_reference_section
 from eulen.knowledge.ingestion.hardening import SanitisationError
 from eulen.knowledge.ingestion.metering import UploadMetering
-from eulen.knowledge.ingestion.parsers import DocumentParseError
-from eulen.knowledge.ingestion.pipeline import Extraction, Pipeline, RouteUnavailableError
+from eulen.knowledge.ingestion.parsers import DocumentParseError, PageImage
+from eulen.knowledge.ingestion.pipeline import (
+    BillingBound,
+    Extraction,
+    Pipeline,
+    RouteUnavailableError,
+)
 from eulen.knowledge.ingestion.registry import IngestionRoute
 from eulen.knowledge.ingestion.sniff import UnrecognisedUploadError
 from eulen.knowledge.models import (
-    CorpusChunk,
     CorpusDocument,
     CorpusDocumentReferences,
     CorpusPageImage,
@@ -97,6 +110,43 @@ GROBID_MAXIMUM_PAGES: Final = 300
 
 Grobid is for the scholarly article; a PDF past this is a book, a thesis or a course reader,
 which §32.13 scopes it away from and which would occupy a JVM service for minutes."""
+
+CANCELLED_READ_SECONDS: Final = 10.0
+"""How long a stopped job waits for the pages already being read to come back: a hosted page
+takes five to nine seconds, and one waited for is kept and on the ledger rather than bought
+again."""
+
+
+def staged_key(subject_id: uuid.UUID) -> str:
+    """Where a student's own copy of one upload waits to be read.
+
+    Named by the upload's row, so only the student whose row it is was ever given a URL to it, and
+    kept under `tmp/`, whose objects the bucket deletes after a day."""
+    return named_key(StoragePrefix.TEMPORARY, str(subject_id))
+
+
+async def awaited_upload(
+    storage: ObjectStorage, subject_id: uuid.UUID, *, mime: str, size: int
+) -> str | None:
+    """The URL a student sends an unread file to, or `None` once their copy of it has arrived —
+    or where no bucket is configured, and the ingestion will report that nothing came.
+
+    Decided on their own copy alone, never on whether anyone else has sent the same file."""
+    if not storage.is_configured() or await storage.exists(staged_key(subject_id)):
+        return None
+    return await storage.presigned_write_url(
+        staged_key(subject_id), content_type=mime, content_length=size
+    )
+
+
+def _legible(filename: str) -> str:
+    if is_blank(filename):
+        raise ValueError("A file name needs at least one visible character.")
+    return filename.strip()
+
+
+FileName = Annotated[str, StringConstraints(min_length=1, max_length=255), AfterValidator(_legible)]
+"""What a student calls a file they upload, as sent but for the space around it."""
 
 
 def upload_wait_delay(waited: int) -> float | None:
@@ -136,7 +186,7 @@ class IngestErrorReason:
     """
 
     DIGEST_MISMATCH: Final = "digest_mismatch"
-    """The stored bytes are not the bytes the client said it was uploading (§7.6)."""
+    """The bytes that arrived are not the ones the client said it was uploading (§7.6)."""
 
     TYPE_REJECTED: Final = "type_rejected"
     """Magic-byte re-validation refused the file. One code for "no accepted type" and "not
@@ -177,14 +227,22 @@ class IngestErrorReason:
 
 @dataclass(frozen=True, slots=True)
 class UploadSubject:
-    """One upload, as the flow needs it: who owns it, what to call it and where its bytes are."""
+    """One upload, as the flow needs it: who owns it, what to call it, and what was declared."""
 
     id: uuid.UUID
     owner_user_id: uuid.UUID
     title: str
-    storage_key: str
     mime: str
+    bytes: int
     sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class Standing:
+    """How an upload stands at the moment its text is written."""
+
+    removed_at: datetime | None = None
+    """When its owner took it out of their Library, so its text is written out of reach too."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -213,12 +271,50 @@ class UploadStore(Protocol):
         """Whose upload this is, for resolving who pays."""
         ...
 
+    async def standing(self, session: AsyncSession, subject_id: uuid.UUID) -> Standing | None:
+        """How the upload stands, held so until `session` ends — or `None` once it was erased.
+
+        Reading a file takes minutes, and its owner may remove it, or an operator erase it,
+        meanwhile. What is written afterwards must not bring it back."""
+        ...
+
     async def mark_ready(self, subject_id: uuid.UUID, extraction: Extraction) -> None: ...
 
     async def mark_failed(self, subject_id: uuid.UUID, reason: str) -> bool:
         """Record a terminal failure. `False` — and nothing written — where the upload had
         become `ready` meanwhile: a late failure never undoes a success."""
         ...
+
+
+class _Pages:
+    """The pages a reading renders, each kept under §4.3's `page/` prefix before it is read.
+
+    Only pages OCR renders: the render is paid for either way, and keeping it costs one upload. A
+    born-digital file renders nothing and stores nothing, because the student's own file is what a
+    highlight is drawn over. Where each went is recorded (`corpus_page_images`), because a content
+    address says nothing about which page it is.
+
+    `keep` runs on the thread that reads, and raises nothing (`KeepPage`): the first page the
+    bucket refuses is the last one offered to it, and `failure` is raised once what the reading
+    was billed is on the ledger.
+    """
+
+    def __init__(self, storage: ObjectStorage) -> None:
+        self._storage = storage
+        self.stored: list[tuple[int, str, int, int]] = []
+        self.failure: Exception | None = None
+
+    def keep(self, page: PageImage) -> None:
+        if self.failure is not None:
+            return
+        try:
+            key = self._storage.put_here(
+                StoragePrefix.PAGE_IMAGE, page.content, content_type="image/png"
+            )
+        except Exception as error:
+            self.failure = error
+        else:
+            self.stored.append((page.number, key, page.width, page.height))
 
 
 def failure_reason(error: Exception) -> str:
@@ -251,6 +347,10 @@ class UploadIngestor:
     `None` is a real state (§32.44): §10.5's lexical arm still ranks the chunks, which is the
     degradation §11.6 asks for rather than a document that failed to ingest."""
 
+    shows_images: bool = False
+    """Whether the model is shown an image that comes through this door as its pixels (§7.7), so
+    that a diagram with no word in it is content rather than an empty file."""
+
     async def run(
         self,
         subject_id: uuid.UUID,
@@ -282,15 +382,15 @@ class UploadIngestor:
         stages: dict[str, float] = {}
         started = time.monotonic()
 
-        data = await self._download(subject.storage_key)
+        staged = staged_key(subject.id)
+        if not await self.storage.exists(staged):
+            raise ObjectNotUploadedError(staged)
+        data = await self.storage.get(staged)
         stages["download"] = time.monotonic() - started
 
-        digest = sha256_digest(data)
-        if digest != subject.sha256:
-            # The object at this content address is not the content the address names, so it
-            # is nobody's upload: left in place it would be stored for good and would answer
-            # the next honest upload of the real bytes as "already stored" (§32.22).
-            await self.storage.delete(subject.storage_key)
+        if len(data) != subject.bytes or sha256_digest(data) != subject.sha256:
+            # Left in place it would answer the next upload of the real file as already sent.
+            await self.storage.delete(staged)
             return await self._fail(subject, IngestErrorReason.DIGEST_MISMATCH)
 
         try:
@@ -308,29 +408,19 @@ class UploadIngestor:
 
         stage = time.monotonic()
         cancel = threading.Event()
+        reading = asyncio.create_task(self._read(subject, data, bound, reservation, cancel))
         try:
-            extraction = await asyncio.to_thread(
-                self.pipeline.extract,
-                data,
-                declared_mime=subject.mime,
-                # The title is the name the file was uploaded under — an attachment's filename,
-                # a Library item's first 200 characters of it — and tells a `.py` file apart.
-                filename=subject.title,
-                hardened=bound.hardened,
-                keep_page_images=True,
-                cancel=cancel,
-                checkpoint=DatabaseCheckpoint(
-                    self.database, asyncio.get_running_loop(), subject.id
-                ),
-            )
+            extraction, pages = await asyncio.shield(reading)
         except asyncio.CancelledError:
-            # `to_thread` cannot be interrupted from outside: the thread keeps reading pages —
-            # and a hosted engine keeps billing for them — until it looks at this.
+            # The thread cannot be interrupted from outside: it keeps reading pages — and a
+            # hosted engine keeps billing for them — until it looks at this. Those already
+            # being read are waited for, so that they are kept and their cost is recorded.
             cancel.set()
+            reading.add_done_callback(_ended)
+            await asyncio.wait((reading,), timeout=CANCELLED_READ_SECONDS)
             raise
         except (UnrecognisedUploadError, SanitisationError, DocumentParseError) as failure:
             if isinstance(failure, DocumentParseError):
-                self.metering.record_failure(reservation, failure)
                 logger.warning(
                     "An upload could not be read",
                     extra={
@@ -343,21 +433,29 @@ class UploadIngestor:
             return await self._fail(subject, failure_reason(failure))
         stages["extract"] = time.monotonic() - stage
 
-        self.metering.record_extraction(reservation, extraction)
-        if not extraction.chunks:
+        shown = self.shows_images and extraction.entry.route is IngestionRoute.IMAGE
+        if not extraction.chunks and not shown:
             return await self._fail(subject, IngestErrorReason.NO_CONTENT)
 
         stage = time.monotonic()
-        pages = await self._store_page_images(extraction)
-        await self._write(
+        # Embedded and stored before the write, which is a transaction: none is ever held open
+        # across a call to a provider or to the bucket.
+        vectors = await self._embed(extraction, subscription, reservation)
+        key = await self.storage.put(
+            StoragePrefix.ATTACHMENT, data, content_type=extraction.entry.mime
+        )
+        stages["store"] = time.monotonic() - stage
+
+        stage = time.monotonic()
+        if not await self._write(
             subject,
             extraction=extraction,
+            vectors=vectors,
             pages=pages,
             fallback_language=fallback_language,
-            digest=digest,
-            subscription=subscription,
-            reservation=reservation,
-        )
+        ):
+            await self._discard(subject, key, tuple(page_key for _, page_key, _, _ in pages))
+            return UploadOutcome(ready=False)
         stages["write"] = time.monotonic() - stage
         await self._extract_references(subject, extraction)
         await self.store.mark_ready(subject.id, extraction)
@@ -390,10 +488,38 @@ class UploadIngestor:
         wrote = await self.store.mark_failed(subject_id, reason)
         return UploadOutcome(ready=not wrote, error_reason=reason if wrote else None)
 
-    async def _download(self, key: str) -> bytes:
-        if not await self.storage.exists(key):
-            raise ObjectNotUploadedError(key)
-        return await self.storage.get(key)
+    async def _read(
+        self,
+        subject: UploadSubject,
+        data: bytes,
+        bound: BillingBound,
+        reservation: Reservation | None,
+        cancel: threading.Event,
+    ) -> tuple[Extraction, Sequence[tuple[int, str, int, int]]]:
+        """Read the file on a worker thread, and record what that was billed however it ended."""
+        pages = _Pages(self.storage)
+        try:
+            extraction = await asyncio.to_thread(
+                self.pipeline.extract,
+                data,
+                declared_mime=subject.mime,
+                # The title is the name the file was uploaded under — an attachment's filename,
+                # a Library item's first 200 characters of it — and tells a `.py` file apart.
+                filename=subject.title,
+                hardened=bound.hardened,
+                keep_page=pages.keep,
+                cancel=cancel,
+                checkpoint=DatabaseCheckpoint(
+                    self.database, asyncio.get_running_loop(), subject.id
+                ),
+            )
+        except DocumentParseError as failure:
+            await self.metering.record_failure(reservation, failure)
+            raise
+        await self.metering.record_extraction(reservation, extraction)
+        if pages.failure is not None:
+            raise pages.failure
+        return extraction, pages.stored
 
     async def _fail(self, subject: UploadSubject, reason: str) -> UploadOutcome:
         await self.store.mark_failed(subject.id, reason)
@@ -403,39 +529,17 @@ class UploadIngestor:
         )
         return UploadOutcome(ready=False, error_reason=reason)
 
-    async def _store_page_images(
-        self, extraction: Extraction
-    ) -> tuple[tuple[int, str, int, int], ...]:
-        """Retain the pages this run rendered, under §4.3's `page/` prefix, and return where.
-
-        Only pages OCR already rendered — the render is paid for either way, and keeping it
-        costs one upload. A born-digital upload renders nothing and stores nothing: the
-        student's own file is what a highlight is drawn over. The key is returned and recorded
-        (`corpus_page_images`) because a content address says nothing about which page it is.
-        """
-        if not extraction.page_images or not self.storage.is_configured():
-            return ()
-        stored = []
-        for image in extraction.page_images:
-            key = await self.storage.put(
-                StoragePrefix.PAGE_IMAGE, image.content, content_type="image/png"
-            )
-            stored.append((image.number, key, image.width, image.height))
-        return tuple(stored)
-
     async def _write(
         self,
         subject: UploadSubject,
         *,
         extraction: Extraction,
+        vectors: Sequence[list[float]] | None,
         pages: Sequence[tuple[int, str, int, int]],
         fallback_language: str | None,
-        digest: str,
-        subscription: Subscription | None,
-        reservation: Reservation | None,
-    ) -> None:
+    ) -> bool:
         """Write the corpus document, its chunks, its page addresses and its vectors
-        (§10.4, §32.21).
+        (§10.4, §32.21) — or nothing, and `False`, for an upload that has been erased.
 
         **`document_id` is the upload's own id**, which is what makes §10.6's per-turn scope
         resolve without a lookup table: `knowledge/library.py` treats an upload id as the
@@ -450,8 +554,11 @@ class UploadIngestor:
         """
         now = datetime.now(UTC)
         language = extraction.language or fallback_language or ""
-        title = subject.title.strip()[:200] or "Untitled upload"
+        title = subject.title[:200]
         async with self.database.session() as session:
+            standing = await self.store.standing(session, subject.id)
+            if standing is None:
+                return False
             existing = await session.get(CorpusDocument, subject.id)
             if existing is not None:
                 # A re-run replaces rather than appends: appending would leave the previous
@@ -466,8 +573,7 @@ class UploadIngestor:
                 existing.born_digital = extraction.document.born_digital
                 existing.parse_engine = extraction.document.engine
                 existing.parse_confidence = extraction.parse_confidence
-                existing.content_sha256 = digest
-                existing.ingestion_version = INGESTION_VERSION
+                existing.content_sha256 = subject.sha256
                 document = existing
             else:
                 document = await corpus.add_document(
@@ -480,10 +586,11 @@ class UploadIngestor:
                     born_digital=extraction.document.born_digital,
                     parse_engine=extraction.document.engine,
                     parse_confidence=extraction.parse_confidence,
-                    content_sha256=digest,
+                    content_sha256=subject.sha256,
                     document_id=subject.id,
                 )
-                document.ingestion_version = INGESTION_VERSION
+            document.ingestion_version = INGESTION_VERSION
+            document.deleted_at = standing.removed_at
 
             written = []
             for piece in extraction.chunks:
@@ -520,39 +627,47 @@ class UploadIngestor:
                         height=height,
                     )
                 )
-            await self._embed(session, written, subscription, reservation)
+            if self.embedding_model is not None and vectors is not None:
+                for chunk, vector in zip(written, vectors, strict=True):
+                    await corpus.add_embedding(
+                        session, chunk, model=self.embedding_model, embedding=vector
+                    )
+        return True
+
+    async def _discard(self, subject: UploadSubject, key: str, pages: Sequence[str]) -> None:
+        """Leave nothing of an upload that was erased while it was being read: neither the pages
+        kept as they were recognised, nor the objects this run stored that no other row names."""
+        async with self.database.session() as session:
+            await lifecycle.purge(session, subject.id)
+            unnamed = await lifecycle.unnamed_page_objects(session, pages)
+            if not await still_named(session, key):
+                unnamed = (*unnamed, key)
+        for orphan in unnamed:
+            await self.storage.delete(orphan)
 
     async def _embed(
         self,
-        session: AsyncSession,
-        chunks: list[CorpusChunk],
+        extraction: Extraction,
         subscription: Subscription | None,
         reservation: Reservation | None,
-    ) -> None:
-        """Attach vectors to freshly written chunks (§10.4), charged to the student (§18.9).
+    ) -> Sequence[list[float]] | None:
+        """A vector for each chunk (§10.4), charged to the student (§18.9), or `None`.
 
         The student's own upload, so the student's cost: held at the chunks' own token count
         before it is spent. A window that cannot hold it, or a provider that fails, leaves the
         chunks lexically rankable — §11.6's degradation applied to §10.5's two arms rather
         than an ingestion that failed.
         """
-        if self.embed is None or self.embedding_model is None or not chunks:
-            return
+        if self.embed is None or self.embedding_model is None or not extraction.chunks:
+            return None
         if not await self.metering.hold_embedding(
-            subscription,
-            reservation,
-            self.embedding_model,
-            [chunk.token_count or 0 for chunk in chunks],
+            subscription, reservation, extraction, self.embedding_model
         ):
             logger.info("The window cannot hold this upload's embedding; indexed lexically only")
-            return
-        embedded = await self.embed(tuple(chunk.text for chunk in chunks))
-        self.metering.record_calls(reservation, embedded.calls)
-        if embedded.vectors is not None:
-            for chunk, vector in zip(chunks, embedded.vectors, strict=False):
-                await corpus.add_embedding(
-                    session, chunk, model=self.embedding_model, embedding=vector
-                )
+            return None
+        embedded = await self.embed(tuple(chunk.text for chunk in extraction.chunks))
+        await self.metering.record_calls(reservation, embedded.calls)
+        return embedded.vectors
 
     async def _extract_references(self, subject: UploadSubject, extraction: Extraction) -> None:
         """Grobid's reference lane, for a scholarly PDF (§16.4, §32.13), and keep what it read.
@@ -589,6 +704,12 @@ class UploadIngestor:
             "References extracted from an uploaded document",
             extra={"upload_id": str(subject.id), "grobid_reference_count": len(references)},
         )
+
+
+def _ended(reading: asyncio.Task[object]) -> None:
+    """How a stopped read ended, which nothing is left to raise to."""
+    if not reading.cancelled() and (error := reading.exception()) is not None:
+        logger.info("A stopped read ended", extra={"ingestion_error": type(error).__name__})
 
 
 # ---------------------------------------------------------------------------- the job ---
@@ -669,7 +790,12 @@ class UploadJob:
             raise
 
         await self._close(subscription, reservation, succeeded=outcome.ready)
-        return "ready" if outcome.ready else "failed"
+        if not outcome.ready:
+            # The student's copy stays for as long as the bucket keeps it, so sending the same
+            # file again after a failure needs no second transfer.
+            return "failed"
+        await self.ingestor.storage.delete(staged_key(subject_id))
+        return "ready"
 
     async def _held(
         self, subject_id: uuid.UUID, reservation_id: uuid.UUID
@@ -699,16 +825,20 @@ __all__ = [
     "GROBID_MAXIMUM_PAGES",
     "UPLOAD_GRACE_SECONDS",
     "Extraction",
+    "FileName",
     "GrobidClient",
     "IngestErrorReason",
     "ObjectNotUploadedError",
     "Pipeline",
     "Requeue",
+    "Standing",
     "UploadIngestor",
     "UploadJob",
     "UploadOutcome",
     "UploadStore",
     "UploadSubject",
+    "awaited_upload",
     "failure_reason",
+    "staged_key",
     "upload_wait_delay",
 ]

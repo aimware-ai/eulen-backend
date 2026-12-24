@@ -10,6 +10,8 @@ heuristic's edges, and the refresh job's refusal to empty a list it could not fe
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+
 import httpx2
 import pytest
 from sqlalchemy import select
@@ -18,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.security.email_domains import (
     DisposableDomain,
     DisposableDomainRepository,
-    EmptyDomainListError,
+    UnusableDomainListError,
     email_domain,
     fetch_domain_list,
     is_institutional,
@@ -102,11 +104,21 @@ def test_the_list_format_is_parsed_tolerantly() -> None:
     )
 
 
-def test_anything_that_is_not_a_domain_is_dropped() -> None:
-    """An HTML error page parses to nothing, which is what lets the fetch below refuse
-    to apply it rather than silently disarming the signal."""
-    assert parse_domain_list("<html><body>Not Found</body></html>") == frozenset()
-    assert parse_domain_list("no dots here\nspace in it .com") == frozenset()
+@pytest.mark.parametrize(
+    "page",
+    [
+        "<html><body>Not Found</body></html>",
+        "<html>\n<title>list.test</title>\n</html>",
+        '{"message":"rate.limited"}',
+        "https://list.test/moved",
+        "no dots here\nspace in it .com",
+    ],
+)
+def test_anything_that_is_not_a_domain_is_dropped(page: str) -> None:
+    """An error page parses to nothing, which is what lets the fetch below refuse to apply
+    it rather than silently disarming the signal: one line of it taken for a domain would
+    replace the whole list."""
+    assert parse_domain_list(page) == frozenset()
 
 
 # --------------------------------------------------------------------- the store ---
@@ -152,7 +164,7 @@ async def test_replacing_with_the_same_list_is_idempotent(session: AsyncSession)
 
 async def test_replacing_with_nothing_empties_the_list(session: AsyncSession) -> None:
     """Reachable only from a caller that has already decided the empty list is correct.
-    The refresh job never is one — `fetch_domain_list` refuses an empty parse."""
+    The refresh job never is one — `fetch_domain_list` refuses a list with no domains."""
     repository = DisposableDomainRepository(session)
     await repository.replace(["mailinator.com"])
 
@@ -185,7 +197,7 @@ async def test_an_empty_parse_refuses_to_become_an_empty_list() -> None:
     """
     client = _client(lambda _r: httpx2.Response(200, text="<html>404</html>"))
 
-    with pytest.raises(EmptyDomainListError):
+    with pytest.raises(UnusableDomainListError):
         await fetch_domain_list(client, "https://list.test/blocklist.conf")
 
 
@@ -196,12 +208,17 @@ async def test_a_failed_fetch_raises_rather_than_returning_nothing() -> None:
         await fetch_domain_list(client, "https://list.test/blocklist.conf")
 
 
-async def test_the_fetched_body_is_bounded() -> None:
-    """An outbound fetch of a third-party file into a parser is bounded, on §21.4's
-    posture applied to the one outbound fetch this phase makes."""
-    oversized = ("x" * 64 + ".com\n") * 200_000
-    client = _client(lambda _r: httpx2.Response(200, text=oversized))
+async def test_a_body_past_the_ceiling_is_refused_and_left_unread() -> None:
+    """§21.4's posture for an outbound fetch of a third-party file into a parser. Refused rather
+    than cut to size, because a list cut short drops every domain past the cut."""
+    pieces = iter([b"mailinator.com\n" * 100_000] * 20)
 
-    parsed = await fetch_domain_list(client, "https://list.test/blocklist.conf")
+    async def body() -> AsyncIterator[bytes]:
+        for piece in pieces:
+            yield piece
 
-    assert parsed == frozenset({"x" * 64 + ".com"})
+    client = _client(lambda _r: httpx2.Response(200, content=body()))
+
+    with pytest.raises(UnusableDomainListError):
+        await fetch_domain_list(client, "https://list.test/blocklist.conf")
+    assert next(pieces, None) is not None

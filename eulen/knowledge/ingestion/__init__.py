@@ -30,7 +30,7 @@ unreachable by a student.
 
 from typing import Final
 
-INGESTION_VERSION: Final = 5
+INGESTION_VERSION: Final = 6
 """The version of the pipeline whose output a `corpus_documents` row records
 (`corpus_documents.ingestion_version`).
 
@@ -77,4 +77,16 @@ retry policy, a log line, a limit) leaves it alone.
   function holding a blank line stays one block (§32.99). Only text-route uploads change; a book
   is read again once under the same terms as `4`, and no production corpus existed when this
   shipped (2026-10-20).
+- `6` — a paragraph holding a formatted word is one block instead of several, a list item keeps
+  its number, and a table's formatted cells are written once. In a PDF, a number in an Arabic
+  line keeps its digits in order; Arabic set in joined letter shapes is stored once; a displayed
+  formula is kept; a paragraph that continues overleaf is divided at a sentence, each part cited
+  to its own page; a running head is furniture, and a margin line on one page alone is content
+  (§32.87); a figure drawn twice no longer sends its page to OCR; and a page past 40 megapixels
+  is drawn smaller instead of left out. A slide's rectangles are the right way up. Citation
+  files, workbooks and delimited files are read to their end, a table longer than one chunk
+  keeps its rows, and a transparent or sixteen-bit picture is read as it looks. A book is read
+  again once. As for `3`, its scanned pages come from the OCR checkpoint, so what it costs is
+  Docling's time, embedding its chunks and pages, and OCR for the pages too large to draw
+  before.
 """

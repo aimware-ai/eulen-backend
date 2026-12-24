@@ -3,9 +3,10 @@
 ## Model Experience
 
 **Model-visible text:** each tool's declaration (`inference/tools.py`'s concern, carried
-through unchanged) plus, on a repeat or an exhausted budget, one of the three short
-notices below — `REPEAT_TOOL_REMINDER`, `TOOL_CALL_CEILING_NOTICE`,
-`TOOL_TIMEOUT_NOTICE` — returned as that call's own `role: 'tool'` result rather than as
+through unchanged) plus, for a call that is not run or comes back with nothing, one of the
+short notices below — `REPEAT_TOOL_REMINDER`, `TOOL_CALL_CEILING_NOTICE`,
+`TOOL_TIMEOUT_NOTICE`, `TOOL_FAILED_NOTICE`, `UNKNOWN_TOOL_NOTICE`, or a line saying why its
+arguments could not be read — returned as that call's own `role: 'tool'` result rather than as
 a system aside, so the model reads it exactly where it reads every other tool's answer.
 
 **Token effect:** proportional to how many rounds a run actually takes, bounded above
@@ -50,10 +51,9 @@ but that no earlier phase populated.
    student's credits directly" (§14.4) requires regardless of how well-behaved the
    model is expected to be.
 
-**The repeat guard spans the run, not one loop.** `run_tool_loop` takes the set of calls
-already made (`seen`) from its caller and adds to it, so Deep Research — which runs one loop
-per batch — does not pay a second time for a query an earlier batch already ran. The set is
-plain data, and a checkpoint stores it.
+**The repeat guard is one loop's.** Deep Research runs a loop per task, and what the run's
+earlier tasks searched is its search tool's own to remember
+(`research_tools.ResearchBudget.asked`), with what each search showed.
 
 **Calls of one model turn may run together.** A tool that declares `run_group` is given every
 call of the turn at once and answers them in order; Deep Research's search uses this to run its
@@ -90,7 +90,7 @@ from eulen.accounts.ledger import Purpose
 from eulen.inference.client import Completion, InferenceRequest, answer_of, answered, truncated
 from eulen.inference.metered import HoldExhaustedError
 from eulen.inference.metered import Turn as MeteredTurn
-from eulen.inference.tools import ToolDefinition, ToolRegistry
+from eulen.inference.tools import ToolDefinition, ToolRegistry, select_tools
 from eulen.inference.wire import Message as WireMessage
 
 logger = logging.getLogger(__name__)
@@ -194,6 +194,10 @@ class ToolExecution:
     one after another through `run`. Declared by a tool whose calls share a budget they must
     divide fairly between them."""
 
+    failures: frozenset[str] = frozenset()
+    """This tool's own answers to a call that failed, for a tool that answers for its failures
+    itself: like the loop's own, they give up the call's claim on its identity (`_release`)."""
+
 
 class StopRequestedError(Exception):
     """The caller asked the loop to stop (`run_tool_loop`'s `should_stop`)."""
@@ -226,7 +230,7 @@ class ToolRunSet:
 
     @property
     def definitions(self) -> tuple[ToolDefinition, ...]:
-        return self._registry.tools
+        return select_tools(self._registry)
 
     def get(self, name: str) -> ToolExecution | None:
         return self._by_name.get(name)
@@ -255,7 +259,6 @@ async def run_tool_loop(
     tools: ToolRunSet,
     call_ceiling: int,
     default_timeout_seconds: float,
-    seen: set[tuple[str, str]] | None = None,
     should_stop: Callable[[], Awaitable[bool]] | None = None,
 ) -> ToolLoopResult:
     """Run one model-driven tool-calling loop to completion (§14.4).
@@ -272,12 +275,11 @@ async def run_tool_loop(
     provider-boundary failure rather than returned as the run's result, because every
     caller of this loop writes what it returns into a student's thread.
 
-    `seen` is the run's repeat guard, shared with the caller across loops (see the module
-    docs); `should_stop` is asked between steps and raises `StopRequestedError` when true.
+    `should_stop` is asked between steps and raises `StopRequestedError` when true.
     """
     transcript = list(messages)
     appended: list[WireMessage] = []
-    made: set[tuple[str, str]] = seen if seen is not None else set()
+    made: set[tuple[str, str]] = set()
     calls_made = 0
 
     while True:
@@ -442,7 +444,7 @@ def _release(call: _Admitted, answer: str, seen: set[tuple[str, str]]) -> None:
     result that does not exist. Bookkeeping tools late to fail are unaffected: they never
     held a claim (`key is None`).
     """
-    if call.key is not None and answer in _NO_RESULT_NOTICES:
+    if call.key is not None and answer in _NO_RESULT_NOTICES | call.execution.failures:
         seen.discard(call.key)
 
 

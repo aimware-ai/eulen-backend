@@ -280,6 +280,27 @@ async def test_something_that_is_not_an_identifier_is_never_recorded_as_one(
     assert subscription_id == "sub_test_1"
 
 
+async def test_a_yearly_plan_changed_to_monthly_shows_the_sooner_date(
+    billing_app: FastAPI, api: httpx2.AsyncClient, database: Database, student: uuid.UUID
+) -> None:
+    """The newest event is right about when the plan renews, whichever way that moves."""
+    started = int(time.time())
+    for event_type, days in (
+        ("customer.subscription.created", 365),
+        ("customer.subscription.updated", 30),
+    ):
+        await _deliver(
+            billing_app,
+            api,
+            database,
+            event_type,
+            _subscription(student, period_end=started + days * 86_400),
+        )
+
+    _, _, _, _, period_end = await _account(database, student)
+    assert period_end == datetime.fromtimestamp(started + 30 * 86_400, tz=UTC)
+
+
 # --------------------------------------------------------------------- invoices ---
 
 
@@ -288,28 +309,22 @@ async def test_a_late_invoice_for_an_earlier_period_does_not_walk_the_plan_back(
 ) -> None:
     """Stripe delivers at least once and says nothing about order.
 
-    The renewal for the next period succeeds, and only afterwards does the *previous*
-    period's failure arrive. Applied, it would move a paid, current account to `past_due` and
-    keep sending retries for a charge that has already been settled.
+    The renewal's first charge fails and its retry succeeds, and only afterwards does the
+    failure arrive. Its invoice closed when the old period ended, and the plan is already in
+    the next one. Applied, it would move a paid, current account to `past_due`.
     """
     started = int(time.time())
-    await _deliver(
-        billing_app,
-        api,
-        database,
-        "customer.subscription.created",
-        _subscription(student, period_end=started + 30 * 86_400),
-    )
-    await _deliver(
-        billing_app,
-        api,
-        database,
-        "invoice.paid",
-        _invoice(student, period_end=started + 60 * 86_400),
-    )
-    tier, status, _, _, period_end = await _account(database, student)
-    assert (tier, status) == (Tier.PLUS, SubscriptionStatus.ACTIVE)
-    assert period_end == datetime.fromtimestamp(started + 60 * 86_400, tz=UTC)
+    for event_type, days in (
+        ("customer.subscription.created", 30),
+        ("customer.subscription.updated", 60),
+    ):
+        await _deliver(
+            billing_app,
+            api,
+            database,
+            event_type,
+            _subscription(student, period_end=started + days * 86_400),
+        )
 
     await _deliver(
         billing_app,
@@ -421,6 +436,8 @@ async def test_an_invoice_names_its_subscription_from_either_api_shape(
     nested["parent"]["subscription_details"]["subscription"] = "sub_nested"
     await _deliver(billing_app, api, database, "invoice.paid", nested)
 
-    tier, status, _, subscription_id, _ = await _account(database, student)
+    tier, status, _, subscription_id, period_end = await _account(database, student)
     assert (tier, status) == (Tier.PLUS, SubscriptionStatus.ACTIVE)
     assert subscription_id == "sub_nested"
+    # An invoice says when its items closed, never when the plan it pays for renews.
+    assert period_end is None

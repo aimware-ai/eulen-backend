@@ -23,15 +23,15 @@ own copy and its own remedy.
 queryable at any time and is returned alongside every admission.
 
 **Order of operations on admission, and why it is that order.** Check the tier gate, then
-lock the student's admissions and count what is in flight, then check-and-deduct
-atomically, then write the ledger row, then start the work. The gate first because a
-refusal that costs no Redis round trip is the cheapest correct answer; the deduct before
-the row because the deduct is the thing that must be atomic and the row is the thing that
-must be recoverable.
+lock the student's admissions and count what is in flight, then commit the ledger row and
+its movement, then check-and-deduct atomically, then start the work. The gate first because
+a refusal that costs no Redis round trip is the cheapest correct answer; the row before the
+deduct because credits must never be gone with nothing naming them (`reserve`).
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import uuid
@@ -81,6 +81,7 @@ from eulen.accounts.events.tinybird import (
 from eulen.accounts.fuse import SpendFuse
 from eulen.accounts.ledger import (
     CallPurpose,
+    ComputePurpose,
     Line,
     ModelCall,
     Purpose,
@@ -278,11 +279,22 @@ class Admission:
 
 @dataclass(frozen=True, slots=True)
 class Recorded:
-    """One model call an action made, with who pays for it (§18.9)."""
+    """One model call an action made, with who pays for it (§18.9).
+
+    An estimated compute call is an attempt nobody answered, so it is Eulen's whoever files it
+    (§32.110). A chat call's estimate can be a stream the student stopped, so there the caller
+    says who pays.
+    """
 
     call: ModelCall
     attribution: Attribution = Attribution.STUDENT
     cause: AbsorbedCause | None = None
+
+    def __post_init__(self) -> None:
+        unanswered = self.call.estimated and isinstance(self.call.purpose, ComputePurpose)
+        if unanswered and self.attribution is Attribution.STUDENT:
+            object.__setattr__(self, "attribution", Attribution.PLATFORM)
+            object.__setattr__(self, "cause", AbsorbedCause.FAILED_ACTION)
 
 
 @dataclass(frozen=True, slots=True)
@@ -582,8 +594,8 @@ class CreditService:
         action: Action,
         now: datetime,
         hold: Decimal | None = None,
-        reservation_id: uuid.UUID | None = None,
         reasoning_level: str | None = None,
+        room: Decimal = Decimal(0),
     ) -> Admission:
         """Admit or refuse one metered action, holding `hold` credits (§18.5).
 
@@ -602,23 +614,28 @@ class CreditService:
         So the row and its movement commit on their own, the hold is landed, and the answer
         is read back from what the landing wrote: `applied` is an admission, `refused` is a
         block, and nothing is held while the answer is unknown
-        (`eulen.accounts.movements`).
+        (`eulen.accounts.movements`). An admission that ends without its answer, on a failure
+        or a cancellation, is closed as it ends: nobody knows its id, so nobody else would.
 
         **What the ceiling asks here is only whether this hold fits** (§32.108). A hold is a
         prediction; the worst a call can cost is checked as each call leaves (`open_call`),
-        against that call's real prompt, which does not exist yet.
+        against that call's real prompt, which does not exist yet. An action worth nothing
+        unless a later call is made says with `room` what its calls can need by then, and the
+        ceiling must have the larger of the two: a run that could not write its report is
+        refused before it spends anything.
 
         **That is why this takes no session, and why it takes `lock_admission` rather than
         the student's row.** The callers — Council, Deep Research — already hold that row in
         their own transaction while they call this, so a reservation waiting for it would
         wait for a commit that is waiting for the reservation. The admission lock is keyed
-        on the student and on nothing anyone else holds (`eulen.data.locks`).
+        on the student and on nothing anyone else holds (`eulen.data.locks`). Its transactions
+        take their connections apart from the caller's for the same reason (`Database.apart`).
         """
         entitlements: TierEntitlements = entitlements_for(subscription)
         pool = ACTION_POOL[action]
 
         if not permits(entitlements, action):
-            async with self._database.session() as session:
+            async with self._database.apart() as session:
                 usage = await self.usage(session, subscription, now)
             return Admission(reservation=None, refusal=Refusal.NOT_ENTITLED, usage=usage)
 
@@ -631,12 +648,65 @@ class CreditService:
         if hold <= 0:
             raise ValueError("A hold is positive: an action that costs nothing is not metered.")
 
-        reservation = reservation_id if reservation_id is not None else uuid.uuid4()
+        reservation = uuid.uuid4()
+        try:
+            return await self._admit(
+                subscription,
+                reservation,
+                action=action,
+                pool=pool,
+                hold=hold,
+                room=room,
+                now=now,
+            )
+        except BaseException:
+            # Shielded, so a second cancellation cannot interrupt the closing.
+            await asyncio.shield(self.abandon(subscription, reservation, now))
+            raise
+
+    async def abandon(
+        self, subscription: Subscription, reservation_id: uuid.UUID, now: datetime
+    ) -> None:
+        """Close an admission whose caller never had its answer, or could not store what it was
+        for. Never raises: what stopped the caller is what it has to report.
+
+        Where the hold has not landed only the ledger row is closed. Its credits may already be
+        taken, so its movement stays owed, and landing it gives them back (`Movements`).
+        """
+        try:
+            async with self._database.apart() as session:
+                entry = await ledger.entry_for(session, reservation_id, lock=True)
+                if entry is None:
+                    return
+                if entry.status is LedgerStatus.PENDING:
+                    await ledger.void_reservation(session, reservation_id)
+                else:
+                    await self.release(
+                        session, subscription, reservation=ledger.reservation_of(entry), at=now
+                    )
+        except Exception:
+            logger.exception(
+                "An admission nobody has the answer to could not be closed; the sweep will",
+                extra={"reservation_id": str(reservation_id)},
+            )
+
+    async def _admit(
+        self,
+        subscription: Subscription,
+        reservation: uuid.UUID,
+        *,
+        action: Action,
+        pool: Pool,
+        hold: Decimal,
+        room: Decimal,
+        now: datetime,
+    ) -> Admission:
+        """Both phases of `reserve`, once what is asked for is known."""
         op_id = f"hold:{reservation}"
         capacities = self._capacities(subscription, pool)
         lease = now - timedelta(seconds=self._settings.metering_concurrency_lease_seconds)
 
-        async with self._database.session() as session:
+        async with self._database.apart() as session:
             await lock_admission(session, subscription.user_id)
             if (
                 await ledger.in_flight(session, subscription.user_id, since=lease)
@@ -650,14 +720,22 @@ class CreditService:
                 )
             # Under the admission lock, so two admissions cannot both see the same room.
             from_overage: bool | None = None
-            refused = await self._refused_by_cost(session, subscription, action, hold, now)
+            refused = await self._refused_by_cost(
+                session, subscription, action, hold, now, room=room
+            )
             if refused is not None:
                 if (
                     refused not in _OVERAGE_PAYS_PAST
                     or (await self.usage(session, subscription, now)).overage_credits < hold
                 ):
                     return await self._cost_refusal(
-                        session, subscription, refused, pool=pool, hold=hold, now=now
+                        session,
+                        subscription,
+                        refused,
+                        pool=pool,
+                        hold=hold,
+                        room=room,
+                        now=now,
                     )
                 # What the student bought is theirs to spend, and pays for itself. The hold
                 # draws purchased credits alone: the windows are what the gate ruled out.
@@ -692,7 +770,7 @@ class CreditService:
 
         landing = await self._movements.land(op_id)
         admitted = landing.state is MovementState.APPLIED
-        async with self._database.session() as session:
+        async with self._database.apart() as session:
             if landing.spend is not None:
                 state, remaining = landing.spend.state, landing.spend.overage_remaining
             else:
@@ -722,7 +800,13 @@ class CreditService:
                 # could — another action spent them first. The windows never came into it, so
                 # the cost gate's refusal is still the true one, not a window's.
                 return await self._cost_refusal(
-                    session, subscription, refused, pool=pool, hold=hold, now=now
+                    session,
+                    subscription,
+                    refused,
+                    pool=pool,
+                    hold=hold,
+                    room=room,
+                    now=now,
                 )
             return await self._window_refusal(
                 session, subscription, state, capacities, pool=pool, hold=hold, now=now
@@ -761,6 +845,7 @@ class CreditService:
         pool: Pool,
         hold: Decimal,
         now: datetime,
+        room: Decimal = Decimal(0),
     ) -> Admission:
         """The answer to an action the cost gate refused (`_refused_by_cost`).
 
@@ -774,7 +859,7 @@ class CreditService:
             refusal=refusal,
             usage=await self.usage(session, subscription, now),
             pool=pool,
-            reset_at=await self._ceiling_lifts_at(session, subscription, hold, now)
+            reset_at=await self._ceiling_lifts_at(session, subscription, max(hold, room), now)
             if ceiling
             else None,
             overage_available=ceiling
@@ -797,7 +882,7 @@ class CreditService:
         now: datetime,
     ) -> Reservation | None:
         """Hold `amount` more for a stepped action's next step, or `None` if the source the
-        action drew cannot afford it (§18.5).
+        action drew cannot afford it or the action has closed (§18.5).
 
         From the same source only — windows for a window-funded action, purchased credits
         for an overage-funded one — so a refund always returns to one ledger. A refused
@@ -820,22 +905,19 @@ class CreditService:
             return reservation
         op_id = f"top:{reservation.id}:{step}"
         capacities = self._capacities(subscription, reservation.pool)
-        exposure: uuid.UUID | None = None
-        async with self._database.session() as session:
+        async with self._database.apart() as session:
+            if await ledger.reservation_for(session, reservation.id) is None:
+                return None
             # A step that ran before is counted in what is running, so a retry close to the
             # ceiling can be refused: the action then ends the way any refused step does.
             await lock_admission(session, reservation.user_id)
-            if not reservation.from_overage and self._ceiling_applies(subscription):
-                if await self._beyond_ceiling(session, subscription, amount, now):
-                    return None
-                # The hold grows when the movement lands, after this lock is gone. Until then
-                # this names it, so a second admission cannot spend the same room.
-                exposure = await ledger.open_exposure(
-                    session,
-                    user_id=reservation.user_id,
-                    reservation_id=reservation.id,
-                    credits_bound=amount,
-                )
+            if (
+                not reservation.from_overage
+                and self._ceiling_applies()
+                and await self._beyond_ceiling(session, subscription, amount, now)
+            ):
+                return None
+            # Counted against the ceiling from this commit, before it lands (`open_costs`).
             await self._movements.queue(
                 session,
                 op_id=op_id,
@@ -858,17 +940,14 @@ class CreditService:
             # movement applied, and the second landing below then simply reports that.
             await self._movements.reopen(op_id, at=now)
             landing = await self._movements.land(op_id)
-        async with self._database.session() as session:
-            if exposure is not None:
-                await ledger.close_exposures(session, (exposure,))
-            if landing.state is MovementState.REFUSED:
-                return None
-            entry = await ledger.entry_for(session, reservation.id)
-            return None if entry is None else ledger.reservation_of(entry)
+        if landing.state is MovementState.REFUSED:
+            return None
+        async with self._database.apart() as session:
+            return await ledger.reservation_for(session, reservation.id)
 
     # ------------------------------------------------------------- the 31-day ceiling ---
 
-    def _ceiling_applies(self, subscription: Subscription) -> bool:
+    def _ceiling_applies(self) -> bool:
         """Whether a student's spending has a ceiling to hold: always, on a served model."""
         return self._settings.inference_model is not None
 
@@ -903,6 +982,7 @@ class CreditService:
         bound: Decimal,
         absorbed: bool,
         now: datetime,
+        leaving: Decimal = Decimal(0),
     ) -> CallClearance:
         """Clear one provider call against the student's 31-day ceiling before it leaves.
 
@@ -911,13 +991,15 @@ class CreditService:
         the most expensive level. Here the prompt is real and the bound is that call's own
         (`request_bound`), and it is the same bound for the call the student is waiting on and
         for one Eulen pays for: a failed or corrective call is real money either way.
+        `leaving` is what the call its action cannot end without can cost (`Turn.enable_steps`):
+        this one leaves only where that one could still follow.
 
         Under the admission lock, written in the same transaction as the check: what is in
         flight is visible to the next call the moment this one is cleared, so concurrent
-        calls cannot both see the same room (§32.108). Closed with the call's cost
-        (`record_calls`), or with the action (`settle`, `release`).
+        calls cannot both see the same room (§32.108). Closed by whoever records how this call
+        ended, or by the sweep where its process died (`release_stranded`).
         """
-        if not self._ceiling_applies(subscription):
+        if not self._ceiling_applies():
             return CallClearance(allowed=True)
         async with self._database.session() as session:
             await lock_admission(session, subscription.user_id)
@@ -926,7 +1008,7 @@ class CreditService:
                 return CallClearance(allowed=True)
             costs = await ledger.open_costs(session, subscription.user_id)
             current = costs.pop(reservation_id, ledger.OpenCost())
-            with_this = replace(current, exposed=current.exposed + bound)
+            with_this = replace(current, exposed=current.exposed + bound + leaving)
             total = (
                 await ledger.cost_since(
                     session, subscription.user_id, since=self._ceiling_start(subscription, now)
@@ -982,8 +1064,11 @@ class CreditService:
         """Clear one embedding or rerank a student's action makes (§32.108).
 
         These are priced per input token, so their worst case is the estimate at its tolerance.
-        Small as each is, none leaves unchecked: the same ceiling holds on every billed call.
+        Small as each is, none leaves unchecked: the same ceiling holds on every billed call,
+        and none leaves while the account it bills is over its day's (§18.9).
         """
+        if await self._fuse.closed(self.model_account(model), now):
+            return CallClearance(allowed=False)
         async with self._database.session() as session:
             subscription = await resolve_subscription(session, user_id)
         usd = self._meter.model_price(model, now).cost_usd(
@@ -1034,6 +1119,8 @@ class CreditService:
         action: Action,
         hold: Decimal,
         now: datetime,
+        *,
+        room: Decimal = Decimal(0),
     ) -> Refusal | None:
         """The ceiling a paying student has reached, or the free session Idle has used."""
         if self._settings.inference_model is None:
@@ -1046,7 +1133,7 @@ class CreditService:
         capacities = self._capacities(subscription, ACTION_POOL[action])
         if hold > min(capacities.five_hour, capacities.five_day):
             return None  # No window can hold it, which is the refusal the student needs.
-        if not await self._beyond_ceiling(session, subscription, hold, now):
+        if not await self._beyond_ceiling(session, subscription, max(hold, room), now):
             return None
         return Refusal.FREE_ALLOWANCE_EXHAUSTED if tier is Tier.IDLE else Refusal.COST_CEILING
 
@@ -1237,10 +1324,10 @@ class CreditService:
         reservation: Reservation,
         calls: Sequence[Recorded] = (),
         vendor: Sequence[VendorUse] = (),
-        audio: Sequence[AudioUse] = (),
         at: datetime,
         dimensions: TurnDimensions | None = None,
         retain_level: str | None = None,
+        resolved: Collection[uuid.UUID] = (),
         unresolved: Collection[uuid.UUID] = (),
     ) -> Settlement | None:
         """Charge an action exactly what it cost (§18.6), in one transaction.
@@ -1250,6 +1337,11 @@ class CreditService:
         action cost less, out when it cost more — and the balances are mirrored. `retain_level`,
         given for a chat turn, keeps back its post-turn retention at the level it was sent at
         (§11.3).
+
+        `resolved` and `unresolved` are the cleared calls (`open_call`) that have reported and
+        those that never did, whose bound stays on the action's record. A call named in neither
+        may still be in flight, or have died with an earlier attempt: it is counted until it
+        reports, or until the sweep records it (`ledger.expire_exposures`).
 
         The Tinybird append is registered on the caller's after-commit seam, so it happens
         once the ledger row is in and never while the transaction that wrote it is still
@@ -1262,13 +1354,12 @@ class CreditService:
         lines = [
             *self.price_calls(reservation, calls),
             *self.price_vendor(reservation, vendor),
-            *self.price_audio(reservation, audio),
         ]
         entry = await ledger.entry_for(session, reservation.id, lock=True)
         if entry is None:
             raise LookupError(f"No action {reservation.id} to settle.")
         if entry.status is not LedgerStatus.RESERVED:
-            late = await self._write_late(session, entry, lines, at)
+            late = await self._write_late(session, entry, lines, at, resolved, unresolved)
             self._queue_lines(session, late, reservation.action, dimensions)
             return None
         written = await ledger.write_lines(session, lines)
@@ -1282,10 +1373,10 @@ class CreditService:
             reservation=reservation,
             retained_credits=retained,
             at=at,
-            unresolved=unresolved,
         )
         if settlement is None:
             return None
+        await self._conclude_exposures(session, entry, resolved, unresolved)
         movement = settlement.returned_credits - settlement.debited_credits
         await self._move(
             session,
@@ -1312,60 +1403,44 @@ class CreditService:
         reservation: Reservation,
         calls: Sequence[Recorded] = (),
         vendor: Sequence[VendorUse] = (),
-        audio: Sequence[AudioUse] = (),
         at: datetime,
         dimensions: TurnDimensions | None = None,
         unaccounted: bool = False,
+        resolved: Collection[uuid.UUID] = (),
         unresolved: Collection[uuid.UUID] = (),
     ) -> Decimal:
         """Return the whole hold of an action that failed on Eulen's or the provider's side,
         or never started, and record what it had cost as Eulen's (§18.5, §20.5, §18.9).
 
-        `calls`, `vendor` and `audio` are the work the action had already done; the student's become
+        `calls` and `vendor` are the work the action had already done; the student's become
         `FAILED_ACTION` platform lines and those already Eulen's keep their own cause, so the
         failure's cost is in the register rather than lost from it. Idempotent: a release
-        delivered twice refunds once.
+        delivered twice refunds once. `resolved` and `unresolved` are as for `settle`.
 
         `unaccounted` says the work **never reported** — a hold swept from a process that died
         mid-action, where a call may have been billed with nothing left to price it from. The
         ledger then records the hold as the bound on what it could have cost, rather than letting
         the row assert a cost of zero (`ledger.release`).
         """
-        lines = self.price_calls(
-            reservation,
-            [
-                recorded
-                if recorded.attribution is Attribution.PLATFORM
-                else Recorded(
-                    call=recorded.call,
-                    attribution=Attribution.PLATFORM,
-                    cause=AbsorbedCause.FAILED_ACTION,
-                )
-                for recorded in calls
-            ],
-        )
-        lines.extend(
-            replace(line, attribution=Attribution.PLATFORM, cause=AbsorbedCause.FAILED_ACTION)
+        lines = [
+            _absorbed(line)
             for line in [
+                *self.price_calls(reservation, calls),
                 *self.price_vendor(reservation, vendor),
-                *self.price_audio(reservation, audio),
             ]
-        )
+        ]
         entry = await ledger.entry_for(session, reservation.id, lock=True)
         if entry is None:
             raise LookupError(f"No action {reservation.id} to release.")
         if entry.status is not LedgerStatus.RESERVED:
-            late = await self._write_late(session, entry, lines, at)
+            late = await self._write_late(session, entry, lines, at, resolved, unresolved)
             self._queue_lines(session, late, reservation.action, dimensions)
             return Decimal(0)
         written = await ledger.write_lines(session, lines)
         returned = await ledger.release(
-            session,
-            reservation=reservation,
-            at=at,
-            unaccounted=unaccounted,
-            unresolved=unresolved,
+            session, reservation=reservation, at=at, unaccounted=unaccounted
         )
+        await self._conclude_exposures(session, entry, resolved, unresolved)
         # Queued whatever `returned` is. The release's name is the idempotency guard, and a
         # hold that was swept with nothing in it still has a mirror that spends have moved
         # away from the truth (§4.4) — a movement that changes nothing is what writes it
@@ -1435,15 +1510,12 @@ class CreditService:
         """
         if not calls and not resolved and not unresolved:
             return
-        written: list[Line] = []
         async with self._database.session() as session:
             entry = await ledger.entry_for(session, reservation_id, lock=True)
             if entry is None:
                 raise LookupError(f"No turn {reservation_id} to charge post-turn work to.")
-            if calls:
-                lines = self.price_calls(ledger.reservation_of(entry), calls, post_turn=True)
-                written = await self._write_late(session, entry, lines, at)
-            await self._conclude_exposures(session, entry, resolved, unresolved)
+            lines = self.price_calls(ledger.reservation_of(entry), calls, post_turn=True)
+            written = await self._write_late(session, entry, lines, at, resolved, unresolved)
         await self._stream_lines(written, entry.action, dimensions)
 
     @staticmethod
@@ -1452,16 +1524,19 @@ class CreditService:
         entry: CreditLedgerEntry,
         resolved: Collection[uuid.UUID],
         unresolved: Collection[uuid.UUID],
-    ) -> None:
+    ) -> bool:
+        """Close the calls that ended, moving what each unreported one could have cost onto the
+        action's record. Returns whether a reported one still stood (`ledger.close_exposures`)."""
         if unresolved:
-            taken = await session.execute(
+            taken = await session.scalars(
                 delete(CallExposure)
                 .where(CallExposure.id.in_(unresolved))
                 .returning(CallExposure.credits)
             )
-            lost = sum((Decimal(row[0]) for row in taken), Decimal(0))
-            entry.unaccounted_credits = (entry.unaccounted_credits or Decimal(0)) + lost
-        await ledger.close_exposures(session, resolved)
+            lost = sum((Decimal(amount) for amount in taken), Decimal(0))
+            if lost:
+                entry.unaccounted_credits = (entry.unaccounted_credits or Decimal(0)) + lost
+        return await ledger.close_exposures(session, resolved)
 
     async def _write_late(
         self,
@@ -1469,6 +1544,8 @@ class CreditService:
         entry: CreditLedgerEntry,
         lines: Sequence[Line],
         at: datetime,
+        resolved: Collection[uuid.UUID] = (),
+        unresolved: Collection[uuid.UUID] = (),
     ) -> list[Line]:
         """Write lines against an action in whatever state it is in, and charge them by it.
 
@@ -1477,24 +1554,21 @@ class CreditService:
         student lines now — against a turn's retention first, the rest debited at once,
         because the work was the student's whenever it landed. A released one failed on
         Eulen's side, so its student lines become Eulen's. Returns the lines that were new,
-        for the stream; a line delivered twice is written and charged once.
+        for the stream; a line delivered twice is written and charged once. `resolved` and
+        `unresolved` are the calls this work concludes, as for `settle`.
         """
+        stood = await self._conclude_exposures(session, entry, resolved, unresolved)
         if entry.status is LedgerStatus.RELEASED:
-            lines = [
-                replace(line, attribution=Attribution.PLATFORM, cause=AbsorbedCause.FAILED_ACTION)
-                if line.attribution is Attribution.STUDENT
-                else line
-                for line in lines
-            ]
+            lines = [_absorbed(line) for line in lines]
         written = await ledger.write_lines(session, lines)
         fresh = [line for line in lines if line.step_key in written]
-        if entry.status is LedgerStatus.RELEASED and fresh:
-            # **The unknown resolves.** Work that reports in after its action was swept for being
-            # dead is now *measured*, so the bound the sweep recorded (`release`'s `unaccounted`)
-            # would sit beside the real lines and double-count Eulen's exposure. Cleared only
-            # where a line was actually new: a redelivery of work already recorded resolves
-            # nothing it did not resolve the first time.
-            entry.unaccounted_credits = None
+        if entry.status is LedgerStatus.RELEASED and entry.unaccounted_credits and not stood:
+            # Work that reports in after its action was swept is in the bound the sweep recorded
+            # (`release`'s `unaccounted`). What it cost comes out of that, so it is not counted
+            # twice; the rest stays, because another call may still have been billed. Work whose
+            # own clearance still stood was never in it.
+            known = sum((line.credits for line in fresh), Decimal(0))
+            entry.unaccounted_credits = max(Decimal(0), entry.unaccounted_credits - known) or None
             await session.flush()
         if entry.status is not LedgerStatus.SETTLED:
             return fresh
@@ -1584,7 +1658,7 @@ class CreditService:
         closed = 0
         for reservation_id in due:
             async with self._database.session() as session:
-                entry = await ledger.entry_for(session, reservation_id)
+                entry = await ledger.entry_for(session, reservation_id, lock=True)
                 if entry is None:  # pragma: no cover — found by the query above
                     continue
                 subscription = await resolve_subscription(session, entry.user_id)
@@ -1625,29 +1699,18 @@ class CreditService:
         """
         if (vendor is None) == (call is None):
             raise ValueError("Record one use: a vendor call or a model call.")
-        async with self._database.session() as session:
-            entry = await ledger.entry_for(session, reservation_id, lock=True)
-            if entry is None:
-                raise LookupError(f"No action {reservation_id} to charge a call to.")
-            reservation = ledger.reservation_of(entry)
-            lines = (
-                self.price_vendor(reservation, [vendor])
-                if vendor is not None
-                else self.price_calls(reservation, [Recorded(call=call)])
-                if call is not None
-                else []
-            )
-            at = lines[0].occurred_at
-            written = await self._write_late(session, entry, lines, at)
-            await ledger.close_exposures(session, resolved)
-        await self._stream_lines(written, entry.action, None)
+        await self._record(
+            reservation_id,
+            calls=() if call is None else (Recorded(call=call),),
+            vendor=() if vendor is None else (vendor,),
+            resolved=resolved,
+        )
 
     async def record_calls(
         self,
         reservation_id: uuid.UUID,
         calls: Sequence[Recorded],
         *,
-        at: datetime | None = None,
         resolved: Collection[uuid.UUID] = (),
     ) -> None:
         """Write the cost of model calls an action has made, as they complete.
@@ -1662,23 +1725,71 @@ class CreditService:
         `resolved` names the calls now on the ledger, closed in the same transaction that wrote
         them (§32.108), so the two records never disagree about a cost that exists.
         """
-        if not calls and not resolved:
-            return
+        if calls or resolved:
+            await self._record(reservation_id, calls=calls, resolved=resolved)
+
+    async def record_work(
+        self,
+        reservation_id: uuid.UUID,
+        *,
+        calls: Sequence[Recorded] = (),
+        vendor: Sequence[VendorUse] = (),
+        audio: Sequence[AudioUse] = (),
+        at: datetime,
+    ) -> None:
+        """Write what one attempt at an action bought, the moment it bought it.
+
+        **Write-ahead, as `record_calls` is, for an action a later attempt may run again.** A
+        purchase is named by its `step_key`, and one that meets its own name was bought again
+        because the earlier attempt's result was lost. The student needed it once and is charged
+        for it once; the second is Eulen's, at what it cost. So this is called once for each
+        purchase, never again for one already written.
+        """
+        await self._record(
+            reservation_id, calls=calls, vendor=vendor, audio=audio, at=at, bought_again=True
+        )
+
+    async def _record(
+        self,
+        reservation_id: uuid.UUID,
+        *,
+        calls: Sequence[Recorded] = (),
+        vendor: Sequence[VendorUse] = (),
+        audio: Sequence[AudioUse] = (),
+        resolved: Collection[uuid.UUID] = (),
+        at: datetime | None = None,
+        bought_again: bool = False,
+    ) -> None:
+        """Write work against an action's row, charged by its state, and stream what was new.
+
+        A line whose name is already on the action is the same work delivered twice and changes
+        nothing, unless `bought_again` says that it is a purchase of its own (`record_work`).
+        """
         written: list[Line] = []
-        action: Action | None = None
         async with self._database.session() as session:
             entry = await ledger.entry_for(session, reservation_id, lock=True)
             if entry is None:
-                raise LookupError(f"No action {reservation_id} to charge calls to.")
-            action = entry.action
-            if calls:
-                lines = self.price_calls(ledger.reservation_of(entry), calls)
-                written = await self._write_late(
-                    session, entry, lines, at if at is not None else lines[0].occurred_at
-                )
-            await ledger.close_exposures(session, resolved)
-        if written:
-            await self._stream_lines(written, action, None)
+                raise LookupError(f"No action {reservation_id} to charge work to.")
+            reservation = ledger.reservation_of(entry)
+            lines = [
+                *self.price_calls(reservation, calls),
+                *self.price_vendor(reservation, vendor),
+                *self.price_audio(reservation, audio),
+            ]
+            if not lines:
+                await ledger.close_exposures(session, resolved)
+            else:
+                at = at or lines[0].occurred_at
+                written = await self._write_late(session, entry, lines, at, resolved)
+                if bought_again:
+                    new = {line.step_key for line in written}
+                    again = [
+                        replace(_absorbed(line), step_key=uuid.uuid4().hex)
+                        for line in lines
+                        if line.step_key not in new
+                    ]
+                    written += await self._write_late(session, entry, again, at)
+        await self._stream_lines(written, entry.action, None)
 
     async def student_spend(self, session: AsyncSession, reservation_id: uuid.UUID) -> Decimal:
         """What an open action's student lines have cost so far (`ledger.student_credits`)."""
@@ -1913,6 +2024,13 @@ def steps_digest(lines: Sequence[Line]) -> str:
     """
     joined = "\n".join(sorted(line.step_key for line in lines))
     return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:12]
+
+
+def _absorbed(line: Line) -> Line:
+    """`line` as Eulen's cost (§18.9); one that already is keeps its own cause."""
+    if line.attribution is Attribution.PLATFORM:
+        return line
+    return replace(line, attribution=Attribution.PLATFORM, cause=AbsorbedCause.FAILED_ACTION)
 
 
 def _measure(line: Line) -> Measure:

@@ -56,6 +56,27 @@ def test_a_question_about_using_eulen_is_told_the_place(message: str, place: str
 
 
 @pytest.mark.parametrize(
+    ("message", "emails"),
+    [
+        ("How do I unsubscribe from these emails", True),
+        ("please unsubscribe me from the study reminders", True),
+        ("كيف ألغي الاشتراك من هاي الإيميلات", True),
+        ("بدي إلغاء اشتراكي بالنشرة البريدية", True),
+        ("How do I unsubscribe?", False),
+        ("unsubscribe from Eulen Plus", False),
+        ("كيف ألغي الاشتراك من Plus", False),
+    ],
+)
+def test_unsubscribing_is_from_the_emails_where_they_are_named_and_from_the_plan_elsewhere(
+    message: str, emails: bool
+) -> None:
+    told = guide.told(message, Language.EN)
+    assert told is not None
+    assert ("Settings > Notifications" in told) is emails
+    assert ("Plan and usage" in told) is not emails
+
+
+@pytest.mark.parametrize(
     "message",
     [
         "Explain how memory works in the brain",

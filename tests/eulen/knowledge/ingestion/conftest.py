@@ -18,8 +18,11 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
+import struct
 import sys
 import zipfile
+import zlib
 from importlib.util import find_spec
 from pathlib import Path
 
@@ -296,6 +299,39 @@ def identity_font_pdf(
     return _assemble(objects)
 
 
+def arabic_pdf(lines: list[str]) -> bytes:
+    """`lines` as a page holds them: glyphs from left to right in the order they are printed, so
+    the letters of a line run backwards and the digits of a number do not."""
+    drawn = (re.sub(r"\d+", lambda number: number[0][::-1], line)[::-1] for line in lines)
+    drawing = " ".join(f"<{line.encode('utf-16-be').hex()}> Tj T*" for line in drawn)
+    cmap = (
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /Eulen-UCS def "
+        "/CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange "
+        "1 beginbfrange <0000> <FFFF> <0000> endbfrange endcmap end end"
+    )
+
+    def stream(data: str) -> bytes:
+        return f"<< /Length {len(data)} >>\nstream\n{data}\nendstream".encode("ascii")
+
+    return _assemble(
+        [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+            stream(f"BT /F1 14 Tf 72 720 Td 18 TL {drawing} ET"),
+            b"<< /Type /Font /Subtype /Type0 /BaseFont /EulenNaskh /Encoding /Identity-H "
+            b"/ToUnicode 6 0 R /DescendantFonts [7 0 R] >>",
+            stream(cmap),
+            b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /EulenNaskh /CIDSystemInfo "
+            b"<< /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> "
+            b"/FontDescriptor 8 0 R /DW 500 >>",
+            b"<< /Type /FontDescriptor /FontName /EulenNaskh /Flags 4 /FontBBox [0 -200 1000 800] "
+            b"/ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >>",
+        ]
+    )
+
+
 HIDDEN_TEXT_LINES: dict[str, str] = {
     "visible": "The visible sentence about the mitochondrion.",
     "white": "The white sentence about the chloroplast.",
@@ -567,6 +603,18 @@ def png(width: int = 40, height: int = 20, colour: tuple[int, int, int] = (255, 
     buffer = io.BytesIO()
     Image.new("RGB", (width, height), colour).save(buffer, format="PNG")
     return buffer.getvalue()
+
+
+def declared_png(width: int, height: int) -> bytes:
+    """A few dozen bytes whose header declares `width` x `height` pixels and which hold none, so
+    anything that decoded them would fail for a different reason than their size."""
+
+    def part(kind: bytes, body: bytes) -> bytes:
+        checksum = struct.pack(">I", zlib.crc32(kind + body))
+        return struct.pack(">I", len(body)) + kind + body + checksum
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", header) + part(b"IDAT", b"") + part(b"IEND", b"")
 
 
 def zip_container(members: dict[str, bytes]) -> bytes:

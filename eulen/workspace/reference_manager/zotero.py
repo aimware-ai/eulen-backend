@@ -1,4 +1,10 @@
-"""Zotero's Web API — OAuth 1.0a, three-legged (§16.1, §32.53).
+"""Zotero's Web API — an API key, obtained by OAuth 1.0a's three legs (§16.1, §32.53).
+
+**OAuth obtains the key and does not sign a read**, as Zotero documents
+(https://www.zotero.org/support/dev/web_api/v3/oauth). The last leg answers with an API key for the
+student's library, and every read presents it in the `Zotero-API-Key` header. Zotero does not look
+for a signature on a read: one sent signed is anonymous, and a private library refuses it. After
+the key is obtained, only its deletion is signed (`revoke_key`).
 
 **Signing, not transport, comes from `oauthlib`.** Zotero's request-token, authorize and
 access-token endpoints are three plain HTTP calls; what is genuinely correctness-critical
@@ -42,7 +48,7 @@ logger = logging.getLogger(__name__)
 
 REQUEST_TOKEN_URL: Final = "https://www.zotero.org/oauth/request"
 AUTHORIZE_URL: Final = "https://www.zotero.org/oauth/authorize"
-ACCESS_TOKEN_URL: Final = "https://www.zotero.org/oauth/access_token"
+ACCESS_TOKEN_URL: Final = "https://www.zotero.org/oauth/access"
 API_BASE_URL: Final = "https://api.zotero.org"
 
 ITEMS_PAGE_SIZE: Final = 100
@@ -115,8 +121,10 @@ class ZoteroCredentials:
 
     access_token: str
     access_token_secret: str
+    """The student's API key. Zotero issues one key and returns it as the token and its secret
+    alike; its own example reads it from the secret, and so does every call here."""
+
     user_id: str
-    username: str
 
 
 def _client(
@@ -167,8 +175,8 @@ async def exchange_verifier(
     request_token: RequestToken,
     verifier: str,
 ) -> ZoteroCredentials:
-    """OAuth1's third leg: the callback's `oauth_verifier`, exchanged for a long-lived
-    access token."""
+    """OAuth1's third leg: the callback's `oauth_verifier`, exchanged for the student's
+    long-lived API key."""
     client = _client(
         client_id,
         client_secret,
@@ -184,14 +192,12 @@ async def exchange_verifier(
     access_token = parsed.get("oauth_token")
     access_token_secret = parsed.get("oauth_token_secret")
     user_id = parsed.get("userID")
-    username = parsed.get("username", "")
     if not access_token or not access_token_secret or not user_id:
         raise ZoteroError("Zotero access-token response was incomplete")
     return ZoteroCredentials(
         access_token=access_token,
         access_token_secret=access_token_secret,
         user_id=user_id,
-        username=username,
     )
 
 
@@ -214,8 +220,6 @@ class Fetched:
 async def fetch_items(
     http: httpx2.AsyncClient,
     *,
-    client_id: str,
-    client_secret: str,
     credentials: ZoteroCredentials,
     max_entries: int,
     start: int = 0,
@@ -236,17 +240,11 @@ async def fetch_items(
     on every page could never finish. Only a run that read nothing raises
     `ZoteroRateLimitedError` — there is nothing to keep, and the job defers itself as before.
 
-    `itemType=-attachment` excludes standalone attachment items, which carry no
-    bibliographic fields of their own — Zotero already models an attached PDF as a
-    child of the item it belongs to, so nothing here is a request to also fetch one
+    `itemType=-attachment || note` leaves out attachments and notes — the leading `-` negates
+    both — which carry no bibliographic fields of their own. Zotero already models an attached
+    PDF as a child of the item it belongs to, so nothing here is a request to also fetch one
     (§16.1's import is metadata, not a file sync).
     """
-    client = _client(
-        client_id,
-        client_secret,
-        resource_owner_key=credentials.access_token,
-        resource_owner_secret=credentials.access_token_secret,
-    )
     entries: list[ImportedEntry] = []
     offset = start
     waits = _Waits()
@@ -256,7 +254,7 @@ async def fetch_items(
         query = urlencode(
             {
                 "format": "json",
-                "itemType": "-attachment && -note",
+                "itemType": "-attachment || note",
                 "sort": "dateAdded",
                 "direction": "asc",
                 "limit": str(limit),
@@ -269,7 +267,7 @@ async def fetch_items(
             # then silence for the stated time. The next page is the next request this import
             # needs, so it waits out the pause before it is made.
             await waits.wait(pause)
-            response = await _get_signed(http, client, items_uri, waits)
+            response = await _get(http, credentials, items_uri, waits)
         except ZoteroRateLimitedError as asked:
             if not entries:
                 raise
@@ -280,7 +278,10 @@ async def fetch_items(
                 limited=True,
             )
         pause = _backoff_seconds(response)
-        page = response.json()
+        try:
+            page = response.json()
+        except ValueError as error:
+            raise ZoteroError("Zotero answered with something that is not JSON") from error
         if not isinstance(page, list) or not page:
             return Fetched(entries=tuple(entries), resume_at=None)
         # Never more than was asked for, so a run stays within its ceiling and the offset counts
@@ -303,7 +304,7 @@ def _read_to_end(response: httpx2.Response, offset: int) -> bool:
     or short — says so instead.
     """
     total = response.headers.get("total-results", "")
-    return total.isdigit() and offset >= int(total)
+    return total.isdecimal() and offset >= int(total)
 
 
 class _Waits:
@@ -329,14 +330,10 @@ def _backoff_seconds(response: httpx2.Response) -> float:
     return delay.total_seconds() if delay is not None else 0.0
 
 
-async def _get_signed(
-    http: httpx2.AsyncClient, client: OAuth1Client, uri: str, waits: _Waits
+async def _get(
+    http: httpx2.AsyncClient, credentials: ZoteroCredentials, uri: str, waits: _Waits
 ) -> httpx2.Response:
     """One authenticated read, re-asked through Zotero's `429` and `503` until it is answered.
-
-    **Signed afresh for every attempt.** An OAuth 1.0a signature carries a nonce and a timestamp,
-    so replaying the first attempt's URL is a replay Zotero is entitled to refuse; `client.sign`
-    mints a new pair each time.
 
     A `429` or `503` is waited out for the seconds `Retry-After` states, or exponentially (2, 4,
     8, 16) where it states none; a wait longer than a sync may sleep, or more refusals in a row
@@ -345,8 +342,7 @@ async def _get_signed(
     """
     refusals = 0
     while True:
-        url, _headers, _body = client.sign(uri, http_method="GET")
-        response = await http.get(url)
+        response = await http.get(uri, headers={"Zotero-API-Key": credentials.access_token_secret})
         if response.status_code == httpx2.codes.OK:
             return response
         if response.status_code in (httpx2.codes.UNAUTHORIZED, httpx2.codes.FORBIDDEN):
@@ -378,7 +374,7 @@ async def revoke_key(
     """Delete the API key this connection was issued, at Zotero, and say whether Zotero did.
 
     Zotero documents `DELETE /keys/<key>` for "a client that created the key originally using
-    OAuth", which is this one. Signed like every other call here. A key already gone is a
+    OAuth", which is this one, and signing the call says so. A key already gone is a
     disconnection that has happened (`404`, `403`): reported as revoked. Any other failure is
     `False` and the caller still removes the connection — the student asked to disconnect, and
     a vendor that cannot be reached must not keep the grant alive on our side.
@@ -390,7 +386,7 @@ async def revoke_key(
         resource_owner_secret=credentials.access_token_secret,
     )
     url, _headers, _body = client.sign(
-        f"{API_BASE_URL}/keys/{credentials.access_token}", http_method="DELETE"
+        f"{API_BASE_URL}/keys/{credentials.access_token_secret}", http_method="DELETE"
     )
     try:
         response = await http.delete(url)
@@ -428,6 +424,12 @@ _PRIMARY_CREATOR_TYPES: Final[dict[str, str]] = {
 (`https://api.zotero.org/schema`, version 42). The primary creator is who a citation names
 as the work's maker; every other type's is `author`."""
 
+_TITLE_FIELDS: Final = ("title", "caseName", "nameOfAct", "subject")
+"""Where an item keeps its title: a case, a statute and an email each name theirs otherwise."""
+
+_DATE_FIELDS: Final = ("date", "dateDecided", "dateEnacted", "issueDate")
+"""Where an item keeps its date: a case, a statute and a patent each name theirs otherwise."""
+
 _VENUE_FIELDS: Final = (
     # The `publicationTitle` base field, under each item type's own name for it.
     "publicationTitle",
@@ -457,6 +459,11 @@ _VENUE_FIELDS: Final = (
 field by its item type's own name, so a thesis has `university` and no `publisher` and a
 conference paper `proceedingsTitle` and no `publicationTitle`; reading only the first two
 names left every book, thesis, report and conference paper without a venue."""
+
+
+def _first(fields: dict[str, object], names: tuple[str, ...]) -> str | None:
+    """What `fields` holds under the first of `names` it states."""
+    return next((str(fields[name]) for name in names if fields.get(name)), None)
 
 
 def _creators(creators: object, wanted: str, primary: str) -> tuple[Author, ...]:
@@ -491,16 +498,16 @@ def _from_zotero_item(item: dict[str, object]) -> ImportedEntry:
     # `meta.parsedDate` is Zotero's own reading of the free-text `date` (`2019-05-01`, `2019`);
     # the text is read only where Zotero could not parse it.
     parsed = meta.get("parsedDate") if isinstance(meta, dict) else None
+    date = _first(fields, _DATE_FIELDS)
     year = year_from_date(str(parsed)) if parsed else None
     if year is None:
-        year = year_from_date(str(fields.get("date", "")))
-    venue = next((str(fields[name]) for name in _VENUE_FIELDS if fields.get(name)), None)
+        year = year_from_date(date)
     return ImportedEntry(
-        title=str(fields.get("title") or UNTITLED),
+        title=_first(fields, _TITLE_FIELDS) or UNTITLED,
         authors=authors,
         year=year,
         doi=str(fields["DOI"]) if fields.get("DOI") else None,
-        venue=venue,
+        venue=_first(fields, _VENUE_FIELDS),
         url=str(fields.get("url")) if fields.get("url") else None,
         abstract=str(fields["abstractNote"]) if fields.get("abstractNote") else None,
         volume=stated(fields.get("volume")),
@@ -510,7 +517,7 @@ def _from_zotero_item(item: dict[str, object]) -> ImportedEntry:
         place=stated(fields.get("place")),
         edition=stated(fields.get("edition")),
         editors=() if primary == "editor" else _creators(creators, "editor", primary),
-        published_on=iso_date(parsed) or iso_date(fields.get("date")),
+        published_on=iso_date(parsed) or iso_date(date),
         accessed_on=whole_date(fields.get("accessDate")),
         item_type=item_type or None,
         vendor_item_id=str(item.get("key")) if item.get("key") else None,

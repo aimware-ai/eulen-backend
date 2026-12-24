@@ -52,6 +52,7 @@ from eulen.inference.client import (
     may_retry,
     translate,
 )
+from eulen.knowledge.ingestion.hardening import RecordingBytes
 from eulen.knowledge.ingestion.parsers import (
     BlockKind,
     DocumentParseError,
@@ -74,16 +75,28 @@ def _backoff(attempt: int) -> float:
 def recording_seconds(data: bytes) -> int:
     """A recording's own duration, rounded up: the most a transcription of it can be billed.
 
+    An MP3 and a WAV are asked for their sound alone and not for their ID3 tag. `mutagen` copies
+    the rest of a tag once for each entry in it, so a small file built for it takes hours.
+
     Raises `DocumentParseError` for a container whose length cannot be read, as the
     pipeline's bound does before anything is held (`Pipeline.billing_bound`).
     """
     import mutagen
+    from mutagen.mp3 import MPEGInfo
+    from mutagen.wave import WaveStreamInfo
 
+    recording = RecordingBytes(data)
+    info: Any
     try:
-        recording = mutagen.File(io.BytesIO(data))
+        if data.startswith(b"RIFF"):
+            info = WaveStreamInfo(recording)
+        elif data.startswith((b"OggS", b"fLaC")) or data[4:8] == b"ftyp":
+            info = getattr(mutagen.File(recording), "info", None)
+        else:
+            info = MPEGInfo(recording)
     except mutagen.MutagenError as error:
         raise DocumentParseError("audio", "the recording's duration could not be read") from error
-    length = getattr(getattr(recording, "info", None), "length", None)
+    length = getattr(info, "length", None)
     if not isinstance(length, (int, float)) or length <= 0:
         raise DocumentParseError("audio", "the recording's duration could not be read")
     return math.ceil(length)
@@ -259,7 +272,7 @@ class TranscriptionEngine:
                 try:
                     response = await self._send(client, data, subtag)
                     break
-                except OpenAIError as error:
+                except (OpenAIError, ValueError) as error:
                     if may_have_been_billed(translate(error)):
                         unconfirmed += 1
                     if attempt + 1 < TRANSCRIPTION_ATTEMPTS and may_retry(error):

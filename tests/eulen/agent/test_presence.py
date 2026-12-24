@@ -106,6 +106,30 @@ async def _choose(
     await service.set_mode(user_id)
 
 
+async def _forget(app: FastAPI, user_id: uuid.UUID) -> None:
+    """Leave Redis with nothing about `user_id`, as a day without a step or a lost store does."""
+    await _redis(app).client.delete(
+        *(
+            namespaced_key(KeyRole.PRESENCE, part, str(user_id))
+            for part in ("lease", "active", "mode", "shown")
+        )
+    )
+
+
+async def _has_left(app: FastAPI, user_id: uuid.UUID) -> bool:
+    """Whether every session of `user_id` has closed: each lease ends within the reconnect grace,
+    not the full lease."""
+    client = _redis(app).client
+    leases = await client.zrange(
+        namespaced_key(KeyRole.PRESENCE, "lease", str(user_id)), 0, -1, withscores=True
+    )
+    clock = await client.time()
+    now = int(clock[0]) * 1000 + int(clock[1]) // 1000
+    return bool(leases) and all(
+        score <= now + presence.RECONNECT_GRACE.total_seconds() * 1000 for _, score in leases
+    )
+
+
 async def _settled(service: PresenceService, wait: timedelta) -> None:
     """Wait out `wait`, then sweep until nothing more is due."""
     await asyncio.sleep(wait.total_seconds())
@@ -201,6 +225,75 @@ async def test_an_invisible_student_connecting_and_leaving_shows_nothing(
 
     assert await _states(api_app, member, owner) == baseline
     assert (await quick.shown([owner]))[owner].state is PresenceState.OFFLINE
+
+
+async def test_a_hidden_student_nothing_is_recorded_of_is_never_announced(
+    api_app: FastAPI,
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    quick: PresenceService,
+) -> None:
+    """With no last shown state to compare with, an "offline" would tell the group that someone
+    hidden had just connected, was active, or had left."""
+    owner, member, _ = await _pair(api, identity, subscribe, "n-owner", "n-member")
+    await _choose(api_app, quick, owner, PresenceMode.INVISIBLE)
+    before = await _states(api_app, member, owner)
+
+    await _forget(api_app, owner)
+    await quick.join(owner, "tab", PresenceMode.INVISIBLE)
+    await _forget(api_app, owner)
+    await quick.touch(owner)
+    assert not await quick.renew(owner, "tab")
+    await quick.fill_mode(owner, PresenceMode.INVISIBLE)
+    await _forget(api_app, owner)
+    await quick.leave(owner, "tab")
+    await _settled(quick, GRACE)
+
+    assert await _states(api_app, member, owner) == before
+    assert (await quick.shown([owner]))[owner] == Shown(PresenceState.OFFLINE, 0)
+
+
+async def test_a_hidden_students_session_leaves_no_trace_in_what_others_read(
+    api_app: FastAPI,
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    quick: PresenceService,
+) -> None:
+    """The last shown state is what others read, its version included. A session keeps it only
+    while the student is shown: an offline one that outlived its time would say that a session
+    is still open behind it."""
+    student = await signed_in_fresh(api, identity, "h-student")
+    client = _redis(api_app).client
+    shown = namespaced_key(KeyRole.PRESENCE, "shown", str(student))
+    left = 60_000
+
+    await quick.join(student, "tab", PresenceMode.BUSY)
+    await client.pexpire(shown, left)
+    await quick.renew(student, "tab")
+    assert await client.pttl(shown) > left
+
+    await _choose(api_app, quick, student, PresenceMode.INVISIBLE)
+    await client.pexpire(shown, left)
+    await quick.renew(student, "tab")
+    assert 0 < await client.pttl(shown) <= left
+
+
+async def test_choosing_to_hide_is_told_though_nothing_is_recorded(
+    api_app: FastAPI,
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    quick: PresenceService,
+) -> None:
+    """Redis loses its store while the group sees the student busy: the choice still hides them."""
+    owner, member, _ = await _pair(api, identity, subscribe, "k-owner", "k-member")
+    await quick.join(owner, "tab", PresenceMode.BUSY)
+    await _forget(api_app, owner)
+
+    await _choose(api_app, quick, owner, PresenceMode.INVISIBLE)
+
+    assert await _states(api_app, member, owner) == ["busy", "offline"]
 
 
 async def test_a_flushed_mode_hides_rather_than_reveals(
@@ -558,20 +651,41 @@ async def test_the_member_list_carries_presence_and_a_closed_stream_ends_the_ses
         await stream.next()  # the snapshot: the session has joined
         touched = await api.post("/v1/presence/activity", headers=bearer("l-owner"))
         members = await api.get(f"/v1/study-groups/{group_id}/members", headers=bearer("l-member"))
-    lease = await _redis(api_app).client.zrange(
-        namespaced_key(KeyRole.PRESENCE, "lease", str(owner)), 0, -1, withscores=True
-    )
 
     assert touched.status_code == status.HTTP_204_NO_CONTENT
     by_id = {entry["user_id"]: entry for entry in members.json()}
     assert by_id[str(owner)]["presence"]["state"] == "online"
     assert by_id[str(owner)]["presence"]["version"] > 0
-    # Closed: its lease now ends within the reconnect grace, not the full lease.
-    clock = await _redis(api_app).client.time()
-    now = int(clock[0]) * 1000 + int(clock[1]) // 1000
-    assert lease and all(
-        score <= now + presence.RECONNECT_GRACE.total_seconds() * 1000 for _, score in lease
-    )
+    assert await _has_left(api_app, owner)
+
+
+async def test_a_stream_cut_off_while_it_joins_gives_its_lease_up(
+    api_app: FastAPI,
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The client goes once Redis holds the lease and before the first frame is sent."""
+    student = await signed_in_fresh(api, identity, "x-student")
+    service = _agent(api_app).presence
+    assert service is not None
+    join = service.join
+    joined = asyncio.Event()
+
+    async def join_then_stall(user_id: uuid.UUID, connection: str, mode: PresenceMode) -> None:
+        await join(user_id, connection, mode)
+        joined.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(service, "join", join_then_stall)
+    async with Stream(api_app, "x-student") as stream:
+        opening = asyncio.create_task(stream.next())
+        await joined.wait()
+        opening.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await opening
+
+    assert await _has_left(api_app, student)
 
 
 async def test_a_mode_is_stored_and_echoed_and_an_unknown_one_is_refused(

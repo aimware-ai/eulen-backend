@@ -56,6 +56,33 @@ from eulen.workspace.writer_content import (
 
 _ILLEGAL_TAB_CHARACTERS: Final = re.compile(r"[\[\]:*?/\\\x00-\x1f]")
 
+_NEWER_FUNCTIONS: Final = """
+ACOT ACOTH AGGREGATE ARABIC ARRAYTOTEXT BASE BETA.DIST BETA.INV BINOM.DIST BINOM.DIST.RANGE
+BINOM.INV BITAND BITLSHIFT BITOR BITRSHIFT BITXOR CEILING.MATH CEILING.PRECISE CHISQ.DIST
+CHISQ.DIST.RT CHISQ.INV CHISQ.INV.RT CHISQ.TEST CHOOSECOLS CHOOSEROWS COMBINA CONCAT
+CONFIDENCE.NORM CONFIDENCE.T COT COTH COVARIANCE.P COVARIANCE.S CSC CSCH DAYS DECIMAL DROP
+ERF.PRECISE ERFC.PRECISE EXPAND EXPON.DIST F.DIST F.DIST.RT F.INV F.INV.RT F.TEST FILTER
+FLOOR.MATH FLOOR.PRECISE FORECAST.ETS FORECAST.ETS.CONFINT FORECAST.ETS.SEASONALITY
+FORECAST.ETS.STAT FORECAST.LINEAR FORMULATEXT GAMMA GAMMA.DIST GAMMA.INV GAMMALN.PRECISE GAUSS
+HSTACK HYPGEOM.DIST IFNA IFS IMCOSH IMCOT IMCSC IMCSCH IMSEC IMSECH IMSINH IMTAN ISFORMULA
+ISOWEEKNUM LOGNORM.DIST LOGNORM.INV MAXIFS MINIFS MODE.MULT MODE.SNGL MUNIT NEGBINOM.DIST
+NORM.DIST NORM.INV NORM.S.DIST NORM.S.INV NUMBERVALUE PDURATION PERCENTILE.EXC PERCENTILE.INC
+PERCENTRANK.EXC PERCENTRANK.INC PERMUTATIONA PHI POISSON.DIST QUARTILE.EXC QUARTILE.INC RANDARRAY
+RANK.AVG RANK.EQ RRI SEC SECH SEQUENCE SHEET SHEETS SKEW.P SORT SORTBY STDEV.P STDEV.S SWITCH
+T.DIST T.DIST.2T T.DIST.RT T.INV T.INV.2T T.TEST TAKE TEXTAFTER TEXTBEFORE TEXTJOIN TEXTSPLIT
+TOCOL TOROW UNICHAR UNICODE UNIQUE VALUETOTEXT VAR.P VAR.S VSTACK WEIBULL.DIST WRAPCOLS WRAPROWS
+XLOOKUP XMATCH XOR Z.TEST
+"""
+"""The functions Excel gained after the file format was written. A workbook stores a call to one
+under a prefix no spreadsheet shows, and one stored without it opens as `#NAME?`. `LET` and
+`LAMBDA` are not here: the names they bind need a prefix of their own."""
+
+_NEWER_CALL: Final = re.compile(
+    rf"""("[^"]*"|'[^']*')|(?<![\w.])({"|".join(map(re.escape, _NEWER_FUNCTIONS.split()))})\s*\(""",
+    re.IGNORECASE,
+)
+"""A call to one of them, or a quoted text or tab name, which is passed over."""
+
 
 class SheetExportError(ValueError):
     """A spreadsheet that cannot be exported, and why — in words a student can act on."""
@@ -134,6 +161,18 @@ def _locate(reference: str) -> tuple[str, int, int]:
         ) from error
 
 
+def _as_stored(formula: str) -> str:
+    """`formula` as a workbook holds it: each call in `_NEWER_FUNCTIONS` under its stored name."""
+
+    def named(found: re.Match[str]) -> str:
+        if found[1] is not None:
+            return found[0]
+        name = found[2].upper()
+        return f"_xlfn.{'_xlws.' if name in ('FILTER', 'SORT') else ''}{name}("
+
+    return _NEWER_CALL.sub(named, formula)
+
+
 def render_sheet_xlsx(content: SheetContent) -> bytes:
     workbook = Workbook()
     stamp_xlsx(workbook)
@@ -152,7 +191,7 @@ def render_sheet_xlsx(content: SheetContent) -> bytes:
             # formula it will not run, and of a formula it will — the prefix is ASCII either
             # way, so sanitising the finished string covers all three.
             if cell.formula and not is_dangerous_formula(cell.formula):
-                target.value = xml_safe(f"={cell.formula}")
+                target.value = xml_safe(f"={_as_stored(cell.formula)}")
                 continue
             text = f"={cell.formula}" if cell.formula else cell.value
             target.value = xml_safe(text) if isinstance(text, str) else text

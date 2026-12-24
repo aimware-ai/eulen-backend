@@ -40,30 +40,35 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Annotated, Final
 
-from fastapi import Depends, Request
+from fastapi import Depends, Header, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.exc import IntegrityError
 
 from config.base import AppSettings
 from eulen.accounts import errors, pictures
 from eulen.accounts.copy import language_from_accept
-from eulen.accounts.credits import CreditService
+from eulen.accounts.credits import CreditService, refusal_error
 from eulen.accounts.entitlements import TierEntitlements, entitlements_for, is_dormant
 from eulen.accounts.identity import (
     IdentityProvider,
     IdentityVerificationError,
     VerifiedIdentity,
 )
+from eulen.accounts.metering import Action
 from eulen.accounts.models import User
 from eulen.accounts.service import create_account, find_by_identity, record_blocked_signup
 from eulen.accounts.subscriptions import PlanSource, Subscription, Tier
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
+from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.security.abuse import (
     AbuseSignal,
     CorrelationThresholds,
@@ -323,20 +328,51 @@ def runtime_of(request: Request) -> AccountsRuntime:
     return runtime
 
 
-async def release_reservation(
-    request: Request, subscription: Subscription, reservation_id: uuid.UUID
-) -> None:
-    """Give back the whole of a hold nothing was done against (§18.5).
+@dataclass(slots=True)
+class WorkerHold:
+    """Credits a request holds for work that a worker will do."""
 
-    For a request that ends without dispatching the work it reserved for — a duplicate it lost the
-    race to, or a job no worker received — so the reservation goes back in full rather than
-    expiring as a charge for work nobody did.
+    reservation_id: uuid.UUID
+    taken: bool = False
+    """Whether a worker has the work, and with it the hold to close."""
+
+
+@asynccontextmanager
+async def hold_for_worker(
+    request: Request, subscription: Subscription, *, action: Action, bound: Decimal
+) -> AsyncIterator[WorkerHold]:
+    """Hold `bound` credits for work this request hands to a worker, or refuse it (§18.5, §18.8).
+
+    However the request ends without handing the work over — a duplicate it lost the race to, a
+    job no worker received, a failure on the way — the whole hold goes back rather than waiting
+    to be swept as an action nobody finished. A release that fails is logged and left to that
+    sweep: the request's own answer does not depend on it.
     """
     runtime = runtime_of(request)
-    async with runtime.database.session() as session:
-        await runtime.credits.release_by_id(
-            session, subscription, reservation_id=reservation_id, at=datetime.now(UTC)
-        )
+    admission = await runtime.credits.reserve(
+        subscription, action=action, now=datetime.now(UTC), hold=bound
+    )
+    if admission.reservation is None:
+        raise refusal_error(admission)
+    hold = WorkerHold(admission.reservation.id)
+    try:
+        yield hold
+    finally:
+        if not hold.taken:
+            try:
+                async with runtime.database.session() as session:
+                    await runtime.credits.release_by_id(
+                        session,
+                        subscription,
+                        reservation_id=hold.reservation_id,
+                        at=datetime.now(UTC),
+                    )
+            except Exception:
+                logger.warning(
+                    "A hold no worker took could not be released; the sweep will return it",
+                    exc_info=True,
+                    extra={"reservation_id": str(hold.reservation_id)},
+                )
 
 
 async def _provision(
@@ -346,7 +382,7 @@ async def _provision(
     now: datetime,
 ) -> User:
     """Create the account on first authenticated request, through §6.3's ladder."""
-    headers = dict(request.headers)
+    headers = request.headers
     host = request.client.host if request.client is not None else None
     trusted = runtime.settings.trusted_proxy_networks
     fingerprint = fingerprint_from(headers, host, trusted_networks=trusted)
@@ -366,7 +402,7 @@ async def _provision(
         # against the wrong party; `None` leaves the check to the token alone, which is
         # what the optional field is for.
         verified = await runtime.turnstile.verify(
-            headers.get(TOKEN_HEADER.lower()),
+            headers.get(TOKEN_HEADER),
             attributable_address(headers, host, trusted_networks=trusted),
         )
         if not verified:
@@ -387,7 +423,7 @@ async def _provision(
                 # so the account starts in the one this request was sent in: the client names its
                 # interface language in `Accept-Language` on every request.
                 signed_up_in=identity.signed_up_in
-                or language_from_accept(request.headers.get("accept-language")),
+                or language_from_accept(headers.get("accept-language")),
                 name=identity.name,
             )
             # Detached deliberately: the object outlives the session that made it, and a
@@ -426,7 +462,8 @@ async def _reconcile(runtime: AccountsRuntime, user: User, identity: VerifiedIde
     the provider is the authority on whether an address was proved, and a token that
     happens to omit the claim must not close a gate the student already passed. **The
     address itself is kept current**, so `users.email` does not silently rot into what
-    it was at signup.
+    it was at signup. A token names the address as it was when issued, so for the hour a
+    token lives another device can still put a changed one back.
 
     `institutional_email_detected` is deliberately *not* recomputed. §5.1 makes it a
     two-stage check at signup — a registration-time fact — and recomputing it here would
@@ -438,14 +475,40 @@ async def _reconcile(runtime: AccountsRuntime, user: User, identity: VerifiedIde
         return user
 
     async with runtime.database.session() as session:
-        merged = await session.merge(user)
-        if verified_now:
-            merged.email_verified_at = datetime.now(UTC)
+        # Read again under its lock, and only these two columns written: this copy may be older
+        # than a deletion or a settings change that has since committed.
+        held = await session.get(User, user.id, with_for_update={"key_share": True})
+        if held is None:  # pragma: no cover — accounts are never removed, only marked deleted
+            return user
+        if identity.email_verified and held.email_verified_at is None:
+            held.email_verified_at = datetime.now(UTC)
         if address_changed:
-            merged.email = identity.email
+            held.email = identity.email
         await session.flush()
-        session.expunge(merged)
-        return merged
+        session.expunge(held)
+        return held
+
+
+async def _count_request(
+    runtime: AccountsRuntime, *parts: str, limit: int, window: timedelta, label: str
+) -> None:
+    """Count one request against `parts`' window, or refuse it with a bare `429` (§6.4).
+
+    **With Redis unreachable the request is served uncounted.** Every authenticated route passes
+    through here, so refusing would turn the loss of an abuse control into the loss of the
+    product; what a request may spend is held in Postgres, not here.
+    """
+    try:
+        decision = await runtime.limiter.check(*parts, limit=limit, window=window, label=label)
+    except BROKER_UNAVAILABLE:
+        logger.warning(
+            "The rate limiter is unreachable; the request is served uncounted",
+            exc_info=True,
+            extra={"rate_limit_label": label},
+        )
+        return
+    if not decision.allowed:
+        raise errors.rate_limited(decision.retry_after_seconds)
 
 
 async def require_principal(
@@ -493,7 +556,8 @@ async def _resolve_principal(
         logger.info("Bearer token rejected", extra={"rejection_reason": error.reason})
         raise errors.unauthenticated() from error
 
-    decision = await runtime.limiter.check(
+    await _count_request(
+        runtime,
         "principal",
         identity.provider,
         identity.subject,
@@ -501,8 +565,6 @@ async def _resolve_principal(
         window=RATE_LIMIT_WINDOW,
         label="principal",
     )
-    if not decision.allowed:
-        raise errors.rate_limited(decision.retry_after_seconds)
 
     now = datetime.now(UTC)
     async with runtime.database.session() as session:
@@ -578,6 +640,10 @@ async def require_credit_consumption(principal: PrincipalDep) -> Principal:
 ConsumingPrincipalDep = Annotated[Principal, Depends(require_credit_consumption)]
 """The annotation a cost-incurring route parameter uses, from Phase 5 onward."""
 
+IdempotencyKey = Annotated[str | None, Header(alias="Idempotency-Key", max_length=255)]
+"""A client's key for one request (§26.3), so a retry after an ambiguous failure is the same
+one. As long as Stripe allows, which is well inside what a unique index can hold."""
+
 
 async def enforce_workload_limit(
     request: Request, principal: Principal, *, action: str, setting: str
@@ -596,7 +662,8 @@ async def enforce_workload_limit(
     number lives in one place (`config.base`).
     """
     runtime = runtime_of(request)
-    decision = await runtime.limiter.check(
+    await _count_request(
+        runtime,
         "workload",
         action,
         str(principal.user_id),
@@ -606,5 +673,3 @@ async def enforce_workload_limit(
         # line stays about *which* workload is being hammered rather than *who* is hammering it.
         label=f"workload:{action}",
     )
-    if not decision.allowed:
-        raise errors.rate_limited(decision.retry_after_seconds)

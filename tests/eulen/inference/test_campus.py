@@ -123,6 +123,24 @@ def test_coursework_is_told_nothing(message: str) -> None:
     assert _told(message) is None
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        "where is the gym",
+        "I got a C, can I retake the course to raise my GPA?",
+        "ما بعرف كم غياب مسموح",
+        "مين بحل مشكلة التسجيل",
+        "هل الرسوب بأثر على المعدل التراكمي؟",
+        "كيف بطلب كشف علامات",
+        "وين اقدم طلب التخرج",
+        "متى بفتح طلب السكن",
+    ],
+)
+def test_an_everyday_word_is_not_taken_for_coursework(message: str) -> None:
+    """A grade of C is not the language, and an Arabic verb is not the exercise it looks like."""
+    assert campus.asked(message) is not None
+
+
 def test_a_pasted_document_is_not_a_question_about_the_university() -> None:
     document = "Students absent from more than 15% of credit hours are barred. " * 200
     assert (
@@ -180,7 +198,10 @@ def test_a_short_follow_up_continues_the_question_before_it() -> None:
     ("message", "names"),
     [
         ("what is the pass mark at JUST", True),
+        ("JUST students absence limit", True),
+        ("شو علامة النجاح ب JUST", True),
         ("I just want to pass", False),
+        ("I JUST want to know how many absences are allowed", False),
         ("شو علامة النجاح بجامعة العلوم والتكنولوجيا الأردنية", True),
         ("just the JUSTICE module", False),
     ],
@@ -190,6 +211,37 @@ def test_a_university_is_named_by_name_or_abbreviation(message: str, names: bool
     assert campus.names_it(message, (*known, "JUST")) is names
     # As the catalogue stores an abbreviation.
     assert campus.names_it(message, (*known, "just")) is names
+
+
+@pytest.mark.parametrize(
+    ("message", "named"),
+    [
+        ("is there a gym at HU", {"HU"}),
+        ("can I transfer my credits from bau to mutah?", {"BAU", "MUTAH"}),
+        ("I'm a student in IU, how do I withdraw from a course", {"IU"}),
+        ("when do philadelphia uni finals start", {"PHILADELPHIA"}),
+        ("is there a bus from Irbid city center to JUST", {"JUST"}),
+        ("بقدر احول من BAU على JU", {"BAU", "JU"}),
+        ("هل في سكن لطلاب HU", {"HU"}),
+        ("How many IU of vitamin D should an infant get daily? It is on my final exam", set()),
+        ("Explain heparin dosing in IU, my exam is tomorrow", set()),
+        ("What HU range is bone on CT? It comes in the midterm", set()),
+        ("Quiz me on the Philadelphia chromosome for the final exam", set()),
+        ("summarize the battle of Mutah for my midterm", set()),
+        ("Is it WISE to drop a course this semester?", set()),
+        ("كم IU فيتامين د بحتاج الطفل؟ عندي امتحان نهائي", set()),
+    ],
+)
+def test_an_abbreviation_with_another_meaning_names_a_university_only_as_one(
+    message: str, named: set[str]
+) -> None:
+    """A unit, a chromosome and a battle share theirs with a bundled university."""
+    known = catalogue.load(catalogue.BUNDLED).universities
+    assert {
+        one.aliases[0]
+        for one in known
+        if campus.names_it(message, (one.name_en, one.name_ar, *one.aliases))
+    } == named
 
 
 def test_no_bundled_university_can_be_told_past_the_bound() -> None:

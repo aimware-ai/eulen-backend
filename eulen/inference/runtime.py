@@ -7,9 +7,9 @@ questions; nothing outside this module builds one of them, so a route or a job r
 `MeteredInference` and cannot reach past it to an unmetered client.
 
 **Everything is built here rather than per request**, for the same reasons the accounts
-runtime is: the SDK client owns a connection pool, the admission controller registers four
-Lua scripts, and `instructor` patches a client. Rebuilding any of them per request would
-put a connection or a `SCRIPT LOAD` on the hot path of every model call.
+runtime is: the SDK client owns a connection pool, and the admission controller registers its
+Lua scripts. Rebuilding either per request would put a connection or a `SCRIPT LOAD` on the hot
+path of every model call.
 
 **Configuration is not availability** (§32.44, §25.5). An unconfigured provider produces
 a client whose `capability()` is `absent`, and readiness reports `not_configured` rather
@@ -37,7 +37,6 @@ from eulen.inference.client import GATEWAY_DATA_POLICY, CredentialReference, Inf
 from eulen.inference.metered import MeteredInference
 from eulen.inference.reasoning import reasoning_levels
 from eulen.inference.structured import StructuredOutput
-from eulen.inference.tools import ToolRegistry
 from eulen.observability.health import Dependency, DependencyRegistry
 from eulen.observability.health import registry as health_registry
 
@@ -64,11 +63,6 @@ STATE_ATTRIBUTE: Final = "inference"
 class InferenceRuntime:
     """The per-process inference collaborators.
 
-    `tools` is here and empty. Phase 7 registers retrieval into it, Phase 8 the source
-    stack, Phase 10 the agentic surface — and every one of them registers into the
-    registry `select_tools` reads, which is the registry that cannot see the reasoning
-    level (§32.33).
-
     `gateway` is the model gateway's client (`build_gateway_client`), which every text
     embedding is made through; metering is applied by its callers, which hold for and charge
     each embedding exactly as they did when embeddings shared the chat model's account.
@@ -76,7 +70,6 @@ class InferenceRuntime:
 
     metered: MeteredInference
     admission: AdmissionController
-    tools: ToolRegistry
     gateway: InferenceClient
 
 
@@ -222,7 +215,6 @@ def build_inference_runtime(
             structured=StructuredOutput(client),
         ),
         admission=admission,
-        tools=ToolRegistry(),
         gateway=build_gateway_client(settings, http_client=http_client),
     )
 

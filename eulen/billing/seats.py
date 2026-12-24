@@ -234,8 +234,8 @@ async def end_fallback(
 
     Stripe is called outside any transaction, under a key of the charge's own, so a retry of
     this — the sweep's next pass, or a student's second withdrawal — is the same request.
-    Whether this call recorded the end; `False` where Stripe could not be reached, and the
-    sweep asks again.
+    Whether this call recorded the end; `False` where Stripe refused or could not be reached,
+    and the sweep asks again.
     """
     async with database.session() as session:
         charge = await session.get(SeatFallbackCharge, charge_id)

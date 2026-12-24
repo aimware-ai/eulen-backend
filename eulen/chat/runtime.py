@@ -130,7 +130,7 @@ class ChatRuntime:
 
     queue: ArqRedis | None = None
     """Where turns and post-turn jobs are dispatched, or `None` where no broker is
-    reachable — in which case no turn can start (see this module's docstring)."""
+    configured — in which case no turn can start (see this module's docstring)."""
 
     queue_of: Callable[[str], str] | None = None
     """Which queue a job is registered on — `eulen.worker.queue_for`, injected.
@@ -151,8 +151,9 @@ class ChatRuntime:
             raise IngestionNotBuiltError
         return self.ingestion
 
-    async def dispatch_embedding(self, memory_id: uuid.UUID) -> None:
-        """Queue a fact's embedding, charged to the student who wrote it (§11.4, §18.9).
+    async def dispatch_embedding(self, memory_id: uuid.UUID, *, panel: bool = True) -> None:
+        """Queue a fact's embedding: an action of its own for one the student wrote in the panel,
+        the turn's for one the memory judge learned (§11.4, §18.9).
 
         After the fact's write commits, so the job always finds the row. With no broker —
         or no embedding model — the fact simply stays rankable on its other two arms
@@ -169,7 +170,7 @@ class ChatRuntime:
             await self.queue.enqueue_job(
                 "embed_memory",
                 str(memory_id),
-                panel=True,
+                panel=panel,
                 _queue_name=self.queue_of("embed_memory"),
             )
         except Exception:

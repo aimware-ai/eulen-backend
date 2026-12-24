@@ -42,6 +42,7 @@ import uuid
 from collections.abc import AsyncGenerator, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any, Final
 
 import sqlalchemy as sa
@@ -86,6 +87,7 @@ from eulen.chat.streaming import (
 )
 from eulen.chat.turn import Interrupt, Opened, course_of, remaining_budget
 from eulen.data.engine import Database
+from eulen.data.locks import lock_content_address
 from eulen.data.redis import BROKER_UNAVAILABLE, KeyRole, RedisConnection, namespaced_key
 from eulen.data.scheduling import DueWorkRepository, ensure_system_schedule
 from eulen.inference import context as assembly
@@ -162,10 +164,15 @@ class TurnControl:
         )
 
     async def forget(self) -> None:
-        await self._redis.client.delete(_heartbeat_key(self._generation_id))
+        # The heartbeat key is advisory and expires on its own, so a broker that cannot be
+        # reached here must not replace whatever the turn body is already raising.
+        with contextlib.suppress(*BROKER_UNAVAILABLE):
+            await self._redis.client.delete(_heartbeat_key(self._generation_id))
 
     async def __aenter__(self) -> TurnControl:
-        await self._check()
+        # Unanswered, the watcher asks again in a moment.
+        with contextlib.suppress(*BROKER_UNAVAILABLE):
+            await self._check()
         self._task = asyncio.create_task(self._watch())
         return self
 
@@ -175,10 +182,7 @@ class TurnControl:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
-        # The heartbeat key is advisory and expires on its own, so a broker that cannot be
-        # reached here must not replace whatever the turn body is already raising.
-        with contextlib.suppress(*BROKER_UNAVAILABLE):
-            await self.forget()
+        await self.forget()
 
     async def _check(self) -> None:
         value = await self._redis.client.get(_interrupt_key(self._generation_id))
@@ -319,8 +323,14 @@ async def _pending(session: AsyncSession, thread_id: uuid.UUID) -> list[TurnRequ
     return list(found.scalars().all())
 
 
-def describe(request: TurnRequest, position: int | None) -> TurnRequestResponse:
-    """One submission, as every participant who can read its thread sees it."""
+def describe(
+    request: TurnRequest, position: int | None, *, reader: uuid.UUID | None = None
+) -> TurnRequestResponse:
+    """One submission, as every participant who can read its thread sees it.
+
+    Why it was refused is told to all of them as its code. The details, which can say how much
+    its author has left to spend, are shown only where `reader` is that author.
+    """
     refusal = request.refusal
     return TurnRequestResponse(
         id=request.id,
@@ -333,7 +343,10 @@ def describe(request: TurnRequest, position: int | None) -> TurnRequestResponse:
         position=position,
         generation_id=request.generation_id,
         skills=tuple(request.skills),
-        refusal=Refusal(code=refusal["code"], details=refusal.get("details"))
+        refusal=Refusal(
+            code=refusal["code"],
+            details=refusal.get("details") if reader == request.author_user_id else None,
+        )
         if refusal is not None
         else None,
         resume_at=request.resume_at if request.status is TurnRequestStatus.PENDING else None,
@@ -428,7 +441,8 @@ async def submit(
     `parent_message_id` — where the branch's tip is is read only when the turn starts. A message
     not in this thread, or hidden, is `not_found`, the answer an absent one gets (§21.2).
 
-    A retried submission with the same `Idempotency-Key` is the same submission (§26.3).
+    A retried submission with the same `Idempotency-Key` is the same submission (§26.3), looked
+    up under a lock of its own: a key is its author's, and two threads have two locks.
 
     **A blank key is not a key, and the difference is a student's message.** `(author_user_id,
     idempotency_key)` is unique and an empty string is not null, so storing one would make every
@@ -445,6 +459,7 @@ async def submit(
     async with runtime.database.session() as session:
         await service.hold(session, thread_id)
         if idempotency_key is not None:
+            await lock_content_address(session, str(user.id), idempotency_key)
             existing = (
                 (
                     await session.execute(
@@ -523,11 +538,13 @@ async def submit(
         )
         session.add(request)
         await session.flush()
-        started, refusals = await _advance(runtime, session, thread)
+        started, refusals = await _advance(runtime, session, thread, submitted=request.id)
+        if steer_target is not None:
+            # Before the commit, so a steer that cannot interrupt is not stored and its retry is a
+            # whole submission. The turn it stops waits for this lock before the queue moves on.
+            await request_stop(runtime.redis, steer_target, user.id)
         request_id = request.id
 
-    if steer_target is not None:
-        await request_stop(runtime.redis, steer_target, user.id)
     own_refusal = refusals.get(request_id)
     if started is not None and not await _dispatch(runtime, started):
         await _close_failed(runtime, started.generation_id, errors.ErrorCode.PROVIDER_UNAVAILABLE)
@@ -564,14 +581,18 @@ async def _require_steer_permission(session: AsyncSession, thread: Thread) -> No
 
 @dataclass(frozen=True, slots=True)
 class _Waiting:
-    """A submission its author's usage window cannot hold now, and the instant it can
-    (`users.auto_resume`)."""
+    """A submission its author's usage window cannot hold now, and the instant the window alone
+    will make room for it (`users.auto_resume`)."""
 
     until: datetime
 
 
 async def _advance(
-    runtime: ChatRuntime, session: AsyncSession, thread: Thread
+    runtime: ChatRuntime,
+    session: AsyncSession,
+    thread: Thread,
+    *,
+    submitted: uuid.UUID | None = None,
 ) -> tuple[Started | None, dict[uuid.UUID, errors.ApiError]]:
     """Start the next pending submission, if nothing is running (§7.9).
 
@@ -583,21 +604,21 @@ async def _advance(
 
     **A full window is a wait, not a refusal, for an author who asked for that**
     (`users.auto_resume`, founder decision 2026-12-13). The submission stays pending with the
-    instant the window can hold it (`TurnRequest.resume_at`) and is passed over until then; its
-    author's later submissions wait behind it, so their order holds, and other participants'
-    turns go ahead. The stalled-turn sweep starts it when its instant comes (`sweep`). Nothing is
-    held while it waits: the window is kept, not lifted.
+    instant the window can hold it (`TurnRequest.resume_at`); its author's later submissions
+    wait behind it, so their order holds, and other participants' turns go ahead. The
+    stalled-turn sweep starts it once the window has room (`sweep`). Nothing is held while it
+    waits: the window is kept, not lifted.
+
+    **So is having as many actions running as an author may** (§18.5): one of them ends, and the
+    sweep starts what waited for it. Only `submitted`, the message being sent by this very call,
+    is refused for it, because its author is there to be told.
     """
     refusals: dict[uuid.UUID, errors.ApiError] = {}
     if await _running(session, thread.id) is not None:
         return None, refusals
-    now = datetime.now(UTC)
     waiting: set[uuid.UUID] = set()
     for request in await _pending(session, thread.id):
         if request.author_user_id in waiting:
-            continue
-        if request.resume_at is not None and request.resume_at > now:
-            waiting.add(request.author_user_id)
             continue
         refused = await _start(runtime, session, thread, request)
         if refused is None:
@@ -612,6 +633,9 @@ async def _advance(
             request.resume_at = refused.until
             waiting.add(request.author_user_id)
             await session.flush()
+            continue
+        if refused.code is errors.ErrorCode.TOO_MANY_ACTIONS and request.id != submitted:
+            waiting.add(request.author_user_id)
             continue
         refusals[request.id] = refused
         request.status = TurnRequestStatus.REFUSED
@@ -631,6 +655,21 @@ async def _start(
     if author is None or author.deleted_at is not None:
         return errors.not_found()
     subscription = await resolve_subscription(session, author.id)
+    # One level for the hold and the row that records the turn: the author's dial, held to the
+    # plan they are on now (§9.5), so a stored level above it is never what a turn is sized at.
+    level = runtime.runner.level_of(author, subscription)
+    now = datetime.now(UTC)
+    if (
+        request.resume_at is not None
+        and request.resume_at > now
+        and await runtime.metered.credits.message_refusal(
+            session, subscription, level=level, now=now
+        )
+        is not None
+    ):
+        # Asked before its instant, because a new plan, bought credits or a returned hold makes
+        # room sooner; and asked without spending, because a refused `reserve` leaves a record.
+        return _Waiting(until=request.resume_at)
     try:
         await service.postable(
             session,
@@ -657,13 +696,11 @@ async def _start(
         if source is None or source.deleted_at is not None:
             return errors.not_found()
         if request.parent_message_id is not None:
+            # Hidden or not: a message keeps its place in the tree (§7.4).
             parent = await session.get(Message, request.parent_message_id)
-            if parent is None or parent.deleted_at is not None:
+            if parent is None:
                 return errors.not_found()
 
-    # One level for the hold and the row that records the turn: the author's dial, held to the
-    # plan they are on now (§9.5), so a stored level above it is never what a turn is sized at.
-    level = runtime.runner.level_of(author, subscription)
     admission = await runtime.metered.credits.reserve(
         subscription,
         action=Action.REASONING_MESSAGE,
@@ -865,18 +902,19 @@ async def withdraw(
 ) -> TurnRequest:
     """Pull back a message still waiting (§7.9), never charged.
 
-    Its author may; so may the thread's creator and the group's owner, because a queued
-    message is visible to everyone in the thread (`TurnRequestResponse`) and moderating it
-    must not have to wait until it has been answered.
+    Its author may, whatever has become of their plan or their place in the group: taking one's
+    own words back is never gated (§16.5.1). So may the thread's creator and the group's owner,
+    because a queued message is visible to everyone in the thread (`TurnRequestResponse`) and
+    moderating it must not have to wait until it has been answered.
     """
     async with runtime.database.session() as session:
         found = await _pending_request(session, request_id)
         if found is None:
             raise errors.not_found()
         request, thread = found
-        await service.readable(session, thread.id, user.id, entitled=entitled)
         by_author = request.author_user_id == user.id
         if not by_author:
+            await service.readable(session, thread.id, user.id, entitled=entitled)
             moderates = (
                 await service.thread_for_participant(
                     session, thread.id, user.id, min_role=service.OWNER
@@ -998,7 +1036,8 @@ async def execute(runtime: ChatRuntime, generation_id: uuid.UUID) -> str:
 
     Claims the generation `queued → streaming` before anything else, so a redelivered job
     for a turn already running or already closed does nothing. The heartbeat is written
-    first, so the sweeper can never catch a claimed turn without one.
+    first, so the sweeper can never catch a claimed turn without one — and is left where the
+    claim is lost, because it is then the running worker's.
     """
     settings = runtime.settings
     control = TurnControl(
@@ -1016,7 +1055,6 @@ async def execute(runtime: ChatRuntime, generation_id: uuid.UUID) -> str:
             .returning(Generation.id)
         )
         if claimed.scalars().first() is None:
-            await control.forget()
             return "not_queued"
         loaded = await _load(runtime, session, generation_id)
         session.expunge_all()
@@ -1150,10 +1188,10 @@ async def _await_attachments(runtime: ChatRuntime, loaded: _Loaded, control: Tur
     if not identifiers:
         return
 
+    live = streaming.AnswerStream(runtime.stream, loaded.generation.id)
+
     async def announce(count: int) -> None:
-        await runtime.stream.publish(
-            str(loaded.generation.id), streaming.attachments_pending(count)
-        )
+        await live.publish(streaming.attachments_pending(count))
 
     await attachment_context.wait_until_read(
         runtime.database,
@@ -1298,10 +1336,18 @@ async def _close_failed(
     """Close a started turn that cannot run, free (§20.5), and tell whoever is watching.
 
     Claimed like every other finaliser, so a turn that finished meanwhile keeps the outcome
-    it reached. An assistant message with nothing in it is hidden, as §8.4's refusal hides
-    one: a blank answer would render as an answer that said nothing.
+    it reached — and, like them, under the thread's lock, so a member leaving now is given a
+    copy of the thread from before the turn closed or from after it (§16.5.1).
     """
     async with runtime.database.session() as session:
+        thread_id = await session.scalar(
+            select(Message.thread_id)
+            .join(Generation, Generation.message_id == Message.id)
+            .where(Generation.id == generation_id)
+        )
+        if thread_id is None:
+            return
+        await service.hold(session, thread_id)
         claimed = (
             await session.execute(
                 update(Generation)
@@ -1315,10 +1361,7 @@ async def _close_failed(
         ).first()
         if claimed is None:
             return
-        message = await session.get(Message, claimed.message_id)
-        if message is not None and not message.content:
-            await service.soft_delete(session, message, datetime.now(UTC))
-            await service.complete_copies(session, message)
+        await service.hide_unanswered(session, claimed.message_id, datetime.now(UTC))
         subscription = await resolve_subscription(session, claimed.user_id)
         if claimed.reservation_id is not None:
             await runtime.metered.credits.release_by_id(
@@ -1330,11 +1373,10 @@ async def _close_failed(
     # Like every other end of a generation, with the budget it left (§18.8) — read once the
     # release above has committed, so it is the whole of what was held.
     budget = await remaining_budget(runtime.database, runtime.metered.credits, subscription)
-    ending = (
-        [streaming.error(code.value)] if budget is None else [budget, streaming.error(code.value)]
+    error = streaming.error(code.value)
+    await streaming.AnswerStream(runtime.stream, generation_id).publish_many(
+        [error] if budget is None else [budget, error]
     )
-    for event in ending:
-        await runtime.stream.publish(str(generation_id), event)
 
 
 async def conclude(runtime: ChatRuntime, generation_id: uuid.UUID, *, advance: bool = True) -> None:
@@ -1346,6 +1388,8 @@ async def conclude(runtime: ChatRuntime, generation_id: uuid.UUID, *, advance: b
     first word has no answer to remember, title from or count as "sent and answered"
     (§17.2), whatever the classification it had already paid for. Follow-up questions (§7.11)
     are written only beneath an answer that finished, and only while `follow_ups_enabled`.
+    The worker and the sweeper can both arrive here, so only the call that closes the
+    submission dispatches any of it.
     """
     follow_up: list[tuple[str, str]] = []
     started: Started | None = None
@@ -1367,21 +1411,23 @@ async def conclude(runtime: ChatRuntime, generation_id: uuid.UUID, *, advance: b
                 select(TurnRequest).where(TurnRequest.generation_id == generation_id)
             )
         ).scalar_one()
-        if request.status is TurnRequestStatus.RUNNING:
+        closing = request.status is TurnRequestStatus.RUNNING
+        if closing:
             request.status = TurnRequestStatus.DONE
             request.closed_at = datetime.now(UTC)
             await session.flush()
         generation = await session.get(Generation, generation_id)
         assistant = await session.get(Message, generation.message_id) if generation else None
         if (
-            generation is not None
+            closing
+            and generation is not None
             and assistant is not None
             and was_answered(generation.status, assistant.content)
         ):
             follow_up = [
                 ("extract_memory", str(assistant.parent_message_id)),
                 ("maintain_work_record", str(assistant.id)),
-                ("generate_title", str(request.thread_id)),
+                ("generate_title", str(assistant.id)),
                 ("record_activity", str(generation_id)),
             ]
             # §7.11: only an answer delivered whole gets questions beneath it — never a stopped one.
@@ -1418,19 +1464,25 @@ async def _follow_up(runtime: ChatRuntime, jobs: list[tuple[str, str]]) -> None:
         logger.warning("Post-turn work could not be enqueued", exc_info=True)
 
 
-async def resume(runtime: ChatRuntime, thread_id: uuid.UUID) -> None:
-    """Start whatever a thread has waiting, where nothing is running — the sweeper's repair
-    for a thread whose last turn ended in a process that died before starting the next."""
+async def resume(runtime: ChatRuntime, thread_id: uuid.UUID) -> bool:
+    """Start whatever a thread has waiting, where nothing is running and it may start now, and
+    say whether that changed its queue — the sweeper's repair for a thread whose last turn ended
+    in a process that died before starting the next. Whoever is watching is told of a change and
+    of nothing else: a message can wait for days, and the sweep asks every minute."""
     async with runtime.database.session() as session:
         await service.hold(session, thread_id)
         thread = await session.get(Thread, thread_id)
         if thread is None:
-            return
+            return False
+        before = await turns_of(session, thread_id)
         started, _ = await _advance(runtime, session, thread)
+        changed = await turns_of(session, thread_id) != before
     if started is not None and not await _dispatch(runtime, started):
         await _close_failed(runtime, started.generation_id, errors.ErrorCode.PROVIDER_UNAVAILABLE)
         await conclude(runtime, started.generation_id, advance=False)
-    await publish_turns(runtime.database, runtime.activity, thread_id)
+    if changed:
+        await publish_turns(runtime.database, runtime.activity, thread_id)
+    return changed
 
 
 async def sweep(runtime: ChatRuntime, now: datetime) -> int:
@@ -1445,15 +1497,24 @@ async def sweep(runtime: ChatRuntime, now: datetime) -> int:
       a burst into hundreds of hard failures (`_still_dispatched`);
     - **a turn that ended but whose submission was never closed**: closed, and what
       follows it dispatched;
-    - **a thread with messages waiting and nothing running**: its next one started — which is
-      also how a submission waiting for its author's window starts once its instant has come.
+    - **a thread with messages waiting and nothing running**: its next one started, where it may
+      be — which is also how a submission waiting for its author's window, or for one of their
+      other actions to end, starts once it can.
+
+    A turn whose worker still beats is left to it even once it has ended: the worker closes the
+    submission itself when the turn has settled. A thread that cannot be repaired now is left
+    for the next sweep, never in the way of the others.
     """
-    settings = runtime.settings
-    grace = now - timedelta(seconds=settings.turn_pickup_grace_seconds)
+    grace = now - timedelta(seconds=runtime.settings.turn_pickup_grace_seconds)
     async with runtime.database.session() as session:
         running = (
             await session.execute(
-                select(Generation.id, Generation.status, Generation.created_at)
+                select(
+                    TurnRequest.thread_id,
+                    Generation.id,
+                    Generation.status,
+                    Generation.created_at,
+                )
                 .join(TurnRequest, TurnRequest.generation_id == Generation.id)
                 .where(TurnRequest.status == TurnRequestStatus.RUNNING)
             )
@@ -1464,7 +1525,6 @@ async def sweep(runtime: ChatRuntime, now: datetime) -> int:
                 await session.execute(
                     select(TurnRequest.thread_id)
                     .where(TurnRequest.status == TurnRequestStatus.PENDING)
-                    .where(or_(TurnRequest.resume_at.is_(None), TurnRequest.resume_at <= now))
                     .where(
                         ~select(busy.id)
                         .where(
@@ -1479,28 +1539,48 @@ async def sweep(runtime: ChatRuntime, now: datetime) -> int:
             .scalars()
             .all()
         )
+    repairs = [
+        *(
+            (thread_id, partial(_close_abandoned, runtime, turn, status, dispatched, grace))
+            for thread_id, turn, status, dispatched in running
+        ),
+        *((thread_id, partial(resume, runtime, thread_id)) for thread_id in waiting),
+    ]
     repaired = 0
-    for generation_id, status, created_at in running:
-        if status in (GenerationStatus.QUEUED, GenerationStatus.STREAMING):
-            if await runtime.redis.client.exists(_heartbeat_key(generation_id)):
-                continue
-            if status is GenerationStatus.QUEUED and created_at > grace:
-                continue
-            if status is GenerationStatus.QUEUED and await _still_dispatched(
-                runtime, generation_id
-            ):
-                continue
-            logger.warning(
-                "A turn's worker went silent; closing it free",
-                extra={"generation_id": str(generation_id)},
+    for thread_id, repair in repairs:
+        try:
+            repaired += await repair()
+        except Exception:
+            logger.exception(
+                "A stuck thread could not be repaired; the next sweep tries again",
+                extra={"thread_id": str(thread_id)},
             )
-            await _close_failed(runtime, generation_id, errors.ErrorCode.PROVIDER_UNAVAILABLE)
-        await conclude(runtime, generation_id)
-        repaired += 1
-    for thread_id in waiting:
-        await resume(runtime, thread_id)
-        repaired += 1
     return repaired
+
+
+async def _close_abandoned(
+    runtime: ChatRuntime,
+    generation_id: uuid.UUID,
+    status: GenerationStatus,
+    dispatched: datetime,
+    grace: datetime,
+) -> bool:
+    """Close a turn no worker has any more, and start what waits behind it (`sweep`). False
+    where one still has it, or may yet pick it up."""
+    if await runtime.redis.client.exists(_heartbeat_key(generation_id)):
+        return False
+    if status in (GenerationStatus.QUEUED, GenerationStatus.STREAMING):
+        if status is GenerationStatus.QUEUED and (
+            dispatched > grace or await _still_dispatched(runtime, generation_id)
+        ):
+            return False
+        logger.warning(
+            "A turn's worker went silent; closing it free",
+            extra={"generation_id": str(generation_id)},
+        )
+        await _close_failed(runtime, generation_id, errors.ErrorCode.PROVIDER_UNAVAILABLE)
+    await conclude(runtime, generation_id)
+    return True
 
 
 async def _still_dispatched(runtime: ChatRuntime, generation_id: uuid.UUID) -> bool:
@@ -1552,6 +1632,15 @@ def _terminal(generation: Generation) -> Event:
 _ENDED: Final = frozenset({*ANSWERED, GenerationStatus.FAILED, GenerationStatus.CANCELLED})
 
 
+async def _recorded(runtime: ChatRuntime, generation_id: uuid.UUID) -> Generation | None:
+    """A generation as its row stands now."""
+    async with runtime.database.session() as session:
+        generation = await session.get(Generation, generation_id)
+        if generation is not None:
+            session.expunge(generation)
+    return generation
+
+
 async def follow_generation(
     runtime: ChatRuntime,
     generation_id: uuid.UUID,
@@ -1565,41 +1654,43 @@ async def follow_generation(
     `reasoning` is whether this viewer may see the reasoning trace: always the turn's own
     author; in a shared thread, nobody else (§16.5.1). `budget` is whether this viewer is the
     turn's author, whose remaining budget the stream reports and nobody else's business
-    (`EventKind.BUDGET`). A generation whose buffer has expired is told by its recorded
-    outcome — after its author's budget as it stands now, as every end is — so a late
-    reattachment still ends.
+    (`EventKind.BUDGET`).
+
+    **It ends however the turn did.** A turn's row is written before the event that ends its
+    stream, and a worker can die in between; so a silent stream reads the row, and one that is
+    still silent after its turn has ended is closed by the recorded outcome. So is a generation
+    whose buffer has expired — either way after its author's budget as it stands now, as every
+    end is.
     """
-    async with runtime.database.session() as session:
-        generation = await session.get(Generation, generation_id)
-        if generation is None:
-            return
-        session.expunge(generation)
-    if generation.status in _ENDED and not await runtime.stream.exists(str(generation_id)):
-        if budget:
-            async with runtime.database.session() as session:
-                subscription = await resolve_subscription(session, generation.user_id)
-            remaining = await remaining_budget(
-                runtime.database, runtime.metered.credits, subscription
-            )
-            if remaining is not None:
-                yield remaining.sse()
-        yield _terminal(generation).sse()
+    generation = await _recorded(runtime, generation_id)
+    if generation is None:
         return
-    events = runtime.hub.follow(GenerationStream.key(str(generation_id)), after=after)
-    try:
-        async for event in events:
-            if event is None:
-                yield KEEP_ALIVE
-                continue
-            if event.kind is EventKind.REASONING and not reasoning:
-                continue
-            if event.kind is EventKind.BUDGET and not budget:
-                continue
-            yield event.sse()
-            if event.kind in TERMINAL:
-                return
-    finally:
-        await events.aclose()
+    if generation.status not in _ENDED or await runtime.stream.exists(str(generation_id)):
+        events = runtime.hub.follow(GenerationStream.key(str(generation_id)), after=after)
+        try:
+            async for event in events:
+                if event is None:
+                    if generation.status in _ENDED:
+                        break
+                    yield KEEP_ALIVE
+                    generation = await _recorded(runtime, generation_id) or generation
+                    continue
+                if event.kind is EventKind.REASONING and not reasoning:
+                    continue
+                if event.kind is EventKind.BUDGET and not budget:
+                    continue
+                yield event.sse()
+                if event.kind in TERMINAL:
+                    return
+        finally:
+            await events.aclose()
+    if budget:
+        async with runtime.database.session() as session:
+            subscription = await resolve_subscription(session, generation.user_id)
+        remaining = await remaining_budget(runtime.database, runtime.metered.credits, subscription)
+        if remaining is not None:
+            yield remaining.sse()
+    yield _terminal(generation).sse()
 
 
 async def follow_submission(runtime: ChatRuntime, request_id: uuid.UUID) -> AsyncGenerator[str]:
@@ -1614,7 +1705,7 @@ async def follow_submission(runtime: ChatRuntime, request_id: uuid.UUID) -> Asyn
         if request is None:
             return
         position = await position_of(session, request)
-        described = describe(request, position)
+        described = describe(request, position, reader=request.author_user_id)
         thread_id = request.thread_id
     latest = await runtime.activity.latest(str(thread_id))
     yield streaming.accepted(described.model_dump(mode="json")).sse()

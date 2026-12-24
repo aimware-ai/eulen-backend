@@ -22,7 +22,8 @@ request (`lease_is_live`), the cancel route closes the run itself, under the sam
 
 **The money does not depend on the process.** See `metered.Turn.enable_write_ahead`: each call is
 in the ledger the moment it completes, so what an interruption loses is progress, never cost, and
-settlement is the idempotent sum of lines already written.
+settlement is the idempotent sum of lines already written. A run that resumes makes Eulen's what
+it is about to do again (`ledger.absorb_lines`), so a student pays for work once.
 
 **A run no executor holds is found.** `dispatch` names its job by `(run, dispatch number)` so a
 retried dispatch is one job; the recovery sweep (`eulen/agent/recovery.py`) dispatches again
@@ -35,7 +36,7 @@ import asyncio
 import contextlib
 import logging
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -44,12 +45,13 @@ from typing import TYPE_CHECKING, Any, Protocol
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts.credits import CreditService, Recorded
-from eulen.accounts.ledger import Reservation, reservation_for
+from eulen.accounts.credits import CreditService
+from eulen.accounts.ledger import reservation_for
 from eulen.accounts.subscriptions import Subscription
 from eulen.agent.toolloop import StopRequestedError
 from eulen.data.engine import Database
 from eulen.data.redis import BROKER_UNAVAILABLE
+from eulen.inference.metered import Turn as MeteredTurn
 
 if TYPE_CHECKING:
     from arq import ArqRedis
@@ -120,25 +122,42 @@ async def settle_or_release(
     subscription: Subscription,
     *,
     at: datetime,
-    reservation: Reservation | None = None,
-    recorded: Sequence[Recorded] = (),
+    turn: MeteredTurn | None = None,
 ) -> None:
     """Close the hold of a run that is ending without a delivery. The caller holds the row lock.
 
-    `reservation` is the hold when the caller already has it; otherwise the run's own is read. A
-    run that performed work is charged for exactly that (§12.3); one that performed none is
-    charged nothing and its whole hold goes back — a release, as a run that never started has
-    always been.
+    `turn` is the work of the executor that is ending the run; where nobody is executing it, its
+    own hold is read. A run that performed work is charged for exactly that (§12.3); one that
+    performed none is charged nothing and its whole hold goes back — a release, as a run that
+    never started has always been.
     """
-    held = reservation
+    held = turn.reservation if turn is not None else None
     if held is None and run.reservation_id is not None:
         held = await reservation_for(session, run.reservation_id)
     if held is None:
         return
-    if recorded or await metering.student_spend(session, held.id) > 0:
-        await metering.settle(session, subscription, reservation=held, calls=recorded, at=at)
+    calls = turn.recorded if turn is not None else ()
+    resolved = turn.resolved if turn is not None else ()
+    unresolved = turn.unresolved if turn is not None else ()
+    if calls or await metering.student_spend(session, held.id) > 0:
+        await metering.settle(
+            session,
+            subscription,
+            reservation=held,
+            calls=calls,
+            at=at,
+            resolved=resolved,
+            unresolved=unresolved,
+        )
     else:
-        await metering.release(session, subscription, reservation=held, at=at)
+        await metering.release(
+            session,
+            subscription,
+            reservation=held,
+            at=at,
+            resolved=resolved,
+            unresolved=unresolved,
+        )
 
 
 class RunGuard:

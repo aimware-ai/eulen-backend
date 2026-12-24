@@ -80,6 +80,9 @@ async def reembed_memories(
     A fact whose text changed while its batch was being embedded is left alone: the edit
     cleared its vector and queued its own embedding (§11.4), and this batch's vector describes
     words the fact no longer has.
+
+    One transaction a fact, so the pass never holds one fact while it waits for another: the
+    judge and the store's review lock several, in the order their answers name them.
     """
     done = 0
     while True:
@@ -100,8 +103,8 @@ async def reembed_memories(
         await record(embedded.calls)
         if embedded.vectors is None:
             return done, True
-        async with database.session() as session:
-            for (memory_id, user_id, content), vector in zip(batch, embedded.vectors, strict=True):
+        for (memory_id, user_id, content), vector in zip(batch, embedded.vectors, strict=True):
+            async with database.session() as session:
                 # Locked before the words are compared, so an edit cannot commit between the
                 # comparison and the write and be given the old words' vector — nor a fact
                 # superseded meanwhile one nothing will ever rank.

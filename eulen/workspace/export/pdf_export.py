@@ -16,16 +16,15 @@ into boxes. `_BASE_STYLE` names Noto, which both environments install.
 
 References are rendered exactly as `docx_export.py` renders them — the same numbering and
 source lines (`references.py`). **A diagram is embedded as the picture `eulen/services/diagrams.py`
-rendered** (§16.4.1): a chart always, as SVG WeasyPrint draws natively, since it renders in pure
-Python; a Mermaid diagram as the PNG the deployment's renderer captured, wherever one is
-configured. Where there is no picture — Mermaid with no renderer, or a specification that fails
-validation — the diagram is carried as its labelled specification instead, exactly as DOCX
-carries it.
+rendered** (§16.4.1): a chart as SVG WeasyPrint draws natively, since it renders in pure
+Python; a Mermaid diagram, or a chart with a word written from the right, as the PNG the
+deployment's renderer captured, wherever one is configured. Where there is no picture — no
+renderer for a diagram that needs it, or a specification that fails validation — the diagram is
+carried as its labelled specification instead, exactly as DOCX carries it.
 
-**`rasterise` is how DOCX gets a chart.** DOCX cannot hold SVG, and the one renderer in this
-stack that shapes Arabic is WeasyPrint's (§32.18), so a chart bound for DOCX is drawn here as a
-one-page PDF and that page rendered to PNG — the chart a student sees in the DOCX is the chart
-this module draws in the PDF, down to the fonts its Arabic labels are shaped in.
+**`rasterise` is how DOCX gets a chart drawn as SVG.** DOCX cannot hold one, so it is drawn here
+as a one-page PDF and that page rendered to PNG — the chart a student sees in the DOCX is the
+chart this module draws in the PDF, down to its fonts.
 """
 
 from __future__ import annotations
@@ -101,7 +100,8 @@ def _weasyprint_html() -> Any:
 
 _BASE_STYLE = """
 @page { margin: 2.5cm; }
-body { font-family: "Noto Sans", "Noto Naskh Arabic", sans-serif; font-size: 12pt; }
+body { font-family: "Noto Sans", "Noto Naskh Arabic", sans-serif; font-size: 12pt;
+       white-space: pre-wrap; }
 [dir="rtl"] { direction: rtl; text-align: right; }
 h1, h2, h3 { margin-top: 1em; }
 @page slide { size: 10in 7.5in; margin: 0.5in; }
@@ -127,6 +127,9 @@ code { font-family: "Noto Sans Mono", monospace; font-size: 0.85em; }
 figure.diagram { margin: 1em 0; }
 figure.diagram img { max-width: 100%; }
 """
+"""`pre-wrap` on the body: a line break inside a paragraph, an item, a cell or a slide's notes is
+the student's own, and HTML folds one into a space unless its style keeps it. The markup below is
+joined with no white space of its own, so nothing else is kept."""
 
 
 def _direction_attr(text: str) -> str:

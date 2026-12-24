@@ -29,6 +29,7 @@ from eulen.chat.streaming import (
     UnreadableStreamError,
 )
 from eulen.data.redis import RedisConnection
+from tests.eulen.chat.conftest import recorded
 
 pytestmark = pytest.mark.usefixtures("redis")
 
@@ -96,7 +97,7 @@ async def test_every_published_event_is_replayable(
     for text in ("an", "swer"):
         await stream.publish(generation_id, streaming.delta(text))
 
-    replayed = await stream.replay(generation_id, after=None)
+    replayed = await recorded(stream, generation_id)
 
     assert [event.data["text"] for event in replayed] == ["an", "swer"]
 
@@ -111,33 +112,25 @@ async def test_a_reconnect_resumes_without_duplicates_or_gaps(
     would duplicate a word in the rendered answer, and skipping the fourth would lose one.
     """
     stream = GenerationStream(redis)
+    hub = StreamHub(redis, block_ms=50)
+    key = GenerationStream.key(generation_id)
     for text in ("one ", "two ", "three "):
         await stream.publish(generation_id, streaming.delta(text))
 
-    seen = await stream.replay(generation_id, after=None)
-    last_seen = seen[-1].id
+    dropped = hub.follow(key, after=None)
+    try:
+        seen = await _take(dropped, 3)
+        await dropped.aclose()
+        for text in ("four ", "five"):
+            await stream.publish(generation_id, streaming.delta(text))
+        reconnected = hub.follow(key, after=seen[-1].id)
+        resumed = await _take(reconnected, 2)
+        await reconnected.aclose()
+    finally:
+        await hub.close()
 
-    for text in ("four ", "five"):
-        await stream.publish(generation_id, streaming.delta(text))
-
-    resumed = await stream.replay(generation_id, after=last_seen)
-
+    assert [event.data["text"] for event in seen] == ["one ", "two ", "three "]
     assert [event.data["text"] for event in resumed] == ["four ", "five"]
-    assert (
-        "".join([event.data["text"] for event in seen] + [event.data["text"] for event in resumed])
-        == "one two three four five"
-    )
-
-
-async def test_reattaching_without_a_cursor_replays_the_whole_answer(
-    redis: RedisConnection, generation_id: str
-) -> None:
-    """A client that never saw anything gets everything — a fresh tab mid-generation."""
-    stream = GenerationStream(redis)
-    for text in ("a", "b", "c"):
-        await stream.publish(generation_id, streaming.delta(text))
-
-    assert len(await stream.replay(generation_id, after=None)) == 3
 
 
 async def test_the_ordering_of_a_whole_turn_survives_replay(
@@ -153,7 +146,7 @@ async def test_the_ordering_of_a_whole_turn_survives_replay(
     )
     await stream.publish(generation_id, streaming.done(message_id="m"))
 
-    kinds = [event.kind for event in await stream.replay(generation_id, after=None)]
+    kinds = [event.kind for event in await recorded(stream, generation_id)]
 
     assert kinds == [
         EventKind.QUEUED,
@@ -177,7 +170,7 @@ async def test_reasoning_and_answer_travel_on_separate_channels(
     await stream.publish(generation_id, streaming.reasoning("first I consider"))
     await stream.publish(generation_id, streaming.delta("Mitosis is"))
 
-    replayed = await stream.replay(generation_id, after=None)
+    replayed = await recorded(stream, generation_id)
 
     assert replayed[0].kind is EventKind.REASONING
     assert replayed[1].kind is EventKind.DELTA
@@ -215,22 +208,28 @@ async def test_notifications_replay_per_user(redis: RedisConnection) -> None:
 
     await stream.publish(student, streaming.done(message_id="theirs"))
 
-    assert len(await stream.since(student, after=None)) == 1
-    assert await stream.since(other, after=None) == []
+    assert len(await recorded(stream, student)) == 1
+    assert await recorded(stream, other) == []
 
 
 async def test_a_notification_client_resumes_from_where_it_dropped(
     redis: RedisConnection,
 ) -> None:
     stream = NotificationStream(redis)
+    hub = StreamHub(redis, block_ms=50)
     student = f"test-{uuid.uuid4().hex}"
 
     first = await stream.publish(student, streaming.done(message_id="one"))
     await stream.publish(student, streaming.done(message_id="two"))
 
-    resumed = await stream.since(student, after=first.id)
+    events = hub.follow(NotificationStream.key(student), after=first.id)
+    try:
+        [resumed] = await _take(events, 1)
+    finally:
+        await events.aclose()
+        await hub.close()
 
-    assert [event.data["message_id"] for event in resumed] == ["two"]
+    assert resumed.data["message_id"] == "two"
 
 
 # ------------------------------------------------------------ following (§7.9) ---
@@ -518,7 +517,7 @@ async def test_a_batch_is_written_in_order_and_replays_identically(
         [streaming.reasoning("hm"), streaming.delta("an"), streaming.delta("swer")],
     )
 
-    replayed = await stream.replay(generation_id, after=None)
+    replayed = await recorded(stream, generation_id)
 
     assert [event.id for event in published] == [event.id for event in replayed]
     assert [(event.kind, event.data) for event in replayed] == [
@@ -527,16 +526,3 @@ async def test_a_batch_is_written_in_order_and_replays_identically(
         (EventKind.DELTA, {"text": "swer"}),
     ]
     assert await stream.publish_many(generation_id, []) == []
-
-
-async def test_a_reattachment_resumes_after_a_batched_event(
-    redis: RedisConnection, generation_id: str
-) -> None:
-    stream = GenerationStream(redis)
-    first, _ = await stream.publish_many(
-        generation_id, [streaming.delta("Mitosis is"), streaming.delta(" how")]
-    )
-
-    resumed = await stream.replay(generation_id, after=first.id)
-
-    assert [event.data["text"] for event in resumed] == [" how"]

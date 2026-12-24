@@ -475,7 +475,7 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         # §18.6's exact charges: one row per cost an action caused, priced and attributed.
         "ledger_lines",
         # 0054 — §11.6's memory events, owed to the Tinybird log and sent after the commit
-        # that made them (`analytics/memory_outbox.py`), never from inside it.
+        # that made them (`accounts/events/memory_outbox.py`), never from inside it.
         "memory_event_outbox",
         # §4.4's durable intent for every economic effect (§18.6, §23.3): one row per
         # operation, inserted beside the write that authorised it and applied to the live
@@ -1704,7 +1704,8 @@ async def test_the_lexeme_statistics_migration_counts_the_corpus_it_finds(
             # Every lexeme `a`'s vector carries is counted exactly once: `e` carries the same
             # words under the same configuration and is superseded, so counting it would be
             # counting retired text against its replacements. (`:cfg` and `:name` carry one
-            # value in two roles — see `corpus._count_in`'s note on the `regconfig` cast.)
+            # value in two roles: a parameter PostgreSQL has typed `regconfig` cannot be
+            # compared with a text column.)
             uncounted_a = (
                 await connection.execute(
                     text(

@@ -7,6 +7,7 @@ broker.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from typing import cast
 
@@ -16,7 +17,8 @@ from starlette.requests import Request
 
 from config import Environment, load_settings
 from eulen.accounts import dependencies, errors
-from eulen.security.ratelimit import RateLimitDecision
+from eulen.security.ratelimit import RateLimitDecision, RateLimiter
+from tests.conftest import unreachable_limiter
 
 
 class _LimiterStub:
@@ -40,8 +42,8 @@ class _SettingsStub:
 
 
 class _RuntimeStub:
-    def __init__(self, allowed: bool) -> None:
-        self.limiter = _LimiterStub(allowed)
+    def __init__(self, limiter: _LimiterStub | RateLimiter) -> None:
+        self.limiter = limiter
         self.settings = _SettingsStub()
 
 
@@ -49,8 +51,8 @@ class _PrincipalStub:
     user_id = uuid.uuid4()
 
 
-def _install(monkeypatch: pytest.MonkeyPatch, *, allowed: bool) -> None:
-    monkeypatch.setattr(dependencies, "runtime_of", lambda request: _RuntimeStub(allowed))
+def _install(monkeypatch: pytest.MonkeyPatch, limiter: _LimiterStub | RateLimiter) -> None:
+    monkeypatch.setattr(dependencies, "runtime_of", lambda request: _RuntimeStub(limiter))
 
 
 async def _enforce() -> None:
@@ -63,7 +65,7 @@ async def _enforce() -> None:
 
 
 async def test_an_action_within_its_limit_passes(monkeypatch: pytest.MonkeyPatch) -> None:
-    _install(monkeypatch, allowed=True)
+    _install(monkeypatch, _LimiterStub(allowed=True))
     await _enforce()
 
 
@@ -72,7 +74,7 @@ async def test_an_action_over_its_limit_is_a_bare_rate_limit(
 ) -> None:
     """§6.4: an infrastructure control, so the refusal carries no copy — no student who
     could reach it reads it as a billing wall."""
-    _install(monkeypatch, allowed=False)
+    _install(monkeypatch, _LimiterStub(allowed=False))
     with pytest.raises(errors.ApiError) as refused:
         await _enforce()
 
@@ -81,6 +83,18 @@ async def test_an_action_over_its_limit_is_a_bare_rate_limit(
     # A header is not copy: the refusal says when to come back, so a client is not left
     # guessing — the guess being a tight retry loop (§6.4).
     assert refused.value.headers == {"Retry-After": "30"}
+
+
+async def test_an_action_is_served_uncounted_while_the_limiter_is_unreachable(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Losing Redis loses an abuse control, not the product; the log says it was lost."""
+    _install(monkeypatch, unreachable_limiter())
+
+    with caplog.at_level(logging.WARNING):
+        await _enforce()
+
+    assert "The rate limiter is unreachable; the request is served uncounted" in caplog.messages
 
 
 @pytest.mark.parametrize(

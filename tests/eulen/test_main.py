@@ -6,6 +6,7 @@ import logging
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import BaseModel, Field
 
 from config import Environment, load_settings
 from config.production import REQUIRED_IN_PRODUCTION
@@ -18,6 +19,7 @@ from eulen.inference.client import (
     ProviderTimeoutError,
 )
 from eulen.main import API_VERSION, create_app
+from eulen.observability.correlation import CORRELATION_ID_HEADER, current_correlation_id
 from eulen.security.headers import DOCUMENTATION_PATHS
 
 
@@ -383,3 +385,77 @@ def test_a_model_call_that_fails_in_a_request_is_answered_with_its_own_code(
     assert answered.status_code == status_code, answered.text
     assert answered.json()["error"]["code"] == code
     assert str(failure) not in answered.text
+
+
+def test_a_failure_nothing_handled_is_answered_and_logged_like_any_other() -> None:
+    """A `500` CORS never touched is a network error to a browser, and the correlation id is all a
+    student has to quote: the answer carries both, and the failure is logged under that id."""
+
+    class Logged(logging.Handler):
+        def __init__(self) -> None:
+            super().__init__()
+            self.ids: list[str | None] = []
+
+        def emit(self, record: logging.LogRecord) -> None:
+            assert record.exc_info is not None
+            self.ids.append(current_correlation_id())
+
+    origin = "https://app.eulen.ai"
+    app = create_app(
+        load_settings(Environment.LOCAL).model_copy(update={"cors_allowed_origins": (origin,)})
+    )
+
+    @app.get("/broken")
+    async def broken() -> None:
+        raise RuntimeError("deliberate")
+
+    logged = Logged()
+    middleware = logging.getLogger("eulen.observability.middleware")
+    middleware.addHandler(logged)
+    try:
+        answered = TestClient(app, raise_server_exceptions=False).get(
+            "/broken", headers={"Origin": origin}
+        )
+    finally:
+        middleware.removeHandler(logged)
+        logging.getLogger().handlers.clear()
+
+    assert answered.status_code == 500
+    assert "deliberate" not in answered.text
+    assert answered.headers["access-control-allow-origin"] == origin
+    assert answered.headers["X-Content-Type-Options"] == "nosniff"
+    assert logged.ids == [answered.headers[CORRELATION_ID_HEADER]]
+
+
+class Sent(BaseModel):
+    words: str = Field(default="", max_length=5)
+    level: float = Field(default=1.0, allow_inf_nan=False)
+
+
+@pytest.mark.parametrize(
+    ("body", "kind"),
+    [
+        ('{"words": "\\ud83d"}', "string_unicode"),
+        ('{"level": NaN}', "finite_number"),
+        ('{"words": "far too long"}', "string_too_long"),
+    ],
+    ids=["half-an-emoji", "nan", "ordinary"],
+)
+def test_a_refused_value_never_breaks_the_refusal(body: str, kind: str) -> None:
+    """FastAPI's `422` quotes the value back, and a response cannot carry the first two."""
+    app = create_app(load_settings(Environment.LOCAL))
+
+    @app.post("/sent")
+    async def sent(body: Sent) -> None:
+        raise AssertionError(f"{body} was accepted")
+
+    answered = TestClient(app).post(
+        "/sent", content=body, headers={"Content-Type": "application/json"}
+    )
+    logging.getLogger().handlers.clear()
+
+    assert answered.status_code == 422
+    [problem] = answered.json()["detail"]
+    assert problem["type"] == kind
+    assert problem["loc"][0] == "body"
+    assert "input" not in problem

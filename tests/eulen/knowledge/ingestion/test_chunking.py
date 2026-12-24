@@ -699,6 +699,21 @@ def test_preformatted_chunks_reassemble_to_the_exact_source() -> None:
     assert rebuilt == CODE.rstrip()
 
 
+def test_a_long_table_is_cut_between_its_rows() -> None:
+    """A row in two chunks is a question in one and its answer in the other, and a row whose tabs
+    have become spaces has no columns. The blank first cell is a tab the row opens with."""
+    rows = [f"\tWhat is {n} squared?\t{n * n}.\tEasy. See unit {n % 7}." for n in range(120)]
+    table = "Topic\tQuestion\tAnswer\tLevel\n" + "\n".join(rows)
+    document = ParsedDocument(blocks=(_block(table, kind=BlockKind.TABLE),))
+
+    chunks = chunk(document)
+
+    assert len(chunks) > 2
+    assert {line for piece in chunks for line in piece.text.split("\n")} == set(table.split("\n"))
+    # Laid end to end, less what each repeats, the chunks are the table.
+    assert "".join(piece.text[piece.carried :] for piece in chunks) == table
+
+
 def test_a_preformatted_line_longer_than_a_chunk_is_cut_between_words() -> None:
     line = " ".join(f"token{index}" for index in range(600))
     document = ParsedDocument(blocks=(_block(line, kind=BlockKind.PREFORMATTED),))
