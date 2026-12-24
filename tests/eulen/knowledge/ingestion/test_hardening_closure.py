@@ -193,17 +193,24 @@ def _pdf_whose_font_maps(characters: bytes, *, font: str = "/F1") -> bytes:
         (b"<0026><0043><0048><00660069>\r<0049>/i endbfchar", True),
         (b"<0026> /beginbfchar <0048> /xbeginbfchar endbfchar", True),
         (b"  endbfchar 1 beginbfchar <0026> <0043> endbfchar", True),
+        (b"<0026>\0<0043> <0048>/f.alt endbfchar100 beginbfchar endbfchar", True),
         (b"<0026> <0043> <0048>", True),
         (b"<0026> <0043> <0048> endbfchar", False),
         (b"<0026> or <0043> <0048> <0065> endbfchar", False),
         (b"<0026> <0043> <0048> <00x5> endbfchar", False),
         (b"<0026> <0043> endbfchar 1 beginbfchar <0048> endbfchar", False),
         (b"<0026> <0043> endbfcharbeginbfchar <0048> endbfchar", False),
+        (b"<0026> <0043> endbfchar-x <0048> endbfchar", False),
+        (b"<0026> <0043> endbfchar.x <0048> endbfchar", False),
+        (b"<0026> <0043> endbfchar <0048> endbfchar", False),
+        (b"<0026> <0043> endbfchar % 1 beginbfchar\n<0048> endbfchar", False),
+        (b"<0026> <0043> endbfchar ID % EI 1 beginbfchar\n<0048> endbfchar", False),
     ],
 )
 def test_a_map_to_unicode_that_lists_half_a_pair_is_removed(listed: bytes, kept: bool) -> None:
     """`docling-parse` runs past the end of such a list, and the worker's process ends with it. A
-    list with no end it reads without harm."""
+    list with no end it reads without harm. Where a word or a comment ends is the reader's to say,
+    so a map it might divide otherwise is removed too."""
     raw = _pdf_whose_font_maps(b"begincmap 2 beginbfchar " + listed + b" endcmap")
 
     assert (b"beginbfchar" in sanitise_pdf(raw)) is kept

@@ -17,8 +17,8 @@ DOCX), and the removal list follows the one `pikepdf`'s documented sanitiser app
    targeted pass removes, a second walk over the finished file *verifies* is gone — a
    structure the first pass did not know about fails the file rather than reaching a parser.
    A font's map to Unicode goes too where it lists half a pair: the native reader runs past the
-   end of one and takes the process with it, and a page that loses its text to this is read by
-   OCR (`branch.py`).
+   end of one, which ends its process on some readings and not on others, so trying the file
+   first (`apart.py`) would not show it. A page that loses its text to this is read by OCR.
    Eulen's own parsers execute none of these, so the removal is not protecting this
    pipeline's code from a macro; it is what lets "no parser, OCR engine or reference service
    was handed active content" be a property of the bytes instead of a claim about each reader
@@ -164,13 +164,22 @@ _REMOVED_ANNOTATION_SUBTYPES: Final = frozenset(
 _OUTLINE_KEYS: Final = ("/A", "/AA")
 _ENDLESS_TREE: Final = 100_000
 
-_HALF_A_PAIR: Final = re.compile(
-    rb"(?<![\w/])beginbfchar\s*+"
-    rb"(?:<[0-9A-Fa-f\s]*>\s*(?:<[0-9A-Fa-f\s]*>|/\w+)\s*)*+(?!endbfchar\b)"
+_BLANK: Final = r"[\0\t\n\f\r ]"
+_WORD: Final = r"[^\0-\x20()<>\[\]{}/%]"
+_CODE: Final = rf"<(?:[0-9A-Fa-f]|{_BLANK})*+>"
+_WHOLE_PAIRS: Final = re.compile(
+    rf"""(?:
+        {_BLANK}++ | %[^\r\n]*+ | \([^()\\]*+\) | {_CODE} | /{_WORD}*+ | << | >> | \[ | \]
+        | beginbfchar{_BLANK}*+ (?:{_CODE}{_BLANK}*+ (?:{_CODE} | /{_WORD}*+){_BLANK}*+)*+
+          endbfchar\d*+(?!{_WORD})
+        | (?!endbfchar | ID(?!{_WORD})) {_WORD}++
+    )*+""".encode(),
+    re.VERBOSE,
 )
-"""A list in a font's map to Unicode that is not all whole pairs: a code, then its characters or
-their name (ISO 32000-1 §9.10.3). No byte is read twice, however many lists a map begins: the
-search holds the interpreter, and with it every job of the worker."""
+"""A font's map to Unicode in which every list is all whole pairs: a code, then its characters or
+their name (ISO 32000-1 §9.10.3). The native reader has its own idea of where a word or a comment
+ends, so a map is matched whole and in plain spelling, not searched for what is known to be wrong.
+No byte is read twice: the match holds the interpreter, and with it every job of the worker."""
 
 MAXIMUM_MAP_BYTES: Final = 4 * 1024 * 1024
 """The largest map to Unicode that is read. One naming each of the 65,536 codes a font can have
@@ -272,9 +281,9 @@ def _lists_half_a_pair(characters: Any) -> bool:
         return True
     if len(written) > MAXIMUM_MAP_BYTES:
         return True
-    # A list with no end does the reader no harm.
+    # What follows the last end of a list does the reader no harm.
     before, end, _ = written.rpartition(b"endbfchar")
-    return _HALF_A_PAIR.search(before + end) is not None
+    return _WHOLE_PAIRS.fullmatch(before + end) is None
 
 
 def _neutralise(graph_root: Any, *, repair: bool) -> int:
