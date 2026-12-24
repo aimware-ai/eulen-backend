@@ -425,7 +425,7 @@ async def run(out: Path) -> int:
         )
 
         # Long enough for the promotion to be due *and* for the key adopted at the bootstrap to have
-        # finished its overlap, since `promote` will not run while any other key is inside one.
+        # finished its overlap.
         await asyncio.sleep(policy.propagation_seconds + policy.overlap_seconds)
         promoted = await rotate.apply(deployment, probe=probe, timeout=RELOAD_WAIT)
         kids_after_promote = await wait_for_kids(

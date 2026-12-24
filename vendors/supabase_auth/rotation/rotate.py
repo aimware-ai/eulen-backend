@@ -265,59 +265,65 @@ def plan_keys(
 
 
 def plan_apple(secret: apple.ClientSecret | None, *, now: int, policy: Policy) -> bool:
-    """Whether Apple's client secret must be minted again on this run."""
-    if secret is None:
+    """Whether Apple's client secret must be minted again on this run.
+
+    There is none, it is near its end, or the deployment's key, team or client is no longer the one
+    it was minted from: Apple refuses a secret signed by a key that was revoked, however long the
+    secret still had.
+    """
+    if secret is None or secret.key_id != policy.apple_key_id:
         return True
-    return apple.renew_due(secret, now=now, renew_before_seconds=policy.apple_renew_before_seconds)
+    return apple.renew_due(
+        secret, now=now, renew_before_seconds=policy.apple_renew_before_seconds
+    ) or bool(
+        apple.verify(
+            secret,
+            _read_apple_team_key(policy),
+            team_id=policy.apple_team_id,
+            client_id=policy.apple_client_id,
+            now=now,
+        )
+    )
 
 
 # -------------------------------------------------------------------------------------- applying
 
 
-async def wait_for_kids(
-    probe: Probe,
-    expected: set[str],
-    *,
-    timeout: float = PROBE_TIMEOUT,
-    interval: float = PROBE_INTERVAL,
-) -> set[str] | None:
-    """Poll the live JWKS until it lists every expected key. `None` if it never does."""
+async def wait_for_kids(probe: Probe, expected: set[str], *, timeout: float) -> set[str]:
+    """Poll the live JWKS until it lists the expected keys and no others. What it last listed.
+
+    No others, because a key that was dropped and is still served is still trusted. An answer the
+    provider could not give is asked for again: it is swapping its handler while this waits.
+    """
     deadline = time.monotonic() + timeout
     seen: set[str] = set()
     while time.monotonic() < deadline:
-        seen = published_kids(await probe.jwks())
-        if expected <= seen:
-            return seen
-        await asyncio.sleep(interval)
-    logger.warning("the JWKS still lacks %s after %.0fs", sorted(expected - seen), timeout)
-    return None
+        try:
+            seen = published_kids(await probe.jwks())
+        except (httpx2.HTTPError, ValueError) as error:
+            logger.warning("the JWKS could not be read: %s", error)
+        if seen == expected:
+            break
+        await asyncio.sleep(PROBE_INTERVAL)
+    return seen
 
 
 async def verify(
     *, probe: Probe, planned: list[SigningKey], timeout: float = PROBE_TIMEOUT
 ) -> tuple[list[str], list[str]]:
     """Check what the running provider is serving, not what this process wrote."""
-    verified: list[str] = []
-    failures: list[str] = []
     try:
         keys.assert_single_signing_key(planned)
     except ValueError as error:
-        return verified, [str(error)]
-    expected = {key.kid for key in planned}
-    live = await wait_for_kids(probe, expected, timeout=timeout)
-    if live is None:
-        failures.append(f"the JWKS never listed every managed key; expected {sorted(expected)}")
-        return verified, failures
-    verified.append(f"the JWKS lists every managed key: {sorted(expected)}")
-    retiring = [key.kid for key in planned if key.state == keys.RETIRING]
-    absent = [kid for kid in retiring if kid not in live]
-    if absent:
-        failures.append(f"a key still inside its overlap is no longer published: {absent}")
-    else:
-        if retiring:
-            verified.append(f"keys inside their overlap are still published: {retiring}")
-        verified.append(f"the signing key is {keys.active(planned).kid}")
-    return verified, failures
+        return [], [str(error)]
+    expected = _kids(planned)
+    listed = await wait_for_kids(probe, expected, timeout=timeout)
+    if listed != expected:
+        return [], [
+            f"the JWKS never listed exactly the managed keys {sorted(expected)}; it last listed "
+            f"{sorted(listed)}"
+        ]
+    return [f"the JWKS lists exactly the managed keys: {sorted(expected)}"], []
 
 
 async def apply(
@@ -406,6 +412,12 @@ async def apply(
     outcome = Outcome(steps=steps, dry_run=dry_run)
     if not steps:
         logger.info("nothing is due")
+        if not offline:
+            # Nothing was written, so nothing is put back. What this can find is a provider that is
+            # not reading the document at all, which no later rotation would ever reach.
+            outcome.verified, outcome.failures = await verify(
+                probe=probe, planned=planned, timeout=timeout
+            )
         return outcome
 
     document = _document(planned, secret, _read_legacy_hmac(deployment.policy))
@@ -430,12 +442,13 @@ async def apply(
     outcome.failures = failures
     if failures:
         logger.error("verification failed: %s", failures)
-        deployment.store.rollback()
-        deployment.store.save_state(state)
-        restored = await wait_for_kids(probe, _kids(current), timeout=timeout)
-        if restored is None:
-            outcome.failures.append("the previous document could not be confirmed live")
-        outcome.rolled_back = True
+        # A first document has nothing before it. It stays, and so does the state that describes it.
+        outcome.rolled_back = deployment.store.rollback()
+        if outcome.rolled_back:
+            deployment.store.save_state(state)
+            before_kids = _kids(current)
+            if await wait_for_kids(probe, before_kids, timeout=timeout) != before_kids:
+                outcome.failures.append("the previous document could not be confirmed live")
     deployment.store.append_audit(
         {
             "at": moment,

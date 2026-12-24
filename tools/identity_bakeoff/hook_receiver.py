@@ -9,8 +9,7 @@ Standard Webhooks signature as the backend does, keeps the `email_data` of the o
 and answers `204`.
 
 It is a harness, not the backend: it renders nothing and sends nothing. The backend's own route,
-end to end with the real image, is `tools/account_email_e2e.py`'s run in CI. Standard library only,
-because the battery runs with nothing installed but `httpx2` and `pyjwt` (`identity-deployed.yml`).
+end to end with the real image, is `tools/account_email_e2e.py`'s run in CI.
 """
 
 from __future__ import annotations

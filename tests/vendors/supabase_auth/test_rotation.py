@@ -16,6 +16,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import httpx2
 import jwt
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -68,6 +69,11 @@ def policy(team_key: Path) -> rotate.Policy:
 @pytest.fixture
 def store(tmp_path: Path) -> Store:
     return Store(base=tmp_path / "identity")
+
+
+@pytest.fixture(autouse=True)
+def _asked_again_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rotate, "PROBE_INTERVAL", 0.0)
 
 
 class DocumentProbe:
@@ -140,7 +146,8 @@ def test_the_client_secret_carries_exactly_what_apple_documents(team_key: Path) 
             public,
             algorithms=["ES256"],
             audience=apple.AUDIENCE,
-            options={"verify_iat": False},  # the mint is pinned to a fixed future moment
+            # The mint is pinned to a fixed moment, which the clock on the wall passes.
+            options={"verify_iat": False, "verify_exp": False},
         )["sub"]
         == "eulen.web"
     )
@@ -186,6 +193,29 @@ def test_a_client_secret_is_checked_the_way_apple_checks_it(team_key: Path) -> N
         client_id="eulen.web",
         now=NOW + 31 * DAY,
     ), "an expired secret must be refused"
+
+
+def test_a_client_secret_is_judged_by_the_clock_it_is_given(team_key: Path) -> None:
+    """Minted in 2001 and asked about in 2001: good, whatever year the machine says it is."""
+    long_ago = 1_000_000_000
+    secret = apple.mint(
+        team_key.read_bytes(),
+        team_id="TEAM123456",
+        key_id="KEY1234567",
+        client_id="eulen.web",
+        lifetime_seconds=30 * DAY,
+        issued_at=long_ago,
+    )
+    assert (
+        apple.verify(
+            secret,
+            team_key.read_bytes(),
+            team_id="TEAM123456",
+            client_id="eulen.web",
+            now=long_ago,
+        )
+        == []
+    )
 
 
 def test_a_lifetime_past_six_months_is_refused_rather_than_minted(team_key: Path) -> None:
@@ -467,6 +497,63 @@ async def test_verification_failure_rolls_back_to_the_previous_document(
     assert record["failures"]
 
 
+async def test_a_pass_with_nothing_due_still_asks_what_the_service_publishes(
+    policy: rotate.Policy, store: Store
+) -> None:
+    """A service watching the wrong directory looks healthy and is reached by no rotation. The pass
+    after the start is what finds it, and on almost every start nothing is due."""
+    deployment = rotate.Deployment(store=store, policy=policy)
+    await rotate.apply(deployment, probe=DocumentProbe(store), now=NOW, timeout=1.0)
+    written, recorded = store.read_config(), store.read_audit()
+
+    serving = await rotate.apply(deployment, probe=DocumentProbe(store), now=NOW + 1, timeout=1.0)
+    assert serving.ok
+    assert serving.steps == []
+    assert "lists exactly the managed keys" in serving.verified[0]
+
+    blind = await rotate.apply(deployment, probe=BlindProbe(), now=NOW + 1, timeout=0.01)
+    assert not blind.ok
+    assert "never listed" in blind.failures[0]
+    assert not blind.rolled_back
+    assert store.read_config() == written, "nothing was written, so nothing is put back"
+    assert store.read_audit() == recorded
+
+
+async def test_a_first_document_that_fails_its_check_is_not_said_to_be_rolled_back(
+    policy: rotate.Policy, store: Store
+) -> None:
+    """Nothing came before it, so it stays, and the state keeps describing the key it carries."""
+    deployment = rotate.Deployment(store=store, policy=policy)
+    outcome = await rotate.apply(deployment, probe=BlindProbe(), now=NOW, timeout=0.01)
+
+    assert not outcome.ok
+    assert not outcome.rolled_back
+    assert store.read_audit()[-1]["rolled_back"] is False
+    assert published_kids(store) == {key.kid for key in state_keys(store)}
+
+
+async def test_a_service_that_is_reloading_is_asked_again() -> None:
+    """It swaps its handler while the check waits, and one refused connection is not a verdict."""
+
+    class Reloading:
+        answers = iter(
+            (
+                httpx2.ConnectError("refused"),
+                ValueError("not a JWKS"),
+                [{"kid": "old"}, {"kid": "new"}],
+                [{"kid": "new"}],
+            )
+        )
+
+        async def jwks(self) -> list[dict[str, Any]]:
+            answer = next(self.answers)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+    assert await rotate.wait_for_kids(Reloading(), {"new"}, timeout=5.0) == {"new"}
+
+
 async def test_a_rotation_is_verifiable_between_publish_and_promote(
     policy: rotate.Policy, store: Store
 ) -> None:
@@ -568,6 +655,36 @@ async def test_a_renewed_secret_replaces_the_previous_one(
     )
     assert [step.action for step in renewed.steps] == ["apple-renewed"]
     assert store.read_config()[rotate.APPLE_SECRET_VARIABLE] != first
+
+
+@pytest.mark.parametrize("replaced", ["key", "key id", "team", "client"])
+async def test_a_deployment_whose_apple_identity_changed_mints_at_once(
+    policy: rotate.Policy, store: Store, tmp_path: Path, replaced: str
+) -> None:
+    """Apple refuses the secret a revoked key signed, however long that secret still had."""
+    await rotate.apply(
+        rotate.Deployment(store=store, policy=policy),
+        probe=DocumentProbe(store),
+        now=NOW,
+        timeout=1.0,
+    )
+    first = store.read_config()[rotate.APPLE_SECRET_VARIABLE]
+    replacement = tmp_path / "replacement.p8"
+    replacement.write_bytes(generate_team_key())
+    changed = {
+        "key": replace(policy, apple_team_key_file=str(replacement)),
+        "key id": replace(policy, apple_key_id="KEY7654321"),
+        "team": replace(policy, apple_team_id="TEAM654321"),
+        "client": replace(policy, apple_client_id="eulen.other"),
+    }[replaced]
+    deployment = rotate.Deployment(store=store, policy=changed)
+
+    assert rotate.status(deployment, now=NOW + 1).due == ["apple-renewed"]
+    outcome = await rotate.apply(deployment, probe=DocumentProbe(store), now=NOW + 1, timeout=1.0)
+
+    assert [step.action for step in outcome.steps] == ["apple-renewed"]
+    assert store.read_config()[rotate.APPLE_SECRET_VARIABLE] != first
+    assert rotate.status(deployment, now=NOW + 2).due == []
 
 
 async def test_a_mint_that_does_not_verify_is_never_written(
@@ -792,10 +909,15 @@ async def test_a_forced_rotation_and_an_immediate_retirement_can_both_be_asked_f
     over", which is the key an operator retiring a compromise would be pointing at.
     """
     foreign = keys.generate("foreign", created_at=NOW)
-    probe = DocumentProbe(store, [foreign.emitted()])
+    probe = DocumentProbe(store)
     deployment = rotate.Deployment(store=store, policy=policy)
 
-    first = await rotate.apply(deployment, probe=probe, now=NOW, timeout=1.0)
+    first = await rotate.apply(
+        deployment,
+        probe=DocumentProbe(store, [foreign.emitted()]),
+        now=NOW,
+        timeout=1.0,
+    )
     assert keys_only(first) == ["adopted", "bootstrapped"]
     assert "foreign" in published_kids(store)
 
@@ -809,6 +931,24 @@ async def test_a_forced_rotation_and_an_immediate_retirement_can_both_be_asked_f
     assert "dropped" in keys_only(retired)
     assert "foreign" not in published_kids(store), "a retired kid leaves the document"
     assert any("foreign" in step.detail for step in retired.steps)
+
+
+async def test_a_retired_key_the_service_still_publishes_is_a_failure(
+    policy: rotate.Policy, store: Store
+) -> None:
+    """A key somebody believes is stolen is not gone because a file no longer names it."""
+    foreign = keys.generate("foreign", created_at=NOW)
+    unmoved = DocumentProbe(store, [foreign.emitted()])
+    deployment = rotate.Deployment(store=store, policy=policy)
+    await rotate.apply(deployment, probe=unmoved, now=NOW, timeout=1.0)
+
+    retired = await rotate.apply(
+        deployment, probe=unmoved, now=NOW + 1, timeout=0.01, retire=["foreign"]
+    )
+
+    assert not retired.ok
+    assert retired.rolled_back
+    assert "foreign" in published_kids(store), "the record says what the service still does"
 
 
 async def test_an_offline_pass_writes_without_asking_the_service(

@@ -134,7 +134,9 @@ def verify(
             audience=AUDIENCE,
             options={
                 "require": ["iss", "sub", "aud", "exp", "iat"],
-                "verify_iat": False,  # `iat` is this tool's own clock, not something to police
+                # Both instants are this tool's own, and `now` below is the clock that judges them.
+                "verify_exp": False,
+                "verify_iat": False,
             },
         )
     except Exception as error:  # pyjwt raises a family of errors; any means "not usable"

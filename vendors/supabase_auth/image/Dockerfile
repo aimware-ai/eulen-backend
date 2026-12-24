@@ -57,9 +57,9 @@ RUN python3 -m pip install --no-cache-dir --break-system-packages \
 
 # Named file by file rather than `COPY vendors/supabase_auth/rotation …`: the package also carries
 # `proof.py`, which imports the bake-off harness and belongs to CI rather than to the runtime. The
-# import scan in `test_rotation_runtime.py` is what keeps this list complete.
+# import scan in `test_image_pins.py` is what keeps this list complete.
 COPY vendors/__init__.py /app/vendors/__init__.py
-COPY vendors/supabase_auth/__init__.py vendors/supabase_auth/pins.py /app/vendors/supabase_auth/
+COPY vendors/supabase_auth/__init__.py /app/vendors/supabase_auth/__init__.py
 COPY vendors/supabase_auth/rotation/__init__.py \
     vendors/supabase_auth/rotation/apple.py \
     vendors/supabase_auth/rotation/keys.py \
