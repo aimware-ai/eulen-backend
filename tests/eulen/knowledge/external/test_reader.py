@@ -77,12 +77,13 @@ async def test_a_child_that_dies_mid_call_is_refused_and_replaced(
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="only Linux keeps a limit on a child's memory")
-async def test_a_child_cannot_hold_more_than_its_memory() -> None:
-    reader = MarkupReader(processes=1, deadline_seconds=30)
+@pytest.mark.parametrize("memory", [MEMORY_BYTES, 2 * MEMORY_BYTES])
+async def test_a_child_cannot_hold_more_than_its_memory(memory: int) -> None:
+    reader = MarkupReader(processes=1, deadline_seconds=30, memory_bytes=memory)
     try:
-        assert await reader.run(reader_calls.hold, MEMORY_BYTES // 2) == MEMORY_BYTES // 2
+        assert await reader.run(reader_calls.hold, memory // 2) == memory // 2
         with pytest.raises(ReadRefusedError, match="its reader stopped"):
-            await reader.run(reader_calls.hold, MEMORY_BYTES)
+            await reader.run(reader_calls.hold, memory)
         assert await reader.run(reader_calls.double, 4) == 8
     finally:
         await reader.close()

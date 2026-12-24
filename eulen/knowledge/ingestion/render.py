@@ -122,8 +122,8 @@ def render_pages(
 ) -> tuple[PageImage, ...]:
     """Rasterise a PDF's pages to PNG, under the process-wide PDFium lock.
 
-    PDFium is not thread-safe, and uploads and exports call this from worker threads
-    (`knowledge/pdfium.py`).
+    PDFium is not thread-safe, and the book library and exports call this from worker threads
+    (`knowledge/pdfium.py`). An upload's pages are drawn by `apart.render`.
     """
     with PDFIUM_LOCK:
         return _render_pages(data, pages=pages, dpi=dpi)

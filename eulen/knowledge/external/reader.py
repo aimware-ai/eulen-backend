@@ -1,5 +1,6 @@
-"""What was fetched, read in child processes under a deadline and a memory limit (§21.4's
-pipeline, run apart): a page's markup (`boundary.assess`) and a PDF's text layer (`pdf.py`).
+"""What a stranger wrote, read in child processes under a deadline and a memory limit: a
+fetched page's markup (`boundary.assess`) and a fetched PDF's text layer (`pdf.py`), which is
+§21.4's pipeline run apart, and an uploaded PDF (`ingestion/apart.py`).
 
 **Why a process and not a thread.** Reading a page — the block gate, the sanitiser, the
 extractor — is CPU-bound Python, and in a thread it holds the interpreter lock the event loop
@@ -8,7 +9,7 @@ and every stream, presence feed and request in the process waited. A thread also
 stopped, so a page built to be slow held its worker for as long as it took. A child process
 holds neither: the loop only waits on a pipe, and a child that overruns `deadline_seconds` is
 killed and replaced, and the page is refused (`ReadRefusedError`). Nor can it take the memory of
-the process that serves everyone: a child that reaches `MEMORY_BYTES` ends, and the page is
+the process that serves everyone: a child that reaches `memory_bytes` ends, and the page is
 refused the same way.
 
 **A few long-lived children, not one per page.** A child imports the reading stack once
@@ -57,10 +58,10 @@ cold start on a busy host is slow and is not the page's fault; a child that neve
 a deployment fault, raised rather than refused."""
 
 MEMORY_BYTES: Final = 1024**3
-"""The address space one child may hold. A few kilobytes of PDF can unpack into gigabytes, faster
-than a deadline stops it. The reading stack starts at 58 MiB and a five-megabyte page adds at most
-140 (measured 2026-12-24). Linux alone keeps such a limit: Windows has none, and macOS refuses one
-below what every process maps."""
+"""The address space one child may hold, unless its reader says otherwise. A few kilobytes of PDF
+can unpack into gigabytes, faster than a deadline stops it. The reading stack starts at 58 MiB and
+a five-megabyte page adds at most 140 (measured 2026-12-24). Linux alone keeps such a limit:
+Windows has none, and macOS refuses one below what every process maps."""
 
 _READY: Final = "ready"
 
@@ -147,19 +148,25 @@ class _Child:
 
 class MarkupReader:
     """A pool of `processes` children that run a function on one argument, each call bounded by
-    `deadline_seconds` and `MEMORY_BYTES` (the module docstring).
+    `deadline_seconds` and `memory_bytes` (the module docstring).
 
-    One instance per process, built with the knowledge runtime and closed with it (`close`).
+    The fetch ladder's is built with the knowledge runtime and closed with it (`close`).
     """
 
     def __init__(
-        self, *, processes: int, deadline_seconds: float, preload: tuple[str, ...] = ()
+        self,
+        *,
+        processes: int,
+        deadline_seconds: float,
+        memory_bytes: int = MEMORY_BYTES,
+        preload: tuple[str, ...] = (),
     ) -> None:
         if processes < 1:
             raise ValueError("a reader needs at least one process")
         if deadline_seconds <= 0:
             raise ValueError("a reader's deadline must be positive")
         self._deadline = deadline_seconds
+        self._memory_bytes = memory_bytes
         self._preload = preload
         self._capacity = asyncio.Semaphore(processes)
         self._idle: list[_Child] = []
@@ -270,7 +277,7 @@ class MarkupReader:
     async def _spawn(self) -> _Child:
         try:
             child = await asyncio.to_thread(
-                _launch, logging.getLogger().getEffectiveLevel(), self._preload
+                _launch, logging.getLogger().getEffectiveLevel(), self._preload, self._memory_bytes
             )
         except OSError as error:
             raise ReaderUnavailableError("a reader process could not be started") from error
@@ -297,13 +304,16 @@ class MarkupReader:
         await asyncio.to_thread(_stop, child)
 
 
-def _launch(level: int, preload: tuple[str, ...]) -> _Child:
+def _launch(level: int, preload: tuple[str, ...], memory_bytes: int) -> _Child:
     """Start one child (`python -m eulen.knowledge.external.reader`) and hand it its end of a
     socket pair and its instructions over its standard input (`_child_main`).
 
     A socket rather than a pipe because a socket is what both platforms can hand to another
     process: by file descriptor on POSIX, and on Windows as the bytes `socket.share` makes for
     the child's process id, which is known only once the child exists.
+
+    A child reads one thing at a time, so `numpy`, where a reading stack brings it, is told not to
+    start a thread for every core: each would hold some of the memory the child is allowed.
     """
     ours, theirs = socket.socketpair()
     with theirs:
@@ -312,7 +322,7 @@ def _launch(level: int, preload: tuple[str, ...]) -> _Child:
                 [sys.executable, "-m", _MODULE],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
-                env=inherited_environment(),
+                env=inherited_environment() | {"OPENBLAS_NUM_THREADS": "1"},
                 pass_fds=() if sys.platform == "win32" else (theirs.fileno(),),
             )
         except BaseException:
@@ -320,7 +330,11 @@ def _launch(level: int, preload: tuple[str, ...]) -> _Child:
             raise
         child = _Child(process=process, connection=Connection(ours.detach()))
         try:
-            handoff: dict[str, Any] = {"level": level, "preload": preload}
+            handoff: dict[str, Any] = {
+                "level": level,
+                "preload": preload,
+                "memory_bytes": memory_bytes,
+            }
             # `sys.platform` tested directly, so the type checker of each platform knows which
             # branch is that platform's: `share` exists only on Windows.
             if sys.platform == "win32":
@@ -341,7 +355,8 @@ def _child_main() -> None:
     if sys.platform == "linux":
         import resource
 
-        resource.setrlimit(resource.RLIMIT_AS, (MEMORY_BYTES, MEMORY_BYTES))
+        memory = handoff["memory_bytes"]
+        resource.setrlimit(resource.RLIMIT_AS, (memory, memory))
     if sys.platform == "win32":
         end = socket.fromshare(handoff["share"])
     else:

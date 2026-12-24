@@ -2,11 +2,11 @@
 
 PDFium, the library `pypdfium2` wraps, is not thread-safe: its documentation forbids calling it
 from two threads at once, "not even with different documents". The page renderer
-(`ingestion/render.py`) runs on worker threads, for uploads and for exports, so two documents
-rendered at once would be two threads inside PDFium. That is a process crash and not an
+(`ingestion/render.py`) runs on worker threads, for exports and for the book library, so two
+documents rendered at once would be two threads inside PDFium. That is a process crash and not an
 exception, and no test that runs one caller at a time would ever show it. Every use of PDFium in
-this package takes this lock, the web path's PDF reader (`external/pdf.py`) included, though it
-runs in a process of its own.
+this package takes this lock, also where it runs in a process of its own: for an upload
+(`ingestion/apart.py`) and for a fetched PDF (`external/pdf.py`).
 """
 
 from __future__ import annotations

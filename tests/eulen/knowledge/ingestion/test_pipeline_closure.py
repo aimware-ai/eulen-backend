@@ -22,10 +22,12 @@ from types import SimpleNamespace
 
 import pytest
 
+from eulen.knowledge.external.reader import ReaderUnavailableError
 from eulen.knowledge.geometry import Rect
-from eulen.knowledge.ingestion import branch as branch_module
+from eulen.knowledge.ingestion import apart
 from eulen.knowledge.ingestion import pipeline as pipeline_module
 from eulen.knowledge.ingestion import render as render_module
+from eulen.knowledge.ingestion.branch import Triage
 from eulen.knowledge.ingestion.hardening import SanitisationError
 from eulen.knowledge.ingestion.parsers import (
     DocumentParseError,
@@ -47,6 +49,7 @@ from tests.eulen.knowledge.ingestion.conftest import (
     active_content_pdf,
     born_digital_pdf,
     docx,
+    endless_drawing_pdf,
     identity_font_pdf,
     imageless_pdf,
     notebook,
@@ -303,7 +306,7 @@ def test_a_page_that_cannot_be_rendered_enters_the_document_empty_not_missing(
     ) -> tuple[PageImage, ...]:
         return tuple(image for image in real(data, pages=pages, dpi=dpi) if image.number != 2)
 
-    monkeypatch.setattr(pipeline_module, "render_pages", dropping_page_two)
+    monkeypatch.setattr(apart, "render", dropping_page_two)
 
     extraction = _pipeline(Ocr()).extract(imageless_pdf(3), declared_mime=PDF)
 
@@ -357,14 +360,14 @@ def test_a_failed_page_that_is_also_scanned_is_read_once(
     """The branch had already sent page 1 to OCR; the parser reporting it too must not read it
     twice, nor bill it twice."""
     ocr = Ocr()
-    original = branch_module.probe_pdf
+    original = apart.probe
 
-    def one_scanned_page(data: bytes, *, language: str | None = None) -> branch_module.Triage:
+    def one_scanned_page(data: bytes, *, language: str | None = None) -> Triage:
         triage = original(data, language=language)
         pages = (replace(triage.pages[0], character_count=0), *triage.pages[1:])
         return replace(triage, pages=pages, born_digital=False)
 
-    monkeypatch.setattr(branch_module, "probe_pdf", one_scanned_page)
+    monkeypatch.setattr(apart, "probe", one_scanned_page)
 
     extraction = _pipeline(ocr, pages=3, unread=(1, 3)).extract(
         born_digital_pdf(ENGLISH, pages=3), declared_mime=PDF
@@ -469,7 +472,7 @@ def test_a_batch_that_will_not_render_still_reports_the_pages_read_before_it(
 ) -> None:
     """The renderer failing on a later batch used to raise outside the place the billed count
     is added, so the pages the vendor had already read in earlier batches were lost to the
-    ledger along with the document."""
+    ledger along with the document. The ledger finds the vendor by the engine the error names."""
     real = render_module.render_pages
     calls = 0
 
@@ -482,12 +485,13 @@ def test_a_batch_that_will_not_render_still_reports_the_pages_read_before_it(
             raise render_module.PageRenderError("the document could not be opened")
         return real(data, pages=pages, dpi=dpi)
 
-    monkeypatch.setattr(pipeline_module, "render_pages", failing_second)
+    monkeypatch.setattr(apart, "render", failing_second)
 
     with pytest.raises(DocumentParseError) as failure:
         _pipeline(Ocr(), batch=2).extract(imageless_pdf(6), declared_mime=PDF)
 
     assert failure.value.billed_units == 2
+    assert failure.value.engine == "counting"
 
 
 # ---------------------------------------------------- what is handed to the readers ---
@@ -618,6 +622,7 @@ def _marks_packed_as(method: bytes) -> bytes:
             born_digital_pdf(ENGLISH).replace(b"[3 0 R]", b"[<</Type/Page>>]"),
             id="a page that is not one",
         ),
+        pytest.param(PDF, endless_drawing_pdf(), id="a drawing that contains itself"),
         pytest.param(
             "audio/ogg",
             samples.opus()[:26] + b"\x00" + samples.opus()[27:],
@@ -651,6 +656,18 @@ def test_a_failure_that_is_not_the_files_reaches_the_job_as_it_is() -> None:
 
     with pytest.raises(ConnectionError):
         pipeline.extract(docx(["A paragraph."]), declared_mime=DOCX)
+
+
+def test_a_reader_that_could_not_start_is_not_held_against_the_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def no_process(_data: bytes, *, language: str | None = None) -> Triage:
+        raise ReaderUnavailableError("a reader process could not be started")
+
+    monkeypatch.setattr(apart, "probe", no_process)
+
+    with pytest.raises(ReaderUnavailableError):
+        _pipeline(Ocr()).extract(born_digital_pdf(ENGLISH), declared_mime=PDF)
 
 
 # ------------------------------------------------ the pages a caller retains see once ---

@@ -24,6 +24,7 @@ from eulen.knowledge.ingestion.branch import (
     SCRIPT_COVERAGE_FLOOR,
     TAGGED_MINIMUM_CHARACTERS,
     PageProbe,
+    draw_pdf,
     printable_characters,
     probe_pdf,
     script_coverage,
@@ -257,6 +258,26 @@ def test_an_arabic_document_whose_layer_decodes_to_latin_is_not_born_digital() -
 
     assert not triage.born_digital
     assert triage.scanned_pages == (1,)
+
+
+def test_a_page_there_was_no_memory_for_is_not_sent_to_ocr(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The rest of its file would go to Docling, page and all, in the memory of every job."""
+    from docling_parse.pdf_parser import PageParseResult
+
+    said = "Error rendering page 0: std::bad_alloc"
+
+    def refuse(_page: object) -> None:
+        raise RuntimeError(said)
+
+    monkeypatch.setattr(PageParseResult, "get_page", refuse)
+    monkeypatch.setattr(PageParseResult, "error_message", said)
+
+    with pytest.raises(MemoryError):
+        probe_pdf(born_digital_pdf(DENSE))
+    with pytest.raises(MemoryError):
+        draw_pdf(born_digital_pdf(DENSE), on_page=lambda: None)
 
 
 def test_a_text_layer_that_decodes_to_nothing_readable_routes_to_ocr() -> None:

@@ -529,26 +529,39 @@ def _layer_lines(data: bytes, numbers: Sequence[int]) -> Iterator[tuple[int, lis
 
     Through `docling-parse`, the backend Docling itself reads a PDF with, so a line the layout
     stage did not keep is judged against the same cells it was given, and through the clean-up
-    Docling gives them, which turns the shaped letters an Arabic font stores into plain ones. A
-    page is unloaded once read: the backend caches every decoded page.
+    Docling gives them, which turns the shaped letters an Arabic font stores into plain ones. The
+    backend reads in a thread of its own, so the worker's other jobs keep the interpreter; only the
+    lines are made into Python objects, because making those holds it.
     """
     from docling.utils.text_normalization import normalize_extracted_text
-    from docling_parse.pdf_parser import DoclingPdfParser
+    from docling_parse.pdf_parser import (
+        ContentConfig,
+        ContentLevel,
+        DoclingThreadedPdfParser,
+        ThreadedPdfParserConfig,
+    )
 
-    document = DoclingPdfParser().load(io.BytesIO(data), lazy=True)
-    try:
-        for number in numbers:
-            try:
-                page = document.get_page(number)
-                lines = [
-                    _Line(text=normalize_extracted_text(cell.text), box=_cell_box(cell))
-                    for cell in page.textline_cells
-                ]
-            finally:
-                document.unload_pages((number, number + 1))
-            yield number, lines
-    finally:
-        document.unload()
+    parser = DoclingThreadedPdfParser(
+        ThreadedPdfParserConfig(
+            threads=1,
+            max_concurrent_results=1,
+            page_content_config=ContentConfig(
+                char_cells_content_level=ContentLevel.COMPUTE,
+                word_cells_content_level=ContentLevel.COMPUTE,
+                shapes_content_level=ContentLevel.COMPUTE,
+                bitmaps_content_level=ContentLevel.COMPUTE,
+            ),
+        )
+    )
+    parser.load(io.BytesIO(data), page_numbers=numbers)
+    for result in parser.iterate_results():
+        yield (
+            result.page_number,
+            [
+                _Line(text=normalize_extracted_text(cell.text), box=_cell_box(cell))
+                for cell in result.get_page().textline_cells
+            ],
+        )
 
 
 def _cell_box(cell: Any) -> Box | None:

@@ -66,7 +66,8 @@ from dataclasses import dataclass, field, replace
 from typing import Final, Protocol
 
 from eulen.knowledge import text as text_config
-from eulen.knowledge.ingestion import branch, capture, chunking
+from eulen.knowledge.external.reader import ReaderUnavailableError
+from eulen.knowledge.ingestion import apart, capture, chunking
 from eulen.knowledge.ingestion.branch import Triage
 from eulen.knowledge.ingestion.checkpoint import (
     OcrCheckpoint,
@@ -96,7 +97,6 @@ from eulen.knowledge.ingestion.registry import (
     SniffKind,
     for_routes,
 )
-from eulen.knowledge.ingestion.render import render_pages
 from eulen.knowledge.ingestion.sniff import sniff
 from eulen.knowledge.ingestion.source import syntax_for
 from eulen.knowledge.ingestion.transcribe import recording_seconds
@@ -328,6 +328,9 @@ def _refusing_damage() -> Generator[None]:
     """
     try:
         yield
+    except ReaderUnavailableError:
+        # There was no process to read the file in, which says nothing about it either.
+        raise
     except _DAMAGE as error:
         # An error, because a fault in the code around a reader looks the same from here.
         logger.exception("A file's reader failed")
@@ -538,7 +541,7 @@ class Pipeline:
         """§10.3.2's branch, and the mixed case it exists to handle."""
         with _refusing_damage():
             source = hardened if hardened is not None else sanitise_pdf(data)
-            triage = branch.probe_pdf(source, language=language)
+            triage = apart.probe(source, language=language)
         scanned = triage.scanned_pages
 
         if scanned and (self._ocr is None or not self._ocr.available()):
@@ -673,7 +676,15 @@ class Pipeline:
         self, source: bytes, numbers: Sequence[int], keep_page: KeepPage | None
     ) -> tuple[PageImage, ...]:
         """One batch of pages as pixels, each stored first where the caller stores them."""
-        rendered = render_pages(source, pages=numbers, dpi=self._render_dpi)
+        try:
+            with _refusing_damage():
+                rendered = apart.render(source, pages=numbers, dpi=self._render_dpi)
+        except DocumentParseError as failure:
+            # Named for the engine, because the error is what tells the ledger whose pages the
+            # ones billed before these were.
+            raise DocumentParseError(
+                self.ocr_engine_name or failure.engine, failure.reason
+            ) from failure
         if keep_page is not None:
             for image in rendered:
                 keep_page(image)
@@ -825,10 +836,9 @@ class Pipeline:
 
         A thread of its own prepares the next batch — rendering it, and asking the checkpoint
         which of its pages are already held and which are identical to one read earlier — while
-        the engine works through the current one. That is the whole of the overlap: PDFium
-        renders one page at a time under its process-wide lock, so one thread is as many as
-        could help, and it is enough because a batch takes the pool far longer to read than the
-        renderer takes to produce.
+        the engine works through the current one. That is the whole of the overlap, and it is
+        enough because a batch takes the pool far longer to read than the renderer takes to
+        produce.
 
         Cancellation is looked at before every page, not every batch: a page handed to the
         engine is a page billed.

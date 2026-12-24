@@ -533,6 +533,14 @@ the document builds the parser itself as before. A book whose pages are all scan
 touch the parser, so a run of those loads it for nothing once; that is the price of surfacing a
 missing model before the first sanitise-and-probe rather than inside it.
 
+**An uploaded PDF is read and drawn in child processes of `worker-long-running`**
+(`ingestion/apart.py`, §32.147): four at most at a time, each a core and 200 to 450 MB on the
+files measured, so allow the service about 2 GB above its models. `An upload could not be read`
+with `its reader stopped` in `ingestion_failure` is a file that ended its reader, asked for more
+than 4 GB, or held one page past half a minute. The person is told it could not be read, no other
+job was touched, and there is nothing to do. A page past its time also leaves `Timeout (0:00:30)!`
+and the lines of code it was in on standard error.
+
 **System packages, not only Python ones.** PDF export (§16.4) renders on
 `worker-long-running` through WeasyPrint, which shapes text with Pango and HarfBuzz and needs
 a font carrying Arabic. `nixpacks.toml` installs `libpango-1.0-0`, `libpangoft2-1.0-0`,

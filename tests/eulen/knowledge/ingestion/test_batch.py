@@ -1671,7 +1671,9 @@ async def test_everything_a_book_waits_for_is_done_before_its_transaction_opens(
         embed_page=embed_page,
     )
     document = born_digital_pdf(LINES, pages=2)
-    extraction = pipeline.extract(document, declared_mime="application/pdf", language="en")
+    extraction = await asyncio.to_thread(
+        pipeline.extract, document, declared_mime="application/pdf", language="en"
+    )
 
     with pytest.raises(OpenedError):
         await ingestor._write(parse_entry(_record()), extraction, digest=sha256_digest(document))

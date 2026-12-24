@@ -23,6 +23,7 @@ import struct
 import sys
 import zipfile
 import zlib
+from collections.abc import Sequence
 from importlib.util import find_spec
 from pathlib import Path
 
@@ -102,6 +103,42 @@ def born_digital_pdf(lines: list[str], *, rotate: int = 0, pages: int = 1) -> by
         )
     objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
     return _assemble(objects)
+
+
+def drawn_pdf(content: bytes, drawing: bytes = b"<< >>", *, text: Sequence[str] = ()) -> bytes:
+    """A page of `text` that then draws `content`, in which `/X` is `drawing`, object 5."""
+    written = _content_stream(list(text)) + b"\n" + content
+    return _assemble(
+        [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
+            b"/Resources << /Font << /F1 6 0 R >> /XObject << /X 5 0 R >> >> >>",
+            b"<< /Length %d >>\nstream\n%s\nendstream" % (len(written), written),
+            drawing,
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        ]
+    )
+
+
+def endless_drawing_pdf() -> bytes:
+    """A drawing that contains itself. `docling-parse` follows it until its process ends."""
+    return drawn_pdf(
+        b"/X Do",
+        b"<< /Type /XObject /Subtype /Form /BBox [0 0 612 792] /Length 5 "
+        b"/Resources << /XObject << /X 5 0 R >> >> >>\nstream\n/X Do\nendstream",
+    )
+
+
+def crowded_pdf(*, text: Sequence[str] = ()) -> bytes:
+    """A page that draws one picture twenty thousand times over. It is read in a third of a second,
+    and drawing it takes PDFium 76 seconds and `docling-parse` 161 (measured 2026-12-24)."""
+    return drawn_pdf(
+        b"q 490 0 0 792 0 0 cm /X Do Q\n" * 20_000,
+        b"<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceGray "
+        b"/BitsPerComponent 8 /Length 2 >>\nstream\n\x40\x80\nendstream",
+        text=text,
+    )
 
 
 def embedded_cmap_pdf(lines: list[str]) -> bytes:

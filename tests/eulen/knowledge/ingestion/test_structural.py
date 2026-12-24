@@ -18,6 +18,7 @@ what stops that passing silently in CI, which installs every group.
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from typing import Any
 
@@ -33,6 +34,7 @@ from tests.eulen.knowledge.ingestion.conftest import (
     arabic_pdf,
     born_digital_pdf,
     docx,
+    drawn_pdf,
     pptx,
     require_docling_models,
 )
@@ -778,6 +780,30 @@ def test_a_page_of_numbered_questions_is_read_once(parser: DoclingParser) -> Non
 
     assert [document.text.count(question) for question in questions] == [1, 1, 1]
     assert [page.recovered_characters for page in document.pages] == [0]
+
+
+def test_reading_a_pages_lines_leaves_the_interpreter_to_other_jobs() -> None:
+    """A page can take seconds to read. Holding the interpreter for them stopped every other job
+    of the worker, and the renewal of their claims."""
+    from eulen.knowledge.ingestion import structural
+
+    slow = drawn_pdf(b"0 0 m " + b"1 1 l " * 1_000_000 + b"S", b"<< >>")
+    turns, finished = 0, threading.Event()
+
+    def other_job() -> None:
+        nonlocal turns
+        while not finished.wait(0.01):
+            turns += 1
+
+    other = threading.Thread(target=other_job)
+    other.start()
+    try:
+        assert [number for number, _ in structural._layer_lines(slow, [1])] == [1]
+    finally:
+        finished.set()
+        other.join()
+
+    assert turns > 10
 
 
 def test_the_text_layer_gives_arabic_as_it_is_written() -> None:
