@@ -63,6 +63,11 @@
 # been a substitute for the full gate on a merge, and a named selection does not become
 # one by being cheaper.
 #
+# **Nothing a push or a pull request starts can spend provider credit** (founder, 2026-12-25,
+# §32.148). The one test module that calls the paid provider has a workflow of its own, started
+# by hand (`live-provider.yml`), so a merge to `main` runs everything else in full and never has
+# a reason to be skipped.
+#
 # **Secrets live in the `ci` environment, and every job that reads one names it** — with one
 # deliberate exception. The environment is the scope boundary: a job that does not declare
 # `environment: ci` cannot read its secrets at all, whatever workflow it sits in (zizmor's
@@ -731,9 +736,9 @@ jobs:
     # credentials differ, because the modules that need them are the ones a PR cannot have.
     if: ${{ github.event_name != 'pull_request' }}
     needs: type-check
-    # The object-storage and inference secrets this job's steps are given live in the `ci`
-    # environment's secrets (the 2026-10-18 migration off repository-level secrets); a job
-    # sees an environment's secrets only when it names the environment.
+    # The object-storage secrets this job's steps are given live in the `ci` environment's
+    # secrets (the 2026-10-18 migration off repository-level secrets); a job sees an
+    # environment's secrets only when it names the environment.
     environment: ci
     runs-on: ubuntu-24.04
     # The per-test ceiling (`timeout` in pyproject.toml) is what turns a hang into a named
@@ -845,25 +850,6 @@ jobs:
               || [ -z "$SECRET_ACCESS_KEY" ] || [ -z "$BUCKET" ]; then
             echo "::error::Object-storage secrets are missing. Set OBJECT_STORAGE_ENDPOINT,"
             echo "::error::_ACCESS_KEY_ID, _SECRET_ACCESS_KEY and _BUCKET: the storage tests"
-            echo "::error::would otherwise skip, and nothing else in the gate would notice."
-            exit 1
-          fi
-
-      # The live-provider module (`tests/eulen/inference/test_live_provider.py`) is §32.10's
-      # reproduction against the real route, and it skips when the three variables are absent.
-      # They reach the pytest step and no other, the way object storage's do; a run without
-      # them stops here, by name, because a skipped reproduction reads as a passed one and no
-      # aggregate number notices. The module itself fails rather than skips under `CI`.
-      # `isolated_environment` strips these from every other test.
-      - name: Inference provider
-        env:
-          BASE_URL: ${{ secrets.INFERENCE_BASE_URL }}
-          API_KEY: ${{ secrets.INFERENCE_API_KEY }}
-          MODEL: ${{ secrets.INFERENCE_MODEL }}
-        run: |
-          if [ -z "$BASE_URL" ] || [ -z "$API_KEY" ] || [ -z "$MODEL" ]; then
-            echo "::error::Inference-provider secrets are missing. Set INFERENCE_BASE_URL,"
-            echo "::error::INFERENCE_API_KEY and INFERENCE_MODEL: the live-provider tests"
             echo "::error::would otherwise skip, and nothing else in the gate would notice."
             exit 1
           fi
@@ -1008,7 +994,7 @@ jobs:
           SELECTED_TESTS: ${{ inputs.tests }}
           STOP_EVALUATION: ${{ inputs.stop_evaluation }}
           SKIP_DIAGRAM_BROWSER: ${{ github.event_name == 'workflow_dispatch' && inputs.skip_diagram_browser }}
-          # The two credential sets, scoped to the one step that runs the tests that need
+          # The bucket's credentials, scoped to the one step that runs the tests that need
           # them. `conftest.py` reads them from the ambient environment at import
           # (`AMBIENT_ENVIRONMENT`), which is why they belong here rather than on the job;
           # `isolated_environment` strips them again before any test body runs.
@@ -1017,17 +1003,15 @@ jobs:
           OBJECT_STORAGE_ACCESS_KEY_ID: ${{ secrets.OBJECT_STORAGE_ACCESS_KEY_ID }}
           OBJECT_STORAGE_SECRET_ACCESS_KEY: ${{ secrets.OBJECT_STORAGE_SECRET_ACCESS_KEY }}
           OBJECT_STORAGE_BUCKET: ${{ secrets.OBJECT_STORAGE_BUCKET }}
-          INFERENCE_BASE_URL: ${{ secrets.INFERENCE_BASE_URL }}
-          INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
-          INFERENCE_MODEL: ${{ secrets.INFERENCE_MODEL }}
         run: |
           if { [ "$STOP_EVALUATION" = 'workload' ] || [ "$STOP_EVALUATION" = 'visual' ]; } && [ -z "$SELECTED_TESTS" ]; then
             echo "::error::The workload requires an explicit scoped test selection."
             exit 1
           fi
-          excluded=""
+          # The paid tests are `live-provider.yml`'s, whatever started this run.
+          excluded="--ignore=tests/eulen/inference/test_live_provider.py"
           if [ "$SKIP_DIAGRAM_BROWSER" = 'true' ]; then
-            excluded="--ignore=tests/eulen/services/test_diagrams.py"
+            excluded="$excluded --ignore=tests/eulen/services/test_diagrams.py"
           fi
           uv run --frozen pytest --cov --cov-config=pyproject.toml --cov-fail-under=0 \
             -n 2 --dist worksteal --durations=25 -r s $excluded $SELECTED_TESTS
@@ -1085,7 +1069,7 @@ jobs:
   #
   # **Nineteen modules need what a pull request cannot have**, and they are ignored by name:
   # eighteen reach `object_storage_environment` in `tests/conftest.py`, which skips without a
-  # real bucket, and `test_live_provider.py` is §32.10's reproduction against the real route.
+  # real bucket, and `test_live_provider.py` calls the paid provider, which `test` leaves out too.
   # The eighteen include the modules that name it, `storage` or `storage_settings` directly and
   # the ones that take `bucket`, `stored`, `with_storage` or `written`, which are built on it.
   # Every other test runs. The coverage *report* is printed and the floor is not enforced, for

@@ -1,11 +1,11 @@
-"""How the live-provider reproduction reaches CI, and what happens when it cannot run.
+"""Which CI run may spend provider credit, and how the test jobs hold their credentials.
 
 `tests/eulen/inference/test_live_provider.py` is the one module that reaches a real provider. It
-skipped in every CI run until its three variables were injected, and a skipped reproduction reads
-as a passed one, so what is asserted here is the set of facts that keep it honest: the secrets
-reach the job by name, all three, failing when any is absent and never interpolated into a script;
-they are named by the pytest step alone rather than written to the job-wide environment; and the
-module fails rather than skips once they are there.
+has a workflow of its own that only a person starts, so a push runs every other test and spends
+nothing (§32.148). A skipped reproduction reads as a passed one, so that run is held to these
+facts: the secrets reach it by name, all three, failing when any is absent and never interpolated
+into a script; they are named by the steps that use them rather than written to the job-wide
+environment; and the module fails rather than skips once they are there.
 """
 
 from __future__ import annotations
@@ -23,16 +23,19 @@ from tests.eulen.inference import test_live_provider as live
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
+LIVE_WORKFLOW = WORKFLOW.with_name("live-provider.yml")
+LIVE = "tests/eulen/inference/test_live_provider.py"
 SECRETS = ("INFERENCE_BASE_URL", "INFERENCE_API_KEY", "INFERENCE_MODEL")
 
 
 def _job(name: str = "test") -> dict[str, Any]:
-    job: dict[str, Any] = _jobs()[name]
+    """A job of the gate, or the paid tests' own (`live-provider`)."""
+    job: dict[str, Any] = _jobs(LIVE_WORKFLOW if name == "live-provider" else WORKFLOW)[name]
     return job
 
 
-def _jobs() -> dict[str, Any]:
-    jobs: dict[str, Any] = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+def _jobs(path: Path = WORKFLOW) -> dict[str, Any]:
+    jobs: dict[str, Any] = yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"]
     return jobs
 
 
@@ -42,12 +45,37 @@ def _steps(job: str = "test") -> list[dict[str, Any]]:
 
 
 def _step() -> dict[str, Any]:
-    return next(step for step in _steps() if step.get("name") == "Inference provider")
+    return next(
+        step for step in _steps("live-provider") if step.get("name") == "Inference provider"
+    )
 
 
 def _pytest_run(job: str) -> str:
     run = next(step for step in _steps(job) if step.get("name") == "pytest")["run"]
     return str(run)
+
+
+def test_nothing_that_starts_by_itself_can_spend_provider_credit() -> None:
+    """So a merge never has a reason to skip the gate, as merges did before §32.148."""
+    holding = set()
+    for path in sorted(WORKFLOW.parent.glob("*.yml")):
+        workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+        by_hand_only = set(workflow[True]) == {"workflow_dispatch"}  # YAML reads `on` as true
+        for name, job in workflow["jobs"].items():
+            if _referenced_secrets(job) & BILLED:
+                holding.add(name)
+                asked = "github.event_name == 'workflow_dispatch'" in str(job.get("if"))
+                assert by_hand_only or asked, f"{path.name}:{name}"
+
+    assert {"live-provider", "calibrate"} <= holding
+
+
+def test_the_gate_leaves_the_paid_tests_to_their_own_workflow() -> None:
+    """Before any condition, so no way of starting the job brings them back."""
+    before, _ = _pytest_run("test").split('if [ "$SKIP_DIAGRAM_BROWSER"')
+
+    assert f'excluded="--ignore={LIVE}"' in before
+    assert _pytest_run("live-provider").endswith(LIVE)
 
 
 def test_no_job_a_pull_request_can_reach_names_the_ci_environment() -> None:
@@ -147,7 +175,7 @@ def test_evidence_waits_for_whichever_test_job_this_run_had() -> None:
     assert "github.event_name == 'workflow_dispatch'" in str(evidence["if"])
 
 
-def test_the_test_job_takes_all_three_from_the_repository_secrets() -> None:
+def test_the_live_job_takes_all_three_from_the_repository_secrets() -> None:
     step = _step()
 
     assert sorted(str(value) for value in step["env"].values()) == sorted(
@@ -173,7 +201,10 @@ CREDENTIALS = {
     "OBJECT_STORAGE_SECRET_ACCESS_KEY",
     "OBJECT_STORAGE_BUCKET",
 }
-"""Both credential sets the `test` job holds: the live provider's and object storage's."""
+"""Both credential sets a test job holds: the live provider's and object storage's."""
+
+BILLED = {"INFERENCE_API_KEY", "MODEL_GATEWAY_API_KEY", "WEB_SEARCH_API_KEY"}
+"""The keys whose use costs money."""
 
 PROVIDER = {"INFERENCE_BASE_URL", "INFERENCE_API_KEY", "INFERENCE_MODEL"}
 STORAGE = {
@@ -190,7 +221,7 @@ CREDENTIAL_MODULES = {
     "tests/eulen/chat/test_ingestion.py",
     "tests/eulen/data/test_objects.py",
     "tests/eulen/data/test_registration.py",
-    "tests/eulen/inference/test_live_provider.py",
+    LIVE,
     "tests/eulen/knowledge/ingestion/test_batch.py",
     "tests/eulen/knowledge/ingestion/test_jobs.py",
     "tests/eulen/knowledge/test_jobs.py",
@@ -208,9 +239,9 @@ CREDENTIAL_MODULES = {
 
 Eighteen of them reach a fixture that skips when the four variables are absent — not only the
 eleven that name one directly, since `bucket`, `stored`, `with_storage` and `written` are built
-on `object_storage_environment` and inherit its skip. The nineteenth,
-`test_live_provider.py`, is §32.10's reproduction against the real route. A pull request
-reaches none of them; the `test` job reaches all of them with the credentials present.
+on `object_storage_environment` and inherit its skip; the `test` job reaches all eighteen with
+the credentials present. The nineteenth, `test_live_provider.py`, is §32.10's reproduction
+against the real route, and only `live-provider.yml` reaches it. A pull request reaches none.
 
 This list is checked against the fixture graph in
 `test_the_ignore_list_matches_the_modules_that_actually_need_them`, so it cannot drift."""
@@ -227,7 +258,7 @@ def _referenced_secrets(surface: object) -> set[str]:
     }
 
 
-def _secret_readers() -> dict[str, set[str]]:
+def _secret_readers(job: str) -> dict[str, set[str]]:
     """Every step that can read a credential, by step name, from any field reaching a shell.
 
     `env:`, `with:` and `run:` are all scanned, because all three reach the shell or the
@@ -235,7 +266,7 @@ def _secret_readers() -> dict[str, set[str]]:
     action's input or interpolated into a command.
     """
     readers: dict[str, set[str]] = {}
-    for step in _steps():
+    for step in _steps(job):
         surface = {key: step.get(key) for key in ("env", "with", "run")}
         found = _referenced_secrets(surface) & CREDENTIALS
         if found:
@@ -298,7 +329,7 @@ def test_the_ignore_list_matches_the_modules_that_actually_need_them() -> None:
                 if tainted & names:
                     discovered.add(path.relative_to(ROOT).as_posix())
 
-    assert discovered == CREDENTIAL_MODULES - {"tests/eulen/inference/test_live_provider.py"}
+    assert discovered == CREDENTIAL_MODULES - {LIVE}
 
 
 def test_the_credentials_are_read_only_by_their_presence_check_and_the_tests() -> None:
@@ -308,39 +339,38 @@ def test_the_credentials_are_read_only_by_their_presence_check_and_the_tests() -
     is what gives it to the tests, in its own `env:`. Every other step of the job reaches
     neither — which is the whole point of narrowing it from the job-wide `$GITHUB_ENV`.
     """
-    assert _secret_readers() == {
-        "Inference provider": PROVIDER,
-        "Object storage": STORAGE,
-        "pytest": PROVIDER | STORAGE,
-    }
+    assert _secret_readers("test") == {"Object storage": STORAGE, "pytest": STORAGE}
+    assert _secret_readers("live-provider") == {"Inference provider": PROVIDER, "pytest": PROVIDER}
 
 
-def test_the_job_itself_binds_no_credential() -> None:
+@pytest.mark.parametrize("name", ["test", "live-provider"])
+def test_the_job_itself_binds_no_credential(name: str) -> None:
     """A job-level `env:` would be inherited by every step, which no per-step scan would see.
 
     `services.*` carries its own environment too, and a credential there reaches a container
     the tests talk to rather than the runner — checked for the same reason, since the
     assertion above can only ever see the steps.
     """
-    job = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["test"]
+    job = _job(name)
 
     assert _referenced_secrets(job.get("env")) & CREDENTIALS == set()
-    for name, service in (job.get("services") or {}).items():
-        assert _referenced_secrets(service.get("env")) & CREDENTIALS == set(), name
+    for image, service in (job.get("services") or {}).items():
+        assert _referenced_secrets(service.get("env")) & CREDENTIALS == set(), image
 
 
-def test_no_step_holding_a_credential_writes_it_to_the_job_wide_environment() -> None:
+@pytest.mark.parametrize("job", ["test", "live-provider"])
+def test_no_step_holding_a_credential_writes_it_to_the_job_wide_environment(job: str) -> None:
     """`$GITHUB_ENV` outlives the step that writes it and is readable by every later one.
 
     Keyed on the *binding* rather than on a variable name: a step that has the secret in its
     `env:` under any name, and mentions `$GITHUB_ENV`, can put it there — the script need
     never say `INFERENCE_` or `OBJECT_STORAGE_` for that to happen.
     """
-    holders = set(_secret_readers())
+    holders = set(_secret_readers(job))
 
     writers = [
         str(step.get("name"))
-        for step in _steps()
+        for step in _steps(job)
         if str(step.get("name")) in holders
         and (
             "$GITHUB_ENV" in str(step.get("run", ""))
@@ -364,18 +394,17 @@ def test_the_job_wide_guard_would_catch_an_aliased_write() -> None:
 
 
 def test_the_variables_exist_before_pytest_reads_them() -> None:
-    names = [step.get("name") for step in _steps()]
+    names = [step.get("name") for step in _steps("live-provider")]
 
     assert names.index("Inference provider") < names.index("pytest")
 
 
 def test_pytest_is_given_the_provider_itself() -> None:
     """The check proves they exist; without this the test step would still read nothing."""
-    environment = next(step for step in _steps() if step.get("name") == "pytest")["env"]
+    environment = next(s for s in _steps("live-provider") if s.get("name") == "pytest")["env"]
 
-    for name in SECRETS:
-        assert environment[name] == "${{ secrets." + name + " }}"
-    assert "secrets." not in str(next(s for s in _steps() if s.get("name") == "pytest")["run"])
+    assert environment == {name: "${{ secrets." + name + " }}" for name in SECRETS}
+    assert "secrets." not in _pytest_run("live-provider")
 
 
 def test_a_missing_provider_skips_on_a_developer_s_machine(
