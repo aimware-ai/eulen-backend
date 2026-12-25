@@ -75,10 +75,10 @@ async def test_nothing_searchable_asks_nothing(name: str) -> None:
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(recorder.respond)) as http:
         provider = BUILDERS[name](http)
         policy = _policy(name)
-        plan = query.build("photosynthesis in plants", language="en")
+        plan = query.build("photosynthesis in plants")
 
         empty = await provider.search(
-            query.build("", language="en"), policy=policy, language="en", limit=5, timeout=5.0
+            query.build(""), policy=policy, language="en", limit=5, timeout=5.0
         )
         unrunged = await provider.search(
             plan,
@@ -99,7 +99,7 @@ async def test_a_rung_with_no_members_for_this_language_is_skipped(name: str) ->
     nothing to send in Arabic — so nothing is sent, rather than an empty expression."""
     recorder = Recorder()
     plan = replace(
-        query.build("photosynthesis", language="en", translated=("photosynthesis",)),
+        query.build("photosynthesis", translated=("photosynthesis",)),
         terms=(),
         phrases=(),
     )

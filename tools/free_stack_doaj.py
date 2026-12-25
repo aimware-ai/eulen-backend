@@ -253,7 +253,7 @@ def probe_matrix() -> tuple[Endpoint, ...]:
     in its own right, since a vendor's own statement about how it enforces its limits is
     evidence no status code can replace.
     """
-    rungs = {rung.name: rung for rung in build(arabic_probe_plan_text(), language="ar").ladder()}
+    rungs = {rung.name: rung for rung in build(arabic_probe_plan_text()).ladder()}
     strict = render(rungs["strict"])
     broad = render(rungs["broad"]) if "broad" in rungs else strict
     return (
@@ -459,7 +459,7 @@ async def arm(limit_queries: int, spacing: float) -> int:
             error: str | None = None
             try:
                 candidates = await provider.search(
-                    build(row["text"], language="ar"),
+                    build(row["text"]),
                     policy=policy,
                     language="ar",
                     limit=LIMIT,

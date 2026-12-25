@@ -278,7 +278,7 @@ async def translated_arm() -> int:
             row = queries[query_id]
             produced = by_id.get(query_id, {})
             translated = tuple(produced.get("phrases") or ()) + tuple(produced.get("terms") or ())
-            plan = query.build(row["text"], language=ARABIC, translated=translated)
+            plan = query.build(row["text"], translated=translated)
             policies = plans.select(
                 ARABIC,
                 available=frozenset(built),

@@ -396,17 +396,19 @@ class SourceRequest:
     hint: str | None = None
     """§10.2's `scope_hint` — the topic worth searching for, in the student's own words.
 
-    Widens the lexical arm's query and nothing else. A turn that is mostly preamble matches
-    badly on its full text, and the hint is what a classifier already produced for exactly
-    that case; the vector arm is unaffected because its embedding was taken of the turn, and
-    the reranker is unaffected because what it scores relevance *against* is the question
-    the student actually asked.
+    A turn that is mostly preamble matches badly on its full text, and the hint is what a
+    classifier already produced for exactly that case. It is searched for beside the question in
+    the library's lexical arm and in the paper indexes asked in the question's language, and in
+    place of it on the web and in a paper being read. The vector arm is unaffected because its
+    embedding was taken of the turn, and the reranker is unaffected because what it scores
+    relevance *against* is the question the student actually asked.
     """
 
     about: str | None = None
-    """The course a turn is about, by every name it has: added to whatever is asked, never asked
-    alone, and left out of what a match is weighed by (`library._question`). A bare course name in
-    place of the question finds pages about the course's title."""
+    """The course a turn is about, by every name it has: added to what the library, the web and a
+    paper being read are asked, never asked alone, and left out of what a match is weighed by
+    (`library._question`). A bare course name in place of the question finds pages about the
+    course's title. The paper indexes are not given it (§10.7.3)."""
 
     place: str | None = None
     """The university a message asks about, by name (`inference.campus`), for the web rung alone:

@@ -406,9 +406,10 @@ class AcademicSource:
                 reason=NotCheckedReason.RATE_LIMITED,
             )
         if harvest.nothing_planned:
-            # No provider was asked, because the plan selected none for this turn. Not
-            # `empty`: nothing was learned about the literature, so claiming it had nothing
-            # would be a false statement about the student's coursework (§10.11).
+            # No provider was asked, because the plan selected none for this turn or the message
+            # held nothing to search for. Not `empty`: nothing was learned about the literature,
+            # so claiming it had nothing would be a false statement about the student's
+            # coursework (§10.11).
             return self._outcome(
                 CapabilityState.NOT_CHECKED,
                 (),
@@ -540,18 +541,23 @@ class AcademicSource:
         The query is analysed once, here, and the identical `QueryPlan` goes to every provider.
         Each renders it into its own syntax; none of them re-derives it, which is what keeps the
         per-turn query budget a property of the turn rather than of whichever provider ran last.
+
+        The hint comes first, so a long message cannot crowd it out, and on a line of its own, so
+        it makes no phrase with the question. The course a turn is about is left out: OpenAlex is
+        first asked for the works that hold every word, and no abstract holds a course's name in
+        two languages and its code. A question that is nothing but asking has nothing to look for,
+        and is not one the literature had no answer to.
         """
         usable = [provider for provider in self._providers if self.asks(provider)]
         if not usable:
             return _Harvest(candidates=(), outcomes=())
 
         plan = query.build(
-            " ".join(part for part in (request.query, request.hint, request.about) if part),
-            language=request.language,
+            "\n".join(part for part in (request.hint, request.query) if part),
             translated=request.translated_terms,
         )
         policies = self._policies(request.language, usable, plan)
-        if not policies:
+        if not policies or plan.empty:
             return _Harvest(candidates=(), outcomes=())
 
         by_name = {provider.name: provider for provider in usable}

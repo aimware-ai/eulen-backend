@@ -58,9 +58,9 @@ def text_response(body: str, *, status: int = 200) -> Handler:
     return handler
 
 
-def plan(text: str, *, language: str = "en", translated: tuple[str, ...] = ()) -> query.QueryPlan:
+def plan(text: str) -> query.QueryPlan:
     """One question analysed the way `academic.py` analyses it, for a provider to render."""
-    return query.build(text, language=language, translated=translated)
+    return query.build(text)
 
 
 def one_rung(
@@ -189,7 +189,7 @@ async def test_an_arabic_query_asks_openalex_for_arabic() -> None:
     provider = OpenAlexProvider(client(handler), api_key="k", mailto=None)
     for rung in ("strict", "relaxed"):
         await provider.search(
-            plan("التعليم الإلكتروني", language="ar"),
+            plan("التعليم الإلكتروني"),
             policy=one_rung(provider, language="ar", rung=rung),
             language="ar",
             limit=5,
@@ -215,7 +215,7 @@ async def test_the_broad_rung_does_not_ask_openalex_for_arabic() -> None:
 
     provider = OpenAlexProvider(client(handler), api_key="k", mailto=None)
     await provider.search(
-        plan("التعليم الإلكتروني", language="ar"),
+        plan("التعليم الإلكتروني"),
         policy=one_rung(provider, language="ar", rung="broad"),
         language="ar",
         limit=5,
@@ -326,7 +326,7 @@ async def test_doaj_needs_no_key_and_marks_membership() -> None:
 
     assert provider.available()
     candidates = await provider.search(
-        plan("تعليم", language="ar"),
+        plan("تعليم"),
         policy=one_rung(provider, language="ar"),
         language="ar",
         limit=5,
@@ -348,7 +348,7 @@ async def test_a_journal_issn_is_not_stored_as_a_work_identifier() -> None:
     provider = DoajProvider(client(json_response({"results": [DOAJ_ARTICLE]})))
 
     candidates = await provider.search(
-        plan("تعليم", language="ar"),
+        plan("تعليم"),
         policy=one_rung(provider, language="ar"),
         language="ar",
         limit=5,
@@ -601,7 +601,7 @@ async def test_crossref_falls_back_to_the_requested_language() -> None:
 
     provider = CrossrefProvider(client(json_response(payload)), contact_email=None)
     found = await provider.search(
-        plan("mitosis", language="ar"),
+        plan("mitosis"),
         policy=one_rung(provider),
         language="ar",
         limit=5,

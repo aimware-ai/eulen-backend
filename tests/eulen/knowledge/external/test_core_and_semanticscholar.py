@@ -80,7 +80,7 @@ async def test_core_needs_a_key_and_sends_it_as_a_bearer_header_never_in_the_url
     assert CoreProvider(client(handler), api_key=None).available() is False
     assert (
         await CoreProvider(client(handler), api_key=None).search(
-            query.build("insulin resistance", language="en"),
+            query.build("insulin resistance"),
             policy=one_rung(CoreProvider(client(handler), api_key=None)),
             language="en",
             limit=5,
@@ -92,7 +92,7 @@ async def test_core_needs_a_key_and_sends_it_as_a_bearer_header_never_in_the_url
 
     provider = CoreProvider(client(handler), api_key="core-secret")
     found = await provider.search(
-        query.build("insulin resistance", language="en"),
+        query.build("insulin resistance"),
         policy=one_rung(provider),
         language="en",
         limit=5,
@@ -115,7 +115,7 @@ async def test_core_asks_the_documented_path_with_its_trailing_slash() -> None:
 
     provider = CoreProvider(client(handler), api_key="k")
     await provider.search(
-        query.build("insulin resistance", language="en"),
+        query.build("insulin resistance"),
         policy=one_rung(provider),
         language="en",
         limit=5,
@@ -137,7 +137,7 @@ async def test_core_writes_the_conjunction_out_over_title_and_abstract() -> None
 
     provider = CoreProvider(client(handler), api_key="k")
     await provider.search(
-        query.build("type 1 diabetes and insulin resistance", language="en"),
+        query.build("type 1 diabetes and insulin resistance"),
         policy=one_rung(provider),
         language="en",
         limit=5,
@@ -161,7 +161,7 @@ async def test_core_joins_the_broad_rung_with_or_and_quotes_only_phrases() -> No
 
     provider = CoreProvider(client(handler), api_key="k")
     await provider.search(
-        query.build("insulin resistance obesity", language="en"),
+        query.build("insulin resistance obesity"),
         policy=one_rung(provider, rung="broad"),
         language="en",
         limit=5,
@@ -191,7 +191,7 @@ async def test_core_never_asks_for_more_than_its_page_ceiling() -> None:
 
     provider = CoreProvider(client(handler), api_key="k")
     await provider.search(
-        query.build("insulin resistance", language="en"),
+        query.build("insulin resistance"),
         policy=one_rung(provider),
         language="en",
         limit=50,
@@ -212,7 +212,7 @@ async def test_core_asks_arabic_in_arabic_words_and_sends_no_language_filter() -
 
     provider = CoreProvider(client(handler), api_key="k")
     await provider.search(
-        query.build("مرض السكري الأطفال", language="ar"),
+        query.build("مرض السكري الأطفال"),
         policy=one_rung(provider, language="ar"),
         language="ar",
         limit=5,
@@ -232,9 +232,7 @@ async def test_core_asks_english_terms_of_an_arabic_question_in_english() -> Non
 
     provider = CoreProvider(client(handler), api_key="k")
     await provider.search(
-        query.build(
-            "مرض السكري الأطفال", language="ar", translated=("type 1 diabetes", "children")
-        ),
+        query.build("مرض السكري الأطفال", translated=("type 1 diabetes", "children")),
         policy=one_rung(provider, language="en"),
         language="ar",
         limit=5,
@@ -251,7 +249,7 @@ async def test_core_maps_a_work_and_treats_a_zero_citation_count_as_unknown() ->
     )
 
     (found,) = await provider.search(
-        query.build("insulin", language="en"),
+        query.build("insulin"),
         policy=one_rung(provider),
         language="en",
         limit=5,
@@ -275,7 +273,7 @@ async def test_core_identifies_a_work_with_no_doi_by_its_own_id() -> None:
     )
 
     (found,) = await provider.search(
-        query.build("insulin", language="en"),
+        query.build("insulin"),
         policy=one_rung(provider),
         language="en",
         limit=5,
@@ -296,7 +294,7 @@ async def test_core_reads_the_numeric_ids_it_actually_sends() -> None:
     )
 
     (found,) = await provider.search(
-        query.build("insulin", language="en"),
+        query.build("insulin"),
         policy=one_rung(provider),
         language="en",
         limit=5,
@@ -328,7 +326,7 @@ async def test_core_collapses_repeated_deposits_of_one_work() -> None:
     )
 
     found = await provider.search(
-        query.build("insulin", language="en"),
+        query.build("insulin"),
         policy=one_rung(provider),
         language="en",
         limit=10,
@@ -347,7 +345,7 @@ async def test_core_resolves_arabic_text_without_a_language_code() -> None:
     )
 
     (found,) = await provider.search(
-        query.build("التعليم الإلكتروني", language="ar"),
+        query.build("التعليم الإلكتروني"),
         policy=one_rung(provider, language="ar"),
         language="ar",
         limit=5,
@@ -370,7 +368,7 @@ async def test_core_falls_through_to_the_broad_rung_when_the_strict_one_is_empty
     policy = plans.ProviderPlan("core", "en", 1.0, ("strict", "broad"), max_calls=2)
 
     found = await provider.search(
-        query.build("insulin resistance obesity", language="en"),
+        query.build("insulin resistance obesity"),
         policy=policy,
         language="en",
         limit=5,
@@ -402,7 +400,7 @@ async def test_core_types_its_failures_by_what_they_mean(
 
     with pytest.raises(error) as raised:
         await provider.search(
-            query.build("insulin", language="en"),
+            query.build("insulin"),
             policy=one_rung(provider),
             language="en",
             limit=5,
@@ -417,7 +415,7 @@ async def test_core_refuses_a_response_with_no_results_array() -> None:
 
     with pytest.raises(ProviderError):
         await provider.search(
-            query.build("insulin", language="en"),
+            query.build("insulin"),
             policy=one_rung(provider),
             language="en",
             limit=5,
@@ -439,7 +437,7 @@ async def test_s2_needs_a_key_and_sends_it_as_the_case_sensitive_header() -> Non
     assert unkeyed.available() is False
     assert (
         await unkeyed.search(
-            query.build("insulin resistance", language="en"),
+            query.build("insulin resistance"),
             policy=s2_policy(),
             language="en",
             limit=5,
@@ -451,7 +449,7 @@ async def test_s2_needs_a_key_and_sends_it_as_the_case_sensitive_header() -> Non
 
     provider = SemanticScholarProvider(client(handler), api_key="s2-secret")
     await provider.search(
-        query.build("insulin resistance", language="en"),
+        query.build("insulin resistance"),
         policy=s2_policy(),
         language="en",
         limit=5,
@@ -480,7 +478,7 @@ async def test_s2_makes_exactly_one_request_per_search_whatever_the_policy_walks
     )
 
     found = await provider.search(
-        query.build("insulin resistance obesity adolescents", language="en"),
+        query.build("insulin resistance obesity adolescents"),
         policy=parked,
         language="en",
         limit=5,
@@ -503,7 +501,7 @@ async def test_s2_searches_the_leading_words_as_plain_text() -> None:
     provider = SemanticScholarProvider(client(handler), api_key="k")
     question = "what is the difference between type 1 and type 2 diabetes mechanism"
     await provider.search(
-        query.build(question, language="en"),
+        query.build(question),
         policy=s2_policy(),
         language="en",
         limit=5,
@@ -536,9 +534,7 @@ async def test_s2_asks_an_arabic_question_in_arabic_words_and_its_english_terms_
         return httpx2.Response(200, json={"data": []})
 
     provider = SemanticScholarProvider(client(handler), api_key="k")
-    question = query.build(
-        "مرض السكري الأطفال", language="ar", translated=("type 1 diabetes", "children")
-    )
+    question = query.build("مرض السكري الأطفال", translated=("type 1 diabetes", "children"))
     for language in ("ar", "en"):
         await provider.search(
             question,
@@ -565,7 +561,7 @@ async def test_s2_drops_what_has_no_abstract_then_trims_to_the_limit() -> None:
     )
 
     found = await provider.search(
-        query.build("insulin", language="en"),
+        query.build("insulin"),
         policy=s2_policy(),
         language="en",
         limit=4,
@@ -586,7 +582,7 @@ async def test_s2_maps_identity_citations_and_year() -> None:
     )
 
     (found,) = await provider.search(
-        query.build("insulin", language="en"),
+        query.build("insulin"),
         policy=s2_policy(),
         language="en",
         limit=5,
@@ -611,7 +607,7 @@ async def test_s2_identifies_a_work_with_no_doi_by_its_paper_id() -> None:
     )
 
     (found,) = await provider.search(
-        query.build("insulin", language="en"),
+        query.build("insulin"),
         policy=s2_policy(),
         language="en",
         limit=5,
@@ -636,7 +632,7 @@ async def test_s2_types_its_failures_by_what_they_mean(
 
     with pytest.raises(error) as raised:
         await provider.search(
-            query.build("insulin", language="en"),
+            query.build("insulin"),
             policy=s2_policy(),
             language="en",
             limit=5,
@@ -656,7 +652,7 @@ async def test_s2_answers_no_hits_with_an_empty_result_not_a_failure() -> None:
     )
 
     found = await provider.search(
-        query.build("ارتفاع ضغط الدم", language="ar"),
+        query.build("ارتفاع ضغط الدم"),
         policy=s2_policy("ar"),
         language="ar",
         limit=5,
@@ -673,7 +669,7 @@ async def test_s2_refuses_a_response_with_no_data_array() -> None:
 
     with pytest.raises(ProviderError):
         await provider.search(
-            query.build("insulin", language="en"),
+            query.build("insulin"),
             policy=s2_policy(),
             language="en",
             limit=5,

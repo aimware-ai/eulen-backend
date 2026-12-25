@@ -292,7 +292,7 @@ async def _probe(
             "note": "no credential is configured for this provider",
             "attempts": [],
         }
-    question = query.build(CANARY[language], language=language)
+    question = query.build(CANARY[language])
     policy = plans.ProviderPlan(provider.name, language, 1.0, ("strict",), max_calls=1)
     record = await trace.observe(
         provider,
@@ -526,8 +526,10 @@ async def _gathered(
 
 def _question(row: split.Query, decision: Decision) -> query.QueryPlan:
     """The planned question for one query, in the language the router decided to ask it in."""
-    text = row.text if not decision.hint else f"{row.text} {decision.hint}"
-    return query.build(text, language=decision.asked_language, translated=decision.translated)
+    return query.build(
+        "\n".join(part for part in (decision.hint, row.text) if part),
+        translated=decision.translated,
+    )
 
 
 async def ask_after(

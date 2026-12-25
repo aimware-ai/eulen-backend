@@ -277,7 +277,7 @@ class TestTheAcademicStack:
         )
         # The production builders, so the shapes cannot drift from what the rung is handed.
         turn = request()
-        plan = query.build(turn.query, language="en")
+        plan = query.build(turn.query)
         for provider in providers:
             (policy,) = [
                 candidate

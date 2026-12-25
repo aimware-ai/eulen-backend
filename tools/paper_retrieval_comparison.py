@@ -443,7 +443,7 @@ async def discover_baseline(
     out = Discovery(system=system, query_id=query["id"], language=query["language"])
     started = time.perf_counter()
     failures: list[str] = []
-    plan = build_plan(query["text"], language=query["language"])
+    plan = build_plan(query["text"])
     policies = plans.select(
         query["language"],
         available=frozenset(provider.name for provider in providers),

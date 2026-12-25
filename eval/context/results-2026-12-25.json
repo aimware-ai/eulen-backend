@@ -59,8 +59,8 @@
       "evidence_shown": 1
     },
     "latency": {
-      "median_ms": 28.5,
-      "longest_ms": 31.2
+      "median_ms": 32.8,
+      "longest_ms": 35.3
     }
   },
   "ar": {
@@ -77,7 +77,7 @@
         ],
         "tokens": {
           "tail": 1300,
-          "recall": 1875,
+          "recall": 1991,
           "whole": 26239
         }
       },
@@ -85,15 +85,13 @@
         "probes": 12,
         "found": {
           "tail": 1,
-          "recall": 11,
+          "recall": 12,
           "whole": 12
         },
-        "missed": [
-          "cx-ar-07"
-        ],
+        "missed": [],
         "tokens": {
           "tail": 1300,
-          "recall": 1713,
+          "recall": 1831,
           "whole": 26239
         }
       }
@@ -125,8 +123,8 @@
       "evidence_shown": 25
     },
     "latency": {
-      "median_ms": 38.8,
-      "longest_ms": 41.3
+      "median_ms": 48.1,
+      "longest_ms": 52.0
     }
   }
 }

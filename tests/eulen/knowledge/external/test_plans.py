@@ -170,7 +170,7 @@ ENGLISH_TERMS = ("thylakoid membrane", "photosynthesis")
 
 
 def test_an_english_policy_searches_the_english_terms_of_an_arabic_question() -> None:
-    plan = query.build(ARABIC_QUESTION, language="ar", translated=ENGLISH_TERMS)
+    plan = query.build(ARABIC_QUESTION, translated=ENGLISH_TERMS)
     (strict, *_) = plans.rungs_for(plan, PRIMARY[0])
 
     members = plans.members_for(plan, PRIMARY[0], strict, question_language="ar")
@@ -180,7 +180,7 @@ def test_an_english_policy_searches_the_english_terms_of_an_arabic_question() ->
 
 
 def test_the_arabic_native_source_searches_the_students_own_terms() -> None:
-    plan = query.build(ARABIC_QUESTION, language="ar", translated=ENGLISH_TERMS)
+    plan = query.build(ARABIC_QUESTION, translated=ENGLISH_TERMS)
     (strict, *_) = plans.rungs_for(plan, NATIVE[0])
 
     members = plans.members_for(plan, NATIVE[0], strict, question_language="ar")
@@ -190,7 +190,7 @@ def test_the_arabic_native_source_searches_the_students_own_terms() -> None:
 
 
 def test_an_english_question_searches_its_own_terms() -> None:
-    plan = query.build("how do thylakoid membranes drive ATP synthesis", language="en")
+    plan = query.build("how do thylakoid membranes drive ATP synthesis")
     (strict, *_) = plans.rungs_for(plan, PRIMARY[0])
 
     assert plans.members_for(plan, PRIMARY[0], strict, question_language="en") == (
@@ -199,7 +199,7 @@ def test_an_english_question_searches_its_own_terms() -> None:
 
 
 def test_a_relaxed_rung_keeps_only_the_leading_members() -> None:
-    plan = query.build("thylakoid membrane proton gradient atp synthase chloroplast", language="en")
+    plan = query.build("thylakoid membrane proton gradient atp synthase chloroplast")
     relaxed = next(rung for rung in plan.ladder() if rung.name == "relaxed")
 
     kept = plans.members_for(plan, PRIMARY[0], relaxed, question_language="en")
@@ -207,8 +207,24 @@ def test_a_relaxed_rung_keeps_only_the_leading_members() -> None:
     assert len(kept) <= query.RELAXED_TERMS
 
 
+@pytest.mark.parametrize(
+    ("translated", "steps"),
+    [
+        (("osmosis",), ["strict"]),
+        (("osmosis", "membrane"), ["strict", "broad"]),
+        (("osmosis", "membrane", "water potential"), ["strict", "relaxed", "broad"]),
+    ],
+)
+def test_one_word_is_asked_in_as_many_steps_as_its_translation_needs(
+    translated: tuple[str, ...], steps: list[str]
+) -> None:
+    plan = query.build("الأسموزية", translated=translated)
+
+    assert [rung.name for rung in plan.ladder()] == steps
+
+
 def test_a_rung_the_analysis_did_not_produce_is_absent_not_an_error() -> None:
-    plan = query.build("photosynthesis", language="en")  # one term: no relaxed rung
+    plan = query.build("photosynthesis")  # one term: no relaxed rung
     policy = ProviderPlan("openalex", "en", 1.0, ("strict", "relaxed", "broad"), max_calls=2)
 
     assert [rung.name for rung in plans.rungs_for(plan, policy)] == ["strict"]

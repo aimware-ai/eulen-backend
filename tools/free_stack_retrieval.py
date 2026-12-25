@@ -516,7 +516,7 @@ async def discover_after(
     orders it, which is the quantity item 6's precision@10 measured. The rerank stage is
     deliberately out of the loop so the comparison isolates retrieval and fusion.
     """
-    plan = query.build(text, language=language, translated=translated)
+    plan = query.build(text, translated=translated)
     policies = plans.select(
         language,
         available=frozenset(provider.name for provider in providers),

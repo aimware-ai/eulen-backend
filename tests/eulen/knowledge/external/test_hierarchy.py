@@ -93,7 +93,7 @@ class StubProvider:
     candidates: tuple[ExternalCandidate, ...] = ()
     is_available: bool = True
     fails: bool = False
-    calls: list[str] = field(default_factory=list)
+    calls: list[QueryPlan] = field(default_factory=list)
     by_language: dict[str, tuple[ExternalCandidate, ...]] = field(default_factory=dict)
     """What the provider returns when asked in a given language, overriding `candidates`."""
     asked_in: list[str] = field(default_factory=list)
@@ -115,7 +115,7 @@ class StubProvider:
         limit: int,
         timeout: float,
     ) -> tuple[ExternalCandidate, ...]:
-        self.calls.append(plan.original)
+        self.calls.append(plan)
         self.asked_in.append(policy.language)
         if self.fails:
             raise RuntimeError(f"{self.provider_name} is down")
@@ -426,6 +426,15 @@ async def test_a_rung_with_no_usable_provider_asked_nobody() -> None:
     assert outcome.not_checked_reason is NotCheckedReason.NO_PROVIDER_SELECTED
 
 
+async def test_a_message_with_nothing_to_look_for_asks_nobody() -> None:
+    openalex = StubProvider("openalex")
+
+    outcome = await academic(openalex, database=object()).search(request(query="Can you help me?"))
+
+    assert openalex.calls == []
+    assert outcome.not_checked_reason is NotCheckedReason.NO_PROVIDER_SELECTED
+
+
 async def test_an_entirely_paced_out_fan_out_is_rate_limited() -> None:
     """§32.73's gate refusing every planned provider is "Eulen chose not to look".
 
@@ -614,7 +623,7 @@ class SlowProvider(StubProvider):
         limit: int,
         timeout: float,
     ) -> tuple[ExternalCandidate, ...]:
-        self.calls.append(plan.original)
+        self.calls.append(plan)
         await asyncio.sleep(self.delay)
         return self.candidates
 
@@ -852,6 +861,18 @@ async def test_an_arabic_question_with_no_english_terms_is_asked_only_the_native
     assert outcome.state is CapabilityState.OK
     assert openalex.asked_in == ["ar"]
     assert crossref.asked_in == []  # an English index is not asked a question it cannot read
+
+
+async def test_the_papers_are_asked_the_topic_then_the_question_and_not_the_course() -> None:
+    openalex = StubProvider("openalex")
+
+    await academic(openalex, database=object())._harvest(
+        request(query="osmosis in roots", hint="water flow", about="Cell Biology 0304231")
+    )
+
+    [asked] = openalex.calls
+    assert asked.phrases == ("water flow",)
+    assert asked.terms == ("water", "flow", "osmosis", "roots")
 
 
 async def test_an_english_question_is_not_asked_the_arabic_native_source(
