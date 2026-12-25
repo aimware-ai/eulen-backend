@@ -1816,14 +1816,11 @@ class _Execution:
                 checked = citation_rules.withdrawn(checked)
                 break
             await self.guard.check()
+            correction = await asyncio.to_thread(
+                citation_rules.corrective, verification.violations, list(gathered)
+            )
             corrective = InferenceRequest(
-                messages=(
-                    *base,
-                    WireMessage.assistant(current),
-                    WireMessage.user(
-                        citation_rules.corrective(verification.violations, list(gathered))
-                    ),
-                ),
+                messages=(*base, WireMessage.assistant(current), WireMessage.user(correction)),
                 purpose=Purpose.DEEP_RESEARCH_SYNTHESIS,
                 effort=effort,
             )

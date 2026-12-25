@@ -1931,13 +1931,10 @@ class TurnRunner:
                 failed[_span(citation)] = citation
             if attempt == MAX_CITATION_ATTEMPTS:
                 break
-            corrected = await self._regenerate(
-                metered,
-                prepared,
-                assembled,
-                current,
-                citation_rules.corrective(verification.violations, grounding.passages),
+            correction = await asyncio.to_thread(
+                citation_rules.corrective, verification.violations, grounding.passages
             )
+            corrected = await self._regenerate(metered, prepared, assembled, current, correction)
             if corrected is None:
                 break
             current = corrected

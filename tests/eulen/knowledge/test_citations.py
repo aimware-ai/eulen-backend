@@ -13,6 +13,7 @@ holds one, which is why the same fixture is also asserted to *pass* on the true 
 
 from __future__ import annotations
 
+import difflib
 import time
 import uuid
 
@@ -788,6 +789,23 @@ def test_with_no_violation_the_correction_is_the_instruction_alone() -> None:
     assert citations.corrective([]) == citations.CORRECTIVE_INSTRUCTION
 
 
+def test_a_failure_the_answer_repeats_is_told_once() -> None:
+    first = citations.Citation("a finding", 9, None, (0, 14), verdict=Verdict.UNKNOWN_PASSAGE)
+    again = citations.Citation("a finding", 9, None, (20, 34), verdict=Verdict.UNKNOWN_PASSAGE)
+    other = citations.Citation("a finding", 8, None, (40, 54), verdict=Verdict.UNKNOWN_PASSAGE)
+
+    told = citations.corrective([first, again, other]).removeprefix(
+        citations.CORRECTIVE_INSTRUCTION
+    )
+
+    assert told.split("\n") == [
+        "",
+        "",
+        '- "a finding" [9]: there is no passage 9.',
+        '- "a finding" [8]: there is no passage 8.',
+    ]
+
+
 def test_a_near_miss_is_shown_the_words_the_passage_holds() -> None:
     """A name with a letter changed was repeated on the retry until the answer was released
     uncited (2026-10-22). Shown the passage's own words, the model can copy them."""
@@ -824,6 +842,68 @@ def test_words_the_passage_does_not_hold_get_no_suggestion() -> None:
     # Told only that the words were missing, the model repeated a sentence it remembered from
     # the paper; the line now says how to make the claim honestly instead.
     assert "state it without quotation marks and without a citation, or leave it out" in line
+
+
+def test_a_long_passage_costs_a_failed_quotation_a_bounded_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every place of a passage was scored, on the event loop: seconds for one quotation where
+    much of the passage reads like it (2026-12-25)."""
+    scored = 0
+
+    class Counted(difflib.SequenceMatcher[str]):
+        def ratio(self) -> float:
+            nonlocal scored
+            scored += 1
+            return super().ratio()
+
+    monkeypatch.setattr(difflib, "SequenceMatcher", Counted)
+    held = " ".join(["the cell turns sugar into energy inside the cytoplasm"] * 60)
+
+    near = citations.closest(held, "the cell turns energy into sugar inside the cytoplasm")
+
+    assert near == "the cell turns sugar into energy inside the cytoplasm"
+    assert 0 < scored <= citations.CLOSEST_STARTS * 5
+
+
+@pytest.mark.parametrize("before", [0, 1, 400])
+@pytest.mark.parametrize(
+    ("words", "quote"),
+    [
+        ("the enzyme lowers the activation energy", "this enzyme lowers the activation energy"),
+        ("if it is so we go on to it", "if it is so I go on to it"),
+    ],
+)
+def test_a_near_miss_is_found_wherever_it_stands(words: str, quote: str, before: int) -> None:
+    held = " ".join(["filler"] * before + [words])
+
+    assert citations.closest(held, quote) == words
+
+
+def test_a_passage_printed_with_its_vowels_is_found_by_words_without_them() -> None:
+    held = " ".join(["إلى المدرسة على الطريق"] * 20 + ["الْعِلْمُ نُورٌ يَهْدِي صَاحِبَهُ"])
+
+    assert citations.closest(held, "العلم نور يهدي صاحبه") == text_tools.comparable(
+        "الْعِلْمُ نُورٌ يَهْدِي صَاحِبَهُ"
+    )
+
+
+def test_a_long_quotation_is_compared_by_the_part_the_model_is_shown() -> None:
+    held = "The enzyme lowers the activation energy of the reaction. " * 6
+    quote = held.replace("lowers", "raises") + "None of this is in the passage at all. " * 20
+    failed = _failed(quote, 1, citations.Verdict.QUOTE_NOT_FOUND)
+    shown = Passage(
+        chunk_id=CHUNK_ID,
+        document_id=uuid.uuid4(),
+        document_title="t",
+        text=held,
+        disclosure="course material",
+        score=1.0,
+    )
+
+    line = citations.corrective([failed], [shown]).splitlines()[-1]
+
+    assert 'the closest words it holds are "The enzyme lowers the activation energy' in line
 
 
 def test_emphasis_written_into_a_quotation_is_shown_without_it() -> None:

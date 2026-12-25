@@ -3,9 +3,9 @@
 ## Model Experience
 
 **Model-visible text:** `corrective()`: `CORRECTIVE_INSTRUCTION` followed by one line per failed
-citation, appended as one trailing user message on the single regeneration a verification
-failure triggers. Nothing else in this module reaches the model — the citation *format* is
-authored in `passages.py`, which is where the passages it refers to are.
+citation, a repeated one once, appended as one trailing user message on the single regeneration a
+verification failure triggers. Nothing else in this module reaches the model — the citation
+*format* is authored in `passages.py`, which is where the passages it refers to are.
 
 **Token effect:** about 110 tokens, plus about 15 and the quotation for each failed citation it
 names; a quotation not in its passage adds about 8 and the passage's closest words, or about 23
@@ -67,12 +67,14 @@ from __future__ import annotations
 
 import bisect
 import difflib
+import heapq
 import itertools
 import logging
 import re
+import unicodedata
 import uuid
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Final
 
@@ -668,6 +670,22 @@ them (`closest`, `difflib`'s ratio). Below it the quotation is not a near miss b
 passage does not hold, and offering the passage's nearest words would invite the model to
 attach the quotation to text that says something else."""
 
+CLOSEST_STARTS: Final = 8
+"""How many places of a passage `closest` scores: those that share the most letters in a row with
+the quotation. Scoring every place held the event loop for up to 33 seconds a quotation; of 16,063
+altered quotations from recorded answers, these eight missed closer words for 57 (2026-12-25)."""
+
+
+def _pieces(text: str) -> list[str]:
+    """Every three letters in a row of `text`, the space at either end among them, read without
+    their marks: an Arabic passage is often printed with its vowels and quoted without them."""
+    letters = "".join(
+        letter
+        for letter in unicodedata.normalize("NFD", f" {text} ")
+        if not unicodedata.combining(letter)
+    )
+    return [letters[at : at + 3] for at in range(len(letters) - 2)]
+
 
 def closest(passage: str, quote: str) -> str | None:
     """The run of `passage`'s words that reads most like `quote`, or `None` where none is close.
@@ -679,20 +697,31 @@ def closest(passage: str, quote: str) -> str | None:
     them. Shown the words the passage does hold, it can copy them. Verification still asks for
     a literal substring (`verify`). This only shows the model the substring it nearly wrote.
 
-    Windows of the passage's words around the quotation's length are scored by `difflib`'s
-    ratio, with its cheap upper bounds tried first. It runs only on the retry path, over one
-    passage per failed quotation.
+    Windows of the passage's words around the quotation's length, from the `CLOSEST_STARTS` most
+    promising places, are scored by `difflib`'s ratio, with its cheap upper bounds tried first. It
+    runs only on the retry path, over one passage per failed quotation, and `corrective` is called
+    in a worker thread: a few milliseconds each, but an answer can fail many.
     """
     words = text_tools.comparable(passage).split(" ")
     target = text_tools.comparable(quote)
-    if not target or not words or words == [""]:
+    if not target or words == [""]:
         return None
     length = len(target.split(" "))
+    asked = set(_pieces(target))
+    shared = [
+        0,
+        *itertools.accumulate(sum(piece in asked for piece in _pieces(word)) for word in words),
+    ]
+    starts = heapq.nlargest(
+        CLOSEST_STARTS,
+        range(len(words)),
+        key=lambda start: shared[min(start + length, len(words))] - shared[start],
+    )
     best, best_ratio = None, CLOSEST_FLOOR
     matcher = difflib.SequenceMatcher(autojunk=False)
     matcher.set_seq2(target)
-    for size in range(max(1, length - 2), length + 3):
-        for start in range(0, max(1, len(words) - size + 1)):
+    for start in starts:
+        for size in range(max(1, length - 2), length + 3):
             candidate = " ".join(words[start : start + size])
             matcher.set_seq1(candidate)
             if matcher.real_quick_ratio() < best_ratio or matcher.quick_ratio() < best_ratio:
@@ -706,18 +735,19 @@ def closest(passage: str, quote: str) -> str | None:
 def corrective(violations: Sequence[Citation], passages: Sequence[Passage] = ()) -> str:
     """`CORRECTIVE_INSTRUCTION`, followed by each failed citation and why it failed.
 
-    One line per violation, in the order the answer made them: the quotation as the answer
-    wrote it (cut at `QUOTE_IN_CORRECTION`), its citation, and the reason in the words the
-    model can act on: the words are not in that passage, there is no such passage, or the
-    passage is not from that page. `passages` are the numbered passages the citations
-    refer to. Where a quotation was not in its passage and the passage holds words close to it
-    (`closest`), the line also gives those words. Where it holds nothing close, the model is
-    quoting the source from memory: told only that the words were missing, it repeated them
-    (en-067 in the 2026-10-22 replay), so the line tells it to state the claim unquoted and
-    uncited, or drop it, as `CORRECTIVE_INSTRUCTION`'s last sentence does for every claim.
+    One line per violation, in the order the answer made them, a repeated one once: the
+    quotation as the answer wrote it (cut at `QUOTE_IN_CORRECTION`), its citation, and the reason
+    in the words the model can act on: the words are not in that passage, there is no such
+    passage, or the passage is not from that page. `passages` are the numbered passages the
+    citations refer to. Where a quotation was not in its passage and the passage holds words
+    close to the part shown (`closest`), the line also gives those words. Where it holds nothing
+    close, the model is quoting the source from memory: told only that the words were missing, it
+    repeated them (en-067 in the 2026-10-22 replay), so the line tells it to state the claim
+    unquoted and uncited, or drop it, as `CORRECTIVE_INSTRUCTION`'s last sentence does for every
+    claim.
     """
     lines: list[str] = []
-    for citation in violations:
+    for citation in dict.fromkeys(replace(violation, span=(0, 0)) for violation in violations):
         quote = _cut(citation.quote)
         if citation.page is None:
             page = ""
@@ -743,7 +773,9 @@ def corrective(violations: Sequence[Citation], passages: Sequence[Passage] = ())
         else:
             reason = f"these words are not in passage {citation.index}"
             if 1 <= citation.index <= len(passages):
-                near = closest(passages[citation.index - 1].text, citation.quote)
+                near = closest(
+                    passages[citation.index - 1].text, citation.quote[:QUOTE_IN_CORRECTION]
+                )
                 if near is not None:
                     reason += f'; the closest words it holds are "{_cut(near)}"'
                 else:
@@ -783,6 +815,7 @@ def log_outcome(verification: Verification, *, attempt: int) -> None:
 
 __all__ = [
     "CLOSEST_FLOOR",
+    "CLOSEST_STARTS",
     "CORRECTIVE_INSTRUCTION",
     "QUOTATION_MARKS",
     "QUOTE_IN_CORRECTION",
