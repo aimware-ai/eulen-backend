@@ -38,6 +38,9 @@ updates:
     # all by 2026-11-18, or as soon as the named cap lifts, because an ignore without a
     # reason or a date is an update nobody is asked to take again. Security updates still
     # arrive (`ci.yml`'s `audit` job fails on an advisory whatever this file says).
+    #
+    # A cap of this project's own is named here too, or the bot tries to lift it
+    # (`tests/eulen/test_ci_audit.py` holds the two files together).
     ignore:
       # `arq` 0.28 requires `redis[hiredis]<6`.
       - dependency-name: redis
@@ -67,6 +70,20 @@ updates:
       # (`pyproject.toml`, beside the requirement).
       - dependency-name: bibtexparser
         versions: [">=2"]
+      # 3.0.0 has no `sentry_sdk.scrubber` (`pyproject.toml`, beside the requirement). Unnamed
+      # here, it cost the batches of 2026-12-12 and 2026-12-19 in runs that were green: the bot
+      # cannot read the locked version of a package declared with an extra, and one such update
+      # drops the group (dependabot-core#16431).
+      - dependency-name: sentry-sdk
+        versions: [">=3"]
+      # `transformers` 5.25 requires `tokenizers<0.24`, and a release may change how the served
+      # model's own file is read (`pyproject.toml`, beside the requirement).
+      - dependency-name: tokenizers
+        versions: [">=0.24"]
+      # A major version may change what every stored review schedule means (`pyproject.toml`,
+      # beside the requirement).
+      - dependency-name: fsrs
+        versions: [">=7"]
 
   - package-ecosystem: github-actions
     directory: /
