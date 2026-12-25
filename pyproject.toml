@@ -116,8 +116,19 @@ dependencies = [
     #
     # Licences, per §28's standing check: trafilatura Apache-2.0, curl-cffi MIT,
     # firecrawl-py MIT, playwright Apache-2.0. Their transitive additions are permissive
-    # too -- lxml and dateparser BSD-3, htmldate and courlan Apache-2.0, pyee MIT.
-    "trafilatura>=2.2",
+    # too -- lxml and lxml-html-clean BSD-3, justext BSD-2, htmldate and courlan
+    # Apache-2.0, dateparser and babel BSD-3, pyee MIT -- with one worth naming rather
+    # than letting a reader discover it: **`tld`, pulled in by `courlan`, is tri-licensed
+    # MPL-1.1 OR GPL-2.0-only OR LGPL-2.1-or-later**. MPL-1.1 is selectable and is
+    # file-level weak copyleft with no network-use clause, so calling it from a hosted
+    # commercial product carries no disclosure obligation -- unlike the AGPL entries
+    # §28 excludes. Recorded here because a tri-licence containing "GPL" that nobody
+    # wrote down is the kind of thing that gets discovered during diligence.
+    #
+    # **`trafilatura` is held below 2.4 until the holds are measured again.** 2.4 reads some pages
+    # differently, and the revision the holds were measured at cannot run on it, so nothing could
+    # prove that a turn still sends what was measured (`eval/economics/holds/reconciled.json`).
+    "trafilatura>=2.2,<2.4",
     # `lxml` (BSD-3) arrives with `trafilatura` regardless and is declared directly because
     # §21.4's hidden-content sanitiser imports it directly. A security control that decides
     # which elements a model may read must run against a real parse tree: regex over HTML
@@ -321,7 +332,8 @@ dependencies = [
     # Adopted rather than hand-rolled for §21's core-component reason: the plural
     # rules are a published, versioned standard with per-locale exceptions, and a
     # table written here would be a second, unreviewed copy of Unicode's own.
-    # Licence: BSD-3-Clause (§28's standing check).
+    # Already in the tree through `trafilatura` -> `courlan`; declared because this
+    # module imports it directly. Licence: BSD-3-Clause (§28's standing check).
     "babel>=2.18",
     # `fsrs` (py-fsrs, Open Spaced Repetition — the algorithm's own authors) schedules each
     # card's next review from what the student did (§16.3, `eulen/workspace/card_scheduling.py`).

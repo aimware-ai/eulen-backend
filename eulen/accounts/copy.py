@@ -76,7 +76,8 @@ class CountedText:
     the count falls in — `babel.Locale(language).plural_form(count)`, exactly the rules
     CLDR publishes — and returns the form filed under that category. A table written here
     would be a second source of truth for grammar, and would drift the first time the two
-    disagreed.
+    disagreed. `babel` ships the catalog and is already in the locked tree (a dependency
+    of `trafilatura`'s `courlan`), so this costs the dependency graph nothing new.
 
     **A category with no authored form raises.** The lookup is the mapping's own, so a
     count whose category nobody wrote is a `KeyError` naming it — the same loud failure

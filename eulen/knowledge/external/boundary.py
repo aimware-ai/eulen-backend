@@ -718,8 +718,7 @@ def _title(html: str, url: str) -> str:
     trafilatura's own**, so this is its precedence and not a second implementation of it: the
     pair is the same code `extract_metadata` calls, reachable because the sanitised markup is
     already a tree here. A test asserts the two agree, so a change to either library is
-    caught rather than absorbed. The extractor's later step, cutting a site's own name off the
-    end (2.4), is not taken: a source keeps the title its page gave it.
+    caught rather than absorbed.
     """
     protected, key = sanitize.protect_orthography(html)
     try:
@@ -729,7 +728,7 @@ def _title(html: str, url: str) -> str:
     candidate: str | None = None
     if tree is not None:
         try:
-            meta, _ = examine_meta(tree)
+            meta = examine_meta(tree)
             candidate = meta.title or extract_title(tree) or None
         except Exception:
             candidate = None

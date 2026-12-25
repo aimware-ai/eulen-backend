@@ -372,8 +372,9 @@ ACCEPTED: Final[tuple[Accepted, ...]] = (
         package="pyphen",
         licence="GPL-2.0-or-later OR LGPL-2.1-or-later OR MPL-1.1",
         decision=(
-            "§28, founders 2026-10-18: used under MPL-1.1, file-level weak copyleft with no "
-            "network-use clause; WeasyPrint's hyphenation dictionary"
+            "§28, founders 2026-10-18: used under MPL-1.1, the option taken for `tld`, whose "
+            "reasoning applies unchanged (file-level, no network-use clause); WeasyPrint's "
+            "hyphenation dictionary"
         ),
     ),
     Accepted(
@@ -382,6 +383,15 @@ ACCEPTED: Final[tuple[Accepted, ...]] = (
         decision=(
             "§28, founders 2026-10-18: `bakeoff` group only (easyocr, paddlex), installed in "
             "no deployed process role"
+        ),
+    ),
+    Accepted(
+        package="tld",
+        licence="MPL-1.1 OR GPL-2.0-only OR LGPL-2.1-or-later",
+        decision=(
+            "§28, founders 2026-10-18: used under MPL-1.1, file-level weak copyleft with no "
+            "network-use clause (recorded in `pyproject.toml` since adoption); arrives through "
+            "courlan, from trafilatura"
         ),
     ),
     Accepted(

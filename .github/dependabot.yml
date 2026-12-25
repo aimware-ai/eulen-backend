@@ -46,7 +46,7 @@ updates:
       # `arq` 0.28 requires `redis[hiredis]<6`.
       - dependency-name: redis
         versions: [">=6"]
-      # `paddlex` 3.7.2 (the bake-off's `paddleocr` 3.7.0) requires `numpy<2.4` and
+      # `paddlex` 3.8.0 (the bake-off's `paddleocr` 3.8.0) requires `numpy<2.4` and
       # `PyYAML==6.0.2`.
       - dependency-name: numpy
         versions: [">=2.4"]
@@ -69,6 +69,10 @@ updates:
       # drops the group (dependabot-core#16431).
       - dependency-name: sentry-sdk
         versions: [">=3"]
+      # 2.4 waits for the next measurement of the holds (`pyproject.toml`, beside the
+      # requirement).
+      - dependency-name: trafilatura
+        versions: [">=2.4"]
       # `transformers` 5.25 requires `tokenizers<0.24`, and a release may change how the served
       # model's own file is read (`pyproject.toml`, beside the requirement).
       - dependency-name: tokenizers
