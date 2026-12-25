@@ -159,7 +159,6 @@ class FlaggedWork:
     asked by: Crossref by DOI, OpenAlex by DOI or, where the work has none, by its own id."""
 
     id: uuid.UUID
-    key: str
     doi: str | None
     openalex: str | None
 
@@ -285,7 +284,8 @@ class CredibilityStore:
         external-identifier arms are `OR`ed rather than run separately for the same reason.
 
         Two rows can carry one identifier, because one provider names a paper by its DOI and
-        another by its PMID alone. A retracted row is read last, so it is the answer (§32.40).
+        another by its PMID alone. The answer is the retracted one (§32.40), or else the one that
+        knows the DOI.
         """
         dois = [key[4:] for key in keys if key.startswith("doi:")]
         others = [key for key in keys if not key.startswith("doi:")]
@@ -301,7 +301,9 @@ class CredibilityStore:
                 conditions.append(SourceRecord.external_ids.contains({scheme: value}))
         rows = (
             await session.execute(
-                select(SourceRecord).where(or_(*conditions)).order_by(SourceRecord.retracted)
+                select(SourceRecord)
+                .where(or_(*conditions))
+                .order_by(SourceRecord.retracted, SourceRecord.doi.is_not(None))
             )
         ).scalars()
 
@@ -313,6 +315,26 @@ class CredibilityStore:
                 if isinstance(value, str) and value:
                     found[f"{scheme}:{value}"] = record
         return found
+
+    async def record(
+        self, session: AsyncSession, reported: Sequence[CredibilitySignals], *, now: datetime
+    ) -> dict[str, SourceRecord]:
+        """Write what the providers said about several works, and answer as `load` does for them.
+
+        In DOI order, as the sweeps write, so that two writers sharing papers wait for each other
+        in turn and never both at once. The DOI is the row's own, because a PMID finds the row
+        its paper's DOI was filed under.
+        """
+        keys = [key for signals in reported for key in signals.keys]
+        filed = await self.load(session, keys)
+
+        def place(signals: CredibilitySignals) -> str:
+            row = filed.get(signals.key or "")
+            return f"doi:{row.doi}" if row is not None and row.doi else signals.key or ""
+
+        for signals in sorted(reported, key=place):
+            await self.upsert(session, signals, now=now)
+        return await self.load(session, keys)
 
     async def upsert(
         self, session: AsyncSession, signals: CredibilitySignals, *, now: datetime
@@ -391,9 +413,8 @@ class CredibilityStore:
         retracted is excluded the first time it is encountered, instead of grounding one
         answer before the next sweep catches it.
 
-        Written in DOI order: a turn's `_rank` writes in key order too, so the sweep and a
-        turn touching the same rows take their locks in the same order and cannot deadlock.
-        One batch rather than an `upsert` each, because the whole feed is tens of thousands.
+        Written in DOI order (`record`). One batch rather than an `upsert` each, because the
+        whole feed is tens of thousands.
         """
         marked = sorted({doi for value in dois if (doi := normalise_doi(value)) is not None})
         if marked:
@@ -435,18 +456,9 @@ class CredibilityStore:
         )
         flagged: list[FlaggedWork] = []
         for record in found.scalars():
-            key = CredibilitySignals(doi=record.doi, external_ids=record.external_ids or {}).key
-            if key is None:
-                continue
-            openalex = (record.external_ids or {}).get("openalex")
-            flagged.append(
-                FlaggedWork(
-                    id=record.id,
-                    key=key,
-                    doi=record.doi,
-                    openalex=openalex if isinstance(openalex, str) and openalex else None,
-                )
-            )
+            openalex = (record.external_ids or {}).get("openalex") or None
+            if record.doi is not None or openalex is not None:
+                flagged.append(FlaggedWork(id=record.id, doi=record.doi, openalex=openalex))
         return flagged
 
     async def settle_retractions(
@@ -472,18 +484,17 @@ class CredibilityStore:
         takes it to the back of `oldest_retractions`' order, and a work no source can answer for
         would otherwise be asked about first on every pass and starve those behind it.
 
-        In key order, for the reason `set_retracted` gives.
+        In DOI order (`record`), which is Python's own under the "C" collation.
         """
         count = 0
-        for work in sorted(asked, key=lambda flagged: flagged.key):
-            record = (
-                await session.execute(
-                    select(SourceRecord).where(SourceRecord.id == work.id).with_for_update()
-                )
-            ).scalar_one_or_none()
-            if record is None:
-                continue
-            if record.retracted and work.id in cleared:
+        held = await session.execute(
+            select(SourceRecord)
+            .where(SourceRecord.id.in_([work.id for work in asked]))
+            .order_by(SourceRecord.doi.collate("C"), SourceRecord.id)
+            .with_for_update()
+        )
+        for record in held.scalars():
+            if record.retracted and record.id in cleared:
                 record.retracted = False
                 count += 1
             record.fetched_at = now

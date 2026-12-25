@@ -56,24 +56,32 @@ def test_a_question_about_using_eulen_is_told_the_place(message: str, place: str
 
 
 @pytest.mark.parametrize(
-    ("message", "emails"),
+    ("message", "plan", "emails"),
     [
-        ("How do I unsubscribe from these emails", True),
-        ("please unsubscribe me from the study reminders", True),
-        ("كيف ألغي الاشتراك من هاي الإيميلات", True),
-        ("بدي إلغاء اشتراكي بالنشرة البريدية", True),
-        ("How do I unsubscribe?", False),
-        ("unsubscribe from Eulen Plus", False),
-        ("كيف ألغي الاشتراك من Plus", False),
+        ("How do I unsubscribe?", True, False),
+        ("unsubscribe from Eulen Plus", True, False),
+        ("كيف ألغي الاشتراك من Plus", True, False),
+        ("How do I unsubscribe from these emails", False, True),
+        ("please unsubscribe me from the study reminders", False, True),
+        ("How do I unsubscribe from the mailing list?", False, True),
+        ("كيف ألغي الاشتراك من هاي الإيميلات", False, True),
+        ("الغي الاشتراك من رسائلكم", False, True),
+        ("I keep getting emails. How do I unsubscribe?", True, True),
+        ("How do I unsubscribe from Pro? I never got the confirmation emails.", True, True),
+        ("How do I unsubscribe from the plan, my reminders stopped", True, True),
+        ("I want to unsubscribe. My email is sara@example.com", True, True),
+        ("بدي إلغاء اشتراكي بالنشرة البريدية", True, True),
+        ("الغي الاشتراك. رسائلي خلصت", True, True),
     ],
 )
-def test_unsubscribing_is_from_the_emails_where_they_are_named_and_from_the_plan_elsewhere(
-    message: str, emails: bool
+def test_unsubscribing_from_emails_is_told_apart_from_ending_a_plan(
+    message: str, plan: bool, emails: bool
 ) -> None:
+    """The plan's line is left out only where the emails are named as what to unsubscribe from."""
     told = guide.told(message, Language.EN)
     assert told is not None
+    assert ("Plan and usage" in told) is plan
     assert ("Settings > Notifications" in told) is emails
-    assert ("Plan and usage" in told) is not emails
 
 
 @pytest.mark.parametrize(

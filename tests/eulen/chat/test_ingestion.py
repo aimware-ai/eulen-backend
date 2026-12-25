@@ -59,7 +59,11 @@ from eulen.knowledge.ingestion.grobid import GrobidClient
 from eulen.knowledge.ingestion.metering import UploadMetering, one_page_hold
 from eulen.knowledge.ingestion.ocr import OcrParser
 from eulen.knowledge.ingestion.parsers import PageImage, ParsedDocument
-from eulen.knowledge.ingestion.pipeline import ExtractionCancelledError, Pipeline
+from eulen.knowledge.ingestion.pipeline import (
+    ExtractionCancelledError,
+    ExtractionInterruptedError,
+    Pipeline,
+)
 from eulen.knowledge.ingestion.plain import CitationParser, SpreadsheetParser, TextParser
 from eulen.knowledge.ingestion.registry import IngestionRoute
 from eulen.knowledge.ingestion.structural import DoclingParser
@@ -680,6 +684,34 @@ async def test_a_stopped_read_still_records_the_pages_it_was_billed_for(
         await job
 
     assert await _read_pages(database, reservation.id) == {Attribution.STUDENT: 3}
+
+
+async def test_a_read_with_no_process_left_is_tried_again_with_its_pages_recorded(
+    database: Database,
+    student: uuid.UUID,
+    metering: CreditService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document = imageless_pdf(2)
+    identifier, key = await _attachment(database, student, document)
+    ingestor = _ingestor(
+        database, FakeStorage({key: document}), metering, pipeline=_billed_pipeline()
+    )
+    subscription, reservation = await _hold(database, metering, student, ingestor)
+
+    def extract(*args: Any, **kwargs: Any) -> None:
+        interrupted = ExtractionInterruptedError(AZURE_DOCUMENT_INTELLIGENCE_ENGINE)
+        interrupted.billed_units = 3
+        raise interrupted
+
+    monkeypatch.setattr(Pipeline, "extract", extract)
+    with pytest.raises(ExtractionInterruptedError):
+        await ingestor.run(identifier, subscription=subscription, reservation=reservation)
+
+    assert await _read_pages(database, reservation.id) == {Attribution.STUDENT: 3}
+    async with database.session() as session:
+        stored = await session.get(Attachment, identifier)
+    assert stored is not None and stored.ingest_status is IngestStatus.PROCESSING
 
 
 async def test_a_job_stopped_before_its_file_is_read_lets_go_of_it_too(

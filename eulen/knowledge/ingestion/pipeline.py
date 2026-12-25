@@ -184,6 +184,15 @@ class ExtractionCancelledError(DocumentParseError):
         super().__init__(engine, "the extraction was cancelled", billed_units=billed_units)
 
 
+class ExtractionInterruptedError(DocumentParseError):
+    """There was no process to draw a scan's next pages in, which is no fault of the file's.
+
+    Its job reads it again. This only carries, as any failure does, the pages already billed."""
+
+    def __init__(self, engine: str) -> None:
+        super().__init__(engine, "no process to draw its pages in")
+
+
 @dataclass(frozen=True, slots=True)
 class Extraction:
     """What the pipeline produced from one file."""
@@ -680,10 +689,11 @@ class Pipeline:
         try:
             with _refusing_damage(), apart.stopped_by(cancel):
                 rendered = apart.render(source, pages=numbers, dpi=self._render_dpi)
-        except ReaderUnavailableError:
-            # Where the job gave up, the error is one that carries the pages billed before these.
+        except ReaderUnavailableError as error:
+            # The job gave up, or no process started: either error can carry the pages billed
+            # before these.
             self._raise_if_cancelled(cancel)
-            raise
+            raise ExtractionInterruptedError(self.ocr_engine_name or "pipeline") from error
         except DocumentParseError as failure:
             # Named for the engine, because the error is what tells the ledger whose pages the
             # ones billed before these were.
@@ -1127,6 +1137,7 @@ __all__ = [
     "BillingBound",
     "Extraction",
     "ExtractionCancelledError",
+    "ExtractionInterruptedError",
     "KeepPage",
     "Pipeline",
     "RenderedPageSink",

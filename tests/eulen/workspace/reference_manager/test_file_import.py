@@ -197,6 +197,8 @@ def test_an_empty_ris_author_line_is_no_author() -> None:
         ("The Royal Library,", _whole("The Royal Library")),
         ("Library of Congress,, Washington", _whole("Library of Congress, Washington")),
         ("King, Martin Luther, Jr.", _whole("King, Martin Luther, Jr.")),
+        ("King Jr., Martin Luther", Author(given="Martin Luther", family="King Jr.")),
+        ("National Academies Press, US", _whole("National Academies Press, US")),
         # A family name that is also a word of organisations' names.
         ("Union, Ann", Author(given="Ann", family="Union")),
         ("Union, Inc.", _whole("Union, Inc.")),
@@ -534,6 +536,10 @@ def test_the_venue_is_read_from_the_field_each_entry_type_keeps_it_in(
         ("Thomas S. Kuhn and Karl Popper", [KUHN, Author(given="Karl", family="Popper")]),
         ("Ludwig van Beethoven", [Author(given="Ludwig", family="van Beethoven")]),
         ("King, Jr., Martin Luther", [Author(given="Martin Luther", family="King Jr.")]),
+        ("King, Martin Luther, Jr.", [_whole("King, Martin Luther, Jr.")]),
+        ("Martin Luther King Jr.", [_whole("Martin Luther King Jr.")]),
+        ("Garcia Lopez, JR.", [Author(given="JR.", family="Garcia Lopez")]),
+        ("Randolph E. Bank", [Author(given="Randolph E.", family="Bank")]),
         (r"{\'E}douard M{\"u}ller", [Author(given="Édouard", family="Müller")]),
         ("الخطيب، محمد", [Author(given="محمد", family="الخطيب")]),
         ("محمد الخطيب", [_whole("محمد الخطيب")]),
@@ -544,6 +550,8 @@ def test_the_venue_is_read_from_the_field_each_entry_type_keeps_it_in(
         ("Kuhn, Thomas S. and {Johnson and Johnson}", [KUHN, _whole("Johnson and Johnson")]),
         ("{{Northfield Press, Amman}}", [_whole("Northfield Press, Amman")]),
         ("World Health Organization", [_whole("World Health Organization")]),
+        ("Human Rights Watch", [_whole("Human Rights Watch")]),
+        ("European Central Bank", [_whole("European Central Bank")]),
         ("Council, James", [Author(given="James", family="Council")]),
         # A list Google Scholar has cut short.
         ("Kuhn, Thomas S. and others", [KUHN]),

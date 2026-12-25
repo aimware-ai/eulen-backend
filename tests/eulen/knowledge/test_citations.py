@@ -594,6 +594,14 @@ class TestBareMarkers:
     def test_a_line_break_before_a_marker_is_kept(self) -> None:
         assert citations.strip_bare("A claim.\n[1] Next line.") == "A claim.\n Next line."
 
+    def test_a_number_written_as_a_link_goes_with_its_address(self) -> None:
+        said = "It grew [[2]](https://example.org/a_(b)), as [the study [3]](https://e.org) says."
+        assert citations.strip_bare(said) == "It grew, as [the study](https://e.org) says."
+
+        quoted = 'It says "a fabricated span" [1](https://example.org/a), then stops.'
+        assert citations.strip_all(quoted) == 'It says "a fabricated span", then stops.'
+        assert "(Smith)" in citations.strip_all('"A fabricated span" [1](Smith), then stops.')
+
     def test_strip_all_removes_bare_markers_too(self) -> None:
         """Its contract is every marker; a bare one surviving it would be a number the
         student sees on an answer released uncited."""

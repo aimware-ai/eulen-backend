@@ -272,6 +272,9 @@ def test_ordinary_public_urls_are_admitted(url: str) -> None:
         ("βόλος.com", "xn--nxasmm1c.com"),
         ("تعليم24.com", "xn--24-ktd4dvcg8a.com"),
         ("جامعة1.الاردن", "xn--1-ymcgk0e9c.xn--mgbayh7gpa"),
+        ("جـامعة.com", "xn--mgbeh7c7a5a.com"),
+        ("I❤.ws", "xn--i-7iq.ws"),
+        ("r3---x.пример。рф", "r3---x.xn--e1afmkfd.xn--p1ai"),
     ],
 )
 def test_an_idna_name_is_compared_in_its_encoded_form(name: str, encoded: str) -> None:
@@ -284,7 +287,10 @@ def test_an_idna_name_is_compared_in_its_encoded_form(name: str, encoded: str) -
     assert pinned.host == encoded
 
 
-@pytest.mark.parametrize("host", ["ⓛⓞⓒⓐⓛⓗⓞⓢⓣ", "local\u00adhost", "①②⑦.⓪.⓪.①", "printer.ⓛⓞⓒⓐⓛ"])
+@pytest.mark.parametrize(
+    "host",
+    ["ⓛⓞⓒⓐⓛⓗⓞⓢⓣ", "local\u00adhost", "①②⑦.⓪.⓪.①", "printer.ⓛⓞⓒⓐⓛ", "example.com\uff0f℀.ws"],
+)
 def test_no_spelling_of_an_internal_name_is_admitted(host: str) -> None:
     with pytest.raises(SSRFRejectedError):
         resolve_and_pin(f"http://{host}/", resolver=public_resolver)

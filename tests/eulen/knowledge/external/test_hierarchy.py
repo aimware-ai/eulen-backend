@@ -25,7 +25,7 @@ import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 
 import pytest
@@ -965,6 +965,41 @@ async def test_the_rung_writes_credibility_in_key_order(
     assert written == [f"doi:{earlier}", f"doi:{later}"]
 
 
+async def test_two_turns_naming_shared_papers_differently_take_turns(database: Database) -> None:
+    """One turn has two papers by their DOIs and the other by their PMIDs, which sort the other
+    way. Each held the row the other wanted next, and Postgres ended one of them."""
+    store, now = CredibilityStore(), datetime.now(UTC)
+    first_doi, last_doi = "10.1/alpha.2024", "10.9/zeta.2024"
+    async with database.session() as setup:
+        for doi, pmid in ((first_doi, "2"), (last_doi, "1")):
+            signals = CredibilitySignals(doi=doi, external_ids={"pmid": pmid})
+            await store.upsert(setup, signals, now=now)
+    named_by_pmid = StubProvider(
+        "pubmed",
+        candidates=tuple(
+            replace(
+                candidate(doi, title, SOUND_TEXT),
+                canonical_id=f"pmid:{pmid}",
+                signals=CredibilitySignals(external_ids={"pmid": pmid}),
+            )
+            for doi, title, pmid in ((last_doi, "One", "1"), (first_doi, "Another", "2"))
+        ),
+    )
+
+    async with database.session() as first:
+        await store.upsert(first, CredibilitySignals(doi=first_doi, citation_count=1), now=now)
+        racing = asyncio.create_task(academic(named_by_pmid, database=database).search(request()))
+        await until_waiting_on_a_lock(database)
+        await store.upsert(first, CredibilitySignals(doi=last_doi, citation_count=1), now=now)
+    outcome = await racing
+
+    assert outcome.state is CapabilityState.OK
+    assert {passage.document_id for passage in outcome.passages} == {
+        document_identity(f"doi:{first_doi}"),
+        document_identity(f"doi:{last_doi}"),
+    }
+
+
 # --------------------------------------------- §33.1 item 6: a second candidate-based rung ---
 
 
@@ -988,22 +1023,29 @@ def paper_rung(firecrawl: StubFirecrawl, *, database: object) -> PaperPassageSou
     )
 
 
-async def test_one_doi_found_by_both_real_rungs_is_cited_once(
-    session: AsyncSession, database: object
+@pytest.mark.parametrize("by_doi", [True, False])
+async def test_one_paper_found_by_both_real_rungs_is_cited_once(
+    session: AsyncSession, database: object, by_doi: bool
 ) -> None:
     """**§33.1 item 6.** Firecrawl's paper index and the academic stack are independent
     sources that can each discover the same published paper in one turn. Rung 4 is only
     ever consulted because rung 3 did not already fill `top_k` — exactly the situation
     where rung 3's own result was thin enough to plausibly have missed what rung 4 also
     found — so this is not a contrived overlap, and the descent must not show a student one
-    paper under two citation numbers.
+    paper under two citation numbers. The index knows some papers by their PMID alone.
     """
-    shared_doi = "10.1016/j.shared-finding.2024.03"
+    shared_doi, pmid = "10.1016/j.shared-finding.2024.03", {"pmid": "38000001"}
     registry = SourceRegistry()
     registry.register(
         academic(
             StubProvider(
-                "arxiv", candidates=(candidate(shared_doi, "A shared finding", SOUND_TEXT),)
+                "arxiv",
+                candidates=(
+                    replace(
+                        candidate(shared_doi, "A shared finding", SOUND_TEXT),
+                        signals=CredibilitySignals(doi=shared_doi, external_ids=pmid, year=2024),
+                    ),
+                ),
             ),
             database=database,
         )
@@ -1016,7 +1058,8 @@ async def test_one_doi_found_by_both_real_rungs_is_cited_once(
                         "p1",
                         title="A shared finding",
                         abstract=SOUND_TEXT,
-                        doi=shared_doi,
+                        doi=shared_doi if by_doi else "",
+                        external_ids=pmid,
                     ),
                 )
             ),

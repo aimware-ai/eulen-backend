@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
@@ -362,9 +363,32 @@ async def test_two_turns_meeting_one_new_paper_keep_both_providers_signals(
     assert "doi:10.1/after" in after
 
 
+async def test_a_turn_writes_in_the_order_of_the_dois_its_papers_are_filed_under() -> None:
+    """A PMID finds the row of its paper's DOI, so the PMIDs' own order is not the rows'."""
+    written: list[str | None] = []
+
+    class Filed(CredibilityStore):
+        async def load(self, session: AsyncSession, keys: Sequence[str]) -> dict[str, SourceRecord]:
+            return {"pmid:1": record(doi="10.9/z"), "pmid:2": record(doi="10.1/a")}
+
+        async def upsert(
+            self, session: AsyncSession, signals: CredibilitySignals, *, now: datetime
+        ) -> None:
+            written.append(signals.key)
+
+    reported = [
+        CredibilitySignals(external_ids={"pmid": "1"}),
+        CredibilitySignals(doi="10.5/new"),
+        CredibilitySignals(external_ids={"pmid": "2"}),
+    ]
+    await Filed().record(AsyncMock(spec=AsyncSession), reported, now=NOW)
+
+    assert written == ["pmid:2", "doi:10.5/new", "pmid:1"]
+
+
 async def test_the_retraction_sweep_writes_in_doi_order() -> None:
-    """The order `_rank` writes in too, so the sweep and a turn cannot deadlock on shared
-    rows by taking their locks in opposite orders. Each DOI once, and what is not a DOI not."""
+    """The order a turn writes in too, so the sweep and a turn cannot deadlock on shared rows
+    by taking their locks in opposite orders. Each DOI once, and what is not a DOI not."""
     session = AsyncMock(spec=AsyncSession)
 
     marked = await CredibilityStore().set_retracted(
@@ -398,22 +422,24 @@ async def test_marking_a_known_paper_retracted_keeps_what_else_is_known_of_it(
     assert "doi:10.1/unseen" in found
 
 
-async def test_a_retracted_record_answers_for_an_identifier_it_shares(
-    session: AsyncSession,
+@pytest.mark.parametrize("retracted", [True, False])
+async def test_the_record_that_knows_more_answers_for_an_identifier_two_share(
+    session: AsyncSession, retracted: bool
 ) -> None:
-    """One provider named the paper by its PMID alone, and the next by its DOI and said it is
-    retracted: two rows hold the PMID, and only one of them knows."""
+    """One provider named the paper by its PMID alone, and the next by its DOI: two rows hold the
+    PMID, and only one of them knows whether it is retracted."""
     store = CredibilityStore()
     await store.upsert(session, CredibilitySignals(external_ids={"pmid": "31"}), now=NOW)
     await store.upsert(
         session,
-        CredibilitySignals(doi="10.1/a", external_ids={"pmid": "31"}, retracted=True),
+        CredibilitySignals(doi="10.1/a", external_ids={"pmid": "31"}, retracted=retracted),
         now=NOW,
     )
 
-    found = await store.load(session, ["pmid:31"])
+    found = (await store.load(session, ["pmid:31"]))["pmid:31"]
 
-    assert excluded(found["pmid:31"])
+    assert found.doi == "10.1/a"
+    assert excluded(found) is retracted
 
 
 async def test_a_flagged_paper_learns_its_other_identifiers_and_keeps_its_date(

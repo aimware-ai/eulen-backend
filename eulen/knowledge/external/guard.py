@@ -331,20 +331,23 @@ def _normalise_host(raw: str) -> str:
 
     IDNA-encoded, so an internationalised name is compared in its `xn--` form rather than in
     whatever visually-confusable Unicode it arrived as — homograph names are a real way to
-    make a blocked suffix look like an allowed one. Encoded as a browser does (IDNA 2008, UTS 46):
-    the standard library's 2003 rules turn `straße.de` into another site's name. A trailing dot is
-    stripped: `example.com.` is the same name fully qualified, and leaving it would make the
-    suffix table miss.
+    make a blocked suffix look like an allowed one. Encoded as a browser does, by UTS 46's mapping
+    and nothing stricter: the standard library's 2003 rules turn `straße.de` into another site's
+    name, and those of 2008 refuse `i❤.ws`. A trailing dot is stripped: `example.com.` is the same
+    name fully qualified, and leaving it would make the suffix table miss.
     """
     host = raw.strip().rstrip(".")
     if not host:
         raise ValueError("empty host")
     try:
-        return idna.encode(host, uts46=True).decode("ascii")
+        mapped = idna.uts46_remap(host, std3_rules=False)
     except UnicodeError:
-        # Not an encodable name. It may still be an IP literal, which IDNA has no opinion
-        # about, so the caller decides — but anything else has already failed to be a name.
+        # Not a name, and the caller's checks refuse it as one.
         return host.casefold()
+    return ".".join(
+        label if label.isascii() else f"xn--{label.encode('punycode').decode('ascii')}"
+        for label in mapped.split(".")
+    )
 
 
 def _as_ip(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:

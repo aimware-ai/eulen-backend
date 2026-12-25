@@ -36,6 +36,7 @@ from rispy.parser import RisParser
 
 from eulen.workspace.reference_manager.entries import (
     NAME_SEPARATOR,
+    SUFFIX,
     UNTITLED,
     Author,
     ImportedEntry,
@@ -149,17 +150,19 @@ def _ris_pages(record: dict[str, object]) -> str | None:
 
 _BODY: Final = re.compile(
     r"(?!\A[^\s,،]+\s*[,،])"
-    r"\b(?:agency|association|cent(?:er|re)|collaboration|commission|committee|consortium|"
-    r"corporation|council|foundation|group|inc|institut(?:e|ion)|international|nations|"
-    r"organi[sz]ation|society|team|union|university|world|for|of|"
+    r"\b(?:academy|agency|association|authority|cent(?:er|ral|re)|clinic|collaboration|college|"
+    r"commission|committee|company|consortium|corporation|council|department|federal|federation|"
+    r"foundation|government|group|inc|institut(?:e|ion)|international|laborator(?:y|ies)|library|"
+    r"ministry|museum|national|nations|office|organi[sz]ation|publishing|rights|school|services|"
+    r"society|team|union|university|world|for|of|"
     r"(?:ال)?(?:منظمة|جمعية|مؤسسة|معهد|جامعة|مجلس|لجنة|وزارة|دائرة|هيئة|مركز|شركة|بنك|اتحاد))\b",
     re.IGNORECASE,
 )
-"""A word of an organisation's name, never of a person's, unless it is the whole family name:
-`Union, Ann`.
+"""A word that marks an organisation's name, unless it is the whole family name: `Union, Ann`.
 
 A file seldom marks an organisation as one: Google Scholar writes `World Health Organization` as
-it would a person, who would be cited as `Organization, W. H.`"""
+it would a person, who would be cited as `Organization, W. H.` The few people called by such a
+word are kept as the file writes them (`Jason Rights`)."""
 
 
 def _written_names(names: Iterable[str]) -> tuple[Author, ...]:
@@ -375,12 +378,14 @@ def bibtex_name(written: str) -> Author:
     `King, Jr., Martin Luther`, with its family name and its given names apart.
 
     An organisation is kept whole, and so is a name of one word, as a braced name is. So is one
+    that ends in a suffix (`Martin Luther King Jr.`), which BibTeX would take for a name, and one
     with neither a comma nor a capital letter: BibTeX tells the parts of a name by their case,
     which Arabic does not have.
     """
-    name = written.replace("\N{ARABIC COMMA}", ",")
+    name = written.replace("\N{ARABIC COMMA}", ",").strip()
     parts: dict[str, list[str]] = {}
-    if not _BODY.search(name) and ("," in name or any(letter.isupper() for letter in name)):
+    whole = _BODY.search(name) or SUFFIX.search(name)
+    if not whole and ("," in name or any(letter.isupper() for letter in name)):
         # It raises for a name with too many commas, or one that ends in a backslash.
         with suppress(InvalidName, StopIteration):
             parts = splitname(name)

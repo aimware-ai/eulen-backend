@@ -1028,8 +1028,9 @@ def usage_from(usage: CompletionUsage | None, *, model_served: str | None = None
     OpenAI-shaped field.
 
     The reasoning breakdown is read the same defensive way: the details objects are optional on
-    this route, and both are absent on some real responses. `model_served` is the response's own
-    `model`, carried so the call is priced by what ran.
+    this route, and both are absent on some real responses. A token count is not: one that is no
+    number raises, as any part missing from an answer does (`_FAILURES`). `model_served` is the
+    response's own `model`, carried so the call is priced by what ran.
     """
     if usage is None:
         return None
@@ -1044,7 +1045,7 @@ def usage_from(usage: CompletionUsage | None, *, model_served: str | None = None
     return Usage(
         input_tokens=max(usage.prompt_tokens - cached, 0),
         cached_input_tokens=cached,
-        output_tokens=usage.completion_tokens,
+        output_tokens=max(usage.completion_tokens, 0),
         reasoning_tokens=reasoning,
         model_served=model_served or None,
     )
@@ -1124,6 +1125,10 @@ def _retry_delay(attempt: int, error: BaseException) -> float:
     return float(min(_RETRY_BASE_SECONDS * 2**attempt, _RETRY_CEILING_SECONDS) * jitter)
 
 
+_FAILURES: Final = (openai.OpenAIError, httpx.HTTPError, ValueError, TypeError, AttributeError)
+"""What making a call raises, and reading its answer (`translate`)."""
+
+
 def translate(
     error: Exception,
     *,
@@ -1153,10 +1158,10 @@ def translate(
     provider failure — a shape the measured corpus caught (`RemoteProtocolError` ending a
     streamed turn) rather than one reasoned about.
 
-    So are plain Python errors, because the SDK does not wrap its own reading of a `200`: a body
-    that is not JSON, or an embedding answer with no vector in it, fails inside it. The provider
-    did answer, so the call may have been billed. A text with no UTF-8 form fails earlier, while
-    the request is being written, so that one was never sent.
+    So are plain Python errors, because the SDK does not check a `200`: a body that is not JSON
+    fails inside it, and one with a part missing where that part is read. The provider did answer,
+    so the call may have been billed. A text with no UTF-8 form fails earlier, while the request is
+    being written, so that one was never sent.
 
     **`prompt_tokens` and `window_tokens` are optional because they are the caller's facts,
     not the failure's.** The client passes what it measured the request to cost and the window
@@ -1223,7 +1228,7 @@ def translate(
             "The request holds text with no UTF-8 form, so it was not sent.",
             refusal=ProviderRefusal.INVALID_REQUEST,
         )
-    if isinstance(error, ValueError | AttributeError):
+    if isinstance(error, ValueError | TypeError | AttributeError):
         return WireContractViolationError("The provider's answer could not be read.")
     return ProviderServerError("The provider call failed.")
 
@@ -1550,17 +1555,21 @@ class InferenceClient:
                         stream=False, timeout=self.transport_timeout, **body
                     )
                 )
+            return self._completion(response)
         except TimeoutError as expired:
             raise ProviderTimeoutError(
                 "The provider did not answer within the request timeout."
             ) from expired
-        except (openai.OpenAIError, httpx.HTTPError, ValueError) as error:
+        except _FAILURES as error:
             raise translate(
                 error,
                 prompt_tokens=_prompt_tokens(error, body),
                 window_tokens=self._context_window,
             ) from error
 
+    @staticmethod
+    def _completion(response: object) -> Completion:
+        """A whole answer as Eulen reads it, or the failure it is."""
         if not isinstance(response, ChatCompletion):
             # The SDK hands back a `200` that is not JSON as its bare text.
             raise WireContractViolationError("The provider's answer was not a completion.")
@@ -1623,7 +1632,7 @@ class InferenceClient:
         content: list[str] = []
         reasoning: list[str] = []
         accumulated: dict[int, _ToolCallAccumulator] = {}
-        usage: Usage | None = None
+        reported: CompletionUsage | None = None
         finish_reason: str | None = None
         provider_request_id: str | None = None
         served: str | None = None
@@ -1662,22 +1671,29 @@ class InferenceClient:
                     # connection closing; treating that wait as a failure would throw away
                     # the exact counts and the answer that are already in hand. Only a
                     # deadline that lands before the report is the unknown §20.5 bounds.
-                    if usage is not None:
+                    if reported is not None:
                         break
                     raise ProviderTimeoutError(
                         "The provider did not finish streaming within the configured deadline."
                     ) from expired
 
                 provider_request_id = provider_request_id or chunk.id
-                served = served or chunk.model or None
-                chunk_usage = usage_from(chunk.usage, model_served=chunk.model or served)
-                if chunk_usage is not None:
-                    usage = chunk_usage
+                served = chunk.model or served
+                reported = chunk.usage or reported
                 for event in self._consume(chunk, content, reasoning, accumulated):
                     yield event
                 if chunk.choices and chunk.choices[0].finish_reason is not None:
                     finish_reason = chunk.choices[0].finish_reason
-        except (openai.OpenAIError, httpx.HTTPError, ValueError) as error:
+
+            usage = usage_from(reported, model_served=served)
+            message = Message.assistant_from_provider(
+                "".join(content),
+                reasoning_content="".join(reasoning) if reasoning else None,
+                tool_calls=tuple(
+                    accumulated[index].as_tool_call() for index in sorted(accumulated)
+                ),
+            )
+        except _FAILURES as error:
             raise translate(
                 error,
                 prompt_tokens=_prompt_tokens(error, body),
@@ -1705,11 +1721,6 @@ class InferenceClient:
 
         # The rule, operationally: nothing downstream learns the call is finished before
         # the token counts are in hand.
-        message = Message.assistant_from_provider(
-            "".join(content),
-            reasoning_content="".join(reasoning) if reasoning else None,
-            tool_calls=tuple(accumulated[index].as_tool_call() for index in sorted(accumulated)),
-        )
         failure = _unusable(
             message, usage, provider_request_id=provider_request_id, finish_reason=finish_reason
         )
@@ -1804,29 +1815,29 @@ class InferenceClient:
             response = await self.attempts(
                 lambda: self.sdk.embeddings.create(model=model, input=list(texts), **options)
             )
-        except (openai.OpenAIError, httpx.HTTPError, ValueError, AttributeError) as error:
+            if response.usage is None:
+                raise _after(
+                    WireContractViolationError(
+                        "The provider returned no usage block for an embedding, so it cannot be "
+                        "charged (§18.9)."
+                    ),
+                    retried,
+                )
+            return Embedding(
+                vectors=tuple(item.embedding for item in response.data),
+                usage=Usage(
+                    input_tokens=max(response.usage.prompt_tokens, 0),
+                    cached_input_tokens=0,
+                    output_tokens=0,
+                    model_served=response.model or None,
+                ),
+                model_requested=model,
+                retried_attempts=retried,
+            )
+        except _FAILURES as error:
             raise _after(translate(error), retried) from error
         finally:
             attempt_failed.reset(token)
-        if response.usage is None:
-            raise _after(
-                WireContractViolationError(
-                    "The provider returned no usage block for an embedding, so it cannot be "
-                    "charged (§18.9)."
-                ),
-                retried,
-            )
-        return Embedding(
-            vectors=tuple(item.embedding for item in response.data),
-            usage=Usage(
-                input_tokens=response.usage.prompt_tokens,
-                cached_input_tokens=0,
-                output_tokens=0,
-                model_served=response.model or None,
-            ),
-            model_requested=model,
-            retried_attempts=retried,
-        )
 
     async def probe(self) -> None:
         """Readiness's provider probe (§25.5, §18.9).

@@ -59,8 +59,8 @@ MEMORY_BYTES: Final = 4 * 1024**3
 30,000 pixels square takes 1.4."""
 
 BOOK_MEMORY: Final = 10
-"""How many times its own size a PDF is given besides. `pypdf` takes nine to clean a scan (76 MB,
-measured 2026-12-24), and a book of the library's may be hundreds of megabytes of them."""
+"""How many times its own size a PDF is given besides. `pypdf` takes nine to clean a scan (Linux,
+72 and 286 MB, measured 2026-12-25), and a book of the library's may be hundreds of megabytes."""
 
 _PROCESSES: Final = threading.BoundedSemaphore(4)
 """How many run at once for one Eulen process: each takes a core and a few hundred megabytes. One
@@ -74,7 +74,7 @@ is there for the book library: an upload's job gives up within the hour."""
 DOCLING_MEMORY_BYTES: Final = 2 * MEMORY_BYTES
 """The same, for Docling with its models. They reserve 3 GB before the first file and 4.4 after one
 of thirty pages, or of 24 scanned at 600 dots to the inch, on four cores as on sixty-four (Linux,
-measured 2026-12-24). A file takes five times its size besides: there is room for 600 MB."""
+measured 2026-12-24). A book of 191 MB took 5.2, so there is room for one of 500."""
 
 _GIVEN_UP: Final[ContextVar[threading.Event | None]] = ContextVar("given_up", default=None)
 

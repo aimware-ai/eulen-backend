@@ -814,44 +814,41 @@ def _cited(book: Handbook, key: str) -> str:
 _ORDINARY: Final = frozenset({"just", "wise"})
 """Abbreviations that are also English words, which name a university only in capitals."""
 
-_SHARED: Final = _ORDINARY | {"ahu", "aum", "bau", "htu", "hu", "iu", "mutah", "philadelphia"}
-"""Those that coursework uses for something else, such as a unit, a battle or a chromosome. Each
-names its university only in a message that is about one without it (`_on_campus`)."""
-
 _THE_WORD: Final = re.compile(
-    r"\b(?:i|we|you|he|she|it|they) (?:just|wise)\b"
-    r"|\b(?:just|wise) (?:an?|the|to|one|tell|give|want|need|asking|wondering|checking)\b",
+    r"\b(?:i|we|you|he|she|it|they)(?:['’]\w+)? (?:just|wise)\b"
+    r"|(?<!\bis )\b(?:just|wise) (?:an?|the|one|tell me|give me|want to|need to|asking|wondering"
+    r"|checking)\b",
     re.IGNORECASE,
 )
-"""The two as words, in capitals for weight: "I JUST want to know"."""
+"""The two as words, in capitals for weight: "I JUST want to know", "in JUST one week"."""
+
+_ANOTHER_FIELD: Final = _words(
+    r"vitamins?|insulin|heparin|vaccines?|dos(?:e|es|ing|age)|mc?g|ct|bones?|tissues?|liver|kidney"
+    r"|hvac|coils?|air|airflow|ntu|absorption|emissions?|climate|carbon|mitigation|scenarios?"
+    r"|hedge|assets?|battle|marriage|chromosome",
+    r"فيتامين|انسولين|جرعه|حقنه|كبد|عظم|مناخ|انبعاثات|امتصاص",
+)
+"""Words of the fields where an abbreviation is something else: a unit (IU, HU, HTU), a machine
+(AHU), a forecast (BAU), money under management (AUM), a battle (Mutah)."""
 
 
-def _on_campus(message: str, previous: str | None) -> bool:
-    """Whether a message is about a university for what it says beside any name: it asks about
-    one, or holds a campus word and none of coursework's. Exams are spoken of in both."""
-    if asked(message, previous) is not None:
-        return True
-    text = _asking(message)
-    return _COURSEWORK.search(text) is None and bool(_subjects(text, cued=True) - {Topic.EXAMS})
-
-
-def names_it(message: str, known_by: Iterable[str], previous: str | None = None) -> bool:
+def names_it(message: str, known_by: Iterable[str]) -> bool:
     """Whether `message` names the university known by `known_by`.
 
     A full name in any spelling `normalise` folds; an abbreviation in capitals, or in small
-    letters where it is three or more and not a word of its own. `previous` is the message before
-    it, which a short one may only continue ("and BAU?").
+    letters where it is three or more and not a word of its own. Beside a word of another field
+    an abbreviation names one only where the message asks about a university without it.
     """
     text = f" {_folded(message)} "
     for name in known_by:
         if name.isascii() and " " not in name:
-            small, written = name.casefold(), re.escape(name.upper())
-            if len(name) >= 3 and small not in _ORDINARY:
-                written = f"(?i:{written})"
-            said = _THE_WORD.sub(" ", message) if small in _ORDINARY else message
-            if re.search(rf"\b{written}\b", said) and (
-                small not in _SHARED or _on_campus(message, previous)
-            ):
+            ordinary = name.casefold() in _ORDINARY
+            small = len(name) >= 3 and not ordinary
+            said = _THE_WORD.sub(" ", message) if ordinary else message
+            if (
+                re.search(rf"\b{re.escape(name.upper())}\b", said)
+                or (small and f" {name.casefold()} " in text)
+            ) and (_ANOTHER_FIELD.search(_asking(message)) is None or asked(message) is not None):
                 return True
         elif re.search(rf" [وفبلك]?{re.escape(_folded(name))} ", text):
             return True

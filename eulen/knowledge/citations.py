@@ -234,11 +234,16 @@ _MARKER: Final = (
 _SIDE_BY_SIDE: Final = (
     rf"{_MARKER}(?:{_GAP}(?:(?:{_COMMA}|{_DASH}|to|through){_GAP})?(?:(?:and|و){_GAP})?{_MARKER})*"
 )
-_MARKERS: Final = rf"(?:\({_GAP}{_SIDE_BY_SIDE}{_GAP}\)|{_SIDE_BY_SIDE}(?!-?\w|\())"
-"""Passage numbers wherever they stand, side by side as one, with the parentheses round them where
-those hold nothing else: `[2]`, `[2, p. 14]`, `[1, ch. 3]`, `[2][3]`, `[1] و[2]`, `([1], [3])`. A
-number joined to the word after it, `[6]-gingerol`, and one that is the text of a link are the
-answer's own."""
+_ADDRESS: Final = r"\(https?:(?:[^\s()]|\([^\s()]*\))*\)"
+"""The address a number links to: `[1](https://example.org/a)`."""
+
+_MARKERS: Final = (
+    rf"(?:\({_GAP}{_SIDE_BY_SIDE}{_GAP}\)|\[{_SIDE_BY_SIDE}\]{_ADDRESS}|{_SIDE_BY_SIDE}(?!-?\w|\())"
+)
+"""Passage numbers wherever they stand, side by side as one, with the parentheses or the link round
+them where those hold nothing else: `[2]`, `[2, p. 14]`, `[1, ch. 3]`, `[2][3]`, `[1] و[2]`,
+`([1], [3])`, `[[2]](https://example.org/a)`. A number joined to the word after it, `[6]-gingerol`,
+and one that is itself the text of a link, `[2](https://example.org/a)`, are the answer's own."""
 
 _NUMBERS: Final = re.compile(rf"(?<!\b[a-z]){_MARKERS}", re.IGNORECASE)
 _NUMBERS_BESIDE_CODE: Final = re.compile(rf"(?<![a-z0-9_\])]){_MARKERS}", re.IGNORECASE)
@@ -538,8 +543,10 @@ def strip_all(answer: str, passages: Sequence[Passage] = ()) -> str:
     would be Eulen editing an answer rather than correcting a reference. `passages` is the
     material the answer was written from.
     """
-    quoted = (_marker(answer, citation) for citation in _cited(answer))
-    return _without(answer, [*quoted, *_numbers(answer, passages)])
+    quoted = [_marker(answer, citation) for citation in _cited(answer)]
+    linked = re.compile(_ADDRESS)
+    addresses = (match.span() for _, end in quoted if (match := linked.match(answer, end)))
+    return _without(answer, [*quoted, *addresses, *_numbers(answer, passages)])
 
 
 REFERENCE_LABEL: Final = re.compile(

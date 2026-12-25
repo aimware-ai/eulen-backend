@@ -206,14 +206,16 @@ class Author:
         One source gives an author in two parts and another whole, as `Kuhn, Thomas S.` or
         `Thomas S. Kuhn`. Before the first comma (the Arabic one too), or else the last word, is
         the family name in each — which also holds for an Arabic name, so no list of particles or
-        honorifics is needed and none favours a script.
+        honorifics is needed and none favours a script. A suffix is no part of it: one source
+        writes `King Jr.` and another `King`.
         """
+        written = SUFFIX.sub("", self.family or self.literal)
         if self.family:
-            name = self.family
-        elif NAME_SEPARATOR.search(self.literal):
-            name = NAME_SEPARATOR.split(self.literal, maxsplit=1)[0]
+            name = written
+        elif NAME_SEPARATOR.search(written):
+            name = NAME_SEPARATOR.split(written, maxsplit=1)[0]
         else:
-            words = self.literal.split()
+            words = written.split()
             name = words[-1] if words else ""
         return normalise_title(name)
 
@@ -286,6 +288,9 @@ def stated(value: object) -> str | None:
 NAME_SEPARATOR: Final = re.compile(r"[,\N{ARABIC COMMA}]")
 """What ends a family name in a name written family-first: the comma, and the Arabic comma."""
 
+SUFFIX: Final = re.compile(r"[, ] ?(?:[JS]r\.?|I{2,3}|IV)\Z")
+"""`Jr.` or `III` at the end of a name. `JR` is not one: it is how a file writes two initials."""
+
 _PUNCTUATION_PATTERN = re.compile(r"[^\w\s]", re.UNICODE)
 _WHITESPACE_PATTERN = re.compile(r"\s+")
 
@@ -321,6 +326,7 @@ def normalise_doi(doi: str | None) -> str | None:
 
 __all__ = [
     "NAME_SEPARATOR",
+    "SUFFIX",
     "UNTITLED",
     "Author",
     "ImportedEntry",

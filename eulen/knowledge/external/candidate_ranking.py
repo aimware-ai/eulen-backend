@@ -157,20 +157,19 @@ async def rank(
         # What each provider reported is catalogued first, a retracted paper included, so that
         # one question to the store answers for all of it: what an earlier turn or the scheduled
         # sweep recorded, and what any provider said just now.
-        #
-        # In key order, not result order: two turns sharing papers then lock the shared rows
-        # in the same sequence, so one waits for the other instead of both waiting on each
-        # other. Nothing reads the order back — `records` is loaded by key.
-        reported = [candidate.signals for candidate in labelled if candidate.signals is not None]
-        for signals in sorted(reported, key=lambda signals: signals.key or ""):
-            await store.upsert(session, signals, now=now)
-        records = await store.load(session, [key for signals in reported for key in signals.keys])
+        records = await store.record(
+            session,
+            [candidate.signals for candidate in labelled if candidate.signals is not None],
+            now=now,
+        )
 
         # §32.40: exclusion, not down-ranking, and *before* ranking. A retracted paper must
         # not be able to reach a student at all, so it is removed from the candidate set
         # rather than penalised inside it. The store is asked by every identifier the paper
         # carries, because the flag may have been filed by a provider that names it another way.
-        admissible = [candidate for candidate in labelled if not _retracted(candidate, records)]
+        admissible = _each_once(
+            [candidate for candidate in labelled if not _retracted(candidate, records)], records
+        )
         if not admissible:
             return ()
 
@@ -288,6 +287,26 @@ def _retracted(candidate: ExternalCandidate, records: Mapping[str, SourceRecord]
     return signals is not None and (
         signals.retracted or any(excluded(records.get(key)) for key in signals.keys)
     )
+
+
+def _each_once(
+    candidates: Sequence[ExternalCandidate], records: Mapping[str, SourceRecord]
+) -> list[ExternalCandidate]:
+    """`candidates`, each paper once, and under its DOI where a record of it holds one.
+
+    The paper index knows some papers by their PMID alone. Filed under that, one that another
+    provider names by its DOI would be two sources in one answer, and a preprint, which its DOI
+    tells, would not be called one. A passage read from inside a paper keeps its own identity.
+    """
+    found: dict[str, ExternalCandidate] = {}
+    for candidate in candidates:
+        record = records.get(candidate.work)
+        if record is not None and record.doi and candidate.signals is not None:
+            named = replace(candidate, signals=replace(candidate.signals, doi=record.doi))
+            whole = candidate.canonical_id == candidate.work
+            candidate = replace(named, canonical_id=named.work) if whole else named
+        found.setdefault(candidate.canonical_id, candidate)
+    return list(found.values())
 
 
 def _relevance(passage: Passage) -> float:

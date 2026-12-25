@@ -76,6 +76,7 @@ from eulen.knowledge.ingestion.parsers import DocumentParseError, PageImage
 from eulen.knowledge.ingestion.pipeline import (
     BillingBound,
     Extraction,
+    ExtractionInterruptedError,
     Pipeline,
     RouteUnavailableError,
 )
@@ -422,6 +423,8 @@ class UploadIngestor:
             reading.add_done_callback(_ended)
             await asyncio.wait((reading,), timeout=CANCELLED_READ_SECONDS)
             raise
+        except ExtractionInterruptedError:
+            raise  # The next attempt reads on from the pages this one kept.
         except (UnrecognisedUploadError, SanitisationError, DocumentParseError) as failure:
             return await self._refuse(subject, failure)
         stages["extract"] = time.monotonic() - stage

@@ -916,9 +916,7 @@ def test_pages_docling_fails_on_are_reported_not_dropped(
     """
     from docling.datamodel.base_models import InputFormat
 
-    converter = parser._converter_for_process()
-    converter.initialize_pipeline(InputFormat.PDF)
-    pipeline: Any = next(iter(converter.initialized_pipelines.values()))
+    pipeline: Any = parser._converter_for_process()._get_pipeline(InputFormat.PDF)
     layout = pipeline.layout_model
     original = type(layout).__call__
 

@@ -23,7 +23,7 @@ import asyncio
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -44,6 +44,7 @@ from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.models import SourceRecord
 from eulen.knowledge.external.pacing import POLICIES, PacingDecision, ProviderPolicy
 from eulen.knowledge.external.papers import ABSTRACT_DISCLOSURE, MAX_PAPERS_READ, PaperPassageSource
+from eulen.knowledge.external.preprints import is_preprint
 from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import NoReranker
@@ -553,6 +554,28 @@ async def test_a_slow_registrant_costs_a_label_and_never_the_papers(
         ABSTRACT: True,
         PASSAGE_TEXT: True,
     }
+
+
+def test_a_paper_is_known_by_its_doi_where_a_record_holds_one() -> None:
+    """Found by its PMID first, it is still one source, and still labelled as the preprint its DOI
+    says it is (§22.4), and so is a passage read from inside it."""
+    doi, by_pmid = "10.1101/2024.03.01.583001", CredibilitySignals(external_ids={"pmid": "31"})
+    paper = ExternalCandidate(
+        canonical_id="pmid:31",
+        title="A paper",
+        text=ABSTRACT,
+        language="en",
+        kind=DocumentKind.PAPER,
+        signals=by_pmid,
+    )
+    named = replace(paper, canonical_id=f"doi:{doi}", signals=CredibilitySignals(doi=doi))
+    inside = replace(paper, canonical_id="firecrawl:p1#1")
+    row = SourceRecord(doi=doi)
+
+    once = candidate_ranking._each_once([paper, named, inside], {"pmid:31": row, f"doi:{doi}": row})
+
+    assert [found.canonical_id for found in once] == [f"doi:{doi}", "firecrawl:p1#1"]
+    assert all(is_preprint(found.work) for found in once)
 
 
 def test_a_non_finite_score_counts_as_no_relevance() -> None:

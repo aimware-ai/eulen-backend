@@ -568,7 +568,7 @@ async def campus_of(
     known = await catalogue.universities_known(
         session, arabic=user.preferred_language is Language.AR
     )
-    named = [one for one in known if campus.names_it(message, one.known_by, previous)]
+    named = [one for one in known if campus.names_it(message, one.known_by)]
     if not named and previous is not None and len(message) <= campus.FOLLOW_UP_CHARACTERS:
         named = [one for one in known if campus.names_it(previous, one.known_by)]
     ask = campus.asked(message, previous, named=bool(named))

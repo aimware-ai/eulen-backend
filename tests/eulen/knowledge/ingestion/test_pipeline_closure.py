@@ -39,6 +39,7 @@ from eulen.knowledge.ingestion.parsers import (
 )
 from eulen.knowledge.ingestion.pipeline import (
     ExtractionCancelledError,
+    ExtractionInterruptedError,
     Pipeline,
     RouteUnavailableError,
 )
@@ -290,6 +291,24 @@ def test_pages_being_drawn_are_let_go_of_and_the_ones_before_them_still_reported
 
     with pytest.raises(ExtractionCancelledError) as stopped:
         _pipeline(ocr, batch=2).extract(imageless_pdf(6), declared_mime=PDF, cancel=cancel)
+
+    assert (stopped.value.engine, stopped.value.billed_units) == ("counting", 2)
+
+
+def test_pages_billed_before_a_process_could_not_start_are_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ocr, draw = Ocr(), apart.render
+
+    def no_second(data: bytes, **asked: Any) -> tuple[PageImage, ...]:
+        if ocr.calls:
+            raise ReaderUnavailableError("a reader process could not be started")
+        return draw(data, **asked)
+
+    monkeypatch.setattr(apart, "render", no_second)
+
+    with pytest.raises(ExtractionInterruptedError) as stopped:
+        _pipeline(ocr, batch=2).extract(imageless_pdf(4), declared_mime=PDF)
 
     assert (stopped.value.engine, stopped.value.billed_units) == ("counting", 2)
 

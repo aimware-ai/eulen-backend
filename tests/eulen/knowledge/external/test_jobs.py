@@ -746,8 +746,8 @@ async def test_the_oldest_flags_are_asked_first_and_the_pass_moves_on(
 
 def test_only_every_voice_agreeing_withdraws_a_flag() -> None:
     """The rule, without a database: a source that is silent, or that still flags, keeps it."""
-    with_doi = FlaggedWork(id=uuid.uuid4(), key="doi:10.1/x", doi="10.1/x", openalex="W1")
-    without = FlaggedWork(id=uuid.uuid4(), key="openalex:W2", doi=None, openalex="W2")
+    with_doi = FlaggedWork(id=uuid.uuid4(), doi="10.1/x", openalex="W1")
+    without = FlaggedWork(id=uuid.uuid4(), doi=None, openalex="W2")
 
     assert sweep_jobs._withdrawn(with_doi, {"10.1/x": False}, {"doi:10.1/x": False})
     assert not sweep_jobs._withdrawn(with_doi, {"10.1/x": False}, {"doi:10.1/x": True})
