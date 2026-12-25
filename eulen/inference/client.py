@@ -52,7 +52,7 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Any, Final
 
-import httpx
+import httpx2
 import openai
 from openai import AsyncOpenAI, AsyncStream
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
@@ -1065,7 +1065,7 @@ def _reasoning_of(payload: Any) -> str | None:
     return value if isinstance(value, str) else None
 
 
-_NEVER_SENT: Final = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+_NEVER_SENT: Final = (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout)
 """The transport failures that happen before a request exists on the wire."""
 
 _RETRY_BASE_SECONDS: Final = 0.5
@@ -1125,7 +1125,10 @@ def _retry_delay(attempt: int, error: BaseException) -> float:
     return float(min(_RETRY_BASE_SECONDS * 2**attempt, _RETRY_CEILING_SECONDS) * jitter)
 
 
-_FAILURES: Final = (openai.OpenAIError, httpx.HTTPError, ValueError, TypeError, AttributeError)
+_LOST: Final = (openai.APIConnectionError, httpx2.HTTPError, OSError)
+"""How a connection's failure arrives: from the SDK, or from closing the stream, as it came."""
+
+_FAILURES: Final = (openai.OpenAIError, *_LOST, ValueError, TypeError, AttributeError)
 """What making a call raises, and reading its answer (`translate`)."""
 
 
@@ -1151,12 +1154,10 @@ def translate(
     the provider's own message for a bad key sometimes echoes part of it back, so what
     propagates from here names the entry point instead.
 
-    The `httpx` errors are here because the SDK's own wrappers do not cover the whole
-    call. It wraps a failure to *make* the request, but a connection that dies while the
-    response body is being read raises from the byte stream instead, and a caller that saw
-    that raw would be seeing a transport's vocabulary where §20.5 promises a retryable
-    provider failure — a shape the measured corpus caught (`RemoteProtocolError` ending a
-    streamed turn) rather than one reasoned about.
+    The transport's own errors are here because the SDK's wrappers do not cover the whole
+    call. It wraps a connection that fails while a request is made or its answer is read, but
+    not one that fails while the stream is closed (`_LOST`), and a caller that saw that raw
+    would be seeing a transport's vocabulary where §20.5 promises a retryable provider failure.
 
     So are plain Python errors, because the SDK does not check a `200`: a body that is not JSON
     fails inside it, and one with a part missing where that part is read. The provider did answer,
@@ -1172,10 +1173,12 @@ def translate(
     if isinstance(error, openai.APIConnectionError) and isinstance(error.__cause__, _NEVER_SENT):
         # Before the timeout, which the SDK also raises for a connection that took too long to open.
         return ProviderError("The provider endpoint could not be reached.")
-    if isinstance(error, openai.APITimeoutError):
+    if isinstance(error, (openai.APITimeoutError, httpx2.TimeoutException, TimeoutError)):
         return ProviderTimeoutError("The provider did not answer within the request timeout.")
-    if isinstance(error, openai.APIConnectionError):
-        return ProviderConnectionLostError("The connection ended before the provider answered.")
+    if isinstance(error, _LOST):
+        return ProviderConnectionLostError(
+            "The provider connection failed before the response was complete."
+        )
     if isinstance(error, openai.APIStatusError):
         status = error.status_code
         request_id = _request_id_of(error)
@@ -1216,12 +1219,6 @@ def translate(
         return ProviderServerError(f"The provider returned status {status}.")
     if isinstance(error, openai.APIError):
         return ProviderServerError("The provider call failed before it answered.")
-    if isinstance(error, httpx.TimeoutException):
-        return ProviderTimeoutError("The provider did not answer within the request timeout.")
-    if isinstance(error, httpx.HTTPError):
-        return ProviderConnectionLostError(
-            "The provider connection failed before the response was complete."
-        )
     if isinstance(error, UnicodeEncodeError):
         return ProviderRejectedRequestError(
             None,
@@ -1334,7 +1331,7 @@ class InferenceClient:
         attachment_byte_budget: int,
         max_output_tokens: Mapping[str, int],
         context_window_tokens: int,
-        http_client: httpx.AsyncClient | None = None,
+        http_client: httpx2.AsyncClient | None = None,
         levels: ReasoningLevels | None = None,
         data_policy: Mapping[str, str] | None = None,
     ) -> None:
@@ -1641,7 +1638,7 @@ class InferenceClient:
         chunks: AsyncStream[ChatCompletionChunk] | None = None
 
         try:
-            # §20.5's honest failure needs a bound the transport does not give it. `httpx`
+            # §20.5's honest failure needs a bound the transport does not give it. `httpx2`
             # reads the configured timeout as the gap *between* bytes, so a generation that
             # keeps emitting runs forever; one measured turn streamed for 26 minutes without
             # tripping anything. The deadline covers every read of the iteration, so a stream
@@ -1665,17 +1662,19 @@ class InferenceClient:
                         chunk = await chunks.__anext__()
                 except StopAsyncIteration:
                     break
-                except TimeoutError as expired:
+                except _LOST as ended:
                     # **A stream that has already reported its usage has finished.** The
                     # usage block is the last one the provider sends, so what is left is the
-                    # connection closing; treating that wait as a failure would throw away
-                    # the exact counts and the answer that are already in hand. Only a
-                    # deadline that lands before the report is the unknown §20.5 bounds.
+                    # connection closing; treating a slow or broken close as a failure would
+                    # throw away the exact counts and the answer that are already in hand.
+                    # Only an end that lands before the report is the unknown §20.5 bounds.
                     if reported is not None:
                         break
+                    if not isinstance(ended, TimeoutError):
+                        raise
                     raise ProviderTimeoutError(
                         "The provider did not finish streaming within the configured deadline."
-                    ) from expired
+                    ) from ended
 
                 provider_request_id = provider_request_id or chunk.id
                 served = chunk.model or served

@@ -20,7 +20,6 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-import httpx
 import httpx2
 import pytest
 from pydantic import BaseModel
@@ -182,7 +181,7 @@ async def test_a_completed_turn_settles_against_the_providers_own_usage(
         database,
         redis,
         metering,
-        lambda _: httpx.Response(
+        lambda _: httpx2.Response(
             200,
             json=completion_payload(prompt_tokens=1200, cached_tokens=200, completion_tokens=400),
         ),
@@ -216,7 +215,7 @@ async def test_every_call_of_one_turn_settles_as_one_metered_action(
         database,
         redis,
         metering,
-        lambda _: httpx.Response(
+        lambda _: httpx2.Response(
             200, json=completion_payload(prompt_tokens=100, completion_tokens=50)
         ),
     )
@@ -324,7 +323,7 @@ async def test_busy_answers_never_open_the_breaker(
 ) -> None:
     """A `429` is the provider's backpressure, on the streamed path as on every other."""
     admission = controller(redis, capacity=4, failure_threshold=2)
-    client = build_client(lambda _: httpx.Response(429, json={"detail": "Rate limited"}))
+    client = build_client(lambda _: httpx2.Response(429, json={"detail": "Rate limited"}))
     service = MeteredInference(
         database=database,
         metering=metering,
@@ -358,7 +357,7 @@ async def test_a_provider_failure_leaves_the_student_charged_for_nothing(
 ) -> None:
     """§18.5, §20.5, and one of §29.2's tests that are not optional."""
     service = metered(
-        database, redis, metering, lambda _: httpx.Response(503, json={"error": "down"})
+        database, redis, metering, lambda _: httpx2.Response(503, json={"error": "down"})
     )
     plan = subscription(student)
     reservation_id: uuid.UUID | None = None
@@ -379,11 +378,11 @@ async def test_a_provider_failure_leaves_the_student_charged_for_nothing(
 def _fails_then_answers(failures: int) -> Handler:
     remaining = [failures]
 
-    def answer(_: httpx.Request) -> httpx.Response:
+    def answer(_: httpx2.Request) -> httpx2.Response:
         if remaining[0] > 0:
             remaining[0] -= 1
-            return httpx.Response(503, json={"error": "down"})
-        return httpx.Response(
+            return httpx2.Response(503, json={"error": "down"})
+        return httpx2.Response(
             200, json=completion_payload(prompt_tokens=100, cached_tokens=0, completion_tokens=50)
         )
 
@@ -473,7 +472,7 @@ async def test_a_refusal_is_not_filed_because_nothing_ran(
         database,
         redis,
         metering,
-        lambda _: httpx.Response(400, json={"error": {"message": "invalid"}}),
+        lambda _: httpx2.Response(400, json={"error": {"message": "invalid"}}),
         monkeypatch,
     )
     reservation_id: uuid.UUID | None = None
@@ -726,7 +725,7 @@ async def test_a_released_turn_returns_its_credits_to_the_bucket(
 ) -> None:
     """The refund half: the balance a failed turn debited comes back."""
     service = metered(
-        database, redis, metering, lambda _: httpx.Response(503, json={"error": "down"})
+        database, redis, metering, lambda _: httpx2.Response(503, json={"error": "down"})
     )
     plan = subscription(student)
 
@@ -817,7 +816,7 @@ async def test_a_structured_call_is_attributed_to_the_turn_that_made_it(
         database,
         redis,
         metering,
-        lambda _: httpx.Response(
+        lambda _: httpx2.Response(
             200,
             json=completion_payload(
                 content='{"needs_grounding": true}', prompt_tokens=90, completion_tokens=10
@@ -847,10 +846,10 @@ async def test_a_discarded_attempt_is_platform_cost_and_never_the_students(
     """
     attempts: list[int] = []
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         attempts.append(1)
         if len(attempts) == 1:
-            return httpx.Response(
+            return httpx2.Response(
                 200,
                 json=completion_payload(
                     content='{"needs_grounding": "not a boolean"}',
@@ -858,7 +857,7 @@ async def test_a_discarded_attempt_is_platform_cost_and_never_the_students(
                     completion_tokens=50,
                 ),
             )
-        return httpx.Response(
+        return httpx2.Response(
             200,
             json=completion_payload(
                 content='{"needs_grounding": false}', prompt_tokens=80, completion_tokens=5
@@ -896,10 +895,10 @@ async def test_a_discarded_attempt_is_recorded_before_a_retry_that_fails(
 
     attempts: list[int] = []
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         attempts.append(1)
         if len(attempts) == 1:
-            return httpx.Response(
+            return httpx2.Response(
                 200,
                 json=completion_payload(
                     content='{"needs_grounding": "not a boolean"}',
@@ -907,7 +906,7 @@ async def test_a_discarded_attempt_is_recorded_before_a_retry_that_fails(
                     completion_tokens=50,
                 ),
             )
-        return httpx.Response(503, json={"error": "down"})
+        return httpx2.Response(503, json={"error": "down"})
 
     service = metered(database, redis, metering, respond)
     plan = subscription(student)
@@ -937,7 +936,7 @@ async def test_a_structured_call_that_fails_releases_the_turn(
     database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
 ) -> None:
     service = metered(
-        database, redis, metering, lambda _: httpx.Response(503, json={"error": "down"})
+        database, redis, metering, lambda _: httpx2.Response(503, json={"error": "down"})
     )
     plan = subscription(student)
     reservation_id: uuid.UUID | None = None
@@ -1018,7 +1017,7 @@ async def test_a_platform_call_reaches_the_stream_and_no_bucket(
             database=database,
             overage_purchasable=False,
         ),
-        lambda _: httpx.Response(
+        lambda _: httpx2.Response(
             200, json=completion_payload(prompt_tokens=11, completion_tokens=5)
         ),
     )
@@ -1044,7 +1043,7 @@ async def test_a_failed_platform_call_records_nothing_and_raises(
     """A recap that could not be phrased is silence, which is §17.3's own default — but the
     caller is told, so it does not store an empty one."""
     service = metered(
-        database, redis, metering, lambda _: httpx.Response(503, json={"error": "down"})
+        database, redis, metering, lambda _: httpx2.Response(503, json={"error": "down"})
     )
 
     with pytest.raises(ProviderError):
@@ -1059,10 +1058,10 @@ async def test_a_substituted_model_is_charged_at_the_requested_rate_and_flagged(
     the model Eulen asked for, and the line says so (§18.3) — the invoice reconciliation
     reads the flag, so a substitution is found rather than silently mispriced."""
 
-    def substituted(_: httpx.Request) -> httpx.Response:
+    def substituted(_: httpx2.Request) -> httpx2.Response:
         payload = completion_payload(prompt_tokens=1000, cached_tokens=0, completion_tokens=500)
         payload["model"] = "someone-else/an-uncatalogued-model"
-        return httpx.Response(200, json=payload)
+        return httpx2.Response(200, json=payload)
 
     plan = subscription(student)
     service = metered(database, redis, metering, substituted)
@@ -1104,7 +1103,7 @@ async def _held(
 
 
 def _answered() -> Handler:
-    return lambda _: httpx.Response(
+    return lambda _: httpx2.Response(
         200, json=completion_payload(prompt_tokens=100, cached_tokens=0, completion_tokens=50)
     )
 
@@ -1187,11 +1186,11 @@ class _Together:
         self.arrived = {question: asyncio.Event() for question in questions}
         self.released = {question: asyncio.Event() for question in questions}
 
-    async def __call__(self, request: httpx.Request) -> httpx.Response:
+    async def __call__(self, request: httpx2.Request) -> httpx2.Response:
         question = json.loads(request.content)["messages"][-1]["content"].split()[0]
         self.arrived[question].set()
         await asyncio.wait_for(self.released[question].wait(), timeout=20)
-        return httpx.Response(
+        return httpx2.Response(
             200, json=completion_payload(prompt_tokens=100, cached_tokens=0, completion_tokens=50)
         )
 
@@ -1446,8 +1445,8 @@ async def test_a_connection_lost_after_sending_is_filed_at_its_bound(
 ) -> None:
     """The provider may have generated and billed it, exactly as with a timeout."""
 
-    def lost(_: httpx.Request) -> httpx.Response:
-        raise httpx.ReadError("connection reset")
+    def lost(_: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ReadError("connection reset")
 
     service = metered(database, redis, metering, lost)
     reservation_id: uuid.UUID | None = None
@@ -1524,7 +1523,7 @@ async def test_a_structured_call_is_cleared_for_every_attempt_it_may_make(
         database,
         redis,
         metering,
-        lambda _: httpx.Response(
+        lambda _: httpx2.Response(
             200, json=completion_payload(content='{"needs_grounding": false}')
         ),
     )
@@ -1560,7 +1559,7 @@ async def test_an_adopted_reservation_settles_against_the_work_done_under_it(
         database,
         redis,
         metering,
-        lambda _: httpx.Response(200, json=completion_payload(completion_tokens=40)),
+        lambda _: httpx2.Response(200, json=completion_payload(completion_tokens=40)),
     )
     plan = subscription(student)
     reservation = await _reserved(database, metering, plan, Action.REASONING_MESSAGE)
@@ -1771,7 +1770,7 @@ async def test_an_adopted_reservation_is_released_when_the_work_fails(
     database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
 ) -> None:
     service = metered(
-        database, redis, metering, lambda _: httpx.Response(503, json={"error": "down"})
+        database, redis, metering, lambda _: httpx2.Response(503, json={"error": "down"})
     )
     plan = subscription(student)
     reservation = await _reserved(database, metering, plan, Action.REASONING_MESSAGE)

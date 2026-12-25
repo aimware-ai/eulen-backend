@@ -15,7 +15,6 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
-import httpx
 import httpx2
 import pytest
 from fastapi import FastAPI, status
@@ -49,12 +48,12 @@ PROPOSED = ["1. How is entropy measured?", "What is entropy", "Why does entropy 
 
 def _provider(
     proposed: list[str] | None = None, *, status_code: int = 200
-) -> tuple[Callable[[httpx.Request], httpx.Response], list[dict[str, Any]]]:
+) -> tuple[Callable[[httpx2.Request], httpx2.Response], list[dict[str, Any]]]:
     """Answers each turn with `ANSWERED` and the follow-up call with `proposed`; everything else
     gets plain prose. Returns the bodies sent, with their purpose."""
     sent: list[dict[str, Any]] = []
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         body: dict[str, Any] = json.loads(request.content)
         purpose = request.headers.get("X-Eulen-Purpose", "")
         sent.append({"purpose": purpose, **body})
@@ -68,10 +67,10 @@ def _provider(
             )
         if purpose == Purpose.FOLLOW_UPS.value:
             if status_code != 200:
-                return httpx.Response(status_code, json={"error": "unavailable"})
+                return httpx2.Response(status_code, json={"error": "unavailable"})
             content = json.dumps({"questions": PROPOSED if proposed is None else proposed})
-            return httpx.Response(200, json=completion_payload(content=content))
-        return httpx.Response(200, json=completion_payload(content="a short note"))
+            return httpx2.Response(200, json=completion_payload(content=content))
+        return httpx2.Response(200, json=completion_payload(content="a short note"))
 
     return respond, sent
 

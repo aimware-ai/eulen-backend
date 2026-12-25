@@ -46,9 +46,6 @@ updates:
       # `arq` 0.28 requires `redis[hiredis]<6`.
       - dependency-name: redis
         versions: [">=6"]
-      # `instructor` 1.17 requires `jiter<0.15`; `openai` 3.x requires `jiter>=0.16`.
-      - dependency-name: openai
-        versions: [">=3"]
       # `paddlex` 3.7.2 (the bake-off's `paddleocr` 3.7.0) requires `numpy<2.4` and
       # `PyYAML==6.0.2`.
       - dependency-name: numpy

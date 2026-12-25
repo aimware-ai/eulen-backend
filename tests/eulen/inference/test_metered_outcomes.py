@@ -24,7 +24,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 
-import httpx
+import httpx2
 import pytest
 from pydantic import BaseModel
 from redis.exceptions import ConnectionError as BrokerConnectionError
@@ -71,7 +71,7 @@ def _work(client: InferenceClient, scripts: _Scripts | None = None) -> PlatformW
     )
 
 
-class _StallingBody(httpx.AsyncByteStream):
+class _StallingBody(httpx2.AsyncByteStream):
     """A response that is headed but never finished: the call is in flight."""
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
@@ -82,11 +82,11 @@ class _StallingBody(httpx.AsyncByteStream):
         return None
 
 
-def _ends_in(*outcomes: httpx.Response | Exception) -> Callable[[httpx.Request], httpx.Response]:
+def _ends_in(*outcomes: httpx2.Response | Exception) -> Callable[[httpx2.Request], httpx2.Response]:
     """The provider's answers in order: each a response, or the transport failure instead."""
     queue = iter(outcomes)
 
-    def answer(_: httpx.Request) -> httpx.Response:
+    def answer(_: httpx2.Request) -> httpx2.Response:
         outcome = next(queue)
         if isinstance(outcome, Exception):
             raise outcome
@@ -97,7 +97,7 @@ def _ends_in(*outcomes: httpx.Response | Exception) -> Callable[[httpx.Request],
 
 def _stalling_client(recorder: Recorder) -> InferenceClient:
     return build_client(
-        lambda _: httpx.Response(
+        lambda _: httpx2.Response(
             200, headers={"content-type": "application/json"}, stream=_StallingBody()
         ),
         recorder=recorder,
@@ -122,7 +122,7 @@ def _no_retained_slot(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_a_platform_call_is_filed_at_the_providers_own_counts() -> None:
     """The control: the outcome that was already recorded, so the others are measured
     against it."""
-    work = _work(build_client(lambda _: httpx.Response(200, json=completion_payload())))
+    work = _work(build_client(lambda _: httpx2.Response(200, json=completion_payload())))
 
     completion = await work.complete(_platform_request())
 
@@ -143,7 +143,9 @@ async def test_a_platform_calls_empty_answer_is_filed_at_what_the_provider_bille
     provider never generated — `Turn.complete`'s rule, applied to the one path that has no
     turn to apply it from.
     """
-    work = _work(build_client(lambda _: httpx.Response(200, json=completion_payload(content=None))))
+    work = _work(
+        build_client(lambda _: httpx2.Response(200, json=completion_payload(content=None)))
+    )
 
     with pytest.raises(EmptyResponseError):
         await work.complete(_platform_request())
@@ -159,14 +161,14 @@ async def test_a_platform_calls_empty_answer_is_filed_at_what_the_provider_bille
 @pytest.mark.parametrize(
     "unseen",
     [
-        httpx.ReadTimeout("the provider did not answer"),
-        httpx.ReadError("the connection dropped"),
-        httpx.Response(200, json=completion_payload(include_usage=False)),
+        httpx2.ReadTimeout("the provider did not answer"),
+        httpx2.ReadError("the connection dropped"),
+        httpx2.Response(200, json=completion_payload(include_usage=False)),
     ],
     ids=["timed out", "connection lost", "usage hidden"],
 )
 async def test_a_platform_call_nobody_saw_the_end_of_is_filed_as_an_estimate(
-    unseen: httpx.Response | Exception,
+    unseen: httpx2.Response | Exception,
 ) -> None:
     """Nobody saw any output, so the request's own bound is the honest number.
 
@@ -224,8 +226,8 @@ class _Verdict(BaseModel):
     questions: list[str]
 
 
-def _verdict() -> httpx.Response:
-    return httpx.Response(200, json=completion_payload(content='{"questions": ["What next?"]}'))
+def _verdict() -> httpx2.Response:
+    return httpx2.Response(200, json=completion_payload(content='{"questions": ["What next?"]}'))
 
 
 async def test_a_structured_platform_call_is_filed_at_the_providers_own_counts() -> None:
@@ -248,7 +250,7 @@ async def test_a_structured_platform_calls_discarded_attempts_are_filed_too() ->
     no student and no absorbed budget, so the retry is always made and each is filed."""
     work = _work(
         build_client(
-            lambda _: httpx.Response(
+            lambda _: httpx2.Response(
                 200,
                 json=completion_payload(
                     content='{"questions": "not a list"}', prompt_tokens=90, completion_tokens=12
@@ -268,7 +270,7 @@ async def test_a_structured_platform_call_files_the_server_error_it_retried(
 ) -> None:
     """§32.110: whether a `5xx` is billed is unknown, so its input is on the record."""
     monkeypatch.setattr("eulen.inference.client._retry_delay", lambda *_: 0.0)
-    work = _work(build_client(_ends_in(httpx.Response(503), _verdict()), max_retries=1))
+    work = _work(build_client(_ends_in(httpx2.Response(503), _verdict()), max_retries=1))
 
     await work.parse(_platform_request(), _Verdict)
 
@@ -280,7 +282,7 @@ async def test_a_structured_platform_call_files_the_server_error_it_retried(
 
 
 async def test_a_structured_platform_call_that_timed_out_is_filed_as_an_estimate() -> None:
-    client = build_client(_ends_in(httpx.ReadTimeout("the provider did not answer")))
+    client = build_client(_ends_in(httpx2.ReadTimeout("the provider did not answer")))
     work = _work(client)
 
     with pytest.raises(ProviderTimeoutError):
@@ -377,7 +379,7 @@ async def test_a_turn_call_the_broker_could_not_admit_costs_nothing(
 
 @pytest.mark.parametrize(
     "unopened",
-    [httpx.ConnectError("refused"), httpx.ConnectTimeout("no route")],
+    [httpx2.ConnectError("refused"), httpx2.ConnectTimeout("no route")],
     ids=["refused", "timed out"],
 )
 @each_way
@@ -395,12 +397,12 @@ async def test_a_turn_call_whose_connection_never_opened_costs_nothing(
 
 @pytest.mark.parametrize(
     "unseen",
-    [httpx.ReadError("reset"), httpx.ReadTimeout("silent"), httpx.Response(503)],
+    [httpx2.ReadError("reset"), httpx2.ReadTimeout("silent"), httpx2.Response(503)],
     ids=["connection lost", "timed out", "server error"],
 )
 @each_way
 async def test_a_turn_call_that_may_have_been_billed_is_filed_as_eulens(
-    call: Callable[[Turn], Awaitable[object]], unseen: httpx.Response | Exception
+    call: Callable[[Turn], Awaitable[object]], unseen: httpx2.Response | Exception
 ) -> None:
     turn = _turn(build_client(_ends_in(unseen)))
 
@@ -419,7 +421,7 @@ async def test_a_structured_turn_call_files_the_server_error_it_retried(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr("eulen.inference.client._retry_delay", lambda *_: 0.0)
-    turn = _turn(build_client(_ends_in(httpx.Response(503), _verdict()), max_retries=1))
+    turn = _turn(build_client(_ends_in(httpx2.Response(503), _verdict()), max_retries=1))
 
     await turn.parse(_chat_request(), _Verdict)
 
@@ -436,10 +438,10 @@ async def test_a_structured_call_stays_cleared_until_its_retry_has_answered() ->
     left the retry, still at the provider, counted against nobody's ceiling."""
     out: list[int] = []
 
-    def answer(_: httpx.Request) -> httpx.Response:
+    def answer(_: httpx2.Request) -> httpx2.Response:
         out.append(len(turn.unresolved))
         if len(out) == 1:
-            return httpx.Response(200, json=completion_payload(content='{"questions": 1}'))
+            return httpx2.Response(200, json=completion_payload(content='{"questions": 1}'))
         return _verdict()
 
     turn = _turn(build_client(answer))
@@ -456,7 +458,7 @@ async def test_a_structured_call_stays_cleared_until_its_retry_has_answered() ->
 async def test_a_structured_answer_the_provider_interrupted_is_filed_once_and_as_eulens() -> None:
     """An outage that was billed: its counts are exact, so nothing is estimated beside them."""
     interrupted = completion_payload(content='{"questions": [', finish_reason="aborted")
-    turn = _turn(build_client(_ends_in(httpx.Response(200, json=interrupted))))
+    turn = _turn(build_client(_ends_in(httpx2.Response(200, json=interrupted))))
 
     with pytest.raises(InterruptedResponseError):
         await turn.parse(_chat_request(), _Verdict)

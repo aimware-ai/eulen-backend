@@ -19,7 +19,6 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, override
 
-import httpx
 import httpx2
 from sqlalchemy import select
 from sqlalchemy.orm import class_mapper
@@ -425,7 +424,7 @@ async def run(
         database, redis = Database(scoped), harness_redis(scoped)
         try:
             async with (
-                httpx.AsyncClient(
+                httpx2.AsyncClient(
                     event_hooks={"request": [receipts.request], "response": [receipts.response]}
                 ) as sdk_http,
                 httpx2.AsyncClient(

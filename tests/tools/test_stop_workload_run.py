@@ -23,7 +23,6 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-import httpx
 import httpx2
 import pytest
 
@@ -65,7 +64,7 @@ class _Providers:
     def __init__(self) -> None:
         self.routes: Counter[str] = Counter()
 
-    def answer(self, request: httpx.Request | httpx2.Request) -> dict[str, Any]:
+    def answer(self, request: httpx2.Request) -> dict[str, Any]:
         body = json.loads(request.content)
         path = request.url.path
         self.routes[path] += 1
@@ -149,30 +148,19 @@ class _Providers:
 def _serve(monkeypatch: pytest.MonkeyPatch, provider: _Providers) -> None:
     """Every client the pilot opens answers from `provider`; its receipt hooks stay its own."""
 
-    def sdk(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=provider.answer(request))
-
-    def web(request: httpx2.Request) -> httpx2.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         if request.url.host not in ("api.deepseek.com", "openrouter.ai"):
             raise AssertionError(f"The pilot called {request.url.host}")
         return httpx2.Response(200, json=provider.answer(request))
 
-    class Sdk(httpx.AsyncClient):
+    class Client(httpx2.AsyncClient):
         def __init__(self, **kwargs: Any) -> None:
-            super().__init__(transport=httpx.MockTransport(sdk), **kwargs)
+            super().__init__(transport=httpx2.MockTransport(respond), **kwargs)
 
-    class Web(httpx2.AsyncClient):
-        def __init__(self, **kwargs: Any) -> None:
-            super().__init__(transport=httpx2.MockTransport(web), **kwargs)
+    class Module:
+        AsyncClient = Client
 
-    class SdkModule:
-        AsyncClient = Sdk
-
-    class WebModule:
-        AsyncClient = Web
-
-    monkeypatch.setattr(stop_workload, "httpx", SdkModule)
-    monkeypatch.setattr(stop_workload, "httpx2", WebModule)
+    monkeypatch.setattr(stop_workload, "httpx2", Module)
 
 
 @pytest.fixture

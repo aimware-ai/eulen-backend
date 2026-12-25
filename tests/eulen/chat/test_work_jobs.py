@@ -13,7 +13,6 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
-import httpx
 import httpx2
 import pytest
 from fastapi import FastAPI, status
@@ -76,12 +75,12 @@ student's request for it, which the code refuses."""
 
 def _provider(
     update: dict[str, Any] | None, *, status_code: int = 200
-) -> tuple[Callable[[httpx.Request], httpx.Response], list[dict[str, Any]]]:
+) -> tuple[Callable[[httpx2.Request], httpx2.Response], list[dict[str, Any]]]:
     """Answers each turn with `ANSWERED` and the work-record call with `update`; everything else
     gets plain prose. Returns the bodies sent, by purpose, so a test can read what went out."""
     sent: list[dict[str, Any]] = []
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         body: dict[str, Any] = json.loads(request.content)
         purpose = request.headers.get("X-Eulen-Purpose", "")
         sent.append({"purpose": purpose, **body})
@@ -95,9 +94,9 @@ def _provider(
             )
         if purpose == Purpose.WORK_RECORD.value:
             if status_code != 200:
-                return httpx.Response(status_code, json={"error": "unavailable"})
-            return httpx.Response(200, json=completion_payload(content=json.dumps(update)))
-        return httpx.Response(200, json=completion_payload(content="a short note"))
+                return httpx2.Response(status_code, json={"error": "unavailable"})
+            return httpx2.Response(200, json=completion_payload(content=json.dumps(update)))
+        return httpx2.Response(200, json=completion_payload(content="a short note"))
 
     return respond, sent
 

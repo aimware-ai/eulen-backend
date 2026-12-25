@@ -5,7 +5,7 @@ database and a hosted visual embedder over a 6,000-page corpus. None of that can
 What *can* runs here — every path whose only external dependency is a seam the module already
 exposes:
 
-- `VisualClient` is handed an `httpx.AsyncClient`, so its route is answered in-process in the
+- `VisualClient` is handed an `httpx2.AsyncClient`, so its route is answered in-process in the
   provider's own wire shape (`tests/tools/recorded.py`'s approach, one vendor down).
 - `page_vectors` renders a *real* two-page PDF — `born_digital_pdf` — through the same
   `render_pages` the pipeline uses, with a `VisualClient` over a recording transport.
@@ -30,7 +30,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 import numpy as np
 import pytest
 from PIL import Image
@@ -276,20 +276,20 @@ class _Route:
 
     def __init__(self, *answers: Any) -> None:
         self.answers = list(answers)
-        self.requests: list[httpx.Request] = []
+        self.requests: list[httpx2.Request] = []
         self.bodies: list[dict[str, Any]] = []
 
-    def respond(self, request: httpx.Request) -> httpx.Response:
+    def respond(self, request: httpx2.Request) -> httpx2.Response:
         self.requests.append(request)
         self.bodies.append(json.loads(request.content))
         answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
         if isinstance(answer, int):
-            return httpx.Response(answer, text="refused by the route")
-        return httpx.Response(200, json=answer)
+            return httpx2.Response(answer, text="refused by the route")
+        return httpx2.Response(200, json=answer)
 
     def client(self, spend: Any) -> VisualClient:
         return VisualClient(
-            http=httpx.AsyncClient(transport=httpx.MockTransport(self.respond)),
+            http=httpx2.AsyncClient(transport=httpx2.MockTransport(self.respond)),
             key="visual-recorded-key",
             spend=spend,
         )
@@ -443,13 +443,13 @@ def _one_hot(text: str) -> list[float]:
     return vector
 
 
-def _embeddings_route(request: httpx.Request) -> httpx.Response:
+def _embeddings_route(request: httpx2.Request) -> httpx2.Response:
     """The OpenAI-compatible embeddings route, answering each input with its one-hot, in the
     provider's own response shape including the `usage` block the arm's hook reads."""
     body = json.loads(request.content)
     inputs = list(body["input"])
     tokens = 7 * len(inputs)
-    return httpx.Response(
+    return httpx2.Response(
         200,
         json={
             "object": "list",
@@ -464,20 +464,20 @@ def _embeddings_route(request: httpx.Request) -> httpx.Response:
 
 
 def _recorded_client(
-    handler: Callable[[httpx.Request], httpx.Response],
-) -> type[httpx.AsyncClient]:
-    """An `httpx.AsyncClient` subclass whose default transport is `handler`.
+    handler: Callable[[httpx2.Request], httpx2.Response],
+) -> type[httpx2.AsyncClient]:
+    """An `httpx2.AsyncClient` subclass whose default transport is `handler`.
 
     **A subclass rather than a factory function, and the distinction is load-bearing.** The
-    provider's SDK asserts `isinstance(http_client, httpx.AsyncClient)` before it sends
+    provider's SDK asserts `isinstance(http_client, httpx2.AsyncClient)` before it sends
     anything, so replacing the class with a function makes `AsyncOpenAI` raise `TypeError`
     — and replacing it with a subclass keeps the caller's own `event_hooks`, which is the
     hook under test.
     """
 
-    class Recorded(httpx.AsyncClient):
+    class Recorded(httpx2.AsyncClient):
         def __init__(self, *args: Any, **kwargs: Any) -> None:
-            kwargs.setdefault("transport", httpx.MockTransport(handler))
+            kwargs.setdefault("transport", httpx2.MockTransport(handler))
             super().__init__(*args, **kwargs)
 
     return Recorded
@@ -486,7 +486,7 @@ def _recorded_client(
 def _install_embeddings(monkeypatch: pytest.MonkeyPatch) -> None:
     """Answer the inference client's own `http_client` — the seam §29.3's recorded fixtures
     reach it through — with an in-process route, keeping the caller's event hooks."""
-    monkeypatch.setattr(httpx, "AsyncClient", _recorded_client(_embeddings_route))
+    monkeypatch.setattr(httpx2, "AsyncClient", _recorded_client(_embeddings_route))
 
 
 async def test_the_text_arm_indexes_the_corpus_through_the_batch_write_and_ranks_it(
@@ -642,8 +642,8 @@ def _corpus(directory_root: Path) -> Path:
     return directory
 
 
-def _visual_answer(request: httpx.Request) -> httpx.Response:
-    return httpx.Response(200, json=_answer([0.1, 0.2, 0.3, 0.4], 3))
+def _visual_answer(request: httpx2.Request) -> httpx2.Response:
+    return httpx2.Response(200, json=_answer([0.1, 0.2, 0.3, 0.4], 3))
 
 
 def _install_run(monkeypatch: pytest.MonkeyPatch, settings: Any, inference: _Inference) -> None:
@@ -664,7 +664,7 @@ def _install_run(monkeypatch: pytest.MonkeyPatch, settings: Any, inference: _Inf
     )
     monkeypatch.setattr(tinybird, "build_cost_ledger_stream", lambda settings, client: _Stream())
     monkeypatch.setattr(inference_client, "InferenceClient", lambda **kwargs: inference)
-    monkeypatch.setattr(httpx, "AsyncClient", _recorded_client(_visual_answer))
+    monkeypatch.setattr(httpx2, "AsyncClient", _recorded_client(_visual_answer))
 
 
 async def test_a_run_reports_what_it_measured(

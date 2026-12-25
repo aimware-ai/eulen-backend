@@ -19,7 +19,6 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-import httpx
 import httpx2
 import pytest
 from openai import AsyncOpenAI
@@ -114,20 +113,20 @@ class RecordedModel:
     failures: int = 0
     """How many requests, from the first, the route answers `503` — a provider outage."""
 
-    def respond(self, request: httpx.Request) -> httpx.Response:
+    def respond(self, request: httpx2.Request) -> httpx2.Response:
         body: dict[str, Any] = json.loads(request.content)
         self.requests.append(body)
         if len(self.requests) <= self.failures:
-            return httpx.Response(503, json={"error": {"message": "unavailable"}})
-        return httpx.Response(
+            return httpx2.Response(503, json={"error": {"message": "unavailable"}})
+        return httpx2.Response(
             200,
             json=completion_payload(
                 content=self.answer(body), prompt_tokens=400, completion_tokens=40
             ),
         )
 
-    def http_client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(transport=httpx.MockTransport(self.respond))
+    def http_client(self) -> httpx2.AsyncClient:
+        return httpx2.AsyncClient(transport=httpx2.MockTransport(self.respond))
 
     def client(self) -> AsyncOpenAI:
         return AsyncOpenAI(

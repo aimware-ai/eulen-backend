@@ -43,7 +43,7 @@ from bisect import bisect_right
 from collections.abc import Sequence
 from typing import Any, Final
 
-import httpx
+import httpx2
 
 from eulen.inference.client import (
     GATEWAY_DATA_POLICY,
@@ -206,7 +206,7 @@ class TranscriptionEngine:
         model: str | None,
         credential: CredentialReference,
         timeout_seconds: float,
-        http_client: httpx.AsyncClient | None = None,
+        http_client: httpx2.AsyncClient | None = None,
     ) -> None:
         """`http_client` is the seam §29.3's recorded fixtures reach this engine through.
 

@@ -15,7 +15,6 @@ import uuid
 from collections.abc import Callable
 from typing import Any
 
-import httpx
 import httpx2
 import pytest
 from fastapi import FastAPI, status
@@ -41,18 +40,18 @@ APA = skill_library.get("apa").body
 
 def _provider(
     bodies: list[dict[str, Any]], routing: RoutingDecision
-) -> Callable[[httpx.Request], httpx.Response]:
+) -> Callable[[httpx2.Request], httpx2.Response]:
     """Streams every answer, answers the router's structured call with `routing`, and records
     every request body."""
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         body: dict[str, Any] = json.loads(request.content)
         bodies.append(body)
         if not body.get("stream"):
             if body.get("response_format") is not None:
                 classified = completion_payload(content=routing.model_dump_json())
-                return httpx.Response(200, json=classified)
-            return httpx.Response(200, json=completion_payload(content="an auxiliary answer"))
+                return httpx2.Response(200, json=classified)
+            return httpx2.Response(200, json=completion_payload(content="an auxiliary answer"))
         return stream_response(
             [
                 chunk_payload(delta={"content": "An answer."}),

@@ -26,7 +26,7 @@ from collections.abc import AsyncIterator, Callable, Coroutine, Mapping, Sequenc
 from dataclasses import replace
 from typing import Any, ClassVar, Final
 
-import httpx
+import httpx2
 import pytest
 from fastapi import FastAPI
 
@@ -110,7 +110,7 @@ def answering(
     reasoning_tokens: int | None = None,
     recorder: Recorder | None = None,
     pace: float | None = None,
-) -> Callable[[httpx.Request], httpx.Response]:
+) -> Callable[[httpx2.Request], httpx2.Response]:
     """A transport that streams `chunks` and reports usage, in the provider's own shape.
 
     `reasoning_tokens` is the `completion_tokens_details` breakdown, absent by default
@@ -123,12 +123,12 @@ def answering(
     """
     pieces = list(chunks) if chunks else [ANSWER]
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         if recorder is not None:
             recorder.requests.append(request)
         body: dict[str, Any] = json.loads(request.content)
         if not body.get("stream"):
-            return httpx.Response(200, json=completion_payload(content="".join(pieces)))
+            return httpx2.Response(200, json=completion_payload(content="".join(pieces)))
         payload = [chunk_payload(delta={"reasoning_content": text}) for text in reasoning]
         payload += [chunk_payload(delta={"content": text}) for text in pieces]
         payload.append(chunk_payload(delta={}, finish_reason="stop"))
@@ -148,14 +148,16 @@ def answering(
                     await asyncio.sleep(pace)
                 yield sse_frame(chunk)
 
-        return httpx.Response(200, content=content(), headers={"content-type": "text/event-stream"})
+        return httpx2.Response(
+            200, content=content(), headers={"content-type": "text/event-stream"}
+        )
 
     return respond
 
 
 Transport = (
-    Callable[[httpx.Request], httpx.Response]
-    | Callable[[httpx.Request], Coroutine[None, None, httpx.Response]]
+    Callable[[httpx2.Request], httpx2.Response]
+    | Callable[[httpx2.Request], Coroutine[None, None, httpx2.Response]]
 )
 """What `install` answers the provider with: a response, or a coroutine producing one."""
 
@@ -170,7 +172,7 @@ def paused(
     *,
     bodies: list[dict[str, Any]] | None = None,
     routing: RoutingDecision | None = NO_RETRIEVAL,
-) -> Callable[[httpx.Request], Coroutine[None, None, httpx.Response]]:
+) -> Callable[[httpx2.Request], Coroutine[None, None, httpx2.Response]]:
     """A provider whose **first** streamed answer stops mid-way until `gate` is set (§7.9).
 
     It sends `chunks`, then waits — so a test can act while a turn is provably mid-answer
@@ -186,17 +188,17 @@ def paused(
     """
     streamed = 0
 
-    async def respond(request: httpx.Request) -> httpx.Response:
+    async def respond(request: httpx2.Request) -> httpx2.Response:
         nonlocal streamed
         body: dict[str, Any] = json.loads(request.content)
         if bodies is not None:
             bodies.append(body)
         if not body.get("stream"):
             if routing is not None and body.get("response_format") is not None:
-                return httpx.Response(
+                return httpx2.Response(
                     200, json=completion_payload(content=routing.model_dump_json())
                 )
-            return httpx.Response(200, json=completion_payload(content=ANSWER))
+            return httpx2.Response(200, json=completion_payload(content=ANSWER))
         streamed += 1
         first = streamed == 1
 
@@ -212,7 +214,9 @@ def paused(
             )
             yield b"data: [DONE]\n\n"
 
-        return httpx.Response(200, content=content(), headers={"content-type": "text/event-stream"})
+        return httpx2.Response(
+            200, content=content(), headers={"content-type": "text/event-stream"}
+        )
 
     return respond
 
@@ -221,11 +225,11 @@ def sse_frame(chunk: dict[str, Any]) -> bytes:
     return f"data: {json.dumps(chunk)}\n\n".encode()
 
 
-def failing(status: int = 503) -> Callable[[httpx.Request], httpx.Response]:
+def failing(status: int = 503) -> Callable[[httpx2.Request], httpx2.Response]:
     """A transport that refuses, for §20.5's honest failure path."""
 
-    def respond(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(status, json={"error": "unavailable"})
+    def respond(_request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(status, json={"error": "unavailable"})
 
     return respond
 
@@ -349,7 +353,7 @@ def install(
         max_output_tokens=output_caps,
         context_window_tokens=CONTEXT_WINDOW,
         levels=LEVELS,
-        http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
     )
     metered = MeteredInference(
         database=runtime.database,

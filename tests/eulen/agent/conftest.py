@@ -20,7 +20,6 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-import httpx
 import httpx2
 import pytest
 from fastapi import FastAPI, status
@@ -76,7 +75,7 @@ class Provider:
     answers: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     failing: set[str] = field(default_factory=set)
     hooks: dict[str, Callable[[], Awaitable[None]]] = field(default_factory=dict)
-    requests: list[httpx.Request] = field(default_factory=list)
+    requests: list[httpx2.Request] = field(default_factory=list)
 
     def say(self, purpose: str, *payloads: dict[str, Any]) -> None:
         self.answers.setdefault(purpose, []).extend(payloads)
@@ -94,23 +93,23 @@ class Provider:
         """
         self.hooks[purpose] = hook
 
-    async def respond(self, request: httpx.Request) -> httpx.Response:
+    async def respond(self, request: httpx2.Request) -> httpx2.Response:
         self.requests.append(request)
         purpose = request.headers.get(PURPOSE_HEADER, "")
         hook = self.hooks.pop(purpose, None)
         if hook is not None:
             await hook()
         if purpose in self.failing:
-            return httpx.Response(503, json={"error": "unavailable"})
+            return httpx2.Response(503, json={"error": "unavailable"})
         queue = self.answers.get(purpose)
         if not queue:
             if purpose == SKILL_SELECTION:
-                return httpx.Response(200, json=completion_payload(content=NO_SKILLS))
-            return httpx.Response(200, json=completion_payload(content=f"{purpose} answer"))
+                return httpx2.Response(200, json=completion_payload(content=NO_SKILLS))
+            return httpx2.Response(200, json=completion_payload(content=f"{purpose} answer"))
         payload = queue.pop(0) if len(queue) > 1 else queue[0]
         if UNAVAILABLE in payload:
-            return httpx.Response(503, json={"error": "unavailable"})
-        return httpx.Response(200, json=payload)
+            return httpx2.Response(503, json={"error": "unavailable"})
+        return httpx2.Response(200, json=payload)
 
     def bodies(self, purpose: str) -> list[dict[str, Any]]:
         """Every request body sent for `purpose`, in order."""
@@ -210,7 +209,7 @@ def install(
         max_output_tokens=OUTPUT_CAPS,
         context_window_tokens=CONTEXT_WINDOW,
         levels=LEVELS,
-        http_client=httpx.AsyncClient(transport=httpx.MockTransport(provider.respond)),
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(provider.respond)),
     )
     swapped = replace(
         runtime,

@@ -15,7 +15,7 @@ import json
 from collections.abc import Callable, Mapping
 from typing import Any, Final
 
-import httpx
+import httpx2
 import pytest
 
 from config.base import AppSettings
@@ -42,7 +42,7 @@ def harness_settings(api_settings: AppSettings) -> AppSettings:
 
 
 def recorded_route(
-    monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx.Request], httpx.Response]
+    monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx2.Request], httpx2.Response]
 ) -> None:
     """Every inference client the process builds answers from `handler`.
 
@@ -54,7 +54,7 @@ def recorded_route(
         settings: AppSettings,
         *,
         max_output_tokens: Mapping[str, int] | None = None,
-        http_client: httpx.AsyncClient | None = None,
+        http_client: httpx2.AsyncClient | None = None,
     ) -> InferenceClient:
         return InferenceClient(
             base_url=settings.inference_base_url,
@@ -72,7 +72,7 @@ def recorded_route(
                 else inference_runtime.output_caps(settings)
             ),
             context_window_tokens=settings.inference_context_window_tokens,
-            http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+            http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
             levels=reasoning_levels(settings),
         )
 
@@ -110,7 +110,7 @@ class Provider:
         self.routing = RoutingDecision(needs_retrieval=needs_retrieval, detected_language="en")
         self.failing = failing
         self.remembered = remembered
-        self.requests: list[httpx.Request] = []
+        self.requests: list[httpx2.Request] = []
 
     def purposes(self) -> list[str]:
         return [request.headers.get("X-Eulen-Purpose", "") for request in self.requests]
@@ -122,7 +122,7 @@ class Provider:
             if request.headers.get("X-Eulen-Purpose") == purpose
         ]
 
-    def respond(self, request: httpx.Request) -> httpx.Response:
+    def respond(self, request: httpx2.Request) -> httpx2.Response:
         from tests.eulen.inference.conftest import (
             chunk_payload,
             completion_payload,
@@ -133,10 +133,10 @@ class Provider:
         self.requests.append(request)
         purpose = request.headers.get("X-Eulen-Purpose", "")
         if purpose in self.failing:
-            return httpx.Response(503, json={"error": "unavailable"})
+            return httpx2.Response(503, json={"error": "unavailable"})
         body: dict[str, Any] = json.loads(request.content)
         if request.url.path.endswith("/embeddings"):
-            return httpx.Response(200, json=_embedding_payload(len(body.get("input") or ())))
+            return httpx2.Response(200, json=_embedding_payload(len(body.get("input") or ())))
         if body.get("stream"):
             return stream_response(
                 [
@@ -146,14 +146,14 @@ class Provider:
                 ]
             )
         if purpose == "router":
-            return httpx.Response(
+            return httpx2.Response(
                 200, json=completion_payload(content=self.routing.model_dump_json())
             )
         if purpose == "memory_lifecycle" and self.remembered is not None:
             from eulen.memory.lifecycle import MemoryAction
             from eulen.memory.models import MemoryCategory
 
-            return httpx.Response(
+            return httpx2.Response(
                 200,
                 json=completion_payload(
                     content=json.dumps(
@@ -169,7 +169,7 @@ class Provider:
                     )
                 ),
             )
-        return httpx.Response(200, json=completion_payload(content=ANSWER))
+        return httpx2.Response(200, json=completion_payload(content=ANSWER))
 
 
 EMBEDDING_PROMPT_TOKENS: Final = 64

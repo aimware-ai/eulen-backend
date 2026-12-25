@@ -13,7 +13,6 @@ from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 
-import httpx
 import httpx2
 import pytest
 from fastapi import FastAPI
@@ -66,7 +65,7 @@ def install_provider(app: FastAPI, provider: Provider) -> WorkspaceRuntime:
         max_output_tokens=OUTPUT_CAPS,
         context_window_tokens=CONTEXT_WINDOW,
         levels=LEVELS,
-        http_client=httpx.AsyncClient(transport=httpx.MockTransport(provider.respond)),
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(provider.respond)),
     )
     swapped = replace(
         workspace,
