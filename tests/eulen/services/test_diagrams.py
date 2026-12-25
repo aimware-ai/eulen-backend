@@ -180,8 +180,11 @@ def test_validate_dispatches_on_declared_format() -> None:
     ids=["malformed", "endless-number", "endless-nesting"],
 )
 def test_malformed_json_chart_specification_is_refused(spec: str) -> None:
-    with pytest.raises(diagrams.DiagramValidationError):
+    """In these words alone: Python's own, for such a number, name the function to call."""
+    with pytest.raises(diagrams.DiagramValidationError) as refused:
         diagrams.validate("chart", spec, max_characters=100_000)
+
+    assert str(refused.value) == "chart specification is not valid JSON"
 
 
 @pytest.mark.parametrize(

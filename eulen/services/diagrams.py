@@ -405,7 +405,7 @@ def validate(
         parsed = json.loads(stripped)
     except (ValueError, RecursionError) as error:
         raise DiagramValidationError(
-            DiagramInvalidReason.MALFORMED, f"chart specification is not valid JSON: {error}"
+            DiagramInvalidReason.MALFORMED, "chart specification is not valid JSON"
         ) from error
     if not isinstance(parsed, dict):
         raise DiagramValidationError(
