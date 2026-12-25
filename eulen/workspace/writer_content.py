@@ -332,6 +332,7 @@ _DANGEROUS_FUNCTIONS: Final[frozenset[str]] = frozenset(
         "IMPORTDATA",
         "IMPORTHTML",
         "IMPORTFEED",
+        "IMPORTRANGE",
         "STOCKHISTORY",
         # Reach the shell or another program: the Excel-4 macro surface and DDE.
         "CALL",
@@ -355,56 +356,48 @@ posture §21.4 takes toward untrusted content, applied to a spreadsheet cell.
 **Matched against tokens, never against text** — see `validate_formula`."""
 
 
-_XL_PREFIXES: Final = ("_XLFN.", "_XLWS.")
+_XL_PREFIXES: Final = ("_XLFN.", "_XLWS.", "_XLETA.")
+
+_QUOTED: Final = re.compile(r"""("[^"]*"|'[^']*')""")
+"""A string, or a tab's name in quotes. A quote doubled inside one makes two that touch, and both
+are kept."""
+
+_FILE: Final = re.compile(r"[\[/\\]")
+"""What the name of another file holds and a tab's cannot: a bracket round it, or a path."""
 
 
 def _function_name(token_value: str) -> str:
-    """The function a `FUNC` token calls, normalised.
+    """The function a token names, normalised.
 
-    `openpyxl`'s token keeps the parenthesis (`"HYPERLINK("`), and Excel marks a function newer
-    than the file format with a `_xlfn.`/`_xlws.` prefix (and an implicit-intersection `@`).
-    All three are stripped, **repeatedly** — `_xlfn._xlws.WEBSERVICE(` and `@@WEBSERVICE(` are
-    the same call as `WEBSERVICE(`, and a control that unwraps one layer is not a control.
+    `openpyxl`'s token keeps the parenthesis (`"HYPERLINK("`) and what stands before the name: a
+    tab (`Sheet1!`) or the other end of a range (`A1:`). Excel marks a function newer than the
+    file format with a `_xlfn.`/`_xlws.` prefix, one handed over as a value with `_xleta.`, and
+    an implicit intersection with `@`. All are stripped, the marks **repeatedly** —
+    `_xlfn._xlws.WEBSERVICE(` and `@@WEBSERVICE(` are the same call as `WEBSERVICE(`, and a
+    control that unwraps one layer is not a control.
     """
-    name = token_value.rstrip("(").strip().lstrip("@")
-    while True:
-        upper = name.upper()
-        for prefix in _XL_PREFIXES:
-            if upper.startswith(prefix):
-                name = name[len(prefix) :].lstrip("@").strip()
-                break
-        else:
-            return upper
+    name = re.split("[!:]", token_value.rstrip("("))[-1].upper().lstrip("@")
+    while name.startswith(_XL_PREFIXES):
+        name = name.partition(".")[2].lstrip("@")
+    return name
 
 
-def _without_spacing(formula: str) -> str:
-    """`formula` with whitespace and format characters removed outside quoted strings.
+def _as_read(formula: str) -> str:
+    """`formula` with the spacing Excel ignores taken out, all of it outside quotes.
 
-    Excel's lexer ignores spacing, so `WEBSERVICE ("http://x")` is the `WEBSERVICE` call, but
-    `openpyxl`'s tokenizer reads the gap as the end of a name: it yields a range operand and a
-    separate parenthesis rather than a `FUNC` token, and a name check that reads tokens then
-    sees no call at all. Removing the spacing outside strings — and only there, so a quoted
-    `"a b"` keeps its own text — makes the two spellings tokenise the same way.
+    Excel reads `WEBSERVICE ("http://x")` as the `WEBSERVICE` call, but `openpyxl`'s tokenizer
+    reads the gap as the end of a name: it yields a range operand and a separate parenthesis
+    rather than a `FUNC` token, and a name check that reads tokens then sees no call at all. So
+    the space before a parenthesis goes. Any other stays, as one space: between two references it
+    is an operator, and closing it up would hide the second name inside the first.
 
     Format characters (`Cf`: zero-width space, soft hyphen, word joiner) are invisible to a
-    reader and are not `str.isspace()`, so they are removed by category as well as by
-    `isspace()`. `""` is a literal quote inside a string and does not close it.
+    reader and are not whitespace, so they are removed by category.
     """
-    pieces: list[str] = []
-    in_string = False
-    index = 0
-    while index < len(formula):
-        character = formula[index]
-        if character == '"':
-            pieces.append(character)
-            if in_string and formula[index + 1 : index + 2] == '"':
-                pieces.append('"')
-                index += 2
-                continue
-            in_string = not in_string
-        elif in_string or not (character.isspace() or unicodedata.category(character) == "Cf"):
-            pieces.append(character)
-        index += 1
+    pieces = _QUOTED.split(formula)
+    for index in range(0, len(pieces), 2):
+        visible = "".join(c for c in pieces[index] if unicodedata.category(c) != "Cf")
+        pieces[index] = re.sub(r"\s+", " ", visible).replace(" (", "(")
     return "".join(pieces)
 
 
@@ -425,16 +418,15 @@ def validate_formula(formula: str) -> str:
     Two policies, each deliberately narrow:
 
     - a **function** in `_DANGEROUS_FUNCTIONS` — one that reaches the network, the shell or
-      another process rather than the workbook;
-    - a **reference into another workbook** (`[book.xlsx]Sheet1!A1`), which is how a formula
-      reads a file the student does not have.
+      another process rather than the workbook — called, or handed to another function to call;
+    - a **reference out of the workbook**: into another file (`[book.xlsx]Sheet1!A1`,
+      `'C:\\d\\book.xlsx'!name`), which is how a formula reads what the student does not have or
+      runs a macro kept there (`[book.xlsm]!run()`), or to another program (`cmd|topic!item`).
 
-    **Checked without the spacing Excel ignores.** The tokens are taken from
-    `_without_spacing(formula)`, because Excel treats whitespace (and invisible format
-    characters) as insignificant around a name — `WEBSERVICE ("http://x")` is the call — while
-    `openpyxl`'s tokenizer splits that spelling into pieces that carry no `FUNC` token at all.
-    The formula **returned** is the one passed in, spacing and all: this is a check, not a
-    rewriting.
+    **Checked as Excel reads it.** The tokens are taken from `_as_read(formula)`, because
+    `openpyxl`'s tokenizer splits `WEBSERVICE ("http://x")`, which is the call, into pieces that
+    carry no `FUNC` token at all. The formula **returned** is the one passed in, spacing and all:
+    this is a check, not a rewriting.
 
     Everything else is left alone: arithmetic, `SUM`/`IF`/`VLOOKUP`, numbers including `-5` and
     `1e5`, and strings that merely contain a dangerous word.
@@ -452,7 +444,7 @@ def validate_formula(formula: str) -> str:
     if xml_safe(stripped) != stripped:
         raise ValueError("a formula holds a character the file cannot carry")
     try:
-        tokens = Tokenizer(f"={_without_spacing(stripped)}").items
+        tokens = Tokenizer(f"={_as_read(stripped)}").items
     except TokenizerError as error:
         raise ValueError(f"the formula could not be parsed: {error}") from error
     except Exception as error:
@@ -461,14 +453,14 @@ def validate_formula(formula: str) -> str:
         # could not read the formula, and a formula that cannot be read is refused.
         raise ValueError("the formula could not be parsed") from error
     for token in tokens:
-        if token.type == "FUNC":
-            called = _function_name(token.value)
-            if called in _DANGEROUS_FUNCTIONS:
-                raise ValueError(
-                    f"the formula calls {called}, which this spreadsheet does not accept"
-                )
-        elif token.type == "OPERAND" and token.subtype == "RANGE" and "[" in token.value:
-            raise ValueError("the formula reads another workbook")
+        if token.type != "FUNC" and token.subtype != "RANGE":
+            continue
+        if _FILE.search(token.value) or "|" in _QUOTED.sub("", token.value):
+            raise ValueError("the formula reaches outside this spreadsheet")
+        named = _function_name(token.value)
+        used = token.type == "FUNC" or "_XLETA." in token.value.upper()
+        if used and named in _DANGEROUS_FUNCTIONS:
+            raise ValueError(f"the formula calls {named}, which this spreadsheet does not accept")
     return formula
 
 
