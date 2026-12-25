@@ -2789,6 +2789,10 @@ columns and checks and keeps every event, seat and key.
 nothing: until an account's next change of address any token may set it, as before. The previous
 version ignores the column. `alembic downgrade` drops it and keeps every address.
 
+**0106 (citations indexed by passage)** adds an index on `message_citations.chunk_id` and one on
+`document_citations.chunk_id`, and changes no row. Each table takes no writes while its index is
+built. `alembic downgrade` drops both.
+
 **An institution's history survives a rollback past a new event kind, from this release on.**
 Postgres cannot drop an enum value, so a kind a later release adds to `institution_event_kind` stays
 after its code is rolled back. This release reads such a row as `kind: "unknown"`, with the stored

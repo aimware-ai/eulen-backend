@@ -693,6 +693,8 @@ class DocumentCitation(Base):
             ondelete="SET NULL",
         ),
         Index("ix_document_citations_revision_id", "revision_id"),
+        # As `message_citations`: deleting a passage looks here for what cites it.
+        Index("ix_document_citations_chunk_id", "chunk_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
