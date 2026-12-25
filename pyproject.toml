@@ -170,7 +170,7 @@ dependencies = [
     # `UNTIL` interaction — is exactly the kind of correctness-critical parsing logic
     # §21's core-component discipline says to adopt rather than hand-roll. Licence:
     # BSD-3-Clause (§28's standing check) — permissive, no obligations.
-    "python-dateutil>=2.9",
+    "python-dateutil>=4.0",
     # A person's exam dates as an iCalendar file (`accounts/exams.py`, §32.130), which
     # their phone's calendar opens. RFC 5545's escaping, line folding and value types are what a
     # hand-written file gets wrong, most of all in Arabic, where a fold may not split a
