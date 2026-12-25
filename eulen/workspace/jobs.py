@@ -321,9 +321,10 @@ async def import_zotero(
 
     Ends in a state the student can see: `ok`, `truncated` (more of the library remains, and the
     next run is already queued to read it from `start`), `rate_limited` (retried, after exactly
-    what Zotero asked), `provider_error` (retried), `unauthorized` — Zotero refused the key, which
-    only the student can renew, so it is not retried and the connection says so — or
-    `tokens_unreadable`, where this deployment cannot open the stored key (`_tokens_unreadable`).
+    what Zotero asked), `provider_error` (retried), `save_failed` (no attempt left),
+    `unauthorized` — Zotero refused the key, which only the student can renew, so it is not retried
+    and the connection says so — or `tokens_unreadable`, where this deployment cannot open the
+    stored key (`_tokens_unreadable`).
     `imported` and `skipped` are the earlier runs' counts, so the one the student reads is the
     whole sync's.
     """
@@ -400,6 +401,7 @@ async def import_zotero(
         )
 
     return await _import_and_record(
+        ctx,
         jobs,
         owner_id,
         vendor,
@@ -556,6 +558,7 @@ async def import_mendeley(
         )
 
     return await _import_and_record(
+        ctx,
         jobs,
         owner_id,
         vendor,
@@ -567,6 +570,7 @@ async def import_mendeley(
 
 
 async def _import_and_record(
+    ctx: dict[str, Any],
     jobs: WorkspaceJobs,
     owner_id: uuid.UUID,
     vendor: ReferenceManagerVendor,
@@ -584,20 +588,27 @@ async def _import_and_record(
     `rate_limited` where that next run waits out a pause the vendor asked for; `ok` once the
     library has been read to its end. The counts are the whole sync's, earlier runs included.
     The next run is queued before the outcome is recorded, so `truncated` never stands for a
-    continuation that does not exist.
+    continuation that does not exist. A run that cannot do either is retried, and records
+    `save_failed` once no attempt is left: until then the next one may still succeed.
     """
-    result = await _write_entries(jobs, owner_id, vendor, entries)
-    total = reference_service.ImportResult(
-        imported=before.imported + result.imported,
-        skipped_duplicates=before.skipped_duplicates + result.skipped_duplicates,
-    )
-    if resume is None:
-        outcome = connections.SyncOutcome.OK
-    else:
-        await resume(total)
-        outcome = (
-            connections.SyncOutcome.RATE_LIMITED if waiting else connections.SyncOutcome.TRUNCATED
+    outcome = connections.SyncOutcome.OK
+    try:
+        result = await _write_entries(jobs, owner_id, vendor, entries)
+        total = reference_service.ImportResult(
+            imported=before.imported + result.imported,
+            skipped_duplicates=before.skipped_duplicates + result.skipped_duplicates,
         )
+        if resume is not None:
+            await resume(total)
+            outcome = (
+                connections.SyncOutcome.RATE_LIMITED
+                if waiting
+                else connections.SyncOutcome.TRUNCATED
+            )
+    except Exception:
+        if _last_attempt(ctx, jobs):
+            await _record_sync(jobs, owner_id, vendor, connections.SyncOutcome.SAVE_FAILED)
+        raise
     await _record_sync(
         jobs,
         owner_id,

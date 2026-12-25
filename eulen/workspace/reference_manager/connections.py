@@ -80,6 +80,10 @@ class SyncOutcome(StrEnum):
     PROVIDER_ERROR = "provider_error"
     """The vendor failed or could not be reached. The sync is retried."""
 
+    SAVE_FAILED = "save_failed"
+    """The vendor answered, and what it sent could not be saved here on any attempt (§32.148).
+    Entries an earlier run wrote stay; syncing again brings the rest."""
+
     TOKENS_UNREADABLE = "tokens_unreadable"
     """The stored tokens cannot be opened by this deployment — the key that sealed them is not
     in its ring. A deployment fact, not a lapsed grant: the connection stays `connected`, the

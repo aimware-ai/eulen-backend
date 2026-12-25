@@ -128,7 +128,7 @@ class ConnectionView(BaseModel):
     connected_at: datetime
     last_sync_at: datetime | None = None
     last_sync_outcome: str | None = None
-    """`ok`, `truncated`, `rate_limited`, `unauthorized`, `provider_error` or
+    """`ok`, `truncated`, `rate_limited`, `unauthorized`, `provider_error`, `save_failed` or
     `tokens_unreadable` (`connections.SyncOutcome`)."""
 
     last_sync_imported: int | None = None
