@@ -10,12 +10,17 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Final, Literal
 
-from fastapi import APIRouter, Header, Query, Request, Response, status
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from fastapi import APIRouter, Query, Request, Response, status
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import catalogue, errors, exams
-from eulen.accounts.dependencies import ConsumingPrincipalDep, Principal, PrincipalDep
+from eulen.accounts.dependencies import (
+    ConsumingPrincipalDep,
+    IdempotencyKey,
+    Principal,
+    PrincipalDep,
+)
 from eulen.chat import service as chat_service
 from eulen.chat.models import Message, MessageRole, Thread
 from eulen.data.base import shown, unknown_label
@@ -34,7 +39,7 @@ from eulen.workspace import (
     writer,
 )
 from eulen.workspace.card_material import Evidence, Pages, whole
-from eulen.workspace.library_router import ReadingPlaceResponse
+from eulen.workspace.library_router import MAX_PAGE, ReadingPlaceResponse
 from eulen.workspace.models import (
     Card,
     CardAttempt,
@@ -68,7 +73,7 @@ class CardPassageRequest(BaseModel):
 
     kind: library.FileKind
     id: uuid.UUID
-    page: int = Field(ge=1)
+    page: int = Field(ge=1, le=MAX_PAGE)
     text: str = Field(min_length=1, max_length=library.MAX_PASSAGE_CHARACTERS)
 
 
@@ -325,14 +330,14 @@ async def _set_response(session: AsyncSession, card_set: CardSet) -> CardSetResp
 
 SourceKind = Literal["document", "library_item", "message"]
 
-IdempotencyKey = Annotated[str | None, Header(alias="Idempotency-Key")]
-"""A client's key for one write, so a retry after an ambiguous failure is the same write."""
+SetTitle = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+"""What a set is called: trimmed, so one of nothing but spaces is refused."""
 
 
 class CreateCardSetRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    title: str = Field(min_length=1, max_length=300)
+    title: SetTitle
     kind: CardSetKind
     cards: list[CardRequest] = Field(min_length=1, max_length=cards.MAX_SET_CARDS)
     course_id: uuid.UUID | None = None
@@ -418,7 +423,7 @@ class GenerateCardsRequest(BaseModel):
     source_id: uuid.UUID
     kind: CardSetKind
     count: int = Field(default=10, ge=1, le=card_generation.MAX_CARDS)
-    title: str | None = Field(default=None, min_length=1, max_length=300)
+    title: SetTitle | None = None
 
     skills: SkillChoice = ()
     """Eulen's skills for this set, by identifier, at most one per category (§15.6). Eulen may
@@ -427,8 +432,8 @@ class GenerateCardsRequest(BaseModel):
     course_id: uuid.UUID | None = None
     """The catalogue course to file the set under, or null."""
 
-    page_from: int | None = Field(default=None, ge=1)
-    page_to: int | None = Field(default=None, ge=1)
+    page_from: int | None = Field(default=None, ge=1, le=MAX_PAGE)
+    page_to: int | None = Field(default=None, ge=1, le=MAX_PAGE)
     """The pages of a Library item to make the set from, both ends included, or null for all of
     it. Counted from the file's first page, as the reader counts them."""
 
@@ -561,32 +566,32 @@ async def generate_card_set(
                     source = cards.Source(
                         kind=CardSetSourceKind.MESSAGE, id=body.source_id, thread_id=thread.id
                     )
-                card_set = await card_generation.generate(
-                    runtime.database,
-                    session,
-                    metered=runtime.metered,
-                    subscription=principal.entitlements.subscription,
-                    owner_user_id=principal.user_id,
-                    material=material,
-                    title=title or "Study set",
-                    kind=body.kind,
-                    count=body.count,
-                    language=principal.user.preferred_language,
-                    audience=await audience_of(session, principal.user),
-                    idempotency_key=idempotency_key,
-                    skills=chosen,
-                    request_text=body.title,
-                    course_id=body.course_id
-                    if "course_id" in body.model_fields_set
-                    else filed_under
-                    if catalogue.open_to(principal.user)
-                    else None,
-                    origin=source,
-                )
-                response = await _set_response(session, card_set)
+                audience = await audience_of(session, principal.user)
+            card_set = await card_generation.generate(
+                runtime.database,
+                metered=runtime.metered,
+                subscription=principal.entitlements.subscription,
+                owner_user_id=principal.user_id,
+                material=material,
+                title=title or "Study set",
+                kind=body.kind,
+                count=body.count,
+                language=principal.user.preferred_language,
+                audience=audience,
+                idempotency_key=idempotency_key,
+                skills=chosen,
+                request_text=body.title,
+                course_id=body.course_id
+                if "course_id" in body.model_fields_set
+                else filed_under
+                if catalogue.open_to(principal.user)
+                else None,
+                origin=source,
+            )
+            async with runtime.database.session() as session:
+                return await _set_response(session, card_set)
     except card_generation.GenerationRefusedError as error:
         raise errors.invalid_scope(error.reason) from error
-    return response
 
 
 class SubmittedCard(BaseModel):
@@ -1454,7 +1459,7 @@ class CardSetUpdate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    title: str = Field(default="", min_length=1, max_length=300)
+    title: SetTitle = ""
     course_id: uuid.UUID | None = None
     """The catalogue course, or `null` to file it under none."""
 

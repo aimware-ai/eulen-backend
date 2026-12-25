@@ -245,6 +245,17 @@ async def test_a_task_that_cannot_run_is_refused_with_the_reason(
             "does not exist in America/New_York",
             "local_time_nonexistent",
         ),
+        (
+            {
+                "kind": TaskKind.DEADLINE_PREP.value,
+                "schedule_kind": ScheduleKind.DEADLINE.value,
+                "rrule": None,
+                "monitoring_target_url": None,
+                "deadline_at": "0001-01-01T00:00:00",
+            },
+            "a deadline within the years",
+            "no_future_occurrence",
+        ),
     ],
 )
 async def test_a_schedule_breaking_a_stated_rule_is_a_validation_refusal_not_a_500(
@@ -716,27 +727,79 @@ async def test_an_edit_recounts_the_preparations_from_the_new_deadline(
     task_id = (await _create(api, _one_shot(thread_id, deadline))).json()["id"]
     await _mark_started(agent, task_id)
 
-    async def edit(to: datetime) -> dict[str, Any]:
-        edited = await api.put(
-            f"/v1/tasks/{task_id}",
-            json={
-                "instruction": "my physics final",
-                "schedule_kind": ScheduleKind.DEADLINE.value,
-                "timezone": AMMAN,
-                "deadline_at": to.isoformat(),
-            },
-            headers=bearer(TOKEN),
-        )
-        assert edited.status_code == status.HTTP_200_OK, edited.text
-        body: dict[str, Any] = edited.json()
-        return body
-
     # Later: the rungs of the new date, and no second start.
     later = deadline + timedelta(days=1)
-    assert _upcoming(await edit(later)) == [later - timedelta(days=3), later - timedelta(days=1)]
+    moved = await _move_deadline(api, task_id, later)
+    assert _upcoming(moved) == [later - timedelta(days=3), later - timedelta(days=1)]
     # Tomorrow, with every rung behind it: a new date to prepare for, so it is prepared for now.
-    [now] = _upcoming(await edit(datetime.now(UTC) + timedelta(hours=20)))
+    [now] = _upcoming(await _move_deadline(api, task_id, datetime.now(UTC) + timedelta(hours=20)))
     assert now <= datetime.now(UTC)
+
+
+async def _move_deadline(
+    api: httpx2.AsyncClient, task_id: str, to: datetime, **changes: Any
+) -> dict[str, Any]:
+    edited = await api.put(
+        f"/v1/tasks/{task_id}",
+        json={
+            "instruction": "my physics final",
+            "schedule_kind": ScheduleKind.DEADLINE.value,
+            "timezone": AMMAN,
+            "deadline_at": to.isoformat(),
+            **changes,
+        },
+        headers=bearer(TOKEN),
+    )
+    assert edited.status_code == status.HTTP_200_OK, edited.text
+    body: dict[str, Any] = edited.json()
+    return body
+
+
+async def test_a_deadline_moved_while_its_task_was_paused_is_prepared_for_on_resume(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """The edit of a paused task books nothing, so the new date is the resume's to prepare for."""
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    deadline = datetime.now(UTC) + timedelta(days=5)
+    task_id = (await _create(api, _one_shot(thread_id, deadline))).json()["id"]
+    await _mark_started(agent, task_id)
+    path = f"/v1/tasks/{task_id}"
+    await api.patch(path, params={"action": "pause"}, headers=bearer(TOKEN))
+    await _move_deadline(api, task_id, datetime.now(UTC) + timedelta(hours=20))
+
+    resumed = await api.patch(path, params={"action": "resume"}, headers=bearer(TOKEN))
+
+    [now] = _upcoming(resumed.json())
+    assert now <= datetime.now(UTC)
+
+
+async def test_an_edit_that_moves_no_date_starts_no_preparation_on_resume(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """A new lead and a new zone for the same exam. Resumed with every preparation behind it,
+    the task has done its work: another would be paid for again, for a date prepared for."""
+    await _escape(api, identity, subscribe)
+    thread_id = await open_thread(api, TOKEN)
+    deadline = datetime.now(UTC) + timedelta(days=5)
+    task_id = (await _create(api, _one_shot(thread_id, deadline))).json()["id"]
+    await _mark_started(agent, task_id)
+    await api.patch(f"/v1/tasks/{task_id}", params={"action": "pause"}, headers=bearer(TOKEN))
+    await _move_deadline(
+        api, task_id, deadline, prepare_before="three_days", timezone="Europe/Berlin"
+    )
+
+    async with agent.database.session() as session:
+        task = await session.get(ScheduledTask, uuid.UUID(task_id))
+        assert task is not None
+        await tasks.resume(session, task, now=deadline - timedelta(hours=12))
+        assert task.status is TaskStatus.COMPLETED
 
 
 async def test_each_lead_preset_moves_the_preparation_by_its_own_amount(
@@ -974,6 +1037,23 @@ async def test_a_resent_create_with_the_same_idempotency_key_makes_one_task(
         )
     assert threads == 2
     assert pending == 1
+
+
+async def test_a_blank_idempotency_key_names_no_request(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    await _escape(api, identity, subscribe)
+    body = _monitoring(await open_thread(api, TOKEN))
+    blank = {**bearer(TOKEN), "Idempotency-Key": ""}
+
+    first = await api.post("/v1/tasks", json=body, headers=blank)
+    second = await api.post("/v1/tasks", json=body, headers=blank)
+
+    assert first.status_code == second.status_code == status.HTTP_200_OK
+    assert first.json()["id"] != second.json()["id"]
 
 
 # ------------------------------------------------------------------------- run now ---

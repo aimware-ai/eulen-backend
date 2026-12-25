@@ -1,7 +1,7 @@
 {"universities":[{
  "name_en":"Al-Ahliyya Amman University",
  "name_ar":"جامعة عمان الأهلية",
- "aliases":["AMMANU"],
+ "aliases":["AMMANU","Ahliyya Amman University","Amman Ahliyya University","Amman Al-Ahliyya University"],
  "country":"JO",
  "grading":{"scale":"points","out_of":4,"minimum_average":2,"points":"أ = ٤، أ- = ٣.٧٥، ب+ = ٣.٥، ب = ٣، ب- = ٢.٧٥، ج+ = ٢.٥، ج = ٢، ج- = ١.٧٥، د+ = ١.٥، د = ١، د- = ٠.٧٥، ه = ٠.٥. والتقدير حسب المعدل: ممتاز من ٣.٦٥، جيد جداً من ٣، جيد من ٢.٥، مقبول من ٢، ضعيف دون ٢.","source_url":"https://www.ammanu.edu.jo/media/1qpjzctj/تعليمات-منح-درجة-البكالوريوس.pdf"},
  "logo":"ammanu",

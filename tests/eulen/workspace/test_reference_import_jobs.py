@@ -4,16 +4,16 @@ The jobs run with the collaborators `eulen/worker.py` assembles; the vendors ans
 recorded pages in their own shapes (§29.3), and the EndNote file lands in the real private
 bucket. What is held: a connected account imports and deduplicates, an unconnected or
 unconfigured one imports nothing and says why, and an EndNote upload that has not arrived is
-retried until its last attempt, which records the fact instead.
+waited for, then given up on and recorded as never received.
 """
 
 from __future__ import annotations
 
 import uuid
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from itertools import count
 from typing import Any, cast
 
 import httpx2
@@ -32,12 +32,14 @@ from eulen.accounts.subscriptions import (
     TransitionReason,
     transition,
 )
-from eulen.data.objects import StoragePrefix, content_addressed_key, sha256_digest
+from eulen.data.objects import ObjectStorage, StoragePrefix, named_key, sha256_digest
+from eulen.knowledge.ingestion.upload import upload_wait_delay
 from eulen.security.secretbox import SecretBox
 from eulen.workspace import jobs as workspace_jobs
 from eulen.workspace.indexing import LibraryIndexer
 from eulen.workspace.jobs import WorkspaceJobs
 from eulen.workspace.models import (
+    LibraryItem,
     ReferenceFileImport,
     ReferenceFileImportReason,
     ReferenceFileImportStatus,
@@ -80,7 +82,7 @@ MENDELEY_PAGE = [
 
 def _vendors(request: httpx2.Request) -> httpx2.Response:
     if request.url.host == "api.zotero.org":
-        assert "oauth_signature" in request.url.params
+        assert request.headers["Zotero-API-Key"] == "z-key"
         return httpx2.Response(200, json=ZOTERO_PAGE)
     if request.url.host == "api.mendeley.com":
         assert request.headers["authorization"] == "Bearer m-access"
@@ -116,26 +118,19 @@ def _jobs(api_app: FastAPI, runtime: WorkspaceRuntime, **overrides: Any) -> Work
     return replace(jobs_for(api_app, runtime), **configured)
 
 
-class _Indexing:
-    async def embed(self, _session: object, _chunks: object) -> None:
-        return None
-
-
 class RecordingIndexer:
-    """An indexer that records whether a charged action was opened.
+    """An indexer that records the items it was asked to embed, once it has been stopped as many
+    times as `stopped` says."""
 
-    Used only where the indexer must not be reached: if `charging` is entered, the test's
-    assertion that it was not fails, and the fake's own no-op `embed` keeps a mistaken run
-    from failing on an unrelated `AttributeError` instead.
-    """
+    def __init__(self, *, stopped: int = 0) -> None:
+        self.indexed: list[uuid.UUID] = []
+        self.stopped = stopped
 
-    def __init__(self) -> None:
-        self.entered = False
-
-    @asynccontextmanager
-    async def charging(self, _subscription: object) -> AsyncIterator[_Indexing]:
-        self.entered = True
-        yield _Indexing()
+    async def index(self, _subscription: object, items: Sequence[uuid.UUID]) -> None:
+        if self.stopped:
+            self.stopped -= 1
+            raise ConnectionError
+        self.indexed.extend(items)
 
 
 async def _connect(runtime: WorkspaceRuntime, owner: uuid.UUID, vendor: str) -> None:
@@ -145,8 +140,8 @@ async def _connect(runtime: WorkspaceRuntime, owner: uuid.UUID, vendor: str) -> 
                 id=uuid.uuid4(),
                 user_id=owner,
                 vendor=ReferenceManagerVendor(vendor),
-                access_token="z-access" if vendor == "zotero" else "m-access",
-                access_token_secret="z-secret" if vendor == "zotero" else None,
+                access_token="z-key" if vendor == "zotero" else "m-access",
+                access_token_secret="z-key" if vendor == "zotero" else None,
                 refresh_token=None if vendor == "zotero" else "m-refresh",
                 external_account_id="4242" if vendor == "zotero" else None,
                 token_expires_at=None
@@ -263,19 +258,44 @@ class TestAnEndNoteFile:
 
         assert result == "unrecognised_file"
 
-    async def test_an_upload_that_has_not_arrived_is_retried_then_recorded(
+    async def test_a_file_that_has_not_arrived_is_waited_for_then_given_up_on(
         self, api_app: FastAPI, stored: WorkspaceRuntime, owner: uuid.UUID
     ) -> None:
-        key = content_addressed_key(StoragePrefix.TEMPORARY, sha256_digest(uuid.uuid4().bytes))
+        """For half an hour, as an attachment is: retried instead, the job's attempts were spent
+        in under a minute, and a student on a slow link was told their file never came. How it
+        ended is on the import's record, once it has ended."""
+        key = named_key(StoragePrefix.TEMPORARY, str(uuid.uuid4()))
         jobs = jobs_for(api_app, stored)
+        import_id = await _opened(stored, owner)
+        first = ctx(jobs)
 
-        with pytest.raises(workspace_jobs.ReferenceFileNotUploadedError):
-            await workspace_jobs.import_reference_file(ctx(jobs), str(owner), "l.ris", key)
-        last = await workspace_jobs.import_reference_file(
-            ctx(jobs, attempt=jobs.max_tries), str(owner), "l.ris", key
+        waiting = await workspace_jobs.import_reference_file(
+            first, str(owner), "l.ris", key, None, 0, 0, 0, import_id
         )
 
-        assert last == "upload_not_received"
+        assert waiting == "waiting"
+        [(args, options)] = _queued(first)
+        assert args == (
+            "import_reference_file",
+            *(str(owner), "l.ris", key, None, 0, 0, 0, import_id),
+            1,
+        )
+        assert options["_defer_by"] == timedelta(seconds=upload_wait_delay(0) or 0)
+        assert (await _record(stored, import_id)).status is ReferenceFileImportStatus.PENDING
+
+        spent = next(look for look in count() if upload_wait_delay(look) is None)
+        last = ctx(jobs)
+        ended = await workspace_jobs.import_reference_file(
+            last, str(owner), "l.ris", key, None, 0, 0, 0, import_id, spent
+        )
+
+        assert ended == ReferenceFileImportReason.UPLOAD_NOT_RECEIVED.value
+        assert _queued(last) == []
+        row = await _record(stored, import_id)
+        assert (row.status, row.reason) == (
+            ReferenceFileImportStatus.FAILED,
+            ReferenceFileImportReason.UPLOAD_NOT_RECEIVED.value,
+        )
 
 
 async def test_imported_entries_belong_to_their_owner(
@@ -597,7 +617,7 @@ async def test_a_zotero_token_no_key_opens_is_recorded_and_the_connection_kept(
                 user_id=owner,
                 vendor=ReferenceManagerVendor.ZOTERO,
                 access_token=other.seal(
-                    "z-access",
+                    "z-key",
                     context=connections.context_for(
                         owner, ReferenceManagerVendor.ZOTERO, "access_token"
                     ),
@@ -743,25 +763,6 @@ class TestAFileImportsRecord:
         row = await _record(stored, import_id)
         assert (row.status, row.reason) == (ReferenceFileImportStatus.FAILED, reason.value)
 
-    async def test_an_upload_that_never_arrives_is_recorded_on_the_last_attempt_only(
-        self, api_app: FastAPI, stored: WorkspaceRuntime, owner: uuid.UUID
-    ) -> None:
-        key = content_addressed_key(StoragePrefix.TEMPORARY, sha256_digest(uuid.uuid4().bytes))
-        jobs = jobs_for(api_app, stored)
-        import_id = await _opened(stored, owner)
-        arguments = (str(owner), "l.ris", key, None, 0, 0, 0, import_id)
-
-        with pytest.raises(workspace_jobs.ReferenceFileNotUploadedError):
-            await workspace_jobs.import_reference_file(ctx(jobs), *arguments)
-        assert (await _record(stored, import_id)).status is ReferenceFileImportStatus.PENDING
-        await workspace_jobs.import_reference_file(ctx(jobs, attempt=jobs.max_tries), *arguments)
-
-        row = await _record(stored, import_id)
-        assert (row.status, row.reason) == (
-            ReferenceFileImportStatus.FAILED,
-            ReferenceFileImportReason.UPLOAD_NOT_RECEIVED.value,
-        )
-
     async def test_an_unforeseen_failure_is_recorded_once_no_attempt_is_left(
         self,
         api_app: FastAPI,
@@ -794,6 +795,37 @@ class TestAFileImportsRecord:
             ReferenceFileImportStatus.FAILED,
             ReferenceFileImportReason.IMPORT_FAILED.value,
         )
+
+    async def test_a_removal_that_fails_changes_nothing_that_was_recorded(
+        self,
+        api_app: FastAPI,
+        stored: WorkspaceRuntime,
+        owner: uuid.UUID,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The retry finds every entry already in the Library, and its counts are not the
+        import's."""
+        data = f"TY  - JOUR\nTI  - One entry {uuid.uuid4()}\nER  - \n".encode()
+        key = await stored.storage.put_named(
+            StoragePrefix.TEMPORARY, str(uuid.uuid4()), data, content_type="text/plain"
+        )
+        jobs = jobs_for(api_app, stored)
+        import_id = await _opened(stored, owner)
+        arguments = (str(owner), "library.ris", key, None, 0, 0, 0, import_id)
+
+        async def unreachable(_self: ObjectStorage, _key: str) -> None:
+            raise ConnectionError
+
+        with monkeypatch.context() as down:
+            down.setattr(ObjectStorage, "delete", unreachable)
+            with pytest.raises(ConnectionError):
+                await workspace_jobs.import_reference_file(ctx(jobs), *arguments)
+        retried = await workspace_jobs.import_reference_file(ctx(jobs), *arguments)
+
+        assert retried == "imported=0 skipped=1"
+        row = await _record(stored, import_id)
+        assert (row.status, row.imported, row.skipped) == (ReferenceFileImportStatus.IMPORTED, 1, 0)
+        assert not await stored.storage.exists(key)
 
     async def test_a_finished_import_is_not_rewritten_by_a_late_run(
         self, api_app: FastAPI, stored: WorkspaceRuntime, owner: uuid.UUID
@@ -881,25 +913,34 @@ async def test_an_unverified_account_imports_without_indexing_or_charging(
     result = await workspace_jobs.import_reference_file(ctx(jobs), str(owner), "library.ris", key)
 
     assert result.startswith("imported=")
-    assert indexer.entered is False
+    assert indexer.indexed == []
     assert not await stored.storage.exists(key)
 
 
+@pytest.mark.parametrize("stopped", [0, 1], ids=["at-once", "after-a-stopped-run"])
 async def test_a_verified_account_still_indexes_its_import(
-    api_app: FastAPI, stored: WorkspaceRuntime, owner: uuid.UUID
+    api_app: FastAPI, stored: WorkspaceRuntime, owner: uuid.UUID, stopped: int
 ) -> None:
-    """The control: verification, not the absence of an indexer, is what decides."""
+    """The control: verification, not the absence of an indexer, is what decides. A run stopped
+    between its write and its vectors is run again, and finds every entry already there: they are
+    embedded all the same."""
     async with stored.database.session() as session:
         user = await session.get(User, owner)
         assert user is not None
         user.email_verified_at = datetime.now(UTC)
-    indexer = RecordingIndexer()
+    indexer = RecordingIndexer(stopped=stopped)
     jobs = replace(jobs_for(api_app, stored), indexer=cast(LibraryIndexer, indexer))
     data = RIS_SAMPLE.encode() + f"\nN1  - {uuid.uuid4()}\n".encode()
     key = await stored.storage.put(StoragePrefix.TEMPORARY, data, content_type="text/plain")
 
+    for _ in range(stopped):
+        with pytest.raises(ConnectionError):
+            await workspace_jobs.import_reference_file(ctx(jobs), str(owner), "library.ris", key)
     result = await workspace_jobs.import_reference_file(ctx(jobs), str(owner), "library.ris", key)
 
     assert result.startswith("imported=")
-    assert indexer.entered is True
+    async with stored.database.session() as session:
+        written = await session.scalars(select(LibraryItem.id).where(LibraryItem.user_id == owner))
+        assert sorted(indexer.indexed) == sorted(written)
+    assert indexer.indexed != []
     assert not await stored.storage.exists(key)

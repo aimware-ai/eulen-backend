@@ -61,8 +61,7 @@ class IngestStatus(StrEnum):
     """The row exists and the object has not been confirmed in storage.
 
     The state a presigned upload sits in between `POST /v1/attachments` and the bytes
-    arriving. Content-addressed dedupe can skip it entirely: an object already stored under
-    this digest is an upload that has already happened.
+    arriving.
     """
 
     PROCESSING = "processing"
@@ -192,7 +191,7 @@ class Attachment(Base):
     )
     """When `ingest_status` last changed.
 
-    What the stalled-ingestion sweeper reads (`knowledge/ingestion/sweep.py`): a row that has
+    What the stalled-ingestion sweeper reads (`knowledge/jobs.py`): a row that has
     sat `pending` or `processing` for longer than any job can legitimately run is a row whose
     worker died, whose job was lost or whose time limit expired, and it needs a terminal state
     rather than a spinner. Written wherever the status is, by the ingestion store."""

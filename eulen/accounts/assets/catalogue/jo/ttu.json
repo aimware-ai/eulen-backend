@@ -1,7 +1,7 @@
 {"universities":[{
  "name_en":"Tafila Technical University",
  "name_ar":"جامعة الطفيلة التقنية",
- "aliases":["TTU"],
+ "aliases":["TTU","Tafila University","جامعة الطفيلة"],
  "country":"JO",
  "grading":{"scale":"percentage","out_of":100,"pass_mark":50,"minimum_average":60,"source_url":"https://eportal.ttu.edu.jo/regulation_view/"},
  "logo":"ttu",

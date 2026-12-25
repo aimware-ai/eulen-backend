@@ -9,21 +9,30 @@ out another product's queue.
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import socket
 import uuid
+from collections.abc import AsyncIterator, Callable
 from datetime import timedelta
 
 import pytest
+from redis.exceptions import ConnectionError as BrokerGoneError
+from redis.exceptions import TimeoutError as BrokerSilentError
 
 from config import Environment, ProductionSettings, load_settings
+from config.base import AppSettings
 from eulen.data.redis import (
+    BROKER_UNAVAILABLE,
     NAMESPACE,
     Cache,
+    Claims,
     InsecureRedisUrlError,
     KeyRole,
     MissingTtlError,
     RedisConnection,
     RedisNotConfiguredError,
     namespaced_key,
+    queue_client,
 )
 
 
@@ -118,8 +127,10 @@ def test_production_accepts_tls_or_railways_encrypted_private_network(url: str) 
     `*.railway.internal` name puts nothing in cleartext on a network that is not already
     encrypted; the rule it relaxes is about the wire, not about the scheme."""
     assert RedisConnection(_production(url)).is_configured
+    queue_client(_production(url))
 
 
+@pytest.mark.parametrize("connect", [RedisConnection, queue_client], ids=["data", "queues"])
 @pytest.mark.parametrize(
     "url",
     [
@@ -131,11 +142,14 @@ def test_production_accepts_tls_or_railways_encrypted_private_network(url: str) 
     ],
     ids=["public-domain", "tcp-proxy", "suffix-spoof", "lookalike", "loopback"],
 )
-def test_production_still_refuses_a_plaintext_url_to_anywhere_else(url: str) -> None:
+def test_production_still_refuses_a_plaintext_url_to_anywhere_else(
+    url: str, connect: Callable[[AppSettings], object]
+) -> None:
     """Only the private network's own names are exempt: Railway's public TCP proxy, a name that
-    merely contains `railway.internal`, and a bare address all cross a network nobody encrypts."""
+    merely contains `railway.internal`, and a bare address all cross a network nobody encrypts.
+    The job queues are reached on the same URL, and held to the same rule."""
     with pytest.raises(InsecureRedisUrlError):
-        RedisConnection(_production(url))
+        connect(_production(url))
 
 
 def test_local_development_may_use_a_plaintext_redis() -> None:
@@ -158,6 +172,133 @@ def test_an_unconfigured_redis_is_built_but_refuses_to_be_used() -> None:
 
 async def test_closing_an_unconfigured_redis_is_harmless() -> None:
     await RedisConnection(load_settings(Environment.TEST)).close()
+
+
+# ----------------------------------------------------------------- the job queues ---
+
+
+def _at(url: str) -> AppSettings:
+    return load_settings(Environment.TEST).model_copy(update={"redis_url": url})
+
+
+def test_the_queues_are_reached_on_the_one_redis_url() -> None:
+    client = queue_client(_at("redis://:p%40ss@localhost:6379/3"), "eulen:q:test")
+
+    reached = client.connection_pool.connection_kwargs
+    assert (reached["host"], reached["port"], reached["db"]) == ("localhost", 6379, 3)
+    assert reached["password"] == "p@ss"
+    assert client.default_queue_name == "eulen:q:test"
+
+
+def test_the_queues_refuse_an_unconfigured_redis() -> None:
+    with pytest.raises(RedisNotConfiguredError):
+        queue_client(load_settings(Environment.TEST))
+
+
+@contextlib.asynccontextmanager
+async def _broker(port: int, *, drops: bool = False, knows: bool = False) -> AsyncIterator[None]:
+    """As much of Redis as queueing one job needs. It can drop the connection a job arrives on,
+    having written that job (`knows`) or not."""
+    known = False
+
+    async def command(reader: asyncio.StreamReader) -> bytes:
+        parts = []
+        for _ in range(int((await reader.readline())[1:])):
+            size = int((await reader.readline())[1:])
+            parts.append((await reader.readexactly(size + 2))[:-2])
+        return parts[0].upper()
+
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        nonlocal known
+        answers = {b"PSETEX": b"+QUEUED", b"ZADD": b"+QUEUED", b"EXEC": b"*2\r\n+OK\r\n:1"}
+        with contextlib.suppress(ValueError):  # The client closed the connection.
+            while (name := await command(reader)) != b"MULTI" or not drops:
+                answer = b":%d" % known if name == b"EXISTS" else answers.get(name, b"+OK")
+                writer.write(answer + b"\r\n")
+            known = knows
+        writer.close()
+
+    async with await asyncio.start_server(serve, "127.0.0.1", port):
+        yield
+
+
+def _free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
+
+
+async def test_a_job_that_never_reached_redis_is_an_outage_and_not_a_duplicate() -> None:
+    """ARQ answers both with `None`. Read as a duplicate, a lost job was a message nobody
+    answered and a scheduled row deleted with nothing queued for it."""
+    port = _free_port()
+    client = queue_client(_at(f"redis://127.0.0.1:{port}"))
+    async with _broker(port, drops=True), client:
+        with pytest.raises(BROKER_UNAVAILABLE, match="before Redis had the job"):
+            await client.enqueue_job("job", _queue_name="q")
+
+
+async def test_a_job_written_as_the_connection_dropped_is_already_queued() -> None:
+    port = _free_port()
+    client = queue_client(_at(f"redis://127.0.0.1:{port}"))
+    async with _broker(port, drops=True, knows=True), client:
+        assert await client.enqueue_job("job", _queue_name="q", _job_id="one") is None
+
+
+async def test_a_process_that_starts_without_redis_has_its_queue_once_redis_is_back() -> None:
+    """The API opened its queue once, at startup: one that started during an outage dispatched
+    nothing for as long as it lived."""
+    port = _free_port()
+    client = queue_client(_at(f"redis://127.0.0.1:{port}"))
+    with pytest.raises(BROKER_UNAVAILABLE):
+        await client.enqueue_job("job", _queue_name="q")
+    async with _broker(port), client:
+        assert await client.enqueue_job("job", _queue_name="q") is not None
+
+
+async def test_a_redis_that_never_answers_is_an_outage_rather_than_a_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A frozen host, or a partition, accepts the command and says nothing more. Nothing else
+    ends that wait, so a request would hold its place until the client gave up on it."""
+    monkeypatch.setattr("eulen.data.redis.ANSWER_TIMEOUT", timedelta(milliseconds=100))
+
+    async def silent(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.read()
+        writer.close()
+
+    async with await asyncio.start_server(silent, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        settings = load_settings(Environment.TEST).model_copy(
+            update={"redis_url": f"redis://127.0.0.1:{port}"}
+        )
+        connection = RedisConnection(settings)
+        with pytest.raises(BrokerSilentError):
+            await asyncio.wait_for(connection.probe(), timeout=5)
+        await connection.close()
+
+
+async def test_a_claim_that_cannot_be_given_back_does_not_undo_the_work(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The broker goes away as the work ends: the work stands, and the lease ends by itself."""
+
+    class Dropped:
+        def __init__(self, *_: object, **__: object) -> None: ...
+
+        async def acquire(self, *, blocking: bool) -> bool:
+            return not blocking
+
+        async def release(self) -> None:
+            raise BrokerGoneError
+
+    monkeypatch.setattr("eulen.data.redis.Lock", Dropped)
+    settings = load_settings(Environment.LOCAL).model_copy(
+        update={"redis_url": "redis://localhost:6379"}
+    )
+
+    async with Claims(RedisConnection(settings)).hold("test", "x", ttl=timedelta(1)) as held:
+        assert held
 
 
 async def test_the_probe_reaches_the_server(redis: RedisConnection) -> None:

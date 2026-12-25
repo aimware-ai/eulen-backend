@@ -75,7 +75,7 @@ from typing import Any, Final, Protocol
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from arq import ArqRedis
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.base import AppSettings
@@ -83,7 +83,13 @@ from eulen.accounts import catalogue, errors
 from eulen.accounts.catalogue import CourseContext, Outline
 from eulen.accounts.credits import Admission, CreditService, Refusal, VendorUse
 from eulen.accounts.entitlements import entitlements_for, permits
-from eulen.accounts.ledger import ComputePurpose, Purpose, Reservation, Settlement
+from eulen.accounts.ledger import (
+    ComputePurpose,
+    Purpose,
+    Reservation,
+    Settlement,
+    lock_account,
+)
 from eulen.accounts.metering import Action
 from eulen.accounts.models import Language, Role, User
 from eulen.accounts.pricing.bounds import input_bound
@@ -135,7 +141,7 @@ from eulen.knowledge.scope import Scope, ScopeKind
 from eulen.knowledge.sources import SourceRequest
 from eulen.services import skills as skill_library
 from eulen.services.labels import label
-from eulen.services.models import NotificationCategory
+from eulen.services.models import Notification, NotificationCategory
 from eulen.services.notifications import Notifier
 from eulen.services.skills import Selection, Skill
 
@@ -799,21 +805,14 @@ async def create(
     """
     if not permits(entitlements_for(subscription), Action.AGENT_TASK):
         raise errors.not_entitled()
+    # An empty header names nothing: kept as a key, every such create would find the first's task.
+    idempotency_key = idempotency_key or None
 
     # One account's standing tasks are bounded, counted under its own row lock so two
     # creations at once cannot both take the last place (§14.1). Paused tasks count:
     # they are still the student's, and a resume must not find the cap already spent.
-    #
-    # **`FOR UPDATE` here, and no credits call below it.** `lock_account` takes
-    # `FOR NO KEY UPDATE` instead, deliberately: an admission inserts the student's
-    # `credit_ledger` and `balance_movements` rows from a transaction of its own, and the
-    # foreign-key check that insert makes needs `FOR KEY SHARE` — permitted by
-    # `FOR NO KEY UPDATE`, refused by `FOR UPDATE` (`eulen/accounts/ledger.py`). This
-    # stronger mode is safe only because nothing in this transaction reaches
-    # `CreditService.reserve` or any `MovementLedger` write: that would put the child-row
-    # insert in a second transaction while this one holds `FOR UPDATE`, and it would wait
-    # on a commit waiting on it — the deadlock `lock_account`'s docstring describes.
-    await session.execute(select(User.id).where(User.id == user.id).with_for_update())
+    if not await lock_account(session, user.id):
+        raise errors.account_deleted()
     if idempotency_key is not None:
         existing = await session.scalar(
             select(ScheduledTask).where(
@@ -958,17 +957,14 @@ async def update(
         run_now=False,
         moment=moment,
         anchor=moment if rescheduled else task.anchor,
-        started=await _last_started(session, task.id),
+        started=(await _last_started(session, task.id))[0],
         previous_deadline=task.deadline_at,
     )
     if schedule.monitoring_target_url != task.monitoring_target_url:
         task.monitoring_fingerprint = None
         task.consecutive_failures = 0
-    # A one-shot task has no rule to anchor, so for it the mark records the student's act alone.
-    replanned = rrule is None and (schedule.deadline_at, prepare_before_minutes) != (
-        task.deadline_at,
-        task.prepare_before_minutes,
-    )
+    # Where a rule is walked from; for a task without one, when its date last moved (`resume`).
+    marked = rescheduled if rrule else schedule.deadline_at != task.deadline_at
     task.instruction = instruction
     task.skills = skill_library.identifiers(skills)
     task.schedule_kind = schedule_kind
@@ -977,7 +973,7 @@ async def update(
     task.deadline_at = schedule.deadline_at
     task.prepare_before_minutes = prepare_before_minutes
     task.monitoring_target_url = schedule.monitoring_target_url
-    if rescheduled or replanned:
+    if marked:
         task.rescheduled_at = moment
     task.next_run_at = schedule.next_run_at
     await session.flush()
@@ -1044,10 +1040,10 @@ async def resume(session: AsyncSession, task: ScheduledTask, *, now: datetime) -
 
     **A task created to run now that never ran is booked at `now`.** Its one occurrence has
     neither a rule nor a deadline to follow, so `_next_for` finds none — and a pause before that
-    occurrence started withdrew it (`_drop_pending`). Completing it then would close, with an
-    empty history, work the student handed off and never saw done. Once any of its occurrences
-    has started, the work was done (or is under way), and the task completes as every one-shot
-    task does.
+    occurrence started withdrew it (`_drop_pending`), as one before its retry for a full window
+    did. Completing it then would close work the student handed off and never saw done. Once any
+    of its occurrences has started, the work was done (or is under way), and the task completes
+    as every one-shot task does.
 
     **A deadline's preparations go on from the next one still ahead**, never repeating one that
     has begun; one that has not started by the time it should have starts now
@@ -1055,7 +1051,7 @@ async def resume(session: AsyncSession, task: ScheduledTask, *, now: datetime) -
     """
     if task.status is not TaskStatus.PAUSED:
         return
-    started = await _last_started(session, task.id)
+    started, began = await _last_started(session, task.id)
     next_run: datetime | None
     if task.rrule:
         try:
@@ -1069,6 +1065,13 @@ async def resume(session: AsyncSession, task: ScheduledTask, *, now: datetime) -
             prepare_before_minutes=task.prepare_before_minutes,
             moment=now,
             started=started,
+            # Its date moved while it was paused, after its last occurrence began: one to
+            # prepare for, which the edit stored and left for this to book.
+            moved=(
+                began is not None
+                and task.rescheduled_at is not None
+                and task.rescheduled_at > began
+            ),
         )
     else:
         next_run = now if started is None else None
@@ -1083,16 +1086,21 @@ async def resume(session: AsyncSession, task: ScheduledTask, *, now: datetime) -
     await _schedule_run(session, task, at=next_run)
 
 
-async def _last_started(session: AsyncSession, task_id: uuid.UUID) -> datetime | None:
-    """The latest occurrence of the task that has ever started, by the instant it was for, or
-    `None` — read from the mark `run_scheduled_task` writes first, which `_drop_pending` never
-    withdraws."""
-    latest: datetime | None = await session.scalar(
-        select(func.max(TaskRun.scheduled_instant)).where(
-            TaskRun.task_id == task_id, TaskRun.started_at.is_not(None)
+async def _last_started(
+    session: AsyncSession, task_id: uuid.UUID
+) -> tuple[datetime | None, datetime | None]:
+    """The latest occurrence of the task that has ever started — the instant it was for, and when
+    it began — or two `None`s. Read from the mark `run_scheduled_task` writes first, which
+    `_drop_pending` never withdraws. One the window could not hold is left out: it did nothing,
+    and the student is still owed it."""
+    found = await session.execute(
+        select(func.max(TaskRun.scheduled_instant), func.max(TaskRun.started_at)).where(
+            TaskRun.task_id == task_id,
+            TaskRun.started_at.is_not(None),
+            TaskRun.failure_code.is_distinct_from(TaskRunFailure.WINDOW_FULL),
         )
     )
-    return latest
+    return found.tuples().one()
 
 
 async def _drop_pending(session: AsyncSession, task_id: uuid.UUID) -> None:
@@ -1331,11 +1339,17 @@ async def run_scheduled_task(
     **A redelivery never does, or charges for, the same work twice** (§14.2: "a dispatcher
     retry must never double-charge"). The worker retries a job whose closing bookkeeping failed
     with the run still `running`; an occurrence therefore writes what it did onto its own row in
-    the transaction that closes its charge (`_Record`), and one that finds that record is
-    concluded from it (`_Checkpoint`) instead of being run again. What the record cannot say —
+    the transaction that closes its charge (`_Record`) — a preparation, already in the one that
+    delivers it — and one that finds that record is concluded from it (`_recorded`) instead of
+    being run again. What the record cannot say —
     whether a change reached the student before a crash — is answered the safe way round: the
     fingerprint moves in the same transaction as the charge, so an unrecorded change is
     detected again by the next check rather than lost.
+
+    **An occurrence the queue gave up on is not tried again.** The recovery sweep sends it back
+    (`eulen.agent.recovery`) and it is concluded as Eulen's failure, so its student is told and
+    the next one is booked: whatever ended every attempt at it could end every worker it is
+    given.
     """
     collaborators = ctx[CONTEXT_TASKS]
     assert isinstance(collaborators, TaskCollaborators)
@@ -1349,18 +1363,11 @@ async def run_scheduled_task(
             return "already_handled"
         # Recorded as the first thing the job does, so the run history can tell an
         # occurrence that ran from one that was only ever scheduled — and so a pause can
-        # tell which occurrences it may still withdraw (`_drop_pending`).
+        # tell which occurrences it may still withdraw (`_drop_pending`). Only a job the queue
+        # gave up on leaves one behind for another job's first attempt to find.
+        given_up = run.started_at is not None and ctx.get("job_try") == 1
         run.started_at = datetime.now(UTC)
         occurred = run.scheduled_instant
-        checkpoint = _Checkpoint(
-            credits_settled=run.credits_settled,
-            result_ref=run.result_ref,
-            failure_reason=run.failure_reason,
-            failure_code=failure_of(run.failure_code),
-            result_message_id=run.result_message_id,
-            research_run_id=run.research_run_id,
-            result_excerpt=run.result_excerpt,
-        )
         task = await session.get(ScheduledTask, run.task_id)
         if task is None:
             return "missing_task"
@@ -1382,6 +1389,7 @@ async def run_scheduled_task(
         auto_resume = user.auto_resume
         task_id = task.id
         kind = task.kind
+        recorded = _recorded(run, kind)
         instruction = task.instruction
         deadline_at = task.deadline_at
         # The task's own zone, not the owner's: §14.2 reads the deadline as wall-clock time in
@@ -1418,34 +1426,12 @@ async def run_scheduled_task(
         # Read back leniently: a skill Eulen has since retired is skipped, never the run (§15.6).
         chosen = skill_library.recall(task.skills)
 
-    if checkpoint.done:
+    if recorded is not None:
         logger.info(
             "Concluding a redelivered occurrence from its own record",
             extra={"scheduled_task_id": str(task_id), "task_run_id": str(run_id)},
         )
-        outcome = _RunOutcome(
-            # A parallel-research occurrence launched a run and has nothing to show
-            # until that run ends; every other kind's record of a result is the result.
-            surfaced=checkpoint.result_ref is not None and kind is not TaskKind.PARALLEL_RESEARCH,
-            result_ref=checkpoint.result_ref,
-            credits_settled=checkpoint.credits_settled,
-            failure_reason=checkpoint.failure_reason,
-            failure_code=checkpoint.failure_code,
-            result_message_id=checkpoint.result_message_id,
-            research_run_id=checkpoint.research_run_id,
-            result_excerpt=checkpoint.result_excerpt,
-            # A redelivered occurrence must reach the same self-pause decision its first
-            # attempt would have, and its code says whether the failure was the target's.
-            # A record written before codes existed carries only the prose, which is read as
-            # the target's — what a check that could not read its page records, and the only
-            # kind that reaches here with a reason (a monitoring check that completed writes
-            # no reason; an internal error never writes a settled figure).
-            counts_as_failure=(
-                checkpoint.failure_code in TARGET_FAILURES
-                if checkpoint.failure_code is not None
-                else checkpoint.failure_reason is not None
-            ),
-        )
+        outcome = recorded
     else:
         if not entitled:
             if finite:
@@ -1456,7 +1442,12 @@ async def run_scheduled_task(
                 # one-shot deadline would mean the deadline simply never fired, and for a
                 # `COUNT`-, `UNTIL`- or deadline-bounded rule would mean occurrences silently
                 # lost, ending the task at a date the student never chose.
-                await _freeze(collaborators, run_id, task_id=task_id, now=datetime.now(UTC))
+                recheck = timedelta(
+                    minutes=collaborators.settings.scheduled_task_dormant_recheck_minutes
+                )
+                await _freeze(
+                    collaborators, run_id, task_id=task_id, until=datetime.now(UTC) + recheck
+                )
                 return "frozen_dormant"
             # An unbounded recurrence loses nothing by being advanced past a dormant tick —
             # the series continues — so the skip is recorded and the next occurrence booked
@@ -1465,6 +1456,8 @@ async def run_scheduled_task(
                 collaborators,
                 run_id,
                 task_id,
+                owner=user.id,
+                instruction=instruction,
                 occurred=occurred,
                 status=TaskRunStatus.SKIPPED,
                 outcome=_RunOutcome(
@@ -1476,6 +1469,8 @@ async def run_scheduled_task(
             return "skipped_dormant"
 
         try:
+            if given_up:
+                raise RuntimeError("The queue gave up on the job that began this occurrence.")
             if kind is TaskKind.RECURRING_MONITORING:
                 outcome = await _run_monitoring(
                     collaborators,
@@ -1489,7 +1484,6 @@ async def run_scheduled_task(
                     subscription=subscription,
                     instruction=instruction,
                     chosen=chosen,
-                    shared=shared,
                 )
             elif kind is TaskKind.DEADLINE_PREP:
                 outcome = await _run_deadline_prep(
@@ -1524,66 +1518,51 @@ async def run_scheduled_task(
                     user=user,
                     subscription=subscription,
                 )
+        except _AccountBusyError:
+            await _freeze(
+                collaborators, run_id, task_id=task_id, until=datetime.now(UTC) + BUSY_RECHECK
+            )
+            return "waiting_for_room"
         except Exception:
             logger.exception("Scheduled task run failed", extra={"scheduled_task_id": str(task_id)})
-            await _conclude(
-                collaborators,
-                run_id,
-                task_id,
-                occurred=occurred,
-                status=TaskRunStatus.FAILED,
-                # Eulen's own fault, not the target's: the failure is recorded and announced,
-                # but it must not advance §14.3's self-pause — three of Eulen's errors would
-                # otherwise stop a student's task as if their page had gone away.
-                outcome=_RunOutcome(
-                    surfaced=False,
-                    failure_reason="An internal error stopped this run.",
-                    failure_code=TaskRunFailure.INTERNAL_ERROR,
-                ),
-            )
-            await collaborators.notifier.raise_for(
-                user.id,
-                category=NotificationCategory.AGENT_TASK_RESULT,
-                payload={
-                    "task_id": str(task_id),
-                    "task": label(instruction),
-                    "result_ref": None,
-                    "degraded": True,
-                    "paused": False,
-                },
-                at=datetime.now(UTC),
-            )
-            return "failed"
+            async with collaborators.database.session() as session:
+                run = await session.get(TaskRun, run_id)
+                recorded = _recorded(run, kind) if run is not None else None
+            if recorded is None:
+                await _conclude(
+                    collaborators,
+                    run_id,
+                    task_id,
+                    owner=user.id,
+                    instruction=instruction,
+                    occurred=occurred,
+                    status=TaskRunStatus.FAILED,
+                    # Eulen's own fault, not the target's: the failure is recorded and announced,
+                    # but it must not advance §14.3's self-pause — three of Eulen's errors would
+                    # otherwise stop a student's task as if their page had gone away.
+                    outcome=_RunOutcome(
+                        surfaced=False,
+                        failure_reason="An internal error stopped this run.",
+                        failure_code=TaskRunFailure.INTERNAL_ERROR,
+                    ),
+                )
+                return "failed"
+            # What failed came after the work: its student has the preparation, or their
+            # research run is under way.
+            outcome = recorded
 
-    advanced = await _conclude(
+    await _conclude(
         collaborators,
         run_id,
         task_id,
+        owner=user.id,
+        instruction=instruction,
         occurred=occurred,
         status=TaskRunStatus.SUCCEEDED,
         outcome=outcome,
+        checked_url=monitoring_url,
         retry_at=outcome.retry_at if auto_resume else None,
     )
-    if outcome.surfaced or outcome.failure_reason is not None or advanced.paused:
-        # §14.3's honest failure state reaches the student as a notification of its own
-        # rather than as silence: "a task that cannot locate its target records the reason
-        # and surfaces a degraded state — never 'nothing new'". A run that genuinely found
-        # nothing surfaces nothing, which is §14.1's default and a different fact.
-        #
-        # A self-pause is announced too: a task that has quietly stopped checking is the
-        # silence §14.1 forbids, so a student who wants it resumed is told it is paused.
-        await collaborators.notifier.raise_for(
-            user.id,
-            category=NotificationCategory.AGENT_TASK_RESULT,
-            payload={
-                "task_id": str(task_id),
-                "task": label(instruction),
-                "result_ref": outcome.result_ref,
-                "degraded": outcome.failure_reason is not None or advanced.reason is not None,
-                "paused": advanced.paused,
-            },
-            at=datetime.now(UTC),
-        )
     return "ok"
 
 
@@ -1637,7 +1616,7 @@ async def _applied(turn: MeteredTurn, selection: Selection) -> tuple[Skill, ...]
 
 TARGET_FAILURES: Final = frozenset({TaskRunFailure.TARGET_LOST, TaskRunFailure.TARGET_REMOVED})
 """The failures that are the watched thing's own, and so advance §14.3's self-pause
-(`_RunOutcome.counts_as_failure`)."""
+(`_RunOutcome.target_read`)."""
 
 
 def failure_of(code: str | None) -> TaskRunFailure | None:
@@ -1676,48 +1655,62 @@ class _RunOutcome:
     (`Admission.reset_at`) — where the owner keeps auto-resume on, the occurrence is booked again
     for then (`_advance`, founder decision 2026-12-13)."""
 
-    counts_as_failure: bool = False
-    """Whether this outcome is the *target's* failure, and so advances §14.3's self-pause.
+    @property
+    def target_read(self) -> bool | None:
+        """Whether the watched page was read, or `None` where this occurrence says nothing of it:
+        what §14.3's self-pause counts.
 
-    `failure_reason` is set for anything that degraded the run — a lost target, a check
-    that did not happen, a window that could not hold it — because all of those are facts
-    the student should hear. Only a lost target is a failure *of the thing being watched*:
-    a page that throttled Eulen, or a budget that could not afford the check, is Eulen's
-    own condition, and pausing the task after three of those would tell a student their
-    page had gone away because Eulen was at a limit (§14.3, §32.78)."""
+        `failure_reason` is set for anything that degraded the run — a lost target, a check
+        that did not happen, a window that could not hold it — because all of those are facts
+        the student should hear. Only a lost target is a failure *of the thing being watched*:
+        a page that throttled Eulen, or a budget that could not afford the check, is Eulen's
+        own condition. Counted, three of those would tell a student their page had gone away
+        because Eulen was at a limit (§14.3, §32.78); read as success, one between two lost
+        checks would hide that it has.
+
+        A reason with no code is a record from before codes existed, and is read as the target's:
+        what a check that could not read its page recorded."""
+        if self.failure_reason is None:
+            return True
+        if self.failure_code is None or self.failure_code in TARGET_FAILURES:
+            return False
+        return None
 
 
-@dataclass(frozen=True, slots=True)
-class _Checkpoint:
-    """What a run's own row already says about work an earlier attempt of it finished.
+def _recorded(run: TaskRun, kind: TaskKind) -> _RunOutcome | None:
+    """How an occurrence ended by its own row, or `None` where its work is still to be done.
 
     §24.3 assumes at-least-once execution, and a job whose closing bookkeeping failed is run
     again with its run still `running`. Charging is the one thing that must not repeat, so an
     occurrence records what it did on its own row **in the transaction that settles or releases
     its charge** (`_Record`): a run that carries a figure or a result has already done its
-    work, and is concluded from the row rather than done, and charged, a second time.
+    work, and is concluded from the row rather than done, and charged, a second time. A
+    preparation records its message as it delivers it too, so one that stops after that — its
+    cards are still to be made — is neither delivered twice nor told as failed.
     """
-
-    credits_settled: Decimal | None = None
-    result_ref: str | None = None
-    failure_reason: str | None = None
-    failure_code: TaskRunFailure | None = None
-    result_message_id: uuid.UUID | None = None
-    research_run_id: uuid.UUID | None = None
-    result_excerpt: str | None = None
-
-    @property
-    def done(self) -> bool:
-        return self.credits_settled is not None or self.result_ref is not None
+    if run.credits_settled is None and run.result_ref is None:
+        return None
+    return _RunOutcome(
+        # A parallel-research occurrence launched a run and has nothing to show until that run
+        # ends; every other kind's record of a result is the result.
+        surfaced=run.result_ref is not None and kind is not TaskKind.PARALLEL_RESEARCH,
+        result_ref=run.result_ref,
+        credits_settled=run.credits_settled,
+        failure_reason=run.failure_reason,
+        failure_code=failure_of(run.failure_code),
+        result_message_id=run.result_message_id,
+        research_run_id=run.research_run_id,
+        result_excerpt=run.result_excerpt,
+    )
 
 
 @dataclass(frozen=True, slots=True)
 class _Record:
-    """What an occurrence writes to its own row as its charge closes (`_Checkpoint`).
+    """What an occurrence writes to its own row as its charge closes (`_recorded`).
 
     `fingerprint` is the task's new monitoring fingerprint, written in the same transaction:
     "the change was seen" and "the student was charged for seeing it" are one fact, so neither
-    can be true without the other.
+    can be true without the other. `url` is the page it was read from.
     """
 
     run_id: uuid.UUID
@@ -1728,6 +1721,7 @@ class _Record:
     research_run_id: uuid.UUID | None = None
     result_excerpt: str | None = None
     task_id: uuid.UUID | None = None
+    url: str | None = None
     fingerprint: str | None = None
 
 
@@ -1766,7 +1760,6 @@ async def _run_monitoring(
     subscription: Subscription,
     instruction: str,
     chosen: Sequence[Skill],
-    shared: bool,
 ) -> _RunOutcome:
     """One check, charged exactly when it completed and its result reached the student.
 
@@ -1805,7 +1798,6 @@ async def _run_monitoring(
                 "not complete has used up what Eulen absorbs, and that recovers within days."
             ),
             failure_code=TaskRunFailure.ALLOWANCE_EXHAUSTED,
-            counts_as_failure=False,
         )
     # A check that completes is the student's own standing instruction at work, so it is charged
     # to them at its catalogued price (§18.9) — held before it is made, like every other action.
@@ -1820,7 +1812,6 @@ async def _run_monitoring(
             failure_reason="This check was skipped: the usage window could not hold it.",
             failure_code=TaskRunFailure.WINDOW_FULL,
             retry_at=_window_reopens(held),
-            counts_as_failure=False,
         )
     # §32.73: a scheduled check is background work — nobody is watching a turn — so the ladder
     # takes its hosted pacing slot as `background`, never taking the token a turn needs.
@@ -1869,7 +1860,7 @@ async def _run_monitoring(
             turn=None,
             vendor=use,
             release=True,
-            record=_Record(run_id=run_id, task_id=task_id, fingerprint=result.fingerprint),
+            record=_Record(run_id=run_id, task_id=task_id, url=url, fingerprint=result.fingerprint),
         )
         return _RunOutcome(surfaced=False, credits_settled=_charged(settlement))
 
@@ -1894,10 +1885,6 @@ async def _run_monitoring(
             credits_settled=_charged(settlement),
             failure_reason=result.failure_reason,
             failure_code=result.failure_code,
-            # Only a lost target is the watched thing's own failure. `NOT_ATTEMPTED` — the
-            # host asked to be left alone, or the one rung that could read the page was
-            # unavailable — is a fact about Eulen, and must not advance the self-pause.
-            counts_as_failure=result.outcome is monitoring.CheckOutcome.TARGET_LOST,
         )
 
     # A change is put in front of the student before anything is charged, and the digest that
@@ -1961,7 +1948,7 @@ async def _run_monitoring(
                     author=author,
                     content=text,
                     title=None,
-                    private=shared,
+                    private=await _shared_now(session, thread_id),
                     skills=skill_library.identifiers(applied),
                 )
                 message_id = message.id
@@ -1988,6 +1975,7 @@ async def _run_monitoring(
             result_message_id=message_id,
             result_excerpt=excerpt,
             task_id=task_id,
+            url=url,
             fingerprint=result.fingerprint,
         ),
     )
@@ -1998,6 +1986,14 @@ async def _run_monitoring(
         result_excerpt=excerpt,
         credits_settled=_charged(settlement),
     )
+
+
+async def _shared_now(session: AsyncSession, thread_id: uuid.UUID) -> bool:
+    """Whether a group reads the thread as a result is delivered to it (§16.5.1). Under the
+    thread's lock, which a share takes too, so it cannot be shared between this and the
+    delivery."""
+    thread = await session.get(Thread, thread_id, with_for_update=True)
+    return thread is not None and thread.shared_thread_id is not None
 
 
 def _digest_request(
@@ -2068,7 +2064,7 @@ async def _verified(
     citation_rules.log_outcome(verification, attempt=1)
     if verification.passed:
         return citation_rules.strip_bare(text, cited), verification.citations
-    return citation_rules.strip_all(text), citation_rules.withdrawn(verification.citations)
+    return citation_rules.strip_all(text, cited), citation_rules.withdrawn(verification.citations)
 
 
 async def _run_deadline_prep(
@@ -2299,13 +2295,18 @@ async def _run_deadline_prep(
                     author=author,
                     content=text,
                     title=None,
-                    private=shared,
+                    private=await _shared_now(session, thread_id),
                     skills=skill_library.identifiers(applied),
                 )
                 chat_service.record_citations(session, message.id, checked)
-                await session.flush()
                 message_id = message.id
                 result_ref = str(message.id)
+                # Charged nothing so far, which is what an attempt that ends here leaves.
+                await _checkpoint(
+                    session,
+                    _Record(run_id=run_id, result_ref=result_ref, result_message_id=message_id),
+                    Decimal(0),
+                )
 
         # Cards are made from what was found: with nothing found there is nothing for one to
         # rest on, and a card nobody can check is worse than none.
@@ -2388,9 +2389,10 @@ async def _store_cards(
     **Never fails the run, and that is a billing decision as much as a product one.** A task
     whose increment was written has succeeded and the student has been given what they were
     charged for; a set it could not make is a missing extra, so the run settles normally rather
-    than releasing the hold and giving the delivered increment away. The route makes the
-    opposite trade for the same reason — there the set *is* what was asked for, so a refusal
-    there releases it (`card_generation.generate`).
+    than releasing the hold and giving the delivered increment away — and what the missing set
+    cost is Eulen's (`Turn.absorb_after`). The route makes the opposite trade for the same
+    reason — there the set *is* what was asked for, so a refusal there releases it
+    (`card_generation.generate`).
 
     The set is tagged `created_by=agent_task` with this task's id and keyed on the run, so a
     redelivery stores one set rather than two.
@@ -2407,16 +2409,17 @@ async def _store_cards(
     same instruction, so each is told what the earlier sets already ask.
     """
     sets = collaborators.cards
-    async with collaborators.database.session() as session:
-        stored = await sets.already_stored(session, author, task_id=task_id, run_id=run_id)
-        asked = await sets.asked(session, author, task_id=task_id) if staged else ()
-    if stored:
-        logger.info(
-            "A redelivered run found the card set its earlier attempt stored",
-            extra={"task_id": str(task_id), "task_run_id": str(run_id)},
-        )
-        return
+    made = len(turn.recorded)
     try:
+        async with collaborators.database.session() as session:
+            stored = await sets.already_stored(session, author, task_id=task_id, run_id=run_id)
+            asked = await sets.asked(session, author, task_id=task_id) if staged else ()
+        if stored:
+            logger.info(
+                "A redelivered run found the card set its earlier attempt stored",
+                extra={"task_id": str(task_id), "task_run_id": str(run_id)},
+            )
+            return
         generated = await sets.generate(
             turn,
             passages=found,
@@ -2425,19 +2428,19 @@ async def _store_cards(
             skills=skills,
             asked=asked,
         )
+        async with collaborators.database.session() as session:
+            await sets.store(
+                session,
+                owner_user_id=author,
+                task_id=task_id,
+                run_id=run_id,
+                generated=generated,
+                skills=skill_library.identifiers(skills),
+                course_id=course_id,
+            )
     except Exception:
-        logger.warning("Deadline-prep cards could not be generated", exc_info=True)
-        return
-    async with collaborators.database.session() as session:
-        await sets.store(
-            session,
-            owner_user_id=author,
-            task_id=task_id,
-            run_id=run_id,
-            generated=generated,
-            skills=skill_library.identifiers(skills),
-            course_id=course_id,
-        )
+        turn.absorb_after(made)
+        logger.warning("Deadline-prep cards could not be made", exc_info=True)
 
 
 MINIMUM_HOLD: Final = Decimal(1)
@@ -2446,10 +2449,20 @@ MINIMUM_HOLD: Final = Decimal(1)
 holds one credit and is settled, or released, at its exact cost."""
 
 
+BUSY_RECHECK: Final = timedelta(minutes=1)
+"""How soon an occurrence is tried again where the account already runs as many actions as it may
+(§18.5). Nothing tells a scheduled run that one of them ended, and most end within minutes."""
+
+
+class _AccountBusyError(Exception):
+    """The account already runs as many actions as it may (§18.5). The occurrence waits for one
+    to end, as a message does: it neither failed nor was skipped."""
+
+
 def _window_reopens(admission: Admission) -> datetime | None:
     """The instant a refused hold would fit, where waiting is what it needs: a full window's
-    `reset_at`. Any other refusal — a plan, a concurrency limit, a ceiling — is not one waiting
-    for a window, and returns `None`."""
+    `reset_at`. Any other refusal — a plan, a ceiling — is not one waiting for a window, and
+    returns `None`."""
     if admission.refusal is Refusal.WINDOW_EXHAUSTED:
         return admission.reset_at
     return None
@@ -2458,13 +2471,17 @@ def _window_reopens(admission: Admission) -> datetime | None:
 async def _hold(
     collaborators: TaskCollaborators, subscription: Subscription, amount: Decimal
 ) -> Admission:
-    """Hold one agent-task action at `amount`; the admission says whether it was."""
-    return await collaborators.credits.reserve(
+    """Hold one agent-task action at `amount`; the admission says whether it was. Raises
+    `_AccountBusyError` where the account has no room for another action at all."""
+    admission = await collaborators.credits.reserve(
         subscription,
         action=Action.AGENT_TASK,
         now=datetime.now(UTC),
         hold=hold_credits(usd_of(amount)),
     )
+    if admission.refusal is Refusal.TOO_MANY_ACTIONS:
+        raise _AccountBusyError
+    return admission
 
 
 def _turn(
@@ -2496,11 +2513,13 @@ async def _close(
     the provider's side or did nothing (§18.5, §20.5).
 
     `record` is written to the occurrence's own row in the same transaction, so the row says
-    the charge was closed if and only if it was (`_Checkpoint`). `release` forces the release
+    the charge was closed if and only if it was (`_recorded`). `release` forces the release
     path for an action that did something but delivered nothing to charge for — a monitoring
     check's baseline, which read its page and is still setup rather than service (§14.3).
     """
     recorded = turn.recorded if turn is not None else ()
+    resolved = turn.resolved if turn is not None else ()
+    unresolved = turn.unresolved if turn is not None else ()
     performed = (turn is not None and turn.performed) or bool(vendor)
     settlement: Settlement | None = None
     async with collaborators.database.session() as session:
@@ -2512,6 +2531,8 @@ async def _close(
                 calls=recorded,
                 vendor=vendor,
                 at=datetime.now(UTC),
+                resolved=resolved,
+                unresolved=unresolved,
             )
         else:
             await collaborators.credits.release(
@@ -2521,6 +2542,8 @@ async def _close(
                 calls=recorded,
                 vendor=vendor,
                 at=datetime.now(UTC),
+                resolved=resolved,
+                unresolved=unresolved,
             )
         if record is not None:
             await _checkpoint(session, record, _charged(settlement))
@@ -2528,8 +2551,9 @@ async def _close(
 
 
 async def _checkpoint(session: AsyncSession, record: _Record, charged: Decimal | None) -> None:
-    """Write what an occurrence did onto its own row (`_Checkpoint`), and — for a monitoring
-    check that put a change in front of the student — remember the page as seen."""
+    """Write what an occurrence did onto its own row (`_recorded`), and — for a monitoring
+    check that put a change in front of the student — remember the page as seen, where it is
+    still the page the task watches: under the row's lock, which an edit of the URL takes."""
     run = await session.get(TaskRun, record.run_id)
     if run is not None:
         run.credits_settled = charged
@@ -2540,8 +2564,8 @@ async def _checkpoint(session: AsyncSession, record: _Record, charged: Decimal |
         run.research_run_id = record.research_run_id
         run.result_excerpt = record.result_excerpt
     if record.task_id is not None:
-        task = await session.get(ScheduledTask, record.task_id)
-        if task is not None:
+        task = await session.get(ScheduledTask, record.task_id, with_for_update=True)
+        if task is not None and task.monitoring_target_url == record.url:
             task.monitoring_fingerprint = record.fingerprint
     await session.flush()
 
@@ -2565,7 +2589,7 @@ async def _run_parallel_research(
 
     **Launching is the occurrence; the research is the run's.** The run is committed with its
     hold, and the launched run's id is written to the occurrence's row in that same transaction,
-    so a redelivered occurrence finds it (`_Checkpoint`) rather than launching, and holding for,
+    so a redelivered occurrence finds it (`_recorded`) rather than launching, and holding for,
     a second run. The run is then handed to the queue under a name fixed by its id
     (`runs.dispatch`), so a retried dispatch is one job. **If that hand-off fails** — a broker
     that is down, a worker that dies between the commit and the enqueue — the run stays queued
@@ -2605,12 +2629,23 @@ async def _run_parallel_research(
                 None,
             )
     except errors.ApiError as refused:
+        if refused.code is errors.ErrorCode.TOO_MANY_ACTIONS:
+            raise _AccountBusyError from refused
         # The account cannot run one right now — its plan, or what its windows can hold. The
         # student's task is fine; this occurrence could not start, and says so.
         logger.info(
             "A scheduled research run could not be started",
             extra={"scheduled_task_id": str(task_id), "refusal": refused.code.value},
         )
+        if refused.code is errors.ErrorCode.WINDOW_EXHAUSTED:
+            reset_at = (refused.details or {}).get("reset_at")
+            return _RunOutcome(
+                surfaced=False,
+                credits_settled=Decimal(0),
+                failure_reason="This run was skipped: the usage window could not hold it.",
+                failure_code=TaskRunFailure.WINDOW_FULL,
+                retry_at=datetime.fromisoformat(reset_at) if isinstance(reset_at, str) else None,
+            )
         return _RunOutcome(
             surfaced=False,
             failure_reason="This occurrence could not start its research run: the account "
@@ -2629,9 +2664,11 @@ async def _freeze(
     run_id: uuid.UUID,
     *,
     task_id: uuid.UUID,
-    now: datetime,
+    until: datetime,
 ) -> None:
-    """Keep a dormant finite occurrence instead of consuming it (§14.5, founder 2026-10-13).
+    """Keep an occurrence that did not run instead of consuming it, and look again at `until`:
+    a dormant finite one (§14.5, founder 2026-10-13), or one whose account had no room for
+    another action (`_AccountBusyError`).
 
     The occurrence is left **exactly** where it was: the run stays open rather than being
     recorded as skipped, and the task's `next_run_at` is untouched, so a re-upgrade runs the
@@ -2642,46 +2679,48 @@ async def _freeze(
     - a `COUNT`- or `UNTIL`-bounded rule keeps every occurrence it had left, and
     - nothing about the schedule is rewritten on either the downgrade or the freeze —
       dormancy stays computed (§32.58), and this is a re-arm, not a materialisation.
-
-    **Why a re-arm rather than leaving the dispatcher's row alone.** The dispatcher deletes a
-    due row the instant it hands the job to a worker, so by the time this runs there is no row
-    left to preserve. A fresh row is written pointing at the same run, with its own instant set
-    to a re-check time rather than the occurrence's: the row exists to wake the task up to
-    notice a re-upgrade, while the instant the occurrence fires at is the task's own
-    `next_run_at`, which this never moves. The reference carries a fresh token so the ARQ job
-    id is new each time and a re-check is never deduplicated against a run that already
-    finished — the token is per-re-arm and stable for a single row's own retries.
     """
     async with collaborators.database.session() as session:
         run = await session.get(TaskRun, run_id, with_for_update=True)
         if run is None or run.status is not TaskRunStatus.RUNNING:
             # Somebody else closed it (a pause or a cancel won the lock); leave it.
             return
-        task = await session.get(ScheduledTask, task_id)
-        if task is None or task.status is not TaskStatus.ACTIVE:
-            return
-        # The occurrence was never started: clear the start this attempt stamped on it, so a
-        # redelivery or a later re-check finds it as pending as it was.
+        # The attempt that ends here stamped a start on it, and it is as pending as it was.
         run.started_at = None
-        # A row may still stand for this occurrence — the dispatcher deletes it the instant it
-        # enqueues, so in production it is already gone, but a job driven without that step (a
-        # redelivery of a claim whose row was not yet cleared, a directly-invoked run) leaves
-        # one. Replace it rather than colliding with it.
-        standing = await session.get(DueWork, run.id)
-        if standing is not None:
-            await session.delete(standing)
-        await session.flush()
-        session.add(
-            DueWork(
-                id=run.id,
-                kind=RUN_SCHEDULED_TASK,
-                reference=(f"{task.id}:{run.scheduled_instant.isoformat()}:{uuid.uuid4().hex}"),
-                owner_user_id=task.user_id,
-                next_run_at=now
-                + timedelta(minutes=collaborators.settings.scheduled_task_dormant_recheck_minutes),
-            )
+        task = await session.get(ScheduledTask, task_id, with_for_update=True)
+        if task is None or task.status is not TaskStatus.ACTIVE:
+            # Paused or cancelled since this attempt began, so withdrawn as either withdraws
+            # every occurrence that has not started.
+            await session.flush()
+            await _drop_pending(session, task_id)
+            return
+        await rearm(session, run, owner=task.user_id, at=until)
+
+
+async def rearm(session: AsyncSession, run: TaskRun, *, owner: uuid.UUID, at: datetime) -> None:
+    """Send an unfinished occurrence back to the dispatcher, due at `at`.
+
+    A fresh due-work row is written pointing at the same run. Its instant only says when to look
+    again: the one the occurrence is for is the run's own, which this never moves. The reference
+    carries a fresh token so the ARQ job id is new each time and a re-check is never deduplicated
+    against a job that already finished — the token is per-re-arm and stable for a single row's
+    own retries.
+
+    The dispatcher enqueues a row's job and only then deletes the row, so a quick job can arrive
+    here first. The row it finds standing is replaced, and the dispatcher's delete then leaves
+    the new one alone (`DueWorkRepository.complete`).
+    """
+    await session.execute(delete(DueWork).where(DueWork.id == run.id))
+    session.add(
+        DueWork(
+            id=run.id,
+            kind=RUN_SCHEDULED_TASK,
+            reference=f"{run.task_id}:{run.scheduled_instant.isoformat()}:{uuid.uuid4().hex}",
+            owner_user_id=owner,
+            next_run_at=at,
         )
-        await session.flush()
+    )
+    await session.flush()
 
 
 @dataclass(frozen=True, slots=True)
@@ -2702,23 +2741,28 @@ async def _conclude(
     run_id: uuid.UUID,
     task_id: uuid.UUID,
     *,
+    owner: uuid.UUID,
+    instruction: str,
     occurred: datetime,
     status: TaskRunStatus,
     outcome: _RunOutcome,
+    checked_url: str | None = None,
     retry_at: datetime | None = None,
-) -> _Advanced:
-    """Record how an occurrence ended and book the next one, as one transaction.
+) -> None:
+    """Record how an occurrence ended, book the next one and record what the student is told, as
+    one transaction; then deliver the notice.
 
-    `retry_at`, for an occurrence the window could not hold whose owner keeps auto-resume on, is
-    when it is booked again (`_advance`).
+    `checked_url` is the page a monitoring occurrence looked at, and `retry_at`, for an occurrence
+    the window could not hold whose owner keeps auto-resume on, is when it is booked again
+    (`_advance`).
 
-    Two transactions left a window between them: an occurrence recorded as finished whose
-    next was never booked is `already_handled` on redelivery, and the task simply stopped.
-
-    Returns whether this occurrence paused the task (a monitoring task reaching its
-    consecutive-failure limit), so the caller can tell the student *after* the pause has
-    committed rather than from inside a transaction that could still roll back.
+    Apart, each left a window behind it: an occurrence recorded as finished is `already_handled`
+    on redelivery, so a next one not yet booked never was and a notice not yet recorded was never
+    heard.
     """
+    # A dormant skip did not run; every other ending did, whatever it found.
+    ran = status is not TaskRunStatus.SKIPPED
+    notice: Notification | None = None
     async with collaborators.database.session() as session:
         await _finish_run(session, run_id, status=status, outcome=outcome)
         advanced = await _advance(
@@ -2726,9 +2770,9 @@ async def _conclude(
             task_id,
             occurred=occurred,
             max_monitoring_failures=collaborators.settings.monitoring_max_consecutive_failures,
-            failed=outcome.counts_as_failure,
-            # A dormant skip did not run; every other ending did, whatever it found.
-            ran=status is not TaskRunStatus.SKIPPED,
+            target_read=outcome.target_read,
+            checked_url=checked_url,
+            ran=ran,
             retry_at=retry_at,
         )
         if advanced.reason is not None:
@@ -2736,7 +2780,36 @@ async def _conclude(
             if run is not None:
                 run.failure_reason = advanced.reason
                 run.failure_code = TaskRunFailure.SCHEDULE_INVALID
-        return advanced
+        if ran and (outcome.surfaced or outcome.failure_reason is not None or advanced.paused):
+            # §14.3's honest failure state reaches the student as a notification of its own
+            # rather than as silence: "a task that cannot locate its target records the reason
+            # and surfaces a degraded state — never 'nothing new'". A run that genuinely found
+            # nothing surfaces nothing, which is §14.1's default and a different fact.
+            #
+            # A self-pause is announced too: a task that has quietly stopped checking is the
+            # silence §14.1 forbids, so a student who wants it resumed is told it is paused.
+            notice = await collaborators.notifier.record_for(
+                session,
+                owner,
+                category=NotificationCategory.AGENT_TASK_RESULT,
+                payload={
+                    "task_id": str(task_id),
+                    "task": label(instruction),
+                    "result_ref": outcome.result_ref,
+                    "degraded": outcome.failure_reason is not None or advanced.reason is not None,
+                    "paused": advanced.paused,
+                },
+            )
+    if notice is None:
+        return
+    try:
+        await collaborators.notifier.deliver(notice, at=datetime.now(UTC))
+    except Exception:
+        logger.warning(
+            "A task's result could not be delivered as a notification; its row says it",
+            exc_info=True,
+            extra={"scheduled_task_id": str(task_id)},
+        )
 
 
 async def _finish_run(
@@ -2797,7 +2870,8 @@ async def _advance(
     *,
     occurred: datetime,
     max_monitoring_failures: int,
-    failed: bool = False,
+    target_read: bool | None = None,
+    checked_url: str | None = None,
     ran: bool = True,
     now: datetime | None = None,
     retry_at: datetime | None = None,
@@ -2831,11 +2905,14 @@ async def _advance(
     dormant skip (`ran`), whatever the task's status, so a task that completed or paused says
     when it last ran.
 
-    Says whether the task is now paused — the self-pause (`failed` reaching
-    `max_monitoring_failures` on a monitoring task) or a schedule that cannot continue safely —
-    and why, where the schedule itself is the reason, so the caller can announce it after the
-    transaction has committed. `failed` is the *target's* failure alone — see
-    `_RunOutcome.counts_as_failure`.
+    **The self-pause counts the watched page's own failures in a row** (`target_read`): one adds
+    to the count, a page that was read clears it, and an occurrence that says nothing of the page
+    leaves it alone (`_RunOutcome.target_read`). So does one that looked at a page the task no
+    longer watches (`checked_url`): the edit that changed it began a new count.
+
+    Says whether the task is now paused — that count reaching `max_monitoring_failures`, or a
+    schedule that cannot continue safely — and why, where the schedule itself is the reason, so
+    the caller can announce it.
     """
     moment = now if now is not None else datetime.now(UTC)
     task = await session.get(ScheduledTask, task_id, with_for_update=True)
@@ -2846,10 +2923,8 @@ async def _advance(
     if task.status is not TaskStatus.ACTIVE:
         await session.flush()
         return _Advanced()
-    if failed:
-        task.consecutive_failures += 1
-    else:
-        task.consecutive_failures = 0
+    if target_read is not None and task.monitoring_target_url == checked_url:
+        task.consecutive_failures = 0 if target_read else task.consecutive_failures + 1
 
     if (
         task.kind is TaskKind.RECURRING_MONITORING
@@ -2857,6 +2932,8 @@ async def _advance(
     ):
         task.status = TaskStatus.PAUSED
         await session.flush()
+        # An edit made while this occurrence ran has already booked the next one.
+        await _drop_pending(session, task.id)
         return _Advanced(paused=True)
 
     if await _has_pending(session, task.id):
@@ -2906,6 +2983,7 @@ __all__ = [
     "create",
     "failure_of",
     "pause",
+    "rearm",
     "resume",
     "run_scheduled_task",
     "standing_count",

@@ -16,6 +16,7 @@ import io
 import json
 import uuid
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -23,16 +24,22 @@ import httpx2
 import pytest
 from fastapi import FastAPI, status
 from sqlalchemy import select
+from sqlalchemy.pool import QueuePool
 
 from eulen.accounts.errors import ErrorCode
 from eulen.accounts.models import User
+from eulen.chat import attachment_context, service
 from eulen.chat.attachments import Attachment, IngestStatus, MessageAttachment
-from eulen.chat.models import Message, MessageRole, TurnRequest
+from eulen.chat.models import Message, MessageRole, Thread, TurnRequest
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
 from eulen.chat.streaming import EventKind
 from eulen.data.engine import Database
 from eulen.data.objects import StoragePrefix, content_addressed_key
-from eulen.inference.wire import ATTACHMENT_PENDING, ATTACHMENT_UNREADABLE
+from eulen.inference.wire import (
+    ATTACHMENT_PENDING,
+    ATTACHMENT_UNREADABLE,
+    AttachmentState,
+)
 from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind
 from tests.conftest import bearer
 from tests.eulen.chat.conftest import answering, install
@@ -425,6 +432,53 @@ async def test_an_image_reaches_the_model_as_its_text_and_its_pixels(
     assert {"type": "text", "text": "[image: board.png]"} in parts
     assert parts[-1]["type"] == "image_url"
     assert parts[-1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+
+
+async def test_a_picture_that_cannot_be_fetched_is_said_to_be_unreadable(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str
+) -> None:
+    """With no words in it either, nothing of it reaches the model, and "too large" would be
+    untrue. The bucket is asked with no transaction open: a slow one holds no connection."""
+    database = _runtime(api_app).database
+    pool = database.engine.pool
+    assert isinstance(pool, QueuePool)
+    held: list[int] = []
+
+    async def fetch(key: str) -> bytes:
+        held.append(pool.checkedout())
+        return b"not an image"
+
+    picture = await _file(
+        database,
+        uuid.UUID(student),
+        IngestStatus.READY,
+        text=None,
+        filename="graph.png",
+        mime="image/png",
+    )
+    thread_id = await _thread(api)
+    async with database.session() as session:
+        thread = await session.get(Thread, uuid.UUID(thread_id))
+        assert thread is not None
+        message = await service.append(
+            session,
+            thread,
+            role=MessageRole.USER,
+            content="What does it show?",
+            parent=None,
+            author=uuid.UUID(student),
+        )
+        await attachment_context.attach(session, message.id, [picture])
+
+    carried = await attachment_context.wire_attachments(
+        database,
+        [message.id],
+        byte_budget=65_536,
+        storage=SimpleNamespace(get=fetch),  # type: ignore[arg-type]
+    )
+
+    assert [item.state for item in carried[message.id]] == [AttachmentState.UNREADABLE]
+    assert held == [0]
 
 
 async def test_a_pdf_is_never_read_from_storage_for_the_model(

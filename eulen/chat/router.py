@@ -33,6 +33,7 @@ client has to know to make.
 from __future__ import annotations
 
 import logging
+import time
 import uuid
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from datetime import UTC, datetime
@@ -44,7 +45,14 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import catalogue, errors
-from eulen.accounts.dependencies import ConsumingPrincipalDep, Principal, PrincipalDep
+from eulen.accounts.dependencies import (
+    ConsumingPrincipalDep,
+    IdempotencyKey,
+    Principal,
+    PrincipalDep,
+)
+from eulen.accounts.entitlements import entitlements_for
+from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat import conductor, feedback, search, service, streaming
 from eulen.chat.agent_reads import ReportKind, ReportSource, agent_reads
 from eulen.chat.attachments import Attachment
@@ -89,9 +97,11 @@ from eulen.chat.schemas import (
 )
 from eulen.chat.streaming import (
     KEEP_ALIVE,
+    KEEP_ALIVE_SECONDS,
     SSE_HEADERS,
     SSE_MEDIA_TYPE,
     TERMINAL,
+    EventKind,
     NotificationStream,
     ThreadActivity,
 )
@@ -592,6 +602,38 @@ def _stream(frames: AsyncGenerator[str]) -> StreamingResponse:
     )
 
 
+async def _while_readable(
+    runtime: ChatRuntime,
+    frames: AsyncGenerator[str],
+    *,
+    thread_id: uuid.UUID,
+    user_id: uuid.UUID,
+    every: float,
+) -> AsyncGenerator[str]:
+    """`frames`, ended once this participant may no longer read the thread they tell of (§16.5.1).
+
+    A stream outlives the request that was let in. Meanwhile its reader can leave the group or
+    lose their plan, and a thread taken back from a group is its creator's private one under the
+    same id. So access is asked for again before a frame is sent, at most once in `every` seconds.
+    """
+    checked = time.monotonic()
+    try:
+        async for frame in frames:
+            if time.monotonic() - checked >= every:
+                try:
+                    async with runtime.database.session() as session:
+                        plan = entitlements_for(await resolve_subscription(session, user_id))
+                        await service.readable(
+                            session, thread_id, user_id, entitled=plan.study_group_membership
+                        )
+                except errors.ApiError:
+                    return
+                checked = time.monotonic()
+            yield frame
+    finally:
+        await frames.aclose()
+
+
 async def _submitted(
     request: Request,
     principal: Principal,
@@ -636,7 +678,7 @@ async def send_message(
     principal: ConsumingPrincipalDep,
     thread_id: uuid.UUID,
     body: TurnRequest,
-    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    idempotency_key: IdempotencyKey = None,
 ) -> StreamingResponse:
     """One student turn (§7.2, §7.5, §7.9, §26.2).
 
@@ -702,7 +744,7 @@ async def edit_message(
     principal: ConsumingPrincipalDep,
     message_id: uuid.UUID,
     patch: MessagePatch,
-    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    idempotency_key: IdempotencyKey = None,
 ) -> StreamingResponse:
     """§7.3's edit: a new message beside the old one, and a new answer (SSE).
 
@@ -734,7 +776,7 @@ async def regenerate(
     principal: ConsumingPrincipalDep,
     message_id: uuid.UUID,
     body: RegenerateRequest | None = None,
-    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    idempotency_key: IdempotencyKey = None,
 ) -> StreamingResponse:
     """§7.3's alternative response: a new sibling, generated with sampling varied.
 
@@ -927,7 +969,8 @@ async def read_turn_request(
     request: Request, principal: PrincipalDep, request_id: uuid.UUID
 ) -> TurnRequestResponse:
     """A submission, as every participant who can read its thread sees it (§7.9) — how a
-    student learns why their queued message did not run, if it did not."""
+    student learns why their queued message did not run, if it did not. The refusal's `details`,
+    which can say what they have left to spend, are its author's alone."""
     async with runtime_of(request).database.session() as session:
         found = await session.get(TurnRequestRow, request_id)
         if found is None:
@@ -935,7 +978,9 @@ async def read_turn_request(
         await service.readable(
             session, found.thread_id, principal.user_id, entitled=_entitled(principal)
         )
-        return conductor.describe(found, await conductor.position_of(session, found))
+        return conductor.describe(
+            found, await conductor.position_of(session, found), reader=principal.user_id
+        )
 
 
 @router.patch("/turn-requests/{request_id}", summary="Reword a queued message")
@@ -952,7 +997,9 @@ async def edit_turn_request(
         runtime, request_id=request_id, user=principal.user, content=patch.content
     )
     async with runtime.database.session() as session:
-        return conductor.describe(edited, await conductor.position_of(session, edited))
+        return conductor.describe(
+            edited, await conductor.position_of(session, edited), reader=principal.user_id
+        )
 
 
 @router.delete(
@@ -985,24 +1032,44 @@ async def thread_activity(
 
     For every participant: in a shared thread this is how the group sees whose turn is
     running and what is queued, without asking again. The first event is the current
-    snapshot, so a client connecting needs nothing else to start from.
+    snapshot, so a client connecting needs nothing else to start from. One that resumes is
+    sent the other events it missed and no older snapshot: it could hold words deleted, reworded
+    or withdrawn since. The stream ends when its reader may no longer read the thread.
     """
     runtime = runtime_of(request)
+    # Read before the snapshot, so a change landing between the two is followed, not missed.
+    latest = await runtime.activity.latest(str(thread_id))
     async with runtime.database.session() as session:
-        await service.readable(session, thread_id, principal.user_id, entitled=_entitled(principal))
+        thread = await service.readable(
+            session, thread_id, principal.user_id, entitled=_entitled(principal)
+        )
+        own = thread.user_id == principal.user_id
         current = await conductor.turns_of(session, thread_id)
-    latest = streaming.resume_cursor(last_event_id) or await runtime.activity.latest(str(thread_id))
 
     async def frames() -> AsyncGenerator[str]:
         yield streaming.turns(current.model_dump(mode="json")).sse()
-        events = runtime.hub.follow(ThreadActivity.key(str(thread_id)), after=latest)
+        superseded = streaming.position(latest or "0-0")
+        events = runtime.hub.follow(
+            ThreadActivity.key(str(thread_id)),
+            after=streaming.resume_cursor(last_event_id) or latest,
+        )
         try:
             async for event in events:
-                yield KEEP_ALIVE if event is None else event.sse()
+                if event is None:
+                    yield KEEP_ALIVE
+                elif (
+                    event.kind is not EventKind.TURNS
+                    or streaming.position(str(event.id)) > superseded
+                ):
+                    yield event.sse()
         finally:
             await events.aclose()
 
-    return _stream(frames())
+    if own:
+        return _stream(frames())
+    return _stream(
+        _while_readable(runtime, frames(), thread_id=thread_id, user_id=principal.user_id, every=0)
+    )
 
 
 # --------------------------------------------------------------------- generations ---
@@ -1044,19 +1111,29 @@ async def reattach(
     following to the end.
 
     Exclusive of `Last-Event-ID`, so a client receives what it missed and nothing it
-    already has. Anyone who can read the thread may follow — in a shared thread, that is
-    how the group watches a member's answer arrive (§7.9) — and only the turn's author sees
-    its reasoning there (§16.5.1), or the budget it left them (§18.8).
+    already has. Anyone who can read the thread may follow, for as long as they can — in a
+    shared thread, that is how the group watches a member's answer arrive (§7.9) — and only the
+    turn's author sees its reasoning there (§16.5.1), or the budget it left them (§18.8).
     """
     runtime = runtime_of(request)
     generation, thread = await _generation_in_view(runtime, generation_id, principal)
+    frames = conductor.follow_generation(
+        runtime,
+        generation_id,
+        after=streaming.resume_cursor(last_event_id),
+        reasoning=_sees_reasoning(thread, generation.user_id, principal.user_id),
+        budget=generation.user_id == principal.user_id,
+    )
+    if principal.user_id in (generation.user_id, thread.user_id):
+        return _stream(frames)
+    # Now and then rather than before every fragment: an answer arrives in hundreds of them.
     return _stream(
-        conductor.follow_generation(
+        _while_readable(
             runtime,
-            generation_id,
-            after=streaming.resume_cursor(last_event_id),
-            reasoning=_sees_reasoning(thread, generation.user_id, principal.user_id),
-            budget=generation.user_id == principal.user_id,
+            frames,
+            thread_id=thread.id,
+            user_id=principal.user_id,
+            every=KEEP_ALIVE_SECONDS,
         )
     )
 

@@ -140,7 +140,7 @@ async def _connect_zotero(runtime: WorkspaceRuntime, owner: uuid.UUID) -> None:
             BOX,
             user_id=owner,
             vendor=ZOTERO_VENDOR,
-            tokens=Tokens(access_token="z-access", access_token_secret="z-secret"),
+            tokens=Tokens(access_token="z-key", access_token_secret="z-key"),
             external_account_id="4242",
         )
 
@@ -396,6 +396,22 @@ async def test_a_key_zotero_refuses_is_reported_not_retried(
     )
 
 
+async def test_a_refusal_of_a_key_replaced_meanwhile_is_not_held_against_the_new_one(
+    api_app: FastAPI, workspace: WorkspaceRuntime, owner: uuid.UUID
+) -> None:
+    """Connecting again revokes the old key, and a sync still reading with it is then refused."""
+    await _connect_zotero(workspace, owner)
+
+    async def replaced(_request: httpx2.Request) -> httpx2.Response:
+        await _connect_zotero(workspace, owner)
+        return httpx2.Response(403)
+
+    await workspace_jobs.import_zotero(ctx(_jobs(api_app, workspace, replaced)), str(owner))
+
+    connection, _ = await _connection(workspace, owner, ZOTERO_VENDOR)
+    assert (connection.status, connection.last_sync_outcome) == ("connected", None)
+
+
 async def test_a_failing_zotero_is_retried_and_leaves_its_outcome(
     api_app: FastAPI, workspace: WorkspaceRuntime, owner: uuid.UUID
 ) -> None:
@@ -447,6 +463,6 @@ async def test_the_sweep_ends_connections_of_deleted_accounts_and_only_those(
         )
     assert list(left) == [stays_id]
     assert [(request.method, request.url.path) for request in revoked] == [
-        ("DELETE", "/keys/z-access")
+        ("DELETE", "/keys/z-key")
     ]
     assert len(scheduled) == 1

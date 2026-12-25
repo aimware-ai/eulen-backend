@@ -45,8 +45,9 @@ fetched. A thread with ten large uploads does not read ten large uploads out of 
 turn to throw nine away.
 
 **Three honest absences, each said to the model** (`wire.AttachmentState`): too large for one turn
-(the personal-material rung can still retrieve passages from it), unreadable (ingestion failed),
-and still being read (the turn waited as long as it will).
+(the personal-material rung can still retrieve passages from it), unreadable (ingestion failed, or
+a picture with no words in it whose pixels cannot be had), and still being read (the turn waited
+as long as it will).
 """
 
 from __future__ import annotations
@@ -176,7 +177,7 @@ async def attached_ids(session: AsyncSession, message_id: uuid.UUID) -> list[uui
 async def attach(
     session: AsyncSession, message_id: uuid.UUID, attachment_ids: Sequence[uuid.UUID]
 ) -> None:
-    """Record that a message carries these attachments. Idempotent: the pair is the key."""
+    """Record that a message carries these attachments, each once however often it is named."""
     for attachment_id in dict.fromkeys(attachment_ids):
         session.add(MessageAttachment(message_id=message_id, attachment_id=attachment_id))
     await session.flush()
@@ -246,7 +247,7 @@ async def wait_until_read(
 
 
 async def wire_attachments(
-    session: AsyncSession,
+    database: Database,
     message_ids: Sequence[uuid.UUID],
     *,
     byte_budget: int,
@@ -260,30 +261,31 @@ async def wire_attachments(
     cannot hold — a diagram, a graph, a worked solution's layout. Each image is charged
     `IMAGE_PAYLOAD_BYTES` of the budget beside its text, the charge `wire.displaced_attachments`
     makes, so an image with no readable text at all is still carried. An image that can no longer
-    be read from storage or decoded goes as its text alone, and is logged."""
+    be read from storage or decoded goes as its text alone, and is logged; one with no text either
+    is said to be unreadable. Images are fetched once the transaction has closed, so a slow bucket
+    holds up this turn alone."""
     if not message_ids:
         return {}
-    found = await session.execute(
-        select(
-            MessageAttachment.message_id,
-            Attachment.id,
-            Attachment.filename,
-            Attachment.ingest_status,
-            Attachment.mime,
-            Attachment.storage_key,
-            Attachment.sha256,
+    async with database.session() as session:
+        found = await session.execute(
+            select(
+                MessageAttachment.message_id,
+                Attachment.id,
+                Attachment.filename,
+                Attachment.ingest_status,
+                Attachment.mime,
+                Attachment.storage_key,
+                Attachment.sha256,
+            )
+            .join(Attachment, Attachment.id == MessageAttachment.attachment_id)
+            .where(MessageAttachment.message_id.in_(message_ids))
+            .order_by(Attachment.created_at, Attachment.id)
         )
-        .join(Attachment, Attachment.id == MessageAttachment.attachment_id)
-        .where(MessageAttachment.message_id.in_(message_ids))
-        .order_by(Attachment.created_at, Attachment.id)
-    )
-    rows = [_Row(*row) for row in found.all()]
-    if not rows:
-        return {}
+        rows = [_Row(*row) for row in found.all()]
+        if not rows:
+            return {}
 
-    ready = {row.attachment_id for row in rows if row.status is IngestStatus.READY}
-    sizes: dict[uuid.UUID, int] = {}
-    if ready:
+        ready = {row.attachment_id for row in rows if row.status is IngestStatus.READY}
         # Measured as `reassemble` will render it — each chunk without the overlap it repeats
         # — because summing whole chunks counts every overlap twice and refuses as too large a
         # file whose text fits.
@@ -295,23 +297,25 @@ async def wire_attachments(
         )
         sizes = {document_id: int(total or 0) for document_id, total in measured.all()}
 
-    # Newest first against the budget, the order the wire displaces in. An attachment that
-    # appears on several messages (a fork shares its parent's) is read, and charged, once.
-    order = {message_id: index for index, message_id in enumerate(message_ids)}
-    included: set[uuid.UUID] = set()
-    remaining = byte_budget
-    for row in sorted(rows, key=lambda row: order[row.message_id], reverse=True):
-        if row.attachment_id not in ready or row.attachment_id in included:
-            continue
-        size = sizes.get(row.attachment_id, 0)
-        if storage is not None and row.is_image:
-            size += IMAGE_PAYLOAD_BYTES
-        if 0 < size <= remaining:
-            included.add(row.attachment_id)
-            remaining -= size
+        # Newest first against the budget, the order the wire displaces in. An attachment that
+        # appears on several messages (a fork shares its parent's) is read, and charged, once.
+        order = {message_id: index for index, message_id in enumerate(message_ids)}
+        rows.sort(key=lambda row: order[row.message_id])
+        included: dict[uuid.UUID, _Row] = {}
+        displaced: set[uuid.UUID] = set()
+        remaining = byte_budget
+        for row in reversed(rows):
+            if row.attachment_id not in ready or row.attachment_id in included:
+                continue
+            size = sizes.get(row.attachment_id, 0)
+            if storage is not None and row.is_image:
+                size += IMAGE_PAYLOAD_BYTES
+            if size <= remaining:
+                included[row.attachment_id] = row
+                remaining -= size
+            else:
+                displaced.add(row.attachment_id)
 
-    texts: dict[uuid.UUID, str] = {}
-    if included:
         chunks = await session.execute(
             select(CorpusChunk.document_id, CorpusChunk.text, CorpusChunk.carried_characters)
             .where(CorpusChunk.document_id.in_(included), CorpusChunk.superseded_at.is_(None))
@@ -320,27 +324,24 @@ async def wire_attachments(
         pieces: dict[uuid.UUID, list[tuple[str, int]]] = {}
         for document_id, text, carried in chunks.all():
             pieces.setdefault(document_id, []).append((text, carried))
-        texts = {document_id: reassemble(parts) for document_id, parts in pieces.items()}
+    texts = {document_id: reassemble(parts) for document_id, parts in pieces.items()}
 
     images: dict[uuid.UUID, str] = {}
     if storage is not None:
-        newest = sorted(
-            {row.attachment_id: row for row in rows}.values(),
-            key=lambda row: order[row.message_id],
-            reverse=True,
-        )
-        for row in newest:
+        for row in included.values():
+            if not row.is_image:
+                continue
             if len(images) >= MAXIMUM_IMAGES_PER_REQUEST:
-                break
-            if row.is_image and row.attachment_id in included:
-                image = await _image(storage, row)
-                if image is not None:
-                    images[row.attachment_id] = image
+                displaced.add(row.attachment_id)
+                continue
+            image = await _image(storage, row)
+            if image is not None:
+                images[row.attachment_id] = image
 
     grouped: dict[uuid.UUID, list[WireAttachment]] = {}
     for row in rows:
         grouped.setdefault(row.message_id, []).append(
-            _wire(row, texts=texts, images=images, included=included, ready=ready)
+            _wire(row, texts=texts, images=images, displaced=displaced)
         )
     return {message_id: tuple(items) for message_id, items in grouped.items()}
 
@@ -374,23 +375,22 @@ def _wire(
     *,
     texts: dict[uuid.UUID, str],
     images: dict[uuid.UUID, str],
-    included: set[uuid.UUID],
-    ready: set[uuid.UUID],
+    displaced: set[uuid.UUID],
 ) -> WireAttachment:
     identifier = str(row.attachment_id)
-    image = images.get(row.attachment_id)
-    if row.attachment_id in included and (row.attachment_id in texts or image is not None):
+    if row.attachment_id in texts or row.attachment_id in images:
         return WireAttachment(
             id=identifier,
             label=row.filename,
             text=texts.get(row.attachment_id, ""),
-            image=image,
+            image=images.get(row.attachment_id),
         )
-    if row.attachment_id in ready:
-        # Ready, with a text too large for what remains of the budget (or with no current
-        # chunks at all, which can only be a document being re-ingested): said, not hidden.
-        return WireAttachment(id=identifier, label=row.filename, state=AttachmentState.OVERSIZE)
-    state = AttachmentState.PENDING if row.status in _PENDING else AttachmentState.UNREADABLE
+    if row.attachment_id in displaced:
+        state = AttachmentState.OVERSIZE
+    elif row.status in _PENDING:
+        state = AttachmentState.PENDING
+    else:
+        state = AttachmentState.UNREADABLE
     return WireAttachment(id=identifier, label=row.filename, state=state)
 
 

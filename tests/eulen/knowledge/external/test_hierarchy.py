@@ -25,7 +25,7 @@ import asyncio
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 
 import pytest
@@ -42,7 +42,7 @@ from eulen.knowledge.external.academic import AcademicSource
 from eulen.knowledge.external.credibility import CredibilitySignals, CredibilityStore
 from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.external.materialise import ExternalCandidate
-from eulen.knowledge.external.models import SourceRecord
+from eulen.knowledge.external.models import SourceRecord, document_identity
 from eulen.knowledge.external.pacing import (
     POLICIES,
     PacingDecision,
@@ -93,7 +93,7 @@ class StubProvider:
     candidates: tuple[ExternalCandidate, ...] = ()
     is_available: bool = True
     fails: bool = False
-    calls: list[str] = field(default_factory=list)
+    calls: list[QueryPlan] = field(default_factory=list)
     by_language: dict[str, tuple[ExternalCandidate, ...]] = field(default_factory=dict)
     """What the provider returns when asked in a given language, overriding `candidates`."""
     asked_in: list[str] = field(default_factory=list)
@@ -115,7 +115,7 @@ class StubProvider:
         limit: int,
         timeout: float,
     ) -> tuple[ExternalCandidate, ...]:
-        self.calls.append(plan.original)
+        self.calls.append(plan)
         self.asked_in.append(policy.language)
         if self.fails:
             raise RuntimeError(f"{self.provider_name} is down")
@@ -426,6 +426,25 @@ async def test_a_rung_with_no_usable_provider_asked_nobody() -> None:
     assert outcome.not_checked_reason is NotCheckedReason.NO_PROVIDER_SELECTED
 
 
+async def test_a_message_with_nothing_to_look_for_asks_nobody() -> None:
+    openalex = StubProvider("openalex")
+
+    outcome = await academic(openalex, database=object()).search(request(query="Can you help me?"))
+
+    assert openalex.calls == []
+    assert outcome.not_checked_reason is NotCheckedReason.NO_PROVIDER_SELECTED
+
+
+async def test_an_index_is_not_asked_in_a_language_the_message_has_no_words_in() -> None:
+    openalex = StubProvider("openalex")
+    asked = request(query="شو يعني؟", language="ar", translated_terms=("osmosis",))
+
+    outcome = await academic(openalex, database=object()).search(asked)
+
+    assert openalex.asked_in == ["en"]
+    assert outcome.state is CapabilityState.EMPTY
+
+
 async def test_an_entirely_paced_out_fan_out_is_rate_limited() -> None:
     """§32.73's gate refusing every planned provider is "Eulen chose not to look".
 
@@ -521,7 +540,7 @@ async def test_a_preprint_says_so_beside_a_journal_article_in_the_same_answer(
     the one rung, which describes its result as peer-reviewed or preprint literature; only one
     of them is a preprint, and the model reads which, directly above the text it may quote."""
     preprint = ExternalCandidate(
-        canonical_id="arxiv:2403.00001",
+        canonical_id="doi:10.48550/arxiv.2403.00001",
         title="A preprint",
         text=RETRACTED_TEXT,
         language="en",
@@ -614,7 +633,7 @@ class SlowProvider(StubProvider):
         limit: int,
         timeout: float,
     ) -> tuple[ExternalCandidate, ...]:
-        self.calls.append(plan.original)
+        self.calls.append(plan)
         await asyncio.sleep(self.delay)
         return self.candidates
 
@@ -854,6 +873,18 @@ async def test_an_arabic_question_with_no_english_terms_is_asked_only_the_native
     assert crossref.asked_in == []  # an English index is not asked a question it cannot read
 
 
+async def test_the_papers_are_asked_the_topic_then_the_question_and_not_the_course() -> None:
+    openalex = StubProvider("openalex")
+
+    await academic(openalex, database=object())._harvest(
+        request(query="osmosis in roots", hint="water flow", about="Cell Biology 0304231")
+    )
+
+    [asked] = openalex.calls
+    assert asked.phrases == ("water flow",)
+    assert asked.terms == ("water", "flow", "osmosis", "roots")
+
+
 async def test_an_english_question_is_not_asked_the_arabic_native_source(
     session: AsyncSession, database: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -965,6 +996,41 @@ async def test_the_rung_writes_credibility_in_key_order(
     assert written == [f"doi:{earlier}", f"doi:{later}"]
 
 
+async def test_two_turns_naming_shared_papers_differently_take_turns(database: Database) -> None:
+    """One turn has two papers by their DOIs and the other by their PMIDs, which sort the other
+    way. Each held the row the other wanted next, and Postgres ended one of them."""
+    store, now = CredibilityStore(), datetime.now(UTC)
+    first_doi, last_doi = "10.1/alpha.2024", "10.9/zeta.2024"
+    async with database.session() as setup:
+        for doi, pmid in ((first_doi, "2"), (last_doi, "1")):
+            signals = CredibilitySignals(doi=doi, external_ids={"pmid": pmid})
+            await store.upsert(setup, signals, now=now)
+    named_by_pmid = StubProvider(
+        "pubmed",
+        candidates=tuple(
+            replace(
+                candidate(doi, title, SOUND_TEXT),
+                canonical_id=f"pmid:{pmid}",
+                signals=CredibilitySignals(external_ids={"pmid": pmid}),
+            )
+            for doi, title, pmid in ((last_doi, "One", "1"), (first_doi, "Another", "2"))
+        ),
+    )
+
+    async with database.session() as first:
+        await store.upsert(first, CredibilitySignals(doi=first_doi, citation_count=1), now=now)
+        racing = asyncio.create_task(academic(named_by_pmid, database=database).search(request()))
+        await until_waiting_on_a_lock(database)
+        await store.upsert(first, CredibilitySignals(doi=last_doi, citation_count=1), now=now)
+    outcome = await racing
+
+    assert outcome.state is CapabilityState.OK
+    assert {passage.document_id for passage in outcome.passages} == {
+        document_identity(f"doi:{first_doi}"),
+        document_identity(f"doi:{last_doi}"),
+    }
+
+
 # --------------------------------------------- §33.1 item 6: a second candidate-based rung ---
 
 
@@ -988,22 +1054,29 @@ def paper_rung(firecrawl: StubFirecrawl, *, database: object) -> PaperPassageSou
     )
 
 
-async def test_one_doi_found_by_both_real_rungs_is_cited_once(
-    session: AsyncSession, database: object
+@pytest.mark.parametrize("by_doi", [True, False])
+async def test_one_paper_found_by_both_real_rungs_is_cited_once(
+    session: AsyncSession, database: object, by_doi: bool
 ) -> None:
     """**§33.1 item 6.** Firecrawl's paper index and the academic stack are independent
     sources that can each discover the same published paper in one turn. Rung 4 is only
     ever consulted because rung 3 did not already fill `top_k` — exactly the situation
     where rung 3's own result was thin enough to plausibly have missed what rung 4 also
     found — so this is not a contrived overlap, and the descent must not show a student one
-    paper under two citation numbers.
+    paper under two citation numbers. The index knows some papers by their PMID alone.
     """
-    shared_doi = "10.1016/j.shared-finding.2024.03"
+    shared_doi, pmid = "10.1016/j.shared-finding.2024.03", {"pmid": "38000001"}
     registry = SourceRegistry()
     registry.register(
         academic(
             StubProvider(
-                "arxiv", candidates=(candidate(shared_doi, "A shared finding", SOUND_TEXT),)
+                "arxiv",
+                candidates=(
+                    replace(
+                        candidate(shared_doi, "A shared finding", SOUND_TEXT),
+                        signals=CredibilitySignals(doi=shared_doi, external_ids=pmid, year=2024),
+                    ),
+                ),
             ),
             database=database,
         )
@@ -1016,7 +1089,8 @@ async def test_one_doi_found_by_both_real_rungs_is_cited_once(
                         "p1",
                         title="A shared finding",
                         abstract=SOUND_TEXT,
-                        doi=shared_doi,
+                        doi=shared_doi if by_doi else "",
+                        external_ids=pmid,
                     ),
                 )
             ),
@@ -1099,6 +1173,23 @@ async def test_credibility_orders_what_relevance_ties(database: Database) -> Non
     assert [passage.document_title for passage in outcome.passages][:2] == [
         "A heavily cited paper",
         "An ordinary recent paper",
+    ]
+
+
+async def test_two_works_of_one_title_keep_their_own_credibility(database: Database) -> None:
+    """A passage is its work's by identity. A title is shared by works, and a stored paper may
+    keep another than the one its provider spells today."""
+    ordinary = _work("10.1000/aaa-same", "One title")
+    cited = _work("10.1000/zzz-same", "One title", citation_count=5_000)
+
+    outcome = await academic(
+        StubProvider("openalex", (ordinary,)),
+        StubProvider("crossref", (cited,)),
+        database=database,
+    ).search(request())
+
+    assert [passage.document_id for passage in outcome.passages][:2] == [
+        document_identity(work.canonical_id) for work in (cited, ordinary)
     ]
 
 

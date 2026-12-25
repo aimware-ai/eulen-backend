@@ -120,6 +120,10 @@ makes the two languages equal, and splitting Arabic prose on Latin punctuation a
 wherever a Latin character happened to appear.
 """
 
+_CUT_BY_LINES: Final = frozenset({BlockKind.PREFORMATTED, BlockKind.TABLE})
+"""The kinds whose line ends and spacing are part of what they say: a file's lines, and a
+table's rows, where a tab that opens a row is an empty first cell."""
+
 _THROUGH_LAST_SPACE: Final = re.compile(r".*\s", re.DOTALL)
 """A window up to and including its last whitespace character (`_last_break`)."""
 
@@ -336,7 +340,7 @@ def _carried_forward(tail: _Piece, overlap: int) -> _Piece | None:
     if len(tail.block.text) <= overlap:
         return _Piece(block=tail.block, continues=tail.continues, carried=True)
     fragment = _closing_fragment(
-        tail.block.text, overlap, preformatted=tail.block.kind is BlockKind.PREFORMATTED
+        tail.block.text, overlap, preformatted=tail.block.kind in _CUT_BY_LINES
     )
     if not fragment:
         return None
@@ -410,14 +414,14 @@ def _split_oversized(block: ParsedBlock, limit: int) -> tuple[_Piece, ...]:
     how a block whose words fit the limit could still open a chunk past the size
     `largest_chunk_characters` promises.
 
-    **A preformatted block is the exception to both of those**, and on purpose: it is cut at
-    line ends into exact slices and keeps its indentation, because its whitespace is part of
-    what it says (`BlockKind.PREFORMATTED`).
+    **A preformatted block and a table are the exception to both of those**, and on purpose:
+    each is cut at line ends into exact slices and keeps its indentation, because its
+    whitespace is part of what it says (`_CUT_BY_LINES`).
 
     Each piece records what stood at the cut that produced it (`_Piece.separator`), at the
     moment the cut is made, while the fact is still in hand.
     """
-    if block.kind is BlockKind.PREFORMATTED:
+    if block.kind in _CUT_BY_LINES:
         if not block.text.strip():
             return ()
         if len(block.text) <= limit:

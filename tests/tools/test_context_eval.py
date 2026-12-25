@@ -18,7 +18,7 @@ from tests.eulen.inference.conftest import LEVELS
 from tools import context_eval
 from tools.paths import REPOSITORY_ROOT
 
-RECORDED = REPOSITORY_ROOT / "eval/context/results-2026-12-11.json"
+RECORDED = REPOSITORY_ROOT / "eval/context/results-2026-12-25.json"
 
 
 @pytest.fixture(scope="module")

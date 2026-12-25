@@ -18,28 +18,4 @@ them. What stays here is the half only analytics runs:
 - **§23.4's reconciliation** — the invoice and the stream compared, never one trusted for
   the other.
 - **§25.3's monitored metrics**, and §25.4's internal, audited, short-lived account export.
-
-**What this module exports, and what it deliberately does not.** The signing scheme and the
-sender. `account_export`, `metrics`, `jobs`, `router` and `runtime` import from `accounts`,
-so exporting them here would turn a one-way dependency into an import cycle; they are
-imported by their own module path, which is what every wiring site in this backend already
-does.
 """
-
-from __future__ import annotations
-
-from eulen.analytics.sender import DrainResult, OutboxSender, envelopes
-from eulen.analytics.signing import (
-    SIGNATURE_HEADER,
-    TOLERANCE_SECONDS,
-    signature_header,
-)
-
-__all__ = [
-    "SIGNATURE_HEADER",
-    "TOLERANCE_SECONDS",
-    "DrainResult",
-    "OutboxSender",
-    "envelopes",
-    "signature_header",
-]

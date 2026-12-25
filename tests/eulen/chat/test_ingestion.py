@@ -19,14 +19,18 @@ directly, because it is an invariant no schema constraint holds.
 
 from __future__ import annotations
 
+import asyncio
+import threading
 import uuid
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.pool import QueuePool
 
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
@@ -48,21 +52,40 @@ from eulen.chat.ingestion import AttachmentIngestor
 from eulen.data.engine import Database
 from eulen.data.objects import StoragePrefix, content_addressed_key, sha256_digest
 from eulen.data.redis import RedisConnection
+from eulen.knowledge import corpus
 from eulen.knowledge.corpus import Embedded
+from eulen.knowledge.ingestion.azure_ocr import AZURE_DOCUMENT_INTELLIGENCE_ENGINE
 from eulen.knowledge.ingestion.grobid import GrobidClient
 from eulen.knowledge.ingestion.metering import UploadMetering, one_page_hold
-from eulen.knowledge.ingestion.pipeline import Pipeline
+from eulen.knowledge.ingestion.ocr import OcrParser
+from eulen.knowledge.ingestion.parsers import PageImage, ParsedDocument
+from eulen.knowledge.ingestion.pipeline import (
+    ExtractionCancelledError,
+    ExtractionInterruptedError,
+    Pipeline,
+)
 from eulen.knowledge.ingestion.plain import CitationParser, SpreadsheetParser, TextParser
 from eulen.knowledge.ingestion.registry import IngestionRoute
 from eulen.knowledge.ingestion.structural import DoclingParser
-from eulen.knowledge.ingestion.upload import IngestErrorReason, ObjectNotUploadedError
-from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind
+from eulen.knowledge.ingestion.upload import (
+    IngestErrorReason,
+    ObjectNotUploadedError,
+    staged_key,
+)
+from eulen.knowledge.models import (
+    CorpusChunk,
+    CorpusChunkEmbedding,
+    CorpusDocument,
+    DocumentKind,
+)
 from tests.eulen.knowledge.ingestion.conftest import (
     born_digital_pdf,
     docx,
+    imageless_pdf,
     png,
     require_docling_models,
 )
+from tests.eulen.knowledge.ingestion.test_pipeline import CountingOcr
 
 PDF = "application/pdf"
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -99,6 +122,9 @@ class FakeStorage:
         return self.objects[key]
 
     async def put(self, prefix: Any, data: bytes, *, content_type: str) -> str:
+        return self.put_here(prefix, data, content_type=content_type)
+
+    def put_here(self, prefix: Any, data: bytes, *, content_type: str) -> str:
         key = f"{prefix.value}{sha256_digest(data)}"
         self.objects[key] = data
         self.written.append(key)
@@ -183,9 +209,9 @@ async def _attachment(
     filename: str = "lecture-07-slides.pdf",
     digest: str | None = None,
 ) -> tuple[uuid.UUID, str]:
-    """An `attachments` row in the state `POST /v1/attachments` leaves it in."""
+    """An `attachments` row in the state `POST /v1/attachments` leaves it in, and where the
+    student's own copy of the file is sent."""
     resolved = digest if digest is not None else sha256_digest(data)
-    key = content_addressed_key(StoragePrefix.ATTACHMENT, resolved)
     identifier = uuid.uuid4()
     async with database.session() as session:
         session.add(
@@ -193,14 +219,14 @@ async def _attachment(
                 id=identifier,
                 owner_user_id=student,
                 filename=filename,
-                storage_key=key,
+                storage_key=content_addressed_key(StoragePrefix.ATTACHMENT, resolved),
                 mime=mime,
                 bytes=len(data),
                 sha256=resolved,
                 ingest_status=IngestStatus.PENDING,
             )
         )
-    return identifier, key
+    return identifier, staged_key(identifier)
 
 
 # ------------------------------------------------------------------- the happy path ---
@@ -218,6 +244,9 @@ async def test_an_upload_becomes_citable_chunks(
     assert result.status is IngestStatus.READY
     assert result.chunks > 0
     assert result.ocr_pages == 0
+    # Kept under its content address once it was seen to be what it was declared to be.
+    kept = content_addressed_key(StoragePrefix.ATTACHMENT, sha256_digest(document))
+    assert storage.objects[kept] == document
 
     async with database.session() as session:
         stored = await session.get(Attachment, identifier)
@@ -393,21 +422,25 @@ async def test_a_type_mismatch_is_refused_on_the_bytes_that_landed(
         assert await session.get(CorpusDocument, identifier) is None
 
 
-async def test_a_digest_that_does_not_match_the_object_is_refused(
+async def test_bytes_that_are_not_the_ones_declared_never_reach_the_shared_copy(
     database: Database, student: uuid.UUID, metering: CreditService
 ) -> None:
     """The client's digest is a claim about the bytes, checked against the bytes.
 
-    A corpus document whose address is false about its contents is exactly what content
-    addressing exists to make impossible.
+    An object under its content address belongs to everyone who uploaded that file (§32.22). A
+    student who declares its digest and sends something else must neither replace it nor leave
+    those bytes waiting, where a later upload of the real file would be told it had arrived.
     """
     document = born_digital_pdf(LINES)
-    identifier, key = await _attachment(database, student, document, digest="0" * 64)
+    shared = content_addressed_key(StoragePrefix.ATTACHMENT, sha256_digest(document))
+    identifier, sent = await _attachment(database, student, document)
+    storage = FakeStorage({shared: document, sent: document[:-1] + b"!"})
 
-    result = await _ingestor(database, FakeStorage({key: document}), metering).run(identifier)
+    result = await _ingestor(database, storage, metering).run(identifier)
 
     assert result.status is IngestStatus.FAILED
     assert result.error_reason == IngestErrorReason.DIGEST_MISMATCH
+    assert storage.objects == {shared: document}
 
 
 async def test_a_file_with_nothing_in_it_is_reported_as_having_no_content(
@@ -424,13 +457,41 @@ async def test_a_file_with_nothing_in_it_is_reported_as_having_no_content(
     assert result.error_reason == IngestErrorReason.NO_CONTENT
 
 
-async def test_an_absent_object_raises_so_the_job_retries(
+async def test_a_picture_with_no_words_in_it_is_ready_to_be_shown(
+    database: Database, student: uuid.UUID, metering: CreditService
+) -> None:
+    """The model is shown an attached image as its pixels (§7.7), so a diagram or a photograph
+    with nothing to quote is still a picture to ask about, not an empty file."""
+
+    class Wordless(CountingOcr):
+        def recognise(
+            self, images: Sequence[PageImage], *, language: str | None = None
+        ) -> ParsedDocument:
+            read = super().recognise(images, language=language)
+            return replace(read, pages=tuple(replace(page, blocks=()) for page in read.pages))
+
+    engine = Wordless()
+    picture = png(1200, 900)
+    identifier, key = await _attachment(
+        database, student, picture, mime="image/png", filename="heart.png"
+    )
+    pipeline = Pipeline(parsers={IngestionRoute.IMAGE: OcrParser(engine)}, ocr_engine=engine)
+
+    result = await _ingestor(
+        database, FakeStorage({key: picture}), metering, pipeline=pipeline
+    ).run(identifier)
+
+    assert engine.calls == 1
+    assert (result.status, result.chunks) == (IngestStatus.READY, 0)
+
+
+async def test_an_absent_object_raises_so_the_job_looks_again(
     database: Database, student: uuid.UUID, metering: CreditService
 ) -> None:
     """A student uploading a 200 MB recording over a slow link is the ordinary case.
 
-    Raising rather than recording a failure is what lets ARQ's bounded exponential backoff do
-    its job; the terminal state is written only when the retries are exhausted.
+    Raising rather than recording a failure is what lets the job schedule another look
+    (`upload_wait_delay`); the terminal state is written only once the grace period is spent.
     """
     document = born_digital_pdf(LINES)
     identifier, _ = await _attachment(database, student, document)
@@ -531,8 +592,6 @@ async def test_a_scan_is_held_for_its_pages_and_charged_exactly_what_was_read(
 ) -> None:
     """§18.5, §18.9: the upload holds one page, tops up to every page the billed engine
     could read before any is read, and is charged the pages read at the catalogued rate."""
-    from tests.eulen.knowledge.ingestion.conftest import imageless_pdf
-
     document = imageless_pdf(2)
     identifier, key = await _attachment(database, student, document)
     storage = FakeStorage({key: document})
@@ -555,13 +614,142 @@ async def test_a_scan_is_held_for_its_pages_and_charged_exactly_what_was_read(
     assert len([written for written in storage.written if written.startswith("page/")]) == 2
 
 
+async def test_a_file_read_twice_is_paid_for_once(
+    database: Database,
+    student: uuid.UUID,
+    metering: CreditService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run that dies after the file was read leaves what it bought on the ledger, and the next
+    one buys the same reading again. The student needed it once: the second is Eulen's (§18.9)."""
+    document = imageless_pdf(2)
+    identifier, key = await _attachment(database, student, document)
+    storage = FakeStorage({key: document})
+    ingestor = _ingestor(database, storage, metering, pipeline=_billed_pipeline())
+    subscription, reservation = await _hold(database, metering, student, ingestor)
+
+    async def refused(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("the database went away")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(corpus, "add_document", refused)
+        with pytest.raises(RuntimeError):
+            await ingestor.run(
+                identifier, language="en", subscription=subscription, reservation=reservation
+            )
+    held = (await _ledger_entry(database, reservation.id)).held_credits
+
+    # Another worker's: nothing of the first run is left but what it wrote.
+    resumed = _ingestor(database, storage, metering, pipeline=_billed_pipeline())
+    await resumed.run(identifier, language="en", subscription=subscription, reservation=reservation)
+    assert (await _ledger_entry(database, reservation.id)).held_credits == held
+    await resumed.metering.close(subscription, reservation, succeeded=True)
+
+    page = metering.vendor_credits(Vendor.AZURE_DOCUMENT_INTELLIGENCE, 1, datetime.now(UTC))
+    assert (await _ledger_entry(database, reservation.id)).charged_credits == 2 * page
+    assert await _read_pages(database, reservation.id) == {
+        Attribution.STUDENT: 2,
+        Attribution.PLATFORM: 2,
+    }
+
+
+async def test_a_stopped_read_still_records_the_pages_it_was_billed_for(
+    database: Database,
+    student: uuid.UUID,
+    metering: CreditService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A deploy cancels the job, not the thread that is reading the file: the pages it had been
+    billed for are written before the job goes, or nothing would ever say they were bought."""
+    document = born_digital_pdf(LINES)
+    identifier, key = await _attachment(database, student, document)
+    ingestor = _ingestor(
+        database, FakeStorage({key: document}), metering, pipeline=_billed_pipeline()
+    )
+    subscription, reservation = await _hold(database, metering, student, ingestor)
+    reading = threading.Event()
+
+    def extract(*args: Any, cancel: threading.Event, **kwargs: Any) -> None:
+        reading.set()
+        assert cancel.wait(timeout=10)
+        raise ExtractionCancelledError(AZURE_DOCUMENT_INTELLIGENCE_ENGINE, billed_units=3)
+
+    monkeypatch.setattr(Pipeline, "extract", extract)
+    job = asyncio.create_task(
+        ingestor.run(identifier, subscription=subscription, reservation=reservation)
+    )
+    assert await asyncio.to_thread(reading.wait, 10)
+    job.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await job
+
+    assert await _read_pages(database, reservation.id) == {Attribution.STUDENT: 3}
+
+
+async def test_a_read_with_no_process_left_is_tried_again_with_its_pages_recorded(
+    database: Database,
+    student: uuid.UUID,
+    metering: CreditService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document = imageless_pdf(2)
+    identifier, key = await _attachment(database, student, document)
+    ingestor = _ingestor(
+        database, FakeStorage({key: document}), metering, pipeline=_billed_pipeline()
+    )
+    subscription, reservation = await _hold(database, metering, student, ingestor)
+
+    def extract(*args: Any, **kwargs: Any) -> None:
+        interrupted = ExtractionInterruptedError(AZURE_DOCUMENT_INTELLIGENCE_ENGINE)
+        interrupted.billed_units = 3
+        raise interrupted
+
+    monkeypatch.setattr(Pipeline, "extract", extract)
+    with pytest.raises(ExtractionInterruptedError):
+        await ingestor.run(identifier, subscription=subscription, reservation=reservation)
+
+    assert await _read_pages(database, reservation.id) == {Attribution.STUDENT: 3}
+    async with database.session() as session:
+        stored = await session.get(Attachment, identifier)
+    assert stored is not None and stored.ingest_status is IngestStatus.PROCESSING
+
+
+async def test_a_job_stopped_before_its_file_is_read_lets_go_of_it_too(
+    database: Database,
+    student: uuid.UUID,
+    metering: CreditService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document = born_digital_pdf(LINES)
+    identifier, key = await _attachment(database, student, document)
+    ingestor = _ingestor(
+        database, FakeStorage({key: document}), metering, pipeline=_billed_pipeline()
+    )
+    subscription, reservation = await _hold(database, metering, student, ingestor)
+    measuring, let_go = threading.Event(), threading.Event()
+
+    def billing_bound(*args: Any, cancel: threading.Event, **kwargs: Any) -> None:
+        measuring.set()
+        if cancel.wait(timeout=10):
+            let_go.set()
+
+    monkeypatch.setattr(Pipeline, "billing_bound", billing_bound)
+    job = asyncio.create_task(
+        ingestor.run(identifier, subscription=subscription, reservation=reservation)
+    )
+    assert await asyncio.to_thread(measuring.wait, 10)
+    job.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await job
+
+    assert await asyncio.to_thread(let_go.wait, 10)
+
+
 async def test_a_file_larger_than_the_window_is_refused_before_anything_is_billed(
     database: Database, student: uuid.UUID, metering: CreditService
 ) -> None:
     """A top-up the window cannot hold stops the upload before a single page reaches the
     billed engine — nothing that cannot be charged is spent."""
-    from tests.eulen.knowledge.ingestion.conftest import imageless_pdf
-
     document = imageless_pdf(160)  # 1,600 credits of pages against Idle's 1,500-credit window
     identifier, key = await _attachment(database, student, document)
     pipeline = _billed_pipeline()
@@ -585,8 +773,6 @@ async def test_a_failed_ingestion_never_leaves_a_student_charged(
 ) -> None:
     """§18.5's one guarantee, and §29.2 lists it as a test that is not optional: the pages a
     failed run had already been billed become Eulen's, and the hold goes back whole."""
-    from tests.eulen.knowledge.ingestion.conftest import imageless_pdf
-
     document = imageless_pdf(2)
     identifier, key = await _attachment(database, student, document)
     ingestor = _ingestor(
@@ -664,6 +850,21 @@ async def _ledger_entry(database: Database, reservation_id: uuid.UUID) -> Credit
     return entry
 
 
+async def _read_pages(database: Database, reservation_id: uuid.UUID) -> dict[Attribution, int]:
+    """How many billed pages an upload's ledger holds, by who pays for them."""
+    async with database.session() as session:
+        lines = (
+            await session.execute(
+                select(LedgerLine).where(LedgerLine.reservation_id == reservation_id)
+            )
+        ).scalars()
+        pages: dict[Attribution, int] = {}
+        for line in lines:
+            assert isinstance(line.attribution, Attribution)
+            pages[line.attribution] = pages.get(line.attribution, 0) + (line.units or 0)
+    return pages
+
+
 def test_the_error_reasons_are_stable_codes_rather_than_prose() -> None:
     """The copy a student reads is authored and bilingual (§22.1); a library's exception text
     is exactly where a credential leaks into durable storage (§21.1)."""
@@ -686,8 +887,6 @@ def test_the_error_reasons_are_stable_codes_rather_than_prose() -> None:
 
 def _billed_pipeline() -> Pipeline:
     """The attachment pipeline with a scan-reading engine that bills per page (§18.9)."""
-    from eulen.knowledge.ingestion.azure_ocr import AZURE_DOCUMENT_INTELLIGENCE_ENGINE
-    from tests.eulen.knowledge.ingestion.test_pipeline import CountingOcr
 
     class BilledOcr(CountingOcr):
         @property
@@ -713,12 +912,14 @@ async def test_an_upload_is_embedded_when_an_embedder_answers(
     database: Database, student: uuid.UUID, metering: CreditService, answers: bool
 ) -> None:
     """§10.4: vectors attach to the chunks just written; an embedder that answers nothing
-    leaves them lexically rankable rather than failing the upload (§11.6)."""
-    from dataclasses import replace
-
-    from eulen.knowledge.models import CorpusChunkEmbedding
+    leaves them lexically rankable rather than failing the upload (§11.6). It answers over a
+    network, so no database connection waits for it."""
+    pool = database.engine.pool
+    assert isinstance(pool, QueuePool)
+    held: list[int] = []
 
     async def embed(texts: Sequence[str]) -> Embedded:
+        held.append(pool.checkedout())
         return Embedded(vectors=tuple([0.1] * 1024 for _ in texts) if answers else None, calls=())
 
     document = born_digital_pdf(LINES)
@@ -732,6 +933,7 @@ async def test_an_upload_is_embedded_when_an_embedder_answers(
     result = await ingestor.run(identifier, language="en")
 
     assert result.status is IngestStatus.READY
+    assert held == [0]
     async with database.session() as session:
         vectors = (await session.execute(select(CorpusChunkEmbedding))).scalars().all()
     assert len(vectors) == (result.chunks if answers else 0)

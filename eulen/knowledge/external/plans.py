@@ -226,10 +226,10 @@ def members_for(
 """Every weight above is `1.0`, and that is a correction rather than a default.
 
 The first version graded the providers by corpus kind — 0.9 for DOAJ down to 0.5 for Springer —
-which reads as "less important" and does not mean that here. A provider's rank-1 work scores
-`weight / (K + 1)`, and a weight-`1.0` provider filling ten positions contributes from `1/61`
-down to `1/70`, so a lower-weighted provider's *best* result only reaches the page when
-`weight > 70/61`, about 0.87. Everything below that line is not down-weighted, it is eliminated:
+which reads as "less important" and does not mean that here. A provider's first work scores
+`weight / K`, and a weight-`1.0` provider filling ten positions contributes from `1/60`
+down to `1/69`, so a lower-weighted provider's *best* result only reaches the page when
+`weight > 60/69`, about 0.87. Everything below that line is not down-weighted, it is eliminated:
 measured, PubMed (0.8) filled **0.00** of the English top ten and Crossref (0.7) filled 0.36,
 while the fused order was OpenAlex's own order in 8.82 of ten slots. Two providers were being
 paid for and never seen.

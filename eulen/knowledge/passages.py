@@ -268,10 +268,9 @@ citation UI are built from, and a title cut for the model would be a title cut f
 student too. Only the block above the passage is cut: it is the label on every retrieved
 passage on every grounded turn, and the column has no ceiling of its own (`upload.py` stops
 an upload's title at 200 characters and `external/boundary.py` a fetched page's at 300, but
-neither is a property of the column, and `corpus.update_document_title` accepts whatever it
-is given). A hard cut like `upload.py`'s, with no ellipsis: the label is then counted
-exactly by `token_ceiling`, and a title that is visibly longer than its line is more honest
-than one dressed to look complete.
+neither is a property of the column, which takes whatever it is given). A hard cut like
+`upload.py`'s, with no ellipsis: the label is then counted exactly by `token_ceiling`, and a
+title that is visibly longer than its line is more honest than one dressed to look complete.
 """
 
 

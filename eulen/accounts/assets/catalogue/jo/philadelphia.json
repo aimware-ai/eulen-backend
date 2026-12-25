@@ -1,7 +1,7 @@
 {"universities":[{
  "name_en":"Philadelphia University",
  "name_ar":"جامعة فيلادلفيا",
- "aliases":["PHILADELPHIA"],
+ "aliases":["PHILADELPHIA","جامعة فلادلفيا"],
  "country":"JO",
  "grading":{"scale":"percentage","out_of":100,"pass_mark":50,"minimum_average":60,"source_url":"https://www.philadelphia.edu.jo/PDF/student_handbook_2024_2025.pdf"},
  "logo":"philadelphia",

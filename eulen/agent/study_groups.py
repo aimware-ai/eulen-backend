@@ -55,6 +55,11 @@ row lock** (`_locked`). Sharing checks membership and then writes; removal delet
 membership and then unshares the member's threads. Interleaved without a lock, a share
 could land just after the removal that should have undone it, and a removed member would
 keep posting to the group through their own thread.
+
+**Locks are taken in one order: a student's own row, then groups in the order of their ids, then
+threads** (`redeem_invite`, `leave_all`). Whoever holds a thread therefore never waits for a group.
+A share and an unshare read the thread again under its own lock, because a group's lock says
+nothing about the same thread being shared through another group.
 """
 
 from __future__ import annotations
@@ -73,6 +78,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
 from eulen.accounts.entitlements import entitlements_for
+from eulen.accounts.ledger import lock_account
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Subscription
 from eulen.agent.models import (
@@ -95,6 +101,7 @@ from eulen.chat import service as chat_service
 from eulen.chat.models import Message, Thread
 from eulen.chat.streaming import ThreadActivity
 from eulen.data.engine import Database
+from eulen.services import pagination
 
 TOKEN_BYTES: int = 32
 """Entropy of a raw invite token, before hashing — matching §19.6's activation-key
@@ -177,13 +184,8 @@ async def create_group(
     """
     if entitlements_for(subscription).study_groups is False:
         raise errors.not_entitled()
-    # **`FOR UPDATE` here, and no credits call below it.** `lock_account` takes
-    # `FOR NO KEY UPDATE` instead, deliberately: an admission inserts the student's child
-    # rows from a transaction of its own, and the foreign-key check that insert makes
-    # needs `FOR KEY SHARE` — permitted by `FOR NO KEY UPDATE`, refused by `FOR UPDATE`
-    # (`eulen/accounts/ledger.py`). The stronger mode is safe only while nothing in this
-    # transaction reaches `CreditService.reserve` or any `MovementLedger` write.
-    await session.execute(select(User.id).where(User.id == owner.id).with_for_update())
+    if not await lock_account(session, owner.id):
+        raise errors.account_deleted()
     owned = await session.scalar(
         select(func.count())
         .select_from(StudyGroup)
@@ -454,14 +456,21 @@ async def redeem_invite(
     locked, and the invite is read again: two requests carrying one token both find it
     unredeemed the first time, and only one of them finds it so the second. The same lock
     orders this against a removal, a revocation and a deletion of the group, and against
-    the same student redeeming two invites at once.
+    the same student redeeming two invites at once. The clock is read under it too: an
+    invite that expired during the wait has expired.
+
+    **The student's own row is locked first and read again**, as the deletion of their account
+    locks it. A deletion leaves the groups it finds them in (`leave_all`), so a join it did not
+    see would keep a seat for an account nobody is shown.
     """
-    moment = _now(now)
     if not entitlements_for(subscription).study_group_membership:
         raise errors.not_entitled()
+    if not await lock_account(session, user.id):
+        raise errors.account_deleted()
 
     invite, group = await _invite_into_live_group(session, token)
     await _locked(session, group)
+    moment = _now(now)
     await session.refresh(invite)
     if await membership(session, group.id, user.id) is not None:
         raise errors.already_member(group.id)
@@ -669,30 +678,28 @@ async def leave_all(
     left where it was, it would go on holding a seat and, for the creator of a shared thread,
     keep that thread in front of everyone who shares it. Called in the transaction that
     marks the account deleted, so the two happen together or not at all.
+
+    **Every group is locked first, in the order of its id**, so two accounts deleted at once
+    take the groups they share in the same order, and no thread is held while a group is
+    waited for.
     """
     moment = _now(now)
     affected: list[uuid.UUID] = []
-    owned = await session.execute(
-        select(StudyGroup)
-        .where(StudyGroup.owner_user_id == user_id, StudyGroup.deleted_at.is_(None))
-        .order_by(StudyGroup.created_at, StudyGroup.id)
-    )
-    for group in owned.scalars().all():
-        affected += await delete_group(session, group, requesting_user_id=user_id, now=moment)
-    joined = await session.execute(
+    # The owner is a member of their own group (`create_group`), so this finds both kinds.
+    found = await session.execute(
         select(StudyGroup)
         .join(StudyGroupMember, StudyGroupMember.group_id == StudyGroup.id)
-        .where(
-            StudyGroupMember.user_id == user_id,
-            StudyGroupMember.role != GroupRole.OWNER,
-            StudyGroup.deleted_at.is_(None),
-        )
-        .order_by(StudyGroup.created_at, StudyGroup.id)
+        .where(StudyGroupMember.user_id == user_id, StudyGroup.deleted_at.is_(None))
+        .order_by(StudyGroup.id)
+        .with_for_update(of=StudyGroup)
     )
-    for group in joined.scalars().all():
-        affected += await remove_member(
-            session, group, requesting_user_id=user_id, target_user_id=user_id, now=moment
-        )
+    for group in found.scalars().all():
+        if group.owner_user_id == user_id:
+            affected += await delete_group(session, group, requesting_user_id=user_id, now=moment)
+        else:
+            affected += await remove_member(
+                session, group, requesting_user_id=user_id, target_user_id=user_id, now=moment
+            )
     return affected
 
 
@@ -873,6 +880,7 @@ async def share_thread(
         raise errors.not_found()
     if member.role is GroupRole.READER:
         raise ReadOnlyMemberError
+    await session.refresh(thread, with_for_update=True)
     if thread.shared_thread_id == group.id:
         return thread
     if thread.shared_thread_id is not None:
@@ -900,11 +908,12 @@ async def unshare_thread(
     else may, and a thread that is not shared through this group is not found here. Every
     other participant who took part in it keeps their copy (`_depart`).
     """
+    await _locked(session, group)
+    await session.refresh(thread, with_for_update=True)
     if thread.shared_thread_id != group.id:
         raise errors.not_found()
     if user_id not in (thread.user_id, group.owner_user_id):
         raise NotGroupOwnerError
-    await _locked(session, group)
     await _depart(
         session, thread, await _member_ids(session, group.id) - {thread.user_id}, _now(now)
     )
@@ -990,13 +999,23 @@ async def shared_card_set(
 
 
 async def shared_card_sets(
-    session: AsyncSession, group_id: uuid.UUID, *, limit: int, before: datetime | None = None
+    session: AsyncSession,
+    group_id: uuid.UUID,
+    *,
+    limit: int,
+    after: pagination.Cursor | None = None,
 ) -> list[StudyGroupCardSet]:
-    """A page of the card sets shared with a group, the latest shared first."""
-    query = select(StudyGroupCardSet).where(StudyGroupCardSet.group_id == group_id)
-    if before is not None:
-        query = query.where(StudyGroupCardSet.created_at < before)
-    found = await session.execute(query.order_by(StudyGroupCardSet.created_at.desc()).limit(limit))
+    """A page of the card sets shared with a group, the latest shared first: a keyset on
+    `(created_at, card_set_id)`, as a group's threads are paged (`chat.service.shared_threads`)."""
+    found = await session.execute(
+        select(StudyGroupCardSet)
+        .where(
+            StudyGroupCardSet.group_id == group_id,
+            *pagination.after(StudyGroupCardSet.created_at, StudyGroupCardSet.card_set_id, after),
+        )
+        .order_by(StudyGroupCardSet.created_at.desc(), StudyGroupCardSet.card_set_id.desc())
+        .limit(limit)
+    )
     return list(found.scalars().all())
 
 

@@ -42,7 +42,6 @@ from eulen.knowledge.external.guard import normalise_url
 from eulen.knowledge.external.websearch import (
     MAX_FETCHES,
     BraveSearch,
-    SearchResult,
     WebSearch,
 )
 from eulen.knowledge.runtime import (
@@ -116,7 +115,7 @@ class ExaSearch:
 
     async def search(
         self, query: str, *, language: str, limit: int, timeout: float
-    ) -> tuple[SearchResult, ...]:
+    ) -> tuple[str, ...]:
         del language  # Exa's /search exposes no language preference. See the class docstring.
         response = await self._client.post(
             "https://api.exa.ai/search",
@@ -127,12 +126,7 @@ class ExaSearch:
         response.raise_for_status()
         payload = response.json()
         return tuple(
-            SearchResult(
-                url=str(result.get("url") or ""),
-                title=str(result.get("title") or ""),
-            )
-            for result in (payload.get("results") or ())
-            if result.get("url")
+            str(result["url"]) for result in (payload.get("results") or ()) if result.get("url")
         )
 
     async def aclose(self) -> None:
@@ -236,7 +230,7 @@ async def run(args: argparse.Namespace) -> int:
             row["urls"] = [opaque(u) for u in discovery.urls]
             handle.write(json.dumps(row, ensure_ascii=False) + "\n")
 
-    report = build_report(cells, discoveries, queries, started=started, budget=budget, spend=spend)
+    report = build_report(cells, queries, started=started, budget=budget, spend=spend)
     REPORT.parent.mkdir(parents=True, exist_ok=True)
     REPORT.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report["summary"], ensure_ascii=False, indent=2))  # noqa: T201 — this is a CLI
@@ -251,7 +245,6 @@ async def run(args: argparse.Namespace) -> int:
 
 def build_report(
     cells: dict[str, Cell],
-    discoveries: list[Discovery],
     queries: list[dict[str, Any]],
     *,
     started: datetime,

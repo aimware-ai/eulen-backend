@@ -24,10 +24,12 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 import uuid
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import zip_longest
 from typing import Final
 
 from sqlalchemy import ColumnElement, and_, delete, func, literal, not_, or_, select
@@ -129,7 +131,7 @@ def _validate_card(kind: CardKind, prompt: str, answer: str, choices: list[str] 
             raise CardShapeError("a multiple-choice card's answer must be one of its choices")
         # Two options that grade as the same answer (`verdict`) would make one of them right
         # and the other wrong while reading alike.
-        if len({_normalise(choice) for choice in choices}) != len(choices):
+        if len({_spaced(choice) for choice in choices}) != len(choices):
             raise CardShapeError("a multiple-choice card's choices must all be different")
     elif choices is not None:
         raise CardShapeError(f"a {kind.value} card does not take `choices`")
@@ -220,6 +222,8 @@ async def create_set(
         existing = await by_idempotency_key(session, owner_user_id, idempotency_key)
         if existing is None:  # pragma: no cover — the constraint that fired was that one
             raise
+        # Detached, so a caller whose session this error rolls back can still read it.
+        session.expunge(existing)
         raise DuplicateSetError(existing) from None
 
     for index, card in enumerate(cards):
@@ -702,20 +706,39 @@ class Verdict:
     self_graded: bool = False
 
 
+def _spaced(text: str) -> str:
+    """A multiple-choice option as it is compared: as it is written, however it is spaced. `Aa` and
+    `aa`, `n` and `n!`, `=` and `!=` are different options."""
+    return " ".join(text.split())
+
+
+_ENDING: Final = " .,;:!?،؛؟"
+_TWO_LETTERS: Final = re.compile(r"[^\W\d]{2}")
+
+
 def _normalise(text: str) -> str:
-    """A quiz answer as it is compared: casefolded, whitespace-collapsed, punctuation-trimmed.
+    """A typed answer as it is compared: casefolded, whitespace-collapsed, and without the
+    punctuation it ends with, unless that is the whole of it. A `!` straight after a number or a
+    single letter is no punctuation: `n!` and `5!` are answers of their own.
 
     Deliberately a lenient *exact* match rather than a semantic one. A student answering
     "The cell." for "the cell" is right, and a student answering "the cell divides" is not
     something this module can call wrong without inventing a grader — so it does not try, and
     the endpoint's own words say so.
     """
-    return " ".join(text.split()).casefold().strip(" .,;:!?،؛؟")
+    typed = _spaced(text).casefold()
+    said = typed.rstrip(_ENDING)
+    if not _TWO_LETTERS.fullmatch(said[-2:]):
+        ending = typed[len(said) :]
+        said += ending[: len(ending) - len(ending.lstrip("!"))]
+    return said or typed
 
 
 def graded(card: Card, answer: str) -> bool:
     """Eulen's comparison of an answer with a quiz card's own — the one rule both a recorded
     attempt and a single check (`check`) use."""
+    if card.kind is CardKind.MULTIPLE_CHOICE:
+        return _spaced(answer) == _spaced(card.answer)
     return _normalise(answer) == _normalise(card.answer)
 
 
@@ -1214,17 +1237,13 @@ async def due_queue(
         .tuples()
         .all()
     )
+    # A set can hold fewer than were counted: a card reviewed or deleted since is not read here.
     by_set: dict[uuid.UUID, list[DueCard]] = {card_set_id: [] for card_set_id in takes}
-    for card, schedule, card_set, _ in rows:
-        by_set[card_set.id].append(DueCard(card_set=card_set, card=card, schedule=schedule))
-    queue: list[DueCard] = []
-    for position in range(max(takes.values())):
-        queue.extend(
-            by_set[card_set_id][position]
-            for card_set_id, taken in takes.items()
-            if position < taken
-        )
-    return tuple(queue), total
+    for card, schedule, card_set, position in rows:
+        if position <= takes[card_set.id]:
+            by_set[card_set.id].append(DueCard(card_set=card_set, card=card, schedule=schedule))
+    turns = zip_longest(*by_set.values())
+    return tuple(due for turn in turns for due in turn if due is not None), total
 
 
 @dataclass(frozen=True, slots=True)

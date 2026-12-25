@@ -194,8 +194,8 @@ def _expression(members: tuple[str, ...], operator: str) -> str:
     out: the documented default operator is commented out of DOAJ's live page, so a query relying
     on it relies on something the vendor no longer states.
 
-    Members arrive from `query.normalise`, which has already removed punctuation and reserved
-    characters, so nothing here needs escaping — which matters, because DOAJ documents wildcard,
+    Members arrive from `query.normalise`, which has already removed every reserved
+    character, so nothing here needs escaping — which matters, because DOAJ documents wildcard,
     regex, fuzzy and proximity syntax as disabled and a stray `:` or `/` would otherwise be read
     as syntax rather than as text.
     """

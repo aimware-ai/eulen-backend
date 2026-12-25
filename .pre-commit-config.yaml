@@ -58,13 +58,6 @@ repos:
         files: *backend_files
         exclude: *vendored
 
-  - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.17.0
-    hooks:
-      - id: ruff-check
-        args: [--fix]
-      - id: ruff-format
-
   - repo: https://github.com/astral-sh/uv-pre-commit
     rev: 0.11.21
     hooks:
@@ -73,6 +66,21 @@ repos:
 
   - repo: local
     hooks:
+      # The locked ruff, so a commit and CI can never disagree about a file.
+      - id: ruff-check
+        name: ruff check
+        entry: uv run --frozen ruff check --force-exclude --fix
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
+
+      - id: ruff-format
+        name: ruff format
+        entry: uv run --frozen ruff format --force-exclude
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
+
       - id: mypy
         name: mypy --strict
         # Run inside the project environment rather than an isolated one: a type checker

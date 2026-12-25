@@ -11,6 +11,7 @@ the real application, Postgres, Redis and (where a file matters) the real privat
 from __future__ import annotations
 
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import cast
@@ -18,7 +19,7 @@ from typing import cast
 import httpx2
 import pytest
 from fastapi import FastAPI, status
-from sqlalchemy import select
+from sqlalchemy import QueuePool, select
 
 from config import Environment, load_settings
 from eulen.accounts.models import User
@@ -132,10 +133,13 @@ def test_only_a_ready_export_can_expire(state: ExportStatus) -> None:
 async def test_an_export_past_its_time_settles_as_expired() -> None:
     row = _ready(completed=NOW, expires=NOW + timedelta(hours=1))
 
-    await exports.settle(row, _storage(FakeStorage(present=("exp/x",))), NOW + timedelta(hours=2))
+    kept = _storage(FakeStorage(present=("exp/x",)))
+
+    assert await exports.settle(row, kept, NOW + timedelta(hours=2))
 
     assert row.status is ExportStatus.EXPIRED
     assert row.status_changed_at == NOW + timedelta(hours=2)
+    assert not await exports.settle(row, kept, NOW + timedelta(hours=3))
 
 
 async def test_an_export_whose_file_is_gone_settles_as_expired_before_its_time() -> None:
@@ -561,6 +565,80 @@ async def test_an_export_whose_file_has_gone_reads_as_expired_before_its_time(
     read = (await api.get(f"/v1/exports/{export_id}", headers=bearer(TOKEN))).json()
 
     assert read["status"] == "expired" and read["url"] is None
+
+
+class SlowStorage(FakeStorage):
+    """A store that has lost every file, and runs `meanwhile` while it is being asked."""
+
+    def __init__(self, meanwhile: Callable[[], Awaitable[None]]) -> None:
+        super().__init__()
+        self._meanwhile = meanwhile
+
+    async def exists(self, key: str) -> bool:
+        await self._meanwhile()
+        return await super().exists(key)
+
+
+@pytest.mark.parametrize("route", ["read", "regenerate"])
+async def test_the_store_is_asked_with_no_database_connection_held(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    workspace: WorkspaceRuntime,
+    route: str,
+) -> None:
+    """A bucket that does not answer is waited for, and a page of exports being checked would
+    otherwise hold every connection the API has."""
+    user_id = await signed_in_fresh(api, identity, TOKEN)
+    row = await _row_in(
+        workspace.database, user_id, ExportStatus.READY, changed=datetime.now(UTC), key="exp/x"
+    )
+    pool = workspace.database.engine.pool
+    assert isinstance(pool, QueuePool)
+    held: list[int] = []
+
+    async def count() -> None:
+        held.append(pool.checkedout())
+
+    swapped = replace(workspace, storage=_storage(SlowStorage(count)))
+    setattr(api_app.state, STATE_ATTRIBUTE, swapped)
+
+    if route == "read":
+        read = await api.get(f"/v1/exports/{row}", headers=bearer(TOKEN))
+        assert read.json()["status"] == "expired"
+    else:  # its document was never written, so there is nothing to render again
+        asked = await api.post(f"/v1/exports/{row}/regenerate", headers=bearer(TOKEN))
+        assert asked.status_code == status.HTTP_404_NOT_FOUND
+
+    assert held == [0]
+    assert (await _state(workspace.database, row)).status is ExportStatus.EXPIRED
+
+
+async def test_an_export_rendered_again_while_the_store_was_asked_is_left_ready(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    workspace: WorkspaceRuntime,
+) -> None:
+    """The answer is about the file the row named when it was read, not the one it names now."""
+    user_id = await signed_in_fresh(api, identity, TOKEN)
+    row = await _row_in(
+        workspace.database, user_id, ExportStatus.READY, changed=datetime.now(UTC), key="exp/x"
+    )
+    again = datetime.now(UTC) + timedelta(minutes=1)
+
+    async def rendered_again() -> None:
+        async with workspace.database.session() as session:
+            export = await session.get(Export, row)
+            assert export is not None
+            export.status_changed_at = again
+
+    swapped = replace(workspace, storage=_storage(SlowStorage(rendered_again)))
+    setattr(api_app.state, STATE_ATTRIBUTE, swapped)
+
+    await api.get(f"/v1/exports/{row}", headers=bearer(TOKEN))
+
+    assert (await _state(workspace.database, row)).status is ExportStatus.READY
 
 
 @renders

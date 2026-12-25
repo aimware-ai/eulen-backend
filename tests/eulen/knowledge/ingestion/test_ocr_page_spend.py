@@ -16,8 +16,7 @@ first wrong is what was happening.
 from __future__ import annotations
 
 import uuid
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
@@ -25,12 +24,11 @@ from typing import Any, cast
 
 import pytest
 
-from eulen.accounts.credits import CreditService
+from eulen.accounts.credits import CreditService, VendorUse
 from eulen.accounts.events.activity import Activity
 from eulen.accounts.ledger import Purpose, Reservation
 from eulen.accounts.metering import Action, Pool
 from eulen.accounts.pricing.vendors import Vendor
-from eulen.accounts.subscriptions import Subscription
 from eulen.data.engine import Database
 from eulen.knowledge.ingestion.azure_ocr import AZURE_DOCUMENT_INTELLIGENCE_ENGINE
 from eulen.knowledge.ingestion.batch import BookLibraryIngestor
@@ -152,26 +150,24 @@ class TestTheBookLibrary:
 
 
 class TestTheUploadPath:
-    async def test_a_students_scanned_pages_are_charged_to_their_upload(self) -> None:
-        """§18.9's attribution rule: the pages were read for one student's file, so they
-        are charged to that upload's hold — and only the pages a billed engine read."""
-        settled: dict[str, Any] = {}
+    async def test_a_students_scanned_pages_are_written_to_their_upload(self) -> None:
+        """§18.9's attribution rule: the pages were read for one student's file, so they are
+        written to that upload's hold — a whole file's, and those read before a file failed —
+        and only the pages a billed engine read."""
+        written: list[tuple[uuid.UUID, Vendor, int]] = []
 
         class Credits:
             def prices_vendor(self, vendor: Vendor, at: datetime) -> bool:
                 return True
 
-            async def settle(self, session: object, subscription: object, **kwargs: Any) -> None:
-                settled.update(kwargs)
-
-        class Sessions:
-            @asynccontextmanager
-            async def session(self) -> AsyncIterator[None]:
-                yield None
+            async def record_work(
+                self, reservation_id: uuid.UUID, *, vendor: Sequence[VendorUse], **_: Any
+            ) -> None:
+                written.extend((reservation_id, use.vendor, use.units) for use in vendor)
 
         metering = UploadMetering(
             credits=cast("CreditService", Credits()),
-            database=cast("Database", Sessions()),
+            database=cast("Database", None),
             ocr_engine=AZURE_DOCUMENT_INTELLIGENCE_ENGINE,
             transcription_model=None,
         )
@@ -184,15 +180,14 @@ class TestTheUploadPath:
             from_overage=False,
         )
 
-        metering.record_extraction(
-            reservation, upload_extraction(AZURE_DOCUMENT_INTELLIGENCE_ENGINE, (1, 2, 3, 4))
-        )
-        metering.record_extraction(reservation, upload_extraction("rapidocr", (1, 2)))
-        await metering.close(cast("Subscription", None), reservation, succeeded=True)
+        for engine in (AZURE_DOCUMENT_INTELLIGENCE_ENGINE, "rapidocr"):
+            await metering.record_extraction(reservation, upload_extraction(engine, (1, 2, 3, 4)))
+            await metering.record_failure(
+                reservation, DocumentParseError(engine, "refused", billed_units=7)
+            )
 
-        [use] = settled["vendor"]
-        assert (use.vendor, use.units) == (Vendor.AZURE_DOCUMENT_INTELLIGENCE, 4)
-        assert settled["audio"] == []
+        azure = Vendor.AZURE_DOCUMENT_INTELLIGENCE
+        assert written == [(reservation.id, azure, 4), (reservation.id, azure, 7)]
 
 
 def upload_extraction(engine: str, pages: tuple[int, ...]) -> Extraction:
@@ -225,78 +220,3 @@ def test_every_implemented_engine_has_a_decided_billing_disposition(engine: str)
     looks exactly like no spend."""
     disposition = BILLED_OCR_ENGINES.get(engine)
     assert disposition is None or isinstance(disposition, Vendor)
-
-
-class TestAFailedRun:
-    """The pages a hosted engine read before the one that failed were billed, and the failed run
-    is released in full to the student — so they are Eulen's cost, and the only record of it."""
-
-    async def test_a_failed_documents_pages_are_filed_in_the_book_library(self) -> None:
-        ledger = RecordingCredits()
-
-        await ingestor(ledger)._record_ocr_units(AZURE_DOCUMENT_INTELLIGENCE_ENGINE, 41)
-
-        assert ledger.calls == [(Vendor.AZURE_DOCUMENT_INTELLIGENCE, 41)]
-
-    async def test_a_failed_uploads_pages_are_recorded_for_the_release(self) -> None:
-        released: dict[str, Any] = {}
-
-        class Credits:
-            def prices_vendor(self, vendor: Vendor, at: datetime) -> bool:
-                return True
-
-            async def release(self, session: object, subscription: object, **kwargs: Any) -> None:
-                released.update(kwargs)
-
-        class Sessions:
-            @asynccontextmanager
-            async def session(self) -> AsyncIterator[None]:
-                yield None
-
-        metering = UploadMetering(
-            credits=cast("CreditService", Credits()),
-            database=cast("Database", Sessions()),
-            ocr_engine=AZURE_DOCUMENT_INTELLIGENCE_ENGINE,
-            transcription_model=None,
-        )
-        reservation = Reservation(
-            id=uuid.uuid4(),
-            user_id=uuid.uuid4(),
-            action=Action.ATTACHMENT_PROCESSING,
-            pool=Pool.GENERAL,
-            credits=Decimal(1),
-            from_overage=False,
-        )
-
-        metering.record_failure(
-            reservation,
-            DocumentParseError(AZURE_DOCUMENT_INTELLIGENCE_ENGINE, "refused", billed_units=7),
-        )
-        await metering.close(cast("Subscription", None), reservation, succeeded=False)
-
-        [use] = released["vendor"]
-        assert (use.vendor, use.units) == (Vendor.AZURE_DOCUMENT_INTELLIGENCE, 7)
-
-    def test_a_local_engines_failure_records_nothing(self) -> None:
-        class Credits:
-            def prices_vendor(self, vendor: Vendor, at: datetime) -> bool:
-                return True
-
-        metering = UploadMetering(
-            credits=cast("CreditService", Credits()),
-            database=cast("Database", None),
-            ocr_engine="rapidocr",
-            transcription_model=None,
-        )
-        reservation = Reservation(
-            id=uuid.uuid4(),
-            user_id=uuid.uuid4(),
-            action=Action.ATTACHMENT_PROCESSING,
-            pool=Pool.GENERAL,
-            credits=Decimal(1),
-            from_overage=False,
-        )
-
-        metering.record_failure(reservation, DocumentParseError("rapidocr", "x", billed_units=3))
-
-        assert metering._billed == {}

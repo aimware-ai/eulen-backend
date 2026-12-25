@@ -69,13 +69,12 @@
 # `secrets-outside-env`, whose 109 findings this closes).
 #
 # The exception is the four `R2_CI_*` values, which are still repository-scope secrets. `build`
-# publishes the distribution from a run a pull request started, and `test-pull-request` is the
-# gate a pull request gets; neither may name the environment, because a deployment branch policy
-# on it matches the run's ref and a pull request's ref (`refs/pull/N/merge`) can never match one.
-# So the two jobs that need those four values read them where they are, and a test pins that
-# list by name — adding a third job to it is a decision, not an edit. When the `R2_CI_*` values
-# rotate into `ci`, `build` and `test-pull-request` have to stop uploading and the exception
-# goes with them.
+# publishes the distribution from a run a pull request started, and it may not name the
+# environment, because a deployment branch policy on it matches the run's ref and a pull
+# request's ref (`refs/pull/N/merge`) can never match one. So that one job reads the four values
+# where they are, and a test pins it by name — adding a second is a decision, not an edit. When
+# the `R2_CI_*` values rotate into `ci`, `build` has to stop uploading and the exception goes
+# with them.
 
 name: CI
 
@@ -1439,9 +1438,8 @@ jobs:
   # retrieval models are the ones it configures. Only credentials are secrets; everything else
   # is here, in the open, where a change to it is a change to a reviewed file.
   #
-  # **On hold.** Re-measurement is suspended by founder decision of 2026-11-07, so the job is
-  # skipped whatever the dispatch asks (`false &&`); turns are held at their hard bounds until
-  # it is authorized again. Removing `false &&` is that authorization, and nothing else is.
+  # **Each run is the founder's to approve.** Nothing below stops an unapproved dispatch from
+  # spending, except that it must name `calibrate_ceilings`, and the measurement ends there.
   calibrate:
     name: Hold calibration
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.calibrate }}
@@ -2309,7 +2307,7 @@ jobs:
     environment: ci
     timeout-minutes: 90
     permissions:
-      contents: write # commit the workload and visual journals to the branch its runs develop
+      contents: write # commit the workload and visual journals to workload-evidence/<run>
     services:
       postgres:
         image: pgvector/pgvector:pg18@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11  # pg18 tag, published 2026-10-01
@@ -2336,12 +2334,12 @@ jobs:
         env:
           SOURCE_REF: ${{ github.ref }}
         run: test "$SOURCE_REF" = 'refs/heads/fix/reservations'
-      # This job commits its receipts to the authorized research branch, so the checkout's
-      # token has to persist; nothing it uploads is or contains `.git`.
+      # This job commits its receipts to a branch of its own, so the checkout's token has to
+      # persist; nothing it uploads is or contains `.git`.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 # zizmor: ignore[artipacked]
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.11.21"
+          version: ${{ env.UV_VERSION }}
           enable-cache: true
       - name: Install dependencies
         run: uv sync --frozen --all-groups

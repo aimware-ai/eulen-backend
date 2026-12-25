@@ -84,6 +84,7 @@ import re
 import tokenize
 from collections.abc import Sequence
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import Final
 
 from markdown_it import MarkdownIt
@@ -417,7 +418,7 @@ def _bracketed_blocks(text: str, syntax: TextSyntax, target: int) -> tuple[Parse
             )
         ]
         starts.update(heads)
-        for head, end in zip(heads, [*heads[1:], high], strict=True):
+        for head, end in pairwise([*heads, high]):
             if descent >= MAXIMUM_DESCENT or sum(len(line) for line in lines[head:end]) <= target:
                 continue
             # Found by scanning rather than collected: a list per level, held through the
@@ -465,9 +466,7 @@ def _slices(
     """The blocks that begin at each start and run to the next — exact text, nothing dropped
     but the blank lines before the first."""
     blocks: list[ParsedBlock] = []
-    for (start, kind), following in zip(
-        starts, [*(start for start, _ in starts[1:]), len(lines)], strict=True
-    ):
+    for (start, kind), (following, _) in pairwise([*starts, (len(lines), BlockKind.TEXT)]):
         body = "".join(lines[start:following])
         if body.strip():
             blocks.append(ParsedBlock(text=body, kind=kind))

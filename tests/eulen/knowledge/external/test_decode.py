@@ -8,6 +8,9 @@ found it — the same Arabic article in each encoding, declared in each place a 
 
 from __future__ import annotations
 
+import bz2
+import time
+
 import pytest
 
 from eulen.knowledge.external.decode import decode_body, header_charset
@@ -123,6 +126,56 @@ def test_an_unknown_label_is_ignored_and_nothing_ever_raises() -> None:
     )
     assert isinstance(decode_body(bytes(range(256))), str)
     assert decode_body(b"") == ""
+
+
+def test_a_header_of_blanks_is_read_at_once() -> None:
+    started = time.thread_time()
+
+    assert header_charset("text/html; charset=" + "\t" * 30_000) is None
+    assert time.thread_time() - started < 1
+
+
+@pytest.mark.parametrize("label", ["bz2", "zlib", "hex", "base64", "uu", "quopri", "undefined"])
+def test_a_label_the_standard_does_not_name_is_ignored(label: str) -> None:
+    """Python's registry also holds transforms, which no browser takes for an encoding. A page
+    that names one is read as if it had named nothing."""
+    text = page(f'<meta charset="{label}">')
+
+    assert decode_body(text.encode(), content_type=f"text/html; charset={label}") == text
+
+
+def test_a_body_is_never_unpacked_by_the_encoding_it_declares() -> None:
+    """The ceilings on a body's size are applied to these bytes, before this module sees them."""
+    raw = bz2.compress(bytes(1_000_000))
+
+    decoded = decode_body(raw, content_type="text/html; charset=bz2")
+
+    assert isinstance(decoded, str)
+    assert len(decoded) <= len(raw)
+
+
+@pytest.mark.parametrize(
+    ("label", "text"),
+    [
+        ("ibm866", "Привет"),
+        ("koi8-r", "Привет"),
+        ("koi8-u", "Привіт"),
+        ("windows-1251", "Привет"),
+        ("iso-8859-7", "Καλημέρα"),
+        ("tis-620", "สวัสดี"),
+        ("macintosh", "déjà"),
+        ("gb2312", "简体中文"),
+        ("big5", "繁體中文"),
+        ("shift_jis", "日本語"),
+        ("euc-jp", "日本語"),
+        ("iso-2022-jp", "日本語"),
+        ("euc-kr", "한국어"),
+    ],
+)
+def test_every_family_the_standard_names_is_still_read(label: str, text: str) -> None:
+    raw = f'<meta charset="{label}"><p>{text}</p>'.encode(label)
+
+    assert text in decode_body(raw)
 
 
 @pytest.mark.parametrize(

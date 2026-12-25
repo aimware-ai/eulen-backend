@@ -20,10 +20,10 @@ timestamp inside the signed material, constant-time comparison, every `v1=` valu
 a secret can be rotated), and one `False` for every failure, an absent secret included —
 absent means unavailable, never open (§32.44, §21.1).
 
-**One verifier for every operator surface** (`verify_operator`). All sixteen signed machine
-routes — provisioning and the institutional lifecycle in `billing`, the announcements in
-`retention`, picture moderation in `agent`, analytics' reconciliation and account export — check
-against this one function, each with exactly one check. Each surface supplies its own secret:
+**One verifier for every operator surface** (`verify_operator`). Every signed machine
+route — provisioning and the institutional lifecycle in `billing`, the announcements in
+`retention`, picture moderation in `agent`, analytics' reconciliation and account export — checks
+against this one function, exactly once. Each surface supplies its own secret:
 billing, `retention` and `agent` declare the dependency with `operator_signature`, so the
 check, its log line and its bare `401` are one implementation rather than one copy per surface;
 analytics' `require_track_a` and

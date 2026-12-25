@@ -1,7 +1,7 @@
 {"universities":[{
  "name_en":"Al Hussein Technical University",
  "name_ar":"جامعة الحسين التقنية",
- "aliases":["HTU"],
+ "aliases":["HTU","Hussein Technical University"],
  "country":"JO",
  "logo":"htu",
  "grading":{"scale":"points","out_of":4,"pass_mark":2.4,"minimum_average":2.4,"points":"D (امتياز) = ٤، M (استحقاق) = ٣.٢، P (مقبول) = ٢.٤، U (غير مصنف) = ١.٦. والتقدير حسب المعدل: ممتاز من ٣.٦، جيد جداً من ٣.٢، جيد من ٢.٨، مقبول من ٢.٤.","source_url":"https://sismobile.htu.edu.jo/Documents/تعليمات%20منح%20الدرجات%20والشهادات%20العلمية%20المعدلة%202023.pdf"},

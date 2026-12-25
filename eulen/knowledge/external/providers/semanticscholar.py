@@ -14,8 +14,8 @@ retry of a rejected request is the *rung's* business (`ProviderPlan.attempts`), 
 pacing gate for each attempt rather than hiding the request behind this one.
 
 **Its search is a conjunction over plain words, with no syntax.** The documented query is plain text
-("no special query syntax is supported"; hyphens match nothing, so the members' punctuation is
-already gone): `insulin resistance obesity` has 266 thousand hits and seven more words leave 3.6
+("no special query syntax is supported"; hyphens match nothing, and the members arrive without
+them): `insulin resistance obesity` has 266 thousand hits and seven more words leave 3.6
 thousand, so every word narrows. A conjunction over a full student sentence is therefore a
 request for nothing — `أسباب ارتفاع ضغط الدم وطرق الوقاية منه` returns zero, `ارتفاع ضغط الدم
 الوقاية` returns 119 — and the single rung asked is the ladder's `relaxed` one (the leading

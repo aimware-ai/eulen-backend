@@ -50,17 +50,16 @@ from datetime import UTC, datetime, timedelta
 from types import FrameType
 from typing import Final
 
-from arq import create_pool
-from arq.connections import ArqRedis
+from arq import ArqRedis
 
 from config import get_settings
 from config.base import AppSettings, ServiceRole
 from eulen.blocks import JobQueue, require_available, seeders, withheld_jobs
 from eulen.data.engine import Database
+from eulen.data.redis import queue_client
 from eulen.data.scheduling import DueWork, DueWorkRepository
 from eulen.observability import configure_observability
 from eulen.registry import MANIFESTS
-from eulen.worker import redis_settings
 
 logger = logging.getLogger(__name__)
 
@@ -116,7 +115,7 @@ def job_id(work: DueWork) -> str:
     dispatch.
 
     The row's id alone fails the other way, and less visibly. `due_work`'s id is not always
-    per occurrence: a dormant finite task is *re-armed* (`eulen.agent.tasks._freeze`) by a
+    per occurrence: a dormant finite task is *re-armed* (`eulen.agent.tasks.rearm`) by a
     fresh row that deliberately keeps the run's own id and carries a new token in its
     reference, so the re-check is not deduplicated against the run that just finished — the
     docstring there states that contract. With the id alone, the re-check arrives under the
@@ -288,7 +287,7 @@ async def serve(settings: AppSettings) -> None:
     seeded_at = datetime.now(UTC)
     for seed in seeders(blocks):
         await seed(database, seeded_at)
-    queue = await create_pool(redis_settings(settings))
+    queue = queue_client(settings)
     dispatcher = Dispatcher(
         database, queue, dispatcher_identity(), withheld=withheld_jobs(MANIFESTS, blocks)
     )

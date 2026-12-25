@@ -775,6 +775,11 @@ def test_the_codes_are_a_closed_set() -> None:
         ),
         ("Café: résumé", "Cafe resume.pdf", "Caf%C3%A9%20r%C3%A9sum%C3%A9.pdf"),
         ('..\\a/b "c"\u202egpj.exe  \n', "a b c gpj.exe.pdf", "a%20b%20c%20gpj.exe.pdf"),
+        (
+            "Is \N{FULLWIDTH QUOTATION MARK}x\N{FULLWIDTH QUOTATION MARK} a\N{FULLWIDTH SOLIDUS}b",
+            "Is x a b.pdf",
+            "Is%20%EF%BC%82x%EF%BC%82%20a%EF%BC%8Fb.pdf",
+        ),
         ("   ", "Eulen export.pdf", "Eulen%20export.pdf"),
         (None, "Eulen export.pdf", "Eulen%20export.pdf"),
     ],

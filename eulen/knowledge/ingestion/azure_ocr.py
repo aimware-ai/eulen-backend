@@ -27,9 +27,9 @@ failed it, and the best bar any of the other thirteen reached was 0.680. The two
 memorisation — a model that had seen the Arabic handwriting set would score it far *above* its
 English, which is the signature two other candidates showed and this one does not.
 
-**A second vendor, entered deliberately.** Every other engine here runs on hardware Eulen
-already pays for; this one bills per page, and §18.9 Group C names book-library OCR the
-largest single item on the platform-cost register. `prebuilt-layout` rather than the cheaper
+**A second vendor, entered deliberately.** A local engine runs on hardware Eulen already pays
+for; this one bills per page, and §18.9 Group C names book-library OCR the largest single item on
+the platform-cost register. `prebuilt-layout` rather than the cheaper
 `prebuilt-read` because layout is the model that returns what §10.4 actually needs —
 paragraphs with polygons, reading order, tables and paragraph roles — and `prebuilt-read`
 returns text with word boxes and no structure. It is also the model that was measured; the
@@ -201,6 +201,12 @@ a dropped connection. A refusal that is the same on every attempt (a bad key, an
 image) fails the first time."""
 
 RETRYABLE_STATUSES: Final[frozenset[int]] = frozenset({408, 429, 500, 502, 503, 504})
+"""Responses a later attempt can succeed where this one failed — azure-core's own set.
+
+Every other refusal (a bad key, an unreadable image, a quota the account has exhausted) is the
+same refusal on the next attempt, so waiting for it only delays an honest failure.
+"""
+
 SERVER_ERROR: Final = 500
 
 
@@ -218,12 +224,6 @@ class Unconfirmed:
         with self._lock:
             self.count += 1
 
-
-"""Responses a later attempt can succeed where this one failed — azure-core's own set.
-
-Every other refusal (a bad key, an unreadable image, a quota the account has exhausted) is the
-same refusal on the next attempt, so waiting for it only delays an honest failure.
-"""
 
 MINIMUM_WAIT_SECONDS: Final = 1.0
 BACKOFF_CEILING_SECONDS: Final = 30.0

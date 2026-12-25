@@ -9,6 +9,7 @@ dispatch and every refusal are the application's own.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -25,12 +26,18 @@ from eulen.security.secretbox import SecretBox
 from eulen.workspace import reference_manager_router as routes
 from eulen.workspace.models import (
     ReferenceFileImport,
+    ReferenceFileImportStatus,
     ReferenceManagerConnection,
     ReferenceManagerVendor,
 )
 from eulen.workspace.reference_manager import connections
 from eulen.workspace.runtime import STATE_ATTRIBUTE, WorkspaceRuntime
-from tests.conftest import StubIdentityProvider, bearer, unreachable_broker
+from tests.conftest import (
+    StubIdentityProvider,
+    bearer,
+    unreachable_broker,
+    until_waiting_on_a_lock,
+)
 from tests.eulen.agent.conftest import RecordingQueue, signed_in
 
 TOKEN = "reference-student"
@@ -47,11 +54,11 @@ def _vendors(request: httpx2.Request) -> httpx2.Response:
         assert "oauth_signature" in request.url.params
         assert request.url.params["oauth_consumer_key"] == "z-id"
         return httpx2.Response(200, text="oauth_token=req-token&oauth_token_secret=req-secret")
-    if request.url.host == "www.zotero.org" and request.url.path == "/oauth/access_token":
+    if request.url.host == "www.zotero.org" and request.url.path == "/oauth/access":
         assert "oauth_verifier=verifier-1" in str(request.url)
+        # One key, returned as the token and its secret alike.
         return httpx2.Response(
-            200,
-            text="oauth_token=acc-token&oauth_token_secret=acc-secret&userID=4242&username=s",
+            200, text="oauth_token=z-key&oauth_token_secret=z-key&userID=4242&username=s"
         )
     if request.url.host == "api.mendeley.com" and request.url.path == "/oauth/token":
         return httpx2.Response(200, json={"access_token": "m-access", "refresh_token": "m-refresh"})
@@ -170,7 +177,7 @@ async def test_zotero_connects_through_the_app_and_its_first_import_is_dispatche
     assert query["result"] == "authorized"
     completion = query["completion"]
     location = callback.headers["location"]
-    assert "acc-token" not in location and "acc-secret" not in location
+    assert "z-key" not in location
     # Nothing is connected until the student who asked claims it.
     assert await _connections(from_the_app) == []
     assert queue.jobs == []
@@ -189,9 +196,9 @@ async def test_zotero_connects_through_the_app_and_its_first_import_is_dispatche
     assert connection.external_account_id == "4242"
     # Stored encrypted: the column holds an envelope, and only the service can open it.
     assert connection.access_token.startswith(secretbox.PREFIX)
-    assert "acc-token" not in connection.access_token
+    assert "z-key" not in connection.access_token
     opened = connections.open_tokens(BOX, connection)
-    assert (opened.access_token, opened.access_token_secret) == ("acc-token", "acc-secret")
+    assert (opened.access_token, opened.access_token_secret) == ("z-key", "z-key")
     assert queue.jobs == [("import_zotero", (str(student),))]
 
     # Both halves are single-use.
@@ -289,9 +296,7 @@ async def test_a_grant_claimed_by_another_account_is_discarded_and_revoked(
 
     assert claimed.status_code == status.HTTP_404_NOT_FOUND
     assert await _connections(from_the_app) == []
-    assert [(request.method, request.url.path) for request in ASKED] == [
-        ("DELETE", "/keys/acc-token")
-    ]
+    assert [(request.method, request.url.path) for request in ASKED] == [("DELETE", "/keys/z-key")]
     assert queue.jobs == []
     # Gone for the account that started it, too: a handle is claimed once, whoever claims it.
     late = await api.post(
@@ -301,6 +306,53 @@ async def test_a_grant_claimed_by_another_account_is_discarded_and_revoked(
     )
     assert late.status_code == status.HTTP_404_NOT_FOUND
     assert victim != student
+
+
+async def _claim_zotero(api: httpx2.AsyncClient, completion: str) -> httpx2.Response:
+    return await api.post(
+        "/v1/reference-managers/zotero/complete",
+        json={"completion": completion},
+        headers=bearer(TOKEN),
+    )
+
+
+async def test_a_grant_claimed_while_its_account_is_deleted_is_revoked_not_kept(
+    api: httpx2.AsyncClient, student: uuid.UUID, from_the_app: WorkspaceRuntime
+) -> None:
+    """The claim waits for the deletion under way, which has ended every connection it found: one
+    saved after it would be a key that nothing ends."""
+    completion = _back_in_the_app(await _zotero_authorized(api), "zotero")["completion"]
+    ASKED.clear()
+
+    async with from_the_app.database.session() as deletion:
+        departing = await deletion.get(User, student, with_for_update={"key_share": True})
+        assert departing is not None
+        departing.deleted_at = datetime.now(UTC)
+        claiming = asyncio.create_task(_claim_zotero(api, completion))
+        await until_waiting_on_a_lock(from_the_app.database)
+
+    refused = await claiming
+    assert refused.status_code == status.HTTP_403_FORBIDDEN
+    assert refused.json()["error"]["code"] == "account_deleted"
+    assert await _connections(from_the_app) == []
+    assert [(request.method, request.url.path) for request in ASKED] == [("DELETE", "/keys/z-key")]
+
+
+async def test_connecting_zotero_again_revokes_the_key_it_replaces(
+    api: httpx2.AsyncClient, student: uuid.UUID, from_the_app: WorkspaceRuntime
+) -> None:
+    await _connect_directly(from_the_app, student, ReferenceManagerVendor.ZOTERO)
+    completion = _back_in_the_app(await _zotero_authorized(api), "zotero")["completion"]
+    ASKED.clear()
+
+    claimed = await _claim_zotero(api, completion)
+
+    assert claimed.json() == {"status": "connected"}
+    [connection] = await _connections(from_the_app)
+    assert connections.open_tokens(BOX, connection).access_token == "z-key"
+    assert [(request.method, request.url.path) for request in ASKED] == [
+        ("DELETE", "/keys/the-z-key")
+    ]
 
 
 async def test_a_handle_is_claimed_only_for_its_own_vendor(
@@ -540,7 +592,7 @@ async def _connect_directly(
             vendor=vendor,
             tokens=connections.Tokens(
                 access_token="the-z-key" if zotero else "m-at",
-                access_token_secret="the-z-secret" if zotero else None,
+                access_token_secret="the-z-key" if zotero else None,
                 refresh_token=None if zotero else "m-rt",
             ),
             external_account_id="4242" if zotero else None,
@@ -583,7 +635,7 @@ async def test_the_list_shows_what_is_offered_and_how_each_connection_is_doing(
     }
     assert by_vendor["zotero"]["last_import"] is None
     # A token, or anything derived from one, is never in the body.
-    assert "the-z-key" not in listed.text and "the-z-secret" not in listed.text
+    assert "the-z-key" not in listed.text
     assert secretbox.PREFIX not in listed.text
 
 
@@ -760,6 +812,25 @@ async def test_deleting_an_account_removes_its_reference_manager_connections(
 
     assert deleted.status_code == status.HTTP_204_NO_CONTENT, deleted.text
     assert [row.user_id for row in await _connections(configured)] == [other]
+
+
+@pytest.mark.parametrize(
+    ("age", "read_as"),
+    [(timedelta(hours=1), ("pending", None)), (timedelta(days=2), ("failed", "import_failed"))],
+)
+def test_an_import_lost_with_its_worker_reads_as_failed_once_its_file_is_gone(
+    age: timedelta, read_as: tuple[str, str | None]
+) -> None:
+    lost = ReferenceFileImport(
+        id=uuid.uuid4(),
+        filename="library.ris",
+        status=ReferenceFileImportStatus.PENDING,
+        created_at=datetime.now(UTC) - age,
+    )
+
+    view = routes._file_import_view(lost)
+
+    assert (view.status, view.reason) == read_as
 
 
 class TestAFileImport:

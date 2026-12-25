@@ -15,19 +15,26 @@ five-second read budget and 13% at four; these tests are what keep that from com
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+import time
+import uuid
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import cast
 
 import pytest
 
+from eulen.knowledge.external import websearch
 from eulen.knowledge.external.boundary import ExtractedDocument, RawResponse
 from eulen.knowledge.external.cache import CachedPage
 from eulen.knowledge.external.fetch import ThrottledError
-from eulen.knowledge.external.websearch import SearchResult, WebSearchSource
+from eulen.knowledge.external.materialise import ExternalCandidate
+from eulen.knowledge.external.websearch import WebSearchSource
+from eulen.knowledge.passages import Passage
+from eulen.knowledge.sources import SourceRequest
 
 PAGE = (
     "<html><body><article><p>"
@@ -37,14 +44,22 @@ PAGE = (
 NOW = datetime(2026, 10, 10, tzinfo=UTC)
 
 
+@dataclass
 class _Session:
-    pass
+    documents: bool
+
+    async def get(self, model: object, identity: object) -> SimpleNamespace | None:
+        return SimpleNamespace(title="Its own title") if self.documents else None
 
 
+@dataclass
 class _Database:
+    documents: bool = True
+    """Whether a page in the cache has its document."""
+
     @asynccontextmanager
     async def session(self) -> AsyncIterator[_Session]:
-        yield _Session()
+        yield _Session(self.documents)
 
 
 @dataclass
@@ -56,8 +71,13 @@ class _Cache:
     async def get(self, session: object, url: str, *, now: datetime) -> CachedPage | None:
         return self.cached.get(url)
 
-    async def store(self, session: object, document: ExtractedDocument, *, now: datetime) -> None:
-        self.stored.append(document.url)
+    async def store(
+        self, session: object, url: str, document: ExtractedDocument, *, now: datetime
+    ) -> None:
+        self.stored.append(url)
+        self.cached[url] = CachedPage(
+            url=document.url, text=document.text, content_hash="h", fetched_at=now
+        )
 
     async def mark_removed(self, session: object, url: str, *, now: datetime) -> bool:
         self.removed.append(url)
@@ -70,6 +90,9 @@ class _Ladder:
 
     gates: dict[str, asyncio.Event] = field(default_factory=dict)
     raises: dict[str, Exception] = field(default_factory=dict)
+    leads: dict[str, str] = field(default_factory=dict)
+    """Where an address redirects to, for the ones that do."""
+
     started: list[str] = field(default_factory=list)
     cancelled: list[str] = field(default_factory=list)
     rendezvous: asyncio.Barrier | None = None
@@ -86,15 +109,17 @@ class _Ladder:
         except asyncio.CancelledError:
             self.cancelled.append(url)
             raise
-        return RawResponse(url=url, status=200, headers={}, body=PAGE, rung="impersonate")
+        return RawResponse(
+            url=self.leads.get(url, url), status=200, headers={}, body=PAGE, rung="impersonate"
+        )
 
 
-def source(ladder: _Ladder, cache: _Cache) -> WebSearchSource:
+def source(ladder: _Ladder, cache: _Cache, *, database: _Database | None = None) -> WebSearchSource:
     return WebSearchSource(
         providers=(),
         ladder=ladder,  # type: ignore[arg-type]
         cache=cache,  # type: ignore[arg-type]
-        database=_Database(),  # type: ignore[arg-type]
+        database=database or _Database(),  # type: ignore[arg-type]
         reranker=None,  # type: ignore[arg-type]
         metering=None,  # type: ignore[arg-type]
         pacer=None,  # type: ignore[arg-type]
@@ -103,8 +128,8 @@ def source(ladder: _Ladder, cache: _Cache) -> WebSearchSource:
     )
 
 
-def results(*names: str) -> list[SearchResult]:
-    return [SearchResult(url=f"https://{name}.example.edu/p", title=name) for name in names]
+def results(*names: str) -> list[str]:
+    return [f"https://{name}.example.edu/p" for name in names]
 
 
 def hosts(documents: tuple[ExtractedDocument, ...]) -> list[str]:
@@ -112,7 +137,7 @@ def hosts(documents: tuple[ExtractedDocument, ...]) -> list[str]:
 
 
 async def read(
-    web: WebSearchSource, found: list[SearchResult], *, budget: float = 5.0
+    web: WebSearchSource, found: list[str], *, budget: float = 5.0
 ) -> tuple[ExtractedDocument, ...]:
     return await web._read(
         found,
@@ -120,6 +145,44 @@ async def read(
         meter=None,  # type: ignore[arg-type]
         background=False,
         budget_seconds=budget,
+    )
+
+
+@pytest.fixture
+def written(monkeypatch: pytest.MonkeyPatch) -> list[ExternalCandidate]:
+    """What the rung hands the corpus, kept here instead of written."""
+    kept: list[ExternalCandidate] = []
+
+    async def materialise_all(
+        session: object, candidates: Sequence[ExternalCandidate], **_: object
+    ) -> tuple[Passage, ...]:
+        kept.extend(candidates)
+        return ()
+
+    monkeypatch.setattr(websearch, "materialise_all", materialise_all)
+    return kept
+
+
+async def consult(
+    web: WebSearchSource, found: list[str], *, seconds: float = 5.0, language: str = "en"
+) -> None:
+    """Everything after discovery, under the rung's own deadline, as `search` runs it."""
+    request = SourceRequest(
+        query="q",
+        language=language,
+        embedding=None,
+        wanted=3,
+        deadline_seconds=seconds,
+        user_id=uuid.uuid4(),
+    )
+    await asyncio.wait_for(
+        web._consult(
+            request,
+            None,  # type: ignore[arg-type]
+            tuple(found),
+            deadline=time.monotonic() + seconds,
+        ),
+        timeout=seconds,
     )
 
 
@@ -166,6 +229,63 @@ async def test_a_page_still_unread_at_the_deadline_is_dropped_and_the_others_are
     assert cache.stored == ["https://a.example.edu/p", "https://b.example.edu/p"]
 
 
+async def test_with_under_a_second_left_the_pages_that_finished_are_used(
+    written: list[ExternalCandidate],
+) -> None:
+    """The read is given a share of what is left and never more: past that the rung's own
+    deadline falls first, and takes the finished pages with it."""
+    ladder = _Ladder(gates={"https://b.example.edu/p": asyncio.Event()})
+
+    await consult(source(ladder, _Cache()), results("a", "b"), seconds=0.8)
+
+    assert [candidate.url for candidate in written] == ["https://a.example.edu/p"]
+
+
+async def test_a_read_that_is_stopped_leaves_no_fetch_running() -> None:
+    """A Stop cancels the descent. A fetch that outlived it could still reach the paid rung, for
+    a search that has already been settled."""
+    never = asyncio.Event()
+    ladder = _Ladder(gates={f"https://{name}.example.edu/p": never for name in "ab"})
+    reading = asyncio.create_task(read(source(ladder, _Cache()), results("a", "b")))
+    await asyncio.sleep(0.05)  # both are in flight
+
+    reading.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await reading
+
+    assert sorted(ladder.cancelled) == ["https://a.example.edu/p", "https://b.example.edu/p"]
+
+
+async def test_a_page_behind_a_redirect_is_fetched_once() -> None:
+    """The next search names the same address, so that is what the cache has to know it by."""
+    asked, led = "https://a.example.edu/p", "https://www.a.example.edu/p"
+    ladder = _Ladder(leads={asked: led})
+    web = source(ladder, _Cache())
+
+    first = await read(web, results("a"))
+    second = await read(web, results("a"))
+
+    assert [document.url for document in (*first, *second)] == [led, led]
+    assert ladder.started == [asked]
+
+
+async def test_two_results_that_lead_to_one_page_are_one_document() -> None:
+    ladder = _Ladder(leads={"https://a.example.edu/p": "https://b.example.edu/p"})
+
+    documents = await read(source(ladder, _Cache()), results("a", "b", "c"))
+
+    assert hosts(documents) == ["b", "c"]
+
+
+async def test_a_page_is_filed_under_the_language_it_is_written_in(
+    written: list[ExternalCandidate],
+) -> None:
+    """An English page an Arabic question found is indexed for everyone as English (§10.7.1)."""
+    await consult(source(_Ladder(), _Cache()), results("a"), language="ar")
+
+    assert [candidate.language for candidate in written] == ["en"]
+
+
 async def test_one_page_failing_costs_that_page_and_not_the_rest() -> None:
     ladder = _Ladder(
         raises={
@@ -197,8 +317,22 @@ async def test_a_cached_page_is_not_fetched_and_the_rest_are() -> None:
     documents = await read(web, results("a", "b"))
 
     assert [d.rung for d in documents] == ["cache", "impersonate"]
+    # The title its document has: the search vendor's is not the page's.
+    assert documents[0].title == "Its own title"
     assert ladder.started == ["https://b.example.edu/p"]
     assert cache.stored == ["https://b.example.edu/p"]
+
+
+async def test_a_cached_page_whose_document_was_never_written_is_read_again() -> None:
+    """A turn can end between keeping a page and writing its document. The cache has no title to
+    write one under, and its address would then be the page's title for everyone."""
+    cache, ladder = _Cache(), _Ladder()
+    await read(source(ladder, cache), results("a"))
+
+    [page] = await read(source(ladder, cache, database=_Database(documents=False)), results("a"))
+
+    assert page.rung == "impersonate"
+    assert ladder.started == ["https://a.example.edu/p"] * 2
 
 
 async def test_nothing_to_fetch_returns_at_once() -> None:
@@ -279,18 +413,15 @@ async def test_two_billed_reads_asking_at_once_both_extend_the_hold(
     extends the reservation it is handed and the result replaces the meter's own, so two at once
     would both extend the original and the first extension would be overwritten: a hold taken
     from the student's window and never settled."""
-    import uuid
-
     from eulen.accounts.pricing.units import hold_credits, usd_of
     from eulen.accounts.pricing.vendors import Vendor
-    from eulen.knowledge import sources
     from eulen.knowledge.external.websearch import SearchMeter
 
     async def resolve(session: object, user_id: object) -> object:
         return object()
 
     monkeypatch.setattr("eulen.knowledge.external.websearch.subscriptions.resolve", resolve)
-    request = sources.SourceRequest(
+    request = SourceRequest(
         query="q",
         language="en",
         embedding=None,

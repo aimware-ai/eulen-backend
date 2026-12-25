@@ -2,9 +2,9 @@
 (§16.1, §18.9, `eulen.workspace.indexing`).
 
 A pinned passage and a reference import are the student's material, so their vectors are the
-student's cost: held at the chunks' own token bound before they are made, charged exactly
-once the caller's write has committed, and released — Eulen's — when the write or the
-provider failed. A window that cannot hold them leaves the chunks lexically rankable.
+student's cost: held at the chunks' own token bound before they are made, charged exactly once
+they are stored, and released — Eulen's — when the provider failed or nothing was left to store
+them on. A window that cannot hold them leaves the chunks lexically rankable.
 """
 
 from __future__ import annotations
@@ -15,9 +15,10 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
+from sqlalchemy.pool import QueuePool
 
-from eulen.accounts.credits import CreditService
+from eulen.accounts.credits import Admission, CreditService
 from eulen.accounts.ledger import ComputePurpose, ModelCall
 from eulen.accounts.metering import (
     Action,
@@ -30,7 +31,7 @@ from eulen.accounts.pricing.units import charge_credits
 from eulen.accounts.subscriptions import Tier
 from eulen.data.engine import Database
 from eulen.knowledge import corpus
-from eulen.knowledge.corpus import Embedded
+from eulen.knowledge.corpus import Embedded, EmbedManyFn
 from eulen.knowledge.models import CorpusChunk, CorpusChunkEmbedding, DocumentKind
 from eulen.workspace.indexing import LibraryIndexer
 from tests.eulen.accounts.test_credits import metering, metering_settings, plan, student
@@ -42,7 +43,7 @@ pytestmark = pytest.mark.usefixtures("database", "redis")
 EMBEDDING_MODEL = "qwen/qwen3-embedding-4b"
 
 
-def _embedder(*, answers: bool = True) -> tuple[list[tuple[str, ...]], object]:
+def _embedder(*, answers: bool = True) -> tuple[list[tuple[str, ...]], EmbedManyFn]:
     calls: list[tuple[str, ...]] = []
 
     async def embed(texts: Sequence[str]) -> Embedded:
@@ -58,6 +59,11 @@ def _embedder(*, answers: bool = True) -> tuple[list[tuple[str, ...]], object]:
         return Embedded(vectors=vectors, calls=(billed,))
 
     return calls, embed
+
+
+async def _passage(database: Database, owner: uuid.UUID) -> list[uuid.UUID]:
+    """A saved passage, as the indexer is given one."""
+    return [chunk.document_id for chunk in await _chunks(database, owner, 1)]
 
 
 async def _chunks(database: Database, owner: uuid.UUID, count: int) -> list[CorpusChunk]:
@@ -92,22 +98,24 @@ async def _entries(database: Database) -> list[CreditLedgerEntry]:
         return list(rows)
 
 
+async def _embedded(database: Database) -> set[uuid.UUID]:
+    async with database.session() as session:
+        return set(await session.scalars(select(CorpusChunkEmbedding.chunk_id)))
+
+
 async def test_an_indexing_is_held_then_charged_exactly_what_it_embedded(
     metering: CreditService, database: Database, student: uuid.UUID
 ) -> None:
     calls, embed = _embedder()
     indexer = LibraryIndexer(
-        credits=metering,
-        database=database,
-        embedding_model=EMBEDDING_MODEL,
-        embed=embed,  # type: ignore[arg-type]
+        credits=metering, database=database, embedding_model=EMBEDDING_MODEL, embed=embed
     )
     chunks = await _chunks(database, student, 3)
 
-    async with indexer.charging(plan(student)) as indexing, database.session() as session:
-        for chunk in chunks:
-            session.add(chunk)
-        await indexing.embed(session, chunks)
+    # Asked for twice, as a save repeated or an import run again asks: the second finds nothing
+    # left to embed.
+    for _ in range(2):
+        await indexer.index(plan(student), [chunks[0].document_id])
 
     [entry] = await _entries(database)
     price = metering.meter.model_price(EMBEDDING_MODEL, datetime.now(UTC))
@@ -115,37 +123,51 @@ async def test_an_indexing_is_held_then_charged_exactly_what_it_embedded(
     assert entry.status is LedgerStatus.SETTLED
     assert entry.charged_credits == charge_credits(price.cost_usd(input_tokens=36))
     assert entry.held_credits >= entry.charged_credits
-    assert len(calls) == 1
-    async with database.session() as session:
-        vectors = (await session.execute(select(CorpusChunkEmbedding))).scalars().all()
-    assert len(vectors) == 3
+    assert calls == [tuple(chunk.text for chunk in chunks)]
+    assert await _embedded(database) == {chunk.id for chunk in chunks}
 
 
-async def test_a_write_that_failed_is_released_and_eulens(
-    metering: CreditService, database: Database, student: uuid.UUID
+@pytest.mark.parametrize(
+    ("erased", "status", "payer"),
+    [
+        (1, LedgerStatus.SETTLED, Attribution.STUDENT),
+        (2, LedgerStatus.RELEASED, Attribution.PLATFORM),
+    ],
+    ids=["one-of-two", "both"],
+)
+async def test_no_connection_waits_for_the_provider_and_what_is_erased_meanwhile_is_passed_over(
+    metering: CreditService,
+    database: Database,
+    student: uuid.UUID,
+    erased: int,
+    status: LedgerStatus,
+    payer: Attribution,
 ) -> None:
-    """Vectors nobody kept are not the student's to pay for."""
-    _, embed = _embedder()
-    indexer = LibraryIndexer(
-        credits=metering,
-        database=database,
-        embedding_model=EMBEDDING_MODEL,
-        embed=embed,  # type: ignore[arg-type]
-    )
-    chunks = await _chunks(database, student, 1)
+    """A student may erase a passage while it is being embedded. Its vector is not kept, and one
+    nobody kept is not the student's to pay for."""
+    chunks = await _chunks(database, student, 2)
+    pool = database.engine.pool
+    assert isinstance(pool, QueuePool)
+    held: list[int] = []
+    _, answering = _embedder()
 
-    with pytest.raises(RuntimeError, match="the write failed"):
-        async with indexer.charging(plan(student)) as indexing:
-            async with database.session() as session:
-                session.add(chunks[0])
-                await indexing.embed(session, chunks)
-            raise RuntimeError("the write failed")
+    async def erasing(texts: Sequence[str]) -> Embedded:
+        held.append(pool.checkedout())
+        async with database.session() as session:
+            gone = [chunk.id for chunk in chunks[:erased]]
+            await session.execute(delete(CorpusChunk).where(CorpusChunk.id.in_(gone)))
+        return await answering(texts)
 
+    await LibraryIndexer(
+        credits=metering, database=database, embedding_model=EMBEDDING_MODEL, embed=erasing
+    ).index(plan(student), [chunks[0].document_id])
+
+    assert held == [0]
+    assert await _embedded(database) == {chunk.id for chunk in chunks[erased:]}
     [entry] = await _entries(database)
-    assert entry.status is LedgerStatus.RELEASED
     async with database.session() as session:
         [line] = (await session.execute(select(LedgerLine))).scalars().all()
-    assert line.attribution is Attribution.PLATFORM
+    assert (entry.status, line.attribution) == (status, payer)
 
 
 async def test_a_provider_that_answered_no_vectors_releases_the_action(
@@ -153,17 +175,10 @@ async def test_a_provider_that_answered_no_vectors_releases_the_action(
 ) -> None:
     _, embed = _embedder(answers=False)
     indexer = LibraryIndexer(
-        credits=metering,
-        database=database,
-        embedding_model=EMBEDDING_MODEL,
-        embed=embed,  # type: ignore[arg-type]
+        credits=metering, database=database, embedding_model=EMBEDDING_MODEL, embed=embed
     )
-    chunks = await _chunks(database, student, 2)
 
-    async with indexer.charging(plan(student)) as indexing, database.session() as session:
-        for chunk in chunks:
-            session.add(chunk)
-        await indexing.embed(session, chunks)
+    await indexer.index(plan(student), await _passage(database, student))
 
     [entry] = await _entries(database)
     assert entry.status is LedgerStatus.RELEASED
@@ -174,10 +189,7 @@ async def test_a_window_that_cannot_hold_it_leaves_the_chunks_lexical(
 ) -> None:
     calls, embed = _embedder()
     indexer = LibraryIndexer(
-        credits=metering,
-        database=database,
-        embedding_model=EMBEDDING_MODEL,
-        embed=embed,  # type: ignore[arg-type]
+        credits=metering, database=database, embedding_model=EMBEDDING_MODEL, embed=embed
     )
     subscription = plan(student, Tier.PLUS)
     await metering.reserve(
@@ -186,14 +198,10 @@ async def test_a_window_that_cannot_hold_it_leaves_the_chunks_lexical(
         now=datetime.now(UTC),
         hold=Decimal(str(metering.settings.credits_plus_5h)),  # the whole five-hour window
     )
-    chunks = await _chunks(database, student, 1)
 
-    async with indexer.charging(subscription) as indexing, database.session() as session:
-        session.add(chunks[0])
-        await indexing.embed(session, chunks)
+    await indexer.index(subscription, await _passage(database, student))
 
     assert calls == []
-    assert indexing.refused
     # The refusal keeps its row: an admission asked for and refused is a fact about the
     # action, recorded before the answer was known, and it holds nothing. What it must not
     # do is look like the action that funded nothing — the attachment's hold is intact.
@@ -203,13 +211,33 @@ async def test_a_window_that_cannot_hold_it_leaves_the_chunks_lexical(
     assert entries[Action.LIBRARY_INDEXING].held_credits == Decimal(0)
 
 
+async def test_a_hold_that_cannot_be_asked_for_leaves_the_chunks_lexical(
+    metering: CreditService,
+    database: Database,
+    student: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """They are saved by now: raised, the outage would tell the student that they are not."""
+    calls, embed = _embedder()
+    indexer = LibraryIndexer(
+        credits=metering, database=database, embedding_model=EMBEDDING_MODEL, embed=embed
+    )
+
+    async def unreachable(*_: object, **__: object) -> Admission:
+        raise ConnectionError
+
+    monkeypatch.setattr(metering, "reserve", unreachable)
+
+    await indexer.index(plan(student), await _passage(database, student))
+
+    assert calls == []
+
+
 async def test_no_embedder_is_nothing_to_charge(
     metering: CreditService, database: Database, student: uuid.UUID
 ) -> None:
     indexer = LibraryIndexer(credits=metering, database=database, embedding_model=None, embed=None)
-    chunks = await _chunks(database, student, 1)
 
-    async with indexer.charging(plan(student)) as indexing, database.session() as session:
-        await indexing.embed(session, chunks)
+    await indexer.index(plan(student), await _passage(database, student))
 
     assert await _entries(database) == []

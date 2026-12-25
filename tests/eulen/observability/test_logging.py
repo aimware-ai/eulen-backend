@@ -16,6 +16,7 @@ from collections.abc import Iterator
 from enum import Enum
 from typing import Any
 
+import httpx2
 import pytest
 
 from config import Environment, load_settings
@@ -405,6 +406,32 @@ def test_an_unsubscribe_token_in_a_uvicorn_access_line_is_redacted(emit: Any) ->
 
     assert "unsubscribe?token=[redacted] HTTP/1.1" in record["message"]
     assert "c2ln" not in _raw_output() and "739588" not in _raw_output()
+
+
+async def test_the_line_an_http_library_writes_for_a_request_holds_no_words(
+    production_settings: AppSettings,
+) -> None:
+    """`httpx2` logs the address of every request it sends at `INFO`, the level production runs
+    at, and for the paper and web indexes the address is what the student asked. It hands the
+    formatter a `URL`, not a string, so the library writes the line here and not a copy of it."""
+    configure_logging(production_settings, build_redactor(production_settings))
+    handler = next(h for h in logging.getLogger().handlers if h.get_name() == "eulen-json")
+    assert isinstance(handler, logging.StreamHandler)
+    buffer = io.StringIO()
+    handler.setStream(buffer)
+    transport = httpx2.MockTransport(lambda request: httpx2.Response(200))
+    async with httpx2.AsyncClient(transport=transport) as client:
+        await client.get("https://api.openalex.org/works", params={"search": "metformin mood"})
+
+    line = next(
+        record
+        for record in map(json.loads, buffer.getvalue().splitlines())
+        if record["logger"] == "httpx2"
+    )
+    assert line["message"].startswith(
+        'HTTP Request: GET https://api.openalex.org/works?search=[redacted] "HTTP/1.1 200'
+    )
+    assert "metformin" not in buffer.getvalue()
 
 
 def test_each_entry_of_a_rotating_secret_is_scrubbed_on_its_own() -> None:

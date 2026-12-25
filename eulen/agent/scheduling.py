@@ -31,7 +31,7 @@ import datetime as datetime_module
 import math
 import re
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import MAXYEAR, MINYEAR, UTC, datetime, timedelta
 from functools import lru_cache
 from importlib.resources import files
 from types import FunctionType, SimpleNamespace
@@ -103,9 +103,10 @@ class RecurrenceTooDenseError(InvalidRecurrenceError):
 
 
 class NoOccurrenceError(InvalidRecurrenceError):
-    """A rule still open `HORIZON_YEARS` out with no occurrence before then (§14.2). An
-    `InvalidRecurrenceError`, for the reason `RecurrenceTooDenseError` is one; separate so a
-    refusal can say the schedule has no future occurrence rather than that it does not parse."""
+    """A rule still open `HORIZON_YEARS` out with no occurrence before then (§14.2), or a
+    deadline at an end of the calendar. An `InvalidRecurrenceError`, for the reason
+    `RecurrenceTooDenseError` is one; separate so a refusal can say the schedule has no future
+    occurrence rather than that it does not parse."""
 
 
 class NonexistentLocalTimeError(ValueError):
@@ -357,7 +358,7 @@ def next_occurrence(
         )
     try:
         rule = rrulestr(rrule_text, dtstart=_walk_start(rrule_text, fixed, local_after))
-    except (ValueError, TypeError) as error:
+    except (ValueError, TypeError, OverflowError) as error:
         raise InvalidRecurrenceError(f"'{rrule_text}' could not be parsed: {error}") from error
     if not isinstance(rule, rrule):
         raise InvalidRecurrenceError("Use a single recurrence rule.")
@@ -382,8 +383,9 @@ def next_occurrence(
                 # earlier instant, before `after`.
                 continue
             return instant
-    except ValueError as error:
-        # `dateutil` finds some interval and `BYHOUR` combinations empty only while walking.
+    except (ValueError, IndexError) as error:
+        # `dateutil` finds some interval and `BYHOUR` combinations empty, and a `BYEASTER` past
+        # the year's end, only while walking.
         raise InvalidRecurrenceError(f"'{rrule_text}' produces no occurrence: {error}") from error
 
     parts = _rule_parts(rule)
@@ -411,8 +413,13 @@ def normalize_deadline(deadline_at: datetime, *, timezone_name: str) -> datetime
     the rule `next_occurrence` applies to a recurrence by skipping and a one-shot has no
     later occurrence to skip to. An ambiguous (fall-back) time resolves to the earlier
     instant, as everywhere else in this module.
+
+    **A deadline in the calendar's first or last year is refused** (`NoOccurrenceError`): it may
+    have no instant in another zone, nor one before it to prepare at.
     """
     zone = resolve_zone(timezone_name)
+    if deadline_at.year in (MINYEAR, MAXYEAR):
+        raise NoOccurrenceError("Choose a deadline within the years a schedule can reach.")
     if deadline_at.tzinfo is None:
         if not _exists(deadline_at, zone):
             raise NonexistentLocalTimeError(deadline_at, timezone_name)

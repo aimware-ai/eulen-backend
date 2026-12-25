@@ -63,10 +63,10 @@ honest fallback rather than the cheap one: §10.1's baseline grounded retrieval 
 universal across every tier and cannot be tier-gated, so a router that failed closed would
 silently convert a classifier outage into an ungrounded product.
 
-**The cache is keyed by (thread, normalised turn), and briefly** (§10.2). A resend or a
-regenerate must not re-pay for classification — those are the same words in the same
-thread — while five minutes expires long before the same words could mean something
-different later in the same conversation.
+**The cache is keyed by where the turn stands and its normalised words, and briefly**
+(§10.2). A resend or a regenerate must not re-pay for classification — those are the same
+words beneath the same message — while the same words after another answer ("explain that
+again") are another question, and are classified again.
 """
 
 from __future__ import annotations
@@ -77,6 +77,7 @@ import logging
 import re
 import time
 import unicodedata
+import uuid
 from collections.abc import Sequence
 from datetime import timedelta
 from typing import Final
@@ -332,11 +333,16 @@ def cache_key(
     thread_id: str,
     turn: str,
     *,
+    parent_id: uuid.UUID | None = None,
     registered: frozenset[SourceKind],
     previous: Sequence[Skill] = (),
     skill_choice: bool = True,
 ) -> str:
-    """A digest of (thread, normalised turn, source menu, skill menu, previous answer's skills).
+    """A digest of (place, normalised turn, source menu, skill menu, previous answer's skills).
+
+    The place is the thread and the message the turn stands beneath (`parent_id`, `None` where it
+    opens the conversation), because a short turn means what the message above makes it mean:
+    "explain that again" after another answer is another question.
 
     The menus are in the key because they are in the prompt: a deployment that gains Firecrawl
     mid-cache would otherwise keep serving classifications made when `paper_passages` did
@@ -358,6 +364,7 @@ def cache_key(
     material = "\x1f".join(
         (
             thread_id,
+            str(parent_id or ""),
             normalise(turn),
             menu,
             skills.CHAT_MENU_DIGEST if skill_choice else "",
@@ -455,7 +462,7 @@ class Router:
         return decision.model_copy(update={"detected_language": detected})
 
     async def cached(self, key: str) -> RoutingDecision | None:
-        """A previous classification of these words in this thread, or `None`.
+        """A previous classification of these words in this place, or `None`.
 
         Every failure path here returns `None` and logs. A cache that cannot be read is a
         classification that gets made again — slower and more expensive, never wrong —
@@ -495,11 +502,15 @@ class Router:
         escalation: bool,
         thread_id: str,
         content: str,
+        parent_id: uuid.UUID | None = None,
         on_queued: QueuedCallback | None = None,
         previous_skills: Sequence[Skill] = (),
         chosen_skills: Sequence[Skill] = (),
     ) -> RoutingDecision:
         """Classify one turn, at `purpose = router` on the internal rung (§10.2, §9.5).
+
+        `parent_id` is the message the turn stands beneath, which the cache key carries
+        (`cache_key`).
 
         `previous_skills` are the skills the answer before this turn followed, named in the
         skill choice so a student working in one style is not made to ask for it again; the
@@ -530,6 +541,7 @@ class Router:
         key = cache_key(
             thread_id,
             content,
+            parent_id=parent_id,
             registered=frozenset(registered),
             previous=previous_skills,
             skill_choice=skill_choice,

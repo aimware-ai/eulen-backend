@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from dataclasses import replace
 from typing import Any, cast
 
@@ -11,6 +12,7 @@ import pytest
 from fastapi import FastAPI
 from sqlalchemy import select
 
+from eulen.knowledge.external.preprint_resolution import PreprintResolver
 from eulen.knowledge.external.works import (
     LookupFailure,
     Name,
@@ -19,7 +21,7 @@ from eulen.knowledge.external.works import (
     WorkKind,
     WorkLookupError,
 )
-from eulen.knowledge.models import CorpusChunk
+from eulen.knowledge.models import CorpusChunk, CorpusDocument
 from eulen.workspace.runtime import STATE_ATTRIBUTE
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.agent.conftest import signed_in
@@ -154,6 +156,31 @@ async def test_a_correction_replaces_the_fields_and_the_text_it_is_found_by(
         current = [chunk.text for chunk in chunks if chunk.superseded_at is None]
     assert len(current) == 1
     assert "in shade" in current[0]
+
+
+async def test_a_corrected_doi_is_asked_of_its_registrant_as_an_added_one_is(
+    api_app: FastAPI, api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """A general repository's DOI does not say what it names, so only the registrant can."""
+
+    class Registrant:
+        async def resolve(self, ids: Sequence[str]) -> dict[str, bool]:
+            return dict.fromkeys(ids, True)
+
+    runtime = replace(workspace_of(api_app), preprints=cast(PreprintResolver, Registrant()))
+    setattr(api_app.state, STATE_ATTRIBUTE, runtime)
+    item = (await _add(api)).json()
+
+    await api.put(
+        f"/v1/library/items/{item['id']}/reference",
+        json={**FIELDS, "doi": "10.5281/zenodo.23451666"},
+        headers=bearer(TOKEN),
+    )
+
+    async with runtime.database.session() as session:
+        document = await session.get(CorpusDocument, uuid.UUID(item["id"]))
+    assert document is not None
+    assert document.preprint is True
 
 
 async def test_a_title_the_student_gave_the_item_is_kept(

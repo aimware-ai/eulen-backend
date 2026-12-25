@@ -35,6 +35,7 @@ from eulen.workspace.writer_content import (
     outline,
     region_schema,
     region_source,
+    serialise,
     sheet_range_cells,
 )
 
@@ -88,9 +89,10 @@ def test_a_range_that_names_more_cells_than_the_bound_is_refused() -> None:
         sheet_range_cells("A1:Z1000")
 
 
-def test_a_range_that_is_not_a_range_is_refused() -> None:
-    with pytest.raises(TargetMismatchError):
-        sheet_range_cells("the second column")
+@pytest.mark.parametrize("range_", ["the second column", "A:C", "A0", "A0:B2"])
+def test_a_range_that_names_no_cells_is_refused(range_: str) -> None:
+    with pytest.raises(TargetMismatchError, match="not an A1 cell"):
+        sheet_range_cells(range_)
 
 
 def test_a_block_index_past_the_end_does_not_resolve() -> None:
@@ -206,6 +208,18 @@ def test_a_sheet_region_merges_into_the_tab() -> None:
     # An addressed cell the assistant said nothing about is left as it was.
     assert merged["sheets"][0]["cells"]["A1"]["value"] == "x"
     assert merged["sheets"][1] == {"name": "Sheet2", "cells": {}}
+
+
+def test_a_tab_or_an_answer_that_holds_no_cells_merges_as_empty() -> None:
+    """Neither has to say `cells` to hold none, and neither is a failure."""
+    empty = SheetContent.model_validate({"sheets": [{"name": "Sheet1"}]})
+    target = SheetTarget(tab="Sheet1", range="A1:B2")
+
+    filled = merge_region(empty, target, SheetRegion(cells={"A1": SheetCell(value="new")}))
+    unchanged = merge_region(_sheet(), target, SheetRegion.model_validate({}))
+
+    assert filled["sheets"] == [{"name": "Sheet1", "cells": {"A1": {"value": "new"}}}]
+    assert unchanged == serialise(_sheet())
 
 
 def test_a_region_that_answers_outside_its_address_is_refused() -> None:

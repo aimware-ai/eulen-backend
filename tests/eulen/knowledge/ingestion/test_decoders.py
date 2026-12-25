@@ -109,7 +109,7 @@ def test_a_real_file_of_every_offered_type_is_read(
     data = sample_for(entry.mime)
 
     assert entry.decodable(), f"{entry.mime} is not decodable here, so it would not be offered"
-    assert sniff(data, declared=entry.mime).entry.mime == entry.mime
+    assert sniff(data, declared=entry.mime).mime == entry.mime
 
     if entry.route is IngestionRoute.AUDIO:
         # The provider makes the text; the product's own part is the container and the length.

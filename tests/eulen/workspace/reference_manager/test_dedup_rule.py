@@ -39,6 +39,8 @@ POPPER = {"given": "", "family": "", "literal": "Popper, Karl"}
         ("الغزالي, محمد", normalise_title("الغزالي")),
         ("الغزالي، محمد", normalise_title("الغزالي")),
         ("محمد الغزالي", normalise_title("الغزالي")),
+        ("King, Martin Luther, Jr.", "king"),
+        ("Martin Luther King Jr.", "king"),
         ("", ""),
     ],
 )
@@ -50,6 +52,7 @@ def test_a_family_name_is_read_the_same_whichever_way_it_is_written(
 
 def test_a_split_name_is_read_from_its_family_part() -> None:
     assert Author(given="Thomas", family="Kuhn").family_key() == "kuhn"
+    assert Author(given="Martin Luther", family="King Jr.").family_key() == "king"
     assert Author(given="Thomas").family_key() == ""
 
 

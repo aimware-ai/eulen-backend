@@ -42,11 +42,12 @@ from eulen.inference.client import (
 logger = logging.getLogger(__name__)
 
 RETRYABLE_STATUSES: Final = frozenset({429, 500, 502, 503, 504})
-SERVER_ERROR: Final = 500
-"""The first status a provider may still have billed for (§32.110)."""
 """Transient statuses worth a retry — `tools/pixel_retrieval.py:VisualClient.embed`'s own
 set, carried forward so production retries under the same policy both experimental runs
 measured latency under."""
+
+SERVER_ERROR: Final = 500
+"""The first status a provider may still have billed for (§32.110)."""
 
 BACKOFF_BASE_SECONDS: Final = 2.0
 """Exponential backoff base: attempt *n* waits `2**n` seconds, unchanged from the tool
@@ -240,23 +241,29 @@ class VisualEmbeddingClient:
                     json=payload,
                     timeout=self.timeout_seconds,
                 )
+            except (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout) as error:
+                # Before the other timeouts: the request never left, so nothing ran (§32.110).
+                unreached = ProviderError(f"The visual embedder could not be reached: {error}")
+                unreached.retried_attempts = retried
+                raise unreached from error
             except httpx2.TimeoutException as error:
                 timed_out = ProviderTimeoutError(
                     "The visual embedder did not answer inside the configured timeout."
                 )
                 timed_out.retried_attempts = retried
                 raise timed_out from error
-            except (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout) as error:
-                unreached = ProviderError(f"The visual embedder could not be reached: {error}")
-                unreached.retried_attempts = retried
-                raise unreached from error
             except httpx2.HTTPError as error:
                 lost = ProviderConnectionLostError(f"The visual embedder call failed: {error}")
                 lost.retried_attempts = retried
                 raise lost from error
 
             if response.status_code == 200:
-                body = response.json()
+                try:
+                    body = response.json()
+                except ValueError as error:
+                    raise WireContractViolationError(
+                        "The visual embedding response is not JSON."
+                    ) from error
                 if not isinstance(body, dict):
                     raise WireContractViolationError("The visual embedding response is invalid.")
                 data = body.get("data")

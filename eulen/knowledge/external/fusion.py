@@ -39,7 +39,6 @@ agreement. See `_distinct`.
 
 from __future__ import annotations
 
-import math
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from typing import Final
@@ -143,14 +142,14 @@ def fuse(
         for candidate in ordered:
             key = candidate.canonical_id
             held = best.get(key)
-            best[key] = candidate if held is None else _merge(held, candidate)
+            best[key] = candidate if held is None else merge(held, candidate)
 
     fused = [replace(candidate, score=scores[key]) for key, candidate in best.items()]
     fused.sort(key=lambda candidate: (-candidate.score, candidate.canonical_id))
     return tuple(fused)
 
 
-def _merge(left: ExternalCandidate, right: ExternalCandidate) -> ExternalCandidate:
+def merge(left: ExternalCandidate, right: ExternalCandidate) -> ExternalCandidate:
     """The better of two records for the same work.
 
     Signals merge per field with `None` meaning "this provider did not say", so a provider that
@@ -160,7 +159,8 @@ def _merge(left: ExternalCandidate, right: ExternalCandidate) -> ExternalCandida
 
     A candidate with no signals at all is not an error — `ExternalCandidate.signals` is optional,
     and the web rungs produce candidates without any — so a merge between a signalled and an
-    unsignalled record keeps the signals it has rather than discarding them.
+    unsignalled record keeps the signals it has rather than discarding them. What a registrant
+    said the work is survives another provider's silence in the same way.
 
     The fused score is *not* set here: it depends on every provider's contribution and is applied
     once, in `fuse`, after all of them have been seen.
@@ -171,6 +171,11 @@ def _merge(left: ExternalCandidate, right: ExternalCandidate) -> ExternalCandida
         url=longer.url or shorter.url,
         external_ids={**shorter.external_ids, **longer.external_ids},
         signals=_merge_signals(longer.signals, shorter.signals),
+        registrant_preprint=(
+            longer.registrant_preprint
+            if longer.registrant_preprint is not None
+            else shorter.registrant_preprint
+        ),
     )
 
 
@@ -224,17 +229,4 @@ def _earlier(left: int | None, right: int | None) -> int | None:
     return min(left, right)
 
 
-def score_of(candidate: ExternalCandidate) -> float:
-    """A candidate's fused score, for a caller that wants to log or assert on it.
-
-    Exists so nothing downstream has to know that the fused score is stored on the candidate's
-    own `score` field, and so the "missing score means zero contribution" case is expressed once
-    rather than at each call site. Non-finite values are reported as zero: a provider that
-    returned `nan` is a provider that contributed nothing, and letting the value through would
-    make every comparison against it false and the sort non-deterministic.
-    """
-    value = candidate.score
-    return value if math.isfinite(value) else 0.0
-
-
-__all__ = ["RRF_K", "fuse", "score_of"]
+__all__ = ["RRF_K", "fuse", "merge"]

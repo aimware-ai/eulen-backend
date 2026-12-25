@@ -344,7 +344,7 @@ async def known(session: AsyncSession, run_id: uuid.UUID) -> Known:
         elif kind == TrailKind.PLAN.value:
             listed_ones = data.get("sub_questions")
             for listed in listed_ones if isinstance(listed_ones, list) else []:
-                if isinstance(listed, dict) and str(listed.get("id", "")).isdigit():
+                if isinstance(listed, dict) and str(listed.get("id", "")).isdecimal():
                     sub_questions.add(int(listed["id"]))
     return Known(documents=documents, sub_questions=sub_questions)
 

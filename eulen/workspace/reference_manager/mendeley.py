@@ -105,8 +105,16 @@ async def exchange_code(
     )
     if response.status_code != httpx2.codes.OK:
         raise MendeleyError(f"Mendeley token exchange failed: {response.status_code}")
-    body = response.json()
-    return _credentials(body, fallback_refresh_token=None)
+    return _credentials(_json(response), fallback_refresh_token=None)
+
+
+def _json(response: httpx2.Response) -> object:
+    """What a successful answer carries. A page that is not JSON is Mendeley failing, as a `500`
+    is."""
+    try:
+        return response.json()
+    except ValueError as error:
+        raise MendeleyError("Mendeley answered with something that is not JSON") from error
 
 
 def _credentials(body: object, *, fallback_refresh_token: str | None) -> MendeleyCredentials:
@@ -163,7 +171,7 @@ async def refresh(
         raise MendeleyRateLimitedError(_retry_after(response))
     if response.status_code != httpx2.codes.OK:
         raise MendeleyError(f"Mendeley token refresh failed: {response.status_code}")
-    return _credentials(response.json(), fallback_refresh_token=refresh_token)
+    return _credentials(_json(response), fallback_refresh_token=refresh_token)
 
 
 def _retry_after(response: httpx2.Response) -> float:
@@ -237,7 +245,7 @@ async def fetch_documents(
             )
         if response.status_code != httpx2.codes.OK:
             raise MendeleyError(f"Mendeley documents call failed: {response.status_code}")
-        page = response.json()
+        page = _json(response)
         if not isinstance(page, list) or not page:
             return Fetched(entries=tuple(entries), resume_marker=None)
         # Never more than was asked for, so a run stays within its ceiling.

@@ -38,7 +38,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Final
 
-from sqlalchemy import ARRAY, ColumnElement, Uuid, column, or_, select, table
+from sqlalchemy import ARRAY, ColumnElement, Uuid, and_, column, or_, select, table
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.credits import CreditService
@@ -52,6 +52,7 @@ from eulen.knowledge import text as text_config
 from eulen.knowledge.charging import charge_call, charger, clear_compute, conclude_vendor
 from eulen.knowledge.models import (
     CapabilityState,
+    CorpusChunk,
     CorpusDocument,
     CorpusPageEmbedding,
     DocumentKind,
@@ -100,7 +101,7 @@ document's kind whichever rung finds it (`sources.disclosure_for`).
 """
 
 LEXICAL_QUERY_CHARACTERS: Final = 4_000
-"""The most of a turn the lexical arm searches for (`_lexical_query`).
+"""The most of a turn the lexical arm searches for (`_question`).
 
 Nine times the longest question measured — 298 characters across both gold sets
 (`eval/gold/`), 437 across the thinking sweep's 485 turns (`eval/thinking/corpus.json`) — so
@@ -242,6 +243,9 @@ class CorpusSource:
         documents, so "the corpus has material but none of it is about this" would be a
         statement about documents the turn excluded. Within a named set, nothing matching is
         simply `empty`.
+
+        **No connection is held while the reranker answers.** It is another service, with seconds
+        to answer in, and the pool is what every other request waits for.
         """
         silo = Silo(
             university_id=_as_uuid(request.university_id),
@@ -271,20 +275,24 @@ class CorpusSource:
                 document_ids=documents,
                 kinds=kinds,
             )
-            passages = await ranking.rank(
-                candidates,
-                query=request.query,
-                silo=silo,
-                reranker=self._reranker,
-                disclosure=self._kind.disclosure,
-                top_k=request.wanted,
-                floor=self._floor,
-                rerank_ceiling=self._rerank_ceiling,
-                charge=(charger(self._metering, request) if self._metering is not None else None),
-                deadline=deadline,
-            )
-            if passages or documents is not None:
-                return passages, False
+        names_files = isinstance(request.scope, Scope) and request.scope.names_files
+        passages = await ranking.rank(
+            candidates,
+            query=request.query,
+            silo=silo,
+            reranker=self._reranker,
+            disclosure=self._kind.disclosure,
+            top_k=request.wanted,
+            # The floor decides when to look elsewhere. A turn about a file the student named has
+            # nowhere else to look, so what matches it best is what there is.
+            floor=0.0 if names_files else self._floor,
+            rerank_ceiling=self._rerank_ceiling,
+            charge=(charger(self._metering, request) if self._metering is not None else None),
+            deadline=deadline,
+        )
+        if passages or documents is not None:
+            return passages, False
+        async with self._database.session() as session:
             found = await corpus.coverage(
                 session,
                 kinds=self._document_kinds,
@@ -308,14 +316,14 @@ class CorpusSource:
         embedding model — §11.6's posture one layer out, and the reason the lexical arm is
         never conditional: something must always rank.
         """
-        lexical_text = _lexical_query(request)
+        question = _question(request)
         configuration = text_config.configuration(
-            request.language, english=self._english, arabic=self._arabic, sample=lexical_text
+            request.language, english=self._english, arabic=self._arabic, sample=question
         )
         _, owned_only = self._retrieval_scope(document_ids)
         lexical = await ranking.lexical_arm(
             session,
-            query=lexical_text,
+            query=f"{question} {request.about}" if request.about else question,
             configuration=configuration,
             kinds=kinds,
             user_id=owner,
@@ -336,12 +344,14 @@ class CorpusSource:
                 owned_only=owned_only,
             )
         # The absolute strength, attached after the merge and once per candidate: it is a
-        # property of the chunk against the query, whatever arm surfaced it, and the
-        # relevance floor downstream gates on it (`ranking.relevance`).
+        # property of the chunk against the question, whatever arm surfaced it, and the
+        # relevance floor downstream gates on it (`ranking.relevance`). The names of the turn's
+        # course are searched for and not weighed here: a passage that answers the question
+        # seldom says which course it is for.
         candidates = await ranking.with_match_strengths(
             session,
             ranking.merge(lexical, vector),
-            query=lexical_text,
+            query=question,
             configuration=configuration,
         )
         if request.embedding is None or self._embedding_model is None:
@@ -467,10 +477,10 @@ def _names_library_items(scope: object) -> bool:
     return isinstance(scope, Scope) and scope.kind is ScopeKind.LIBRARY_ITEM
 
 
-def _lexical_query(request: SourceRequest) -> str:
-    """What the lexical arm searches for (§10.2's `scope_hint`).
+def _question(request: SourceRequest) -> str:
+    """What was asked, as the lexical arm searches for it and weighs a match against it.
 
-    The turn **plus** the hint, never the hint alone. §10.2's hint is the topic worth
+    The turn **plus** the hint, never the hint alone. §10.2's `scope_hint` is the topic worth
     searching for in the student's own words, which sharpens a full-text arm facing a
     question that is mostly preamble — but replacing the turn with it would throw away the
     question to keep a summary of it, and the terms a student used are exactly what
@@ -482,7 +492,7 @@ def _lexical_query(request: SourceRequest) -> str:
     The turn is cut to `LEXICAL_QUERY_CHARACTERS`, at a word boundary, and the hint kept
     whole: past that length a turn is carrying a document, not asking a question.
     """
-    return " ".join(part for part in (_bounded(request.query), request.hint, request.about) if part)
+    return " ".join(part for part in (_bounded(request.query), request.hint) if part)
 
 
 def _bounded(text: str) -> str:
@@ -624,10 +634,10 @@ class VisualPageSource:
     gain from ranking pages by `visual_text` instead of the shipped hybrid — but it
     measured that gain on a fully-embedded corpus with a healthy provider, which a live
     deployment is not always. Wrapping the existing `CorpusSource` as a delegate rather
-    than replacing it means a provider outage, an unembedded document (mid-rollout, or a
-    render/embed failure at ingestion time), or a slow visual call degrades to *exactly*
-    the ranking the book library already shipped with — never to `error`, never to
-    `absent`, and never to a worse ranking than a student had yesterday. This is the same
+    than replacing it means a provider outage, a library not yet embedded throughout, or a
+    slow visual call degrades to *exactly* the ranking the book library already shipped
+    with — never to `error`, never to `absent`, and never to a worse ranking than a student
+    had yesterday. This is the same
     "configuration is not availability" and "degrade, never gate" posture §11.6 and §32.44
     already hold everywhere else in this hierarchy, applied to a second-order failure mode
     (the *rung* is available; one of its two ranking strategies is not) rather than to the
@@ -683,8 +693,8 @@ class VisualPageSource:
     async def search(self, request: SourceRequest) -> SourceOutcome:
         """Visual ranking first, within a bounded share of this rung's own deadline; the
         existing hybrid ranking for everything else — an unconfigured embedder, a scope
-        §10.6 excludes this rung from, a timeout, a provider error, or a query that
-        matched no visually-embedded page.
+        §10.6 excludes this rung from, a timeout, a provider error, a library the visual
+        ranking does not cover, or a query that matched no page of it.
 
         **The fallback gets the deadline's remainder, not a second full budget.** A rung
         that spent its whole allowance failing visually and then spent the whole
@@ -738,42 +748,54 @@ class VisualPageSource:
             extra={"retrieval_source": self.kind.value, "visual_ranking": "miss"},
         )
         remaining = max(0.1, request.deadline_seconds - (time.monotonic() - started))
-        fallback_request = SourceRequest(
-            query=request.query,
-            language=request.language,
-            embedding=request.embedding,
-            wanted=request.wanted,
-            deadline_seconds=remaining,
-            university_id=request.university_id,
-            major_id=request.major_id,
-            user_id=request.user_id,
-            reservation_id=request.reservation_id,
-            hint=request.hint,
-            about=request.about,
-            scope=request.scope,
+        return await self._delegate.search(replace(request, deadline_seconds=remaining))
+
+    async def _covers_the_library(self, session: AsyncSession, model: str) -> bool:
+        """Whether there are pages to rank, and no book the ranking would leave out.
+
+        The visual arm orders only pages that have a vector, so a book still waiting for its own
+        is not ranked low: it is missing from every answer. While one is, the hybrid ranking,
+        which reads them all, serves the library.
+
+        **Asked of each book and not of each page.** This runs on every turn, and asking it of
+        pages would read every chunk of the library. So one page that failed to embed, in a book
+        that did, is still missed by the visual arm.
+
+        Both halves use the ranking's own predicates (`ranking.page_eligible`,
+        `ranking.eligible`), so a private, uncleared or differently embedded document neither
+        stands for the library nor holds it back.
+        """
+        ranked = ranking.page_eligible(
+            select(CorpusPageEmbedding.document_id),
+            role=self._role,
+            model=model,
+            kinds=BOOK_KINDS,
+            user_id=None,
+            # The same candidate set `rank_pages` ranks: unscoped, because `search` hands any
+            # scope that names documents to the hybrid rung before this path runs.
+            document_ids=None,
         )
-        return await self._delegate.search(fallback_request)
+        waiting = ranking.eligible(
+            select(CorpusChunk.id), kinds=BOOK_KINDS, user_id=None, document_ids=None
+        ).where(
+            ~select(CorpusPageEmbedding.page)
+            .where(
+                CorpusPageEmbedding.document_id == CorpusDocument.id,
+                CorpusPageEmbedding.model == model,
+                CorpusPageEmbedding.role == self._role,
+            )
+            .exists()
+        )
+        return bool(await session.scalar(select(and_(ranked.exists(), ~waiting.exists()))))
 
     async def _search_visual(self, request: SourceRequest) -> tuple[Passage, ...]:
         # `search` only reaches this method after `self._embedder.is_configured`, which
         # is exactly the condition under which `self._model` (the same setting that
         # configures the embedder) is non-None — see `book_library_visual`.
         assert self._model is not None
-        # A query vector cannot rank an empty eligible page set. Use the ranking
-        # predicates so private, uncleared or differently embedded pages cannot
-        # trigger an otherwise useless paid request.
+        # Asked before the query is embedded, which is paid for.
         async with self._database.session() as session:
-            candidates = ranking.page_eligible(
-                select(CorpusPageEmbedding.document_id),
-                role=self._role,
-                model=self._model,
-                kinds=BOOK_KINDS,
-                user_id=None,
-                # The same candidate set `rank_pages` below ranks: unscoped, because `search`
-                # hands any scope that names documents to the hybrid rung before this path runs.
-                document_ids=None,
-            )
-            if (await session.execute(candidates.limit(1))).first() is None:
+            if not await self._covers_the_library(session, self._model):
                 return ()
         started = datetime.now(UTC)
         # The query's embedding is the student's cost — this rung runs because their turn

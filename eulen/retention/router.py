@@ -46,6 +46,7 @@ from eulen.accounts.entitlements import DashboardAccess
 from eulen.accounts.exams_router import ExamResponse, response_of
 from eulen.accounts.models import Course, Language, User
 from eulen.chat import service as chat_service
+from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.retention import activity as activities
 from eulen.retention import announcements
 from eulen.retention import dashboard as dashboards
@@ -767,7 +768,9 @@ async def _unsubscribe_request(
     against its address.
 
     Returns the reader's language and what the token grants — `None` for a token that does not
-    verify — or the refusal page when the address has presented too many that do not."""
+    verify — or the refusal page when the address has presented too many that do not. A failure
+    that cannot be counted is refused all the same: a token is a signature, which no number of
+    guesses reaches, and all it could do is turn one category of email off."""
     accounts = accounts_runtime_of(request)
     fallback = language_from_accept(request.headers.get("accept-language"))
     tokens = notifier_service.UnsubscribeTokens.from_settings(accounts.settings)
@@ -782,7 +785,7 @@ async def _unsubscribe_request(
     )
     if granted is None:
         address = attributable_address(
-            dict(request.headers),
+            request.headers,
             request.client.host if request.client else None,
             trusted_networks=accounts.settings.trusted_proxy_networks,
         )
@@ -791,14 +794,21 @@ async def _unsubscribe_request(
                 "No client address could be attributed; unsubscribe failures are not limited"
             )
         else:
-            decision = await accounts.limiter.check(
-                "unsubscribe",
-                "address",
-                address,
-                limit=UNSUBSCRIBE_LIMIT_PER_MINUTE,
-                window=UNSUBSCRIBE_WINDOW,
-                label="notification_unsubscribe_address",
-            )
+            try:
+                decision = await accounts.limiter.check(
+                    "unsubscribe",
+                    "address",
+                    address,
+                    limit=UNSUBSCRIBE_LIMIT_PER_MINUTE,
+                    window=UNSUBSCRIBE_WINDOW,
+                    label="notification_unsubscribe_address",
+                )
+            except BROKER_UNAVAILABLE:
+                logger.warning(
+                    "The rate limiter is unreachable; an unsubscribe failure is not counted",
+                    exc_info=True,
+                )
+                return fallback, None
             if not decision.allowed:
                 response = _unsubscribe_page(
                     request, notifier_service.UnsubscribePage.BUSY, fallback, status_code=429

@@ -23,6 +23,7 @@ from eulen.accounts.models import User
 from eulen.chat.attachments import Attachment, IngestStatus
 from eulen.knowledge import corpus as corpus_service
 from eulen.knowledge import ranking
+from eulen.knowledge.ingestion.upload import staged_key
 from eulen.knowledge.models import (
     EMBEDDING_DIMENSIONS,
     CorpusChunk,
@@ -378,9 +379,9 @@ async def test_erasure_deletes_the_rows_and_keeps_the_students_own_quotation(
     assert await session.get(CorpusDocument, item.id) is None
     assert await session.get(CorpusChunk, chunk.id) is None
     assert await session.get(CorpusChunkEmbedding, (chunk.id, "test-model")) is None
-    # `orphaned` is what the caller may delete from the bucket: the one object nothing else
-    # named any more.
-    assert orphaned == (item.storage_key,)
+    # `orphaned` is what the caller may delete from the bucket: the copy the file was sent as,
+    # and the one object nothing else named any more.
+    assert orphaned == (staged_key(item.id), item.storage_key)
 
     (citation,) = await _citations(session, document_id)
     assert citation.quote == QUOTE
@@ -392,7 +393,7 @@ async def test_erasing_one_sharer_keeps_the_object_the_other_still_names(
 ) -> None:
     """Uploads are content-addressed, so two students who sent the same file share one object.
     Erasing one must never destroy the other's file — the key leaves only when nothing names it
-    (§4.6, `library._still_named`)."""
+    (§4.6, `accounts.storage.still_named`)."""
     first = await _user(session)
     second = await _user(session)
     item, _ = await _uploaded_item(session, first.id)
@@ -402,9 +403,12 @@ async def test_erasing_one_sharer_keeps_the_object_the_other_still_names(
     other.sha256 = item.sha256
     await session.flush()
 
-    assert await library.erase_item(session, first.id, item.id) == ()
+    assert await library.erase_item(session, first.id, item.id) == (staged_key(item.id),)
 
-    assert await library.erase_item(session, second.id, other.id) == (shared_key,)
+    assert await library.erase_item(session, second.id, other.id) == (
+        staged_key(other.id),
+        shared_key,
+    )
 
 
 async def test_an_attachment_naming_the_object_also_keeps_it(session: AsyncSession) -> None:
@@ -426,4 +430,4 @@ async def test_an_attachment_naming_the_object_also_keeps_it(session: AsyncSessi
     )
     await session.flush()
 
-    assert await library.erase_item(session, user.id, item.id) == ()
+    assert await library.erase_item(session, user.id, item.id) == (staged_key(item.id),)

@@ -107,12 +107,12 @@ async def ledger_totals(session: AsyncSession, day: date) -> DailyTotals:
 
 async def reconcile(session: AsyncSession, stream: CostLedgerStream, day: date) -> Reconciliation:
     """Compare one day's two halves, and log the verdict — at `error` where they disagree,
-    because a cost the stream lost is one every §25.3 metric and §18.9 register understates."""
-    result = Reconciliation(
-        day=day,
-        ledger=await ledger_totals(session, day),
-        stream=await stream.daily_totals(day),
-    )
+    because a cost the stream lost is one every §25.3 metric and §18.9 register understates.
+
+    The stream is asked first, while `session` has opened nothing: no connection waits on it.
+    """
+    streamed = await stream.daily_totals(day)
+    result = Reconciliation(day=day, ledger=await ledger_totals(session, day), stream=streamed)
     if result.stream is None:
         logger.warning(
             "Cost ledger not reconciled: the stream could not be read",

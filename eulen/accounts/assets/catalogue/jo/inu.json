@@ -1,7 +1,7 @@
 {"universities":[{
  "name_en":"Irbid National University",
  "name_ar":"جامعة اربد الاهلية الخاصة",
- "aliases":["INU"],
+ "aliases":["INU","Irbid University","جامعة إربد"],
  "country":"JO",
  "grading":{"scale":"percentage","out_of":100,"pass_mark":50,"minimum_average":60,"source_url":"https://inu.edu.jo/wp-content/uploads/2024/09/3_تعليمات-منح-البكالوريوس-30-9-2023.pdf"},
  "logo":"inu",

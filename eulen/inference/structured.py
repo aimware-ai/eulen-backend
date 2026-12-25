@@ -32,7 +32,9 @@ reports each the moment it is thrown away, because what runs next — the retry,
 can end in a `ProviderError`, a cancellation or a shutdown that escapes as itself and could not
 carry the earlier attempt's tokens out with it. `allow_retry=False` withholds the retry once a
 student's absorbed budget is spent. An answer cut off at its output bound is not retried: the same
-prompt in front of the same reasoning would spend a second bound on it.
+prompt in front of the same reasoning would spend a second bound on it. Nor is one the provider
+interrupted: that is an outage, so it is reported as spent and raised as itself, for §20.5's
+breaker to count.
 """
 
 from __future__ import annotations
@@ -52,6 +54,7 @@ from eulen.inference.client import (
     InferenceClient,
     InferenceError,
     InferenceRequest,
+    InterruptedResponseError,
     Usage,
     truncated,
 )
@@ -158,6 +161,9 @@ class StructuredOutput:
             try:
                 completion = await self._answer(call)
                 value = _validated(completion, response_model)
+            except InterruptedResponseError as interrupted:
+                _notify(on_discarded, (interrupted.usage,))
+                raise
             except _RejectedAnswerError as rejected:
                 discarded = (*discarded, rejected.usage)
                 _notify(on_discarded, (rejected.usage,))
@@ -177,6 +183,8 @@ class StructuredOutput:
         """One attempt, with a blank or cut-off answer turned into the rejection it is."""
         try:
             completion = await self._client.complete(call)
+        except InterruptedResponseError:
+            raise
         except EmptyResponseError as empty:
             raise _RejectedAnswerError(
                 "The structured response was empty", empty.usage, final=False
@@ -196,16 +204,16 @@ class StructuredOutput:
 
 def _validated[T: BaseModel](completion: Completion, response_model: type[T]) -> T:
     """`completion`'s answer repaired and validated as `response_model`, or rejected."""
-    repaired: object = json_repair.repair_json(completion.message.content)
-    # `repair_json` returns the repaired document as a string with its default arguments; a
-    # non-string would mean a bare scalar, which is not an instance of the schema.
-    if not isinstance(repaired, str):  # pragma: no cover - library contract
-        raise _RejectedAnswerError(
-            "The structured response was not an object", completion.usage, final=False
-        )
     try:
+        repaired: object = json_repair.repair_json(completion.message.content)
+        # `repair_json` returns the repaired document as a string with its default arguments; a
+        # non-string would mean a bare scalar, which is not an instance of the schema.
+        if not isinstance(repaired, str):  # pragma: no cover - library contract
+            raise _RejectedAnswerError(
+                "The structured response was not an object", completion.usage, final=False
+            )
         return response_model.model_validate_json(repaired)
-    except ValidationError as invalid:
+    except (ValidationError, RecursionError) as invalid:  # a runaway answer nests without end
         raise _RejectedAnswerError(
             "The structured response did not validate", completion.usage, final=False
         ) from invalid

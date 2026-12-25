@@ -10,6 +10,7 @@ Eulen's.
 
 from __future__ import annotations
 
+import time
 import uuid
 
 import pytest
@@ -53,8 +54,26 @@ def test_a_quiz_card_cannot_be_self_reported_correct() -> None:
 def test_a_short_answer_is_graded_leniently_but_exactly() -> None:
     card = _card(CardKind.SHORT_ANSWER, answer="The cell")
 
-    assert verdict(card, Submitted(answer="  the   CELL. ")).correct is True
+    for typed in ("  the   CELL. ", "the cell!", "The cell !", "the cell?!"):
+        assert verdict(card, Submitted(answer=typed)).correct is True
     assert verdict(card, Submitted(answer="The cell divides")).correct is False
+
+
+@pytest.mark.parametrize(
+    ("right", "wrong"), [("n!", "n"), ("5!", "5"), ("!=", "="), (".5", "5"), (";", ":")]
+)
+def test_punctuation_that_is_part_of_a_typed_answer_counts(right: str, wrong: str) -> None:
+    card = _card(CardKind.SHORT_ANSWER, answer=right)
+
+    assert verdict(card, Submitted(answer=f" {right} ")).correct is True
+    assert verdict(card, Submitted(answer=wrong)).correct is False
+
+
+def test_an_answer_of_nothing_but_punctuation_is_graded_at_once() -> None:
+    started = time.thread_time()
+
+    assert graded(_card(CardKind.SHORT_ANSWER), "." * 50_000 + "a") is False
+    assert time.thread_time() - started < 1
 
 
 def test_arabic_punctuation_is_trimmed_too() -> None:

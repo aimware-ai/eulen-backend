@@ -59,28 +59,39 @@ passages accordingly, on top of whatever the rung had set. That is the same fact
 reads when it serves the document back. Which works those are is decided by the two rungs of
 `external.preprints`, and the second of them — what the registrant says — is the `preprints`
 collaborator, consulted here rather than in each rung so both get the same answer for the same
-work. A caller without one gets the venue rung alone, which is where this was before, and a
-preprint under a general repository goes back to being unnamed.
+work. A caller without one gets the venue rung alone, and a preprint under a general repository
+keeps the label its document has.
 """
 
 from __future__ import annotations
 
 import logging
 import math
+import time
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
+from typing import Final
 
 from eulen.data.engine import Database
 from eulen.knowledge.external.credibility import CredibilityStore, adjustment, excluded
+from eulen.knowledge.external.fusion import merge
 from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.external.materialise import ExternalCandidate, materialise_all
-from eulen.knowledge.external.preprint_resolution import PreprintResolver
+from eulen.knowledge.external.models import SourceRecord, document_identity
+from eulen.knowledge.external.preprint_resolution import (
+    RESOLVE_TIMEOUT_SECONDS,
+    PreprintResolver,
+)
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import Charge, Reranker
 
 logger = logging.getLogger(__name__)
+
+REGISTRANT_SHARE: Final = 0.5
+"""The most of the rung's remaining time that asking the registrants may take. A lookup past it
+costs the works their label, where one past the whole of it would cost the rung the works."""
 
 
 async def rank(
@@ -132,13 +143,11 @@ async def rank(
     # `background=False` because both of this stage's callers are the request path: a student
     # is inside the turn, and this takes the token a student is waiting for rather than the one
     # a sweep cannot spend (§32.73).
+    left = math.inf if deadline is None else deadline - time.monotonic()
     answers = (
         await preprints.resolve(
-            [
-                candidate.canonical_id
-                for candidate in verified
-                if candidate.registrant_preprint is None
-            ]
+            [candidate.work for candidate in verified if candidate.registrant_preprint is None],
+            timeout=min(RESOLVE_TIMEOUT_SECONDS, left * REGISTRANT_SHARE),
         )
         if preprints is not None
         else {}
@@ -146,50 +155,24 @@ async def rank(
     labelled = _preprinted(verified, answers)
 
     async with database.session() as session:
-        keys = [
-            key
-            for candidate in verified
-            if candidate.signals is not None and (key := candidate.signals.key) is not None
-        ]
-        known = await store.load(session, keys)
+        # What each provider reported is catalogued first, a retracted paper included, so that
+        # one question to the store answers for all of it: what an earlier turn or the scheduled
+        # sweep recorded, and what any provider said just now.
+        records = await store.record(
+            session,
+            [candidate.signals for candidate in labelled if candidate.signals is not None],
+            now=now,
+        )
 
         # §32.40: exclusion, not down-ranking, and *before* ranking. A retracted paper must
         # not be able to reach a student at all, so it is removed from the candidate set
-        # rather than penalised inside it.
-        #
-        # Two sources of the fact, and both are read. The store knows what an earlier turn or
-        # the scheduled sweep recorded; the candidate's own signals know what a provider said
-        # about it just now. Reading only the store let a paper a provider flagged retracted
-        # on first encounter ground that turn's answer — the upsert below catalogued it
-        # *after* this check had already passed it — and excluded it only from the next turn on.
-        #
-        # The flagged paper is still catalogued: `unexcluded` is what the store has not already
-        # refused, `admissible` is what may rank. Cataloguing is what makes the exclusion hold
-        # on a later turn that meets the same paper through a provider that does not report the
-        # flag, and it is skipped only for a paper the store already excludes, whose row is
-        # neither news nor to be refreshed (its `fetched_at` orders the sweep).
-        unexcluded = [
-            candidate for candidate in labelled if not excluded(known.get(_key_of(candidate) or ""))
-        ]
-        admissible = [
-            candidate
-            for candidate in unexcluded
-            if not (candidate.signals is not None and candidate.signals.retracted)
-        ]
-
-        # In key order, not result order: two turns sharing papers then lock the shared rows
-        # in the same sequence, so one waits for the other instead of both waiting on each
-        # other. Nothing reads the order back — `records` is re-loaded by key.
-        for signals in sorted(
-            (candidate.signals for candidate in unexcluded if candidate.signals is not None),
-            key=lambda signals: signals.key or "",
-        ):
-            await store.upsert(session, signals, now=now)
+        # rather than penalised inside it. The store is asked by every identifier the paper
+        # carries, because the flag may have been filed by a provider that names it another way.
+        admissible = _each_once(
+            [candidate for candidate in labelled if not _retracted(candidate, records)], records
+        )
         if not admissible:
             return ()
-        records = await store.load(
-            session, [key for candidate in admissible if (key := _key_of(candidate))]
-        )
 
         passages = await materialise_all(
             session,
@@ -224,12 +207,11 @@ async def rank(
     # the fused order's identifier tie-break for rung 3, and the vendor's own ranking (and
     # passage order) for rung 4's candidates.
     by_document = {
-        candidate.canonical_id: records.get(_key_of(candidate) or "") for candidate in admissible
+        document_identity(candidate.canonical_id): records.get(candidate.work)
+        for candidate in admissible
     }
     credibility = {
-        passage.chunk_id: adjustment(
-            by_document.get(_document_key(passage, admissible)), now_year=now.year
-        )
+        passage.chunk_id: adjustment(by_document.get(passage.document_id), now_year=now.year)
         for passage in passages
     }
     ordered = sorted(
@@ -284,58 +266,59 @@ def _preprinted(
 ) -> list[ExternalCandidate]:
     """`candidates`, each carrying what a registrant said about it where one spoke.
 
-    An identifier neither registrant spoke about keeps `None`, which is **not** `False`.
-    `materialise`'s `is True` test is what reads the difference, so a silence leaves the venue
-    rung's label alone rather than deciding against it — the asymmetry `external.preprints`
-    states, that a registrant's explicit type is evidence *for* a preprint and its absence is
-    evidence for nothing. This is the only place that answer is attached to a candidate.
+    A work neither registrant spoke about keeps `None`, which is **not** `False`: `materialise`
+    reads the difference, and a silence leaves the label the document has — the asymmetry
+    `external.preprints` states, that a registrant's explicit type is evidence *for* a preprint
+    and its absence is evidence for nothing. This is the only place that answer is attached to a
+    candidate, and a passage read from inside a paper takes the paper's.
     """
-    if not answers:
-        return list(candidates)
     return [
-        replace(candidate, registrant_preprint=answers[candidate.canonical_id])
-        if candidate.canonical_id in answers
+        replace(candidate, registrant_preprint=answers[candidate.work])
+        if candidate.work in answers
         else candidate
         for candidate in candidates
     ]
 
 
-def _key_of(candidate: ExternalCandidate) -> str | None:
-    """The identifier a candidate's credibility record is looked up and written under.
+def _retracted(candidate: ExternalCandidate, records: Mapping[str, SourceRecord]) -> bool:
+    """Whether any record of this work, or the provider that returned it, says it is retracted.
 
-    **Deliberately not always `candidate.canonical_id`.** Every rung-3 provider sets them
-    equal — a DOI is both what the document is stored under and what `source_records`
-    remembers it by. Rung 4 is the first caller where they can differ on purpose: a passage
-    read from inside a paper is stored under its own passage-specific identity (so a second
-    question about the same paper does not overwrite the first question's stored text), but
-    its retraction status is still the *paper's*, carried on `signals` separately from
-    `canonical_id`. This function reads whichever identity credibility actually attaches
-    to, and the caller decides what document identity the evidence itself is stored under.
+    The provider's own word is read too because a work with no identifier has no record."""
+    signals = candidate.signals
+    return signals is not None and (
+        signals.retracted or any(excluded(records.get(key)) for key in signals.keys)
+    )
+
+
+def _each_once(
+    candidates: Sequence[ExternalCandidate], records: Mapping[str, SourceRecord]
+) -> list[ExternalCandidate]:
+    """`candidates`, each paper once, and under its DOI where a record of it holds one.
+
+    The paper index knows some papers by their PMID alone. Filed under that, one that another
+    provider names by its DOI would be two sources in one answer, and a preprint, which its DOI
+    or its registrant tells, would not be called one. A passage read from inside a paper keeps
+    its own identity.
     """
-    return candidate.signals.key if candidate.signals is not None else None
-
-
-def _document_key(passage: Passage, candidates: Sequence[ExternalCandidate]) -> str:
-    """Which candidate a materialised passage came from.
-
-    Matched on the document title rather than on an identifier, because `Passage`
-    deliberately carries no provider identity — it is what the *model* reads, and §26.3
-    forbids disclosing retrieval internals. The lookup is small (tens of candidates) and
-    only decides a credibility boost, so a miss costs a passage its boost rather than its
-    place.
-    """
+    found: dict[str, ExternalCandidate] = {}
     for candidate in candidates:
-        if candidate.title.strip() == passage.document_title:
-            return candidate.canonical_id
-    return ""
+        record = records.get(candidate.work)
+        if record is not None and record.doi and candidate.signals is not None:
+            named = replace(candidate, signals=replace(candidate.signals, doi=record.doi))
+            whole = candidate.canonical_id == candidate.work
+            candidate = replace(named, canonical_id=named.work) if whole else named
+        held = found.get(candidate.canonical_id)
+        if held is not None:
+            candidate = replace(merge(held, candidate), score=held.score)
+        found[candidate.canonical_id] = candidate
+    return list(found.values())
 
 
 def _relevance(passage: Passage) -> float:
     """A passage's relevance score, with a non-finite value read as zero and a negative one
     clamped to zero.
 
-    `fusion.score_of` states the rule for candidates; this is its passage-side twin, for the
-    same reason: a provider that returned `nan` contributed nothing, and letting the value into
+    A provider that returned `nan` contributed nothing, and letting the value into
     the sort would make every comparison against it false and the order nondeterministic. The
     clamp is what the previous additive form's `max(0.0, ...)` guaranteed and the spine still
     needs — a negative score is not a preference for a passage.

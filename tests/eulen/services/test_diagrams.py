@@ -22,6 +22,7 @@ effect — only by a selection that leaves them out and says so in the log.
 from __future__ import annotations
 
 import asyncio
+import calendar
 import hashlib
 import io
 import itertools
@@ -31,11 +32,13 @@ import re
 import secrets
 import signal
 import socket
+import struct
 import sys
 from collections import Counter
 from collections.abc import AsyncIterator
 from dataclasses import astuple
 from pathlib import Path
+from urllib.parse import urlsplit
 from xml.etree import ElementTree
 
 import pytest
@@ -171,9 +174,34 @@ def test_validate_dispatches_on_declared_format() -> None:
     assert isinstance(parsed_mermaid, diagrams.MermaidSpec)
 
 
-def test_malformed_json_chart_specification_is_refused() -> None:
-    with pytest.raises(diagrams.DiagramValidationError):
-        diagrams.validate("chart", "{not json", max_characters=1_000)
+@pytest.mark.parametrize(
+    "spec",
+    ["{not json", '{"kind": ' + "9" * 5_000 + "}", "[" * 50_000],
+    ids=["malformed", "endless-number", "endless-nesting"],
+)
+def test_malformed_json_chart_specification_is_refused(spec: str) -> None:
+    """In these words alone: Python's own, for such a number, name the function to call."""
+    with pytest.raises(diagrams.DiagramValidationError) as refused:
+        diagrams.validate("chart", spec, max_characters=100_000)
+
+    assert str(refused.value) == "chart specification is not valid JSON"
+
+
+@pytest.mark.parametrize(
+    ("kind", "count", "said"),
+    [("bar", 0, "series: "), ("pie", 2, "Value error, a pie chart takes exactly one series")],
+    ids=["one-field", "the-whole-chart"],
+)
+def test_a_refused_chart_says_what_is_wrong_without_its_data(
+    kind: str, count: int, said: str
+) -> None:
+    series = [{"name": "Ward 7 deaths", "values": [1.0]}] * count
+    with pytest.raises(diagrams.DiagramValidationError) as refused:
+        diagrams.validate_chart({"kind": kind, "categories": ["my cases"], "series": series})
+
+    message = str(refused.value)
+    assert message.startswith(said)
+    assert not any(held in message for held in ("Ward 7", "my cases", "://"))
 
 
 def test_a_chart_specification_that_is_not_an_object_is_refused() -> None:
@@ -437,6 +465,31 @@ async def test_a_browser_behind_another_secret_is_refused(browser_endpoint: str)
     assert await renderer.render([_mermaid("flowchart TD\n  A --> B")]) == [None]
 
 
+@pytest.mark.parametrize("path", ["//", "/nobody"])
+async def test_a_refused_request_never_takes_the_browser_down(
+    browser_endpoint: str, path: str
+) -> None:
+    """One service draws every export's pictures. A path that is not a URL and a client that
+    resets its connection once refused each used to end the process, and with it the browser
+    of every export under way."""
+    if not os.environ.get(BROWSER_URL_VARIABLE):
+        pytest.skip("the service's front door is checked on the production image")
+    address = urlsplit(browser_endpoint)
+    assert address.hostname is not None
+    request = (
+        f"GET {path} HTTP/1.1\r\nHost: browser\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"
+    )
+
+    for _ in range(2):  # The second is answered only by a service the first left running.
+        reader, writer = await asyncio.open_connection(address.hostname, address.port)
+        writer.write(request.encode())
+        assert (await reader.readline()).startswith(b"HTTP/1.1 404")
+        connection = writer.get_extra_info("socket")
+        connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        writer.transport.abort()
+        await asyncio.sleep(0.5)
+
+
 def _mermaid(text: str) -> diagrams.MermaidSpec:
     return diagrams.validate_mermaid(text, max_characters=20_000)
 
@@ -661,10 +714,30 @@ def test_text_with_no_diagram_has_nothing_to_judge() -> None:
 # ------------------------------------------------------ hardening and chart drawing ---
 
 
-def test_a_label_containing_the_word_click_is_not_interactivity() -> None:
-    """`click` is Mermaid's interactive statement only at the start of a line; a node the model
-    labelled "Click to expand" is ordinary text and must validate."""
-    diagrams.validate_mermaid("flowchart TD\nA[Click to expand] --> B", max_characters=1_000)
+@pytest.mark.parametrize(
+    "spec",
+    [
+        "flowchart TD\nA[Click to expand] --> B",
+        "graph TD\n  Router --> Link\n  Link --> Network\n  Link o--o Port",
+        "erDiagram\n  LINK ||--o{ PACKET : carries",
+        "classDiagram\n  class Link\n  Link : +int cost\n  Link o-- Packet : holds\n"
+        '  Link o.. Wire\n  Link "1" --> "*" Hop : crosses\n'
+        "  class Page {\n    href: string\n    click() void\n  }",
+    ],
+)
+def test_what_is_only_called_a_keyword_is_not_interactivity(spec: str) -> None:
+    """`click`, `href` and `link` open a statement where a name follows them. In a label, or as
+    the name of a node, an entity, a class or a member, each is the diagram's own content."""
+    assert diagrams.validate_mermaid(spec, max_characters=1_000).text == spec
+
+
+def test_half_an_emoji_is_left_out_of_a_specification() -> None:
+    """An editor can cut an emoji in two, and JSON carries the half; it has no UTF-8 form, which
+    everything that draws a diagram needs."""
+    spec = diagrams.validate("mermaid", "graph TD\n  A[Exam \ud83d] --> B", max_characters=1_000)
+
+    assert isinstance(spec, diagrams.MermaidSpec)
+    assert spec.text == "graph TD\n  A[Exam ] --> B"
 
 
 def test_a_specification_made_only_of_configuration_has_no_diagram() -> None:
@@ -884,6 +957,103 @@ def test_a_cartesian_chart_draws_a_labelled_value_axis() -> None:
     assert ">100<" in svg
 
 
+@pytest.mark.parametrize(
+    ("values", "ticks"),
+    [
+        ([12_345], ["0", "3086", "6172", "9259", "12345"]),
+        ([999.6], ["0", "250", "500", "750", "1000"]),
+        ([3], ["0", "0.75", "1.5", "2.25", "3"]),
+        ([1e12], ["0", "2.5e+11", "5e+11", "7.5e+11", "1e+12"]),
+        ([-0.3, 0.1], ["-0.3", "-0.2", "-0.1", "0", "0.1"]),
+        ([-0.9, 0.3], ["-0.9", "-0.6", "-0.3", "0", "0.3"]),
+    ],
+)
+def test_an_ordinary_number_on_the_value_axis_is_written_out(
+    values: list[float], ticks: list[str]
+) -> None:
+    """No exponent below ten digits, whether or not the tick falls on a whole number, nor for a
+    zero that floating point misses by a hair."""
+    chart = diagrams.validate_chart(
+        {
+            "kind": "bar",
+            "categories": [str(value) for value in values],
+            "series": [{"name": "n", "values": values}],
+        }
+    )
+
+    assert re.findall(r'font-size="10">([^<]*)</text>', _svg(chart)) == ticks
+
+
+_FACULTIES = (
+    "Engineering and Technology",
+    "Business Administration",
+    "Medicine and Health Sciences",
+    "Arts and Humanities",
+    "الهندسة والتكنولوجيا",
+)
+
+
+@pytest.mark.parametrize(
+    ("categories", "shown"),
+    [
+        (_FACULTIES, 5),
+        (tuple(calendar.month_name[1:]), 12),
+        (tuple(f"Week {number}" for number in range(1, 13)), 6),
+        (tuple(f"2026-12-{day:02}" for day in range(1, 31)), 6),
+        (("K" * 100,), 1),
+        (("K" * 99 + "A", "K" * 99 + "B"), 1),
+        ((" " * 100, "a"), 1),
+    ],
+)
+def test_category_labels_are_told_apart_and_never_meet(
+    categories: tuple[str, ...], shown: int
+) -> None:
+    """Each label is cut to its slot, and where slots are too narrow for the cut labels to be told
+    apart, every nth is drawn with the room of the ones between. None reaches its neighbour or
+    leaves the canvas, by the width the module allows for."""
+    chart = diagrams.validate_chart(
+        {
+            "kind": "line",
+            "categories": categories,
+            "series": [{"name": "s", "values": [1] * len(categories)}],
+        }
+    )
+
+    drawn = re.findall(r'x="([\d.]+)" y="368" [^>]*>([^<]*)</text>', _svg(chart))
+
+    assert len(drawn) == shown == len({label for _, label in drawn})
+    edges = [
+        edge
+        for x, label in drawn
+        for edge in (
+            float(x) - diagrams._text_width(label) / 2,
+            float(x) + diagrams._text_width(label) / 2,
+        )
+    ]
+    assert edges == sorted(edges) and edges[0] >= 0 and edges[-1] <= 640
+
+
+@pytest.mark.parametrize(
+    ("title", "size"),
+    [("Enrolment", 16), ("Enrolment by faculty " * 3, 14), ("Enrolment " * 20, 12)],
+)
+def test_a_long_title_is_set_smaller_and_cut_only_past_the_smallest(title: str, size: int) -> None:
+    chart = diagrams.validate_chart(
+        {
+            "kind": "bar",
+            "title": title,
+            "categories": ["a"],
+            "series": [{"name": "s", "values": [1]}],
+        }
+    )
+
+    drawn = re.search(r'y="24" [^>]*font-size="(\d+)"[^>]*>([^<]*)</text>', _svg(chart))
+
+    assert drawn is not None and int(drawn[1]) == size
+    assert (drawn[2] == title) is (size > 12)
+    assert diagrams._text_width(drawn[2], size) <= 640
+
+
 # ------------------------------------------------- defects measured on 2026-10-23 ---
 
 
@@ -936,6 +1106,10 @@ def test_a_pie_whose_shares_overflow_a_float_is_refused() -> None:
         'links A "https://example.test"',
         'href A "https://example.test"',
         'click A "https://example.test"',
+        'click o-1 "https://example.test"',
+        "click `My Animal` call show()",
+        "link Alice: Dashboard @ https://example.test",
+        'links Alice: {"Dashboard": "https://example.test"}',
     ],
 )
 def test_every_spelling_of_an_interactive_statement_is_refused(statement: str) -> None:
@@ -950,8 +1124,8 @@ def test_every_spelling_of_an_interactive_statement_is_refused(statement: str) -
 
 
 def test_linkstyle_is_a_styling_statement_and_still_validates() -> None:
-    """`linkStyle` is a styling statement, not a link: the word boundary after `link` falls
-    inside it, so the interactivity pattern does not match it."""
+    """`linkStyle` is a styling statement, not a link: no space follows its `link`, so the
+    interactivity pattern does not match it."""
     diagrams.validate_mermaid(
         "classDiagram\n  class A\n  linkStyle 0 stroke:#f00\n", max_characters=10_000
     )
@@ -1006,8 +1180,18 @@ def test_a_fence_run_deeper_than_a_closing_fence_may_be_is_content() -> None:
     assert "      ```" in block.spec
 
 
-def test_a_closing_fence_may_be_indented_up_to_three_spaces() -> None:
-    (block,) = diagrams.fenced_diagrams("```mermaid\ngraph TD\n   ```\n")
+@pytest.mark.parametrize(
+    "text",
+    [
+        "```mermaid\ngraph TD\n   ```\n",
+        "- ```mermaid\n  graph TD\n  ```\n",
+        "1. Step\n   - ```mermaid\n     graph TD\n     ```\n",
+        "> 1. Step\n>    - ```mermaid\n>      graph TD\n>      ```\n",
+    ],
+)
+def test_a_closing_fence_may_be_indented_up_to_three_spaces_past_its_container(text: str) -> None:
+    """The container's own indentation, a nested list item's included, is not the fence's."""
+    (block,) = diagrams.fenced_diagrams(text)
 
     assert block.complete is True
 
@@ -1531,6 +1715,29 @@ _WORDS = """() => Array.from(
   document.querySelectorAll('#diagram svg text, #diagram svg foreignObject')
 ).map(e => e.textContent.trim()).filter(Boolean)"""
 
+# Where each word of every label starts, in the order it is written, and the label's left edge.
+_LABELS = """() => {
+  const root = document.querySelector('#diagram svg');
+  const origin = root.getBoundingClientRect().x;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const labels = [];
+  for (let node; (node = walker.nextNode());) {
+    if (!node.data.trim() || node.parentElement.closest('style, title')) continue;
+    const box = (from, to) => {
+      const range = document.createRange();
+      range.setStart(node, from);
+      range.setEnd(node, to);
+      return range.getBoundingClientRect();
+    };
+    const words = [...node.data.matchAll(/\\S+/g)];
+    labels.push([
+      words.map(word => box(word.index, word.index + word[0].length).x),
+      box(0, node.data.length).x - origin,
+    ]);
+  }
+  return labels;
+}"""
+
 _CORPUS = [
     "flowchart TD\n  subgraph S[Plan]\n    A[Read] --> B{Clear?}\n  end\n  B -->|yes| C(Practice)\n"
     "  B -.->|no| D[(Notes)]\n  C ==> E((Exam))\n  D --o F[/Ask/]\n  F --x G[[Review]]\n"
@@ -1729,6 +1936,49 @@ async def test_a_specifications_own_colors_never_reach_a_picture(
             assert word in shown, (form, word, shown)
 
 
+async def test_an_arabic_label_reads_from_the_right_with_its_english_in_place(
+    browser_endpoint: str,
+) -> None:
+    """§22.1 inside a drawing: a label takes the direction of its first strong letter — a chart's
+    title, category and series, and Mermaid's labels, whether HTML or SVG text — and a legend's
+    entry still starts where its key ends."""
+    from playwright.async_api import async_playwright
+
+    label = "مقارنة بين TCP و UDP"
+    chart = diagrams.validate_chart(
+        {
+            "kind": "bar",
+            "title": label,
+            "categories": [label],
+            "series": [{"name": "بروتوكول TCP", "values": [1]}],
+        }
+    )
+    async with async_playwright() as driver:
+        browser = await driver.chromium.connect(browser_endpoint, timeout=30_000)
+        try:
+            page = await diagrams._open_page(browser, 30.0)
+            await page.evaluate(diagrams._PLACE, _svg(chart))
+            drawn = [await page.evaluate(_LABELS)]
+            for index, text in enumerate(
+                (
+                    f"flowchart TD\n  A[{label}] -->|{label}| B[TCP]",
+                    f"sequenceDiagram\n  participant A as {label}\n  A->>A: {label}",
+                )
+            ):
+                await diagrams._draw_mermaid(page, f"direction-{index}", text, "light")
+                drawn.append(await page.evaluate(_LABELS))
+        finally:
+            await browser.close()
+
+    for labels in drawn:
+        mixed = [words for words, _ in labels if len(words) > 1]
+        assert len(mixed) >= 2
+        for words in mixed:
+            assert words == sorted(words, reverse=True), "each word is left of the one before it"
+    (legend,) = [left for words, left in drawn[0] if len(words) == 2]
+    assert legend == pytest.approx(82, abs=1)
+
+
 async def test_a_page_fetches_nothing_a_specification_names(browser_endpoint: str) -> None:
     """A label may name an image, at any address; the browser sits on Eulen's private network,
     so every request the drawing page would make is refused before it leaves (`_open_page`)."""
@@ -1886,6 +2136,47 @@ async def test_an_exported_mermaid_diagram_is_light_on_a_transparent_ground(
     assert opaque.most_common(1)[0][0] == light.fill
     assert light.control in opaque
     assert dark.background not in opaque
+
+
+async def test_an_exported_arabic_chart_is_the_light_picture_a_client_is_shown(
+    browser_endpoint: str,
+) -> None:
+    """Its letters join and its words run from the right, as they do on screen."""
+    chart = diagrams.validate_chart(
+        {
+            "kind": "bar",
+            "title": "درجات الطلاب",
+            "categories": ["الفصل الأول", "الفصل الثاني"],
+            "series": [{"name": "مادة TCP", "values": [3.0, 5.0]}],
+        }
+    )
+    renderer = diagrams.MermaidRenderer(browser_url=browser_endpoint, timeout_seconds=30.0)
+
+    (rendered,) = await renderer.render([chart])
+
+    shown = await _pictures(browser_endpoint, chart)
+    assert rendered == diagrams.RenderedDiagram(
+        data=shown.light, media_type="image/png", width=shown.width, height=shown.height
+    )
+
+
+@pytest.mark.parametrize("place", ["title", "categories", "series"])
+def test_a_chart_is_written_from_the_right_wherever_its_arabic_is(place: str) -> None:
+    english: dict[str, object] = {
+        "kind": "bar",
+        "title": "Marks",
+        "categories": ["First"],
+        "series": [{"name": "2026", "values": [3.0]}],
+    }
+    arabic: dict[str, object] = {
+        "title": "Marks (درجات)",
+        "categories": ["الفصل الأول"],
+        "series": [{"name": "الشعبة", "values": [3.0]}],
+    }
+
+    assert not diagrams.written_from_the_right(diagrams.validate_chart(english))
+    chart = diagrams.validate_chart(english | {place: arabic[place]})
+    assert diagrams.written_from_the_right(chart)
 
 
 async def test_an_export_is_drawn_without_the_specifications_colors(
@@ -2057,10 +2348,12 @@ async def test_a_picture_too_large_to_draw_is_refused_and_remembered(
 
 
 async def test_the_same_diagram_asked_for_at_once_is_drawn_once(browser_endpoint: str) -> None:
+    """Though the first is still being counted against its limit when the others arrive."""
     renderer = diagrams.PictureRenderer(browser_url=browser_endpoint, timeout_seconds=30.0)
     admitted: list[None] = []
 
     async def admit() -> None:
+        await asyncio.sleep(0)
         admitted.append(None)
 
     spec = _mermaid("flowchart TD\n  A --> B")

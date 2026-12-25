@@ -25,7 +25,7 @@ from eulen.accounts.models import User
 from eulen.agent import context as agent_context
 from eulen.chat import jobs, work
 from eulen.chat import service as chat_service
-from eulen.chat.models import Generation, MessageRole, WorkRecordRow
+from eulen.chat.models import Generation, Message, MessageRole, WorkRecordRow
 from eulen.inference import structured
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.chat.conftest import install
@@ -234,16 +234,36 @@ async def test_the_call_is_charged_to_the_turn_that_caused_it(
 async def test_a_failed_call_leaves_the_record_as_it_was_and_is_asked_again(
     api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider, subscribe: Any
 ) -> None:
-    respond, _ = _provider(UPDATE, status_code=503)
-    runtime = install(api_app, respond)
-    thread_id, answers = await _conversation(api, identity, subscribe, QUESTIONS)
+    """The version a failed call claimed stays empty. Read as the thread's newest record, it would
+    take the objective from every turn after it, and from the next call."""
+    runtime = install(api_app, _provider(UPDATE, status_code=503)[0])
+    thread_id, answers = await _conversation(
+        api, identity, subscribe, (*QUESTIONS, "Carry on with the body.", "And the conclusion.")
+    )
+    async with runtime.database.session() as session:
+        first = await session.get(Message, answers[0])
+        assert first is not None and first.parent_message_id is not None
+        objective = work.Objective(
+            text="A literature review", quote=GOAL, message_id=first.parent_message_id
+        )
+        claimed = await work.claim(session, thread_id=thread_id, through=first)
+        assert claimed is not None
+        await work.store(session, claimed, work.Record(objective=objective))
 
-    assert await jobs.maintain_work_record(_ctx(runtime), str(answers[-1])) == "failed"
+    assert await jobs.maintain_work_record(_ctx(runtime), str(answers[3])) == "failed"
 
     async with runtime.database.session() as session:
         path = await chat_service.active_path(session, thread_id)
-        assert await work.latest_on(session, thread_id, [row.id for row in path]) is None
-        assert await work.for_turn(session, thread_id, path) is None
+        latest = await work.latest_on(session, thread_id, [row.id for row in path])
+    assert latest is not None
+    assert latest.through_message_id == answers[0]
+    assert latest.record.objective == objective
+
+    respond, sent = _provider({"next_step": "Draft the body"})
+    runtime = install(api_app, respond)
+    assert await jobs.maintain_work_record(_ctx(runtime), str(answers[4])) == "recorded"
+    [call] = _calls(sent)
+    assert "objective: A literature review" in call["messages"][0]["content"]
 
 
 async def test_the_record_reaches_the_next_turn_and_every_run_started_from_the_thread(
@@ -292,6 +312,20 @@ async def test_a_conversation_with_no_work_records_nothing_and_shows_nothing(
         owner = (await session.execute(select(User))).scalars().one()
         carried = await agent_context.conversation(session, thread_id, user=owner, limit=20)
     assert all(not (message.content or "").startswith(work.RECORD_OPEN) for message in carried)
+
+
+async def test_an_answer_deleted_before_its_job_ran_writes_no_record(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider, subscribe: Any
+) -> None:
+    """§7.4: what a student deleted is neither read nor paid for."""
+    respond, sent = _provider(UPDATE)
+    runtime = install(api_app, respond)
+    _, answers = await _conversation(api, identity, subscribe, QUESTIONS)
+    deleted = await api.delete(f"/v1/messages/{answers[-1]}", headers=bearer(TOKEN))
+    assert deleted.status_code == status.HTTP_204_NO_CONTENT
+
+    assert await jobs.maintain_work_record(_ctx(runtime), str(answers[-1])) == "not_a_candidate"
+    assert _calls(sent) == []
 
 
 async def test_an_answer_that_is_not_one_is_declined(api_app: FastAPI) -> None:

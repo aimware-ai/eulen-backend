@@ -70,7 +70,12 @@ from firecrawl.v2.types import PDFParser
 from firecrawl.v2.utils.error_handler import FirecrawlError
 
 from eulen.knowledge.external.credibility import normalise_doi
-from eulen.knowledge.external.providers import text_field
+from eulen.knowledge.external.providers import (
+    ProviderError,
+    ProviderRateLimitedError,
+    ProviderRejectedError,
+    text_field,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -190,7 +195,8 @@ class PaperSearchHit:
 
     external_ids: dict[str, str] = field(default_factory=dict)
     """`pmid` / `pmcid` / `arxiv`, whichever of Firecrawl's `ids` map named one, each
-    stripped to its bare value the same way OpenAlex's own identifiers are (§10.7)."""
+    stripped to its bare value the same way OpenAlex's own identifiers are (§10.7): a PMCID is
+    its number, without the `PMC`."""
 
     score: float = 0.0
     """Firecrawl's own relevance ranking for this hit, carried onto `ExternalCandidate.score`
@@ -307,6 +313,36 @@ class FirecrawlClient:
             await asyncio.sleep(_backoff(attempt))
         raise RuntimeError("Every Firecrawl attempt ended without an answer or an error.")
 
+    async def _ask(
+        self, call: Callable[[], Awaitable[Any]], unconfirmed: Callable[[], None]
+    ) -> Any:
+        """One call and its retries inside this client's timeout, its failures typed.
+
+        A failure of Firecrawl's own is raised as the provider error the pacing gate reads
+        (`ProviderPacer.reserve`): a refused key, a spent plan, a rate limit, a server error, no
+        answer. One about the page or the paper asked for stays the SDK's `FirecrawlError`,
+        because the next page may well be read. Its API gives those a `SCRAPE_…` code, on a `500`
+        too.
+        """
+        try:
+            return await asyncio.wait_for(self._retried(call, unconfirmed), timeout=self._timeout)
+        except (TimeoutError, httpx.HTTPError) as error:
+            raise ProviderError(NAME, type(error).__name__) from error
+        except FirecrawlError as error:
+            status = error.status_code
+            if (error.code or "").startswith("SCRAPE_"):
+                raise
+            if status in (401, 402):
+                raise ProviderRejectedError(NAME, status) from error
+            if status == 429:
+                headers = getattr(error.response, "headers", None) or {}
+                raise ProviderRateLimitedError(
+                    NAME, status=status, retry_after=headers.get("retry-after")
+                ) from error
+            if status is None or status >= 500:
+                raise ProviderError(NAME, f"HTTP {status}", status=status) from error
+            raise
+
     async def scrape(
         self,
         url: str,
@@ -326,7 +362,7 @@ class FirecrawlClient:
         document it returned is billed whatever it held — an error page, a page with no
         markup — so it comes back with its `credits` and an `html` that may be empty; the
         caller reads an empty `html` as `empty` and still charges the credits. A vendor that
-        failed raises, and the caller records `error` — §10.11 keeps those apart.
+        failed raises (`_ask`), and the caller records `error` — §10.11 keeps those apart.
 
         `unconfirmed` is called once for every attempt that may have been billed without an
         answer (`_retried`), whether the scrape then answers, raises or is cancelled, so the
@@ -339,12 +375,16 @@ class FirecrawlClient:
         # cost the length of whatever document a URL happens to point at (§18.9).
         parsers = [PDFParser(max_pages=self._pdf_max_pages)] if self._pdf_max_pages else []
         client = self._require()
-        document = await asyncio.wait_for(
-            self._retried(
+        try:
+            document = await self._ask(
                 lambda: client.scrape(url, formats=formats, parsers=parsers), unconfirmed
-            ),
-            timeout=self._timeout,
-        )
+            )
+        except FirecrawlError as error:
+            logger.info(
+                "Firecrawl could not read a page",
+                extra={"fetch_url": url, "fetch_error": error.code or f"HTTP {error.status_code}"},
+            )
+            return None
         if document is None:
             return None
         html = _string(getattr(document, "raw_html", None)) or _string(
@@ -379,10 +419,7 @@ class FirecrawlClient:
         """
         # The research index bills nothing, so an unanswered attempt costs nothing either.
         client = self._require()
-        raw = await asyncio.wait_for(
-            self._retried(lambda: client.search_papers(query, k=limit), _nothing),
-            timeout=self._timeout,
-        )
+        raw = await self._ask(lambda: client.search_papers(query, k=limit), _nothing)
         hits: list[PaperSearchHit] = []
         for item in _sequence(raw):
             paper_id = text_field(item, "paperId", "paper_id", "id")
@@ -415,10 +452,7 @@ class FirecrawlClient:
         """
         # `k`, for the reason `search_papers` above gives: `limit` raised `TypeError`.
         client = self._require()
-        raw = await asyncio.wait_for(
-            self._retried(lambda: client.read_paper(paper_id, question, k=limit), _nothing),
-            timeout=self._timeout,
-        )
+        raw = await self._ask(lambda: client.read_paper(paper_id, question, k=limit), _nothing)
         paper_object = _object_field(raw, "paper")
         metadata = (
             PaperMetadata(
@@ -529,7 +563,7 @@ def _year_field(item: object, *names: str) -> int | None:
     grain `CredibilitySignals.year` and §10.7's recency adjustment read. `None` for
     anything shorter or non-numeric, rather than a guess."""
     date = text_field(item, *names)
-    if len(date) >= 4 and date[:4].isdigit():
+    if len(date) >= 4 and date[:4].isdecimal():
         return int(date[:4])
     return None
 
@@ -568,6 +602,8 @@ def _identity(item: object) -> tuple[str, dict[str, str]]:
             doi = value
         elif scheme and value:
             external[scheme] = value
+    if "pmcid" in external:
+        external["pmcid"] = external["pmcid"].removeprefix("PMC")
     return normalise_doi(doi) or "", external
 
 

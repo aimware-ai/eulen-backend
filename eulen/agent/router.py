@@ -28,7 +28,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import catalogue, content_language, errors
 from eulen.accounts import pictures as account_pictures
-from eulen.accounts.dependencies import ConsumingPrincipalDep, Principal, PrincipalDep
+from eulen.accounts.dependencies import (
+    ConsumingPrincipalDep,
+    IdempotencyKey,
+    Principal,
+    PrincipalDep,
+)
 from eulen.accounts.entitlements import entitlements_for
 from eulen.accounts.models import PresenceMode, ProfilePicture, User
 from eulen.accounts.pricing.vendors import Vendor
@@ -151,7 +156,7 @@ async def start_deep_research(
     principal: ConsumingPrincipalDep,
     thread_id: uuid.UUID,
     body: DeepResearchRequest,
-    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    idempotency_key: IdempotencyKey = None,
 ) -> DeepResearchResponse:
     """§32.21: every tenant filter is application code, and this is the one for a
     thread — `chat_service.postable`, the same participant check `chat/router.py` sends a
@@ -454,7 +459,7 @@ async def start_council(
     principal: ConsumingPrincipalDep,
     thread_id: uuid.UUID,
     body: CouncilRequest,
-    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    idempotency_key: IdempotencyKey = None,
 ) -> CouncilResponse:
     """Council as a mode of Chat (founder, 2026-12-15): the student asks in a thread, the
     deliberation runs in the background, and its answer is delivered into that thread.
@@ -697,7 +702,7 @@ async def create_task(
     request: Request,
     principal: ConsumingPrincipalDep,
     body: TaskRequest,
-    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    idempotency_key: IdempotencyKey = None,
 ) -> TaskResponse:
     """The thread a task hands off from must be the caller's own (§32.21) — the same lookup
     Deep Research's own start route uses — and a task given none opens one of its own
@@ -1455,17 +1460,21 @@ async def list_group_threads(
     principal: PrincipalDep,
     group_id: uuid.UUID,
     limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = THREAD_PAGE_SIZE,
-    cursor: datetime | None = None,
+    cursor: pagination.CursorParameter = None,
 ) -> GroupThreadPage:
     """The threads shared through this group, newest first, cursor-paginated (§26.3)."""
+    after = pagination.parse(cursor)
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
         group = await _group_of(session, group_id, principal)
         _participating(principal)
-        threads = await chat_service.shared_threads(session, group.id, limit=limit, before=cursor)
+        threads = await chat_service.shared_threads(session, group.id, limit=limit + 1, after=after)
+        page = pagination.paged(
+            threads, limit, lambda thread: pagination.Cursor(at=thread.created_at, id=thread.id)
+        )
         return GroupThreadPage(
-            threads=tuple(ThreadResponse.of(thread) for thread in threads),
-            next_cursor=threads[-1].created_at if len(threads) == limit else None,
+            threads=tuple(ThreadResponse.of(thread) for thread in page.items),
+            next_cursor=page.next.encode() if page.next is not None else None,
         )
 
 
@@ -1553,17 +1562,23 @@ async def list_group_card_sets(
     principal: PrincipalDep,
     group_id: uuid.UUID,
     limit: Annotated[int, Query(ge=1, le=MAX_PAGE_SIZE)] = THREAD_PAGE_SIZE,
-    cursor: datetime | None = None,
+    cursor: pagination.CursorParameter = None,
 ) -> GroupCardSetPage:
     """The card sets shared with this group, the latest first, cursor-paginated (§16.5.2)."""
+    after = pagination.parse(cursor)
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
         group = await _group_of(session, group_id, principal)
         _participating(principal)
-        shared = await study_groups.shared_card_sets(session, group.id, limit=limit, before=cursor)
+        shared = await study_groups.shared_card_sets(
+            session, group.id, limit=limit + 1, after=after
+        )
+        page = pagination.paged(
+            shared, limit, lambda row: pagination.Cursor(at=row.created_at, id=row.card_set_id)
+        )
         return GroupCardSetPage(
-            card_sets=await _group_card_sets(session, _card_sets(runtime), shared),
-            next_cursor=shared[-1].created_at if len(shared) == limit else None,
+            card_sets=await _group_card_sets(session, _card_sets(runtime), page.items),
+            next_cursor=page.next.encode() if page.next is not None else None,
         )
 
 
@@ -1637,7 +1652,7 @@ async def copy_group_card_set(
     principal: ConsumingPrincipalDep,
     group_id: uuid.UUID,
     card_set_id: uuid.UUID,
-    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    idempotency_key: IdempotencyKey = None,
 ) -> CopiedCardSetResponse:
     """Take a copy of a shared set to study (§16.5.2): any member may, a `reader` included, since it
     adds nothing to the group. The copy is the caller's own from then on, with its own schedule, and
@@ -1893,11 +1908,11 @@ async def presence_stream(
 
     async def frames() -> AsyncGenerator[str]:
         nonlocal mode, participating
-        # Joined inside the body, so the presence a session takes and the `leave` that ends it are
-        # in one `try`: a response that never starts streaming never takes a lease.
-        await service.join(viewer, connection, mode)
-        renewed = checked = time.monotonic()
         try:
+            # Joined inside the body, and inside the `try` whose end is the `leave`: a response that
+            # never starts streaming takes no lease, and one cut off while joining gives its up.
+            await service.join(viewer, connection, mode)
+            renewed = checked = time.monotonic()
             # A plan that changed since this viewer's streams last looked decides what they may
             # see differently: such a stream starts from a snapshot, never from a resume.
             changed = await service.note_participating(viewer, participating)

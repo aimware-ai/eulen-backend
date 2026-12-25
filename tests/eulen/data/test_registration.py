@@ -19,15 +19,10 @@ import pytest
 
 from config import Environment, load_settings
 from config.base import AppSettings
-from eulen.data import (
-    OBJECT_STORAGE,
-    POSTGRES,
-    REDIS,
-    Database,
-    ObjectStorage,
-    RedisConnection,
-    register_dependencies,
-)
+from eulen.data import OBJECT_STORAGE, POSTGRES, REDIS, register_dependencies
+from eulen.data.engine import Database
+from eulen.data.objects import ObjectStorage
+from eulen.data.redis import RedisConnection
 from eulen.observability.health import DependencyRegistry, DependencyState
 
 EXPECTED = (POSTGRES, REDIS, OBJECT_STORAGE)

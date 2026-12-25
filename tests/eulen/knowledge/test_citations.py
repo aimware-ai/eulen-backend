@@ -13,6 +13,8 @@ holds one, which is why the same fixture is also asserted to *pass* on the true 
 
 from __future__ import annotations
 
+import difflib
+import time
 import uuid
 
 import pytest
@@ -199,7 +201,29 @@ def test_a_run_verifies_when_every_source_holds_the_quote() -> None:
     assert citations.strip_bare(answer, [passage(), other]) == answer
 
 
-@pytest.mark.parametrize("marker", ["[1, ch. 3]", "[1, p. 41, 42]", "[1, § 3]"])
+@pytest.mark.parametrize(
+    "marker",
+    [
+        "[1, ch. 3]",
+        "[1, p. 41, 42]",
+        "[1, § 3]",
+        "[1, see the discussion of mitochondrial membranes in chapter 3]",
+        "[1, 2]",
+        "[1، 2]",
+        "[1; 2]",
+        "[1–3]",
+        "[1 and 2]",
+        "[1 و2]",
+        "[1 (p. 41)]",
+        "[1]–[200]",
+        "[3]–[1]",
+        "[1, p. 41414141414]",
+        "[1. p. 41]",
+        "[0]",
+        "[01]",
+        "[1a]",
+    ],
+)
 def test_a_numeric_marker_the_grammar_cannot_read_is_refused(marker: str) -> None:
     """A citation claim nothing can parse is a violation, never prose: otherwise
     `Verification.passed` is true precisely because the answer was not understood."""
@@ -212,8 +236,79 @@ def test_a_numeric_marker_the_grammar_cannot_read_is_refused(marker: str) -> Non
     assert citations.strip_all(answer) == 'The text says "is generally followed by".'
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        'The review says "[12] showed that it divides" and moves on.',
+        'It is debated ("[12] showed that it divides").',
+        'Another view—"[12] showed that it divides"—is older.',
+    ],
+)
+def test_a_quotation_that_opens_with_the_sources_own_number_is_not_a_claim(answer: str) -> None:
+    """The mark in front of that number opens the quotation; only one that closes a quotation
+    has a citation after it."""
+    assert citations.verify(answer, [passage()], chunks()).passed
+
+
+@pytest.mark.parametrize("quoted", ['" is generally followed by"', '“is generally followed by"'])
+def test_a_quotation_with_an_untidy_mark_is_still_checked(quoted: str) -> None:
+    assert citations.verify(f"It {quoted} [1].", [passage()], chunks()).passed
+    assert not citations.verify(
+        f"It {quoted.replace('followed', 'caused')} [1].", [passage()], chunks()
+    ).passed
+
+
+def test_an_inch_mark_closes_no_quotation() -> None:
+    answer = 'The 5" [1] pipe "is generally followed by" [1] a bend.'
+
+    assert citations.verify(answer, [passage()], chunks()).passed
+    assert citations.strip_bare(answer, [passage()]) == answer.replace('5" [1]', '5"')
+
+
+@pytest.mark.parametrize("marker", ["1.", "-", "* 2)"])
+def test_code_in_a_list_hides_no_citation_after_it(marker: str) -> None:
+    """Behind its list marker the opening fence was missed, the closing one was read as an
+    opening, and everything after it passed unchecked."""
+    answer = (
+        f'{marker} ```python\n   x = [1]\n\n   y = 2\n   ```\n\nIt says "an invented span" [1].'
+    )
+
+    assert not citations.verify(answer, [passage()], chunks()).passed
+    assert citations.strip_all(answer) == answer.replace('" [1]', '"')
+
+
 def test_an_editorial_bracket_after_a_quotation_is_not_a_citation_claim() -> None:
     assert citations.verify('It "matters" [sic].', [passage()], chunks()).passed
+
+
+@pytest.mark.parametrize(
+    ("answer", "body"),
+    [
+        ('It says "cells divide "every day" in two nuclei" [1].', BODY),
+        ('It says "all cells are "immortal"." [1]', BODY),
+        ('يقول النص "تنقسم "كل خلية" إلى مجموعتين" [1].', ARABIC_BODY),
+        ('It says "cells(see "mitosis")" [1].', BODY),
+    ],
+)
+def test_a_quotation_holding_a_quotation_is_checked_whole(answer: str, body: str) -> None:
+    """Read from its last pair of marks, each is a few words, or a full stop, the passage does
+    hold, and the invented words in front of them pass as quoted."""
+    verification = citations.verify(answer, [passage()], chunks(body=body))
+
+    assert not verification.passed
+    assert "[1]" not in citations.strip_all(answer)
+
+
+def test_a_true_quotation_holding_a_quotation_verifies() -> None:
+    body = 'It is the "fight or flight" response, a "stress" reaction.'
+    answer = 'The body has "the "fight or flight" response, a "stress" reaction" [1].'
+
+    verification = citations.verify(answer, [passage()], chunks(body=body))
+
+    assert verification.passed
+    cited = verification.citations[0]
+    assert body[cited.char_start : cited.char_end] == cited.quote
+    assert citations.strip_bare(answer, [passage()]) == answer
 
 
 def test_a_paraphrase_presented_as_a_quotation_is_refused() -> None:
@@ -309,8 +404,7 @@ def test_an_empty_quotation_never_verifies() -> None:
 
 
 def test_a_quotation_blank_once_compared_never_verifies() -> None:
-    """Spaces, or marks that render as nothing, compare as `""`: the same hole by another way in,
-    and the parser does extract them as citations."""
+    """Spaces, or marks that render as nothing, compare as `""`: the same hole by another way in."""
     for blank in ("   ", "\u200b\u200f"):
         assert text_tools.contains(BODY, blank) == -1
         assert not citations.verify(f'"{blank}" [1]', [passage()], chunks()).passed
@@ -326,18 +420,79 @@ def test_stripping_removes_the_marker_and_keeps_the_words() -> None:
     claim would be Eulen editing an answer rather than correcting a reference.
     """
     answer = 'It says "a fabricated span" [1] and continues.'
-    stripped = citations.strip(answer, citations.extract(answer))
 
-    assert '"a fabricated span"' in stripped
-    assert "[1]" not in stripped
+    assert citations.strip_all(answer) == 'It says "a fabricated span" and continues.'
 
 
 def test_stripping_several_citations_leaves_the_earlier_ones_intact() -> None:
-    """Applied right to left, so each removal leaves the offsets before it valid."""
     answer = 'First "one" [1], then "two" [2], then "three" [3].'
 
-    assert "[" not in citations.strip_all(answer)
-    assert '"one"' in citations.strip_all(answer)
+    assert citations.strip_all(answer) == 'First "one", then "two", then "three".'
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        # Mathematics and statistics.
+        "Let f be continuous on [0, 1]. Then f attains its maximum on [0, 1].",
+        'The "unit interval" [0, 1] is closed, and so is [1, 3].',
+        "الفترة [0، 1] مغلقة، وكذلك [2، 5].",
+        "A hazard ratio of 0.72 [0.61, 0.85], or 2.3 (95% CI [1.4, 3.2], p < .05).",
+        "| A | 2.1 [1.4, 3.2] |",
+        "كانت النسبة 0.72 [95% CI 0.61–0.85].",
+        "Sort the list [3, 1, 2] to get [1, 2, 3].",
+        r"Take \(x[1] + x[2]\), then $$\int_{[0, 1]} f\,dx$$ and \[ a \\[4pt] [1] \].",
+        # Years, counts and labels.
+        'The Act of [2019] followed Paris [1889]; "To be, or not to be" [3:1] is a scene.',
+        '"Explain osmosis" [2 marks]',
+        "«عرّف الخاصية الأسموزية» [4 درجات].",
+        "[18F]FDG, [4Fe-4S] clusters and [6]-gingerol.",
+        "Read [2](https://example.org/a) for more.",
+        "Swap a[1] with b[2] and A[1, 2] in the array.",
+        # Code, closed or cut short.
+        "Take `items[2]`, then data[0], f(x)[3] and items[2].",
+        'Print `f"{a}" [1]` here.',
+        "> ~~~\n> x = [1]\n> ~~~\nThen rest.",
+        '1. Run:\n    ```python\n    print("Python"[1], "a" [2])\n\n    return [1]',
+    ],
+)
+def test_a_bracket_that_names_no_passage_is_the_answers_own(answer: str) -> None:
+    """An interval, a measurement or a line of code is not checked, and is never taken out."""
+    assert citations.extract(answer) == ()
+    assert citations.verify(answer, [passage()], chunks()).passed
+    assert citations.strip_bare(answer, [passage()]) == answer
+    assert citations.strip_all(answer) == answer
+
+
+def test_code_and_formulas_beside_a_citation_are_left_alone() -> None:
+    code = (
+        '```python\nprint("Python"[0], "Python"[1:2])\nx = f"{a}" [1]\n'
+        're.sub("a", "[0-9]+", s)\nre.split("b", "[1, 2]")\n```'
+    )
+    answer = f'Mitosis "is generally followed by" [1] cytokinesis [2], on [0, 1]:\n\n{code}'
+
+    verification = citations.verify(answer, [passage()], chunks())
+
+    assert verification.passed
+    assert len(verification.citations) == 1
+    assert citations.strip_bare(answer, [passage()]) == answer.replace(" [2]", "")
+    assert citations.strip_all(answer) == answer.replace(" [2]", "").replace(" [1] c", " c")
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ["\\(", "\\[", "$$ ", '"a ', "“", "«a", "`a ``", "[1, p. 1", '"a" [1, ', '"a" [1]–[64] '],
+)
+def test_a_long_answer_of_unfinished_marks_is_read_in_one_pass(unit: str) -> None:
+    """A model repeats what it is asked to, and an answer is read on the event loop: a walk that
+    starts over at every mark held it for minutes."""
+    answer = unit * (60_000 // len(unit))
+    started = time.thread_time()
+
+    citations.verify(answer, [passage()], chunks())
+    citations.strip_bare(answer, [passage()])
+
+    assert time.thread_time() - started < 10
 
 
 class TestBareMarkers:
@@ -357,9 +512,80 @@ class TestBareMarkers:
             citations.strip_bare(answer) == 'It "divides the nucleus" [1], and the cell then rests.'
         )
 
-    def test_a_page_marker_goes_in_either_language(self) -> None:
-        assert citations.strip_bare("Mitosis [2, p. 14] ends.") == "Mitosis ends."
-        assert citations.strip_bare("الانقسام [1، ص 3] ينتهي.") == "الانقسام ينتهي."
+    @pytest.mark.parametrize(
+        ("answer", "released"),
+        [
+            # A page or another locator.
+            ("Mitosis [2, p. 14] ends.", "Mitosis ends."),
+            ("الانقسام [1، ص 3] ينتهي.", "الانقسام ينتهي."),
+            ("Mitosis [1, ch. 3] ends [2, § 4].", "Mitosis ends."),
+            (
+                "Cells rest [1, see the discussion of membranes in the third chapter].",
+                "Cells rest.",
+            ),
+            # Several side by side, and what joins them.
+            ("The cell divides [2][3].", "The cell divides."),
+            ("Cells rest [1], [3]. They divide [1]–[3].", "Cells rest. They divide."),
+            ("Cells rest [1] and [2, p. 4], and divide.", "Cells rest, and divide."),
+            ("المقطعان [1] و[2] عن الخلية [3]، و[4].", "المقطعان عن الخلية."),
+            ("Both agree (see [6][7]).", "Both agree (see)."),
+            ("Two abstracts ([2] and [3]) agree ([4]).", "Two abstracts agree."),
+            ("يتفق المقطعان ([1] و[2]) على ذلك.", "يتفق المقطعان على ذلك."),
+            ('It "divides the nucleus" [1][3], [4].', 'It "divides the nucleus" [1].'),
+            # Written without the space, which only an answer with code uses for an index.
+            (
+                "Many samples[4] of 1987[2], in mice (n = 9)[3].",
+                "Many samples of 1987, in mice (n = 9).",
+            ),
+            ("تنقسم الخلية[2] ثم تستريح[٣].", "تنقسم الخلية ثم تستريح."),
+            ("تطبع `x[1]` العنصر الثاني[2].", "تطبع `x[1]` العنصر الثاني."),
+            (r"In kidney cells[2], \(x > 1\).", r"In kidney cells, \(x > 1\)."),
+            (
+                "Kidney cells[2] divide.\n\n```mermaid\nflowchart TD\n    A[1] --> B[2]\n```",
+                "Kidney cells divide.\n\n```mermaid\nflowchart TD\n    A[1] --> B[2]\n```",
+            ),
+        ],
+    )
+    def test_every_form_of_a_number_goes_and_the_words_stay(
+        self, answer: str, released: str
+    ) -> None:
+        assert citations.strip_bare(answer) == released
+
+    @pytest.mark.parametrize(
+        ("answer", "released"),
+        [
+            ("Cells divide [1, 2]. They rest [2–4].", "Cells divide. They rest."),
+            ("Cells divide [1,3], then rest [2][3; 4].", "Cells divide, then rest."),
+            ("Both agree ([1 and 2]).", "Both agree."),
+            ("تنقسم الخلية [1، 3، 4]. ثم تستريح [2 و3].", "تنقسم الخلية. ثم تستريح."),
+        ],
+    )
+    def test_several_numbers_in_one_bracket_go_where_each_is_a_passage(
+        self, answer: str, released: str
+    ) -> None:
+        assert citations.strip_bare(answer, [passage()] * 4) == released
+        assert citations.strip_all(answer, [passage()] * 4) == released
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            "f is continuous on [1, 3], with range [2, 4].",
+            "Take x ∈ [1, 3] and I = [2, 4].",
+            "The 95% CI [1, 4] is wide.",
+            "الدالة متصلة على [1، 3] وعلى الفترة [2، 4].",
+            "Sort the list [3, 1, 2].",
+            "The interval holds [2, 5] and [1.4, 3.2].",
+        ],
+    )
+    def test_an_interval_or_a_list_stays(self, answer: str) -> None:
+        assert citations.strip_bare(answer, [passage()] * 4) == answer
+        assert citations.strip_all(answer, [passage()] * 4) == answer
+
+    def test_a_number_inside_a_cited_quotation_is_the_sources_own(self) -> None:
+        for marker in ("[1]", "[1]–[2]"):
+            answer = f'Both state "Metformin lowers glucose [12] in most patients" {marker}.'
+
+            assert citations.strip_bare(answer) == answer
 
     def test_an_index_in_code_or_after_a_word_is_not_a_marker(self) -> None:
         answer = "Use `items[2]` here, then data[0]:\n```\nreturn [1]\n```\nand f(x)[3]."
@@ -368,6 +594,21 @@ class TestBareMarkers:
 
     def test_a_line_break_before_a_marker_is_kept(self) -> None:
         assert citations.strip_bare("A claim.\n[1] Next line.") == "A claim.\n Next line."
+
+    def test_a_number_written_as_a_link_goes_with_its_address(self) -> None:
+        said = "It grew [[2]](https://example.org/a_(b)), as [the study [3]](https://e.org) says."
+        assert citations.strip_bare(said) == "It grew, as [the study](https://e.org) says."
+
+        quoted = 'It says "a fabricated span" [1](https://example.org/a), then stops.'
+        assert citations.strip_all(quoted) == 'It says "a fabricated span", then stops.'
+        assert "(Smith)" in citations.strip_all('"A fabricated span" [1](Smith), then stops.')
+
+    def test_a_marker_that_never_ends_is_read_at_once(self) -> None:
+        answer = 'It says "a quote" [1' + " " * 20_000
+        started = time.thread_time()
+
+        assert citations.strip_all(answer) == answer
+        assert time.thread_time() - started < 1
 
     def test_strip_all_removes_bare_markers_too(self) -> None:
         """Its contract is every marker; a bare one surviving it would be a number the
@@ -450,7 +691,7 @@ class TestReferenceLabels:
         )
 
     def test_without_the_material_no_label_survives(self) -> None:
-        """`strip_all` passes none, so an answer released uncited carries no number at all."""
+        """An answer released uncited (`strip_all`) is given none, and carries no number at all."""
         answer = f"{self.QUOTED}\n[1] Introduction to Cell Biology."
 
         assert citations.strip_bare(answer) == f"{self.QUOTED}\n Introduction to Cell Biology."
@@ -555,6 +796,23 @@ def test_with_no_violation_the_correction_is_the_instruction_alone() -> None:
     assert citations.corrective([]) == citations.CORRECTIVE_INSTRUCTION
 
 
+def test_a_failure_the_answer_repeats_is_told_once() -> None:
+    first = citations.Citation("a finding", 9, None, (0, 14), verdict=Verdict.UNKNOWN_PASSAGE)
+    again = citations.Citation("a finding", 9, None, (20, 34), verdict=Verdict.UNKNOWN_PASSAGE)
+    other = citations.Citation("a finding", 8, None, (40, 54), verdict=Verdict.UNKNOWN_PASSAGE)
+
+    told = citations.corrective([first, again, other]).removeprefix(
+        citations.CORRECTIVE_INSTRUCTION
+    )
+
+    assert told.split("\n") == [
+        "",
+        "",
+        '- "a finding" [9]: there is no passage 9.',
+        '- "a finding" [8]: there is no passage 8.',
+    ]
+
+
 def test_a_near_miss_is_shown_the_words_the_passage_holds() -> None:
     """A name with a letter changed was repeated on the retry until the answer was released
     uncited (2026-10-22). Shown the passage's own words, the model can copy them."""
@@ -591,6 +849,68 @@ def test_words_the_passage_does_not_hold_get_no_suggestion() -> None:
     # Told only that the words were missing, the model repeated a sentence it remembered from
     # the paper; the line now says how to make the claim honestly instead.
     assert "state it without quotation marks and without a citation, or leave it out" in line
+
+
+def test_a_long_passage_costs_a_failed_quotation_a_bounded_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every place of a passage was scored, on the event loop: seconds for one quotation where
+    much of the passage reads like it (2026-12-25)."""
+    scored = 0
+
+    class Counted(difflib.SequenceMatcher[str]):
+        def ratio(self) -> float:
+            nonlocal scored
+            scored += 1
+            return super().ratio()
+
+    monkeypatch.setattr(difflib, "SequenceMatcher", Counted)
+    held = " ".join(["the cell turns sugar into energy inside the cytoplasm"] * 60)
+
+    near = citations.closest(held, "the cell turns energy into sugar inside the cytoplasm")
+
+    assert near == "the cell turns sugar into energy inside the cytoplasm"
+    assert 0 < scored <= citations.CLOSEST_STARTS * 5
+
+
+@pytest.mark.parametrize("before", [0, 1, 400])
+@pytest.mark.parametrize(
+    ("words", "quote"),
+    [
+        ("the enzyme lowers the activation energy", "this enzyme lowers the activation energy"),
+        ("if it is so we go on to it", "if it is so I go on to it"),
+    ],
+)
+def test_a_near_miss_is_found_wherever_it_stands(words: str, quote: str, before: int) -> None:
+    held = " ".join(["filler"] * before + [words])
+
+    assert citations.closest(held, quote) == words
+
+
+def test_a_passage_printed_with_its_vowels_is_found_by_words_without_them() -> None:
+    held = " ".join(["إلى المدرسة على الطريق"] * 20 + ["الْعِلْمُ نُورٌ يَهْدِي صَاحِبَهُ"])
+
+    assert citations.closest(held, "العلم نور يهدي صاحبه") == text_tools.comparable(
+        "الْعِلْمُ نُورٌ يَهْدِي صَاحِبَهُ"
+    )
+
+
+def test_a_long_quotation_is_compared_by_the_part_the_model_is_shown() -> None:
+    held = "The enzyme lowers the activation energy of the reaction. " * 6
+    quote = held.replace("lowers", "raises") + "None of this is in the passage at all. " * 20
+    failed = _failed(quote, 1, citations.Verdict.QUOTE_NOT_FOUND)
+    shown = Passage(
+        chunk_id=CHUNK_ID,
+        document_id=uuid.uuid4(),
+        document_title="t",
+        text=held,
+        disclosure="course material",
+        score=1.0,
+    )
+
+    line = citations.corrective([failed], [shown]).splitlines()[-1]
+
+    assert 'the closest words it holds are "The enzyme lowers the activation energy' in line
 
 
 def test_emphasis_written_into_a_quotation_is_shown_without_it() -> None:
@@ -690,7 +1010,6 @@ def test_markers_are_the_brackets_extract_reads_grouped_by_span() -> None:
         [1],
     ]
     assert [c for marker in found for c in marker.citations] == list(citations.extract(answer))
-    assert not any(marker.in_code for marker in found)
 
 
 def test_a_quotation_holding_a_bracket_keeps_its_marker_at_the_end() -> None:
@@ -701,16 +1020,12 @@ def test_a_quotation_holding_a_bracket_keeps_its_marker_at_the_end() -> None:
     assert answer[marker.start : marker.end] == "[1, p. 3]"
 
 
-def test_a_marker_inside_code_is_flagged() -> None:
+def test_a_marker_inside_code_is_not_a_citation() -> None:
     answer = 'Code `"x" [1]`, then\n```\n"y" [2]\n```\nand prose "z" [3].'
 
-    found = citations.markers(answer)
+    (marker,) = citations.markers(answer)
 
-    assert [(answer[m.start : m.end], m.in_code) for m in found] == [
-        ("[1]", True),
-        ("[2]", True),
-        ("[3]", False),
-    ]
+    assert answer[marker.start : marker.end] == "[3]"
 
 
 def test_an_answer_with_no_quoted_marker_has_none() -> None:

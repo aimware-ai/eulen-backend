@@ -17,15 +17,18 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from sqlalchemy import QueuePool
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import User
 from eulen.data.engine import Database
 from eulen.knowledge import corpus, library
-from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
+from eulen.knowledge.models import CapabilityState, CorpusChunk, DocumentKind, NotCheckedReason
+from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import NoReranker
 from eulen.knowledge.scope import Scope, ScopeKind, unavailable_scope_ids
 from eulen.knowledge.sources import PREPRINT_NOTE, SourceRequest
+from eulen.workspace.library import remove_item
 from eulen.workspace.models import LibraryItem, LibraryItemKind
 from tests.eulen.knowledge.test_corpus import unit_vector
 
@@ -42,11 +45,12 @@ def _rung(
     embedding_model: str | None = None,
     floor: float = 0.0,
     candidate_limit: int = 50,
+    reranker: Any = None,
 ) -> Any:
     factory = library.personal_material if owned else library.book_library
     return factory(
         database=database,
-        reranker=NoReranker(),
+        reranker=reranker or NoReranker(),
         embedding_model=embedding_model,
         english_configuration="english",
         arabic_configuration="arabic",
@@ -141,6 +145,26 @@ async def test_a_timeout_is_error_and_never_empty(database: Database) -> None:
     outcome = await _rung(database).search(_request(deadline_seconds=0.000001))
 
     assert outcome.state is CapabilityState.ERROR
+
+
+async def test_no_connection_is_held_while_the_reranker_answers(database: Database) -> None:
+    """It is another service, with seconds to answer in. A rung that kept its connection for
+    them would leave every other request waiting for one."""
+    async with database.session() as session:
+        await _write(session, PASSAGE)
+    held: list[int] = []
+
+    class Watching(NoReranker):
+        async def rerank(self, query: str, passages: Any, **_: Any) -> tuple[Passage, ...]:
+            pool = database.engine.pool
+            assert isinstance(pool, QueuePool)
+            held.append(pool.checkedout())
+            return tuple(passages)
+
+    outcome = await _rung(database, reranker=Watching()).search(_request())
+
+    assert outcome.state is CapabilityState.OK
+    assert held == [0]
 
 
 async def test_a_failing_query_is_error_and_does_not_raise(database_settings: Any) -> None:
@@ -308,18 +332,41 @@ async def test_a_turn_carrying_a_pasted_document_still_searches_its_question(
 
 def test_a_question_is_never_cut_and_a_document_is_cut_at_a_word() -> None:
     question = "how does mitosis separate chromosomes " * 10
-    assert library._lexical_query(_request(query=question, hint=None)) == question
+    assert library._question(_request(query=question, hint=None)) == question
 
     long = "word " * 5_000
-    bounded = library._lexical_query(_request(query=long, hint="mitosis"))
+    bounded = library._question(_request(query=long, hint="mitosis"))
     assert len(bounded) <= library.LEXICAL_QUERY_CHARACTERS + len(" mitosis")
     assert bounded.endswith(" mitosis")
     assert all(token == "word" for token in bounded.removesuffix(" mitosis").split())
 
 
-def test_the_course_a_question_is_about_is_added_to_it() -> None:
-    asked = library._lexical_query(_request(query="past papers", hint="exams", about="CS 101"))
-    assert asked == "past papers exams CS 101"
+async def test_the_course_a_question_is_about_is_searched_for_beside_it(
+    database: Database,
+) -> None:
+    async with database.session() as session:
+        chunk_id = await _write(session, "The outline of Cell Biology, week by week.")
+
+    outcome = await _rung(database).search(
+        _request(query="what comes next", about="Cell Biology BIO 101")
+    )
+
+    assert [passage.chunk_id for passage in outcome.passages] == [chunk_id]
+
+
+async def test_a_passage_is_judged_on_the_question_and_not_on_the_courses_names(
+    database: Database,
+) -> None:
+    """A passage that carries every word of the question and never names the course still clears
+    the floor."""
+    async with database.session() as session:
+        chunk_id = await _write(session, PASSAGE)
+
+    outcome = await _rung(database, floor=0.42).search(
+        _request(about="Principles of Human Physiology مبادئ علم وظائف الأعضاء BIO 101")
+    )
+
+    assert [passage.chunk_id for passage in outcome.passages] == [chunk_id]
 
 
 async def test_the_vector_arm_joins_the_lexical_one_when_an_embedding_exists(
@@ -652,6 +699,37 @@ async def test_a_bookmarks_document_id_still_scopes_the_turn(database: Database)
     assert [passage.chunk_id for passage in outcome.passages] == [chunk]
 
 
+@pytest.mark.parametrize("kind", [ScopeKind.ATTACHMENT, ScopeKind.LIBRARY_ITEM])
+async def test_a_file_the_student_named_answers_however_little_it_matches(
+    database: Database, kind: ScopeKind
+) -> None:
+    """The floor decides when to look elsewhere, and a turn about one file looks nowhere else. An
+    Arabic question shares no word with an English file, and its passage is still the nearest one
+    there is. Unnamed, the same passage stays under the floor."""
+    async with database.session() as session:
+        student = await _student(session, "named")
+        document, chunk = await _document(session, kind=DocumentKind.USER_UPLOAD, owner=student)
+        await corpus.add_embedding(
+            session,
+            await session.get_one(CorpusChunk, chunk),
+            model=EMBED_MODEL,
+            embedding=unit_vector(angle=0.9),
+        )
+    rung = _rung(database, owned=True, embedding_model=EMBED_MODEL, floor=0.42)
+    asked: dict[str, Any] = {
+        "query": "كيف تنقسم الخلية؟",
+        "language": "ar",
+        "embedding": tuple(unit_vector(angle=0.0)),
+        "user_id": student,
+    }
+
+    unnamed = await rung.search(_request(**asked))
+    named = await rung.search(_request(**asked, scope=Scope(kind=kind, ids=(document,))))
+
+    assert unnamed.state is CapabilityState.EMPTY
+    assert [passage.chunk_id for passage in named.passages] == [chunk]
+
+
 async def test_an_imported_reference_is_read_when_the_turn_names_it(database: Database) -> None:
     async with database.session() as session:
         student = await _student(session, "importer")
@@ -858,8 +936,9 @@ async def test_a_scope_naming_only_what_the_student_can_read_is_available(
 async def test_every_unreadable_item_is_unavailable_whatever_the_reason(
     database: Database,
 ) -> None:
-    """Nonexistent, another student's (an upload or a bookmark), and a bookmark whose book is not
-    cleared are all just unavailable — the result cannot tell them apart."""
+    """Nonexistent, another student's (an upload or a bookmark), one the student removed (either),
+    and a bookmark whose book is not cleared are all just unavailable — the result cannot tell
+    them apart."""
     async with database.session() as session:
         student = await _new_student(session)
         stranger = await _new_student(session)
@@ -873,7 +952,15 @@ async def test_every_unreadable_item_is_unavailable_whatever_the_reason(
         own_uncleared = await _library_item(
             session, student, kind=LibraryItemKind.BOOKMARK, bookmarked=uncleared
         )
-        wanted = (theirs, their_bookmark, own_uncleared, uuid.uuid4())
+        removed = await _new_document(session, owner=student, kind=DocumentKind.USER_UPLOAD)
+        await _library_item(session, student, kind=LibraryItemKind.UPLOAD, item_id=removed)
+        book = await _new_document(session, owner=None, kind=DocumentKind.BOOK)
+        removed_bookmark = await _library_item(
+            session, student, kind=LibraryItemKind.BOOKMARK, bookmarked=book
+        )
+        for item in (removed, removed_bookmark):
+            await remove_item(session, student, item)
+        wanted = (theirs, their_bookmark, own_uncleared, removed, removed_bookmark, uuid.uuid4())
 
         unavailable = await unavailable_scope_ids(
             session, Scope(kind=ScopeKind.LIBRARY_ITEM, ids=wanted), user_id=student

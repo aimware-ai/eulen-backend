@@ -46,7 +46,6 @@ from typing import Any, Final
 
 import httpx2
 from arq import ArqRedis
-from arq.connections import RedisSettings, create_pool
 from arq.constants import in_progress_key_prefix
 from arq.typing import WorkerSettingsBase
 from arq.worker import Function, Retry, Worker, create_worker, func
@@ -105,16 +104,14 @@ from eulen.chat.streaming import GenerationStream, NotificationStream, ThreadAct
 from eulen.data import register_dependencies
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
-from eulen.data.redis import (
-    BROKER_UNAVAILABLE,
-    RedisConnection,
-    RedisNotConfiguredError,
-)
+from eulen.data.redis import BROKER_UNAVAILABLE, RedisConnection, queue_client
 from eulen.inference.runtime import build_inference_runtime, register_inference_dependency
 from eulen.knowledge.corpus import build_embedder
 from eulen.knowledge.external.jobs import (
     CONTEXT_KNOWLEDGE,
+    RETRACTION_JOB_TIMEOUT_SECONDS,
     RetractionSweep,
+    refresh_retractions,
 )
 from eulen.knowledge.external.reader import MarkupReader
 from eulen.knowledge.ingestion.jobs import (
@@ -209,18 +206,23 @@ CLAIM_TTL: Final = timedelta(seconds=60)
 ARQ marks a job it has picked up with an in-progress key, and another worker takes the job
 over once that key lapses. ARQ sizes the key to the longest timeout a worker registers, so
 one long-running job would make every job on that worker wait that long to be recovered
-after a crash. Each job instead renews its own claim (`claimed`): a live job keeps it for
-as long as it runs, and a dead worker's jobs are taken over within this."""
+after a crash. `serve` makes it this instead, and each job renews its own (`claimed`): a
+live job keeps its claim for as long as it runs, and a dead worker's jobs are taken over
+within this."""
 
 CLAIM_RENEW_INTERVAL: Final = timedelta(seconds=15)
 """How often a running job renews its claim: four times inside one `CLAIM_TTL`."""
 
 
 @asynccontextmanager
-async def claimed(ctx: dict[str, Any]) -> AsyncIterator[None]:
+async def claimed(ctx: dict[str, Any], *, stops: bool = True) -> AsyncIterator[None]:
     """Hold this job's ARQ claim, renewed every `CLAIM_RENEW_INTERVAL`, for the block.
 
-    The first renewal happens at once, which is what shortens ARQ's own key to `CLAIM_TTL`.
+    ARQ starts any queued job that has no claim, here or on another replica, and a job running
+    twice at once does its work, and charges for it, twice. So one whose claim Redis will not
+    renew is stopped before it lapses and runs again, as after a deploy. One that a second
+    start cannot harm (`OUTLIVES_ITS_CLAIM`) goes on instead: `stops` is false.
+
     A context without ARQ's pool or job id — a job body called directly — holds no claim.
     """
     pool = ctx.get("redis")
@@ -230,42 +232,58 @@ async def claimed(ctx: dict[str, Any]) -> AsyncIterator[None]:
         return
     key = in_progress_key_prefix + job_id
     milliseconds = int(CLAIM_TTL.total_seconds() * 1000)
+    clock = asyncio.get_running_loop().time
+    safe_for = (CLAIM_TTL - CLAIM_RENEW_INTERVAL).total_seconds()
+    claim = asyncio.timeout(None)
 
     async def renew() -> None:
-        try:
-            await pool.pexpire(key, milliseconds)
-        except BROKER_UNAVAILABLE:
-            logger.warning("Job claim renewal failed; retrying", exc_info=True)
-
-    async def keep() -> None:
+        safe_until = clock() + safe_for
         while True:
             await asyncio.sleep(CLAIM_RENEW_INTERVAL.total_seconds())
-            await renew()
+            asked = clock()
+            try:
+                await pool.psetex(key, milliseconds, b"1")
+            except BROKER_UNAVAILABLE:
+                logger.warning("Job claim renewal failed; retrying", exc_info=True)
+                if stops:
+                    claim.reschedule(safe_until)
+            else:
+                claim.reschedule(None)
+                safe_until = asked + safe_for
 
-    # Before the job starts, so ARQ's own long-lived key never outlasts a crash.
-    await renew()
-    renewing = asyncio.create_task(keep())
     try:
-        yield
-    finally:
-        renewing.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await renewing
+        async with claim:
+            renewing = asyncio.create_task(renew())
+            try:
+                yield
+            finally:
+                renewing.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await renewing
+    except TimeoutError:
+        if claim.expired():
+            raise Retry from None
+        raise
 
 
 JOB_TIMEOUTS: Final[dict[Callable[..., Awaitable[Any]], int]] = {
     ingest_attachment: INGESTION_JOB_TIMEOUT_SECONDS,
     ingest_library_item: INGESTION_JOB_TIMEOUT_SECONDS,
+    refresh_retractions: RETRACTION_JOB_TIMEOUT_SECONDS,
 }
 """The jobs whose time limit is not `JOB_TIMEOUT_SECONDS`, and what it is.
 
 The worker-wide ceiling is sized for the post-turn class; an upload that is a scanned book
 chapter read a page at a time by a hosted service legitimately takes longer, and a job killed
-mid-document is a student's credits held and their file `processing` until a sweep ends it."""
+mid-document is a student's credits held and their file `processing` until a sweep ends it. The
+retraction sweep reads a feed of tens of thousands of notices."""
 
 
 def retrying(
-    job: Callable[..., Awaitable[Any]], *, timeout: timedelta | float | None = None
+    job: Callable[..., Awaitable[Any]],
+    *,
+    timeout: timedelta | float | None = None,
+    stops: bool = True,
 ) -> Function:
     """`job`, registered so that a failure is retried with backoff until its last attempt.
 
@@ -288,7 +306,7 @@ def retrying(
 
     async def run(ctx: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
         try:
-            async with claimed(ctx):
+            async with claimed(ctx, stops=stops):
                 return await job(ctx, *args, **kwargs)
         except Retry:
             raise
@@ -360,7 +378,9 @@ def worker_functions(queue: JobQueue, jobs: Sequence[Job], settings: AppSettings
             dispatched(job) if queue is JobQueue.SCHEDULED and job not in READS_DUE_WORK_ID else job
         )
         timeout = ceiling if job in WAITS_FOR_ADMISSION else JOB_TIMEOUTS.get(job)
-        registered.append(retrying(callable_job, timeout=timeout))
+        registered.append(
+            retrying(callable_job, timeout=timeout, stops=job not in OUTLIVES_ITS_CLAIM)
+        )
     return registered
 
 
@@ -493,18 +513,6 @@ def worker_queue(ctx: dict[str, Any]) -> ArqRedis | None:
     return None
 
 
-def redis_settings(settings: AppSettings) -> RedisSettings:
-    """ARQ's connection settings, from the same `REDIS_URL` everything else uses.
-
-    ARQ builds its own connection pool rather than sharing `RedisConnection`'s, because
-    it needs raw bytes for its pickled payloads while Eulen's own client decodes to text
-    (§4.4). One URL, two pools, and no second variable.
-    """
-    if settings.redis_url is None:
-        raise RedisNotConfiguredError
-    return RedisSettings.from_dsn(settings.redis_url)
-
-
 QUEUE_FUNCTIONS: Final[dict[JobQueue, tuple[Any, ...]]] = queue_functions(MANIFESTS)
 """Which jobs each queue serves, as every block's manifest declares them (`QueuedJob`).
 
@@ -523,8 +531,8 @@ PIPELINE_JOBS: Final[frozenset[Callable[..., Awaitable[Any]]]] = frozenset(
 """The jobs that run §10.3's ingestion pipeline: an attachment's and a Library upload's.
 
 A worker builds the ingestion runtime only where one of these is registered (`on_startup`,
-WP-R) — the long-running queue — because building it imports the structural parser's model
-libraries, which no other queue's work touches. A job that reads the pipeline belongs here."""
+WP-R) — the long-running queue — because building it loads the document libraries to see that
+they work, which no other queue's work touches. A job that reads the pipeline belongs here."""
 
 
 def runs_the_pipeline(queues: Sequence[JobQueue] | None) -> bool:
@@ -555,14 +563,19 @@ agent task's run and the weekly recap. A new job that calls the provider through
 `MeteredInference` or `PlatformWork` belongs here, or `JOB_TIMEOUT_SECONDS` will cancel it for
 having queued."""
 
+OUTLIVES_ITS_CLAIM: Final[frozenset[Callable[..., Awaitable[Any]]]] = frozenset({run_turn})
+"""The jobs that go on once their claim has lapsed (`claimed`). A turn claims its generation in
+PostgreSQL first, so a second start finds nothing to do, and stopping the first would end an
+answer somebody is reading."""
+
 SERVED_WITH: Final[dict[JobQueue, tuple[JobQueue, ...]]] = {
     JobQueue.LONG_RUNNING: (JobQueue.LONG_RUNNING_AGENT,),
 }
 """Queues a process serves beside the one its entry point names, each by an ARQ worker of
 its own with its own concurrency (`serve`).
 
-How a class gets a second pool without a second process: a process holds up to ten
-Postgres connections whatever it runs, and the launch topology already uses 80 of the 85
+How a class gets a second pool without a second process: a process holds up to thirteen
+Postgres connections whatever it runs, and the launch topology already uses 143 of the 185
 there are (`OPERATIONS.md`, sizing). Its own entry point still runs a pool alone —
 `python -m eulen.worker long_running_agent` — should one ever need scaling apart."""
 
@@ -633,10 +646,9 @@ class WorkerSettings(WorkerSettingsBase):
     """Job discipline shared by every worker, in the shape ARQ reads attributes from.
 
     A plain class rather than a dataclass or a settings model, because `arq.create_worker`
-    reads class attributes off it directly. `functions`, `queue_name` and
-    `redis_settings` are supplied per process by `main` below and override what is here;
-    what remains is the discipline §24.3 requires of every job regardless of which queue
-    it runs on.
+    reads class attributes off it directly. `functions`, `queue_name` and the Redis client
+    are supplied per process by `serve` below and override what is here; what remains is
+    the discipline §24.3 requires of every job regardless of which queue it runs on.
     """
 
     functions: tuple[Any, ...] = ()
@@ -736,7 +748,6 @@ async def on_startup(
         pacer=knowledge.pacer,
         metering=metering,
         interval=timedelta(hours=settings.retraction_refresh_hours),
-        timeout_seconds=settings.fetch_timeout_seconds,
     )
     # The superseded-chunk retention sweep, also on the scheduled queue. It needs the database,
     # the bucket and nothing else: `knowledge/lifecycle.py` answers "is anything citing this" in
@@ -760,11 +771,11 @@ async def on_startup(
         library=LibraryStore(ctx[CONTEXT_DATABASE]),
     )
     # §10.3's ingestion layer, shared by both of §24.1's ingestion jobs. Built once because
-    # a structural parser holds a loaded layout model and an OCR engine holds an ONNX session;
-    # building either per job would reload the weights per job. **Only where an ingestion job
-    # runs** (WP-R): building it probes the structural parser by importing it — about eleven
-    # seconds and 280 MiB of model libraries — so a worker serving none of `PIPELINE_JOBS`
-    # builds none, and every reader of it fails loudly rather than finding nothing.
+    # a structural parser holds a process with a loaded layout model and an OCR engine holds an
+    # ONNX session; building either per job would reload the weights per job. **Only where an
+    # ingestion job runs** (WP-R): building it loads the document libraries to see that they
+    # work, so a worker serving none of `PIPELINE_JOBS` builds none, and every reader of it
+    # fails loudly rather than finding nothing.
     ingestion = (
         build_ingestion_runtime(settings, ctx[CONTEXT_HTTP]) if runs_the_pipeline(queues) else None
     )
@@ -949,9 +960,8 @@ async def on_startup(
         page_budget=page_budget(admitted_work_ceiling(settings)),
     )
 
-    # §23 and §25.4. `register_streams` connects §4.5's memory-event and retrieval-
-    # telemetry sinks to the write paths a worker job takes — the memory judge writes
-    # facts here, and a scheduled agent task retrieves here — which is the same
+    # §23 and §25.4. `register_streams` connects §4.5's retrieval-telemetry sink to the write
+    # path a worker job takes — a turn and a scheduled task retrieve here — which is the same
     # registration the `api` process performs for its own paths.
     streams = build_streams(settings, ctx[CONTEXT_HTTP])
     register_streams(streams)
@@ -1118,7 +1128,7 @@ async def serve(
     `ctx`, so one database pool and one set of collaborators however many queues the process
     serves (`SERVED_WITH`). `blocks` names the enabled blocks, whose collaborators alone are
     built."""
-    pool = await create_pool(redis_settings(settings), default_queue_name=queues[0].value)
+    pool = queue_client(settings, queues[0].value)
     ctx: dict[str, Any] = {"redis": pool}
     workers = [
         create_worker(
@@ -1132,6 +1142,8 @@ async def serve(
         )
         for served in queues
     ]
+    for worker in workers:
+        worker.in_progress_timeout_s = CLAIM_TTL.total_seconds()
     warming: list[asyncio.Task[None]] = []
 
     async def startup(context: dict[str, Any]) -> None:
@@ -1148,7 +1160,7 @@ async def serve(
 
 
 def start_warm_up(queues: Sequence[JobQueue], ctx: dict[str, Any]) -> asyncio.Task[None] | None:
-    """Start loading the structural parser's models, in the process that will use them
+    """Start loading the structural parser's models, for the process that will use them
     (§32.89): the one serving the long-running queue, where uploads are ingested.
 
     Not the others: a post-turn or interactive worker would hold ~1.3 GB for work it never
@@ -1160,6 +1172,48 @@ def start_warm_up(queues: Sequence[JobQueue], ctx: dict[str, Any]) -> asyncio.Ta
 
 
 Lifecycle = Callable[[dict[str, Any]], Awaitable[None]]
+
+BROKER_RETRY_SECONDS: Final = 5.0
+"""How long a worker that lost Redis waits before it polls again."""
+
+
+async def poll_through_outages(worker: Worker) -> None:
+    """Run `worker` until it is stopped, waiting out a Redis that does not answer.
+
+    ARQ's loop ends on the first command Redis fails, and the platform restarts a process
+    that ended with it only so many times: an outage longer than those restarts left the
+    queue unread until somebody redeployed. The jobs already running are tasks of their own,
+    so they go on for as long as their claims are good (`claimed`); one whose end Redis did
+    not record is run again once its claim lapses.
+    """
+    while True:
+        try:
+            return await worker.async_run()
+        except BROKER_UNAVAILABLE as error:
+            logger.warning(
+                "Redis is not answering; the worker will poll again",
+                extra={
+                    "work_queue": worker.queue_name,
+                    "broker_error": type(error).__name__,
+                    "retry_in_seconds": BROKER_RETRY_SECONDS,
+                },
+            )
+        await asyncio.sleep(BROKER_RETRY_SECONDS)
+        await _free_slots(worker)
+
+
+async def _free_slots(worker: Worker) -> None:
+    """Give `worker` back the slots an outage kept, before it polls again.
+
+    ARQ takes a slot before it claims a job, and a claim Redis failed never returns it: after
+    enough outages a worker would poll and take nothing. The jobs that ended meanwhile are
+    collected here too, because ARQ's loop ends on each one whose end was not recorded.
+    """
+    ended = [worker.tasks.pop(job) for job, task in list(worker.tasks.items()) if task.done()]
+    await asyncio.gather(*ended, return_exceptions=True)
+    for _ in range(worker.job_counter - len(worker.tasks)):
+        worker.job_counter -= 1
+        worker.sem.release()
 
 
 async def supervise(
@@ -1176,21 +1230,36 @@ async def supervise(
 
     A worker that stops on its own stops the others: a process half-serving its queues would
     look healthy while one of them went unread, and a failure is re-raised so the platform
-    restarts the process rather than leaving it so.
+    restarts the process rather than leaving it so. Redis not answering is no such failure
+    (`poll_through_outages`).
     """
     loop = asyncio.get_running_loop()
     handled: list[signal.Signals] = []
+    runs: dict[asyncio.Task[None], Worker] = {}
+    stopped = False
+
+    def stop(signum: signal.Signals) -> None:
+        """ARQ's own shutdown, once for every worker: cancel its jobs, so ARQ redelivers
+        them, and its polling."""
+        nonlocal stopped
+        if stopped:
+            return
+        stopped = True
+        for run, worker in runs.items():
+            worker.handle_sig(signum)
+            run.cancel()
+
     try:
         await startup(ctx)
         for signum in (signal.SIGINT, signal.SIGTERM):
             # Absent on Windows, where an interrupt reaches `asyncio.run` instead and unwinds
             # through the `finally` below all the same.
             with contextlib.suppress(NotImplementedError):
-                loop.add_signal_handler(signum, _stop, workers, signum)
+                loop.add_signal_handler(signum, stop, signum)
                 handled.append(signum)
-        runs = [asyncio.create_task(worker.async_run()) for worker in workers]
+        runs = {asyncio.create_task(poll_through_outages(worker)): worker for worker in workers}
         await asyncio.wait(runs, return_when=asyncio.FIRST_COMPLETED)
-        _stop(workers, signal.SIGTERM)
+        stop(signal.SIGTERM)
         await asyncio.gather(*runs, return_exceptions=True)
         for run in runs:
             failure = None if run.cancelled() else run.exception()
@@ -1201,20 +1270,13 @@ async def supervise(
             loop.remove_signal_handler(signum)
         # A no-op after the path above; reached any other way — a cancellation of this
         # coroutine itself — the jobs still running are cancelled before they are awaited.
-        _stop(workers, signal.SIGTERM)
+        stop(signal.SIGTERM)
         for worker in workers:
             await asyncio.gather(*worker.tasks.values(), return_exceptions=True)
-            await pool.delete(worker.health_check_key)
+            with contextlib.suppress(*BROKER_UNAVAILABLE):
+                await pool.delete(worker.health_check_key)
         await shutdown(ctx)
         await pool.aclose(close_connection_pool=True)
-
-
-def _stop(workers: Sequence[Worker], signum: signal.Signals) -> None:
-    """ARQ's own shutdown, for each worker still running: cancel its jobs, so ARQ
-    redelivers them, and its polling."""
-    for worker in workers:
-        if worker.main_task is not None and not worker.main_task.done():
-            worker.handle_sig(signum)
 
 
 def queue_discipline(queue: JobQueue, settings: AppSettings) -> dict[str, Any]:
@@ -1233,7 +1295,7 @@ def queue_discipline(queue: JobQueue, settings: AppSettings) -> dict[str, Any]:
       enough runs to fill every provider slot; more would only wait in admission.
 
     The long-running pool keeps ARQ's ten: it is bounded by memory (`JobQueue.LONG_RUNNING`).
-    The scheduled and batch classes keep ARQ's defaults too.
+    The scheduled class keeps ARQ's defaults too.
     """
     if queue is JobQueue.INTERACTIVE:
         return {

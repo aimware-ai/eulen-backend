@@ -15,10 +15,9 @@ that has to be re-ingested to add them. `corpus_chunks`' check constraint is the
 half of the same rule; `ParsedBlock` is the parse half, so a block cannot be constructed
 with a rectangle it cannot address.
 
-**A rectangle arrives here already normalised.** `geometry.normalise` reconciles `/Rotate`,
-`CropBox`-versus-`MediaBox` and the PDF-point-versus-fraction question once, so an OCR
-engine reporting pixels on a rendered image and a structural parser reporting points in
-content space produce the same `Rect` and no consumer has to know which.
+**A rectangle arrives here already normalised.** `geometry.normalise` settles the axis and the
+scale once, so an OCR engine reporting pixels on a rendered image and a structural parser
+reporting points on the page produce the same `Rect` and no consumer has to know which.
 
 **Confidence is per page and is published, not inferred** (§10.3.3). A parser reports what
 it actually knows: a structural parser reading a text layer reports the extraction signals,
@@ -38,9 +37,13 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Protocol, runtime_checkable
+from typing import Final, Protocol, runtime_checkable
 
 from eulen.knowledge.geometry import Rect
+
+MAXIMUM_CHARACTERS: Final = 25 * 1024**2
+"""The most text one file may unpack into: as much as the largest plain file holds. Half a megabyte
+of Word file held four times that, and was cut into 105,000 passages (measured 2026-12-24)."""
 
 
 class BlockKind(StrEnum):
@@ -266,13 +269,17 @@ class DocumentParseError(Exception):
     def __init__(
         self, engine: str, reason: str, *, billed_units: int = 0, estimated_units: int = 0
     ) -> None:
+        # `args` stays what this, or a subclass, was called with: an error raised in a child
+        # process (`apart.py`) is rebuilt here by calling it with them again.
         self.engine = engine
         self.reason = reason
         self.billed_units = billed_units
         self.estimated_units = estimated_units
         """Units an attempt may have been billed for without reporting them, at their upper
         bound (§32.110): recorded as Eulen's, flagged as estimates."""
-        super().__init__(f"{engine} could not parse the document: {reason}")
+
+    def __str__(self) -> str:
+        return f"{self.engine} could not parse the document: {self.reason}"
 
 
 @runtime_checkable

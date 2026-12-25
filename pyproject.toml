@@ -37,6 +37,11 @@ dependencies = [
     # already what Starlette's own test client is built against, so the application and
     # the suite exercise one HTTP stack rather than two.
     "httpx2>=2.12",
+    # Host names (§21.4). A fetched address is checked and connected to under the name a
+    # browser would look up (IDNA 2008, UTS 46), which the standard library's 2003 codec does
+    # not give. Already installed by `httpx2`; declared because the import is direct. Licence:
+    # BSD-3-Clause.
+    "idna>=3.10",
     # JWT verification (§5.2, §27). `pyjwt` is the `python-jose`-class library §27
     # specifies; `[crypto]` pulls `cryptography`, which is what verifies the RS256/ES256
     # signatures a JWKS endpoint publishes. Licence: MIT (§28's standing check).
@@ -236,27 +241,21 @@ dependencies = [
     # which are run and never changed or passed on (§28's standing check).
     "typst>=0.15.2",
     # Reference-manager import (§16.1, §32.53, Phase 11). `rispy` reads a `.ris` export
-    # (EndNote, and any vendor's RIS interchange); BibTeX import for `.bib` uses
-    # `bibtexparser`. Both are read-only here — export back to BibTeX/RIS is hand-written
-    # string formatting against Eulen's own small, controlled field set
-    # (`eulen/workspace/bibliography.py`), which needs no library because there is nothing
-    # untrusted on that side of the boundary. EndNote's `.xml` export is parsed with the
-    # standard library's `xml.etree.ElementTree`, which resolves no external entities and
-    # needs no additional dependency to be safe against a hostile upload.
+    # (EndNote, and any vendor's RIS interchange). A `.bib` is read by
+    # `eulen/workspace/reference_manager/file_import.py` itself: `bibtexparser` 1.4.4 takes hours
+    # over a file built to stall it, and writes out abbreviations made of others without a bound.
+    # What is used of it is how BibTeX divides a name (`splitname`) and its table of LaTeX
+    # commands (`latexenc`). Export back to BibTeX/RIS is hand-written string formatting against
+    # Eulen's own small, controlled field set (`eulen/workspace/bibliography.py`), which needs no
+    # library because there is nothing untrusted on that side of the boundary.
     #
     # Licences, per §28's standing check: `rispy` MIT; `bibtexparser` BSD-3-Clause OR LGPL-3.0
     # at the user's choice, used under BSD-3-Clause (it is not MIT, as this comment once said).
     #
-    # **Held below 2.0, on measurement.** 2.x is a rewrite whose default parse no longer
-    # resolves BibTeX's `#` concatenation — `@string{m={M}}` then `title = m # { x}` comes
-    # back as the literal `m # { x}`, where 1.x gives `M x` — and no longer refuses a value
-    # built from an undefined macro, which it returns as the macro's name, so a title of
-    # `undefined` would be imported as a title (`test_a_bibtex_file_that_cannot_be_read_is_
-    # refused` holds the refusal). Reproducing either on top of 2.x is a hand-written
-    # resolver, which this file adopts parsers to avoid. Revisit when 2.x resolves both.
+    # **Held below 2.0**, a rewrite: what is used here are two modules of 1.x.
     "rispy>=0.9",
     "bibtexparser>=1.4,<2",
-    # Zotero's Web API is OAuth 1.0a (§16.1, §32.53), and correctly implementing its
+    # Zotero's API keys are obtained by OAuth 1.0a (§16.1, §32.53), and correctly implementing its
     # HMAC-SHA1 request signing — nonce/timestamp handling, the signature base string,
     # percent-encoding — is exactly the kind of correctness-critical cryptographic
     # parsing §21's core-component discipline says to adopt rather than hand-roll, the
@@ -324,7 +323,7 @@ dependencies = [
     "starlette>=1.6",
     # ---------------------------------------------------------------------------
     # `babel` selects the CLDR plural category a count-bearing Arabic string is
-    # authored for (`eulen/accounts/copy.py`'s `CountedText`, `eulen/retention/copy.py`'s
+    # authored for (`eulen/accounts/copy.py`'s `CountedText`, `eulen/services/copy.py`'s
     # streak milestone). Arabic has six categories and MSA number–noun agreement
     # follows them, so a single fixed noun form is grammatically wrong for six of
     # the streak ladder's eight rungs — the defect the vellum evaluation measured.
@@ -376,7 +375,8 @@ dependencies = [
 # different library will eventually disagree with the engine it gates, and a disagreement
 # there is a page paid for twice — in OCR money and in OCR error (`ingestion/branch.py`). A
 # direct import is a direct dependency whatever the transitive graph happens to supply today.
-# Licence: MIT.
+# 7.29 is the first release that reads a number written in Arabic digits in its own order: "٢٠٠٥"
+# was "٥٠٠٢" before it. Licence: MIT.
 #
 # `pdfplumber` is §33.1 item 1's stated measurement harness — "measured with `pdfplumber`'s
 # char-level output as the harness" — and is used for nothing else: §27 marks it
@@ -402,7 +402,7 @@ dependencies = [
 # and always was: it publishes no image route at all (§32.44).
 ingest = [
     "docling>=2.123",
-    "docling-parse>=7.16",
+    "docling-parse>=7.29",
     "pdfplumber>=0.11",
     "pypdf>=6.0",
     "azure-ai-documentintelligence>=1.0.2",
@@ -601,9 +601,9 @@ dev = [
     # And for `defusedxml` (§16.1, Phase 11): the module that parses an EndNote `.xml`
     # upload nobody has parsed before this phase. `bibtexparser` and `rispy` ship no
     # stub package at all, so those two are narrowed `[[tool.mypy.overrides]]` entries
-    # instead — both convert every value they return into `ImportedEntry` immediately
-    # (`eulen/workspace/reference_manager/file_import.py`), so no untyped value travels
-    # further than the function that produced it.
+    # instead — `file_import.py` and `latex.py` in `eulen/workspace/reference_manager` turn
+    # what either gives into typed values at once, so no untyped value travels further than
+    # the function that produced it.
     "types-defusedxml>=0.7",
     # `psutil` reads a process's resident memory portably — `resource` is POSIX-only and the
     # tools run on Windows too. `tools/free_stack_rerank_bounded.py` records the reranker's
@@ -918,8 +918,8 @@ ignore_missing_imports = true
 
 # `bibtexparser` and `rispy` (§16.1, Phase 11) ship no `py.typed` marker and no stub
 # package exists for either. Same narrowing as every entry above: the boundary is
-# `eulen/workspace/reference_manager/file_import.py`, where every value either library
-# returns is converted into a typed `ImportedEntry` before it travels anywhere.
+# `file_import.py` and `latex.py` in `eulen/workspace/reference_manager`, where every value
+# either library returns is converted into a typed one before it travels anywhere.
 [[tool.mypy.overrides]]
 module = ["bibtexparser.*", "rispy.*"]
 ignore_missing_imports = true
@@ -960,6 +960,7 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 addopts = "--strict-markers --strict-config"
 # Every test's ceiling, in seconds: far above what one test here is meant to take, far
 # below a runner's own limit, so a hang is one named failure with its stack rather than a
@@ -1159,8 +1160,8 @@ paths = [
 extend_exclude = ["economics"]
 # The four import roots that are this repository's own code — the same boundary
 # `[tool.ruff.lint.isort]`'s `known-first-party` and `[tool.ruff]`'s `src` list
-# draw. `vendors/scrapling` is vendored source rather than an installed
-# distribution, and `tools` is the harness tree.
+# draw. `vendors` is what is deployed beside the application, and `tools` is the
+# harness tree.
 known_first_party = ["eulen", "config", "tools", "vendors"]
 # **`ingest` and `bakeoff` are deployment groups, not development ones.** Neither
 # is installed by a developer's `uv sync`, and both are installed into images that
@@ -1195,7 +1196,7 @@ DEP002 = [
     # bake-off engines above. Removing it would leave `paddleocr` unable to start.
     "paddlepaddle",
     # `tzdata` is a data-only distribution with no importable module: it ships the
-    # IANA database `zoneinfo` reads, and `agents/scheduling/zones.py` names it as
+    # IANA database `zoneinfo` reads, and `eulen/agent/scheduling.py` names it as
     # what makes a zone resolve identically on an image whose system tzdata is
     # absent. A distribution with nothing to import is invisible to any
     # import-based check by construction.
@@ -1454,6 +1455,7 @@ ignore_imports = [
     "eulen.services.** -> eulen.data.engine",
     "eulen.workspace.** -> eulen.data.engine",
     "eulen.accounts.** -> eulen.data.locks",
+    "eulen.billing.** -> eulen.data.locks",
     "eulen.chat.** -> eulen.data.locks",
     "eulen.workspace.** -> eulen.data.locks",
     # §16.6: profile pictures, stored by the kernel and served and fetched by `agent`.
@@ -1472,6 +1474,7 @@ ignore_imports = [
     "eulen.inference.** -> eulen.data.redis",
     "eulen.knowledge.** -> eulen.data.redis",
     "eulen.memory.** -> eulen.data.redis",
+    "eulen.retention.** -> eulen.data.redis",
     "eulen.security.** -> eulen.data.redis",
     "eulen.workspace.** -> eulen.data.redis",
     "eulen.accounts.** -> eulen.data.scheduling",
@@ -1719,6 +1722,7 @@ ignore_imports = [
     "eulen.agent.** -> eulen.accounts.service",
     "eulen.chat.** -> eulen.accounts.service",
     "eulen.chat.** -> eulen.accounts.storage",
+    "eulen.knowledge.** -> eulen.accounts.storage",
     "eulen.workspace.** -> eulen.accounts.storage",
     "eulen.agent.** -> eulen.accounts.subscriptions",
     "eulen.analytics.** -> eulen.accounts.subscriptions",

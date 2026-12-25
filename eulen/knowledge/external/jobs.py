@@ -27,16 +27,21 @@ which is the same state; the successor insert is `ON CONFLICT DO NOTHING`; and
 anything. The one thing that clears a flag is the verification pass below, and running that
 twice asks Crossref the same question twice.
 
+**The last seven days on every run, and the whole feed at once on a new deployment and then
+every week** (`WHOLE_FEED`). Until the feed has been read to its end, §32.40's exclusion knows
+only part of what is retracted, so the first run reads all of it: tens of requests, where an
+ordinary run is one.
+
 **Paced, and as background work** (§32.73). Every page passes the same gate every vendor call
 passes, and it passes it as *background*: the sweep has a schedule and no student waiting, so
 it may spend what the turn path leaves rather than competing with a turn for the last token.
-That is also why a sweep that reaches the vendor's ceiling stops rather than continues
-unpaced — its convergence is already spread across runs by `BOOTSTRAP_PAGES`.
+It waits for a rate to refill (`_slot`); at any other ceiling it stops, and the next run goes
+on.
 
 **A failed sweep leaves the stored exclusions alone.** The list is never cleared and then
 rebuilt: a Crossref outage mid-rebuild would silently disarm the one hard gate in the
 credibility stack, which is far worse than a list that is a day stale. The walk above only
-adds.
+adds, and it stores each page as it arrives, so a page that fails costs none before it.
 
 **Flags are checked against their sources too, because the walk can only ever add** (§32.40:
 "status refreshed on a schedule"). A notice that is withdrawn leaves the feed without a trace,
@@ -56,19 +61,23 @@ cleared they are never set again.
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
+
+from sqlalchemy import select
 
 from eulen.accounts.credits import CreditService
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.data.engine import Database
-from eulen.data.scheduling import DueWorkRepository, ensure_system_schedule
+from eulen.data.scheduling import DueWork, DueWorkRepository, ensure_system_schedule
 from eulen.knowledge.external.credibility import CredibilityStore, FlaggedWork
-from eulen.knowledge.external.pacing import ProviderPacer
+from eulen.knowledge.external.pacing import PacingDecision, PacingRefusal, ProviderPacer
 from eulen.knowledge.external.providers.crossref import NAME as CROSSREF
 from eulen.knowledge.external.providers.crossref import CrossrefProvider
 from eulen.knowledge.external.providers.openalex import NAME as OPENALEX
@@ -95,7 +104,6 @@ class RetractionSweep:
     """Where the verification's billed OpenAlex requests are recorded, as Eulen's: no student
     caused them (`eulen.knowledge.charging`)."""
     interval: timedelta
-    timeout_seconds: float
 
 
 REFRESH_RETRACTIONS: Final = "refresh_retractions"
@@ -113,6 +121,15 @@ ARQ builds one `ctx` dict per process and there is no constructor to inject thro
 worker and the job have to agree on a name; naming it here is that agreement.
 """
 
+RETRACTION_JOB_TIMEOUT_SECONDS: Final = 3600
+"""The sweep's time limit. The whole feed alone is ten minutes of answers (83 pages, about seven
+seconds each, measured 2026-12-24), the verification follows it, and a run cut short has all of
+it to read again."""
+
+REQUEST_SECONDS: Final = 60.0
+"""How long one request may take. Nobody waits on this job, and the first page of a walk has
+taken Crossref twenty seconds (measured 2026-12-24)."""
+
 LOOKBACK_DAYS: Final = 7
 """How far back an ordinary sweep asks Crossref to look.
 
@@ -122,19 +139,18 @@ retried on a later day still covers the window it missed, and §24.3's at-least-
 means overlap is free.
 """
 
-BOOTSTRAP_PAGES: Final = 20
-"""How many pages a sweep may walk in one run.
+WHOLE_FEED: Final = f"{REFRESH_RETRACTIONS}:whole"
+"""The reference of the sweep's second `due_work` row: when the whole feed is next read.
 
-Bounded because the first sweep faces the entire retraction corpus rather than a week of it.
-Twenty pages of two hundred is four thousand DOIs per run — so a fresh deployment converges
-over several daily runs rather than pulling everything in one job that would hit
-`JOB_TIMEOUT_SECONDS`. Converging slowly is correct; not converging would not be.
+Only a run that read the feed to its end inserts it, so it is also the record that the corpus
+has been learned. Where there is none — a new deployment, or a whole walk that was cut short —
+the next run reads the whole feed."""
 
-**§32.73 paces the walk too, and each page takes its own slot**, which is the second reason
-the page count has a ceiling rather than being unbounded: at the configured one request per
-second, twenty pages is twenty seconds of wall clock even before Crossref answers. A run that
-reaches the ceiling stops cleanly and resumes the same window next time.
-"""
+WHOLE_FEED_DAYS: Final = 7
+"""How often the whole feed is read again.
+
+It finds what the daily window missed, and it confirms every flag Crossref still lists, which
+leaves the ones it no longer does as the oldest and so the next verified."""
 
 VERIFY_BATCH: Final = 50
 """How many flagged works one verification round asks about.
@@ -144,11 +160,10 @@ few kilobytes and the answer to one page. OpenAlex bills a list request one cred
 ($0.0001) whatever it holds, so it is also the unit of cost."""
 
 VERIFY_BATCHES: Final = 80
-"""How many rounds one run may make: four thousand flags, the same ceiling as the walk's
-`BOOTSTRAP_PAGES`, for the same reason.
+"""How many rounds one run may make: four thousand flags.
 
-The first sweep catalogues the whole retraction corpus, so the flags to verify number in the
-tens of thousands and a pass that tried them all would hit `JOB_TIMEOUT_SECONDS`. Oldest first
+The sweep catalogues the whole retraction corpus, so the flags to verify number in the tens of
+thousands and a pass that tried them all would hit the job's time limit. Oldest first
 (`CredibilityStore.oldest_retractions`), a flag's age is bounded by the corpus over this budget
 rather than being open-ended; and §32.73 paces each request as it does each page. A round is at
 most one Crossref request and two billed OpenAlex ones, so a run costs at most $0.016 and takes
@@ -188,6 +203,45 @@ async def _record_openalex_cost(sweep: RetractionSweep, calls: int) -> None:
         )
 
 
+@asynccontextmanager
+async def _slot(sweep: RetractionSweep, vendor: str) -> AsyncIterator[PacingDecision]:
+    """A background slot at `vendor`, waited for where its rate is all that is spent.
+
+    That refusal clears within one token's refill and nobody waits on this job. Any other is
+    the caller's to stop at."""
+    refill = 1.0 / sweep.pacer.policy(vendor).rate_per_second
+    while True:
+        async with sweep.pacer.reserve(
+            vendor, timeout_seconds=REQUEST_SECONDS, background=True
+        ) as decision:
+            if decision.refusal is not PacingRefusal.RATE:
+                yield decision
+                return
+        await asyncio.sleep(refill)
+
+
+async def _walk(sweep: RetractionSweep, since: str | None) -> tuple[int, bool]:
+    """Mark what the feed lists from `since`, or all of it, storing each page as it arrives.
+
+    Returns how many DOIs were marked, and whether the walk reached the end of the feed."""
+    marked = 0
+    cursor: str | None = "*"
+    while cursor is not None:
+        async with _slot(sweep, CROSSREF) as decision:
+            if not decision.allowed:
+                logger.info(
+                    "The retraction sweep reached the vendor's ceiling; the next run walks again",
+                    extra={"retracted_so_far": marked},
+                )
+                return marked, False
+            page, cursor = await sweep.crossref.retraction_page(
+                cursor=cursor, since=since, timeout=REQUEST_SECONDS
+            )
+        async with sweep.database.session() as session:
+            marked += await CredibilityStore().set_retracted(session, page, now=datetime.now(UTC))
+    return marked, True
+
+
 async def _verify_flags(sweep: RetractionSweep, *, started: datetime) -> int:
     """Ask Crossref and OpenAlex about the oldest flags and clear what neither holds (§32.40).
 
@@ -212,21 +266,15 @@ async def _verify_flags(sweep: RetractionSweep, *, started: datetime) -> int:
 
         crossref: dict[str, bool] = {}
         if dois:
-            async with sweep.pacer.reserve(
-                CROSSREF, timeout_seconds=sweep.timeout_seconds, background=True
-            ) as decision:
+            async with _slot(sweep, CROSSREF) as decision:
                 if not decision.allowed:
                     break
-                crossref = await sweep.crossref.retraction_status(
-                    dois, timeout=sweep.timeout_seconds
-                )
-        async with sweep.pacer.reserve(
-            OPENALEX, timeout_seconds=sweep.timeout_seconds, background=True
-        ) as decision:
+                crossref = await sweep.crossref.retraction_status(dois, timeout=REQUEST_SECONDS)
+        async with _slot(sweep, OPENALEX) as decision:
             if not decision.allowed:
                 break
             answer = await sweep.openalex.retraction_status(
-                dois=dois, ids=ids, timeout=sweep.timeout_seconds
+                dois=dois, ids=ids, timeout=REQUEST_SECONDS
             )
         await _record_openalex_cost(sweep, answer.billed_calls)
 
@@ -258,43 +306,32 @@ async def refresh_retractions(ctx: dict[str, Any]) -> int:
 
     async with sweep.database.session() as session:
         await DueWorkRepository(session).ensure_scheduled(
-            REFRESH_RETRACTIONS,
-            datetime.now(UTC) + sweep.interval,
-            reference=REFRESH_RETRACTIONS,
+            REFRESH_RETRACTIONS, started + sweep.interval, reference=REFRESH_RETRACTIONS
+        )
+        # A claimed row is due: it is the one this run, or one beside it, was dispatched from.
+        whole_feed_read = await session.scalar(
+            select(DueWork.id).where(
+                DueWork.kind == REFRESH_RETRACTIONS,
+                DueWork.reference == WHOLE_FEED,
+                DueWork.claimed_at.is_(None),
+            )
         )
 
-    since = (datetime.now(UTC) - timedelta(days=LOOKBACK_DAYS)).date().isoformat()
-    found: list[str] = []
-    cursor: str | None = "*"
-    for _ in range(BOOTSTRAP_PAGES):
-        if cursor is None:
-            break
-        async with sweep.pacer.reserve(
-            CROSSREF, timeout_seconds=sweep.timeout_seconds, background=True
-        ) as decision:
-            if not decision.allowed:
-                # Stopping here is not a failure. The walk is convergent over runs by design
-                # (`BOOTSTRAP_PAGES`), and the next sweep covers the same window because
-                # `since` is derived from the clock rather than from where this run stopped.
-                # Background is what keeps a sweep from taking the token a turn needs.
-                logger.info(
-                    "The retraction sweep reached the vendor's own ceiling; "
-                    "the next run continues the same window",
-                    extra={"retracted_so_far": len(found)},
+    # The recent days first, so that a feed too slow to finish never costs what is new.
+    since = (started - timedelta(days=LOOKBACK_DAYS)).date().isoformat()
+    marked, finished = await _walk(sweep, since)
+    if finished and whole_feed_read is None:
+        more, finished = await _walk(sweep, None)
+        marked += more
+        if finished:
+            async with sweep.database.session() as session:
+                # An hour behind that day's own run, which would find this row claimed and read
+                # the whole feed beside it.
+                await DueWorkRepository(session).ensure_scheduled(
+                    REFRESH_RETRACTIONS,
+                    started + timedelta(days=WHOLE_FEED_DAYS, hours=1),
+                    reference=WHOLE_FEED,
                 )
-                break
-            page, next_cursor = await sweep.crossref.retraction_page(
-                cursor=cursor, since=since, timeout=sweep.timeout_seconds
-            )
-        found.extend(page)
-        cursor = next_cursor
-
-    marked = 0
-    if found:
-        async with sweep.database.session() as session:
-            marked = await CredibilityStore().set_retracted(session, found, now=datetime.now(UTC))
-    else:
-        logger.info("Retraction sweep found nothing new", extra={"retracted_count": 0})
 
     cleared = await _verify_flags(sweep, started=started)
 
@@ -322,12 +359,14 @@ async def ensure_knowledge_schedules(database: Database, now: datetime) -> None:
 
 
 __all__ = [
-    "BOOTSTRAP_PAGES",
     "CONTEXT_KNOWLEDGE",
     "LOOKBACK_DAYS",
     "REFRESH_RETRACTIONS",
+    "RETRACTION_JOB_TIMEOUT_SECONDS",
     "VERIFY_BATCH",
     "VERIFY_BATCHES",
+    "WHOLE_FEED",
+    "WHOLE_FEED_DAYS",
     "RetractionSweep",
     "ensure_knowledge_schedules",
     "refresh_retractions",

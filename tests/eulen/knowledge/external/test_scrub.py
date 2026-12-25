@@ -19,7 +19,7 @@ from __future__ import annotations
 import pytest
 
 from eulen.knowledge.external.providers import ProviderError
-from eulen.knowledge.external.scrub import TRUNCATION_NOTICE, scrub_exception, scrub_text
+from eulen.knowledge.external.scrub import TRUNCATION_NOTICE, scrub_text
 from eulen.observability.redaction import REDACTED, Redactor
 
 LIVE_SECRET = "sk-live-9f3c2a7e41b8d6"
@@ -45,13 +45,9 @@ def redactor() -> Redactor:
     ],
 )
 def test_a_credential_in_a_query_string_is_removed(message: str, redactor: Redactor) -> None:
-    """**The shape this package meets most, and the one the shared redactor does not
-    cover.**
-
-    `observability.redaction` handles bearer headers, JWTs, Stripe keys and connection-string
-    userinfo — none of which is how a hosted CDP endpoint or a keyed academic API presents a
-    credential. OpenAlex, Springer and Browserbase all put theirs in the query string, and an
-    HTTP client quotes the full request URL in its error by default.
+    """**The shape this package meets most.** OpenAlex, Springer and Browserbase all put their
+    credential in the query string, and an HTTP client quotes the full request URL in its error
+    by default.
     """
     scrubbed = scrub_text(message, redactor)
 
@@ -102,26 +98,6 @@ def test_bearer_tokens_and_jwts_are_removed_by_the_shared_rules(redactor: Redact
     assert "eyJhbGciOiJIUzI1NiJ9" not in scrubbed
 
 
-def test_an_exception_keeps_its_type_and_loses_its_payload(redactor: Redactor) -> None:
-    """The type is most of the diagnostic value and is not a leak.
-
-    `TimeoutError` and `SSRFRejectedError` are different operational facts, and a caller that
-    could not tell them apart would be unable to decide whether the rung is slow or the URL
-    was hostile.
-    """
-    error = ProviderError("openalex", f"HTTP 401 for key {LIVE_SECRET}")
-
-    rendered = scrub_exception(error, redactor)
-
-    assert rendered.startswith("ProviderError:")
-    assert "openalex" in rendered
-    assert LIVE_SECRET not in rendered
-
-
-def test_an_exception_with_no_message_still_names_its_type(redactor: Redactor) -> None:
-    assert scrub_exception(RuntimeError(), redactor) == "RuntimeError"
-
-
 def test_an_oversized_error_body_is_bounded(redactor: Redactor) -> None:
     """A bound on what an origin can put in front of the model through an error path.
 
@@ -143,10 +119,13 @@ def test_a_scrubbed_message_is_still_usable(redactor: Redactor) -> None:
     message pushes a caller toward exactly that collapse — so what survives names the source
     and the failure class.
     """
-    rendered = scrub_exception(ProviderError("doaj", "HTTP 503"), redactor)
+    error = ProviderError("doaj", f"HTTP 401 for key {LIVE_SECRET}")
+
+    rendered = scrub_text(str(error), redactor)
 
     assert "doaj" in rendered
-    assert "503" in rendered
+    assert "401" in rendered
+    assert LIVE_SECRET not in rendered
 
 
 # --------------------------------------------------------------- before it is logged ---
@@ -162,7 +141,7 @@ def test_the_logging_boundary_scrubs_the_same_exception(redactor: Redactor) -> N
     error = ProviderError("openalex", f"HTTP 401 for key {LIVE_SECRET}")
 
     assert LIVE_SECRET not in str(redactor.value(error))
-    assert LIVE_SECRET not in scrub_exception(error, redactor)
+    assert LIVE_SECRET not in scrub_text(str(error), redactor)
 
 
 def test_a_provider_error_carries_no_response_body_in_the_first_place() -> None:

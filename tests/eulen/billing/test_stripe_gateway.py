@@ -21,6 +21,7 @@ import stripe
 
 from config import Environment, load_settings
 from eulen.accounts.subscriptions import PLANS_REUSE, BillingInterval, Tier, plan_price_usd
+from eulen.billing import stripe_gateway
 from eulen.billing.catalogue import StripeCatalogue
 from eulen.billing.factories import build_overage_rate, build_stripe_gateway
 from eulen.billing.service import OverageRate
@@ -468,6 +469,26 @@ async def test_a_stripe_failure_reports_no_price_rather_than_inventing_one(
     built, _, _, _ = configured(redis, prices=StubPrices(unreachable()))
 
     assert await built.price(unique_ref()) is None
+
+
+async def test_a_price_is_read_from_stripe_while_the_cache_is_unreachable() -> None:
+    """The cache only saves asking: losing it loses the saving, not the plans or a checkout."""
+
+    class Unreachable:
+        async def get(self, _key: str) -> None:
+            raise ConnectionError
+
+        async def set(self, _key: str, _value: str, **_expiry: object) -> None:
+            raise ConnectionError
+
+    built, prices, _, _ = configured(cast(RedisConnection, SimpleNamespace(client=Unreachable())))
+    reference = unique_ref()
+
+    for _ in range(2):
+        price = await built.price(reference)
+        assert price is not None
+        assert price.amount_usd == Decimal("96.00")
+    assert len(prices.calls) == 2
 
 
 async def test_a_price_with_no_amount_cannot_be_presented(redis: RedisConnection) -> None:
@@ -982,6 +1003,32 @@ async def test_an_api_base_sends_the_gateways_calls_to_that_address() -> None:
     assert method == "pm_stand_in"
     assert [path for path, _ in requests] == ["/v1/customers/cus_stand_in"]
     assert requests[0][1] == "Bearer sk_test_stand_in"
+
+
+async def test_a_silent_stripe_is_given_up_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """It takes the connection and never answers. The student asking is told there is no session,
+    and is not left waiting for the SDK's own limit."""
+    monkeypatch.setattr(stripe_gateway, "ANSWER_SECONDS", 0.05)
+    monkeypatch.setattr(stripe, "max_network_retries", 0)
+    asked = asyncio.Event()
+
+    async def silent(_: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        asked.set()
+        await writer.wait_closed()
+
+    server = await asyncio.start_server(silent, "127.0.0.1", 0)
+    try:
+        built = gateway(
+            secret_key="sk_test_stand_in",
+            api_base=f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}",
+            portal_return_url="https://app.eulen.ai/settings/billing",
+        )
+        async with asyncio.timeout(10):
+            assert await built.portal_session("cus_1") is None
+    finally:
+        server.close()
+
+    assert asked.is_set()
 
 
 def test_no_api_base_leaves_stripes_own_address() -> None:

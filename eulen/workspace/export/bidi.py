@@ -149,8 +149,8 @@ _RUN_PROPERTIES: Final = tuple(
 def _element_in_order(properties: Any, sequence: tuple[str, ...], name: str, element: Any) -> None:
     """Add `element` to `properties` at `name`'s place in `sequence`.
 
-    **`w:pPr` and `w:rPr` are sequences, not sets.** Appending to the end put `w:bCs` after
-    `w:rtl` and `w:bidi` after `w:jc`, and a part whose children are out of the order its
+    **`w:pPr` and `w:rPr` are sequences, not sets.** Appending to the end would put `w:bCs`
+    after `w:rtl` and `w:bidi` after `w:ind`, and a part whose children are out of the order its
     schema declares is a part Word may refuse to open — the file is what a student hands in,
     so "may" is enough to matter. The element goes before the first sibling the schema puts
     after it, and at the end only when nothing follows.
@@ -164,11 +164,15 @@ def _element_in_order(properties: Any, sequence: tuple[str, ...], name: str, ele
 
 
 def apply_docx_paragraph_direction(paragraph: DocxParagraph, *, rtl: bool) -> None:
-    """Set `w:bidi` on a DOCX paragraph, and mirror its alignment (§16.4).
+    """Set `w:bidi` on a DOCX paragraph (§16.4).
 
     `python-docx` exposes no higher-level property for this — the OOXML element has to
     be added directly, which is exactly the "explicit bidi properties" §16.4 warns are
     required rather than automatic.
+
+    It moves the paragraph to the right-hand margin as well, because an unaligned paragraph
+    starts from the side its direction starts at. No `w:jc` is written beside it: in such a
+    paragraph `right` means the end of the line, which is the left-hand margin.
     """
     if not rtl:
         return
@@ -179,10 +183,6 @@ def apply_docx_paragraph_direction(paragraph: DocxParagraph, *, rtl: bool) -> No
         "w:bidi",
         paragraph_properties.makeelement(qn("w:bidi"), {}),
     )
-
-    from docx.enum.text import WD_ALIGN_PARAGRAPH
-
-    paragraph.alignment = WD_ALIGN_PARAGRAPH.RIGHT
 
 
 def apply_docx_run_direction(

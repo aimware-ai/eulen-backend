@@ -127,7 +127,7 @@ itself, which is exactly why they may expire.
 whole days and evaluated at a day boundary, so the configured rule is one day and an
 object may outlive twenty-four hours by up to a day before collection. That is the
 storage layer's granularity, not a decision taken here, and nothing depends on the
-tighter reading — `tmp/` holds ingestion intermediates, not anything whose disclosure is
+tighter reading — `tmp/` holds files waiting to be read, not anything whose disclosure is
 time-bounded.
 """
 
@@ -288,8 +288,11 @@ class ObjectStorage:
 
     async def exists(self, key: str) -> bool:
         """Whether an object is already stored under `key`."""
+        return await asyncio.to_thread(self._exists, key)
+
+    def _exists(self, key: str) -> bool:
         try:
-            await asyncio.to_thread(self.client.head_object, Bucket=self.bucket, Key=key)
+            self.client.head_object(Bucket=self.bucket, Key=key)
         except ClientError as error:
             if error.response["ResponseMetadata"]["HTTPStatusCode"] == 404:
                 return False
@@ -305,28 +308,30 @@ class ObjectStorage:
     ) -> str:
         """Store `data` under its content address, and return the key (§32.22).
 
-        Uploading bytes that are already stored is a no-op that returns the same key.
-        The check costs one `HeadObject` and saves the transfer, which is the whole
-        economics of content addressing: the second student to upload a 200 MB lecture
-        recording pays for a head request.
+        An attachment that is already stored is not sent again. The check costs one
+        `HeadObject` and saves the transfer, which is the whole economics of content
+        addressing: the second student to upload a 200 MB lecture recording pays for a head
+        request. Everything else is written again, because its date is what keeps it: a page
+        render nothing names yet goes after a fortnight
+        (`knowledge/lifecycle.sweep_orphaned_page_images`), and an archive after its seven days.
 
         Two callers racing on the same new object both upload, and both write byte-
         identical content to the same key. That is benign by construction — the key is
         derived from the content, so there is no interleaving in which the object ends
         up holding something other than `data`.
         """
-        digest = sha256_digest(data)
-        key = content_addressed_key(prefix, digest)
-        if await self.exists(key):
-            return key
+        return await asyncio.to_thread(self.put_here, prefix, data, content_type=content_type)
 
-        await asyncio.to_thread(
-            self.client.put_object,
-            Bucket=self.bucket,
-            Key=key,
-            Body=data,
-            ContentType=content_type,
-        )
+    def put_here(self, prefix: StoragePrefix, data: bytes, *, content_type: str) -> str:
+        """`put`, on the thread that calls it.
+
+        For work already on one of the pool's threads. Were it to wait for the loop to `put` on
+        another, enough of it at once would hold every thread and wait for good.
+        """
+        key = content_addressed_key(prefix, sha256_digest(data))
+        if prefix is StoragePrefix.ATTACHMENT and self._exists(key):
+            return key
+        self.client.put_object(Bucket=self.bucket, Key=key, Body=data, ContentType=content_type)
         return key
 
     async def put_named(

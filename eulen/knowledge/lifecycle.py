@@ -3,9 +3,10 @@
 **Two operations, because there are two intents and they are not the same.** A document
 whose text changed is *superseded*: the old words are no longer what the source says, but
 an answer that quoted them last week still quoted them, and the citation beneath that
-answer must still resolve. A document a student deleted is *purged*: they asked for their
+answer must still resolve. A document that is erased is *purged*: the request was for the
 content to be gone, and leaving it in the corpus because something once cited it would be
-the wrong answer to a data-ownership request.
+the wrong answer to a data-ownership request. A file a student takes out of their Library is
+neither: it is hidden, and kept whole (`workspace.library.remove_item`).
 
 Every caller that used to delete chunks directly now calls one of these two, so the choice
 between the two intents is made once, by name, in the place that knows which one happened.
@@ -37,9 +38,10 @@ different answers here:
   change when the document moves on.
 
 **Retention.** Superseded chunks accumulate, and `sweep()` is what stops that being
-unbounded: a superseded chunk that no citation references has nothing keeping it, and is
-deleted once it is older than the configured horizon. One that *is* cited stays for as long
-as the citation does, which is the guarantee this module exists to keep.
+unbounded: a superseded chunk that nothing names has nothing keeping it, and is deleted once
+it is older than the configured horizon. One an answer or a Writer document cites, or a saved
+passage was taken from, stays for as long as that does, which is the guarantee this module
+exists to keep.
 """
 
 from __future__ import annotations
@@ -69,7 +71,7 @@ from eulen.knowledge.models import (
 
 logger = logging.getLogger(__name__)
 
-_CITATIONS = table("message_citations", column("id"), column("chunk_id"))
+_CITATIONS = table("message_citations", column("chunk_id"))
 """`message_citations`, referenced **by name rather than by import** (§1).
 
 The mirror of what `chat/models.py` already does in the other direction: its `chunk_id`
@@ -79,9 +81,15 @@ know about it. This module has to read the same table to answer "is anything cit
 chunk", and importing the model to do it would invert exactly the dependency that
 convention exists to protect.
 
-Only the two columns this module actually uses. A partial definition is the point: it is a
+Only the column this module actually uses. A partial definition is the point: it is a
 reference to a table, not a second model of it, and nothing here can drift into being one.
 """
+
+_DOCUMENT_CITATIONS = table("document_citations", column("source_chunk_id"))
+"""A Writer document's citations, by the chunk each was written from."""
+
+_LIBRARY_ITEMS = table("library_items", column("source_chunk_id"))
+"""A saved passage, by the chunk it was taken from: what says which page it is on."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -171,9 +179,9 @@ async def unnamed_page_objects(session: AsyncSession, keys: Sequence[str]) -> tu
     **The one statement of "may this page render go".** Content addressing means two documents
     scanned from the same pages share one object (`objects.py`), so removing one document's
     addresses must never remove a render the other still draws its highlights over. Every
-    remover asks the question here rather than deriving it again: `forget_pages` (a document's
-    addresses going), the operator's erasure (`workspace.library`), and `batch._PageStream`
-    when an extraction failed after it had stored pages.
+    remover asks the question here rather than deriving it again: `forget_pages` (an erased
+    document's addresses going), an upload erased while it was being read (`ingestion.upload`),
+    and the sweep below.
 
     Asked **after** the rows that named them are gone, so what it finds is another row's claim —
     the only claim that matters. The caller deletes the returned keys from the bucket once its
@@ -218,14 +226,16 @@ async def forget_pages(session: AsyncSession, document_id: uuid.UUID) -> tuple[s
 async def purge(session: AsyncSession, document_id: uuid.UUID) -> int:
     """Delete a document's chunks outright, citations included (§32.21).
 
-    Called where a student removed their own content — a Library item, and the corpus
-    document it owns. **Superseding would be the wrong answer here**: the request is that
-    the content stop existing, and retaining it so that an old citation keeps resolving
-    would put a retention guarantee above a student's claim on their own material.
+    Called where content is erased: a Library item with the corpus document it owns, on a
+    request an operator carries out (`workspace.library.erase_item`), and an upload erased while
+    it was being read (`ingestion.upload`). **Superseding would be the wrong answer here**: the
+    request is that the content stop existing, and retaining it so that an old citation keeps
+    resolving would put a retention guarantee above that request.
 
-    **The citations go with it, and that is the deliberate part.** `message_citations` is
-    the only thing that referenced these rows, and a foreign key means they cannot simply
-    be left dangling. Deleting them is not a rewrite of history: §7's append-only guarantee
+    **The citations go with it, and that is the deliberate part.** `message_citations` holds a
+    foreign key onto these rows, so its own cannot simply be left dangling; a Writer document's
+    citation keeps its quotation and loses only its pointer, by its own key (`ON DELETE SET
+    NULL`). Deleting them is not a rewrite of history: §7's append-only guarantee
     is about `messages`, and the answer's own text is untouched — what disappears is the
     resolvable pointer beneath it, which is the honest consequence of the source being
     gone. `chat/service.py` joins citations to chunks, so a removed source simply stops
@@ -234,9 +244,7 @@ async def purge(session: AsyncSession, document_id: uuid.UUID) -> int:
     **The document's page vectors go too**, because they are a vector of the document and
     the caller removes the document itself immediately afterwards: `corpus_page_embeddings`
     references `corpus_documents`, so a page vector left behind makes that removal fail on a
-    foreign key. The replace path already drops them for this reason
-    (`batch._supersede_document`, §33.1 item 5); a student's own deletion must not be the one
-    path that does not.
+    foreign key.
 
     Returns the number of chunks removed.
     """
@@ -254,9 +262,8 @@ async def purge(session: AsyncSession, document_id: uuid.UUID) -> int:
     await session.execute(
         delete(CorpusDocumentReferences).where(CorpusDocumentReferences.document_id == document_id)
     )
-    # The OCR checkpoint is the document's own work product (`checkpoint.py`): a student who
-    # removed their file has asked for its text to stop existing, and a page reading kept
-    # beside it would be that text.
+    # The OCR checkpoint is the document's own work product (`checkpoint.py`): a page reading
+    # kept after the document was erased would be its text.
     await session.execute(delete(OcrPageResult).where(OcrPageResult.scope_id == document_id))
     chunk_ids = list(
         (
@@ -326,9 +333,7 @@ async def sweep_orphaned_page_images(
     created yet — so anything that fails between the put and the commit leaves an object nothing
     names: an extraction that failed after it had stored pages, a process killed between a put
     and its row, a `purge` whose caller did not run `forget_pages`, a write that rolled back
-    with its objects already in the bucket. The immediate release (`batch._PageStream`) reaches
-    the first and the last of those; this reaches all of them, including runs that never got to
-    run any cleanup at all.
+    with its objects already in the bucket.
 
     Two conditions, both necessary, the same shape `sweep` applies to chunks:
 
@@ -340,57 +345,69 @@ async def sweep_orphaned_page_images(
       what it must exceed is one document's own ingestion, not a citation's lifetime, and it is
       the same fortnight a failed scope's checkpoint rows get.
 
-    `limit` bounds one pass, as it does for chunks: a first run over a long-neglected bucket
-    deletes a bounded number of objects rather than everything the prefix holds, and the caller
-    repeats until it returns zero. Returns how many objects the bucket removed.
+    `limit` bounds how many one pass deletes, as it does for chunks, and the next pass takes up
+    what is left. A render a row names is passed over and does not count: the library's own
+    renders outnumber any limit, and counting them would stop every pass at the same ones, short
+    of what nothing names. Returns how many objects the bucket removed.
     """
     horizon = (now if now is not None else datetime.now(UTC)) - timedelta(days=older_than_days)
-    candidates: list[str] = []
+    removed = 0
+    batch: list[str] = []
     async for stored in storage.list_objects(StoragePrefix.PAGE_IMAGE):
         if stored.written_at >= horizon:
             # The listing is in key order, not time order, so a fresh object says nothing
             # about the next one: keep scanning and skip this one.
             continue
-        candidates.append(stored.key)
-        if len(candidates) >= limit:
-            break
-    removed = 0
-    for start in range(0, len(candidates), DELETE_BATCH):
-        batch = candidates[start : start + DELETE_BATCH]
-        async with database.session() as session:
-            unnamed = await unnamed_page_objects(session, batch)
-        if unnamed:
-            removed += await storage.delete_many(unnamed)
-    return removed
+        batch.append(stored.key)
+        if len(batch) == DELETE_BATCH:
+            removed += await _release_unnamed(database, storage, batch, limit=limit - removed)
+            if removed >= limit:
+                return removed
+            batch.clear()
+    return removed + await _release_unnamed(database, storage, batch, limit=limit - removed)
+
+
+async def _release_unnamed(
+    database: Database, storage: ObjectStorage, keys: Sequence[str], *, limit: int
+) -> int:
+    """Delete those of `keys` that no row names, at most `limit` of them, and say how many went."""
+    async with database.session() as session:
+        unnamed = await unnamed_page_objects(session, keys)
+    return await storage.delete_many(unnamed[:limit])
 
 
 async def sweep(
     session: AsyncSession, *, older_than_days: int, now: datetime | None = None, limit: int = 1000
 ) -> int:
-    """Delete superseded chunks that nothing cites and nothing will (§25.3).
+    """Delete superseded chunks that nothing names and nothing will (§25.3).
 
     Retention, and the only thing that keeps supersession from growing without bound. Two
     conditions, and both are necessary:
 
     - **older than the horizon**, so a chunk superseded moments ago by a turn that is still
       streaming cannot be swept out from under the citation that turn is about to write;
-    - **cited by nothing**, which is the guarantee itself — a cited chunk is kept for as
-      long as its citation exists, however old it is.
+    - **named by nothing**, which is the guarantee itself — a chunk an answer or a Writer
+      document cites, or a saved passage was taken from, is kept for as long as that exists,
+      however old it is.
 
     `limit` bounds one pass so a first sweep over a long-neglected corpus does not take a
-    lock proportional to the whole backlog. The caller repeats until it returns zero.
+    lock proportional to the whole backlog. The next pass takes up what is left.
 
     Returns the number of chunks deleted.
     """
     at = now if now is not None else datetime.now(UTC)
     horizon = at - timedelta(days=older_than_days)
-    cited = select(_CITATIONS.c.id).where(_CITATIONS.c.chunk_id == CorpusChunk.id)
+    names = (
+        _CITATIONS.c.chunk_id,
+        _DOCUMENT_CITATIONS.c.source_chunk_id,
+        _LIBRARY_ITEMS.c.source_chunk_id,
+    )
     stale = (
         select(CorpusChunk.id)
         .where(
             CorpusChunk.superseded_at.is_not(None),
             CorpusChunk.superseded_at < horizon,
-            ~cited.exists(),
+            *(~select(name).where(name == CorpusChunk.id).exists() for name in names),
         )
         .limit(limit)
     )
@@ -407,7 +424,7 @@ async def sweep(
     await session.execute(delete(CorpusChunk).where(CorpusChunk.id.in_(chunk_ids)))
     await session.flush()
     logger.info(
-        "Swept superseded chunks that nothing cites",
+        "Swept superseded chunks that nothing names",
         extra={"chunks": len(chunk_ids), "older_than_days": older_than_days},
     )
     return len(chunk_ids)

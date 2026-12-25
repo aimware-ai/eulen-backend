@@ -802,10 +802,10 @@ async def test_an_empty_candidate_set_never_loads_a_model(
 
 
 async def test_an_account_closed_between_attempts_is_not_retried_and_keeps_its_charge(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     """The first, billed attempt is charged; the account closes before the retry, so the
-    retry is never sent and the candidates keep their order."""
+    retry is never sent, the candidates keep their order, and the outcome says why."""
     monkeypatch.setattr(rerank, "BACKOFF_BASE_SECONDS", 0.0)
     sent: list[httpx2.Request] = []
 
@@ -831,9 +831,13 @@ async def test_an_account_closed_between_attempts_is_not_retried_and_keeps_its_c
     stage.record = platform
     candidates = [passage("a"), passage("b")]
 
-    assert await stage.rerank("query", candidates, charge=charge) == tuple(candidates)
+    with caplog.at_level(logging.INFO, logger="eulen.knowledge.rerank"):
+        assert await stage.rerank("query", candidates, charge=charge) == tuple(candidates)
     assert len(sent) == 1
     assert [call.input_tokens for call in charged] == [90]
+    assert [getattr(record, "reranker_outcome", None) for record in caplog.records] == [
+        "degraded:account_unavailable"
+    ]
 
 
 async def test_a_failure_without_a_json_receipt_is_logged_as_unverified_not_charged(
@@ -924,6 +928,53 @@ async def test_a_failed_slow_request_is_covered_by_its_duplicate() -> None:
     )
 
     assert [p.text for p in ordered] == ["b body", "a body"]
+
+
+@pytest.mark.parametrize("refusal", [429, 503])
+async def test_a_refused_duplicate_does_not_cancel_the_request_still_being_answered(
+    refusal: int,
+) -> None:
+    calls: list[int] = []
+
+    async def first_slow_second_refused(_request: httpx2.Request) -> httpx2.Response:
+        calls.append(1)
+        if len(calls) == 2:
+            return httpx2.Response(refusal, json={"error": "no"})
+        await asyncio.sleep(0.3)
+        return httpx2.Response(200, json=_answer([0.1, 0.9], 50))
+
+    clearing = Clearing()
+    stage = hosted(first_slow_second_refused, timeout=5.0, hedge=0.05)
+    stage.record = _platform
+
+    ordered = await stage.rerank("q", [passage("a"), passage("b")], charge=clearing)
+
+    assert [p.text for p in ordered] == ["b body", "a body"]
+    assert len(calls) == 2
+    assert [call.input_tokens for call in clearing.charged] == [50]
+    # Only the server error may have been billed without saying so (§32.110).
+    assert clearing.concluded == [refusal == 503]
+
+
+async def test_when_both_requests_are_refused_the_call_is_retried(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(rerank, "BACKOFF_BASE_SECONDS", 0.0)
+    calls: list[int] = []
+
+    async def refused_twice(_request: httpx2.Request) -> httpx2.Response:
+        calls.append(1)
+        if len(calls) > 2:
+            return httpx2.Response(200, json=_answer([0.1, 0.9]))
+        await asyncio.sleep(0.1)
+        return httpx2.Response(429, json={"error": "no"})
+
+    ordered = await hosted(refused_twice, timeout=5.0, retries=1, hedge=0.05).rerank(
+        "q", [passage("a"), passage("b")]
+    )
+
+    assert [p.text for p in ordered] == ["b body", "a body"]
+    assert len(calls) == 3
 
 
 async def test_when_both_requests_fail_the_stage_keeps_the_produced_order() -> None:

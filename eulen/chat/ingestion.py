@@ -42,6 +42,7 @@ from eulen.knowledge.ingestion.upload import (
     GrobidClient,
     IngestErrorReason,
     Pipeline,
+    Standing,
     UploadIngestor,
     UploadOutcome,
     UploadSubject,
@@ -88,8 +89,8 @@ class AttachmentStore:
                 id=attachment.id,
                 owner_user_id=attachment.owner_user_id,
                 title=attachment.filename,
-                storage_key=attachment.storage_key,
                 mime=attachment.mime,
+                bytes=attachment.bytes,
                 sha256=attachment.sha256,
             )
 
@@ -97,6 +98,10 @@ class AttachmentStore:
         async with self._database.session() as session:
             attachment = await session.get(Attachment, subject_id)
             return attachment.owner_user_id if attachment is not None else None
+
+    async def standing(self, session: AsyncSession, subject_id: uuid.UUID) -> Standing:
+        """An attachment is never removed or erased: the messages that carry it keep it (§7.4)."""
+        return Standing()
 
     async def mark_ready(self, subject_id: uuid.UUID, extraction: Extraction) -> None:
         async with self._database.session() as session:
@@ -178,6 +183,7 @@ class AttachmentIngestor:
             arabic_configuration=self.arabic_configuration,
             embedding_model=self.embedding_model,
             embed=self.embed,
+            shows_images=True,
         )
 
     async def run(

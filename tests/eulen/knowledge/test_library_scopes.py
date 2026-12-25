@@ -199,7 +199,7 @@ async def test_a_scope_naming_another_students_document_steps_the_rung_aside(
     """An explicit scope is not an authorization: the tenant predicate still applies.
 
     Two layers hold the same line. At submission, `unavailable_scope_ids` reports the
-    entry as unusable — one answer for "does not exist", "is someone else's", "was deleted" and
+    entry as unusable — one answer for "does not exist", "is someone else's", "was removed" and
     "is not cleared", so a student cannot probe which identifiers belong to someone else
     (`c6b0666`). At retrieval, a rung that holds none of what was named steps aside —
     `scope_excluded` — rather than reporting `empty` about material it was never allowed to

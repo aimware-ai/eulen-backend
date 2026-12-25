@@ -25,7 +25,6 @@ from enum import StrEnum
 from typing import Any, Final
 from urllib.parse import unquote, urlsplit
 
-from lxml.html import document_fromstring
 from trafilatura import extract_metadata
 
 from eulen.knowledge.external import sanitize
@@ -431,12 +430,15 @@ def from_datacite(record: Mapping[str, Any], doi: str) -> Work | None:
 
 
 def from_page(page: tuple[str, str]) -> Work | None:
-    """What a page's own tags say it is, or `None` where it states no title.
+    """What a page's own tags say it is, or `None` where it states no title or cannot be read.
 
     One argument, because it runs in a reader process (`reader.MarkupReader.run`)."""
     body, address = page
+    tree = sanitize.parse(body)
+    if tree is None:
+        return None
     tags: dict[str, list[str]] = {}
-    for element in document_fromstring(body).iter("meta"):
+    for element in tree.iter("meta"):
         key = (element.get("name") or element.get("property") or "").strip().casefold()
         content = _line(element.get("content"))
         if content and len(tags.setdefault(key, [])) < MAX_NAMES:
@@ -454,7 +456,11 @@ def from_page(page: tuple[str, str]) -> Work | None:
         ),
         None,
     )
-    read = extract_metadata(body, default_url=address)
+    try:
+        read = extract_metadata(body, default_url=address)
+    except Exception:  # it raises on markup it did not expect, such as a page that is one frame
+        logger.warning("A page's own description could not be read", exc_info=True)
+        return None
     title = tag("citation_title") or _line(read.title)
     if title is None:
         return None
@@ -473,7 +479,7 @@ def from_page(page: tuple[str, str]) -> Work | None:
     return Work(
         title=title,
         kind=kind,
-        authors=tuple(Name(literal=name) for author in authors if (name := _line(author))),
+        authors=tuple(_written_name(name) for author in authors if (name := _line(author))),
         year=_year(written),
         published_on=written,
         venue=journal or book or tag("citation_dissertation_institution") or _line(read.sitename),
@@ -484,6 +490,14 @@ def from_page(page: tuple[str, str]) -> Work | None:
         doi=doi,
         url=address,
     )
+
+
+def _written_name(name: str) -> Name:
+    """A name as a page's tags write it: `Family, Given`, or whole."""
+    family, _, given = name.partition(",")
+    if given.strip() and "," not in given:
+        return Name(given=given.strip(), family=family.strip())
+    return Name(literal=name)
 
 
 __all__ = [

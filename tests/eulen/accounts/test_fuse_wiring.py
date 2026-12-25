@@ -132,6 +132,23 @@ async def test_the_inference_path_refuses_while_the_providers_account_is_closed(
             pass
 
 
+async def test_no_vector_is_computed_while_the_account_it_bills_is_closed(
+    metering: CreditService, student: uuid.UUID
+) -> None:
+    model = "qwen/qwen3-embedding-4b"
+    _close(metering, metering.model_account(model))
+
+    clearance = await metering.open_compute_call(
+        user_id=student,
+        reservation_id=uuid.uuid4(),
+        model=model,
+        estimated_input_tokens=100,
+        now=datetime.now(UTC),
+    )
+
+    assert not clearance.allowed
+
+
 async def test_an_upload_needing_a_closed_engine_is_paused(metering: CreditService) -> None:
     """Scanned pages need the OCR vendor and audio the inference provider; a file needing
     neither is never paused, whatever is closed."""

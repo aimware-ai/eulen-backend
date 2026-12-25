@@ -8,7 +8,7 @@ no automatic action to take, regardless of what a signature database thinks of i
 content disarm and reconstruction (OWASP's File Upload Cheat Sheet names it for PDF and
 DOCX), and the removal list follows the one `pikepdf`'s documented sanitiser applies.
 
-**Four things carry a mitigation, and each closes a different thing** (§7.6):
+**Five things carry a mitigation, and each closes a different thing** (§7.6):
 
 1. **PDF** — every action that makes a viewer *do* something is removed wherever it hangs
    (document, page, annotation, outline item, form field, chained `/Next`), together with
@@ -37,6 +37,9 @@ DOCX), and the removal list follows the one `pikepdf`'s documented sanitiser app
    There is no transformation to perform, which is exactly why it is stated: the mitigation
    for the one accepted type whose content is executable *elsewhere* is a property of what
    this code does not do, and a property nobody wrote down is a property somebody removes.
+5. **Recordings** — read only for what kind of track they hold and how long it runs, with a
+   bound on the parts met on the way (`RecordingBytes`), and never for their tags
+   (`transcribe.recording_seconds`).
 
 **Encryption.** A PDF protected only by an owner password opens in every viewer with no
 prompt — it has an empty *user* password — and that is how a large share of lecture notes and
@@ -92,11 +95,17 @@ megabytes is the shape of a bomb rather than of a document. `zipfile` reads exac
 member declares, so a header that understates its content is truncated by the reader rather
 than inflated — which makes the declared sizes the right quantity to bound."""
 
+RECORDING_MAXIMUM_READS: Final = 2_000_000
+"""How often a recording's container is read from before it is refused.
+
+A part of one can be eight bytes, and its reader makes an object of each, thirty times that size.
+A real recording has a few hundred parts; one written live has some fifty a second."""
+
 _PDF_WHITESPACE: Final = b"\x00\t\n\x0c\r "
 """The six white-space bytes of ISO 32000-1 §7.2.2 — the only bytes a conforming file may carry
 after its last `%%EOF` without having started something else."""
 
-_OBJECT_HEADER: Final = re.compile(rb"\d+[\x00\t\n\x0c\r ]+\d+[\x00\t\n\x0c\r ]+obj")
+_OBJECT_HEADER: Final = re.compile(rb"(?<!\d)\d+[\x00\t\n\x0c\r ]+\d+[\x00\t\n\x0c\r ]+obj")
 """`12 0 obj` — how a PDF object begins, and so how an incremental update's body does."""
 
 _OBJECT_HEADER_BEGUN: Final = re.compile(
@@ -164,8 +173,11 @@ class SanitisationError(Exception):
     """
 
     def __init__(self, reason: str) -> None:
+        # `args` stays what this was called with (`parsers.DocumentParseError`).
         self.reason = reason
-        super().__init__(f"The upload could not be sanitised: {reason}")
+
+    def __str__(self) -> str:
+        return f"The upload could not be sanitised: {self.reason}"
 
 
 # ------------------------------------------------------------------------- the PDF ---
@@ -271,11 +283,7 @@ def _neutralise(graph_root: Any, *, repair: bool) -> int:
                     found += 1
                     if repair:
                         del current[forbidden]
-            stack.extend(
-                value
-                for name, value in current.items()
-                if name not in {"/Parent", "/P", "/Prev", "/Last"}
-            )
+            stack.extend(current.values())
         elif isinstance(current, ArrayObject):
             stack.extend(current)
     return found
@@ -377,9 +385,9 @@ def sanitise_pdf(data: bytes) -> bytes:
 
     root = writer.root_object
     removed = _strip_keys(root, _ROOT_KEYS)
-    names = root.get("/Names")
-    if names is not None and hasattr(names, "get_object"):
-        removed += _strip_keys(names.get_object(), _NAME_TREE_KEYS)
+    names = _resolve(root.get("/Names"))
+    if hasattr(names, "get"):
+        removed += _strip_keys(names, _NAME_TREE_KEYS)
     removed += _strip_outline(root)
     for page in writer.pages:
         removed += _strip_keys(page, _PAGE_KEYS)
@@ -456,6 +464,20 @@ def check_archive(data: bytes) -> None:
             raise SanitisationError("its container expands beyond what any document does")
 
 
+class RecordingBytes(io.BytesIO):
+    """A recording for `mutagen` to read, which stops answering once it has been asked too often."""
+
+    def __init__(self, data: bytes) -> None:
+        super().__init__(data)
+        self._reads = 0
+
+    def read(self, size: int | None = -1, /) -> bytes:
+        self._reads += 1
+        if self._reads > RECORDING_MAXIMUM_READS:
+            raise OSError("the recording is in more parts than any real one")
+        return super().read(size)
+
+
 # ---------------------------------------------------------------------- notebooks ---
 
 
@@ -474,7 +496,7 @@ def strip_notebook_outputs(source: str) -> str:
     """
     try:
         notebook = json.loads(source)
-    except (json.JSONDecodeError, RecursionError) as error:
+    except (ValueError, RecursionError) as error:
         raise SanitisationError("it is not valid notebook JSON") from error
     if not isinstance(notebook, dict):
         raise SanitisationError("its top level is not a notebook object")

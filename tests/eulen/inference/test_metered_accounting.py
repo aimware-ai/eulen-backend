@@ -13,24 +13,27 @@ bookkeeping about a call whose outcome is already known, so a broker error escap
 replaced that outcome — and in `Turn.stream` it meant the billing line after the report
 never ran at all, so the call's tokens were never filed.
 
-The `Turn` here is built directly, with the metering collaborators it never reads on these
-paths passed as `None`: nothing below opens a transaction or prices a call. What it does
-read is real — the subscription, the client, and a controller over a broker that fails on
-demand (`test_admission_degradation`), so the outage is the same one those tests inject.
+The `Turn` here is built directly, over a stand-in for the metering it asks (`_Budget`):
+nothing below opens a transaction or prices a call. The rest is real — the subscription, the
+client, and a controller over a broker that fails on demand (`test_admission_degradation`), so
+the outage is the same one those tests inject.
 """
 
 from __future__ import annotations
 
 import asyncio
 import uuid
+from collections.abc import Sequence
+from contextlib import nullcontext
 from datetime import UTC, datetime
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import cast
 
 import pytest
 
 from config import Environment, load_settings
-from eulen.accounts.credits import CallClearance, CreditService
+from eulen.accounts.credits import CallClearance, CreditService, Recorded
 from eulen.accounts.ledger import Purpose, Reservation
 from eulen.accounts.metering import AbsorbedCause, Attribution
 from eulen.accounts.pricing.bounds import input_bound
@@ -78,19 +81,16 @@ def _request() -> InferenceRequest:
     )
 
 
-def _turn(client: InferenceClient, scripts: _Scripts | None = None) -> Turn:
-    """A turn with the collaborators these paths do not use passed as stand-ins.
-
-    `stream` and `record_interrupted` open no session, so `database` and `reservation` are
-    `None`. What they do read comes from `_Budget`: the attachment budget `record_abandoned`
-    serialises a prompt with, and the price and clearance every call is checked against.
-    """
+def _turn(
+    client: InferenceClient, scripts: _Scripts | None = None, *, paused: bool = False
+) -> Turn:
+    """A turn over `_Budget`, whose database is a session nothing is read from."""
     return Turn(
         client=client,
         structured=StructuredOutput(client),
         admission=_controller(scripts if scripts is not None else _Scripts()),
-        metering=cast("CreditService", _Budget()),
-        database=cast("Database", None),
+        metering=cast("CreditService", _Budget(paused=paused)),
+        database=cast("Database", SimpleNamespace(session=nullcontext)),
         subscription=Subscription(
             user_id=uuid.uuid4(), tier=Tier.PLUS, status=SubscriptionStatus.ACTIVE
         ),
@@ -99,9 +99,21 @@ def _turn(client: InferenceClient, scripts: _Scripts | None = None) -> Turn:
 
 
 class _Budget:
-    """What a turn reads from metering here: its settings, a price, and a call's clearance."""
+    """What a turn reads from metering here: its settings, a price, whether the provider's
+    account is `paused` for the day, a call's clearance, and an absorbed budget that covers a
+    structured call's retry."""
 
     settings = load_settings(Environment.TEST)
+
+    def __init__(self, *, paused: bool = False) -> None:
+        self.paused = paused
+        self.fuse = self
+
+    def model_account(self, model: str) -> str:
+        return model
+
+    async def closed(self, _account: str, _at: datetime) -> bool:
+        return self.paused
 
     def model_price(self, at: datetime) -> ModelPrice:
         return default_catalog().model_price(
@@ -109,7 +121,13 @@ class _Budget:
         )
 
     async def open_call(self, *_: object, **__: object) -> CallClearance:
-        return CallClearance(allowed=True)
+        return CallClearance(allowed=True, exposure=uuid.uuid4())
+
+    async def absorbed_remaining(self, *_: object) -> Decimal:
+        return Decimal("Infinity")
+
+    def price_calls(self, _reservation: object, calls: Sequence[Recorded]) -> list[SimpleNamespace]:
+        return [SimpleNamespace(credits=Decimal(0)) for _ in calls]
 
     def predicted_output(self, _purpose: str, _level: str, *, cap: int, at: datetime) -> int:
         return cap
@@ -166,6 +184,28 @@ async def test_a_stream_stopped_before_its_usage_arrived_is_charged_for_what_it_
 
     assert [(call.input_tokens, call.output_tokens) for call in turn.calls] == [(850, 12)]
     assert turn.calls[0].estimated
+
+
+async def test_a_call_stopped_as_it_was_cleared_gives_its_clearance_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The record of what it could cost may be written before the stop is heard. Its call never
+    left, so the turn closes that record as one that cost nothing."""
+    written: list[uuid.UUID] = []
+
+    async def stopped(self: _Budget, *_: object, exposure: uuid.UUID, **__: object) -> None:
+        written.append(exposure)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(_Budget, "open_call", stopped)
+    turn = _turn(build_client(lambda _: stream_response(STREAM)))
+
+    with pytest.raises(asyncio.CancelledError):
+        async for _ in turn.stream(_request()):
+            pass
+
+    assert turn.resolved == tuple(written) != ()
+    assert not turn.unresolved
 
 
 # --------------------------------------------------- the broker, and what it cannot take ---

@@ -291,8 +291,9 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
         # row as it stands then, never one of these.
         session.expunge_all()
 
-    # §9.4 rule 1: region A and the history as the turn's own calls sent them, then the
-    # instruction — so this call opens with the prefix the router just persisted in the cache.
+    # §9.4 rule 1: region A and the conversation, then the instruction. That is the prefix the
+    # router just persisted in the cache, except where the turn sent what is left out here: who
+    # wrote each message of a shared thread, a file, or a compaction summary.
     request = InferenceRequest(
         messages=(
             region_a(student.preferred_language),
@@ -345,14 +346,9 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
             if (stored_id := _to_embed(outcome, runtime.settings.embedding_model)) is not None
         ]
 
-    if runtime.queue is not None and runtime.queue_of is not None:
-        for stored_id in stored_ids:
-            # Named through the registry the worker injected (`ChatRuntime.queue_of`), as every
-            # other dispatch is, rather than left to whichever queue the pool defaults to. One
-            # job per fact, so a vector that fails to land costs that fact its vector arm only.
-            await runtime.queue.enqueue_job(
-                "embed_memory", str(stored_id), _queue_name=runtime.queue_of("embed_memory")
-            )
+    for stored_id in stored_ids:
+        # One job per fact, so a vector that fails to land costs that fact its vector arm only.
+        await runtime.dispatch_embedding(stored_id, panel=False)
     resolved = lifecycle.summary(outcomes)
     logger.info("Memory lifecycle resolved", extra={"memory_action": resolved})
     try:
@@ -473,7 +469,7 @@ async def _post_turn_vector(
         now=datetime.now(UTC),
     )
     if not clearance.allowed:
-        logger.info("The student's ceiling is reached; this text ranks without a vector")
+        logger.info("No clearance for this embedding; its text ranks without a vector")
         return None
     embedded = await runtime.embed(text)
     exposure = () if clearance.exposure is None else (clearance.exposure,)
@@ -535,7 +531,12 @@ async def maintain_work_record(ctx: dict[str, Any], message_id: str) -> str:
     answer_id = uuid.UUID(message_id)
     async with runtime.database.session() as session:
         answer = await session.get(MessageRow, answer_id)
-        if answer is None or answer.role is not MessageRole.ASSISTANT or not answer.content:
+        if (
+            answer is None
+            or answer.role is not MessageRole.ASSISTANT
+            or answer.deleted_at is not None
+            or not answer.content
+        ):
             return "not_a_candidate"
         thread = await session.get(Thread, answer.thread_id)
         if thread is None:  # pragma: no cover — a message always has its thread
@@ -545,14 +546,7 @@ async def maintain_work_record(ctx: dict[str, Any], message_id: str) -> str:
         latest = await work.latest_on(session, thread.id, [row.id for row in path])
         if not work.due(shown, latest):
             return "not_due"
-        generation = (
-            await session.execute(
-                select(Generation)
-                .where(Generation.message_id == answer.id)
-                .order_by(Generation.created_at.desc())
-                .limit(1)
-            )
-        ).scalar_one_or_none()
+        generation = await _generation_of(session, answer.id)
         if generation is None or generation.reservation_id is None:
             return "unattributable"
         claimed = await work.claim(session, thread_id=thread.id, through=answer)
@@ -623,26 +617,29 @@ async def _authors(
     return {row.id: names.get(service.author_of(row, thread), UNNAMED_AUTHOR) for row in rows}
 
 
-async def generate_title(ctx: dict[str, Any], thread_id: str) -> str:
+async def generate_title(ctx: dict[str, Any], message_id: str) -> str:
     """§18.3's title call: once per thread, never over a name the student chose.
 
-    **Charged to the participant whose turn caused it**, not to the thread's creator: in a
-    shared thread the first turn may be another member's (§16.5's no pooling). The
-    reservation and its payer are read from the same generation row, so the two cannot
-    disagree.
+    `message_id` is the answer the title follows. **Charged to the participant whose turn it
+    was** — not to the thread's creator, nor to the member whose message is answered next
+    (§16.5's no pooling). The reservation, its payer and the conversation read are all that
+    answer's, so they cannot disagree.
     """
     runtime = _runtime(ctx)
-    identifier = uuid.UUID(thread_id)
+    answer_id = uuid.UUID(message_id)
 
     async with runtime.database.session() as session:
-        thread = await session.get(Thread, identifier)
+        answer = await session.get(MessageRow, answer_id)
+        if answer is None:
+            return "skipped"
+        thread = await session.get(Thread, answer.thread_id)
         if thread is None or thread.title_generated:
             return "skipped"
-        path = await service.active_path(session, identifier)
-        latest = await _latest_turn(session, identifier)
-        if not path or latest is None:
+        path = await service.lineage(session, answer)
+        generation = await _generation_of(session, answer.id)
+        if not path or generation is None or generation.reservation_id is None:
             return "skipped"
-        user_id, reservation_id = latest
+        user_id, reservation_id = generation.user_id, generation.reservation_id
         subscription = await resolve_subscription(session, user_id)
         student = await session.get(User, user_id)
         language = student.preferred_language.value if student is not None else None
@@ -676,7 +673,7 @@ async def generate_title(ctx: dict[str, Any], thread_id: str) -> str:
         return "unusable"
 
     async with runtime.database.session() as session:
-        stored = await session.get(Thread, identifier)
+        stored = await session.get(Thread, thread.id)
         if stored is not None:
             await service.record_generated_title(session, stored, title)
     return "titled"
@@ -717,14 +714,7 @@ async def generate_follow_ups(ctx: dict[str, Any], message_id: str) -> str:
             return "not_a_candidate"
         if answer.follow_ups:
             return "already_written"
-        generation = (
-            await session.execute(
-                select(Generation)
-                .where(Generation.message_id == answer.id)
-                .order_by(Generation.created_at.desc())
-                .limit(1)
-            )
-        ).scalar_one_or_none()
+        generation = await _generation_of(session, answer.id)
         if (
             generation is None
             or generation.purpose != Purpose.CHAT
@@ -772,25 +762,16 @@ async def generate_follow_ups(ctx: dict[str, Any], message_id: str) -> str:
     return "written"
 
 
-async def _latest_turn(
-    session: AsyncSession, thread_id: uuid.UUID
-) -> tuple[uuid.UUID, uuid.UUID] | None:
-    """The most recent admitted turn in this thread, as `(payer, reservation_id)`.
-
-    `None` where no turn in the thread holds a reservation — nothing paid for the call the
-    thread would cause, so there is nothing to attribute it to.
-    """
+async def _generation_of(session: AsyncSession, answer_id: uuid.UUID) -> Generation | None:
+    """The generation that wrote an answer — who paid for it, under which reservation, at which
+    level."""
     found = await session.execute(
-        select(Generation.user_id, Generation.reservation_id)
-        .join(MessageRow, MessageRow.id == Generation.message_id)
-        .where(MessageRow.thread_id == thread_id)
+        select(Generation)
+        .where(Generation.message_id == answer_id)
         .order_by(Generation.created_at.desc())
         .limit(1)
     )
-    row = found.first()
-    if row is None or row.reservation_id is None:
-        return None
-    return row.user_id, row.reservation_id
+    return found.scalar_one_or_none()
 
 
 async def embed_memory(ctx: dict[str, Any], memory_id: str, *, panel: bool = False) -> str:
@@ -874,9 +855,9 @@ async def _embed_for_the_panel(
     """Embed a fact the student wrote or corrected, as its own action (§11.4, §18.9).
 
     Held at the fact's own token bound before the call, charged exactly once the vector is
-    stored, and released — Eulen's — when the provider answered nothing or the fact was
-    deleted meanwhile. A window that cannot hold it leaves the fact rankable on its other
-    two arms, which is §11.6's degradation rather than a failure.
+    stored, and released — Eulen's — when the provider answered nothing, the fact was
+    deleted meanwhile or the job was cut short. A window that cannot hold it leaves the fact
+    rankable on its other two arms, which is §11.6's degradation rather than a failure.
     """
     assert runtime.embed is not None
     model = runtime.settings.embedding_model
@@ -912,20 +893,20 @@ async def _embed_for_the_panel(
         logger.info("The window cannot hold this fact's embedding; it ranks without a vector")
         return "refused"
 
-    embedded = await runtime.embed(content)
-    vector = embedded.vectors[0] if embedded.vectors else None
     outcome = "unavailable"
+    calls: tuple[Recorded, ...] = ()
     try:
-        if vector is not None:
+        embedded = await runtime.embed(content)
+        calls = tuple(Recorded(call=call) for call in embedded.calls)
+        if embedded.vectors:
             async with runtime.database.session() as session:
                 stored = await _embeddable(session, user_id, identifier, content)
-                if stored is None:
-                    outcome = "superseded"
-                else:
-                    await memory_service.apply_embedding(session, stored, vector, model=model)
-                    outcome = "embedded"
+                if stored is not None:
+                    await memory_service.apply_embedding(
+                        session, stored, embedded.vectors[0], model=model
+                    )
+            outcome = "superseded" if stored is None else "embedded"
     finally:
-        calls = tuple(Recorded(call=call) for call in embedded.calls)
         async with runtime.database.session() as session:
             subscription = await resolve_subscription(session, user_id)
             if outcome == "embedded":

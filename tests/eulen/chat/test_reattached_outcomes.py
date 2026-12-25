@@ -10,13 +10,19 @@ no longer exists.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import asynccontextmanager
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
 
 from eulen.accounts.errors import ErrorCode
 from eulen.accounts.ledger import Purpose
-from eulen.chat.conductor import _ENDED, _terminal
+from eulen.chat import streaming
+from eulen.chat.conductor import _ENDED, _terminal, follow_generation
 from eulen.chat.models import (
     ANSWERED,
     Generation,
@@ -25,7 +31,8 @@ from eulen.chat.models import (
     MessageRole,
     was_answered,
 )
-from eulen.chat.streaming import EventKind
+from eulen.chat.runtime import ChatRuntime
+from eulen.chat.streaming import KEEP_ALIVE, Event, EventKind
 
 
 def _generation(status: GenerationStatus, *, code: str | None = None) -> Generation:
@@ -84,6 +91,52 @@ def test_every_terminal_status_is_an_end_a_late_reattachment_is_told(
 ) -> None:
     """Missing one here is a client following an expired stream for ever."""
     assert status in _ENDED
+
+
+async def test_a_turn_whose_end_was_never_published_still_ends_for_whoever_follows_it() -> None:
+    """The outcome is written before the event that announces it, so a worker that dies between
+    the two leaves a stream with no end. A follower is told the outcome from the row instead of
+    waiting on it for ever."""
+    generation = _generation(GenerationStatus.STREAMING)
+
+    class Buffer:
+        async def follow(self, _key: str, *, after: str | None) -> AsyncGenerator[Event | None]:
+            assert after is None
+            yield streaming.delta("Half an")
+            yield None
+            generation.status = GenerationStatus.FAILED
+            while True:
+                await asyncio.sleep(0)
+                yield None
+
+    class Session:
+        async def get(self, _model: object, _identifier: uuid.UUID) -> Generation:
+            return generation
+
+        def expunge(self, _row: object) -> None:
+            return None
+
+    @asynccontextmanager
+    async def session() -> AsyncIterator[Session]:
+        yield Session()
+
+    runtime = cast(
+        ChatRuntime, SimpleNamespace(database=SimpleNamespace(session=session), hub=Buffer())
+    )
+
+    async with asyncio.timeout(5):
+        followed = [
+            frame
+            async for frame in follow_generation(
+                runtime, uuid.uuid4(), after=None, reasoning=False, budget=False
+            )
+        ]
+
+    assert followed == [
+        streaming.delta("Half an").sse(),
+        KEEP_ALIVE,
+        streaming.error(ErrorCode.PROVIDER_UNAVAILABLE.value).sse(),
+    ]
 
 
 def test_a_truncated_turn_was_answered_so_its_follow_up_jobs_run() -> None:

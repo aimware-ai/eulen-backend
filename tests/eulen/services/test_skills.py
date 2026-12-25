@@ -389,8 +389,28 @@ async def test_a_credit_refusal_is_not_swallowed_as_an_empty_selection() -> None
         ("notes and bibliography, please", ["chicago"]),
         ("I need Turabian for my thesis", ["turabian"]),
         ("Harvard referencing for this essay", ["harvard"]),
+        ("references in APA 7th edition", ["apa"]),
+        ("a report on IEEE 802.11, cited in IEEE", ["ieee"]),
+        ("cite it in IEEE 2021 format", ["ieee"]),
+        ("an essay in IEEE 1500 words", ["ieee"]),
+        ("lab report IEEE 750 words", ["ieee"]),
+        ("IEEE 200-word abstract", ["ieee"]),
+        ("lab report in IEEE 750-1000 words", ["ieee"]),
+        ("an essay in IEEE 800 to 1,000 words", ["ieee"]),
+        ("an essay in IEEE 750/800 words", ["ieee"]),
+        ("an essay in IEEE 750 and 800 words", ["ieee"]),
+        ("تقرير IEEE 500 حتى 700 كلمة", ["ieee"]),
+        ("an essay in IEEE 500 or 600 words", ["ieee"]),
+        ("an essay in IEEE 500+ words", ["ieee"]),
+        ("تقرير IEEE 500 أو 700 كلمة", ["ieee"]),
+        ("تقرير IEEE 500 إلى 700 كلمة", ["ieee"]),
+        ("تقرير IEEE 800 كلمة", ["ieee"]),
+        ("an essay on inflation in Harvard style 1500 words", ["harvard"]),
+        ("essay APA 2000 words", ["apa"]),
+        ("اكتب بحثا بنظام هارفارد 2000 كلمة", ["harvard"]),
         ("وثّق المراجع بنظام APA", ["apa"]),
         ("أريد التوثيق بأسلوب شيكاغو", ["chicago"]),
+        ("بدي أدرس بطريقه فاينمان", ["teach-back"]),
         ("اريد التوثيق باسلوب شيكاغو", ["chicago"]),
         ("حسب نظام هارفارد", ["harvard"]),
         ("استخدم تورابيان", ["turabian"]),
@@ -405,6 +425,12 @@ def test_a_style_named_in_the_draft_is_offered(text: str, expected: list[str]) -
     [
         "I live in Chicago and study at Harvard",
         "apathy is common in exam season",
+        "How does IEEE 754 represent NaN?",
+        "Explain IEEE 754 in 500 words",
+        "تقرير عن IEEE 754 500 كلمة",
+        "Explain the IEEE-802.11 frame format",
+        "Which rounding modes does IEEE Std 754-2019 define?",
+        "How does a CMOS inverter work?",
         "What is entropy?",
         "",
     ],
@@ -419,7 +445,7 @@ def test_the_first_style_mentioned_wins_its_category() -> None:
 
 
 def test_normalisation_unifies_arabic_letter_forms_and_marks() -> None:
-    assert skills.normalise("أُسلوبٌ  إِمْلاء آلة مستوى") == "اسلوب املاء الة مستوي"
+    assert skills.normalise("أُسلوبٌ  إِمْلاء آلة مستوى") == "اسلوب املاء اله مستوي"
 
 
 def test_the_worst_case_is_measured_in_tokens_not_characters() -> None:

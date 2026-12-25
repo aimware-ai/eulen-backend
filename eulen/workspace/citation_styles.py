@@ -8,7 +8,8 @@ what the record holds and the style's own words for what it does not (`n.d.`).
 
 **A reference's text is data.** The engine reads `$…$` in a title as a formula, and a formula can
 run code, so every character it gives a meaning is escaped (`_plain`), and it can read nothing but
-its own instructions besides.
+its own instructions besides. What it cannot read, an address or a date that is not one, is left
+out, because it would refuse the whole list for it.
 
 **Each reference is written in the language of its own title.** An Arabic source is listed with
 Arabic terms and punctuation and an English one with English ones, whichever language the document
@@ -35,11 +36,12 @@ from pathlib import Path
 from typing import Any, Final
 
 import typst
+from pydantic import AnyHttpUrl, ValidationError
 
 from eulen.accounts.models import Language
 from eulen.workspace.bibliography import citable_from
 from eulen.workspace.models import LibraryItem, ReferenceImportRecord
-from eulen.workspace.reference_manager.entries import ItemType, canonical_type
+from eulen.workspace.reference_manager.entries import ItemType, canonical_type, stored_names
 
 MAX_REFERENCES: Final = 300
 """The most references formatted at once: under a second of work."""
@@ -130,10 +132,6 @@ class Written:
     language: Language = Language.EN
 
 
-def cites_in_notes(style: CitationStyle) -> bool:
-    return style in _NOTES
-
-
 def write(
     references: Sequence[Reference], style: CitationStyle, *, language: Language
 ) -> tuple[Written, ...]:
@@ -195,35 +193,31 @@ def reference_of(item: LibraryItem, record: ReferenceImportRecord | None) -> Ref
 
 # --------------------------------------------------------------------------- what goes in ---
 
-_COMMA: Final = re.compile(r"\s*[,\N{ARABIC COMMA}]\s*")
-
 
 def _names(stored: Sequence[dict[str, Any]]) -> tuple[Name, ...]:
-    """Stored names in two parts. One kept whole is split only where it is written family name
-    first (`Kuhn, Thomas S.`); any other may be an organisation, and stays whole."""
-    names = []
-    for name in stored:
-        family, given = str(name.get("family") or ""), str(name.get("given") or "")
-        literal = str(name.get("literal") or "").strip()
-        if literal:
-            family, given = literal, ""
-            parts = _COMMA.split(literal)
-            if len(parts) == 2 and all(parts):
-                family, given = parts
-        if family or given:
-            names.append(Name(family=family or given, given=given if family else ""))
-    return tuple(names)
+    """Stored names in two parts, or whole where that is how they are stored."""
+    return tuple(
+        Name(family=name.family, given=name.given) if name.family else Name(name.display())
+        for name in stored_names(stored)
+    )
 
 
 _ACTIVE: Final = re.compile(r"[\\${}]")
 
 
+def _line(text: str | None) -> str:
+    """`text` on one line, without the characters no page can hold: control characters, and code
+    points that stand for none."""
+    return " ".join(
+        "".join(
+            " " if unicodedata.category(each) in ("Cc", "Cn") else each for each in text or ""
+        ).split()
+    )
+
+
 def _plain(text: str) -> str:
     """`text` as the engine prints it unchanged, with nothing in it read as markup or code."""
-    line = " ".join(
-        "".join(" " if unicodedata.category(each) == "Cc" else each for each in text).split()
-    )
-    return _ACTIVE.sub(lambda found: "\\" + found[0], line)
+    return _ACTIVE.sub(lambda found: "\\" + found[0], _line(text))
 
 
 def _verbatim(text: str) -> str:
@@ -233,14 +227,24 @@ def _verbatim(text: str) -> str:
 
 def _person(name: Name) -> dict[str, str]:
     """A name, which the engine prints as it is given."""
-    return {"name": name.family} | ({"given-name": name.given} if name.given else {})
+    given = _line(name.given)
+    return {"name": _line(name.family)} | ({"given-name": given} if given else {})
 
 
-_DATE: Final = re.compile(r"(\d{4})(?:-(0[1-9]|1[0-2])(?:-(\d{2}))?)?")
+def _address(written: str | None) -> str | None:
+    """A web address, spelled as the engine prints it."""
+    address = _line(written)
+    try:
+        return str(AnyHttpUrl(f"https://{address}" if address.startswith("www.") else address))
+    except ValidationError:
+        return None
+
+
+_DATE: Final = re.compile(r"([0-9]{4})(?:-(0[1-9]|1[0-2])(?:-([0-9]{2}))?)?")
 
 
 def _date(written: str | None) -> str | None:
-    """As much of a date as is one: a stored date that is not would stop the whole list."""
+    """As much of a date as is one."""
     found = _DATE.match(written or "")
     if found is None:
         return None
@@ -258,17 +262,17 @@ def _entry(reference: Reference) -> dict[str, Any]:
         entry["author"] = [_person(name) for name in reference.authors]
     if dated := _date(reference.published_on):
         entry["date"] = dated
-    if reference.edition:
-        entry["edition"] = reference.edition
-    if reference.pages:
-        entry["page-range"] = reference.pages
-    if reference.doi:
-        entry["serial-number"] = {"doi": reference.doi}
-    elif reference.url:
+    if edition := _line(reference.edition):
+        entry["edition"] = edition
+    if pages := _line(reference.pages):
+        entry["page-range"] = pages
+    if doi := _line(reference.doi):
+        entry["serial-number"] = {"doi": doi}
+    elif address := _address(reference.url):
         entry["url"] = (
-            {"value": reference.url, "date": reference.accessed_on.isoformat()}
+            {"value": address, "date": reference.accessed_on.isoformat()}
             if reference.accessed_on
-            else reference.url
+            else address
         )
 
     # What issued a work that stands alone may be in either field: a vendor puts a book's
@@ -280,7 +284,7 @@ def _entry(reference: Reference) -> dict[str, Any]:
         publisher["location"] = _verbatim(reference.place)
     numbering = {
         name: value
-        for name, value in (("volume", reference.volume), ("issue", reference.issue))
+        for name, value in (("volume", _line(reference.volume)), ("issue", _line(reference.issue)))
         if value
     }
     editors = [_person(name) for name in reference.editors]
@@ -490,8 +494,15 @@ def _finished(
         put(r" \[Preprint\]", "")
     put(r",(?=[.)])", "")
     if language is Language.AR:
-        if "&" not in reference.title:
-            put(r" & ", " و")
+        # Only before a name: another `&` is part of a title or of a publisher's name.
+        names = [
+            re.escape(start)
+            for name in (*reference.authors, *reference.editors)
+            for start in (name.family, name.given, name.given and f"{name.given[0]}.")
+            if start
+        ]
+        if names:
+            put(rf" & (?={'|'.join(names)})", " و")
         # The conjunction is written on to the word it joins.
         put(r"(?<= )و (?=[ء-ي])", "و")
         if reference.edition:
@@ -501,9 +512,8 @@ def _finished(
         put(r"\b(\d{1,2} [ء-ي]+)، (\d{4})\b", r"\1 \2")
     trimmed = text.rstrip()
     if ends and style in (_ENDS_WITHOUT_STOP | {CitationStyle.IEEE}):
-        address = reference.doi or reference.url
-        whole = style is CitationStyle.IEEE and address and trimmed.endswith(address)
-        if not whole and not _CLOSED.search(trimmed):
+        address = style is CitationStyle.IEEE and re.search(r"://\S+$", trimmed)
+        if not address and not _CLOSED.search(trimmed):
             trimmed += "."
     italics = italics.ljust(len(trimmed), "r")
     written: list[Span] = []
@@ -531,7 +541,6 @@ __all__ = [
     "Reference",
     "Span",
     "Written",
-    "cites_in_notes",
     "reference_of",
     "write",
 ]

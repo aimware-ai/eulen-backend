@@ -35,7 +35,7 @@ UNREASONED_PURPOSES: Final[frozenset[Purpose]] = frozenset(
 """The purposes that run at the internal level (§9.5, §32.34).
 
 Exactly the three the architecture names — "router, memory lifecycle, title generation"
-— and no others. Compaction and skill suggestion are auxiliary too and are deliberately
+— and no others. Compaction and skill selection are auxiliary too and are deliberately
 absent: they are summarisation and judgement rather than classification, the architecture
 does not name them, and quietly adding them here would be this module deciding a cost
 question §9.5 did not delegate to it.

@@ -108,9 +108,8 @@ class ChatRuntime:
     runs the pipeline from, so what is offered and what can be ingested cannot disagree.
 
     **`None` in a worker that serves no ingestion job** (WP-R, founder 2026-10-30). Building it
-    probes the structural parser by importing it, which in a worker image is about eleven
-    seconds and 280 MiB of model libraries; only the API and the long-running worker use it,
-    and only they build it (`eulen/worker.py`'s `on_startup`).
+    loads the document libraries to see that they work; only the API and the long-running worker
+    use it, and only they build it (`eulen/worker.py`'s `on_startup`).
     """
 
     knowledge: KnowledgeRuntime
@@ -130,7 +129,7 @@ class ChatRuntime:
 
     queue: ArqRedis | None = None
     """Where turns and post-turn jobs are dispatched, or `None` where no broker is
-    reachable — in which case no turn can start (see this module's docstring)."""
+    configured — in which case no turn can start (see this module's docstring)."""
 
     queue_of: Callable[[str], str] | None = None
     """Which queue a job is registered on — `eulen.worker.queue_for`, injected.
@@ -151,8 +150,9 @@ class ChatRuntime:
             raise IngestionNotBuiltError
         return self.ingestion
 
-    async def dispatch_embedding(self, memory_id: uuid.UUID) -> None:
-        """Queue a fact's embedding, charged to the student who wrote it (§11.4, §18.9).
+    async def dispatch_embedding(self, memory_id: uuid.UUID, *, panel: bool = True) -> None:
+        """Queue a fact's embedding: an action of its own for one the student wrote in the panel,
+        the turn's for one the memory judge learned (§11.4, §18.9).
 
         After the fact's write commits, so the job always finds the row. With no broker —
         or no embedding model — the fact simply stays rankable on its other two arms
@@ -169,11 +169,13 @@ class ChatRuntime:
             await self.queue.enqueue_job(
                 "embed_memory",
                 str(memory_id),
-                panel=True,
+                panel=panel,
                 _queue_name=self.queue_of("embed_memory"),
             )
         except Exception:
-            logger.warning("A fact's embedding could not be enqueued; it ranks without one")
+            logger.warning(
+                "A fact's embedding could not be enqueued; it ranks without one", exc_info=True
+            )
 
 
 def runtime_of(request: Request) -> ChatRuntime:

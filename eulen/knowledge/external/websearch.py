@@ -100,21 +100,21 @@ Three things follow, and they are requirements rather than observations:
   returned. That absence is what keeps the cache a page cache rather than "a database of
   Search Results", and anything that would add such a mapping needs this paragraph revisited
   first.
-- **The snippet is discarded at the boundary.** `SearchResult.snippet` is read by nobody
-  downstream; it never reaches `materialise_all` and never reaches the model.
+- **The title and the snippet are discarded at the boundary.** Discovery answers with addresses
+  alone (`_addresses`): a page is called what it calls itself, and what a provider says of it
+  reaches neither the corpus nor the model.
 - **`web_cache_ttl_hours` is the transient window.** It is what makes the storage "transient"
   in 2(b)(i)'s sense, so raising it is a licensing decision and not only a cost one.
 
 **An unsupported code is dropped rather than sent** (`_primary_subtag`,
 `BRAVE_SEARCH_LANGUAGES`). Brave's `search_lang` is a closed enum and rejects anything
-outside it with **HTTP 422**, which this module maps to `WebSearchError` and the rung records
-as `error` — so an unguarded pass-through would convert a working rung into a failed one on
-exactly the turns that are not English or Arabic. The enum is also not ISO 639-1: Japanese is
-`jp` there, so a correctly-detected `ja` is *right* and still unusable. And `language` here
-originates in §10.2's classifier, which is a model — `detected_language` is whatever it
-emitted, not a value this codebase can guarantee. Unsupported means the parameter is omitted
-and the provider behaves exactly as it does today, which is the §10.1.1 posture one level
-down: a missing preference degrades ranking, never the rung.
+outside it with **HTTP 422** — so an unguarded pass-through would convert a working rung into
+a failed one on exactly the turns that are not English or Arabic. The enum is also not ISO
+639-1: Japanese is `jp` there, so a correctly-detected `ja` is *right* and still unusable. And
+`language` here originates in §10.2's classifier, which is a model — `detected_language` is
+whatever it emitted, not a value this codebase can guarantee. Unsupported means the parameter
+is omitted and the provider behaves exactly as it does today, which is the §10.1.1 posture one
+level down: a missing preference degrades ranking, never the rung.
 """
 
 from __future__ import annotations
@@ -125,6 +125,7 @@ import re
 import time
 import uuid
 from collections.abc import Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -153,8 +154,20 @@ from eulen.knowledge.external.fetch import (
 )
 from eulen.knowledge.external.guard import SSRFRejectedError, normalise_url
 from eulen.knowledge.external.materialise import ExternalCandidate, materialise_all
+from eulen.knowledge.external.models import document_identity
 from eulen.knowledge.external.pacing import ProviderPacer
-from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
+from eulen.knowledge.external.providers import (
+    ProviderError,
+    ProviderRateLimitedError,
+    ProviderRejectedError,
+    raise_for_status,
+)
+from eulen.knowledge.models import (
+    CapabilityState,
+    CorpusDocument,
+    DocumentKind,
+    NotCheckedReason,
+)
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import Reranker
 from eulen.knowledge.sources import (
@@ -164,6 +177,7 @@ from eulen.knowledge.sources import (
     elapsed_ms,
     principal,
 )
+from eulen.knowledge.text import dominant_language
 
 logger = logging.getLogger(__name__)
 
@@ -269,18 +283,6 @@ bounded at three seconds). A page not read by then is dropped and the pages that
 on; before §32.82 the rung had one deadline for everything, and a page that ran past it took
 the pages already read with it."""
 
-MINIMUM_READ_SECONDS: Final = 1.0
-"""The least a read phase is ever given, so a slow discovery does not leave it nothing."""
-
-
-@dataclass(frozen=True, slots=True)
-class SearchResult:
-    """One ranked URL from a discovery provider. Never content."""
-
-    url: str
-    title: str = ""
-    snippet: str = ""
-
 
 class WebSearch(Protocol):
     """§32.11's one interface, so every provider in discovery's order is asked the same way.
@@ -318,7 +320,7 @@ class WebSearch(Protocol):
 
     async def search(
         self, query: str, *, language: str, limit: int, timeout: float
-    ) -> tuple[SearchResult, ...]: ...
+    ) -> tuple[str, ...]: ...
 
     async def aclose(self) -> None: ...
 
@@ -374,7 +376,7 @@ class DeepSeekSearch:
 
     async def search(
         self, query: str, *, language: str, limit: int, timeout: float
-    ) -> tuple[SearchResult, ...]:
+    ) -> tuple[str, ...]:
         """Discover URLs. `language` has nowhere to go that is not a filter, so it is unused."""
         del language
         if not self.available() or not query.strip():
@@ -392,15 +394,12 @@ class DeepSeekSearch:
             },
             timeout=timeout,
         )
-        if response.status_code >= 400:
-            raise WebSearchError(
-                self.name, f"HTTP {response.status_code}", status=response.status_code
-            )
+        raise_for_status(self.name, response)
         payload = response.json()
         results = payload.get("results") if isinstance(payload, dict) else None
         if not isinstance(results, list):
             return ()
-        return _as_results(results, url_key="url", title_key="title", snippet_key="snippet")
+        return _addresses(results)
 
     async def aclose(self) -> None:
         """Nothing to close. The shared client's lifetime belongs to the process."""
@@ -453,7 +452,7 @@ class TavilySearch:
 
     async def search(
         self, query: str, *, language: str, limit: int, timeout: float
-    ) -> tuple[SearchResult, ...]:
+    ) -> tuple[str, ...]:
         """Discover URLs, with the turn's language as a ranking preference (§22.1, §10.2).
 
         **`language` is passed and `filter_by_language` is not.** They are two parameters
@@ -467,24 +466,36 @@ class TavilySearch:
         which filters the payload dict before posting). An unknown language costs a boost,
         not a call: Tavily takes ISO 639-1 codes and treats the value as a ranking hint, so
         there is nothing here matching Brave's 422.
+
+        The SDK's refusals become the ones `raise_for_status` gives the other two, so that the
+        pacing gate reads them; its `ForbiddenError` is also a plan with nothing left (432, 433).
         """
         if not self.available() or not query.strip():
             return ()
-        payload = await asyncio.wait_for(
-            self._resolve().search(
-                query=query.strip(),
-                max_results=limit,
-                language=_primary_subtag(language),
-                # Named rather than left to the server's default: a basic search is one
-                # credit and an advanced one two, and the charge is one (§18.6).
-                search_depth="basic",
-            ),
-            timeout=timeout,
-        )
+        from tavily.errors import ForbiddenError, InvalidAPIKeyError, UsageLimitExceededError
+
+        try:
+            payload = await asyncio.wait_for(
+                self._resolve().search(
+                    query=query.strip(),
+                    max_results=limit,
+                    language=_primary_subtag(language),
+                    # Named rather than left to the server's default: a basic search is one
+                    # credit and an advanced one two, and the charge is one (§18.6).
+                    search_depth="basic",
+                ),
+                timeout=timeout,
+            )
+        except UsageLimitExceededError as error:
+            raise ProviderRateLimitedError(self.name, status=429, retry_after=None) from error
+        except InvalidAPIKeyError as error:
+            raise ProviderRejectedError(self.name, 401) from error
+        except ForbiddenError as error:
+            raise ProviderRejectedError(self.name, 403) from error
         results = payload.get("results") if isinstance(payload, dict) else None
         if not isinstance(results, list):
             return ()
-        return _as_results(results, url_key="url", title_key="title", snippet_key="content")
+        return _addresses(results)
 
     async def aclose(self) -> None:
         if self._transport is not None:
@@ -549,7 +560,7 @@ class BraveSearch:
 
     async def search(
         self, query: str, *, language: str, limit: int, timeout: float
-    ) -> tuple[SearchResult, ...]:
+    ) -> tuple[str, ...]:
         """Discover URLs, with the turn's language as `search_lang` (§22.1, §10.2).
 
         **Sending it is a correction, not an addition.** Brave defaults `search_lang` to
@@ -559,11 +570,10 @@ class BraveSearch:
         way a filter would.
 
         **Membership is checked before the value is sent, and that guard is load-bearing.**
-        `search_lang` is a closed enum; Brave answers anything outside it with HTTP 422,
-        which `WebSearchError` below turns into an `error` rung. Since the value reaches here
-        from a model (§10.2's classifier), an unchecked pass-through would fail the rung on
-        precisely the turns Eulen did not anticipate. Unsupported means omitted, which leaves
-        Brave on the default it would have used anyway.
+        `search_lang` is a closed enum; Brave answers anything outside it with HTTP 422. Since
+        the value reaches here from a model (§10.2's classifier), an unchecked pass-through
+        would fail the rung on precisely the turns Eulen did not anticipate. Unsupported means
+        omitted, which leaves Brave on the default it would have used anyway.
 
         `country` is deliberately not sent, though it defaults to `US`. It is a locale
         question rather than a language one — §10.5's silo is a university and a major, not
@@ -588,28 +598,16 @@ class BraveSearch:
             },
             timeout=timeout,
         )
-        if response.status_code >= 400:
-            raise WebSearchError(
-                self.name, f"HTTP {response.status_code}", status=response.status_code
-            )
+        raise_for_status(self.name, response)
         payload = response.json()
         web = payload.get("web") if isinstance(payload, dict) else None
         results = web.get("results") if isinstance(web, dict) else None
         if not isinstance(results, list):
             return ()
-        return _as_results(results, url_key="url", title_key="title", snippet_key="description")
+        return _addresses(results)
 
     async def aclose(self) -> None:
         """Nothing to close. The shared client's lifetime belongs to the process."""
-
-
-class WebSearchError(RuntimeError):
-    """A discovery call failed. Carries no response body, for `ProviderError`'s reason."""
-
-    def __init__(self, provider: str, detail: str, *, status: int | None = None) -> None:
-        self.provider = provider
-        self.status = status
-        super().__init__(f"{provider} search failed: {detail}.")
 
 
 SERVER_ERROR: Final = 500
@@ -630,7 +628,7 @@ def may_have_been_billed(error: BaseException) -> bool:
     vendor and ended in a server error, a timeout or a broken connection is taken to have been
     billed. A refusal (`4xx`) and a request that never left ran nothing.
     """
-    if isinstance(error, WebSearchError):
+    if isinstance(error, ProviderError):
         return error.status is not None and error.status >= SERVER_ERROR
     if isinstance(error, _NEVER_SENT):
         return False
@@ -661,23 +659,14 @@ def _primary_subtag(language: str) -> str | None:
     return subtag if _SUBTAG.fullmatch(subtag) else None
 
 
-def _as_results(
-    items: Sequence[Any], *, url_key: str, title_key: str, snippet_key: str
-) -> tuple[SearchResult, ...]:
-    found: list[SearchResult] = []
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        url = item.get(url_key)
-        if not isinstance(url, str) or not url.strip():
-            continue
-        found.append(
-            SearchResult(
-                url=normalise_url(url),
-                title=str(item.get(title_key) or "").strip(),
-                snippet=str(item.get(snippet_key) or "").strip(),
-            )
-        )
+def _addresses(results: Sequence[Any]) -> tuple[str, ...]:
+    """The address of each result, in the provider's order, without those that have none."""
+    found: list[str] = []
+    for result in results:
+        url = result.get("url") if isinstance(result, dict) else None
+        if isinstance(url, str) and url.strip():
+            with suppress(SSRFRejectedError):
+                found.append(normalise_url(url))
     return tuple(found)
 
 
@@ -785,7 +774,7 @@ class WebSearchSource:
         performed = False
         passages: tuple[Passage, ...] = ()
         try:
-            answered: tuple[SearchResult, ...] | None = None
+            answered: tuple[str, ...] | None = None
             for provider in self._usable(datetime.now(UTC)):
                 if time.monotonic() >= deadline:
                     break
@@ -984,7 +973,7 @@ class WebSearchSource:
 
     async def _discover(
         self, provider: WebSearch, request: SourceRequest, meter: SearchMeter, deadline: float
-    ) -> tuple[SearchResult, ...]:
+    ) -> tuple[str, ...]:
         """One provider's discovery call, recorded as its vendor bills it (§32.110)."""
         # The names lead, because a provider's bound cuts a long question at its end.
         query = " ".join(
@@ -1014,6 +1003,9 @@ class WebSearchSource:
             # request (§32.110).
             if vendor is not None and provider.bills_unanswered and may_have_been_billed(error):
                 meter.record(vendor, 1, estimated=True)
+            if isinstance(error, Exception) and not isinstance(error, ProviderError):
+                # A timeout or a broken connection, as the type the pacing gate counts.
+                raise ProviderError(provider.name, type(error).__name__) from error
             raise
         # Recorded after the provider returns and before anything is read from the result. A
         # provider that bills a search that matched nothing exactly as one that matched ten is
@@ -1026,7 +1018,7 @@ class WebSearchSource:
         self,
         request: SourceRequest,
         meter: SearchMeter,
-        results: tuple[SearchResult, ...],
+        results: tuple[str, ...],
         *,
         deadline: float,
     ) -> tuple[Passage, ...]:
@@ -1034,13 +1026,12 @@ class WebSearchSource:
             return ()
 
         now = datetime.now(UTC)
-        remaining = deadline - time.monotonic()
         documents = await self._read(
             results[:MAX_FETCHES],
             now=now,
             meter=meter,
             background=request.background,
-            budget_seconds=max(MINIMUM_READ_SECONDS, remaining * READ_SHARE),
+            budget_seconds=(deadline - time.monotonic()) * READ_SHARE,
         )
         if not documents:
             return ()
@@ -1050,7 +1041,9 @@ class WebSearchSource:
                 canonical_id=f"url:{document.url}",
                 title=document.title,
                 text=document.text,
-                language=request.language,
+                # The page's own language and not the question's, because it chooses the
+                # configuration the page is indexed under for everyone (§10.7.1).
+                language=dominant_language(document.text) or request.language,
                 kind=DocumentKind.WEB,
                 url=document.url,
             )
@@ -1074,7 +1067,7 @@ class WebSearchSource:
 
     async def _read(
         self,
-        results: Sequence[SearchResult],
+        results: Sequence[str],
         *,
         now: datetime,
         meter: SearchMeter,
@@ -1085,7 +1078,8 @@ class WebSearchSource:
 
         **The cache is consulted before the ladder**, which is the whole of §4.10.2's
         saving: a page another student's turn already fetched costs nothing to reuse, and the
-        text it stores has already been through §21.4's pipeline.
+        text it stores has already been through §21.4's pipeline. It stores no title, which is
+        the page's document's, so a page whose turn ended before that was written is read again.
 
         **The pages that are not cached are read at the same time, and the read has its own
         deadline** (`budget_seconds`, §32.82). They used to be read one after another under the
@@ -1094,7 +1088,8 @@ class WebSearchSource:
         95th percentile 1.8 s, 0.9 s to extract at the 95th) the rung was lost outright in 6.5%
         of searches at a five-second read budget and 13% at four, and the median read phase was
         2.5 s against 1.3 s. A page still unfinished at the deadline is cancelled; the pages
-        that finished are used. Results keep the provider's order.
+        that finished are used. Results keep the provider's order, and two that lead to one page
+        are one document.
 
         Every failure is per URL. A blocked page, an SSRF rejection, a throttled host or a
         login wall costs that result and not the rung — §10.1.1's tolerance for a missing
@@ -1102,60 +1097,67 @@ class WebSearchSource:
         """
         slots: list[boundary.ExtractedDocument | None] = [None] * len(results)
         pending: dict[asyncio.Task[boundary.ExtractedDocument | None], int] = {}
-        for index, result in enumerate(results):
-            async with self._database.session() as session:
-                cached = await self._cache.get(session, result.url, now=now)
-            if cached is not None and cached.usable:
-                slots[index] = boundary.ExtractedDocument(
-                    url=cached.url,
-                    title=result.title or cached.url,
-                    text=cached.text,
-                    chunks=boundary.chunk_text(cached.text),
-                    rung="cache",
-                )
-                continue
-            if cached is not None and not cached.usable:
-                # §10.10: a page the origin recently said is gone is not served stale and not
-                # asked for again straight away. `WebCache.get` stops returning it once
-                # `GONE_TTL` has passed, and the next turn's fetch then decides.
-                continue
-            task = asyncio.create_task(
-                self._fetch(result.url, meter, background=background, now=now)
-            )
-            pending[task] = index
-
         fetched: list[int] = []
-        if pending:
-            done, unfinished = await asyncio.wait(pending, timeout=budget_seconds)
-            for task in unfinished:
+        try:
+            for index, url in enumerate(results):
+                stored: CorpusDocument | None = None
+                async with self._database.session() as session:
+                    cached = await self._cache.get(session, url, now=now)
+                    if cached is not None:
+                        stored = await session.get(
+                            CorpusDocument, document_identity(f"url:{cached.url}")
+                        )
+                if cached is not None and cached.usable and stored is not None:
+                    slots[index] = boundary.ExtractedDocument(
+                        url=cached.url,
+                        title=stored.title,
+                        text=cached.text,
+                        chunks=boundary.chunk_text(cached.text),
+                        rung="cache",
+                    )
+                    continue
+                if cached is not None and not cached.usable:
+                    # §10.10: a page the origin recently said is gone is not served stale and not
+                    # asked for again straight away. `WebCache.get` stops returning it once
+                    # `GONE_TTL` has passed, and the next turn's fetch then decides.
+                    continue
+                task = asyncio.create_task(self._fetch(url, meter, background=background, now=now))
+                pending[task] = index
+
+            if pending:
+                done, unfinished = await asyncio.wait(pending, timeout=budget_seconds)
+                if unfinished:
+                    logger.warning(
+                        "Pages still being read at the read deadline were dropped",
+                        extra={
+                            "retrieval_source": self.kind.value,
+                            "read_unfinished": len(unfinished),
+                            "read_budget_seconds": round(budget_seconds, 2),
+                        },
+                    )
+                    if not any(slots) and not any(task.result() for task in done):
+                        # Nothing came back and something was still being read: that is a rung
+                        # that did not finish, which §10.11 records as an error and not as a web
+                        # with nothing on it.
+                        raise TimeoutError("no page finished within the read deadline")
+                for task in done:
+                    document = task.result()
+                    if document is not None:
+                        slots[pending[task]] = document
+                        fetched.append(pending[task])
+        finally:
+            # However the read ended, no page goes on being fetched, and paid for, after it: a
+            # Stop ends this coroutine, and `asyncio.wait` leaves its tasks running.
+            for task in pending:
                 task.cancel()
-            if unfinished:
-                logger.warning(
-                    "Pages still being read at the read deadline were dropped",
-                    extra={
-                        "retrieval_source": self.kind.value,
-                        "read_unfinished": len(unfinished),
-                        "read_budget_seconds": round(budget_seconds, 2),
-                    },
-                )
-                await asyncio.gather(*unfinished, return_exceptions=True)
-                if not any(slots) and not any(task.result() for task in done):
-                    # Nothing came back and something was still being read: that is a rung
-                    # that did not finish, which §10.11 records as an error and not as a web
-                    # with nothing on it.
-                    raise TimeoutError("no page finished within the read deadline")
-            for task in done:
-                document = task.result()
-                if document is not None:
-                    slots[pending[task]] = document
-                    fetched.append(pending[task])
+            await asyncio.gather(*pending, return_exceptions=True)
 
         for index in sorted(fetched):
             document = slots[index]
             if document is not None:
                 async with self._database.session() as session:
-                    await self._cache.store(session, document, now=now)
-        return tuple(document for document in slots if document is not None)
+                    await self._cache.store(session, results[index], document, now=now)
+        return tuple({page.url: page for page in slots if page is not None}.values())
 
     async def _fetch(
         self, url: str, meter: SearchMeter, *, background: bool, now: datetime
@@ -1341,10 +1343,8 @@ __all__ = [
     "MAX_FETCHES",
     "BraveSearch",
     "DeepSeekSearch",
-    "SearchResult",
     "TavilySearch",
     "WebSearch",
-    "WebSearchError",
     "WebSearchSource",
     "bounded_query",
     "build_providers",

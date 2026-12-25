@@ -322,6 +322,24 @@ async def test_include_usage_is_always_set_on_a_streamed_request() -> None:
     assert body["stream_options"] == {"include_usage": True}
 
 
+async def test_the_last_usage_a_stream_reports_is_the_one_that_counts() -> None:
+    client = build_client(
+        lambda _: stream_response(
+            [
+                chunk_payload(delta={"content": "a"}, usage={"prompt_tokens": 800}),
+                chunk_payload(delta={}, finish_reason="stop"),
+                chunk_payload(usage=usage_payload()),
+            ]
+        )
+    )
+
+    events = [event async for event in client.stream(chat())]
+
+    assert [event.usage.output_tokens for event in events if isinstance(event, UsageReported)] == [
+        700
+    ]
+
+
 async def test_usage_is_emitted_before_completion() -> None:
     """§9.3's ordering rule, as the property it actually protects.
 
@@ -1127,8 +1145,14 @@ def _status(code: int) -> openai.APIStatusError:
 
 
 def _connection_failure(cause: Exception) -> openai.APIConnectionError:
-    """As the SDK raises it: a connection error from the transport failure beneath it."""
-    error = openai.APIConnectionError(request=httpx.Request("POST", "http://x"))
+    """As the SDK raises it: a connection error from the transport failure beneath it, and its
+    own timeout for any of the transport's."""
+    request = httpx.Request("POST", "http://x")
+    error = (
+        openai.APITimeoutError(request)
+        if isinstance(cause, httpx.TimeoutException)
+        else openai.APIConnectionError(request=request)
+    )
     error.__cause__ = cause
     return error
 
@@ -1137,6 +1161,8 @@ def _connection_failure(cause: Exception) -> openai.APIConnectionError:
     ("error", "expected", "rejected"),
     [
         (_connection_failure(httpx.ConnectError("refused")), "reached", False),
+        (_connection_failure(httpx.ConnectTimeout("no route")), "reached", False),
+        (_connection_failure(httpx.ReadTimeout("silent")), "did not answer", False),
         (_connection_failure(httpx.ReadError("reset")), "ended", False),
         (_status(403), "INFERENCE_API_KEY", True),
         (_status(404), "status 404", True),
@@ -1144,7 +1170,17 @@ def _connection_failure(cause: Exception) -> openai.APIConnectionError:
         (openai.APIError("odd", httpx.Request("POST", "http://x"), body=None), "failed", False),
         (RuntimeError("not the SDK's"), "failed", False),
     ],
-    ids=["unreachable", "lost", "forbidden", "not-found", "bad-gateway", "sdk-other", "foreign"],
+    ids=[
+        "unreachable",
+        "never-opened",
+        "silent",
+        "lost",
+        "forbidden",
+        "not-found",
+        "bad-gateway",
+        "sdk-other",
+        "foreign",
+    ],
 )
 def test_every_failure_lands_on_one_side_of_the_transient_split(
     error: Exception, expected: str, rejected: bool
@@ -1354,6 +1390,93 @@ async def test_a_completion_with_no_choices_violates_the_wire_contract() -> None
 
     with pytest.raises(WireContractViolationError, match="no choices"):
         await client.complete(chat())
+
+
+@pytest.mark.parametrize(
+    "unreadable",
+    [
+        httpx.Response(200, html="<html>Service restarting</html>"),
+        httpx.Response(200, json={"error": {"message": "overloaded"}}),
+        httpx.Response(200, content=b'{"id": "x', headers={"content-type": "application/json"}),
+        httpx.Response(
+            200, json=completion_payload() | {"data": [{"embedding": [0.5]}], "usage": {}}
+        ),
+    ],
+    ids=["a web page", "an error object", "cut off", "usage without counts"],
+)
+async def test_an_answer_the_sdk_cannot_read_violates_the_wire_contract(
+    unreadable: httpx.Response,
+) -> None:
+    """The SDK does not check a `200`, so the plain error that reading one raises is the
+    provider's broken contract: transient, and possibly billed."""
+    client = build_client(lambda _: unreadable)
+
+    with pytest.raises(WireContractViolationError):
+        await client.complete(chat())
+    with pytest.raises(WireContractViolationError):
+        await client.embed(("a",), model="qwen/qwen3-embedding-4b")
+
+
+@pytest.mark.parametrize(
+    "part",
+    [
+        {"choices": [{"index": 0, "finish_reason": "stop"}]},
+        {"usage": {"prompt_tokens": 9, "completion_tokens": None}},
+    ],
+    ids=["a choice with no message", "no count of the output"],
+)
+async def test_a_completion_with_a_part_missing_violates_the_wire_contract(
+    part: dict[str, Any],
+) -> None:
+    client = build_client(lambda _: httpx.Response(200, json=completion_payload() | part))
+
+    with pytest.raises(WireContractViolationError):
+        await client.complete(chat())
+
+
+@pytest.mark.parametrize(
+    "event",
+    [
+        '{"id": "x',
+        "null",
+        '"overloaded"',
+        json.dumps(chunk_payload() | {"choices": [{"index": 0}]}),
+        json.dumps(chunk_payload(usage={})),
+        json.dumps(
+            chunk_payload(
+                delta={"tool_calls": [{"id": "a"}, {"index": 0, "id": "b"}]}, usage=usage_payload()
+            )
+        ),
+    ],
+    ids=[
+        "cut off",
+        "null",
+        "a string",
+        "a choice with no delta",
+        "usage without counts",
+        "a tool call with no place",
+    ],
+)
+async def test_an_event_that_cannot_be_read_violates_the_wire_contract(event: str) -> None:
+    body = f"data: {event}\n\ndata: [DONE]\n\n".encode()
+    client = build_client(
+        lambda _: httpx.Response(200, content=body, headers={"content-type": "text/event-stream"})
+    )
+
+    with pytest.raises(WireContractViolationError):
+        _ = [event async for event in client.stream(chat())]
+
+
+async def test_a_text_that_cannot_be_encoded_is_a_refusal_and_never_sent() -> None:
+    """Half an emoji has no UTF-8 form. Asking again cannot fix it and nothing left, so it is
+    neither an outage nor a call that may have been billed."""
+    recorder = Recorder()
+    client = build_client(recorder=recorder)
+
+    with pytest.raises(ProviderRejectedRequestError):
+        await client.complete(chat(Message.user("what is \ud83d?")))
+
+    assert recorder.requests == []
 
 
 async def test_embedding_refuses_unconfigured_and_translates_a_provider_failure() -> None:

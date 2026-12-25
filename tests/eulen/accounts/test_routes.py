@@ -19,9 +19,11 @@ against a named field, so a future serializer that widens what it returns cannot
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Final
 
 import httpx2
@@ -42,8 +44,9 @@ from eulen.accounts.errors import ErrorCode
 from eulen.accounts.models import Language, Major, Programme, University, User
 from eulen.accounts.reference import normalise
 from eulen.accounts.subscriptions import Subscription, Tier
+from eulen.data.engine import Database
 from eulen.memory.models import MemoryCategory, MemoryStatus, UserMemory
-from tests.conftest import StubIdentityProvider, bearer
+from tests.conftest import StubIdentityProvider, bearer, until_waiting_on_a_lock
 
 
 async def _signed_in(
@@ -1268,6 +1271,36 @@ async def test_deleting_twice_answers_204_and_does_not_move_the_instant(
     refused = await api.get("/v1/me", headers=bearer("token"))
     assert refused.status_code == 403
     assert refused.json()["error"]["code"] == ErrorCode.ACCOUNT_DELETED.value
+
+
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("/v1/me/profile", {"display_name": "Lina"}),
+        ("/v1/me/preferences", {"sounds_enabled": False}),
+    ],
+)
+async def test_an_edit_that_waited_for_the_account_to_be_deleted_is_refused(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    database: Database,
+    path: str,
+    body: dict[str, object],
+) -> None:
+    """The request read its account before the deletion committed; the edit is made on the row as
+    it is once the lock is free."""
+    student = uuid.UUID((await _signed_in(api, identity))["id"])
+
+    async with database.session() as deletion:
+        departing = await deletion.get(User, student, with_for_update={"key_share": True})
+        assert departing is not None
+        departing.deleted_at = datetime.now(UTC)
+        editing = asyncio.create_task(api.patch(path, json=body, headers=bearer("token")))
+        await until_waiting_on_a_lock(database)
+
+    refused = await editing
+    assert refused.status_code == 403
+    assert refused.json()["error"]["code"] == ErrorCode.ACCOUNT_DELETED
 
 
 async def test_a_deleted_account_is_not_re_provisioned(

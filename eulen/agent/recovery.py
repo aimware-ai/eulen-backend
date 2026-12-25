@@ -21,13 +21,20 @@ under load a run legitimately queues for a long time, and enqueueing a second jo
 would only grow the backlog; the lease is what keeps a duplicate from doing the work twice if
 one ever does slip through.
 
+**A task occurrence whose job is gone goes back to the dispatcher** (`recover_occurrences`,
+§14.2). It has no lease and no dispatch number, only a due row, which the dispatcher drops once
+the job is in the queue: a job lost from there, or given up on, leaves nothing to run the
+occurrence, and its task stops without a word. A queue that lost the job may have a worker still
+on it, so one that has begun is waited for as long as any job may run.
+
 **It also delivers a Council answer the previous release completed without delivering**
 (`council.deliver_undelivered`; migration 0088 is expand-only), once, under the session's row
 lock.
 
 The sweep does not end a run. A run whose hold was closed meanwhile is failed, and one whose
 lifetime has run out is failed honestly, by the executor the new job starts (`execute`), which
-is the one place that knows how to settle or release it.
+is the one place that knows how to settle or release it; and an occurrence that had begun is
+concluded by its new job, never run again (`tasks.run_scheduled_task`).
 
 **Every job schedules its successor before it does any work** (§24.4): a sweep that fails costs
 one skipped run, never the schedule.
@@ -41,14 +48,24 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
 from arq.jobs import Job, JobStatus
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 
-from eulen.agent import council, runs
+from eulen.accounts.credits import admitted_work_ceiling
+from eulen.agent import council, runs, tasks
 from eulen.agent.jobs import CONTEXT_AGENT, RUN_COUNCIL, RUN_DEEP_RESEARCH
-from eulen.agent.models import CouncilSession, CouncilStatus, DeepResearchRun, DeepResearchStatus
+from eulen.agent.models import (
+    CouncilSession,
+    CouncilStatus,
+    DeepResearchRun,
+    DeepResearchStatus,
+    ScheduledTask,
+    TaskRun,
+    TaskRunStatus,
+    TaskStatus,
+)
 from eulen.agent.runtime import AgentRuntime
 from eulen.data.engine import Database
-from eulen.data.scheduling import DueWorkRepository, ensure_system_schedule
+from eulen.data.scheduling import DueWork, DueWorkRepository, ensure_system_schedule
 
 logger = logging.getLogger(__name__)
 
@@ -128,6 +145,68 @@ async def recover(
     return redispatched
 
 
+async def recover_occurrences(
+    database: Database,
+    *,
+    queue: Any,
+    queue_of: Callable[[str], str],
+    redispatch_after: timedelta,
+    longest_job: timedelta,
+    now: datetime,
+) -> int:
+    """Give every task occurrence whose job is gone a new due row, and return how many were.
+
+    An occurrence is its active task's next one until it is concluded. Its due row is dropped
+    only once its job is in the queue, and the job's name stays there until the job ends: with
+    neither, nothing will work on it again. A worker may still be on one that began less than
+    `longest_job` ago, whose student would be told that it failed and then given its result. The
+    rows are read before the queue, or one handed over in between would look lost.
+    """
+    async with database.session() as session:
+        found = await session.execute(
+            select(TaskRun.id, ScheduledTask.user_id)
+            .join(
+                ScheduledTask,
+                and_(
+                    ScheduledTask.id == TaskRun.task_id,
+                    ScheduledTask.next_run_at == TaskRun.scheduled_instant,
+                ),
+            )
+            .where(
+                ScheduledTask.status == TaskStatus.ACTIVE,
+                ScheduledTask.next_run_at < now - redispatch_after,
+                TaskRun.status == TaskRunStatus.RUNNING,
+                or_(TaskRun.started_at.is_(None), TaskRun.started_at < now - longest_job),
+                ~select(DueWork.id).where(DueWork.id == TaskRun.id).exists(),
+            )
+        )
+        handed_over = found.tuples().all()
+    if not handed_over:
+        return 0
+    job = tasks.RUN_SCHEDULED_TASK
+    queued = [name.decode() for name in await queue.zrange(queue_of(job), 0, -1)]
+    recovered = 0
+    for run_id, owner in handed_over:
+        # The dispatcher's name for it (`eulen.scheduler.job_id`), whatever its reference.
+        if any(name.startswith(f"{job}:{run_id}:") for name in queued):
+            continue
+        async with database.session() as session:
+            run = await session.get(TaskRun, run_id, with_for_update=True)
+            if (
+                run is None
+                or run.status is not TaskRunStatus.RUNNING
+                or await session.get(DueWork, run_id) is not None
+            ):
+                continue
+            await tasks.rearm(session, run, owner=owner, at=now)
+        recovered += 1
+        logger.warning(
+            "A task occurrence whose job was lost was sent back to the dispatcher",
+            extra={"task_run_id": str(run_id)},
+        )
+    return recovered
+
+
 async def sweep_agent_runs(ctx: dict[str, Any]) -> str:
     """Dispatch the runs nothing is working again, then schedule the next sweep."""
     runtime = ctx[CONTEXT_AGENT]
@@ -141,12 +220,21 @@ async def sweep_agent_runs(ctx: dict[str, Any]) -> str:
         logger.warning("No job queue is reachable; orphaned agent runs cannot be dispatched")
         await _deliver_undelivered(runtime)
         return "no_queue"
+    redispatch_after = timedelta(seconds=runtime.settings.agent_run_redispatch_seconds)
     count = await recover(
         runtime.database,
         queue=runtime.queue,
         queue_of=runtime.queue_of,
         alive=arq_job_alive(runtime.queue),
-        redispatch_after=timedelta(seconds=runtime.settings.agent_run_redispatch_seconds),
+        redispatch_after=redispatch_after,
+        now=now,
+    )
+    count += await recover_occurrences(
+        runtime.database,
+        queue=runtime.queue,
+        queue_of=runtime.queue_of,
+        redispatch_after=redispatch_after,
+        longest_job=admitted_work_ceiling(runtime.settings),
         now=now,
     )
     await _deliver_undelivered(runtime)
@@ -173,5 +261,6 @@ __all__ = [
     "arq_job_alive",
     "ensure_agent_schedules",
     "recover",
+    "recover_occurrences",
     "sweep_agent_runs",
 ]

@@ -306,6 +306,28 @@ class TestWhatAnItemCarries:
             "doi": "10.1000/xyz123",
             "url": "https://example.org/kuhn",
             "item_type": "book",
+            # What the edit form opens with, blanks included.
+            "fields": {
+                "title": "The Structure of Scientific Revolutions",
+                "kind": "book",
+                "authors": [
+                    {"given": "Thomas S.", "family": "Kuhn", "literal": ""},
+                    {"given": "", "family": "", "literal": "A. N. Other"},
+                ],
+                "editors": [],
+                "published_on": "1962",
+                "accessed_on": None,
+                "venue": "University of Chicago Press",
+                "publisher": None,
+                "place": None,
+                "edition": None,
+                "volume": None,
+                "issue": None,
+                "pages": None,
+                "doi": "10.1000/xyz123",
+                "url": "https://example.org/kuhn",
+                "abstract": None,
+            },
         }
         assert reference["passage"] is None
 
@@ -771,7 +793,7 @@ async def test_the_library_publishes_the_limits_its_routes_enforce(
 
     assert published.status_code == status.HTTP_200_OK, published.text
     async with workspace.database.session() as session:
-        used, _ = await stored_bytes(session, student)
+        used = sum((await stored_bytes(session, student)).values())
     assert used == 4096
     body = published.json()
     allowance = body["storage"].pop("allowance_bytes")

@@ -175,8 +175,14 @@ def test_a_cell_keeps_the_indentation_its_first_line_opens_with() -> None:
 
 @pytest.mark.parametrize(
     "document",
-    ["not json at all", '["a list, not an object"]', '{"no": "cells"}'],
-    ids=["malformed", "not-an-object", "no-cells"],
+    [
+        "not json at all",
+        '["a list, not an object"]',
+        '{"no": "cells"}',
+        '{"cells": [], "nbformat": ' + "9" * 5_000 + "}",
+        "[" * 50_000,
+    ],
+    ids=["malformed", "not-an-object", "no-cells", "endless-number", "endless-nesting"],
 )
 def test_a_file_that_is_not_a_notebook_is_refused(document: str) -> None:
     """Refused rather than read as text, which is the one thing §7.6 rules out for this

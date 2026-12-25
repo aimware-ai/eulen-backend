@@ -9,15 +9,16 @@ Three properties carry the section:
 - **A classification that fails degrades to "retrieve"**, because §10.1 makes baseline
   grounded retrieval universal and non-tier-gatable: a router that failed closed would
   convert a classifier outage into an ungrounded product.
-- **The cache key is (thread, normalised turn, source menu)**, so a resend does not re-pay
-  and a deployment that gained a source does not keep serving classifications made before
-  it existed.
+- **The cache key is (thread, the message above, normalised turn, source menu)**, so a resend
+  does not re-pay, the same words after another answer are classified again, and a deployment
+  that gained a source does not keep serving classifications made before it existed.
 """
 
 from __future__ import annotations
 
 import ast
 import logging
+import uuid
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
@@ -276,7 +277,9 @@ class _Turn:
         return _Result(self.decision)
 
 
-async def classify(router: Router, turn: _Turn, content: str) -> RoutingDecision:
+async def classify(
+    router: Router, turn: _Turn, content: str, *, parent_id: uuid.UUID | None = None
+) -> RoutingDecision:
     return await router.classify(
         turn,  # type: ignore[arg-type]
         replay=(),
@@ -284,7 +287,24 @@ async def classify(router: Router, turn: _Turn, content: str) -> RoutingDecision
         escalation=False,
         thread_id="thread",
         content=content,
+        parent_id=parent_id,
     )
+
+
+async def test_the_same_words_after_another_answer_are_classified_again() -> None:
+    """A regenerate stands beneath the same message, so it costs nothing. "Explain that again"
+    after a second answer is about the second answer."""
+    router = _router(_Cache())
+    one, two = uuid.uuid4(), uuid.uuid4()
+    first = _Turn(RoutingDecision(retrieval_terms=["mitosis"]))
+    later = _Turn(RoutingDecision(retrieval_terms=["osmosis"]))
+
+    await classify(router, first, "Explain that again.", parent_id=one)
+    regenerated = await classify(router, later, "Explain that again.", parent_id=one)
+    assert (regenerated.retrieval_terms, later.calls) == (["mitosis"], 0)
+
+    asked_again = await classify(router, later, "Explain that again.", parent_id=two)
+    assert (asked_again.retrieval_terms, later.calls) == (["osmosis"], 1)
 
 
 @pytest.mark.parametrize(

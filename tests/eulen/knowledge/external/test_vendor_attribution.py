@@ -22,7 +22,8 @@ from dataclasses import dataclass, field
 import pytest
 
 from eulen.accounts.pricing.vendors import Vendor
-from eulen.knowledge.external.websearch import SearchMeter, SearchResult, WebSearchSource
+from eulen.knowledge.external.providers import ProviderError
+from eulen.knowledge.external.websearch import SearchMeter, WebSearchSource
 from eulen.knowledge.models import CapabilityState
 from eulen.knowledge.sources import SourceRequest
 from tests.eulen.knowledge.external.conftest import RecordingCredits
@@ -38,7 +39,7 @@ class BillingSearch:
     table's identity and the ledger's wire value at once.
     """
 
-    results: tuple[SearchResult, ...] = ()
+    results: tuple[str, ...] = ()
     languages: list[str] = field(default_factory=list)
     vendor: str = "brave"
 
@@ -55,7 +56,7 @@ class BillingSearch:
 
     async def search(
         self, query: str, *, language: str, limit: int, timeout: float
-    ) -> tuple[SearchResult, ...]:
+    ) -> tuple[str, ...]:
         self.languages.append(language)
         return self.results
 
@@ -130,9 +131,7 @@ class TestTheWebSearchRung:
         from tests.eulen.knowledge.external.test_websearch import request
 
         meter = _meter(request(language="en"))
-        provider = BillingSearch(
-            vendor="deepseek", results=(SearchResult(url="https://a.org/", title="A", snippet=""),)
-        )
+        provider = BillingSearch(vendor="deepseek", results=("https://a.org/",))
         await self._source(provider)._discover(provider, meter.request, meter, _deadline())
 
         (use,) = meter.uses
@@ -145,19 +144,18 @@ class TestTheWebSearchRung:
     ) -> None:
         """A server error at Brave may be on the invoice and is recorded as estimated; the same
         error at a provider that bills only answered searches is not."""
-        from eulen.knowledge.external.websearch import WebSearchError
         from tests.eulen.knowledge.external.test_websearch import request
 
         class Failing(BillingSearch):
             async def search(
                 self, query: str, *, language: str, limit: int, timeout: float
-            ) -> tuple[SearchResult, ...]:
-                raise WebSearchError(self.name, "HTTP 503", status=503)
+            ) -> tuple[str, ...]:
+                raise ProviderError(self.name, "HTTP 503", status=503)
 
         for vendor, recorded in (("deepseek", 0), ("brave", 1)):
             meter = _meter(request(language="en"))
             provider = Failing(vendor=vendor)
-            with pytest.raises(WebSearchError):
+            with pytest.raises(ProviderError):
                 await self._source(provider)._discover(provider, meter.request, meter, _deadline())
             assert len(meter.uses) == recorded
             assert all(use.estimated for use in meter.uses)
@@ -169,12 +167,12 @@ class TestTheWebSearchRung:
         class Refusing(BillingSearch):
             async def search(
                 self, query: str, *, language: str, limit: int, timeout: float
-            ) -> tuple[SearchResult, ...]:
+            ) -> tuple[str, ...]:
                 raise ConnectionError("the vendor refused the request")
 
         meter = _meter(request(language="en"))
         provider = Refusing()
-        with pytest.raises(ConnectionError):
+        with pytest.raises(ProviderError):
             await self._source(provider)._discover(provider, meter.request, meter, _deadline())
 
         assert meter.uses == []
@@ -279,7 +277,7 @@ class TestTheAcademicStack:
         )
         # The production builders, so the shapes cannot drift from what the rung is handed.
         turn = request()
-        plan = query.build(turn.query, language="en")
+        plan = query.build(turn.query)
         for provider in providers:
             (policy,) = [
                 candidate

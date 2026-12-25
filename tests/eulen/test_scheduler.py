@@ -28,7 +28,6 @@ from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from arq import create_pool
 from arq.connections import ArqRedis
 from sqlalchemy import select
 
@@ -37,6 +36,7 @@ from config.base import AppSettings, ServiceRole
 from eulen import scheduler as scheduler_module
 from eulen.blocks import JobQueue
 from eulen.data.engine import Database
+from eulen.data.redis import queue_client
 from eulen.data.scheduling import DueWork, DueWorkRepository
 from eulen.registry import MANIFESTS
 from eulen.scheduler import (
@@ -51,7 +51,6 @@ from eulen.scheduler import (
     scheduler_settings,
     serve,
 )
-from eulen.worker import redis_settings
 from tests.conftest import REPOSITORY_ROOT, schedule_due_work
 
 NOW = datetime(2026, 8, 22, 12, 0, tzinfo=UTC)
@@ -60,17 +59,9 @@ FUTURE = NOW + timedelta(minutes=1)
 
 
 @pytest.fixture
-async def queue(redis_settings_: AppSettings, worker_id: str) -> AsyncIterator[ArqRedis]:
-    """A real ARQ pool, cleaned of the queue this module writes to.
-
-    One Redis serves every xdist worker while the queue's key is fixed, so each worker
-    gets a logical database of its own: otherwise one worker's jobs land in another's
-    count, and its cleanup deletes them mid-test.
-    """
-    settings = redis_settings(redis_settings_)
-    if worker_id != "master":
-        settings = dataclasses.replace(settings, database=1 + int(worker_id.removeprefix("gw")))
-    pool = await create_pool(settings)
+async def queue(redis_settings_: AppSettings) -> AsyncIterator[ArqRedis]:
+    """The scheduler's own client, cleaned of the queue this module writes to."""
+    pool = queue_client(redis_settings_)
     try:
         await pool.delete(JobQueue.SCHEDULED.value)
         yield pool
@@ -84,9 +75,7 @@ async def unreachable_queue() -> AsyncIterator[ArqRedis]:
     """An ARQ client pointed at a port nothing listens on.
 
     Port 1 is reserved and never served, so this fails to connect rather than reaching
-    something unexpected. Constructed directly rather than through `create_pool`, which
-    connects eagerly and would fail in the fixture instead of in the dispatch this test
-    is about.
+    something unexpected.
     """
     client = ArqRedis(host="127.0.0.1", port=1, socket_connect_timeout=1, retry_on_timeout=False)
     try:
@@ -158,7 +147,7 @@ def test_two_occurrences_of_one_schedule_have_different_job_ids() -> None:
 def test_a_re_armed_row_keeps_its_id_and_still_gets_a_new_job_id() -> None:
     """The direction the row's id alone fails, and the one that loses work silently.
 
-    `eulen.agent.tasks._freeze` re-arms a dormant finite task with a fresh `due_work` row
+    `eulen.agent.tasks.rearm` re-arms a dormant finite task with a fresh `due_work` row
     that deliberately carries the *same* id as the run it points at and a new uuid token in
     its reference, precisely so "a re-check is never deduplicated against a run that already
     finished". The re-check is due in thirty minutes and ARQ keeps results for an hour, so a
@@ -349,6 +338,7 @@ async def test_a_lost_reply_is_retried_after_its_backoff_and_still_produces_one_
         _job_id=job_id(DueWork(id=identifier, kind="task.run", reference=reference)),
     )
     async with database.session() as session:
+        await DueWorkRepository(session).claim("dispatcher-a", NOW)
         await DueWorkRepository(session).release(identifier, NOW + RETRY_BASE, error="reply lost")
 
     # Not due until the backoff elapses, and then dispatched exactly once.
@@ -365,7 +355,7 @@ async def test_a_re_armed_occurrence_is_enqueued_while_the_first_job_still_holds
 ) -> None:
     """The re-arm must not be mistaken for the redelivery it resembles.
 
-    `eulen.agent.tasks._freeze` keeps the run's id and mints a fresh token into the
+    `eulen.agent.tasks.rearm` keeps the run's id and mints a fresh token into the
     reference, which is the opposite arrangement from a redelivery: same id, different
     reference. The `None` an enqueue answers is read as an acknowledgement and settles the
     row, so an id-only job id would make the re-check look like a duplicate of the job that
@@ -380,7 +370,7 @@ async def test_a_re_armed_occurrence_is_enqueued_while_the_first_job_still_holds
 
     assert await Dispatcher(database, queue, "dispatcher-a").poll_once(NOW) == 1
 
-    # The re-arm exactly as `_freeze` writes it: the same run id, a fresh reference token.
+    # The re-arm exactly as `rearm` writes it: the same run id, a fresh reference token.
     async with database.session() as session:
         session.add(
             DueWork(

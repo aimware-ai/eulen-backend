@@ -32,21 +32,25 @@ from eulen.agent.models import (
     ScheduleKind,
     TaskKind,
     TaskRun,
+    TaskRunStatus,
     TaskStatus,
 )
-from eulen.agent.tasks import _advance
+from eulen.agent.tasks import RUN_SCHEDULED_TASK, _advance, _schedule_run
+from eulen.blocks import JobQueue
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWork
+from eulen.scheduler import Dispatcher
 from tests.eulen.agent import test_council_lifecycle as council_lifecycle
 from tests.eulen.agent.harness import World, build_world
 from tests.eulen.agent.test_run_lifecycle import _start as start_run
 
 REDISPATCH_AFTER = timedelta(seconds=120)
+LONGEST_JOB = timedelta(hours=2)
 
 
 class Queue:
-    """The broker as `runs.dispatch` uses it: records `(job, args, queue, job id)` per enqueue
-    and refuses a job id it has seen, as ARQ does."""
+    """The broker as `runs.dispatch` and the dispatcher use it: records `(job, args, queue, job
+    id)` per enqueue, refuses a job id it has seen and names the ones it holds, as ARQ does."""
 
     def __init__(self, *, down: bool = False) -> None:
         self.down = down
@@ -66,6 +70,9 @@ class Queue:
             return None
         self.enqueued.append((function, args, _queue_name, _job_id or ""))
         return object()
+
+    async def zrange(self, name: str, start: int, end: int) -> list[bytes]:
+        return [job_id.encode() for _, _, queue_name, job_id in self.enqueued if queue_name == name]
 
 
 def _queue_of(job: str) -> str:
@@ -314,6 +321,96 @@ async def test_a_job_that_runs_late_through_a_fall_back_never_books_an_instant_t
         )
         instants = [row[0] for row in found.all()]
     assert len(instants) == len(set(instants)) == len(booked)
+
+
+# ---------------------------------------------------- a task occurrence whose job is gone ---
+
+
+def _dispatcher(world: World, queue: Queue) -> Dispatcher:
+    return Dispatcher(world.database, queue, "a dispatcher")  # type: ignore[arg-type]
+
+
+async def _handed_over(world: World, queue: Queue) -> uuid.UUID:
+    """An occurrence that came due ten minutes ago: its job in the queue, its due row gone."""
+    due = datetime.now(UTC) - timedelta(minutes=10)
+    task_id = await _recurring_task(world, "FREQ=DAILY", "UTC", due)
+    async with world.database.session() as session:
+        task = await session.get(ScheduledTask, task_id)
+        assert task is not None
+        run = await _schedule_run(session, task, at=due)
+    assert await _dispatcher(world, queue).poll_once() == 1
+    return run.id
+
+
+async def _recover_occurrences(world: World, queue: Queue) -> int:
+    return await recovery.recover_occurrences(
+        world.database,
+        queue=queue,
+        queue_of=lambda _: JobQueue.SCHEDULED.value,
+        redispatch_after=REDISPATCH_AFTER,
+        longest_job=LONGEST_JOB,
+        now=datetime.now(UTC),
+    )
+
+
+@pytest.mark.parametrize("began", [None, datetime(2026, 12, 1, 8, tzinfo=UTC)])
+async def test_an_occurrence_whose_job_is_gone_goes_back_to_the_dispatcher(
+    world: World, began: datetime | None
+) -> None:
+    queue = Queue()
+    run_id = await _handed_over(world, queue)
+    async with world.database.session() as session:
+        run = await session.get(TaskRun, run_id)
+        assert run is not None
+        run.started_at = began
+    [(_, _, _, first)] = queue.enqueued
+
+    assert await _recover_occurrences(world, queue) == 0  # its job is still in the queue
+    queue.enqueued.clear()
+    assert await _recover_occurrences(world, queue) == 1
+    assert await _recover_occurrences(world, queue) == 0  # it is due again
+
+    assert await _dispatcher(world, queue).poll_once() == 1
+    [(job, args, _, second)] = queue.enqueued
+    assert (job, args) == (RUN_SCHEDULED_TASK, (str(run_id),))
+    assert second != first  # a queue that remembers the first as finished would refuse it
+    async with world.database.session() as session:
+        run = await session.get(TaskRun, run_id)
+        # Its start is kept: it is how the new job knows the occurrence was given up on.
+        assert run is not None and run.started_at == began
+
+
+async def test_an_occurrence_a_worker_may_still_be_on_is_left_to_it(world: World) -> None:
+    """A queue that lost its jobs did not stop them: sent back, this one would be told as failed
+    and then give its result."""
+    queue = Queue()
+    run_id = await _handed_over(world, queue)
+    async with world.database.session() as session:
+        run = await session.get(TaskRun, run_id)
+        assert run is not None
+        run.started_at = datetime.now(UTC) - LONGEST_JOB + timedelta(minutes=1)
+    queue.enqueued.clear()
+
+    assert await _recover_occurrences(world, queue) == 0
+
+
+async def test_an_occurrence_concluded_while_the_queue_is_read_is_left_alone(
+    world: World,
+) -> None:
+    class ConcludedMeanwhile(Queue):
+        async def zrange(self, name: str, start: int, end: int) -> list[bytes]:
+            async with world.database.session() as session:
+                run = await session.get(TaskRun, run_id)
+                assert run is not None
+                run.status = TaskRunStatus.SUCCEEDED
+            return []
+
+    queue = ConcludedMeanwhile()
+    run_id = await _handed_over(world, queue)
+
+    assert await _recover_occurrences(world, queue) == 0
+    async with world.database.session() as session:
+        assert await session.get(DueWork, run_id) is None
 
 
 # ------------------------------------------------------- the sweep as the worker runs it ---

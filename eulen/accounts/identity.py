@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import logging
 import time
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Final, Protocol, runtime_checkable
@@ -64,7 +65,8 @@ JWKS_FETCH_TIMEOUT_SECONDS: Final = 5.0
 cache expiry, so short."""
 
 MIN_JWKS_REFETCH_SECONDS: Final = 30.0
-"""Floor between two refetches triggered by an unknown key id.
+"""Floor between two refetches triggered by an unknown key id, and between two tries at a
+refresh the provider does not answer.
 
 Key rotation must be picked up without waiting out the cache, so the *first* unknown
 `kid` after any ordinary fetch always refetches. But an unknown `kid` is also exactly
@@ -75,6 +77,11 @@ most two requests a minute.
 Measured against the previous *forced* fetch rather than against the cache's age, which
 is the distinction that makes rotation work at all: a key published a second after the
 last ordinary fetch would otherwise be unreachable for the whole floor.
+
+A refresh is held to the same floor because the cached set is still good: tried again on every
+request, a provider that is down would make each one wait `JWKS_FETCH_TIMEOUT_SECONDS`. A
+refetch the provider did not answer is tried again after only that long, because until one
+succeeds everybody whose token a new key signed is refused.
 """
 
 
@@ -170,7 +177,9 @@ def provider_name(user_metadata: Mapping[str, object] | None) -> str | None:
     """The person's name as their identity provider gives it, trimmed, or `None`.
 
     Bounded like a name the student types (`MAX_NAME_LENGTH`): a longer one is not a name and is
-    ignored, and so is one with nothing printable in it."""
+    ignored, and so is one that holds a control character or nothing to see. The joiners and
+    direction marks an Arabic or Persian name may be written with are invisible and are part of
+    it."""
     if user_metadata is None:
         return None
     for key in NAME_KEYS:
@@ -178,7 +187,8 @@ def provider_name(user_metadata: Mapping[str, object] | None) -> str | None:
         if not isinstance(value, str):
             continue
         name = " ".join(value.split())
-        if name and len(name) <= MAX_NAME_LENGTH and name.isprintable():
+        seen = "".join(each for each in name if unicodedata.category(each) != "Cf")
+        if seen and seen.isprintable() and len(name) <= MAX_NAME_LENGTH:
             return name
     return None
 
@@ -280,8 +290,8 @@ class OidcIdentityProvider:
         self._audience = audience
         self._cache_seconds = cache_seconds
         self._keys: jwt.PyJWKSet | None = None
-        self._fetched_at = 0.0
-        self._forced_at: float | None = None
+        self._refresh_from = 0.0
+        self._force_from = 0.0
 
     @property
     def is_configured(self) -> bool:
@@ -300,20 +310,20 @@ class OidcIdentityProvider:
 
         now = time.monotonic()
         if self._keys is not None:
-            if not force and now - self._fetched_at < self._cache_seconds:
+            if now < (self._force_from if force else self._refresh_from):
                 return self._keys
-            if (
-                force
-                and self._forced_at is not None
-                and now - self._forced_at < MIN_JWKS_REFETCH_SECONDS
-            ):
-                return self._keys
+            if not force:
+                # Moved before the fetch, so one request waits for a slow or absent provider
+                # while the others go on with the cached set.
+                self._refresh_from = now + MIN_JWKS_REFETCH_SECONDS
 
         try:
             response = await self._client.get(self._jwks_url, timeout=JWKS_FETCH_TIMEOUT_SECONDS)
             response.raise_for_status()
             key_set = jwt.PyJWKSet.from_dict(response.json())
         except Exception as error:
+            if force:
+                self._force_from = time.monotonic() + JWKS_FETCH_TIMEOUT_SECONDS
             if self._keys is not None:
                 # A provider blip must not sign every student out. The cached set is
                 # still cryptographically valid — key material does not expire when a
@@ -322,10 +332,11 @@ class OidcIdentityProvider:
                 return self._keys
             raise IdentityVerificationError("jwks_unavailable") from error
 
-        self._keys = key_set
-        self._fetched_at = now
         if force:
-            self._forced_at = now
+            # Moved after the fetch, so requests that meet a new key together all find it.
+            self._force_from = now + MIN_JWKS_REFETCH_SECONDS
+        self._keys = key_set
+        self._refresh_from = now + self._cache_seconds
         return key_set
 
     def _signing_key(self, key_set: jwt.PyJWKSet, kid: str | None) -> jwt.PyJWK:

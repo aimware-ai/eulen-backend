@@ -25,7 +25,7 @@ import pytest
 
 from config import Environment, load_settings
 from eulen.inference.client import CredentialReference
-from eulen.knowledge.ingestion import pipeline as pipeline_module
+from eulen.knowledge.ingestion import apart
 from eulen.knowledge.ingestion import render as render_module
 from eulen.knowledge.ingestion.azure_ocr import AzureDocumentIntelligenceEngine, Unconfirmed
 from eulen.knowledge.ingestion.checkpoint import PageOutcome, RecognitionHooks
@@ -33,7 +33,8 @@ from eulen.knowledge.ingestion.parsers import DocumentParseError, PageImage, Par
 from eulen.knowledge.ingestion.pipeline import Extraction, ExtractionCancelledError, Pipeline
 from eulen.knowledge.ingestion.registry import IngestionRoute
 from eulen.knowledge.ingestion.runtime import build_ocr_engine
-from tests.eulen.knowledge.ingestion.conftest import scanned_pdf
+from tests.eulen.knowledge.external.reader_calls import sleep_then_echo
+from tests.eulen.knowledge.ingestion.conftest import imageless_pdf, scanned_pdf
 from tests.eulen.knowledge.ingestion.test_checkpoint import MemoryCheckpoint, _page
 from tests.eulen.knowledge.ingestion.test_pipeline_closure import PDF, StubPaged
 
@@ -100,9 +101,7 @@ def _pipeline(engine: Pool, *, batch: int) -> Pipeline:
 
 
 def _extract(engine: Pool, pages: int, *, batch: int, **keywords: Any) -> Extraction:
-    return _pipeline(engine, batch=batch).extract(
-        scanned_pdf(pages), declared_mime=PDF, keep_page_images=False, **keywords
-    )
+    return _pipeline(engine, batch=batch).extract(scanned_pdf(pages), declared_mime=PDF, **keywords)
 
 
 # --------------------------------------------------------- the configured width is the width ---
@@ -179,7 +178,7 @@ def test_the_setting_is_the_width_at_every_value_it_accepts(
     assert engine is not None
     pipeline = Pipeline(parsers={IngestionRoute.PAGED: StubPaged(1)}, ocr_engine=engine)
 
-    extraction = pipeline.extract(scanned_pdf(3 * width), declared_mime=PDF, keep_page_images=False)
+    extraction = pipeline.extract(scanned_pdf(3 * width), declared_mime=PDF)
 
     assert peak == width
     assert extraction.ocr_billed == 3 * width
@@ -263,7 +262,7 @@ def test_the_pages_held_are_bounded_by_the_pool_and_two_batches_whatever_the_len
         if image.number <= 2:
             assert two_batches.wait(TIMEOUT), "the renderer did not run ahead of the pool"
 
-    monkeypatch.setattr(pipeline_module, "render_pages", counting)
+    monkeypatch.setattr(apart, "render", counting)
     engine = Pool(read, concurrency=2)
 
     _extract(engine, 60, batch=3)
@@ -288,7 +287,7 @@ def test_rendering_runs_ahead_of_the_pool(monkeypatch: pytest.MonkeyPatch) -> No
             second_batch.set()
         return real(data, **keywords)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(pipeline_module, "render_pages", counting)
+    monkeypatch.setattr(apart, "render", counting)
 
     def read(image: PageImage) -> None:
         if image.number == 1:
@@ -365,13 +364,14 @@ def test_a_page_that_will_not_render_ends_the_stream_with_the_pages_already_bill
             raise render_module.PageRenderError("the document could not be opened")
         return real(data, **keywords)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(pipeline_module, "render_pages", failing_third)
+    monkeypatch.setattr(apart, "render", failing_third)
     engine = Pool(concurrency=1)
 
-    with pytest.raises(render_module.PageRenderError) as failure:
+    with pytest.raises(DocumentParseError, match="could not be opened") as failure:
         _extract(engine, 12, batch=2)
 
     assert failure.value.billed_units == 4
+    assert failure.value.engine == engine.name
     assert engine.finished == [1, 2, 3, 4]
 
 
@@ -397,14 +397,35 @@ def test_a_cancelled_extraction_stops_at_the_next_page_and_reports_what_it_bille
     assert stopped.value.engine == "azure-document-intelligence"
 
 
+def test_a_cancelled_extraction_lets_go_of_the_pages_being_drawn_ahead(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """They would be drawn to the end for nobody, and the stream does not close before they are."""
+    cancel, drawn_for_nobody = threading.Event(), threading.Event()
+
+    def slow_third(data: bytes, **asked: Any) -> tuple[PageImage, ...]:
+        if 5 in asked["pages"]:
+            cancel.set()
+            apart._apart("json", sleep_then_echo, 60.0, size=0)
+            drawn_for_nobody.set()
+        return render_module.render_pages(data, **asked)
+
+    monkeypatch.setattr(apart, "render", slow_third)
+    engine = Pool(concurrency=1)
+
+    with pytest.raises(ExtractionCancelledError) as stopped:
+        _extract(engine, 12, batch=2, cancel=cancel)
+
+    assert not drawn_for_nobody.is_set()
+    assert stopped.value.billed_units == len(engine.finished) > 0
+
+
 # -------------------------------------------------------------- the checkpoint, streamed ---
 
 
 def test_identical_pages_in_different_batches_are_still_read_once() -> None:
     """A blank leaf is one piece of work wherever it sits, including in a batch the first copy
     was not rendered with."""
-    from tests.eulen.knowledge.ingestion.conftest import imageless_pdf
-
     engine = Pool(concurrency=2)
     checkpoint = MemoryCheckpoint()
 
@@ -507,8 +528,6 @@ def test_a_copy_within_one_batch_is_left_to_the_retention_pass() -> None:
     call, so the stream never holds its pixels and a reading of its own together; the caller
     renders it, as it renders anything a sink was not handed. A copy in a later batch is the
     checkpoint's by then, and is handed over like every page the checkpoint held."""
-    from tests.eulen.knowledge.ingestion.conftest import imageless_pdf
-
     engine = Pool(concurrency=2)
     sink = _Sink()
 
@@ -518,3 +537,19 @@ def test_a_copy_within_one_batch_is_left_to_the_retention_pass() -> None:
 
     assert engine.started == [1]
     assert sorted(sink.offered) == [1, 3, 4, 5]
+
+
+def test_a_page_the_engine_is_never_shown_is_still_stored() -> None:
+    """Five identical pages are read once, and a highlight may be drawn over any of them."""
+    engine = Pool(concurrency=2)
+    kept: list[int] = []
+
+    _pipeline(engine, batch=2).extract(
+        imageless_pdf(5),
+        declared_mime=PDF,
+        checkpoint=MemoryCheckpoint(),
+        keep_page=lambda page: kept.append(page.number),
+    )
+
+    assert engine.started == [1]
+    assert kept == [1, 2, 3, 4, 5]

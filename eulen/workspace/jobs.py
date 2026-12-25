@@ -30,7 +30,7 @@ from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.data.scheduling import DueWorkRepository
 from eulen.knowledge.external.credibility import normalise_doi
 from eulen.knowledge.external.preprint_resolution import PreprintResolver
-from eulen.knowledge.ingestion.upload import UploadJob
+from eulen.knowledge.ingestion.upload import UploadJob, upload_wait_delay
 from eulen.knowledge.models import CorpusChunk, CorpusDocument
 from eulen.security.secretbox import SecretBox, SecretBoxError
 from eulen.services import diagrams
@@ -231,6 +231,7 @@ async def _record_sync(
     *,
     imported: int | None = None,
     skipped: int | None = None,
+    grant: str | None = None,
 ) -> None:
     """Leave how a sync ended where the student can read it (`GET /v1/reference-managers`).
 
@@ -246,6 +247,7 @@ async def _record_sync(
             now=datetime.now(UTC),
             imported=imported,
             skipped=skipped,
+            grant=grant,
         )
 
 
@@ -344,16 +346,14 @@ async def import_zotero(
                 access_token=tokens.access_token,
                 access_token_secret=tokens.access_token_secret or "",
                 user_id=connection.external_account_id or "",
-                username="",
             )
+            grant = connection.access_token
     except SecretBoxError:
         return await _tokens_unreadable(jobs, owner_id, vendor)
 
     try:
         fetched = await zotero.fetch_items(
             jobs.http,
-            client_id=jobs.zotero_client_id,
-            client_secret=jobs.zotero_client_secret,
             credentials=credentials,
             max_entries=jobs.reference_manager_import_max_entries,
             start=start,
@@ -373,7 +373,10 @@ async def import_zotero(
         )
         raise Retry(defer=timedelta(seconds=asked.retry_after_seconds)) from asked
     except zotero.ZoteroUnauthorizedError:
-        await _record_sync(jobs, owner_id, vendor, connections.SyncOutcome.UNAUTHORIZED)
+        # Connecting again revokes the key a sync under way is using, and queues its own sync.
+        await _record_sync(
+            jobs, owner_id, vendor, connections.SyncOutcome.UNAUTHORIZED, grant=grant
+        )
         return connections.ConnectionStatus.REAUTHORIZATION_REQUIRED.value
     except (zotero.ZoteroError, httpx2.HTTPError):
         await _record_sync(jobs, owner_id, vendor, connections.SyncOutcome.PROVIDER_ERROR)
@@ -606,12 +609,6 @@ async def _import_and_record(
     return _summary(total)
 
 
-class ReferenceFileNotUploadedError(RuntimeError):
-    """The presigned upload has not landed yet — raised so the worker retries it, exactly as
-    an attachment upload that has not arrived is retried (`eulen/worker.py`'s `retrying`),
-    until the last attempt, which reports `upload_not_received` instead."""
-
-
 async def import_reference_file(
     ctx: dict[str, Any],
     user_id: str,
@@ -622,6 +619,7 @@ async def import_reference_file(
     imported: int = 0,
     skipped: int = 0,
     import_id: str | None = None,
+    waited: int = 0,
 ) -> str:
     """§16.1's EndNote import — a `.ris`/`.bib`/`.xml` file uploaded the same presigned
     way an attachment is, parsed and deduplicated the same way a vendor's own API
@@ -630,6 +628,10 @@ async def import_reference_file(
     **The bytes that landed are checked against the digest the student declared** (`sha256`),
     as every other upload path checks its own, and refused when they differ. A job dispatched
     before the digest was passed has `None` here and is read as it always was.
+
+    **A file that has not arrived is waited for, not retried**, exactly as an attachment is
+    (`upload_wait_delay`): the job queues its own next look, `waited` counting them, and only
+    then ends as `upload_not_received`.
 
     **A file larger than one run writes is written across several** (`_continue`), each from
     the entry the last one stopped at; the ceiling bounds a run, and nothing past it is dropped.
@@ -640,27 +642,36 @@ async def import_reference_file(
     did not anticipate, once its last attempt has run. A job dispatched before the row existed has
     `None` here and records nothing, as before.
 
-    The temporary object is removed once the last run has read it — or once it is found to be
-    no reference file, or not the file declared — since nothing else ever needs it again and
-    `tmp/`'s own lifecycle rule would only remove it a day later (§4.3)."""
+    The temporary object is removed once the import has ended and its end is recorded, since
+    nothing else ever needs it again and `tmp/`'s own lifecycle rule would only remove it a day
+    later (§4.3). Recorded first: a removal that fails is retried, and the retry finds every entry
+    already in the Library."""
     jobs = _jobs(ctx)
     record = uuid.UUID(import_id) if import_id is not None else None
     try:
         outcome, total = await _import_reference_file(
-            ctx, jobs, user_id, filename, storage_key, sha256, start, imported, skipped, import_id
+            ctx,
+            jobs,
+            user_id,
+            filename,
+            storage_key,
+            sha256,
+            start,
+            imported,
+            skipped,
+            import_id,
+            waited,
         )
-    except ReferenceFileNotUploadedError:
-        raise
     except Exception:
         if record is not None and _last_attempt(ctx, jobs):
             await _finish_file_import(jobs, record, failed=ReferenceFileImportReason.IMPORT_FAILED)
         raise
-    if record is not None:
-        if isinstance(outcome, ReferenceFileImportReason):
-            await _finish_file_import(jobs, record, failed=outcome)
-        elif total is not None:
-            await _finish_file_import(jobs, record, total=total)
-    return outcome.value if isinstance(outcome, ReferenceFileImportReason) else outcome
+    failed = outcome if isinstance(outcome, ReferenceFileImportReason) else None
+    if failed is not None or total is not None:
+        if record is not None:
+            await _finish_file_import(jobs, record, failed=failed, total=total)
+        await jobs.storage.delete(storage_key)
+    return outcome if failed is None else failed.value
 
 
 async def _import_reference_file(
@@ -674,26 +685,43 @@ async def _import_reference_file(
     imported: int,
     skipped: int,
     import_id: str | None,
+    waited: int,
 ) -> tuple[str | ReferenceFileImportReason, reference_service.ImportResult | None]:
     """One run of `import_reference_file`: how it ended, and the whole import's counts where this
     run was its last — `None` where a later run carries on."""
     owner_id = uuid.UUID(user_id)
 
     if not await jobs.storage.exists(storage_key):
-        if not _last_attempt(ctx, jobs):
-            raise ReferenceFileNotUploadedError(storage_key)
-        # Nothing to import and nothing reserved: the upload never arrived, and saying so is
-        # the whole of the terminal state (§24.3) — raising here would record nothing more.
-        return ReferenceFileImportReason.UPLOAD_NOT_RECEIVED, None
+        delay = upload_wait_delay(waited)
+        if delay is None:
+            # Nothing to import and nothing reserved: the upload never arrived, and saying so
+            # is the whole of the terminal state (§24.3).
+            return ReferenceFileImportReason.UPLOAD_NOT_RECEIVED, None
+        await _continue(
+            ctx,
+            jobs,
+            import_reference_file.__name__,
+            user_id,
+            filename,
+            storage_key,
+            sha256,
+            start,
+            imported,
+            skipped,
+            import_id,
+            waited + 1,
+            chain=storage_key,
+            position=f"waited-{waited + 1}",
+            defer_seconds=delay,
+        )
+        return "waiting", None
     data = await jobs.storage.get(storage_key)
     if sha256 is not None and sha256_digest(data) != sha256:
-        await jobs.storage.delete(storage_key)
         return ReferenceFileImportReason.DIGEST_MISMATCH, None
 
     try:
-        entries = file_import.parse(filename, data)
+        entries = await _offload(file_import.parse, filename, data)
     except file_import.UnrecognisedReferenceFileError:
-        await jobs.storage.delete(storage_key)
         return ReferenceFileImportReason.UNRECOGNISED_FILE, None
     ceiling = jobs.reference_manager_import_max_entries
     result = await _write_entries(
@@ -722,7 +750,6 @@ async def _import_reference_file(
             defer_seconds=0.0,
         )
         return f"{_summary(total)} continues_at={start + ceiling}", None
-    await jobs.storage.delete(storage_key)
     return _summary(total), total
 
 
@@ -798,12 +825,13 @@ async def _write_entries(
     vendor: ReferenceManagerVendor,
     entries: tuple[ImportedEntry, ...],
 ) -> reference_service.ImportResult:
-    """Write the entries, embedding them as one charged indexing action (§16.1, §18.9).
+    """Write the entries, then embed them as one charged indexing action (§16.1, §18.9).
 
-    The action closes after the import's own transaction: an import whose write failed is
-    released rather than charged for vectors nobody kept (`eulen.workspace.indexing`).
+    Embedded once the import's own transaction has committed, the ones it already had among them
+    where they never got a vector: they may be this import's own, from a run that was stopped
+    (`eulen.workspace.indexing`).
 
-    §22.4's record rung is asked **before** either session opens — "resolve, then write" — so
+    §22.4's record rung is asked **before** the session opens — "resolve, then write" — so
     a registrant that is slow or unreachable costs these rows their specific label and never
     the import itself. The lookup is bounded by the same `reference_manager_import_max_entries`
     the write is, so a look-up is never spent on an entry that cannot be written.
@@ -819,45 +847,25 @@ async def _write_entries(
         if verified
         else {}
     )
-    if jobs.indexer is None or not verified:
-        if jobs.indexer is not None:
-            logger.info(
-                "Reference import written without indexing: the account has not verified its email"
-            )
-        async with jobs.database.session() as session:
-            await reference_service.one_import_at_a_time(session, owner_id)
-            result = await reference_service.import_entries(
-                session,
-                owner_user_id=owner_id,
-                vendor=vendor,
-                entries=entries,
-                max_entries=jobs.reference_manager_import_max_entries,
-                english_configuration=jobs.english_configuration,
-                arabic_configuration=jobs.arabic_configuration,
-                preprints=preprints,
-            )
-    else:
-        async with jobs.database.session() as session:
-            subscription = await resolve_subscription(session, owner_id)
-            session.expunge_all()
-        # The session closes -- and commits -- before the indexing action does, so the
-        # student is charged only for vectors that were kept.
-        async with (
-            jobs.indexer.charging(subscription) as indexing,
-            jobs.database.session() as session,
-        ):
-            await reference_service.one_import_at_a_time(session, owner_id)
-            result = await reference_service.import_entries(
-                session,
-                owner_user_id=owner_id,
-                vendor=vendor,
-                entries=entries,
-                max_entries=jobs.reference_manager_import_max_entries,
-                english_configuration=jobs.english_configuration,
-                arabic_configuration=jobs.arabic_configuration,
-                indexing=indexing,
-                preprints=preprints,
-            )
+    async with jobs.database.session() as session:
+        await reference_service.one_import_at_a_time(session, owner_id)
+        result = await reference_service.import_entries(
+            session,
+            owner_user_id=owner_id,
+            vendor=vendor,
+            entries=entries,
+            max_entries=jobs.reference_manager_import_max_entries,
+            english_configuration=jobs.english_configuration,
+            arabic_configuration=jobs.arabic_configuration,
+            preprints=preprints,
+        )
+        subscription = await resolve_subscription(session, owner_id)
+    if not verified:
+        logger.info(
+            "Reference import written without indexing: the account has not verified its email"
+        )
+    elif jobs.indexer is not None:
+        await jobs.indexer.index(subscription, result.items)
     logger.info(
         "Reference-manager import completed",
         extra={"import_vendor": vendor.value, "import_count": result.imported},
@@ -1343,14 +1351,15 @@ async def _rendered_diagrams(
 
     `blocks` is `writer_content.diagram_blocks` — a document's diagrams by block index, a
     deck's by slide index. Rendered through `eulen/services/diagrams.py`, the decided
-    renderers: a chart as SVG in pure Python, always; every Mermaid diagram as PNG in one
-    browser on the deployment's diagram browser, where one is configured. A diagram with no
-    picture — Mermaid with no browser reachable, or a specification that no longer validates
-    — is simply absent here, and the export carries its labelled source instead. DOCX and
-    PPTX, which cannot hold SVG, rasterise the charts; PDF embeds them as drawn.
+    renderers: a chart as SVG in pure Python; every Mermaid diagram, and a chart with a word
+    written from the right, as PNG in one browser on the deployment's diagram browser, where one
+    is configured. A diagram with no picture — no browser reachable for one that needs it, or a
+    specification that no longer validates — is simply absent here, and the export carries its
+    labelled source instead. DOCX and PPTX, which cannot hold SVG, rasterise the charts; PDF
+    embeds them as drawn.
     """
     rendered: dict[int, diagrams.RenderedDiagram] = {}
-    mermaid: dict[int, diagrams.MermaidSpec] = {}
+    for_browser: dict[int, diagrams.MermaidSpec | diagrams.ChartSpec] = {}
     for index, block in blocks.items():
         try:
             spec = diagrams.validate(
@@ -1358,13 +1367,13 @@ async def _rendered_diagrams(
             )
         except diagrams.DiagramValidationError:
             continue
-        if isinstance(spec, diagrams.ChartSpec):
+        if isinstance(spec, diagrams.ChartSpec) and not diagrams.written_from_the_right(spec):
             rendered[index] = await _offload(diagrams.render_chart, spec)
         else:
-            mermaid[index] = spec
-    if mermaid and jobs.diagrams is not None:
-        drawn = await jobs.diagrams.render(list(mermaid.values()))
-        for index, picture in zip(mermaid, drawn, strict=True):
+            for_browser[index] = spec
+    if for_browser and jobs.diagrams is not None:
+        drawn = await jobs.diagrams.render(list(for_browser.values()))
+        for index, picture in zip(for_browser, drawn, strict=True):
             if picture is not None:
                 rendered[index] = picture
     return rendered

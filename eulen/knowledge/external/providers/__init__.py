@@ -132,19 +132,21 @@ class ProviderError(RuntimeError):
 
     Deliberately thin: §21.1 requires every tool exception scrubbed before its text can reach
     the model or a log, and the cheapest way to honour that at the source is not to put a
-    provider's response into an exception message in the first place. `scrub.scrub_exception`
-    is the belt; this is the braces.
+    provider's response into an exception message in the first place.
+
+    `status` is the HTTP status the provider answered with, and `None` where it did not answer.
     """
 
-    def __init__(self, provider: str, detail: str) -> None:
+    def __init__(self, provider: str, detail: str, *, status: int | None = None) -> None:
         self.provider = provider
+        self.status = status
         super().__init__(f"{provider} could not be reached: {detail}.")
 
 
 class ProviderRejectedError(ProviderError):
-    """A provider refused the request on identity or permission grounds — HTTP 401 or 403.
+    """A provider refused the account rather than the request — HTTP 401, 402 or 403.
 
-    **Its own type because the remedy is different.** A revoked key, an unapproved plan or a
+    **Its own type because the remedy is different.** A revoked key, a spent balance or a
     lapsed contract fails *every* turn identically and for as long as nobody notices, so the
     pacing layer cools the vendor down on the first one rather than paying a live round trip
     per turn to be told the same thing. The turn that hits it still records `error`: the rung
@@ -152,8 +154,7 @@ class ProviderRejectedError(ProviderError):
     """
 
     def __init__(self, provider: str, status: int) -> None:
-        self.status = status
-        super().__init__(provider, f"HTTP {status} and the request was rejected")
+        super().__init__(provider, f"HTTP {status} and the request was rejected", status=status)
 
 
 class ProviderRateLimitedError(ProviderError):
@@ -166,9 +167,8 @@ class ProviderRateLimitedError(ProviderError):
     """
 
     def __init__(self, provider: str, *, status: int, retry_after: str | None) -> None:
-        self.status = status
         self.retry_after = retry_after
-        super().__init__(provider, f"HTTP {status} and Eulen was asked to slow down")
+        super().__init__(provider, f"HTTP {status} and Eulen was asked to slow down", status=status)
 
 
 RATE_LIMIT_STATUSES: Final[frozenset[int]] = frozenset({406, 429})
@@ -215,11 +215,11 @@ def raise_for_status(provider: str, response: httpx2.Response) -> None:
     retry_after = response.headers.get("retry-after")
     if status in RATE_LIMIT_STATUSES:
         raise ProviderRateLimitedError(provider, status=status, retry_after=retry_after)
-    if status in (401, 403):
+    if status in (401, 402, 403):
         raise ProviderRejectedError(provider, status)
     if status >= 500 and retry_after:
         raise ProviderRateLimitedError(provider, status=status, retry_after=retry_after)
-    raise ProviderError(provider, f"HTTP {status}")
+    raise ProviderError(provider, f"HTTP {status}", status=status)
 
 
 async def get_json(
@@ -447,7 +447,11 @@ def _paragraphs(marked_up: str) -> str:
 
     text = marked_up
     for _ in range(ENCODING_LAYERS):
-        text = html.unescape(_TAG.sub(replace, text))
+        text = _TAG.sub(replace, text)
+        try:
+            text = html.unescape(text)
+        except ValueError:  # a character whose number is too long to convert: all stay as written
+            break
         if not any(_is_markup(match) for match in _TAG.finditer(text)):
             break
     paragraphs = (" ".join(block.split()) for block in _BLANK_LINE.split(text))
@@ -506,7 +510,7 @@ def int_field(payload: object, *names: str) -> int | None:
             continue
         if isinstance(value, int):
             return value
-        if isinstance(value, str) and value.strip().lstrip("-").isdigit():
+        if isinstance(value, str) and value.strip().removeprefix("-").isdecimal():
             return int(value.strip())
     return None
 

@@ -66,6 +66,7 @@ def test_a_title_of_nothing_but_controls_is_unusable() -> None:
     """`None`, never an empty string: an untitled thread is honest, a blank name is not."""
     assert titles.clean("\x00\x1b\u202e\u200b") is None
     assert titles.clean("   \n\t  ") is None
+    assert titles.clean("\u200f \u200c") is None
 
 
 def test_non_breaking_spaces_fold_like_ordinary_whitespace() -> None:

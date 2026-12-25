@@ -40,6 +40,10 @@ narrows away the internal two** (`sources.ALWAYS_CONSULTED`, founder decision 20
 §10.1.1 fixes the order and §32.71 makes it configuration. A classification that named
 `web_search` first does not promote it above the book library — it says the book library
 alone may not be enough, which is what falling through already handles.
+
+**A file the student named leaves only the internal two** (`Scope.names_files`, §10.6): the turn
+answers from that file, so every outside rung is recorded `scope_excluded` and nothing found
+elsewhere stands in for it.
 """
 
 from __future__ import annotations
@@ -55,7 +59,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.knowledge import corpus
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
 from eulen.knowledge.passages import Passage
+from eulen.knowledge.scope import Scope
 from eulen.knowledge.sources import (
+    ALWAYS_CONSULTED,
     Consultation,
     DescentBudget,
     Source,
@@ -138,12 +144,17 @@ async def descend(
     The order of the checks inside the loop is the order of the reasons, and it is not
     arbitrary: satisfaction first, because a turn that has what it needs should record the
     remaining rungs as satisfied rather than as unaffordable; then the budget, which is a
-    fact about this turn; then eligibility and availability, which are facts about the
-    source. A rung skipped for two reasons is recorded under the one that actually stopped
+    fact about this turn; then the scope, eligibility and availability, which are facts about
+    the source. A rung skipped for two reasons is recorded under the one that actually stopped
     it.
+
+    **Only a rung that was asked counts towards the ceiling.** One that steps aside from its own
+    `search` (a scope it holds nothing of, a shared thread, no provider to ask) has cost nothing
+    and found nothing out, so the next one still gets its turn.
     """
     ordered = registry.ordered()
     allowed = selected(eligible, registry.kinds())
+    names_files = isinstance(request.scope, Scope) and request.scope.names_files
     descent = budget.start()
     outcomes: list[SourceOutcome] = []
     gathered: list[Passage] = []
@@ -161,6 +172,9 @@ async def descend(
         exhausted = descent.exhausted()
         if exhausted is not None:
             outcomes.append(_skipped(kind, registration.rung, exhausted))
+            continue
+        if names_files and kind not in ALWAYS_CONSULTED:
+            outcomes.append(_skipped(kind, registration.rung, NotCheckedReason.SCOPE_EXCLUDED))
             continue
         if kind not in allowed:
             outcomes.append(
@@ -184,7 +198,8 @@ async def descend(
                 deadline_seconds=remaining,
             ),
         )
-        descent.record_consultation()
+        if outcome.state is not CapabilityState.NOT_CHECKED:
+            descent.record_consultation()
         outcome = replace(outcome, rung=registration.rung)
         outcomes.append(outcome)
         added = [p for p in outcome.passages if p.document_id not in seen_documents]

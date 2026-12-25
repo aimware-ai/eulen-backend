@@ -45,6 +45,13 @@ def cache(hours: int = 168) -> WebCache:
     return WebCache(ttl=timedelta(hours=hours))
 
 
+async def keep(
+    store: WebCache, session: AsyncSession, page: ExtractedDocument, *, now: datetime
+) -> WebCacheEntry:
+    """Store a page that was read at the address that was asked for."""
+    return await store.store(session, page.url, page, now=now)
+
+
 # ------------------------------------------------------------ content-scoped by schema ---
 
 
@@ -77,7 +84,7 @@ def test_the_key_is_the_hash_of_the_normalised_url() -> None:
 
 async def test_a_page_is_stored_and_read_back(session: AsyncSession) -> None:
     store = cache()
-    await store.store(session, document("https://example.org/a", BODY), now=NOW)
+    await keep(store, session, document("https://example.org/a", BODY), now=NOW)
 
     hit = await store.get(session, "https://example.org/a", now=NOW)
 
@@ -95,7 +102,7 @@ async def test_only_post_pipeline_text_is_stored(session: AsyncSession) -> None:
     `store` takes an `ExtractedDocument`, which only `boundary.extract` can construct.
     """
     store = cache()
-    await store.store(session, document("https://example.org/a", BODY), now=NOW)
+    await keep(store, session, document("https://example.org/a", BODY), now=NOW)
 
     entry = await session.get(WebCacheEntry, url_hash("https://example.org/a"))
 
@@ -108,7 +115,7 @@ async def test_an_expired_entry_is_a_miss_rather_than_a_deletion(session: AsyncS
     """Deleting on read would put a write inside every miss, and the row is still worth
     keeping: a re-fetch that comes back `same` refreshes it in place."""
     store = cache(hours=1)
-    await store.store(session, document("https://example.org/a", BODY), now=NOW)
+    await keep(store, session, document("https://example.org/a", BODY), now=NOW)
 
     assert await store.get(session, "https://example.org/a", now=NOW + timedelta(hours=2)) is None
     assert await session.get(WebCacheEntry, url_hash("https://example.org/a")) is not None
@@ -127,14 +134,15 @@ async def test_a_same_verdict_refreshes_the_ttl_without_rewriting(
     most-visited pages in the corpus — which are exactly the pages a shared cache exists for.
     """
     store = cache(hours=1)
-    await store.store(session, document("https://example.org/a", BODY), now=NOW)
+    await keep(store, session, document("https://example.org/a", BODY), now=NOW)
     first = await session.get(WebCacheEntry, url_hash("https://example.org/a"))
     assert first is not None
     original_hash = first.content_hash
     original_expiry = first.expires_at
 
     later = NOW + timedelta(minutes=30)
-    await store.store(
+    await keep(
+        store,
         session,
         document("https://example.org/a", BODY, change_status=ChangeStatus.SAME.value),
         now=later,
@@ -151,10 +159,11 @@ async def test_a_same_verdict_refreshes_the_ttl_without_rewriting(
 
 async def test_a_changed_page_replaces_its_text(session: AsyncSession) -> None:
     store = cache()
-    await store.store(session, document("https://example.org/a", BODY), now=NOW)
+    await keep(store, session, document("https://example.org/a", BODY), now=NOW)
 
     updated = BODY + " A new paragraph was added to the page."
-    await store.store(
+    await keep(
+        store,
         session,
         document("https://example.org/a", updated, change_status=ChangeStatus.CHANGED.value),
         now=NOW,
@@ -173,7 +182,7 @@ async def test_a_removed_page_is_kept_and_refused(session: AsyncSession) -> None
     and refusing to serve it lets the caller say the true thing.
     """
     store = cache()
-    await store.store(session, document("https://example.org/a", BODY), now=NOW)
+    await keep(store, session, document("https://example.org/a", BODY), now=NOW)
 
     assert await store.mark_removed(session, "https://example.org/a", now=NOW)
 
@@ -200,7 +209,7 @@ async def test_a_removed_page_is_honoured_for_a_bounded_time_and_then_asked_for_
     caller can say the page is gone), and at `GONE_TTL` it is an ordinary miss.
     """
     store = cache()
-    await store.store(session, document("https://example.org/a", BODY), now=NOW)
+    await keep(store, session, document("https://example.org/a", BODY), now=NOW)
     await store.mark_removed(session, "https://example.org/a", now=NOW)
 
     just_inside = NOW + GONE_TTL - timedelta(seconds=1)
@@ -215,7 +224,7 @@ async def test_a_removal_recorded_before_removals_expired_lapses_at_once(
     row's own `fetched_at` bounds it, so it lapses `GONE_TTL` after the origin last answered
     rather than lingering for the page TTL — the migration is the read, not a data fix."""
     store = cache(hours=168)
-    await store.store(session, document("https://example.org/a", BODY), now=NOW)
+    await keep(store, session, document("https://example.org/a", BODY), now=NOW)
     entry = await session.get(WebCacheEntry, url_hash("https://example.org/a"))
     assert entry is not None
     entry.firecrawl_change_status = ChangeStatus.REMOVED.value  # as the old code left it
@@ -230,11 +239,11 @@ async def test_a_page_that_comes_back_clears_its_removal(session: AsyncSession) 
     the page is back, and the stored `removed` is gone with it. It used to survive, because
     only a non-null status was ever written."""
     store = cache()
-    await store.store(session, document("https://example.org/a", BODY), now=NOW)
+    await keep(store, session, document("https://example.org/a", BODY), now=NOW)
     await store.mark_removed(session, "https://example.org/a", now=NOW)
 
     later = NOW + GONE_TTL + timedelta(minutes=1)
-    await store.store(session, document("https://example.org/a", BODY), now=later)
+    await keep(store, session, document("https://example.org/a", BODY), now=later)
 
     hit = await store.get(session, "https://example.org/a", now=later)
     assert hit is not None
@@ -248,7 +257,8 @@ async def test_a_removed_verdict_arriving_with_a_document_is_stored_short_lived(
     """Firecrawl's own `removed` is honoured for `GONE_TTL` too, not for the week a live page
     is kept: the vendor's verdict is exactly as perishable as the origin's `404`."""
     store = cache(hours=168)
-    await store.store(
+    await keep(
+        store,
         session,
         document("https://example.org/a", BODY, change_status=ChangeStatus.REMOVED.value),
         now=NOW,
@@ -264,11 +274,12 @@ async def test_a_content_hash_match_is_treated_as_unchanged(session: AsyncSessio
     confirmation of it, and it is what catches a `changed` that changed only an
     advertisement."""
     store = cache()
-    await store.store(session, document("https://example.org/a", BODY), now=NOW)
+    await keep(store, session, document("https://example.org/a", BODY), now=NOW)
     before = await session.get(WebCacheEntry, url_hash("https://example.org/a"))
     assert before is not None
 
-    await store.store(
+    await keep(
+        store,
         session,
         document("https://example.org/a", BODY, change_status=ChangeStatus.CHANGED.value),
         now=NOW + timedelta(minutes=5),
@@ -277,6 +288,20 @@ async def test_a_content_hash_match_is_treated_as_unchanged(session: AsyncSessio
     after = await session.get(WebCacheEntry, url_hash("https://example.org/a"))
     assert after is not None
     assert after.content_hash == before.content_hash
+
+
+async def test_a_page_is_found_by_the_address_that_was_asked_for(session: AsyncSession) -> None:
+    """A redirect leads somewhere else, and the next search names the same address again."""
+    store = cache()
+    await store.store(
+        session, "http://example.org/a", document("https://www.example.org/a", BODY), now=NOW
+    )
+
+    hit = await store.get(session, "http://example.org/a", now=NOW)
+
+    assert hit is not None
+    assert hit.url == "https://www.example.org/a"
+    assert await store.mark_removed(session, "http://example.org/a", now=NOW)
 
 
 async def test_two_turns_caching_one_page_at_once_both_succeed(database: Database) -> None:
@@ -289,10 +314,10 @@ async def test_two_turns_caching_one_page_at_once_both_succeed(database: Databas
 
     async def second_turn() -> WebCacheEntry:
         async with database.session() as session:
-            return await store.store(session, document(url, BODY), now=NOW + timedelta(minutes=1))
+            return await keep(store, session, document(url, BODY), now=NOW + timedelta(minutes=1))
 
     async with database.session() as first:
-        await store.store(first, document(url, BODY), now=NOW)
+        await keep(store, first, document(url, BODY), now=NOW)
         racing = asyncio.create_task(second_turn())
         await until_waiting_on_a_lock(database)
     refreshed = await racing

@@ -60,6 +60,7 @@ from eulen.knowledge.retrieval import Grounding
 from eulen.knowledge.sources import SourceKind
 from eulen.services.models import Notification, NotificationCategory
 from tests.conftest import CATALOGUED_CHAT_MODEL
+from tests.eulen.accounts.test_cost_ceiling import spent
 from tests.eulen.services.written import written
 
 
@@ -304,6 +305,7 @@ class ScriptedClient:
         self.script: dict[str, list[Step]] = {}
         self.tasks: dict[str, list[Step]] = {}
         self.requests: list[InferenceRequest] = []
+        self.longest_answer = 4_096
 
     def say(self, purpose: str, *steps: Step) -> None:
         self.script.setdefault(purpose, []).extend(steps)
@@ -328,7 +330,7 @@ class ScriptedClient:
         return reasoning_levels(load_settings(Environment.TEST))
 
     def max_output_tokens(self, effort: str) -> int:
-        return 4_096
+        return self.longest_answer
 
     def output_bound(self, request: InferenceRequest) -> int:
         """The cap `request` is sent with: its effort's, or its own tighter bound — as
@@ -354,6 +356,7 @@ class ScriptedClient:
 
     async def complete(self, request: InferenceRequest) -> Completion:
         self.requests.append(request)
+        provider_request_id = f"request-{len(self.requests)}"
         step = self._step(request)
         if isinstance(step, Interrupt):
             raise asyncio.CancelledError
@@ -385,7 +388,7 @@ class ScriptedClient:
                 message=message,
                 usage=Usage(input_tokens=800, cached_input_tokens=0, output_tokens=60),
                 finish_reason="tool_calls",
-                provider_request_id=None,
+                provider_request_id=provider_request_id,
             )
         return Completion(
             message=Message.assistant(step.text),
@@ -395,7 +398,7 @@ class ScriptedClient:
                 output_tokens=step.output_tokens,
             ),
             finish_reason="stop",
-            provider_request_id=None,
+            provider_request_id=provider_request_id,
         )
 
 
@@ -503,6 +506,13 @@ class World:
 
     def subscription(self, tier: Tier = Tier.MAX) -> Subscription:
         return Subscription(user_id=self.user.id, tier=tier, status=SubscriptionStatus.ACTIVE)
+
+
+async def leave_room(world: World, room: Decimal) -> None:
+    """Spend all but `room` of what the student may cost in 31 days (§32.110)."""
+    now = datetime.now(UTC)
+    ceiling = world.credits._ceiling_credits(world.subscription(), now)
+    await spent(world.database, world.user.id, ceiling - room, at=now)
 
 
 def passage(label: str, *, document: uuid.UUID | None = None, size: int = 300) -> Passage:

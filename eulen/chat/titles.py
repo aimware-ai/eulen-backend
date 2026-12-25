@@ -35,7 +35,7 @@ from collections.abc import Sequence
 from typing import Final
 
 from eulen.inference.wire import Message
-from eulen.knowledge.external.sanitize import strip_invisible_characters
+from eulen.knowledge.external.sanitize import is_blank, strip_invisible_characters
 
 _ESCAPE_SEQUENCE: Final = re.compile(
     r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|[@-Z\\-_])"
@@ -108,14 +108,15 @@ def safe(raw: str) -> str:
     characters by category except the orthographic ones Arabic needs — and whitespace
     collapses to single spaces, because the column is rendered on one line. Tab, newline and
     carriage return survive the character rule as whitespace, so the words either side of a
-    line break stay two words.
+    line break stay two words. Empty where a reader would see nothing.
 
     **A student's own rename goes through this too** (`schemas.ThreadTitle`): a title renders
     inside the client's own chrome, and in a shared thread (§16.5) one participant's title
     renders for everybody, so a bidi override typed into a rename is the same hazard as one a
     model wrote.
     """
-    return " ".join(strip_invisible_characters(_ESCAPE_SEQUENCE.sub("", raw)).split())
+    line = " ".join(strip_invisible_characters(_ESCAPE_SEQUENCE.sub("", raw)).split())
+    return "" if is_blank(line) else line
 
 
 def clean(raw: str) -> str | None:

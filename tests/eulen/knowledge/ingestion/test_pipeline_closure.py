@@ -11,19 +11,24 @@ from __future__ import annotations
 import io
 import json
 import logging
+import re
+import struct
 import threading
 import warnings
 import zipfile
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
+from eulen.knowledge.external.reader import ReaderUnavailableError
 from eulen.knowledge.geometry import Rect
-from eulen.knowledge.ingestion import branch as branch_module
+from eulen.knowledge.ingestion import apart
 from eulen.knowledge.ingestion import pipeline as pipeline_module
 from eulen.knowledge.ingestion import render as render_module
+from eulen.knowledge.ingestion.branch import Triage
 from eulen.knowledge.ingestion.hardening import SanitisationError
 from eulen.knowledge.ingestion.parsers import (
     DocumentParseError,
@@ -34,22 +39,31 @@ from eulen.knowledge.ingestion.parsers import (
 )
 from eulen.knowledge.ingestion.pipeline import (
     ExtractionCancelledError,
+    ExtractionInterruptedError,
     Pipeline,
+    RouteUnavailableError,
 )
+from eulen.knowledge.ingestion.plain import TextParser
 from eulen.knowledge.ingestion.quality import QualityFlag
 from eulen.knowledge.ingestion.registry import IngestionRoute
 from eulen.knowledge.ingestion.runtime import build_parsers
+from tests.eulen.knowledge.external.reader_calls import sleep_then_echo
+from tests.eulen.knowledge.ingestion import samples
 from tests.eulen.knowledge.ingestion.conftest import (
     active_content_pdf,
     born_digital_pdf,
     docx,
+    endless_drawing_pdf,
     identity_font_pdf,
     imageless_pdf,
     notebook,
+    xlsx,
+    zip_container,
 )
 
 PDF = "application/pdf"
 DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 NOTEBOOK = "application/x-ipynb+json"
 CSV = "text/csv"
 
@@ -230,14 +244,18 @@ def test_scanned_pages_are_read_a_batch_at_a_time() -> None:
     assert [page.number for page in extraction.document.pages] == [1, 2, 3, 4, 5]
 
 
-def test_page_images_are_kept_only_when_asked() -> None:
-    kept = _pipeline(Ocr(), batch=2).extract(imageless_pdf(3), declared_mime=PDF)
-    dropped = _pipeline(Ocr(), batch=2).extract(
-        imageless_pdf(3), declared_mime=PDF, keep_page_images=False
+def test_each_page_is_stored_before_the_engine_reads_it() -> None:
+    """Handed over a batch at a time rather than collected, so a long scan is never held whole."""
+    ocr = Ocr()
+    kept: list[tuple[int, int]] = []
+
+    _pipeline(ocr, batch=2).extract(
+        imageless_pdf(3),
+        declared_mime=PDF,
+        keep_page=lambda page: kept.append((page.number, len(ocr.calls))),
     )
 
-    assert [image.number for image in kept.page_images] == [1, 2, 3]
-    assert dropped.page_images == ()
+    assert kept == [(1, 0), (2, 0), (3, 1)]
 
 
 def test_a_cancelled_extraction_stops_at_the_next_batch_and_reports_what_it_cost() -> None:
@@ -256,6 +274,45 @@ def test_a_cancelled_extraction_stops_at_the_next_batch_and_reports_what_it_cost
     assert stopped.value.engine == "counting"
 
 
+def test_pages_being_drawn_are_let_go_of_and_the_ones_before_them_still_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Eight pages may take four minutes to draw, and a job waits ten seconds for its reader."""
+    ocr, cancel, draw = Ocr(), threading.Event(), apart.render
+
+    def slow_second(data: bytes, **asked: Any) -> tuple[PageImage, ...]:
+        if ocr.calls:
+            cancel.set()
+            apart._apart("json", sleep_then_echo, 60.0, size=0)
+            raise AssertionError("they were drawn to the end")
+        return draw(data, **asked)
+
+    monkeypatch.setattr(apart, "render", slow_second)
+
+    with pytest.raises(ExtractionCancelledError) as stopped:
+        _pipeline(ocr, batch=2).extract(imageless_pdf(6), declared_mime=PDF, cancel=cancel)
+
+    assert (stopped.value.engine, stopped.value.billed_units) == ("counting", 2)
+
+
+def test_pages_billed_before_a_process_could_not_start_are_reported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ocr, draw = Ocr(), apart.render
+
+    def no_second(data: bytes, **asked: Any) -> tuple[PageImage, ...]:
+        if ocr.calls:
+            raise ReaderUnavailableError("a reader process could not be started")
+        return draw(data, **asked)
+
+    monkeypatch.setattr(apart, "render", no_second)
+
+    with pytest.raises(ExtractionInterruptedError) as stopped:
+        _pipeline(ocr, batch=2).extract(imageless_pdf(4), declared_mime=PDF)
+
+    assert (stopped.value.engine, stopped.value.billed_units) == ("counting", 2)
+
+
 def test_an_extraction_cancelled_before_it_starts_reads_nothing() -> None:
     ocr = Ocr()
     cancel = threading.Event()
@@ -265,6 +322,42 @@ def test_an_extraction_cancelled_before_it_starts_reads_nothing() -> None:
         _pipeline(ocr).extract(imageless_pdf(2), declared_mime=PDF, cancel=cancel)
 
     assert ocr.calls == []
+
+
+@pytest.mark.parametrize(
+    ("route", "data", "mime"),
+    [
+        (IngestionRoute.PAGED, born_digital_pdf(ENGLISH), PDF),
+        (IngestionRoute.STRUCTURAL, docx(ENGLISH), DOCX),
+    ],
+)
+def test_a_parser_is_let_go_of_when_its_job_gives_up(
+    route: IngestionRoute, data: bytes, mime: str
+) -> None:
+    """The job that waits for it cannot reach the thread, or the process, it reads on."""
+    cancel = threading.Event()
+    slow = apart.Apart(TextParser())
+
+    class Slow(StubPaged):
+        def parse(self, data: bytes, *, language: str | None = None) -> ParsedDocument:
+            cancel.set()
+            return slow._run(sleep_then_echo, 60.0)  # type: ignore[return-value]
+
+    with pytest.raises(ReaderUnavailableError):
+        Pipeline(parsers={route: Slow()}).extract(data, declared_mime=mime, cancel=cancel)
+
+
+def test_so_is_what_sanitises_a_pdf_before_it_is_priced(monkeypatch: pytest.MonkeyPatch) -> None:
+    cancel = threading.Event()
+
+    def slow(data: bytes) -> object:
+        cancel.set()
+        return apart._apart("pypdf", sleep_then_echo, 60.0, size=0)
+
+    monkeypatch.setattr(apart, "sanitise", slow)
+
+    with pytest.raises(ReaderUnavailableError):
+        _pipeline().billing_bound(born_digital_pdf(ENGLISH), declared_mime=PDF, cancel=cancel)
 
 
 def test_a_failure_reports_every_page_the_vendor_had_already_billed() -> None:
@@ -292,7 +385,7 @@ def test_a_page_that_cannot_be_rendered_enters_the_document_empty_not_missing(
     ) -> tuple[PageImage, ...]:
         return tuple(image for image in real(data, pages=pages, dpi=dpi) if image.number != 2)
 
-    monkeypatch.setattr(pipeline_module, "render_pages", dropping_page_two)
+    monkeypatch.setattr(apart, "render", dropping_page_two)
 
     extraction = _pipeline(Ocr()).extract(imageless_pdf(3), declared_mime=PDF)
 
@@ -346,14 +439,14 @@ def test_a_failed_page_that_is_also_scanned_is_read_once(
     """The branch had already sent page 1 to OCR; the parser reporting it too must not read it
     twice, nor bill it twice."""
     ocr = Ocr()
-    original = branch_module.probe_pdf
+    original = apart.probe
 
-    def one_scanned_page(data: bytes, *, language: str | None = None) -> branch_module.Triage:
+    def one_scanned_page(data: bytes, *, language: str | None = None) -> Triage:
         triage = original(data, language=language)
         pages = (replace(triage.pages[0], character_count=0), *triage.pages[1:])
         return replace(triage, pages=pages, born_digital=False)
 
-    monkeypatch.setattr(branch_module, "probe_pdf", one_scanned_page)
+    monkeypatch.setattr(apart, "probe", one_scanned_page)
 
     extraction = _pipeline(ocr, pages=3, unread=(1, 3)).extract(
         born_digital_pdf(ENGLISH, pages=3), declared_mime=PDF
@@ -458,7 +551,7 @@ def test_a_batch_that_will_not_render_still_reports_the_pages_read_before_it(
 ) -> None:
     """The renderer failing on a later batch used to raise outside the place the billed count
     is added, so the pages the vendor had already read in earlier batches were lost to the
-    ledger along with the document."""
+    ledger along with the document. The ledger finds the vendor by the engine the error names."""
     real = render_module.render_pages
     calls = 0
 
@@ -471,12 +564,13 @@ def test_a_batch_that_will_not_render_still_reports_the_pages_read_before_it(
             raise render_module.PageRenderError("the document could not be opened")
         return real(data, pages=pages, dpi=dpi)
 
-    monkeypatch.setattr(pipeline_module, "render_pages", failing_second)
+    monkeypatch.setattr(apart, "render", failing_second)
 
     with pytest.raises(DocumentParseError) as failure:
         _pipeline(Ocr(), batch=2).extract(imageless_pdf(6), declared_mime=PDF)
 
     assert failure.value.billed_units == 2
+    assert failure.value.engine == "counting"
 
 
 # ---------------------------------------------------- what is handed to the readers ---
@@ -502,10 +596,10 @@ def test_a_pdf_is_not_sanitised_a_second_time_when_the_bound_already_did(
     bound = pipeline.billing_bound(raw, declared_mime=PDF)
     assert bound.hardened is not None
 
-    def forbidden(data: bytes) -> bytes:
+    def forbidden(data: bytes) -> tuple[bytes, int]:
         raise AssertionError("the PDF was sanitised twice")
 
-    monkeypatch.setattr(pipeline_module, "sanitise_pdf", forbidden)
+    monkeypatch.setattr(apart, "sanitise", forbidden)
 
     assert pipeline.extract(raw, declared_mime=PDF, hardened=bound.hardened).chunks
 
@@ -572,6 +666,86 @@ def test_a_container_built_to_hurt_its_reader_is_refused_before_a_parser_opens_i
         _production_pipeline().extract(buffer.getvalue(), declared_mime=DOCX)
 
 
+def _marks(old: bytes = b"", new: bytes = b"") -> bytes:
+    """A workbook of marks whose parts say `new` wherever they said `old`."""
+    with zipfile.ZipFile(io.BytesIO(xlsx("Marks", [["Name", "Mark"], ["Sara", 95]]))) as archive:
+        parts = {name: archive.read(name) for name in archive.namelist()}
+    assert any(old in body for body in parts.values())
+    return zip_container({name: body.replace(old, new) for name, body in parts.items()})
+
+
+def _marks_packed_as(method: bytes) -> bytes:
+    """The same workbook, its parts stored as they are and listed as compressed by `method`."""
+    listed = re.compile(rb"(PK\x01\x02.{6})\x00\x00", re.DOTALL)
+    return listed.sub(lambda entry: entry[1] + method, _marks())
+
+
+@pytest.mark.parametrize(
+    ("mime", "data"),
+    [
+        pytest.param(CSV, b'name,note\nSara,"' + b"open " * 30_000, id="a quotation left open"),
+        pytest.param(XLSX, _marks(b"</workbook>"), id="a part cut short"),
+        pytest.param(XLSX, _marks(b' sheetId="1"'), id="a sheet without its number"),
+        pytest.param(
+            XLSX,
+            _marks(b't="inlineStr"><is><t>Name</t></is>', b't="s"><v>0</v>'),
+            id="a text kept nowhere",
+        ),
+        pytest.param(XLSX, _marks_packed_as(b"\x08\x00"), id="a part that does not unpack"),
+        pytest.param(XLSX, _marks_packed_as(b"\x63\x00"), id="a compression nobody reads"),
+        pytest.param(
+            PDF,
+            born_digital_pdf(ENGLISH).replace(b"[3 0 R]", b"[<</Type/Page>>]"),
+            id="a page that is not one",
+        ),
+        pytest.param(PDF, endless_drawing_pdf(), id="a drawing that contains itself"),
+        pytest.param(
+            "audio/ogg",
+            samples.opus()[:26] + b"\x00" + samples.opus()[27:],
+            id="a recording that opens with nothing",
+        ),
+        pytest.param(
+            "audio/mp4",
+            samples.m4a()[:-72] + struct.pack(">I4sQ", 1, b"mdat", 2**64 - 1),
+            id="a recording longer than any file",
+        ),
+    ],
+)
+def test_a_damaged_file_is_refused_the_first_time_it_is_read(mime: str, data: bytes) -> None:
+    """Whatever its reader raises over it, a damaged file is a file that cannot be read. Any
+    other error is the job's to try again, and ends by blaming the service for the file."""
+    pipeline = _production_pipeline()
+
+    with pytest.raises(DocumentParseError) as refused:
+        bound = pipeline.billing_bound(data, declared_mime=mime)
+        pipeline.extract(data, declared_mime=mime, hardened=bound.hardened)
+
+    assert not isinstance(refused.value, RouteUnavailableError)
+
+
+def test_a_failure_that_is_not_the_files_reaches_the_job_as_it_is() -> None:
+    class Unreachable(_Echo):
+        def parse(self, data: bytes, *, language: str | None = None) -> ParsedDocument:
+            raise ConnectionError("no answer")
+
+    pipeline = Pipeline(parsers={IngestionRoute.STRUCTURAL: Unreachable()})
+
+    with pytest.raises(ConnectionError):
+        pipeline.extract(docx(["A paragraph."]), declared_mime=DOCX)
+
+
+def test_a_reader_that_could_not_start_is_not_held_against_the_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def no_process(_data: bytes, *, language: str | None = None) -> Triage:
+        raise ReaderUnavailableError("a reader process could not be started")
+
+    monkeypatch.setattr(apart, "probe", no_process)
+
+    with pytest.raises(ReaderUnavailableError):
+        _pipeline(Ocr()).extract(born_digital_pdf(ENGLISH), declared_mime=PDF)
+
+
 # ------------------------------------------------ the pages a caller retains see once ---
 
 
@@ -591,15 +765,11 @@ def test_a_sink_is_offered_each_rendered_batch_with_that_batchs_own_readings() -
     Pixels and readings arrive together — one offer per OCR batch, after that batch was
     recognised — which is what lets a page be stored and, embedded as the confirmed
     `visual_text` formulation, never rasterised a second time.
-
-    `page_images` stays empty for the same run — `keep_page_images=False`, which is what the
-    batch path passes — so taking the batches through the sink never also means holding a
-    book's pages in memory.
     """
     sink = _Sink()
 
     extraction = _pipeline(Ocr(), batch=2).extract(
-        imageless_pdf(5), declared_mime=PDF, page_sink=sink, keep_page_images=False
+        imageless_pdf(5), declared_mime=PDF, page_sink=sink
     )
 
     assert extraction.ocr_pages == (1, 2, 3, 4, 5)
@@ -609,7 +779,6 @@ def test_a_sink_is_offered_each_rendered_batch_with_that_batchs_own_readings() -
         {3: "Recognised page 3.", 4: "Recognised page 4."},
         {5: "Recognised page 5."},
     ]
-    assert extraction.page_images == ()
 
 
 def test_a_sink_that_refuses_every_batch_never_fails_the_extraction() -> None:

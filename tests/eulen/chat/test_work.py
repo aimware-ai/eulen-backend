@@ -12,8 +12,12 @@ it, and none needs a database or a model.
 from __future__ import annotations
 
 import uuid
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
+from sqlalchemy.dialects import postgresql
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import Language
 from eulen.accounts.pricing import holds
@@ -654,6 +658,96 @@ def test_a_stored_record_this_release_cannot_read_is_treated_as_absent() -> None
     assert work.parse(None) is None
     assert work.parse({"objective": "not an object"}) is None
     assert work.parse(record.model_dump(mode="json")) == record
+
+
+async def test_a_claim_holds_no_record_until_one_is_stored() -> None:
+    """A refresh that is still running, or that failed, leaves the last record to be read:
+    `latest_on` passes over a version without one. `None` written to a JSON column is the value
+    `null`, which is not the same."""
+    written: list[postgresql.Insert] = []
+
+    async def execute(statement: postgresql.Insert) -> SimpleNamespace:
+        written.append(statement)
+        return SimpleNamespace(scalars=lambda: SimpleNamespace(first=uuid.uuid4))
+
+    session = cast(AsyncSession, SimpleNamespace(execute=execute))
+    await work.claim(session, thread_id=THREAD, through=_conversation(GOAL, PLAN)[-1].row)
+
+    [claim] = written
+    compiled = claim.compile(dialect=postgresql.dialect())  # type: ignore[no-untyped-call]
+    assert "record" not in compiled.params
+
+
+class _Stored:
+    """A session whose one answer is the newest record, covering the thread through `through`."""
+
+    def __init__(self, record: Record, through: uuid.UUID) -> None:
+        self._row = (record.model_dump(mode="json"), through)
+
+    async def execute(self, _statement: object) -> _Stored:
+        return self
+
+    def first(self) -> tuple[object, uuid.UUID]:
+        return self._row
+
+
+async def test_what_a_deleted_message_gave_the_record_is_not_read_back() -> None:
+    """§7.4 takes a deleted message out of what the model reads, so what the record had from it
+    goes too. What only rested on it, a requirement met or a stage done, is open again."""
+    shown = _conversation(
+        f"{GOAL}.",
+        PLAN,
+        f"{LENGTH}.",
+        DELIVERED,
+        "leave Keynes out and open with margin buying",
+        "Done.",
+    )
+    set_out = WorkUpdate(
+        objective=ProposedObjective(text="An essay on the 1929 crash", message=1, quote=GOAL),
+        add_criteria=[
+            ProposedCriterion(text="3,000 words", origin=Origin.STUDENT, message=3, quote=LENGTH)
+        ],
+        add_milestones=["Draft"],
+        decisions=[ProposedNote(text="Open with margin buying", message=5)],
+        set_aside=[ProposedNote(text="A Keynesian reading", message=5)],
+        open_questions=["Which edition?"],
+        next_step="Add the bibliography",
+    )
+    drafted = WorkUpdate(
+        criteria_status=[StatusChange(key=1, status="met", message=4, quote="the complete draft")],
+        milestone_status=[StatusChange(key=2, status="done", message=4, quote="Here is the")],
+    )
+    written = work.apply(work.apply(Record(), set_out, shown).record, drafted, shown)
+    record = written.record
+    assert written.refused == 0
+    assert record.complete()
+
+    async def without(number: int) -> Record | None:
+        latest = await work.latest_on(
+            cast(AsyncSession, _Stored(record, shown[-1].row.id)),
+            THREAD,
+            [item.row.id for item in shown if item.number != number],
+        )
+        return None if latest is None else latest.record
+
+    assert await without(2) == record
+    assert await without(1) is None
+
+    requirement = await without(3)
+    assert requirement is not None
+    assert requirement.criteria == []
+    assert requirement.decisions == record.decisions
+    assert (requirement.open_questions, requirement.next_step) == ([], None)
+
+    delivery = await without(4)
+    assert delivery is not None
+    assert [item.status for item in delivery.criteria] == [CriterionStatus.OPEN]
+    assert [item.status for item in delivery.milestones] == [MilestoneStatus.PENDING]
+
+    choice = await without(5)
+    assert choice is not None
+    assert choice.decisions == choice.set_aside == []
+    assert choice.criteria == record.criteria
 
 
 # ------------------------------------------------------------ the assembled turn ---

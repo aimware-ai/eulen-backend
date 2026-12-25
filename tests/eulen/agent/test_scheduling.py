@@ -17,6 +17,7 @@ from eulen.agent.scheduling import (
     InvalidRecurrenceError,
     InvalidTimezoneError,
     NonexistentLocalTimeError,
+    NoOccurrenceError,
     is_finite,
     next_occurrence,
     normalize_deadline,
@@ -652,6 +653,37 @@ def test_an_aware_deadline_on_a_gap_reading_is_still_the_instant_it_names() -> N
     assert normalize_deadline(aware, timezone_name=NEW_YORK) == datetime(
         2027, 3, 14, 7, 30, tzinfo=UTC
     )
+
+
+@pytest.mark.parametrize(
+    "deadline",
+    [
+        datetime(1, 1, 1),
+        datetime(1, 1, 3, tzinfo=UTC),
+        datetime(9999, 12, 31, 23),
+        datetime(9999, 12, 31, 23, tzinfo=timezone(timedelta(hours=-10))),
+    ],
+)
+def test_a_deadline_at_an_end_of_the_calendar_is_refused(deadline: datetime) -> None:
+    """Converting it to another zone, or counting back to when its preparation starts, raised
+    `OverflowError`, which no caller expects."""
+    with pytest.raises(NoOccurrenceError):
+        normalize_deadline(deadline, timezone_name=NEW_YORK)
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "FREQ=HOURLY;INTERVAL=999999999999",
+        "FREQ=MINUTELY;INTERVAL=" + "9" * 25,
+        "FREQ=YEARLY;BYEASTER=99999",
+    ],
+)
+def test_a_rule_reaching_past_the_calendar_is_refused(rule: str) -> None:
+    """The library answers these with an `OverflowError` and an `IndexError`."""
+    now = datetime(2026, 10, 14, tzinfo=UTC)
+    with pytest.raises(InvalidRecurrenceError):
+        next_occurrence(rule, timezone_name="UTC", after=now, anchor=now)
 
 
 def test_a_schedule_is_finite_when_it_is_one_shot_or_bounded() -> None:

@@ -6,7 +6,7 @@
 through the machine-only administrative surface, and the only thing a student ever
 touches is `redeem` below.
 
-**A seat is a full annual Plus, Pro or Max subscription, not a fourth tier** (§19.6).
+**A seat is a full annual Plus, Pro or Max subscription, not a tier of its own** (§19.6).
 Every entitlement in §18 applies to an institutional student exactly as it does to any
 other student on that tier, which is why `entitlements.py` treats the `institutional`
 status as fully entitled and has no institutional branch at all.
@@ -26,12 +26,12 @@ each fails silently if it is missing:
    endpoint is an offline attack given an online oracle. The limit lives at the route
    (§6.4's Redis-backed limiter), not here.
 
-**The discount schedule is positioning, not cost** (§19.6). The simulation shows Plus
-clearing a 50%-true-margin floor up to a 90% discount and Max at every level tested,
-so nothing in this schedule is cost-constrained — recorded here so it is never later
-defended as if it were, and so it is re-checked if the underlying cost basis moves,
-since institutional seats are annual and a mid-contract change lands inside a committed
-term.
+**The discount schedule is positioning, and the plan's cost ceiling holds it down**
+(§19.6, §32.107). Its bands were chosen, never derived from cost. A seat keeps its plan's
+windows whatever it sold for, so none is sold past the discount the ceiling leaves room
+for (`cost_ceiling.maximum_seat_discount`). Re-check it if the underlying cost basis
+moves: institutional seats are annual, and a mid-contract change lands inside a
+committed term.
 
 **The lifecycle after provisioning (§32.100, §32.101).** Every seat carries its own
 `paid_through`, and that date — not the institution's status — is when a redeemed seat
@@ -85,6 +85,7 @@ from sqlalchemy import (
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
+from eulen.accounts.ledger import lock_account
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import (
     BillingInterval,
@@ -98,6 +99,7 @@ from eulen.accounts.subscriptions import (
     transition,
 )
 from eulen.data.base import Base, UnknownEnumValue, native_enum, read_tolerant_enum
+from eulen.data.locks import lock_content_address
 
 logger = logging.getLogger(__name__)
 
@@ -613,8 +615,8 @@ def _discount_applied(
         )
     if applied < floor:
         raise ValueError(
-            f"A {seats}-seat institution qualifies for at least "
-            f"{band.discount:.0%}; {applied:.0%} was supplied."
+            f"A {seats}-seat institution qualifies for at least {floor:.2%}; "
+            f"{applied:.2%} was supplied."
         )
     if applied >= 1:
         raise ValueError("A 100% discount is a free seat pool, not a licence.")
@@ -651,6 +653,7 @@ async def provision(
     at: datetime,
     discount: Decimal | None = None,
     discount_limit: Decimal | None = None,
+    institution_id: uuid.UUID | None = None,
     admin_user_id: uuid.UUID | None = None,
     stripe_customer_id: str | None = None,
 ) -> ProvisionedSeats:
@@ -665,10 +668,17 @@ async def provision(
     from now would be a guess about money. It must lie in the future — a seat pool born
     expired could not be redeemed at all.
 
+    **`institution_id` is the operator's to choose**, because the answer that would tell them
+    it can be lost on the way. A repeat under the same id is refused rather than sold as a
+    second pool, and the institution can then be read by it and its keys replaced.
+
     **A Stripe customer names one institution, and never a student.** An event for an
     institution's customer is recorded against the institution and never reaches a plan,
     so a customer id already on a student's account would make that student's own
     subscription events vanish into the institution's history.
+
+    **The admin it names is a live account** (`AccountNotFoundError` otherwise), and no
+    other institution's admin.
     """
     if tier is Tier.IDLE:
         raise ValueError("An institutional seat is a Plus, Pro or Max subscription (§19.6).")
@@ -678,6 +688,15 @@ async def provision(
         raise ValueError("A seat must be paid through a date that has not yet passed.")
 
     applied = _discount_applied(tier, seats, discount=discount, discount_limit=discount_limit)
+
+    if institution_id is not None:
+        # A repeat sent while the first is still minting waits for it here.
+        await lock_content_address(session, "institution", str(institution_id))
+        if await session.get(Institution, institution_id) is not None:
+            raise ValueError(
+                "An institution with that id is already provisioned, and nothing was provisioned "
+                "again. If its keys never reached you, replace them."
+            )
 
     if stripe_customer_id is not None:
         if await institution_for_customer(session, stripe_customer_id) is not None:
@@ -692,6 +711,7 @@ async def provision(
         raise ValueError(ADMINISTERS_ANOTHER)
 
     institution = Institution(
+        id=institution_id or uuid.uuid4(),
         name=name,
         tier=tier,
         # §19.6: a seat is a full **annual** Plus, Pro or Max subscription.
@@ -1047,9 +1067,8 @@ async def cover(
     """Put the account on the seat it holds: the institution's tier, annual, `institutional`,
     and dated to the seat's own paid-through (§19.6, §32.101).
 
-    The date is **set, not passed**: `transition` moves a Stripe period only forward, and a
-    seat's term replaces whatever period the account carried — a personal plan's end can lie
-    past the seat's, and showing it would promise a term nobody is paying for.
+    The date is **set, not passed**: `transition` clears the period of the plan the account
+    left along with its subscription, and the seat's own term takes its place.
 
     **The Stripe subscription id is cleared** (`transition`'s `clear_stripe_subscription`):
     the column is null on a seat, and a paused plan's or an ended fallback's id left on the
@@ -1210,6 +1229,9 @@ async def renew(
                 )
                 .where(InstitutionSeat.institution_id == institution.id)
                 .where(Subscription.status == SubscriptionStatus.PAUSED)
+                # Locked as they are found, so a purchase being recorded for a holder
+                # right now is waited for, and the plan they bought is left alone.
+                .with_for_update(of=Subscription)
                 .execution_options(populate_existing=True)
             )
         )
@@ -1263,7 +1285,7 @@ ADMINISTERS_ANOTHER: Final = (
 
 
 class AccountNotFoundError(LookupError):
-    """No live account signs in with the address an operator named."""
+    """No live account is the one an operator named, by its address or by its id."""
 
 
 class DesignationConflictError(Exception):
@@ -1284,14 +1306,16 @@ async def administered_by(session: AsyncSession, user_id: uuid.UUID) -> Institut
 
 
 async def _administering(session: AsyncSession, user_id: uuid.UUID) -> Institution | None:
-    """`administered_by`, read under a lock on the account's row.
+    """`administered_by`, read under a lock on the account's row; `AccountNotFoundError` when
+    no live account has that id.
 
     The lock is what makes "at most one institution" hold under concurrency: two operators
     designating one account to two institutions at once would each lock only their own
     institution, find the account free, and both write. Locking the account serialises
     them, and the second reads the first's committed designation and is refused.
     """
-    await session.execute(select(User.id).where(User.id == user_id).with_for_update())
+    if not await lock_account(session, user_id):
+        raise AccountNotFoundError
     return await administered_by(session, user_id)
 
 

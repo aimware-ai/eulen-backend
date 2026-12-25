@@ -1,8 +1,6 @@
 # The refresh-grant diagnostic: one job, one Docker daemon, several phases.
 #
-# It exists only on the `eval/identity-bakeoff` branch and is deliberately triggered by its own
-# directory, so editing the instrument does not re-run the three-candidate bake-off. It is not part
-# of the merge gate and nothing in `ci.yml` depends on it.
+# Run by hand. It is not part of the merge gate and nothing in `ci.yml` depends on it.
 #
 # Every phase recreates the GoTrue container from the bake-off's own driver — same image, same 2 CPU /
 # 2 GiB limit, same 1 CPU / 1 GiB Postgres. The published scoreboard was measured on the 8-vCPU
@@ -12,11 +10,6 @@
 name: Refresh diagnostic
 
 on:
-  push:
-    branches: [eval/identity-bakeoff]
-    paths:
-      - tools/identity_refresh_diag/**
-      - .github/workflows/refresh-diag.yml
   workflow_dispatch:
 
 concurrency:

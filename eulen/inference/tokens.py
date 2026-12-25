@@ -120,11 +120,12 @@ assistant message that makes it."""
 RECONCILIATION_TOLERANCE: Final = 0.10
 """How far the estimate may sit from the provider's own count before it is a defect.
 
-Ten percent. Wide enough to absorb a tokenizer that is not the model's own — the whole
-reason this figure exists — and narrow enough that a systematic drift shows up rather
-than hiding inside it. §8.7 asks for an alert beyond "a small tolerance" and does not fix
-the number; what matters is that the comparison happens on **every** generation, which
-`chat/turn.py` does, so the alert fires on a trend rather than on one unusual prompt.
+Ten percent. Text is counted exactly, so this allows for what is only approximated — an image
+counted at its bound, how the route renders a tool — and is narrow enough that a systematic
+drift shows up rather than hiding inside it. §8.7 asks for an alert beyond "a small
+tolerance" and does not fix the number; what matters is that the comparison happens on
+**every** generation, which `chat/turn.py` does, so the alert fires on a trend rather than on
+one unusual prompt.
 """
 
 

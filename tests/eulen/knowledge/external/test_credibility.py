@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from datetime import UTC, datetime
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import select
@@ -280,20 +282,40 @@ def test_a_doi_is_preferred_as_the_storage_key() -> None:
     assert signals.key == "doi:10.1/x"
 
 
-def test_a_source_without_a_doi_keys_on_its_external_identifier() -> None:
-    """arXiv preprints before journal publication have no DOI, and a schema keyed only on one
-    would be unable to store a credibility signal for much of the physics, mathematics and
-    computer-science literature."""
-    assert CredibilitySignals(external_ids={"arxiv": "2103.01234"}).key == "arxiv:2103.01234"
+def test_a_source_without_a_doi_keys_on_an_identifier_other_providers_know() -> None:
+    """A vendor's own numbering last: two providers that found one paper file it in one place."""
+    signals = CredibilitySignals(
+        external_ids={"firecrawl": "fc-1", "openalex": "W1", "pmcid": "7", "pmid": "31"}
+    )
+
+    assert signals.key == "pmid:31"
+    assert signals.keys == ("pmid:31", "pmcid:7", "firecrawl:fc-1", "openalex:W1")
+
+
+@pytest.mark.parametrize("identifier", ["2103.01234", "hep-th/9901001"])
+def test_an_arxiv_id_is_the_doi_arxiv_registers_for_it(identifier: str) -> None:
+    """arXiv's own records name the deposit by its id and OpenAlex's by its DOI, and a paper
+    known by both spellings would be two: cited twice, and excluded under one of them."""
+    by_id = CredibilitySignals(external_ids={"arxiv": identifier})
+    by_doi = CredibilitySignals(doi=normalise_doi(f"https://doi.org/10.48550/arXiv.{identifier}"))
+
+    assert by_id.key == by_doi.key
+    assert by_id.doi == by_doi.doi
+
+
+def test_a_journals_doi_stands_over_the_preprints() -> None:
+    signals = CredibilitySignals(doi="10.1/x", external_ids={"arxiv": "2103.01234"})
+
+    assert signals.keys == ("doi:10.1/x", "arxiv:2103.01234")
 
 
 def test_the_scheme_prefix_stops_two_identifier_spaces_colliding() -> None:
-    """`openalex:W123` and `arxiv:W123` are two works, and merging them on a bare string match
-    would be a guess about identity that no provider made."""
-    openalex = CredibilitySignals(external_ids={"openalex": "W123"})
-    arxiv = CredibilitySignals(external_ids={"arxiv": "W123"})
+    """`mag:123` and `pmid:123` are two works, and merging them on a bare string match would
+    be a guess about identity that no provider made."""
+    mag = CredibilitySignals(external_ids={"mag": "123"})
+    pubmed = CredibilitySignals(external_ids={"pmid": "123"})
 
-    assert openalex.key != arxiv.key
+    assert mag.key != pubmed.key
 
 
 def test_a_source_with_no_identifier_at_all_is_not_storable() -> None:
@@ -341,25 +363,130 @@ async def test_two_turns_meeting_one_new_paper_keep_both_providers_signals(
     assert "doi:10.1/after" in after
 
 
-async def test_the_retraction_sweep_writes_in_doi_order(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The order `_rank` writes in too, so the sweep and a turn cannot deadlock on shared
-    rows by taking their locks in opposite orders."""
+async def test_a_turn_adds_to_what_another_wrote_while_it_waited(database: Database) -> None:
+    """The second turn had read the paper before the first wrote to it, so it erased the first's
+    identifier and grounded an answer in a paper the first had found retracted."""
+    store, doi = CredibilityStore(), "10.1/shared"
+    async with database.session() as setup:
+        await store.upsert(setup, CredibilitySignals(doi=doi), now=NOW)
+
+    async def second_turn() -> SourceRecord:
+        async with database.session() as session:
+            reported = CredibilitySignals(doi=doi, external_ids={"pmid": "31"})
+            return (await store.record(session, [reported], now=NOW))[f"doi:{doi}"]
+
+    async with database.session() as first:
+        reported = CredibilitySignals(doi=doi, external_ids={"openalex": "W1"}, retracted=True)
+        await store.upsert(first, reported, now=NOW)
+        waiting = asyncio.create_task(second_turn())
+        await until_waiting_on_a_lock(database)
+    found = await waiting
+
+    assert found.external_ids == {"openalex": "W1", "pmid": "31"}
+    assert excluded(found)
+
+
+async def test_a_turn_writes_in_the_order_of_the_rows_its_papers_are_filed_under() -> None:
+    """A PMID finds the row of its paper's DOI, so the PMIDs' own order is not the rows'."""
     written: list[str | None] = []
-    real = CredibilityStore.upsert
 
-    async def recording(
-        self: CredibilityStore, session: AsyncSession, signals: CredibilitySignals, *, now: datetime
-    ) -> SourceRecord | None:
-        written.append(signals.doi)
-        return await real(self, session, signals, now=now)
+    class Filed(CredibilityStore):
+        async def load(self, session: AsyncSession, keys: Sequence[str]) -> dict[str, SourceRecord]:
+            return {
+                "pmid:1": record(doi="10.9/z"),
+                "pmid:2": record(doi="10.1/a"),
+                "pmid:3": record(doi=None, id=uuid.UUID(int=2)),
+                "pmid:4": record(doi=None, id=uuid.UUID(int=1)),
+            }
 
-    monkeypatch.setattr(CredibilityStore, "upsert", recording)
+        async def upsert(
+            self, session: AsyncSession, signals: CredibilitySignals, *, now: datetime
+        ) -> None:
+            written.append(signals.key)
+
+    reported = [
+        CredibilitySignals(external_ids={"pmid": "1"}),
+        CredibilitySignals(doi="10.5/new"),
+        CredibilitySignals(external_ids={"pmid": "2"}),
+        CredibilitySignals(external_ids={"pmid": "3"}),
+        CredibilitySignals(external_ids={"pmid": "4"}),
+    ]
+    await Filed().record(AsyncMock(spec=AsyncSession), reported, now=NOW)
+
+    assert written == ["pmid:2", "doi:10.5/new", "pmid:1", "pmid:4", "pmid:3"]
+
+
+async def test_the_retraction_sweep_writes_in_doi_order() -> None:
+    """The order a turn writes in too, so the sweep and a turn cannot deadlock on shared rows
+    by taking their locks in opposite orders. Each DOI once, and what is not a DOI not."""
+    session = AsyncMock(spec=AsyncSession)
 
     marked = await CredibilityStore().set_retracted(
-        session, ["https://doi.org/10.9/Z", "10.1/a", "10.5/m"], now=NOW
+        session, ["https://doi.org/10.9/Z", "10.1/a", "n/a", "10.5/m", "10.9/z"], now=NOW
     )
 
+    _, rows = session.execute.await_args.args
+    assert [row["doi"] for row in rows] == ["10.1/a", "10.5/m", "10.9/z"]
     assert marked == 3
-    assert written == ["10.1/a", "10.5/m", "10.9/z"]
+
+
+async def test_marking_a_known_paper_retracted_keeps_what_else_is_known_of_it(
+    session: AsyncSession,
+) -> None:
+    store = CredibilityStore()
+    await store.upsert(
+        session,
+        CredibilitySignals(doi="10.1/a", external_ids={"openalex": "W1"}, citation_count=12),
+        now=NOW,
+    )
+    later = NOW + timedelta(days=1)
+
+    await store.set_retracted(session, ["10.1/a", "10.1/unseen"], now=later)
+
+    session.expire_all()
+    found = await store.load(session, ["doi:10.1/a", "doi:10.1/unseen"])
+    assert all(excluded(record) for record in found.values())
+    known = found["doi:10.1/a"]
+    assert (known.external_ids, known.citation_count) == ({"openalex": "W1"}, 12)
+    assert known.fetched_at == later
+    assert "doi:10.1/unseen" in found
+
+
+@pytest.mark.parametrize("retracted", [True, False])
+async def test_the_record_that_knows_more_answers_for_an_identifier_two_share(
+    session: AsyncSession, retracted: bool
+) -> None:
+    """One provider named the paper by its PMID alone, and the next by its DOI: two rows hold the
+    PMID, and only one of them knows whether it is retracted."""
+    store = CredibilityStore()
+    await store.upsert(session, CredibilitySignals(external_ids={"pmid": "31"}), now=NOW)
+    await store.upsert(
+        session,
+        CredibilitySignals(doi="10.1/a", external_ids={"pmid": "31"}, retracted=retracted),
+        now=NOW,
+    )
+
+    found = (await store.load(session, ["pmid:31"]))["pmid:31"]
+
+    assert found.doi == "10.1/a"
+    assert excluded(found) is retracted
+
+
+async def test_a_flagged_paper_learns_its_other_identifiers_and_keeps_its_date(
+    session: AsyncSession,
+) -> None:
+    """Crossref's feed names a retracted paper by its DOI alone. A provider that returns it with
+    its PMID is what lets the flag be found by the PMID, and `fetched_at` stays the sweep's."""
+    store = CredibilityStore()
+    await store.set_retracted(session, ["10.1/a"], now=NOW)
+
+    await store.upsert(
+        session,
+        CredibilitySignals(doi="10.1/a", external_ids={"pmid": "31"}),
+        now=NOW + timedelta(days=1),
+    )
+
+    session.expire_all()
+    record = (await store.load(session, ["pmid:31"]))["pmid:31"]
+    assert excluded(record)
+    assert record.fetched_at == NOW

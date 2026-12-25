@@ -13,6 +13,7 @@ Two of §29.2's non-optional tests land here in their Phase 6 form:
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -26,6 +27,7 @@ from eulen.chat.models import Message, MessageRole, Thread
 from eulen.chat.service import wire_history
 from eulen.data.engine import Database
 from eulen.services import pagination
+from tests.conftest import until_waiting_on_a_lock
 
 pytestmark = pytest.mark.usefixtures("database")
 
@@ -547,6 +549,31 @@ async def test_a_generated_title_never_replaces_one_already_generated(
         await service.record_generated_title(session, stored, "Mitosis")
         await service.record_generated_title(session, stored, "Something else")
         assert (stored.title, stored.title_generated) == ("Mitosis", True)
+
+
+async def test_a_name_given_while_a_title_is_being_written_stands(
+    database: Database, student: uuid.UUID
+) -> None:
+    """The title call takes seconds, and a student may name the thread in any of them."""
+    thread = await _thread(database, student)
+
+    async def titling() -> None:
+        async with database.session() as session:
+            stored = await session.get(Thread, thread.id)
+            assert stored is not None
+            await service.record_generated_title(session, stored, "Mitosis")
+
+    async with database.session() as naming:
+        stored = await naming.get(Thread, thread.id)
+        assert stored is not None
+        await service.rename(naming, stored, "My revision")
+        racing = asyncio.create_task(titling())
+        await until_waiting_on_a_lock(database)
+    await racing
+
+    async with database.session() as session:
+        stored = await session.get(Thread, thread.id)
+        assert stored is not None and stored.title == "My revision"
 
 
 # ------------------------------------------------ authorship, lineage and the tip ---

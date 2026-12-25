@@ -13,7 +13,7 @@ path is billed by nobody and charges nobody. Unknown usage is reported as unveri
 free.
 
 **The model is configuration, and its absence is a state rather than a failure** (§32.44).
-`:func:`build`` returns a real implementation either way: a configured `retrieval_reranker_model`
+`build` returns a real implementation either way: a configured `retrieval_reranker_model`
 with the model gateway configured produces the hosted route below, a model without a gateway
 produces the local in-process cross-encoder, and a completely unset stage produces
 `NoReranker`. The hybrid arms and the silo boost still rank in every one of those cases, so an
@@ -83,13 +83,6 @@ class ClearingCharge(Protocol):
 
 
 logger = logging.getLogger(__name__)
-
-
-class _Ceiling:
-    """The answer of a rerank that the student's ceiling would not let leave."""
-
-
-CEILING: Final = _Ceiling()
 
 RETRYABLE_STATUSES: Final = frozenset({429, 500, 502, 503, 504})
 """Transient rerank statuses worth a retry — `VisualEmbeddingClient`'s own set, because it is
@@ -304,11 +297,8 @@ class HostedReranker:
             self._record(len(passages), started, "degraded:error")
             return tuple(passages)
 
-        if scores is None:
-            self._record(len(passages), started, "degraded:contract")
-            return tuple(passages)
-        if isinstance(scores, _Ceiling):
-            self._record(len(passages), started, "degraded:ceiling")
+        if isinstance(scores, str):
+            self._record(len(passages), started, f"degraded:{scores}")
             return tuple(passages)
         ordered, input_tokens = scores
         self._record(len(passages), started, "reordered", input_tokens=input_tokens)
@@ -328,11 +318,12 @@ class HostedReranker:
 
     async def _score(
         self, query: str, passages: Sequence[Passage], charge: Charge | None, *, timeout: float
-    ) -> tuple[tuple[Passage, ...], int | None] | _Ceiling | None:
-        """The scores, mapped back onto `passages`, or `None` where the body is unusable, or
-        `CEILING` where the call would not fit the student's ceiling and was never made.
+    ) -> tuple[tuple[Passage, ...], int | None] | str:
+        """The scores, mapped back onto `passages`, or why there are none: `contract` where the
+        body is unusable, `ceiling` where the call would not fit the student's ceiling and was
+        never made, or the reason `allowed` gave for not trying again.
 
-        `None` rather than an exception for a well-formed-HTTP-but-wrong-body response, so the
+        A reason rather than an exception for a well-formed-HTTP-but-wrong-body response, so the
         caller records it as a contract failure rather than a transport one.
         """
         key = self.credential.resolve()
@@ -356,8 +347,10 @@ class HostedReranker:
 
         last_status: int | None = None
         for attempt in range(1, self.max_retries + 2):
-            if attempt > 1 and self.allowed is not None and await self.allowed() is not None:
-                return None
+            if attempt > 1 and self.allowed is not None:
+                refusal = await self.allowed()
+                if refusal is not None:
+                    return refusal
             occurred_at = datetime.now(UTC)
             clearance = (
                 None
@@ -367,7 +360,7 @@ class HostedReranker:
                 )
             )
             if clearance is not None and not clearance.allowed:
-                return CEILING
+                return "ceiling"
             try:
                 response, also_completed = await self._post(
                     route, {"Authorization": f"Bearer {key}"}, body, timeout
@@ -384,33 +377,28 @@ class HostedReranker:
 
             # Every response that completed was billed, the one used and any duplicate that
             # finished beside it, so each receipt is charged.
-            receipts = [
-                await self._charge(completed, recorder, occurred_at)
-                for completed in (response, *also_completed)
-            ]
+            completed = (response, *also_completed)
+            receipts = [await self._charge(each, recorder, occurred_at) for each in completed]
             if clearing is not None and clearance is not None:
                 await clearing.conclude(
                     clearance,
                     # A refusal ran nothing. A `5xx` may still be billed for the prompt (the
                     # gateway says so), and an answer that hid its bill may have been: both stay
                     # on the record at this attempt's bound (§32.110).
-                    billed=response.status_code >= SERVER_ERROR
-                    or (response.status_code == 200 and not all(receipts)),
+                    billed=any(
+                        each.status_code >= SERVER_ERROR or (each.status_code == 200 and not known)
+                        for each, known in zip(completed, receipts, strict=True)
+                    ),
                 )
 
             if response.status_code == 200:
-                return _ordered(response.json(), passages)
+                return _ordered(response.json(), passages) or "contract"
             last_status = response.status_code
             if response.status_code not in RETRYABLE_STATUSES or attempt == self.max_retries + 1:
                 break
             await asyncio.sleep(BACKOFF_BASE_SECONDS * (2**attempt))
 
-        # Unreachable in configuration and kept as the loop's only exit: `max_retries` is
-        # non-negative, so the last attempt always breaks or returns above. It exists because
-        # mypy cannot see that from the type, and it names the status an operator would need.
-        raise RuntimeError(  # pragma: no cover — the loop always breaks on its last attempt
-            f"The hosted rerank route answered {last_status} after {self.max_retries + 1} attempts."
-        )
+        raise RuntimeError(f"The hosted rerank route answered {last_status} (attempt {attempt}).")
 
     async def _post(
         self, route: str, headers: Mapping[str, str], body: Mapping[str, Any], timeout: float
@@ -425,7 +413,9 @@ class HostedReranker:
         request, not a property of the call.
 
         So when the first request has not answered after `hedge_seconds`, a duplicate is sent,
-        and whichever answers first is used. Simulated over the replay's latencies, hedging at
+        and whichever answers first is used. A transient refusal (`RETRYABLE_STATUSES`) is used
+        only once there is no other to wait for: a duplicate turned away at once would otherwise
+        cancel a request about to answer. Simulated over the replay's latencies, hedging at
         1.5 s cut five-second outcomes from 3.7% to 0.3% of library reranks, and from 8.7% to
         0.7% of academic ones. A duplicate goes out on about a fifth of calls. The order a
         rerank returns is unchanged, so quality is untouched.
@@ -455,15 +445,15 @@ class HostedReranker:
             )
             sent.append(send())
             pending: set[asyncio.Future[httpx2.Response]] = set(sent)
-            failure: BaseException | None = None
             while pending:
-                done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
-                answered = [task for task in sent if task in done and task.exception() is None]
-                if answered:
-                    return answered[0].result(), tuple(task.result() for task in answered[1:])
-                failure = failure or next(task.exception() for task in done if task.exception())
-            assert failure is not None  # every request ended, and none answered
-            raise failure
+                _, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+                answered = sorted(
+                    (task.result() for task in sent if task.done() and task.exception() is None),
+                    key=lambda response: response.status_code in RETRYABLE_STATUSES,
+                )
+                if answered and (not pending or answered[0].status_code not in RETRYABLE_STATUSES):
+                    return answered[0], tuple(answered[1:])
+            return first.result(), ()  # neither answered: the first request's own failure
         finally:
             for task in sent:
                 if not task.done():
@@ -775,7 +765,6 @@ def build(
 
 __all__ = [
     "BACKOFF_BASE_SECONDS",
-    "CEILING",
     "DEADLINE_MARGIN_SECONDS",
     "MINIMUM_RERANK_SECONDS",
     "ORDERED_OUTCOMES",

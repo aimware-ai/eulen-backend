@@ -180,6 +180,82 @@ def test_an_outline_keeps_what_was_published_and_not_what_the_directory_wrote(
     }
 
 
+@pytest.mark.parametrize(
+    ("published", "kept"),
+    [
+        (
+            "The culinary 18 The University of Jordan \u202bالجامعة الأردنية\u202c arts.",
+            "The culinary arts.",
+        ),
+        ("Hands-on work. QF-AQAC-02.03.01.2 Study Plan- Bachelors 17", "Hands-on work."),
+        (
+            "Curvilinear motion. 18 QF-AQAC-02.03.1.2 Study Plan-bachelor’s Credit",
+            "Curvilinear motion.",
+        ),
+        ("Factorial design of experiments Credit", "Factorial design of experiments"),
+        ("The opportunities these changes bring. 25", "The opportunities these changes bring."),
+        ("Introduction Date Printed: 2026-10-04", "Introduction"),
+        ("الغدد الصماء0 وظائف الجهاز التنفسي ٠", "الغدد الصماء. وظائف الجهاز التنفسي."),
+        # Figures and headings that belong to the text.
+        ("Reading, from age 0 to 5", "Reading, from age 0 to 5"),
+        ("Course aims and Credit hours. Prerequisite: PHAR 445", None),
+        ("الدرجات من 0 إلى 60", None),
+    ],
+)
+def test_a_description_is_kept_without_the_page_it_was_read_from(
+    published: str, kept: str | None
+) -> None:
+    text = jordan_catalogue._text(published)
+
+    assert jordan_catalogue._description(text) == (kept or published)
+
+
+@pytest.mark.parametrize(
+    ("field", "listed", "shown"),
+    [
+        ("name_en", "Graduation Project Ii", "Graduation Project II"),
+        ("name_en", "Prosthodontics Iv(lab)", "Prosthodontics IV(lab)"),
+        ("name_en", "It Project Management", "IT Project Management"),
+        ("name_en", "Security Of Iots", "Security Of IoTs"),
+        ("name_en", "PLANT BIOTECHNOLOGY", "PLANT BIOTECHNOLOGY"),
+        ("name_en", ": Computer-aided Design", "Computer-aided Design"),
+        ("name_en", ".NET Programming", ".NET Programming"),
+        ("name_en", "Art and Its History", "Art and Its History"),
+        ("name_ar", "علم الدم0", "علم الدم"),
+        ("name_ar", "الكيمياء العامة (1)0", "الكيمياء العامة (1)"),
+        ("name_ar", "رسوم أطفال.", "رسوم أطفال"),
+        ("name_ar", "طـرق البح\u0467\u0467ث", "طرق البحث"),
+        ("name_ar", "عن بعد العلوم العسكرية", "العلوم العسكرية"),
+        ("name_ar", "السابق الساعات علوم عسكرية ---", "علوم عسكرية"),
+        ("name_ar", "وجاهي التدريب الميداني وجاهي التدريب الميداني", "التدريب الميداني"),
+        ("name_ar", "أساسيات الاستشعار عن بعد", "أساسيات الاستشعار عن بعد"),
+        ("name_ar", "إدارة العمليات - E -", "إدارة العمليات - E -"),
+        ("name_ar", "فيزياء 10", "فيزياء 10"),
+    ],
+)
+def test_a_name_loses_what_its_listing_did_to_it(field: str, listed: str, shown: str) -> None:
+    assert [name for name in jordan_catalogue._names({field: listed}) if name] == [shown]
+
+
+def test_a_name_with_no_letter_left_is_no_name() -> None:
+    assert jordan_catalogue._names({"name_ar": "وجاهي \u064f \u064f"}) == (None, None)
+
+
+def test_the_files_eulen_carries_are_as_the_builder_writes_them() -> None:
+    """The datasets are not in the repository, so a rule added here is applied to the files too."""
+    for path in jordan_catalogue.OUTPUT.glob("*.json"):
+        written = path.read_text(encoding="utf-8")
+        [entry] = json.loads(written)["universities"]
+        assert jordan_catalogue._written(entry) == written
+        for course in entry["courses"]:
+            assert jordan_catalogue._names(course) == (course.get("name_en"), course.get("name_ar"))
+            outline = course.get("outline", {})
+            for text in filter(
+                None, (outline.get("description_en"), outline.get("description_ar"))
+            ):
+                assert jordan_catalogue._description(jordan_catalogue._text(text)) == text
+
+
 def test_a_file_is_written_a_course_to_a_line_and_reads_back(datasets: Path) -> None:
     entry = jordan_catalogue.build(datasets)["northfield"]
 
@@ -192,8 +268,8 @@ def test_a_file_is_written_a_course_to_a_line_and_reads_back(datasets: Path) -> 
 
 
 def test_a_rebuild_keeps_what_was_read_by_hand(datasets: Path, tmp_path: Path) -> None:
-    """No dataset holds a handbook, nor the marking rules checked against the regulations with it,
-    so writing the files again must not lose either."""
+    """No dataset holds a handbook, the marking rules checked against the regulations with it, or
+    the names people write, so writing the files again must not lose them."""
     entry = jordan_catalogue.build(datasets)["northfield"]
     written = tmp_path / "written"
     written.mkdir()
@@ -201,9 +277,13 @@ def test_a_rebuild_keeps_what_was_read_by_hand(datasets: Path, tmp_path: Path) -
     assert jordan_catalogue._read_by_hand(path) == {}
 
     path.write_text(jordan_catalogue._written(entry), encoding="utf-8")
-    assert jordan_catalogue._read_by_hand(path) == {}
+    assert jordan_catalogue._read_by_hand(path) == {"aliases": ["NORTHFIELD"]}
 
-    read = {"grading": {"scale": "points", "out_of": 4}, "handbook": _book()}
+    read = {
+        "aliases": ["NORTHFIELD", "Northfield Uni"],
+        "grading": {"scale": "points", "out_of": 4},
+        "handbook": _book(),
+    }
     path.write_text(jordan_catalogue._written({**entry, **read}), encoding="utf-8")
     assert jordan_catalogue._read_by_hand(path) == read
     assert catalogue.validate(catalogue.load(written)) == []

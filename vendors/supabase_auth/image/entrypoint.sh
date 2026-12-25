@@ -262,7 +262,8 @@ run_rotation policy \
     --apple-team-id "$AUTH_APPLE_TEAM_ID" \
     --apple-key-id "$AUTH_APPLE_KEY_ID" \
     --apple-client-id "$GOTRUE_EXTERNAL_APPLE_CLIENT_ID" \
-    --apple-team-key-file "$APPLE_TEAM_KEY_FILE"     --legacy-hmac-file "$LEGACY_HMAC_FILE" \
+    --apple-team-key-file "$APPLE_TEAM_KEY_FILE" \
+    --legacy-hmac-file "$LEGACY_HMAC_FILE" \
     --jwks-url "http://127.0.0.1:${PORT}/.well-known/jwks.json" >&2
 
 # Postgres accepts connections some time after the container exists, and a migration run against a
@@ -372,7 +373,7 @@ while kill -0 "$AUTH_PID" 2>/dev/null; do
     kill -0 "$AUTH_PID" 2>/dev/null || break
 
     run_rotation apply --applied-by daily-loop --timeout "$ROTATION_TIMEOUT" >&2 ||
-        alarm "a rotation was due and did not complete; see the report above"
+        alarm "a rotation did not complete, or the service is not serving its keys; see the report above"
     run_rotation status >&2 ||
         alarm "the rotation reports an alarm: a credential is inside its margin"
 done

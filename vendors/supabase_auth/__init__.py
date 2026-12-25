@@ -85,23 +85,3 @@ is materialised into the volume as `0600` by the entrypoint; the signing keys ar
 `rotation/` and never leave the volume; the database password is an environment variable. Nothing
 in this package is written to source control except its shape.
 """
-
-from __future__ import annotations
-
-from vendors.supabase_auth.pins import (
-    IMAGE_DIGEST,
-    IMAGE_REFERENCE,
-    IMAGE_REPOSITORY,
-    UPSTREAM_LICENCE,
-    UPSTREAM_RELEASE,
-    UPSTREAM_REPOSITORY,
-)
-
-__all__ = [
-    "IMAGE_DIGEST",
-    "IMAGE_REFERENCE",
-    "IMAGE_REPOSITORY",
-    "UPSTREAM_LICENCE",
-    "UPSTREAM_RELEASE",
-    "UPSTREAM_REPOSITORY",
-]

@@ -14,7 +14,8 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.institutions import (
     VOLUME_SCHEDULE,
@@ -177,19 +178,62 @@ async def test_an_idle_institution_is_refused(database: Database) -> None:
             await provision(session, **contract(), name="Free U", tier=Tier.IDLE, seats=5)
 
 
-async def test_a_discount_below_the_bands_floor_is_refused(database: Database) -> None:
+@pytest.mark.parametrize(("limit", "floor"), [(None, "30.00%"), (Decimal("0.0987"), "9.87%")])
+async def test_a_discount_below_the_floor_is_refused_with_the_floor(
+    limit: Decimal | None, floor: str
+) -> None:
     """A deal can be better than the schedule; recording one that is worse is almost
-    always a typo, and it lands in a column an annual invoice reconciles against."""
+    always a typo, and it lands in a column an annual invoice reconciles against. The operator
+    is told the figure they were held to: the band's, or the ceiling's where that is lower.
+
+    The session is never used: the terms are checked before anything is read."""
+    with pytest.raises(ValueError, match=f"at least {floor}; 9.50% was supplied"):
+        await provision(
+            AsyncSession(),
+            **contract(),
+            name="Hashemite",
+            tier=Tier.PLUS,
+            seats=250,
+            discount=Decimal("0.095"),
+            discount_limit=limit,
+        )
+
+
+async def test_a_repeated_provisioning_sells_no_second_pool(database: Database) -> None:
+    """An operator whose answer never arrived asks again. The id they chose finds the
+    institution the first request made, so nothing more is minted."""
+    chosen = uuid.uuid4()
+    terms = {**contract(), "institution_id": chosen, "name": "Test U", "tier": Tier.PLUS}
     async with database.session() as session:
-        with pytest.raises(ValueError, match="qualifies for at least"):
-            await provision(
-                session,
-                **contract(),
-                name="Hashemite",
-                tier=Tier.PLUS,
-                seats=250,
-                discount=Decimal("0.05"),
-            )
+        first = await provision(session, **terms, seats=3)
+    assert first.institution.id == chosen
+
+    with pytest.raises(ValueError, match="already provisioned"):
+        async with database.session() as session:
+            await provision(session, **terms, seats=3)
+
+    async with database.session() as session:
+        assert await session.scalar(select(func.count()).select_from(Institution)) == 1
+        assert await session.scalar(select(func.count()).select_from(InstitutionSeat)) == 3
+
+
+async def test_a_repeat_sent_while_the_first_still_runs_is_refused_like_any_other(
+    database: Database,
+) -> None:
+    terms = {**contract(), "institution_id": uuid.uuid4(), "name": "Test U", "tier": Tier.PLUS}
+
+    async def again() -> None:
+        async with database.session() as session:
+            await provision(session, **terms, seats=3)
+
+    async with database.session() as session:
+        await provision(session, **terms, seats=3)
+        repeat = asyncio.create_task(again())
+        await asyncio.wait((repeat,), timeout=0.3)
+        assert not repeat.done()
+
+    with pytest.raises(ValueError, match="already provisioned"):
+        await repeat
 
 
 async def test_a_negotiated_discount_above_the_floor_is_recorded(database: Database) -> None:

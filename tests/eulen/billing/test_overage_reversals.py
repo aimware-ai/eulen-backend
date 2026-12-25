@@ -11,6 +11,7 @@ Redis balance and its Postgres mirror agree.
 
 from __future__ import annotations
 
+import itertools
 import json
 import uuid
 from dataclasses import replace
@@ -48,6 +49,9 @@ pytestmark = pytest.mark.usefixtures("api_app")
 
 GRANT = Decimal("3360.714285")
 """$5.00 settled at a 5.9% fee, at $0.0014 a credit (`test_webhook.NET_RATIO`)."""
+
+HALF = Decimal("1680.357143")
+"""What reversing half of the payment takes back: rounded up, in Eulen's favour."""
 
 
 def runtime_settings(app: FastAPI) -> Any:
@@ -94,9 +98,9 @@ def _charge(payment_intent: str, *, refunded: int) -> dict[str, Any]:
     }
 
 
-def _dispute(payment_intent: str, *, amount: int, status: str) -> dict[str, Any]:
+def _dispute(payment_intent: str, *, amount: int, status: str, number: int = 1) -> dict[str, Any]:
     return {
-        "id": f"dp_{payment_intent}",
+        "id": f"dp_{number}_{payment_intent}",
         "object": "dispute",
         "payment_intent": payment_intent,
         "charge": f"ch_{payment_intent}",
@@ -287,3 +291,98 @@ async def test_a_lost_dispute_keeps_the_credits_and_ends_overage_purchases(
     refused = await api.post("/v1/billing/overage", headers=bearer("student-token"))
     assert refused.status_code == 403, refused.text
     assert refused.json()["error"]["code"] == "overage_unavailable"
+
+
+@pytest.mark.usefixtures("charges")
+async def test_credits_refunded_while_disputed_are_not_returned_by_the_dispute(
+    billing_app: FastAPI, api: httpx2.AsyncClient, database: Database, student: uuid.UUID
+) -> None:
+    """A bank's inquiry is settled by refunding the payment, and then closes without becoming
+    a chargeback. The inquiry already held every credit, so the refund moves none — and the
+    close must not hand back credits whose money was returned."""
+    payment = await _purchase(billing_app, api, database, student)
+    for event_type, obj in (
+        (
+            "charge.dispute.created",
+            _dispute(payment, amount=500, status="warning_needs_response"),
+        ),
+        ("charge.refunded", _charge(payment, refunded=500)),
+        ("charge.dispute.closed", _dispute(payment, amount=500, status="warning_closed")),
+    ):
+        await _deliver(billing_app, api, database, event_type, obj)
+        assert await _balance(database, student) == 0
+
+
+@pytest.mark.usefixtures("charges")
+@pytest.mark.parametrize(("status", "left"), [("won", GRANT), ("lost", Decimal(0))])
+async def test_a_payment_disputed_again_is_held_and_settled_again(
+    billing_app: FastAPI,
+    api: httpx2.AsyncClient,
+    database: Database,
+    student: uuid.UUID,
+    status: str,
+    left: Decimal,
+) -> None:
+    """The first dispute was won and its credits returned. A second one of the same payment
+    takes them again, and its own outcome decides."""
+    payment = await _purchase(billing_app, api, database, student)
+    for number, closed in ((1, "won"), (2, status)):
+        await _deliver(
+            billing_app,
+            api,
+            database,
+            "charge.dispute.created",
+            _dispute(payment, amount=500, status="needs_response", number=number),
+        )
+        assert await _balance(database, student) == 0
+        await _deliver(
+            billing_app,
+            api,
+            database,
+            "charge.dispute.closed",
+            _dispute(payment, amount=500, status=closed, number=number),
+        )
+
+    assert await _balance(database, student) == left
+
+
+# ------------------------------------------------- events delivered out of order ---
+
+
+def _story(student: uuid.UUID, *, closed: str) -> list[tuple[str, dict[str, Any]]]:
+    """One payment, half refunded and wholly disputed: its four events, as they happened."""
+    checkout = checkout_object(
+        student, purpose="overage", amount_total=500, session_id=f"cs_{uuid.uuid4().hex}"
+    )
+    payment = str(checkout["payment_intent"])
+    return [
+        ("checkout.session.completed", checkout),
+        ("charge.refunded", _charge(payment, refunded=250)),
+        ("charge.dispute.created", _dispute(payment, amount=500, status="needs_response")),
+        ("charge.dispute.closed", _dispute(payment, amount=500, status=closed)),
+    ]
+
+
+@pytest.mark.usefixtures("charges")
+@pytest.mark.parametrize(
+    ("closed", "left"), [("warning_closed", GRANT - HALF), ("lost", Decimal(0))]
+)
+async def test_a_payments_events_come_to_the_same_in_any_order(
+    billing_app: FastAPI,
+    api: httpx2.AsyncClient,
+    database: Database,
+    student: uuid.UUID,
+    closed: str,
+    left: Decimal,
+) -> None:
+    """A grant waits for its charge to settle and any event may be retried for hours, so a
+    refund or a dispute can be processed before the purchase it is about, and a dispute's
+    close before its opening."""
+    for number, order in enumerate(itertools.permutations(range(4)), start=1):
+        story = _story(student, closed=closed)
+        for step in order:
+            await _deliver(billing_app, api, database, *story[step])
+        assert await _balance(database, student) == left * number, order
+
+    async with database.session() as session:
+        assert await overage_purchases_blocked(session, student) is (closed == "lost")

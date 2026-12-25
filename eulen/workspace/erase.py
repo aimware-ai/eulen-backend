@@ -19,7 +19,7 @@ by everyone who uploaded the same bytes.
 
 **What goes, and what stays.** Each item is erased by `library.erase_item` in its own transaction:
 the item, its document, chunks, vectors, page addresses, OCR checkpoint and bibliographic record go;
-a Writer citation keeps its quotation with its pointer nulled. Objects are deleted only after the
+a Writer citation keeps its quotation with its pointer nulled. Objects are deleted once the
 transaction that released them has committed, and only when no row names them any more — a file
 someone also sent in a chat (`attachments`) is still named, and is reported as kept rather than
 deleted out from under a conversation (§7.4 keeps messages and their attachments).
@@ -105,11 +105,12 @@ async def erase(
     item_ids: Sequence[uuid.UUID] = (),
     digest: str | None = None,
 ) -> Erasure:
-    """Erase the named Library items, then the stored objects they alone named (§4.6, §16.1).
+    """Erase the named Library items and the stored objects they alone named (§4.6, §16.1).
 
-    Exactly one of `item_ids` and `digest` names the work. Every item is its own transaction, so
-    an item that fails leaves the ones before it erased and is reported by the exception rather
-    than half-done; a re-run finds the erased ones gone and carries on with the rest.
+    Exactly one of `item_ids` and `digest` names the work. Every item is its own transaction,
+    followed by its own objects, so an item that fails leaves the ones before it erased, bytes
+    and all, and is reported by the exception rather than half-done; a re-run finds the erased
+    ones gone and carries on with the rest.
     """
     if not operator.strip() or not reason.strip():
         raise ValueError("an erasure records who asked for it and why; both are required")
@@ -120,7 +121,8 @@ async def erase(
     targets, missing = await _targets(database, item_ids=item_ids, key=key)
     vanished: list[uuid.UUID] = []
     erased: list[uuid.UUID] = []
-    released: list[str] = []
+    deleted: list[str] = []
+    failed: list[str] = []
     for item_id, owner in targets:
         try:
             async with database.session() as session:
@@ -133,7 +135,6 @@ async def erase(
             vanished.append(item_id)
             continue
         erased.append(item_id)
-        released.extend(orphaned)
         logger.info(
             "Library item erased",
             extra={
@@ -143,20 +144,18 @@ async def erase(
                 "erasure_reason": reason,
             },
         )
+        # After the commit, because a bucket delete cannot be rolled back with a transaction that
+        # then fails; before the next item, because no row leads back to these if the run stops.
+        for orphan in orphaned:
+            try:
+                await storage.delete(orphan)
+            except Exception:
+                logger.error("An erased item's stored object could not be deleted", exc_info=True)
+                failed.append(orphan)
+            else:
+                deleted.append(orphan)
 
-    deleted: list[str] = []
-    failed: list[str] = []
-    # After every commit: a bucket delete cannot be rolled back with a transaction that then fails.
-    for orphan in dict.fromkeys(released):
-        try:
-            await storage.delete(orphan)
-        except Exception:
-            logger.error("An erased item's stored object could not be deleted", exc_info=True)
-            failed.append(orphan)
-        else:
-            deleted.append(orphan)
-
-    kept = (key,) if key is not None and erased and key not in released else ()
+    kept = (key,) if key is not None and erased and key not in (*deleted, *failed) else ()
     return Erasure(
         erased=tuple(erased),
         not_found=(*missing, *vanished),

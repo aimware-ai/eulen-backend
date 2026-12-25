@@ -185,7 +185,6 @@ def test_a_born_digital_pdf_consumes_no_ocr_budget() -> None:
     assert ocr.calls == 0
     assert ocr.seen == []
     assert extraction.document.born_digital
-    assert extraction.page_images == ()
 
 
 def test_a_scanned_pdf_routes_every_page_to_ocr() -> None:
@@ -425,11 +424,13 @@ def test_a_born_digital_upload_renders_nothing() -> None:
     """A student's own upload *is* served back to them, so only the pages OCR already
     rendered are ever kept (§4.3). The batch path renders a book's every page itself, a batch
     at a time (`batch.BookLibraryIngestor._retain_pages`), so the pipeline renders none."""
+    kept: list[PageImage] = []
+
     extraction = _pipeline(CountingOcr()).extract(
-        born_digital_pdf(DENSE, pages=2), declared_mime=PDF, language="en"
+        born_digital_pdf(DENSE, pages=2), declared_mime=PDF, language="en", keep_page=kept.append
     )
 
-    assert extraction.page_images == ()
+    assert kept == []
     assert extraction.ocr_pages == ()
 
 

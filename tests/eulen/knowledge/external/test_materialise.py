@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
@@ -172,9 +173,10 @@ async def test_a_candidates_own_disclosure_overrides_the_batch_default(
 async def test_a_preprint_is_recorded_as_one_and_described_as_one(session: AsyncSession) -> None:
     """The decision is made once, where the document is written, and stored on it - so it holds
     wherever the document is read, not only while a rung is fetching it."""
-    passages = await write(session, candidate("arxiv:2403.00001"))
+    deposit = "doi:10.48550/arxiv.2403.00001"
+    passages = await write(session, candidate(deposit))
 
-    document = await session.get(CorpusDocument, document_identity("arxiv:2403.00001"))
+    document = await session.get(CorpusDocument, document_identity(deposit))
     assert document is not None
     assert document.preprint
     assert all(p.disclosure == PREPRINT_NOTE for p in passages)
@@ -250,16 +252,29 @@ async def test_a_registrant_that_says_preprint_labels_what_the_venue_cannot(
     assert all(p.disclosure == PREPRINT_NOTE for p in passages)
 
 
+async def test_a_registrant_that_does_not_answer_leaves_the_label_it_gave_before(
+    session: AsyncSession,
+) -> None:
+    """A registrant that is slow or paced out on a later turn has not said anything new, and one
+    that answers has."""
+    canonical_id = "doi:10.5281/zenodo.23451666"
+    await write(session, candidate(canonical_id, registrant_preprint=True))
+
+    silent = await write(session, candidate(canonical_id, registrant_preprint=None))
+    denied = await write(session, candidate(canonical_id, registrant_preprint=False))
+
+    assert {p.disclosure for p in silent} == {PREPRINT_NOTE}
+    assert {p.disclosure for p in denied} == {SourceKind.ACADEMIC.disclosure}
+
+
 async def test_a_mixed_prefix_without_a_registrant_assertion_is_left_unlabelled(
     session: AsyncSession,
 ) -> None:
-    """Both non-assertions leave the source as it was, and both keep the generic disclosure.
+    """A paper met for the first time keeps the generic disclosure on either non-assertion.
 
     `False` means a registrant was consulted and said this is something else — a Zenodo dataset
     beside the preprint above, which must not be described as unreviewed literature. `None`
-    means none was consulted at all, which is not an answer and is never read as a denial. The
-    two reach the same label and are kept apart upstream by keying only on what was answered
-    (`preprint_resolution`); here they must not diverge.
+    means none was consulted at all, which is not an answer and is never read as a denial.
     """
     for canonical_id, declared in (
         ("doi:10.5281/zenodo.123456", False),
@@ -280,8 +295,7 @@ async def test_the_venue_rung_wins_over_a_registrant_that_denies_it(
     its own "SSRN Electronic Journal" container, and arXiv registers at DataCite as
     `Text`/`Article`. A materialiser that read `registrant_preprint` as *the* answer rather than
     as a second rung consulted only where the venue is silent would strip the preprint label
-    from the two largest preprint servers in the corpus. `is True` on the record rung is what
-    makes this read as "the venue is decisive, the registrant only ever adds".
+    from the two largest preprint servers in the corpus.
     """
     canonical_id = "doi:10.2139/ssrn.4711723"
 
@@ -516,6 +530,38 @@ async def test_changed_source_text_retires_the_old_chunks_rather_than_appending(
     assert retrievable and all(row.superseded_at is None for row in rows if row.id in retrievable)
 
 
+@pytest.mark.parametrize("first", [0, 1])
+async def test_a_paper_two_indexes_print_differently_settles_on_the_fuller_text(
+    session: AsyncSession, first: int
+) -> None:
+    """Which index finds a paper changes from turn to turn, and each prints its own abstract."""
+    printings = (ABSTRACT, f"Background: {ABSTRACT}")
+
+    met = [
+        await write(session, candidate(text=printings[(first + meeting) % 2]))
+        for meeting in range(8)
+    ]
+
+    assert [passage.text for passage in met[-1]] == [printings[1]]
+    written = await session.scalar(
+        select(func.count())
+        .select_from(CorpusChunk)
+        .where(CorpusChunk.document_id == document_identity("doi:10.1/x"))
+    )
+    assert written == 2 + first
+
+
+async def test_a_page_that_goes_back_to_an_earlier_text_is_stored_as_it_reads_now(
+    session: AsyncSession,
+) -> None:
+    read = [
+        await write(session, candidate(text=text, kind=DocumentKind.WEB))
+        for text in (ABSTRACT, f"Corrected: {ABSTRACT}", ABSTRACT)
+    ]
+
+    assert [passage.text for passage in read[-1]] == [ABSTRACT]
+
+
 async def test_a_changed_source_no_longer_fails_when_a_released_answer_cites_it(
     session: AsyncSession,
 ) -> None:
@@ -710,14 +756,15 @@ async def test_a_candidate_the_database_refuses_does_not_poison_the_batch(
 ) -> None:
     """**The failure the test above cannot reach.** An empty body returns before any write;
     a row Postgres refuses fails the *flush*, and without a SAVEPOINT that leaves the whole
-    session unusable — every later candidate, and the caller's commit, fail with it. A NUL
-    byte is the realistic case: Postgres `text` cannot store one, and scraped text has them.
+    session unusable — every later candidate, and the caller's commit, fail with it. A document
+    without a language is such a row.
     """
+    refused = replace(candidate("doi:10.1/b"), language=None)  # type: ignore[arg-type]
     passages = await materialise_all(
         session,
         [
             candidate("doi:10.1/a"),
-            candidate("doi:10.1/b", title="A title with a \x00 in it"),
+            refused,
             candidate("doi:10.1/c"),
         ],
         disclosure=SourceKind.ACADEMIC.disclosure,

@@ -5,35 +5,38 @@ passage, a reference-manager import — charged to the student who added it (§1
 semantically retrievable, and the student asked for the passage to be in their Library; the
 same rule that charges an upload's embeddings charges these (`Action.LIBRARY_INDEXING`).
 
-**Held before it is spent, charged exactly after it has landed.** The hold is taken the first
-time chunks are embedded, at their own token count bounded by `eulen.accounts.pricing.bounds`, and
-topped up by any later batch. The action closes only when the caller's own work has
-committed: a pin or an import whose write failed is a failure on Eulen's side, released in
-full with what it had cost recorded as Eulen's, never a charge for vectors nobody kept.
+**Saved first, embedded after.** The caller commits what it writes and then has it embedded, so
+no transaction is open while the provider works, and nothing is held or charged for a write that
+failed. What lacks a vector is read from the database, not handed over: a run stopped before it
+stored any leaves them to the next that meets the same items. The hold is the chunks' own token
+count bounded by `eulen.accounts.pricing.bounds`, and it is settled only once a vector has been
+stored: where the provider failed, or everything was erased meanwhile, it is released in full
+with what it had cost recorded as Eulen's.
 
 **A window that cannot hold it degrades, never refuses** (§11.6, §32.44). Adding a passage to
-the Library costs nothing; only its vector does. A refused hold, or a provider that fails,
-leaves the chunks lexically rankable — the same degradation an upload's embedding has.
+the Library costs nothing; only its vector does. A refused hold, a hold nobody could answer, or a
+provider that fails leaves the chunks lexically rankable — the same degradation an upload's
+embedding has.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
-from dataclasses import dataclass, field
+import uuid
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
 
 from eulen.accounts.credits import CreditService, Recorded
-from eulen.accounts.ledger import ModelCall, Reservation
 from eulen.accounts.metering import Action
 from eulen.accounts.pricing.bounds import input_bound
 from eulen.accounts.pricing.units import charge_credits, hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
 from eulen.data.engine import Database
+from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.knowledge import corpus
 from eulen.knowledge.corpus import EmbedManyFn
 from eulen.knowledge.models import CorpusChunk
@@ -50,117 +53,76 @@ class LibraryIndexer:
     embedding_model: str | None
     embed: EmbedManyFn | None
 
-    @asynccontextmanager
-    async def charging(self, subscription: Subscription) -> AsyncIterator[Indexing]:
-        """One charged indexing action, closed when the caller's block is.
-
-        Settled on a clean exit where every batch was embedded; released otherwise — an
-        exception inside the block, or a provider that returned no vectors — because either
-        is a failure the student did not cause.
-        """
-        indexing = Indexing(indexer=self, subscription=subscription)
-        try:
-            yield indexing
-        except BaseException:
-            await indexing.close(succeeded=False)
-            raise
-        await indexing.close(succeeded=not indexing.degraded)
-
-
-@dataclass(slots=True)
-class Indexing:
-    """One open indexing action: its hold, and every embedding call it has made."""
-
-    indexer: LibraryIndexer
-    subscription: Subscription
-    reservation: Reservation | None = None
-    calls: list[ModelCall] = field(default_factory=list)
-    degraded: bool = False
-    """Whether a batch was left lexical-only after it had been held for."""
-
-    refused: bool = False
-    """Whether the student's window refused the hold; nothing further is embedded."""
-
-    _holds: int = field(default=0, repr=False)
-    """How many batches past the first have been held for, and the identity of the next
-    batch's top-up (`top:{reservation}:batch:{n}`)."""
-
-    async def embed(self, session: AsyncSession, chunks: Sequence[CorpusChunk]) -> None:
-        """Attach vectors to `chunks` in `session`, holding for them first."""
-        indexer = self.indexer
-        if indexer.embed is None or indexer.embedding_model is None or not chunks or self.refused:
+    async def index(self, subscription: Subscription, items: Sequence[uuid.UUID]) -> None:
+        """Attach vectors to the passages of `items` that have none, as one charged action."""
+        if self.embed is None or self.embedding_model is None:
+            return
+        async with self.database.session() as session:
+            found = await session.scalars(
+                select(CorpusChunk)
+                .where(CorpusChunk.document_id.in_(items), corpus.unembedded(self.embedding_model))
+                .order_by(CorpusChunk.document_id, CorpusChunk.order_index)
+            )
+            chunks = found.all()
+        if not chunks:
             return
         now = datetime.now(UTC)
-        if await indexer.credits.fuse.closed(
-            indexer.credits.model_account(indexer.embedding_model), now
-        ):
+        if await self.credits.fuse.closed(self.credits.model_account(self.embedding_model), now):
             # The provider's account is over its daily ceiling (`eulen.accounts.fuse`): the
             # chunks stay lexically rankable, as they do for a window that cannot hold them.
-            self.refused = True
             return
-        price = indexer.credits.meter.model_price(indexer.embedding_model, now)
+        price = self.credits.meter.model_price(self.embedding_model, now)
         tokens = input_bound(sum(chunk.token_count or 0 for chunk in chunks))
         needed = max(
             Decimal(1), hold_credits(usd_of(charge_credits(price.cost_usd(input_tokens=tokens))))
         )
-        if not await self._hold(needed, now):
-            self.refused = True
+        try:
+            admission = await self.credits.reserve(
+                subscription, action=Action.LIBRARY_INDEXING, now=now, hold=needed
+            )
+        except BROKER_UNAVAILABLE:
+            logger.warning("No hold could be taken for Library indexing; indexed lexically only")
+            return
+        if admission.reservation is None:
             logger.info("The window cannot hold this Library indexing; indexed lexically only")
             return
-        embedded = await indexer.embed(tuple(chunk.text for chunk in chunks))
-        self.calls.extend(embedded.calls)
-        if embedded.vectors is None:
-            self.degraded = True
-            return
-        for chunk, vector in zip(chunks, embedded.vectors, strict=False):
-            await corpus.add_embedding(
-                session, chunk, model=indexer.embedding_model, embedding=vector
+        calls: tuple[Recorded, ...] = ()
+        stored = False
+        try:
+            embedded = await self.embed(tuple(chunk.text for chunk in chunks))
+            calls = tuple(Recorded(call=call) for call in embedded.calls)
+            if embedded.vectors is not None:
+                stored = await self._store(self.embedding_model, chunks, embedded.vectors)
+        finally:
+            at = datetime.now(UTC)
+            async with self.database.session() as session:
+                if stored:
+                    await self.credits.settle(
+                        session, subscription, reservation=admission.reservation, calls=calls, at=at
+                    )
+                else:
+                    await self.credits.release(
+                        session, subscription, reservation=admission.reservation, calls=calls, at=at
+                    )
+
+    async def _store(
+        self, model: str, chunks: Sequence[CorpusChunk], vectors: Sequence[list[float]]
+    ) -> bool:
+        """Keep the vectors of the chunks that still lack one, and say whether any did.
+
+        One replaced, erased or embedded while the provider worked is passed over, and one at which
+        that is happening at this moment is not waited for (`knowledge.reembed`)."""
+        by_id = {chunk.id: vector for chunk, vector in zip(chunks, vectors, strict=True)}
+        async with self.database.session() as session:
+            found = await session.scalars(
+                select(CorpusChunk)
+                .where(CorpusChunk.id.in_(by_id), corpus.unembedded(model))
+                .with_for_update(key_share=True, skip_locked=True)
             )
-
-    async def _hold(self, amount: Decimal, now: datetime) -> bool:
-        indexer = self.indexer
-        if self.reservation is None:
-            admission = await indexer.credits.reserve(
-                self.subscription,
-                action=Action.LIBRARY_INDEXING,
-                now=now,
-                hold=amount,
-            )
-            self.reservation = admission.reservation
-            return admission.reservation is not None
-        extended = await indexer.credits.top_up(
-            self.subscription,
-            reservation=self.reservation,
-            amount=amount,
-            # The batch this hold pays for, counted here because nothing about two batches of
-            # one indexing differs except their order — and a batch that runs again finds the
-            # extension it already took rather than holding for its chunks twice.
-            step=f"batch:{self._holds}",
-            now=now,
-        )
-        if extended is None:
-            return False
-        self.reservation = extended
-        self._holds += 1
-        return True
-
-    async def close(self, *, succeeded: bool) -> None:
-        """Charge what was embedded, or release the hold and record it as Eulen's."""
-        if self.reservation is None:
-            return
-        indexer = self.indexer
-        calls = tuple(Recorded(call=call) for call in self.calls)
-        now = datetime.now(UTC)
-        async with indexer.database.session() as session:
-            if succeeded:
-                await indexer.credits.settle(
-                    session, self.subscription, reservation=self.reservation, calls=calls, at=now
-                )
-            else:
-                await indexer.credits.release(
-                    session, self.subscription, reservation=self.reservation, calls=calls, at=now
-                )
-        self.reservation = None
+            lacking = found.all()
+            for chunk in lacking:
+                await corpus.add_embedding(session, chunk, model=model, embedding=by_id[chunk.id])
+        return bool(lacking)
 
 
-__all__ = ["Indexing", "LibraryIndexer"]
+__all__ = ["LibraryIndexer"]

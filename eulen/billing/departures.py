@@ -79,8 +79,8 @@ async def end_plan(
 
     Stripe is called outside any transaction. Whether the plan is now recorded as ending —
     `False` where there is nothing to end (the account is not deleted, or no plan of its own is
-    in force, or it is already recorded) and where Stripe could not be reached, which the sweep
-    asks again.
+    in force, or it is already recorded) and where Stripe refused or could not be reached, which
+    the sweep asks again.
     """
     async with database.session() as session:
         user = await session.get(User, user_id)

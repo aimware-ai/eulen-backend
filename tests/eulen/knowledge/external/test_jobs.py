@@ -14,8 +14,12 @@ which is far worse than a list that is a day stale.
 from __future__ import annotations
 
 import uuid
+from collections.abc import AsyncIterator, Iterable
+from contextlib import asynccontextmanager, nullcontext
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import httpx2
 import pytest
@@ -25,7 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.blocks import seeders
 from eulen.data.engine import Database
-from eulen.data.scheduling import DueWork
+from eulen.data.scheduling import DueWork, DueWorkRepository
 from eulen.knowledge.external import jobs as sweep_jobs
 from eulen.knowledge.external.credibility import (
     CredibilitySignals,
@@ -37,11 +41,19 @@ from eulen.knowledge.external.jobs import (
     CONTEXT_KNOWLEDGE,
     REFRESH_RETRACTIONS,
     VERIFY_BATCH,
+    WHOLE_FEED,
+    WHOLE_FEED_DAYS,
     RetractionSweep,
     ensure_knowledge_schedules,
     refresh_retractions,
 )
 from eulen.knowledge.external.models import SourceRecord
+from eulen.knowledge.external.pacing import (
+    PacingDecision,
+    PacingRefusal,
+    ProviderPacer,
+    ProviderPolicy,
+)
 from eulen.knowledge.external.providers import ProviderError
 from eulen.knowledge.external.providers.crossref import CrossrefProvider
 from eulen.knowledge.external.providers.openalex import OpenAlexProvider
@@ -89,13 +101,22 @@ def sweep(
             pacer=unpaced(),
             metering=(ledger or RecordingCredits()).as_service(),
             interval=timedelta(hours=24),
-            timeout_seconds=5.0,
         )
     }
 
 
 def _unreachable(request: httpx2.Request) -> httpx2.Response:
     raise AssertionError("an unkeyed OpenAlex must not be asked anything")
+
+
+async def pending(session: AsyncSession) -> list[str | None]:
+    """The references of the sweep's rows, which say what each of them is for."""
+    rows = await session.execute(
+        select(DueWork.reference)
+        .where(DueWork.kind == REFRESH_RETRACTIONS)
+        .order_by(DueWork.reference)
+    )
+    return list(rows.scalars())
 
 
 async def test_the_sweep_records_what_crossref_reports_retracted(
@@ -146,12 +167,7 @@ async def test_the_successor_is_scheduled_before_any_work_happens(
 
     await refresh_retractions(context)
 
-    pending = (
-        (await session.execute(select(DueWork).where(DueWork.kind == REFRESH_RETRACTIONS)))
-        .scalars()
-        .all()
-    )
-    assert len(pending) == 1
+    assert REFRESH_RETRACTIONS in await pending(session)
 
 
 async def test_the_sweep_is_idempotent(session: AsyncSession, database: Database) -> None:
@@ -172,14 +188,9 @@ async def test_the_sweep_is_idempotent(session: AsyncSession, database: Database
         .scalars()
         .all()
     )
-    pending = (
-        (await session.execute(select(DueWork).where(DueWork.kind == REFRESH_RETRACTIONS)))
-        .scalars()
-        .all()
-    )
 
     assert len(rows) == 1
-    assert len(pending) == 1
+    assert await pending(session) == [REFRESH_RETRACTIONS, WHOLE_FEED]
 
 
 async def test_a_failed_sweep_leaves_the_stored_exclusions_alone(
@@ -264,6 +275,149 @@ def test_the_dispatcher_seeds_this_schedule_at_startup() -> None:
     rather than staying gone until somebody notices — so the dispatcher, which runs every
     declared seeder before it polls, has to find this one in the registry."""
     assert ensure_knowledge_schedules in seeders(MANIFESTS)
+
+
+# ------------------------------------------------------------------------ the whole feed ---
+
+
+SECOND = "10.1016/j.retracted.2020.02"
+THIRD = "10.1016/j.retracted.2021.03"
+
+
+def crossref_paging(*dois: str | None) -> tuple[CrossrefProvider, list[str]]:
+    """Crossref with one notice on each page of the whole feed, a page that is `None` failing,
+    and nothing in the last days. With it, every filter it was asked, in order."""
+    asked: list[str] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        asked.append(request.url.params["filter"])
+        if "from-update-date" in asked[-1]:
+            return httpx2.Response(200, json={"message": {"items": []}})
+        page = int(request.url.params["cursor"].replace("*", "0"))
+        doi = dois[page]
+        if doi is None:
+            return httpx2.Response(503, text="unavailable")
+        message: dict[str, Any] = {"items": [notice(doi)]}
+        if page + 1 < len(dois):
+            message["next-cursor"] = str(page + 1)
+        return httpx2.Response(200, json={"message": message})
+
+    provider = CrossrefProvider(
+        httpx2.AsyncClient(transport=httpx2.MockTransport(handler)), contact_email=None
+    )
+    return provider, asked
+
+
+def whole(asked: list[str]) -> int:
+    """How many of these requests were for a page of the whole feed."""
+    return sum("from-update-date" not in request for request in asked)
+
+
+async def test_a_new_deployment_learns_the_whole_feed_and_then_asks_for_the_last_days(
+    session: AsyncSession, database: Database
+) -> None:
+    """§32.40's exclusion knows only what the feed has shown it, and the last seven days are a
+    sliver of it."""
+    crossref, asked = crossref_paging(RETRACTED, SECOND)
+
+    assert await refresh_retractions(sweep(database, crossref)) == 2
+    assert whole(asked) == 2
+    assert await refresh_retractions(sweep(database, crossref)) == 0
+
+    assert whole(asked) == 2
+    for doi in (RETRACTED, SECOND):
+        assert excluded(await stored(session, doi))
+
+
+async def test_a_whole_walk_cut_short_keeps_its_pages_and_is_walked_again(
+    session: AsyncSession, database: Database
+) -> None:
+    cut_short, _ = crossref_paging(RETRACTED, None)
+    with pytest.raises(ProviderError):
+        await refresh_retractions(sweep(database, cut_short))
+
+    assert excluded(await stored(session, RETRACTED))
+    assert await pending(session) == [REFRESH_RETRACTIONS]
+
+    mended, _ = crossref_paging(RETRACTED, SECOND)
+    await refresh_retractions(sweep(database, mended))
+
+    assert excluded(await stored(session, SECOND))
+    assert await pending(session) == [REFRESH_RETRACTIONS, WHOLE_FEED]
+
+
+async def test_the_whole_feed_is_read_again_by_the_run_its_row_starts(
+    session: AsyncSession, database: Database
+) -> None:
+    """The dispatcher claims the row, enqueues the run and only then deletes it, so the run
+    may still see it: claimed, it is the reason for the walk and not a sign of one."""
+    crossref, asked = crossref_paging(RETRACTED)
+    await refresh_retractions(sweep(database, crossref))
+    due = datetime.now(UTC) + timedelta(days=WHOLE_FEED_DAYS, minutes=61)
+    async with database.session() as dispatcher:
+        claimed = await DueWorkRepository(dispatcher).claim("dispatcher", due)
+        assert {row.reference for row in claimed} == {REFRESH_RETRACTIONS, WHOLE_FEED}
+
+    await refresh_retractions(sweep(database, crossref))
+
+    assert whole(asked) == 2
+    unclaimed = await session.scalars(
+        select(DueWork.reference).where(DueWork.claimed_at.is_(None)).order_by(DueWork.reference)
+    )
+    assert list(unclaimed) == [REFRESH_RETRACTIONS, WHOLE_FEED]
+
+
+class RefusingPacer:
+    """The vendor gate, refusing for each reason it is given in turn and then admitting."""
+
+    def __init__(self, *refusals: PacingRefusal) -> None:
+        self._refusals = list(refusals)
+        self.asked = 0
+
+    def policy(self, vendor: str) -> ProviderPolicy:
+        return ProviderPolicy(vendor=vendor, rate_per_second=1000.0, burst=2)
+
+    @asynccontextmanager
+    async def reserve(
+        self, vendor: str, *, timeout_seconds: float, background: bool
+    ) -> AsyncIterator[PacingDecision]:
+        assert background, vendor
+        self.asked += 1
+        refusal = self._refusals.pop(0) if self._refusals else None
+        yield PacingDecision(allowed=refusal is None, refusal=refusal)
+
+
+async def test_a_walk_stores_each_page_waits_for_the_rate_and_stops_at_a_ceiling(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kept: list[str] = []
+
+    async def keep(
+        store: CredibilityStore, session: object, dois: Iterable[str], *, now: datetime
+    ) -> int:
+        kept.extend(dois)
+        return 1
+
+    monkeypatch.setattr(CredibilityStore, "set_retracted", keep)
+
+    async def walk(pacer: RefusingPacer, *dois: str | None) -> tuple[int, bool]:
+        kept.clear()
+        crossref, _ = crossref_paging(*dois)
+        database = cast("Database", SimpleNamespace(session=nullcontext))
+        context = sweep(database, crossref)[CONTEXT_KNOWLEDGE]
+        context = replace(context, pacer=cast("ProviderPacer", pacer))
+        return await sweep_jobs._walk(context, None)
+
+    spent = RefusingPacer(PacingRefusal.RATE, PacingRefusal.RATE)
+    assert await walk(spent, RETRACTED, SECOND) == (2, True)
+    assert (kept, spent.asked) == ([RETRACTED, SECOND], 4)
+
+    with pytest.raises(ProviderError):
+        await walk(RefusingPacer(), RETRACTED, SECOND, None, THIRD)
+    assert kept == [RETRACTED, SECOND]
+
+    assert await walk(RefusingPacer(PacingRefusal.COOLDOWN), RETRACTED) == (0, False)
+    assert kept == []
 
 
 # ------------------------------------------------------- flags are checked, not just set ---
@@ -592,8 +746,8 @@ async def test_the_oldest_flags_are_asked_first_and_the_pass_moves_on(
 
 def test_only_every_voice_agreeing_withdraws_a_flag() -> None:
     """The rule, without a database: a source that is silent, or that still flags, keeps it."""
-    with_doi = FlaggedWork(id=uuid.uuid4(), key="doi:10.1/x", doi="10.1/x", openalex="W1")
-    without = FlaggedWork(id=uuid.uuid4(), key="openalex:W2", doi=None, openalex="W2")
+    with_doi = FlaggedWork(id=uuid.uuid4(), doi="10.1/x", openalex="W1")
+    without = FlaggedWork(id=uuid.uuid4(), doi=None, openalex="W2")
 
     assert sweep_jobs._withdrawn(with_doi, {"10.1/x": False}, {"doi:10.1/x": False})
     assert not sweep_jobs._withdrawn(with_doi, {"10.1/x": False}, {"doi:10.1/x": True})

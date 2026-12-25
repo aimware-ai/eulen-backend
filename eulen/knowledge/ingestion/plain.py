@@ -25,8 +25,10 @@ though a student had typed it. It was once a flag on the text parser that nothin
 is why a row cannot now be on the route and be read by anything that does not strip.
 
 **Citation files are parsed, not read.** A `.bib` or `.ris` file is a record list, and
-rendering each record as a labelled line is what makes a chunk of it something a citation can
-be built from — which is the point of §16.1 sharing this path with reference-manager import.
+rendering each field of a record as a labelled line is what makes a chunk of it something a
+citation can be built from. Both are read here in one pass, and not by `bibtexparser` or
+`rispy`, which take minutes over a file built to stall them: an upload is read in a worker that
+other students' jobs share.
 """
 
 from __future__ import annotations
@@ -35,7 +37,7 @@ import csv
 import io
 import logging
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from datetime import date, datetime
 from decimal import Decimal
 from itertools import islice
@@ -44,6 +46,7 @@ from typing import Any, Final
 from eulen.knowledge.ingestion.chunking import DEFAULT_CHARACTERS
 from eulen.knowledge.ingestion.hardening import strip_notebook_outputs
 from eulen.knowledge.ingestion.parsers import (
+    MAXIMUM_CHARACTERS,
     BlockKind,
     DocumentParseError,
     ParsedBlock,
@@ -63,9 +66,9 @@ CITATION_ENGINE: Final = "citation"
 MAXIMUM_SPREADSHEET_ROWS: Final = 5_000
 """How many rows of one sheet reach the model.
 
-A spreadsheet is the one accepted type whose size on disk says nothing about its length: a
-2 MB XLSX can hold a million rows, and a million rows rendered as text is orders of magnitude
-past the whole 256K context budget (§8.1) for a single attachment. The bound is on the
+A spreadsheet's size on disk says nothing about its length: a 2 MB XLSX can hold a million
+rows, and a million rows rendered as text is orders of magnitude past the whole 256K context
+budget (§8.1) for a single attachment. The bound is on the
 *rendering*, not on the file, and what it truncates is recorded as a warning so the ingestion
 log says the sheet was longer rather than the corpus quietly holding a prefix of it.
 """
@@ -83,13 +86,6 @@ MAXIMUM_CITATION_RECORDS: Final = 50_000
 A 25 MB file of minimal entries is hundreds of thousands of records; the bound is on the work
 and on the chunks an upload can create, and a reference manager's own import has its own
 ceiling (`reference_manager_import_max_entries`)."""
-
-MAXIMUM_BIBTEX_ENTRY_CHARACTERS: Final = 50_000
-"""How far into the text one BibTeX entry is followed for its closing brace.
-
-Brace matching is a scan to the matching close, and an entry that never closes would
-otherwise be scanned to the end of the file once per later `@` — quadratic in the file. A real
-entry, abstract included, is a few thousand characters."""
 
 MAXIMUM_SPREADSHEET_CHARACTERS: Final = 4_000_000
 """How many characters of one sheet's rendering are kept.
@@ -218,12 +214,15 @@ def _render_rows(rows: Sequence[Sequence[str]]) -> tuple[str, tuple[str, ...]]:
     total = 0
     clipped_columns = False
     for row in rows:
-        if not any(cell for cell in row):
+        cells = list(row)
+        while cells and not cells[-1]:
+            cells.pop()
+        if not cells:
             continue
-        if len(row) > MAXIMUM_SPREADSHEET_COLUMNS:
+        if len(cells) > MAXIMUM_SPREADSHEET_COLUMNS:
             clipped_columns = True
-            row = row[:MAXIMUM_SPREADSHEET_COLUMNS]
-        line = "\t".join(row)
+            del cells[MAXIMUM_SPREADSHEET_COLUMNS:]
+        line = "\t".join(cells)
         if total + len(line) + 1 > MAXIMUM_SPREADSHEET_CHARACTERS:
             warnings.append(f"the rendering was cut at {MAXIMUM_SPREADSHEET_CHARACTERS} characters")
             break
@@ -237,10 +236,8 @@ def _render_rows(rows: Sequence[Sequence[str]]) -> tuple[str, tuple[str, ...]]:
 class SpreadsheetParser:
     """§7.7's `SPREADSHEET` route: XLSX and CSV, typed and unevaluated.
 
-    Shared with the Writer spreadsheet import path (§16.2, §7.6), which is why the rendering
-    keeps the sheet name and the header row rather than flattening everything into prose: a
-    column heading is what makes a cell mean something, and an import that lost it would have
-    to guess.
+    The rendering keeps the sheet name and the header row rather than flattening everything into
+    prose: a column heading is what makes a cell mean something.
     """
 
     @property
@@ -273,9 +270,18 @@ class SpreadsheetParser:
             # A single-column file has no delimiter to find, which is not an error: it is a
             # column of values, and the default dialect reads it correctly.
             dialect = csv.excel
+        # The same tabs on every line are its columns: a comma there is inside a cell.
+        tabs = {line.count("\t") for line in sample.splitlines()[:-1] or [sample]}
+        reader = csv.reader(
+            io.StringIO(text, newline=""),
+            dialect,
+            delimiter="\t" if len(tabs) == 1 and 0 not in tabs else dialect.delimiter,
+            # What a doubled quote means, whether or not the sample held one.
+            doublequote=True,
+        )
         rows: list[list[str]] = []
         overflowed = False
-        for index, row in enumerate(csv.reader(io.StringIO(text), dialect)):
+        for index, row in enumerate(reader):
             if index >= MAXIMUM_SPREADSHEET_ROWS:
                 overflowed = True
                 break
@@ -308,8 +314,12 @@ class SpreadsheetParser:
 
         blocks: list[ParsedBlock] = []
         warnings: list[str] = []
+        written = 0
         try:
-            for sheet in workbook.worksheets:
+            # A warning names a sheet by its number: it is logged, and the title is the person's.
+            for number, sheet in enumerate(workbook.worksheets, start=1):
+                # The extent a sheet declares is its exporter's claim, and some write `A1`.
+                sheet.reset_dimensions()
                 rows: list[list[str]] = []
                 overflowed = False
                 for index, row in enumerate(
@@ -323,9 +333,13 @@ class SpreadsheetParser:
                 if not body:
                     continue
                 label = str(sheet.title or "").strip()
+                written += len(label) + len(body) + 2
+                if written > MAXIMUM_CHARACTERS:
+                    warnings.append(f"sheet {number} and those after it were left out")
+                    break
                 if overflowed:
-                    warnings.append(f"sheet {label!r} was read to {MAXIMUM_SPREADSHEET_ROWS} rows")
-                warnings.extend(f"sheet {label!r}: {note}" for note in notes)
+                    warnings.append(f"sheet {number} was read to {MAXIMUM_SPREADSHEET_ROWS} rows")
+                warnings.extend(f"sheet {number}: {note}" for note in notes)
                 if label:
                     blocks.append(ParsedBlock(text=label, kind=BlockKind.HEADING))
                 blocks.append(ParsedBlock(text=body, kind=BlockKind.TABLE))
@@ -341,13 +355,18 @@ class SpreadsheetParser:
         )
 
 
-_BIBTEX_ENTRY: Final = re.compile(r"@(\w+)\s*\{\s*([^,]*),", re.UNICODE)
-_BIBTEX_FIELD: Final = re.compile(
-    r"(\w+)\s*=\s*(?:\{(.*?)\}|\"(.*?)\"|([^,}\s][^,}]*))\s*(?:,|$)", re.DOTALL | re.UNICODE
-)
+# Possessive, so a file built to make them backtrack is still read once.
+_BIBTEX_ENTRY: Final = re.compile(r"@\s*+(\w++)\s*+\{")
+_BIBTEX_TOKEN: Final = re.compile(r'[{}",=#]|[^{}",=#]++')
 _RIS_LINE: Final = re.compile(r"^([A-Z][A-Z0-9])\s+-\s?(.*)$")
 
+_ABBREVIATED_CHARACTERS: Final = 1_000_000
+"""How much text the abbreviations of one `.bib` are written out as, all their uses together.
+One may be made of others, so a few lines can stand for more text than there is memory for.
+Past this, one is left as it is written."""
+
 RIS_LABELS: Final[dict[str, str]] = {
+    "TY": "type",
     "TI": "title",
     "T1": "title",
     "AU": "author",
@@ -360,9 +379,11 @@ RIS_LABELS: Final[dict[str, str]] = {
     "VL": "volume",
     "IS": "issue",
     "SP": "pages",
+    "EP": "last page",
     "DO": "doi",
     "UR": "url",
     "AB": "abstract",
+    "N2": "abstract",
     "PB": "publisher",
     "SN": "issn",
 }
@@ -375,69 +396,114 @@ rather than rendered under a two-letter code no reader recognises.
 
 
 def _bibtex_records(text: str) -> Iterator[dict[str, str]]:
-    resume = 0
-    for match in _BIBTEX_ENTRY.finditer(text):
-        if match.start() < resume:
-            # An `@` inside an entry already read (a URL, an e-mail address in a field) is
-            # not the start of another one.
-            continue
-        start = match.end()
-        depth = 1
-        index = match.start()
-        # Walk from the entry's opening brace to its matching close, so a `title = {a {b} c}`
-        # does not end the record at the inner brace.
-        while index < len(text) and text[index] != "{":
-            index += 1
-        cursor = index + 1
-        limit = min(len(text), cursor + MAXIMUM_BIBTEX_ENTRY_CHARACTERS)
-        while cursor < limit and depth:
-            if text[cursor] == "{":
-                depth += 1
-            elif text[cursor] == "}":
-                depth -= 1
-            cursor += 1
-        resume = cursor
-        body = text[start : cursor - 1]
+    """Each reference of a `.bib`, with its `@string` abbreviations written out.
 
-        record = {"type": match.group(1).casefold(), "key": match.group(2).strip()}
-        for field in _BIBTEX_FIELD.finditer(body):
-            value = next((part for part in field.groups()[1:] if part is not None), "")
-            record[field.group(1).casefold()] = _bibtex_value(value)
-        yield record
-
-
-def _bibtex_value(value: str) -> str:
-    """One BibTeX field, as its text rather than as its markup.
-
-    Inner braces are stripped because in BibTeX they are capitalisation protection — a
-    `{DNA}` tells BibTeX not to lowercase the word — and they are not part of the title. A
-    chunk that kept them would be a chunk whose quotation of the title cannot match what
-    anyone reading the paper would type.
+    An entry runs to its own closing brace. From the first one that never closes, an entry also
+    ends where the next begins, so a missing brace costs its own entry and not the rest.
     """
-    return " ".join(value.replace("{", "").replace("}", "").split())
+    strings: dict[str, str] = {}
+    room = _ABBREVIATED_CHARACTERS
+
+    def meaning(word: str) -> str:
+        nonlocal room
+        stands_for = strings.get(word.casefold())
+        if stands_for is None or len(stands_for) > room:
+            return word
+        room -= len(stands_for)
+        return stands_for
+
+    broken = False
+    start = _BIBTEX_ENTRY.search(text)
+    while start is not None:
+        following = _BIBTEX_ENTRY.search(text, start.end()) if broken else None
+        stop = following.start() if following is not None else len(text)
+        fields, end = _bibtex_fields(text, start.end(), stop, meaning)
+        if end is None and not broken:
+            broken = True
+            continue
+        kind = start[1].casefold()
+        if kind == "string":
+            strings.update(fields)
+        elif fields and kind not in ("comment", "preamble"):
+            yield {"type": kind, **fields}
+        start = _BIBTEX_ENTRY.search(text, stop if end is None else end)
+
+
+def _bibtex_fields(
+    text: str, position: int, stop: int, meaning: Callable[[str], str]
+) -> tuple[dict[str, str], int | None]:
+    """The fields of the entry open at `position`, and where it closes if it does by `stop`.
+
+    Inner braces are dropped because in BibTeX they are capitalisation protection — a `{DNA}`
+    tells BibTeX not to lowercase the word — and they are not part of the title. A chunk that
+    kept them would be a chunk whose quotation of the title cannot match what anyone reading
+    the paper would type.
+    """
+    fields: dict[str, list[str]] = {}
+    value: list[str] = []
+    word = ""
+    depth, quoted, end = 0, False, None
+    for token in _BIBTEX_TOKEN.finditer(text, position, stop):
+        mark = token[0]
+        if mark == "}" and depth == 0:
+            end = token.end()
+            break
+        if mark in "{}":
+            depth += 1 if mark == "{" else -1
+        elif depth:
+            value.append(mark)
+        elif mark == '"':
+            quoted = not quoted
+        elif quoted:
+            value.append(mark)
+        elif mark == "=":
+            # The word before it is a name, whatever else it stands for.
+            del value[-1:]
+            value = fields[word.casefold()] = []
+        elif mark == ",":
+            value = []
+        elif mark != "#":  # A number, an abbreviation or, before any `=`, a name.
+            word = mark.strip()
+            value.append(meaning(word))
+    return {
+        name: " ".join("".join(parts).split())
+        for name, parts in fields.items()
+        # BibDesk keeps an encoded bookmark of the PDF here.
+        if not name.startswith("bdsk-file")
+    }, end
 
 
 def _ris_records(text: str) -> Iterator[dict[str, str]]:
-    record: dict[str, str] = {}
+    record: dict[str, list[list[str]]] = {}
+    value: list[str] = []
     for raw in text.splitlines():
-        match = _RIS_LINE.match(raw.strip())
+        line = raw.strip()
+        match = _RIS_LINE.match(line)
         if match is None:
+            # A long value is wrapped, and only its first line carries the tag.
+            value.append(f" {line}")
             continue
-        tag, value = match.group(1), match.group(2).strip()
-        if tag == "TY":
-            record = {"type": value.casefold()}
-            continue
-        if tag == "ER":
+        tag, stated = match.group(1), match.group(2).strip()
+        if tag in ("TY", "ER"):  # A record whose `ER` was lost ends where the next begins.
             if record:
-                yield record
-            record = {}
+                yield _joined(record)
+            record = {"TY": [[stated.casefold()]]} if tag == "TY" else {}
+            value = []
             continue
-        label = RIS_LABELS.get(tag)
-        if label is None or not value:
-            continue
-        record[label] = f"{record[label]}; {value}" if label in record else value
+        value = [stated]
+        if tag in RIS_LABELS:
+            record.setdefault(tag, []).append(value)
     if record:
-        yield record
+        yield _joined(record)
+
+
+def _joined(record: dict[str, list[list[str]]]) -> dict[str, str]:
+    """A record by label. What two of its tags both state, as an abstract, is given once."""
+    labels: dict[str, dict[str, None]] = {}
+    for tag, values in record.items():
+        stated = "; ".join(filter(None, (" ".join("".join(parts).split()) for parts in values)))
+        labels.setdefault(RIS_LABELS[tag], {})[stated] = None
+    return {label: "; ".join(filter(None, stated)) for label, stated in labels.items()}
 
 
 def _render_record(record: dict[str, str]) -> str:
@@ -448,16 +514,14 @@ def _render_record(record: dict[str, str]) -> str:
     something the chunk literally contains, while a prose paraphrase of the same fields would
     not be.
     """
-    lines = [f"{key}: {value}" for key, value in record.items() if key != "key" and value]
-    return "\n".join(lines)
+    return "\n".join(f"{key}: {value}" for key, value in record.items() if value)
 
 
 class CitationParser:
-    """§7.7's `CITATION` route: `.bib` and `.ris`, shared with §16.1's import path.
+    """§7.7's `CITATION` route: `.bib` and `.ris`.
 
     Both formats produce the same record shape, so a `.bib` exported from Zotero and a `.ris`
-    exported from EndNote chunk identically — which is what lets §16.1 deduplicate by DOI and
-    then by normalised title and year across both.
+    exported from EndNote chunk identically.
     """
 
     @property

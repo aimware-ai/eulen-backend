@@ -174,7 +174,7 @@ def test_a_hard_compressed_jpeg_is_a_retry() -> None:
 def test_the_orientation_tag_is_read_even_though_only_the_transpose_acts_on_it() -> None:
     """Orientation is the one property the standard corrects for rather than rejects on.
 
-    A phone capture carries its rotation in EXIF; `ocr.single_image` transposes it, and this
+    A phone capture carries its rotation in EXIF; `render.as_seen` transposes it, and this
     records the tag so the correction is visible in the metrics rather than implicit.
     """
     metrics = capture.measure(_accepted_page(orientation=6))

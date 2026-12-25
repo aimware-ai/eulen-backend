@@ -55,7 +55,7 @@ from eulen.inference import context as assembly
 from eulen.registry import MANIFESTS
 from eulen.services import skills as skill_library
 from tests.conftest import StubIdentityProvider, bearer
-from tests.eulen.chat.conftest import ANSWER, InlineQueue, answering, install, paused
+from tests.eulen.chat.conftest import ANSWER, InlineQueue, answering, install, paused, recorded
 
 Subscribe = Callable[..., Awaitable[Subscription]]
 
@@ -159,7 +159,7 @@ async def _answering(runtime: ChatRuntime, content: str) -> uuid.UUID:
             ).scalar_one_or_none()
         if found is None:
             return None
-        events = await runtime.stream.replay(str(found), after=None)
+        events = await recorded(runtime.stream, str(found))
         return found if any(event.kind is EventKind.DELTA for event in events) else None
 
     return await _until(probe, f"an answer to {content!r} began")
@@ -852,8 +852,8 @@ async def test_a_message_the_window_cannot_hold_waits_for_it_and_then_runs(
 ) -> None:
     """Auto-resume, on by default (founder decision 2026-12-13): a message its author's window
     cannot hold is not refused. It waits in its thread's queue with the instant the window can
-    hold it, holding nothing meanwhile, and the stalled-turn sweep starts it when that instant
-    has come and the window has room."""
+    hold it, holding nothing meanwhile, and the stalled-turn sweep starts it once the window has
+    room: at that instant, or sooner where the room comes sooner."""
     runtime = install(api_app, answering())
     held = await _fill_window(runtime, student)
     thread_id = await _thread(api)
@@ -868,22 +868,17 @@ async def test_a_message_the_window_cannot_hold_waits_for_it_and_then_runs(
     assert queued["content"] == ALPHA
     assert datetime.fromisoformat(queued["resume_at"]) == waiting.resume_at
 
-    # Before its instant, a sweep passes it over.
+    # While the window is full, a sweep leaves it waiting.
     await conductor.sweep(runtime, datetime.now(UTC))
     assert (await _waiting(runtime, 1))[0].status is TurnRequestStatus.PENDING
 
-    # Its instant comes: the window has room again, and the sweep starts it.
+    # Room comes back before its instant, and the sweep starts it.
     async with runtime.database.session() as session:
         plan = await resolve_subscription(session, uuid.UUID(student))
         for reservation in held:
             await runtime.metered.credits.release(
                 session, plan, reservation=reservation, at=datetime.now(UTC)
             )
-        await session.execute(
-            update(TurnRequest)
-            .where(TurnRequest.id == waiting.id)
-            .values(resume_at=datetime.now(UTC) - timedelta(seconds=1))
-        )
     await conductor.sweep(runtime, datetime.now(UTC))
     answered = await sent
 

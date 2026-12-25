@@ -54,9 +54,9 @@ PDF = make_pdf([prose_page() for _ in range(6)], title="Photosynthesis notes")
 ARABIC = "مرحبا بكم في موقعنا التعليمي. يشرح هذا الدرس مفهوم الرابطة الأيونية والتساهمية."
 
 
-def plan(text: str, *, language: str = "en", translated: tuple[str, ...] = ()) -> query.QueryPlan:
+def plan(text: str) -> query.QueryPlan:
     """One question analysed the way `academic.py` analyses it, for a provider to render."""
-    return query.build(text, language=language, translated=translated)
+    return query.build(text)
 
 
 def one_rung(
@@ -284,7 +284,8 @@ def test_the_field_readers_ignore_what_they_cannot_use() -> None:
     assert text_field(None, "title") == ""
     assert text_field({"title": 12}, "title") == ""
     assert int_field(None, "count") is None
-    assert int_field({"count": "not a number"}, "count") is None
+    for unusable in ("not a number", "\u00b2", "--4"):
+        assert int_field({"count": unusable}, "count") is None
     assert int_field({"count": "-4"}, "count") == -4
     assert clean_abstract("  spaced  ") == "spaced"
 

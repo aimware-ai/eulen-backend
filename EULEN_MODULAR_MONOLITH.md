@@ -41,6 +41,8 @@ One codebase, three always-on roles and one run-and-release image (`Procfile`, �
 | `interactive`, `post_turn`, `scheduled` | 9.3 s, RSS +280 MiB | 0.05 s, RSS +1 MiB |
 | `long_running` | 9.2 s, RSS +280 MiB | unchanged: it runs the pipeline |
 
+Since 2026-12-24 (§32.147) asking whether Docling is installed no longer imports it. Where the runtime is built, in the long-running role and in `api`, building it takes a second and about 100 MB on a developer's machine, where it took four and about 300.
+
 The founder's ruling put no startup-hook field on the manifest. Each role builds what it serves in its composition root, which keeps port wiring there (D3(a), §8.1 F4).
 
 **Dependency groups by image.** `api`, `worker-long-running` and `ingest` sync the `ingest` group (Docling, OCR SDK, PDF libraries); the other roles sync the runtime set only. Availability of the document routes is an import probe in the process that answers it (§32.44, `eulen/knowledge/ingestion/registry.py`).

@@ -49,6 +49,7 @@ from eulen.accounts.institutions import (
     SeatStatus,
     provision,
 )
+from eulen.accounts.models import User
 from eulen.accounts.subscriptions import (
     BillingInterval,
     SubscriptionStatus,
@@ -73,7 +74,12 @@ from eulen.billing.stripe_gateway import PriceRef, StripeGateway
 from eulen.data.engine import Database
 from eulen.data.redis import Cache, KeyRole, RedisConnection, namespaced_key
 from eulen.security.ratelimit import SEGMENT as RATE_LIMIT_SEGMENT
-from tests.conftest import StubIdentityProvider, bearer
+from tests.conftest import (
+    StubIdentityProvider,
+    bearer,
+    unreachable_limiter,
+    until_waiting_on_a_lock,
+)
 from tests.eulen.accounts.institution_terms import contract
 from tests.eulen.billing.test_stripe_gateway import stripe_price
 
@@ -961,6 +967,27 @@ async def test_the_account_limit_survives_a_spoofed_address(
     assert _code(blocked) == ErrorCode.RATE_LIMITED
 
 
+async def test_no_key_is_redeemed_while_guesses_cannot_be_counted(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    database: Database,
+    student: uuid.UUID,
+    keys: tuple[uuid.UUID, tuple[str, ...]],
+) -> None:
+    """The limit is what stops a key being guessed (§19.6), so without it nothing is tried: a
+    `503` the student can act on, never a `500`, and never an unlimited oracle."""
+    institution_id, minted = keys
+    accounts = getattr(api_app.state, STATE_ATTRIBUTE)
+    setattr(api_app.state, STATE_ATTRIBUTE, replace(accounts, limiter=unreachable_limiter()))
+
+    refused = await api.post("/v1/billing/redeem-key", headers=_from(47), json={"key": minted[0]})
+
+    assert refused.status_code == 503
+    assert _code(refused) == ErrorCode.BILLING_UNAVAILABLE
+    seats = await _seats(database, institution_id)
+    assert {seat.status for seat in seats} == {SeatStatus.AVAILABLE}
+
+
 async def _seats(database: Database, institution_id: uuid.UUID) -> list[InstitutionSeat]:
     """Every seat the institution was sold, read in a session of its own."""
     async with database.session() as session:
@@ -1118,6 +1145,31 @@ async def test_two_keys_submitted_at_once_claim_one_seat(
     assert subscription.institution_seat_id == next(
         seat.id for seat in seats if seat.status is SeatStatus.REDEEMED
     )
+
+
+async def test_a_redemption_that_waited_for_its_account_to_be_deleted_claims_no_seat(
+    api: httpx2.AsyncClient,
+    database: Database,
+    student: uuid.UUID,
+    keys: tuple[uuid.UUID, tuple[str, ...]],
+) -> None:
+    """A redeemed seat is never handed back, so one a deleted account claimed would be lost."""
+    institution_id, minted = keys
+
+    async with database.session() as deletion:
+        departing = await deletion.get(User, student, with_for_update={"key_share": True})
+        assert departing is not None
+        departing.deleted_at = datetime.now(UTC)
+        redeeming = asyncio.create_task(
+            api.post("/v1/billing/redeem-key", headers=_from(46), json={"key": minted[0]})
+        )
+        await until_waiting_on_a_lock(database)
+
+    refused = await redeeming
+    assert refused.status_code == 403
+    assert _code(refused) == ErrorCode.ACCOUNT_DELETED
+    seats = await _seats(database, institution_id)
+    assert {seat.status for seat in seats} == {SeatStatus.AVAILABLE}
 
 
 async def test_a_request_with_no_attributable_address_leans_on_the_account_bucket(

@@ -35,8 +35,7 @@ concurrency:
 
 # **Least privilege.** `plan` reads the repository and nothing here asks the token for
 # more; the two jobs that preserve evidence raise it to `contents: write` at job level,
-# which replaces this block rather than adding to it. The evidence itself travels through
-# R2 with the bucket's own credentials.
+# which replaces this block rather than adding to it.
 permissions:
   contents: read
 
@@ -80,10 +79,10 @@ jobs:
       postgres:
         # Pinned by digest (zizmor's `unpinned-images` audit): the tag is kept beside the
         # digest as the human-readable name, but the digest is what runs. A mutable tag on a
-        # runner that holds `contents: write` and the R2 credentials is the same supply-chain
-        # exposure SHA-pinned actions close, one layer down — a re-pointed tag would execute
-        # unreviewed code beside the evidence commits. To move the image, move the digest with
-        # it and say which build it is: this one is the `pg18` tag as published 2026-10-01.
+        # runner that holds `contents: write` is the same supply-chain exposure SHA-pinned
+        # actions close, one layer down — a re-pointed tag would execute unreviewed code beside
+        # the evidence commits. To move the image, move the digest with it and say which build it
+        # is: this one is the `pg18` tag as published 2026-10-01.
         image: pgvector/pgvector:pg18@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
         env:
           POSTGRES_USER: eulen

@@ -9,6 +9,7 @@ than by inspection.
 from __future__ import annotations
 
 import base64
+import re
 from ipaddress import ip_network
 from pathlib import Path
 
@@ -33,6 +34,7 @@ from config import (
 )
 from config.base import AppSettings
 from config.test import TestSettings as AutomatedTestProfile
+from tests.conftest import REPOSITORY_ROOT
 
 
 def _set_all_required(monkeypatch: pytest.MonkeyPatch, *, omit: str | None = None) -> None:
@@ -395,6 +397,21 @@ def test_the_default_trusts_only_the_private_space() -> None:
     assert ip_network("10.0.0.0/8") in trusted
     assert ip_network("127.0.0.0/8") in trusted
     assert not any(network.is_global for network in trusted)
+
+
+@pytest.mark.parametrize("manifest", ["railway.json", "Procfile"])
+def test_the_server_believes_the_same_proxies_as_the_application(manifest: str) -> None:
+    """`uvicorn` learns that a request came over HTTPS only from a proxy it is told to believe,
+    and the application reads the client's address only behind one: one list, or the two halves
+    of a request disagree about who sent it."""
+    [believed] = re.findall(
+        r"uvicorn eulen\.main:create_app .*--forwarded-allow-ips ([\w.:/,]+)",
+        (REPOSITORY_ROOT / manifest).read_text(encoding="utf-8"),
+    )
+
+    assert {ip_network(network) for network in believed.split(",")} == set(
+        load_settings(Environment.LOCAL).trusted_proxy_networks
+    )
 
 
 def test_an_operator_names_their_own_proxy_as_a_json_array(

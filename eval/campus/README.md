@@ -36,8 +36,8 @@ figures after the last change, which the suite holds as a floor, are higher and 
 nothing has regressed. Expect about four in five on questions nobody has seen.
 
 Over the 31 bundled universities, where one holds a fact on the subject asked, the block carries one
-in 1,989 of 2,247 cases of `heldout-v3` (89%; most of the rest are misread or not read at all). The
-block is 392 tokens at the median, 836 at the 95th percentile and 1,325 at the largest.
+in 2,054 of 2,285 cases of `heldout-v3` (90%; most of the rest are misread or not read at all). The
+block is 393 tokens at the median, 848 at the 95th percentile and 1,325 at the largest.
 
 **A miss** is answered without the block, as every such question was before it existed. **A wrong
 reading** adds about 400 tokens the answer does not need; the block tells the model to use it only

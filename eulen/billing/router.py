@@ -40,7 +40,7 @@ from typing import Annotated, Final
 
 import stripe
 from arq import ArqRedis
-from fastapi import APIRouter, Header, Request, Response, status
+from fastapi import APIRouter, Request, Response, status
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -48,7 +48,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.accounts import content_language, errors
 from eulen.accounts.buckets import overage_purchases_blocked
 from eulen.accounts.copy import SEAT_FALLBACK_CONSENT, SEAT_FALLBACK_CONSENT_VERSION
-from eulen.accounts.dependencies import Principal, PrincipalDep, runtime_of
+from eulen.accounts.dependencies import IdempotencyKey, Principal, PrincipalDep, runtime_of
 from eulen.accounts.events.outbox import EventType, Outbox
 from eulen.accounts.institutions import HeldSeat, cover, held_seat, institution_of, redeem
 from eulen.accounts.ledger import lock_account
@@ -90,6 +90,7 @@ from eulen.billing.stripe_gateway import (
     StripeUnavailableError,
     UnsellablePriceError,
 )
+from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.security.abuse import attributable_address
 
 logger = logging.getLogger(__name__)
@@ -232,7 +233,7 @@ async def start_checkout(
     request: Request,
     principal: PrincipalDep,
     body: CheckoutRequest,
-    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    idempotency_key: IdempotencyKey = None,
 ) -> CheckoutResponse:
     """Open a Stripe Checkout session for a plan (§19.2).
 
@@ -320,7 +321,7 @@ async def open_portal(request: Request, principal: PrincipalDep) -> PortalRespon
 async def buy_overage(
     request: Request,
     principal: PrincipalDep,
-    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    idempotency_key: IdempotencyKey = None,
 ) -> CheckoutResponse:
     """Open a Checkout session for overage credits (§18.7).
 
@@ -403,7 +404,8 @@ async def redeem_key(
     Rate-limited before anything is read, because the limit exists to stop guessing rather
     than to stop a student — and a limiter that ran after the database lookup would be a
     limiter that still costs a lookup per guess. Both buckets are counted whichever way
-    the request goes, so a refusal never leaves one of them un-advanced.
+    the request goes, so a refusal never leaves one of them un-advanced. Where they cannot be
+    counted at all no key is tried, and the answer is a typed `503`.
     """
     # No billing runtime here on purpose: redeeming a seat charges nothing and calls
     # Stripe not at all. §19.6 makes possessing a valid key the whole proof of
@@ -411,7 +413,7 @@ async def redeem_key(
     accounts = runtime_of(request)
 
     address = attributable_address(
-        dict(request.headers),
+        request.headers,
         request.client.host if request.client else None,
         trusted_networks=accounts.settings.trusted_proxy_networks,
     )
@@ -426,26 +428,32 @@ async def redeem_key(
             "No client address could be attributed; redemption is limited per account only",
             extra={"user_id": str(principal.user_id)},
         )
-    address_decision = (
-        await accounts.limiter.check(
+    try:
+        address_decision = (
+            await accounts.limiter.check(
+                "redeem",
+                "address",
+                address,
+                limit=REDEEM_LIMIT_PER_HOUR,
+                window=REDEEM_WINDOW,
+                label="activation_key_redeem_address",
+            )
+            if address is not None
+            else None
+        )
+        account_decision = await accounts.limiter.check(
             "redeem",
-            "address",
-            address,
+            "account",
+            str(principal.user_id),
             limit=REDEEM_LIMIT_PER_HOUR,
             window=REDEEM_WINDOW,
-            label="activation_key_redeem_address",
+            label="activation_key_redeem_account",
         )
-        if address is not None
-        else None
-    )
-    account_decision = await accounts.limiter.check(
-        "redeem",
-        "account",
-        str(principal.user_id),
-        limit=REDEEM_LIMIT_PER_HOUR,
-        window=REDEEM_WINDOW,
-        label="activation_key_redeem_account",
-    )
+    except BROKER_UNAVAILABLE:
+        logger.warning(
+            "The rate limiter is unreachable; no activation key is redeemed", exc_info=True
+        )
+        raise errors.billing_unavailable() from None
     refused = next(
         (
             decision
@@ -468,7 +476,8 @@ async def redeem_key(
             raise refusal
 
     async with accounts.database.session() as session:
-        await lock_account(session, principal.user_id)
+        if not await lock_account(session, principal.user_id):
+            raise errors.account_deleted()
         seat = await redeem(session, key=body.key, user_id=principal.user_id, now=now)
         if seat is None:
             # Nothing was claimed, and this transaction rolls back: `Database.session()`

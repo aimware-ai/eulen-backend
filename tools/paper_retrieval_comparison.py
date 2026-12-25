@@ -352,8 +352,9 @@ def canonical_key(
     """The pre-registered identity rule, in the pre-registered order.
 
     DOI first because it is the only identifier every one of the four systems can produce,
-    and because `normalise_doi` is the same function `CredibilitySignals.key` uses — so a
-    work this harness calls identical is a work the product would also store once.
+    normalised as `CredibilitySignals.key` normalises it. An arXiv id stays an arXiv id, which is
+    how the recorded grades name it; the product files such a paper under the DOI arXiv registers
+    for it, so a new comparison has to register a rule, and grade, of its own.
     """
     if doi:
         normalised = normalise_doi(doi)
@@ -442,7 +443,7 @@ async def discover_baseline(
     out = Discovery(system=system, query_id=query["id"], language=query["language"])
     started = time.perf_counter()
     failures: list[str] = []
-    plan = build_plan(query["text"], language=query["language"])
+    plan = build_plan(query["text"])
     policies = plans.select(
         query["language"],
         available=frozenset(provider.name for provider in providers),

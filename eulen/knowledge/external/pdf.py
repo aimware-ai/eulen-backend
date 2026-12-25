@@ -23,7 +23,9 @@ cannot miss. `pypdf` orders Arabic lines logically (measured on the modern Arabi
 sample) but mangles the text layers that a scanner's OCR left behind, and is five to ten times
 slower. So an Arabic page is read by both, `pypdf`'s order is used where the two agree on the
 words (`AGREEMENT_FLOOR`), and a page where they do not is a page this module will not vouch
-for. A document of which too few pages are vouched for is `complete=False`.
+for. A document of which too few pages are vouched for is `complete=False`. Numbers are kept
+the way round PDFium has them (`_numbers_as_printed`): `pypdf` takes an Arabic digit for a
+right-to-left letter, so the year 2005 in Arabic digits comes out of it as 5002.
 
 **A text layer can be text and not language.** A font with no usable `/ToUnicode` map yields
 letters that look like words and are not (measured: an Arabic educational-psychology syllabus
@@ -31,13 +33,14 @@ whose body decodes to Arabic letters and no Arabic words). A page of at least si
 have at least one word in a hundred drawn from the language's commonest function words; clean
 English runs at 18–31%, clean Arabic at 2–14%, and that page runs at none.
 
-**Bounds**, because this parses a file somebody else chose: the caller caps the bytes
-(`FetchPolicy.pdf_max_bytes`), pages are read only until `MAXIMUM_CHARACTERS` is reached, the
-PDFium phase is under the process-wide lock (`knowledge/pdfium.py`) and so is short, and the
-whole read stops at `BUDGET_SECONDS`. PDF text can contain zero-width and bidirectional-control
-characters exactly as a page can, which `boundary` strips from every document alike; text a
-PDF renders invisibly (white on white, or an OCR layer) is indistinguishable from visible text in
-the text layer, and is untrusted data like everything else this package returns.
+**Bounds**, because this parses a file somebody else chose. The caller caps the bytes
+(`FetchPolicy.pdf_max_bytes`), and reading stops between pages at `MAXIMUM_CHARACTERS` and at
+`BUDGET_SECONDS`. Nothing here can stop PDFium inside a page, and a page of a few kilobytes can
+unpack into gigabytes, so the ladder reads a PDF where it reads markup: in a child process with a
+deadline and a memory limit (`reader.MarkupReader`). PDF text can contain zero-width and
+bidirectional-control characters exactly as a page can, which `boundary` strips from every document
+alike; text a PDF renders invisibly (white on white, or an OCR layer) is indistinguishable from
+visible text in the text layer, and is untrusted data like everything else this package returns.
 """
 
 from __future__ import annotations
@@ -49,7 +52,9 @@ import statistics
 import time
 import unicodedata
 from collections import Counter
+from contextlib import closing, suppress
 from dataclasses import dataclass
+from itertools import zip_longest
 from typing import Final
 
 from eulen.knowledge.ingestion.branch import (
@@ -74,8 +79,9 @@ MAXIMUM_PAGES: Final = 120
 """The most pages examined for text, however sparse; a bound on work, not on content."""
 
 BUDGET_SECONDS: Final = 4.0
-"""The wall-clock budget for the whole read. The reading phase of a search is a few seconds
-inside an eight-second descent, and a PDF that cannot be read in four is better handed on."""
+"""The wall-clock budget for the whole read, checked between pages. The reading phase of a
+search is a few seconds inside an eight-second descent, and a PDF that cannot be read in four is
+better handed on."""
 
 BAD_PAGE_CEILING: Final = 0.5
 """The share of examined pages that may be empty, garbled, implausible as language or
@@ -183,6 +189,11 @@ _FOLDED_BLOCKS: Final = _character_class((0xFB00, 0xFB06), (0xFB50, 0xFDFF), (0x
 """Latin ligatures and Arabic presentation forms, which a PDF's text layer often holds instead of
 the letters: stored that way they would never match a student's query or a model's quotation
 (`text.comparable` is NFC on purpose, so it will not fold them later)."""
+_ARABIC_NUMBER: Final = re.compile(
+    r"[\u0660-\u0669\u06f0-\u06f9]"
+    r"(?:[\u0660-\u0669\u06f0-\u06f9.,/:\u066b\u066c]*[\u0660-\u0669\u06f0-\u06f9])?"
+)
+"""A number in Arabic digits, with the separators inside it: a decimal, a date, a time."""
 _TITLE_REJECT: Final = re.compile(
     r"^(untitled|microsoft word.*|.*\.(docx?|pdf|tex|indd|pptx?|rtf|odt))$", re.IGNORECASE
 )
@@ -235,6 +246,21 @@ def _agreement(reference: str, other: str) -> float:
     return sum(min(count, have[word]) for word, count in ours.items()) / total
 
 
+def _numbers_as_printed(logical: str, raw: str) -> str:
+    """`logical`, with its Arabic numbers the way round `raw` has them.
+
+    `pypdf` turns every one of them round or none, so one number that is on the page only in
+    reverse says it of all, 12 and 21 on the same page included. A number `raw` has neither way
+    round is left as it is."""
+    printed = frozenset(_ARABIC_NUMBER.findall(raw))
+    numbers = _ARABIC_NUMBER.findall(logical)
+    if not any(number not in printed and number[::-1] in printed for number in numbers):
+        return logical
+    return _ARABIC_NUMBER.sub(
+        lambda found: found[0][::-1] if found[0][::-1] in printed else found[0], logical
+    )
+
+
 def _reads_as_language(text: str) -> bool:
     words = _words(text)
     if len(words) < PLAUSIBLE_PAGE_WORDS:
@@ -255,21 +281,16 @@ def _paragraphs(page: str) -> str:
         return ""
     typical = statistics.median(len(line) for line in lines)
     out: list[str] = []
-    current = ""
-    for index, line in enumerate(lines):
-        if current.endswith("-") and line[:1].islower():
-            current = current[:-1] + line
+    for line, following in zip_longest(lines, lines[1:]):
+        if following is None:
+            out.append(line)
+        elif line[-1] in _SENTENCE_END and len(line) < 0.7 * typical:
+            out.append(f"{line}\n\n")
+        elif line[-1] == "-" and following[0].islower():
+            out.append(line[:-1])
         else:
-            current = f"{current} {line}" if current else line
-        ends_paragraph = (
-            index < len(lines) - 1 and line[-1] in _SENTENCE_END and len(line) < 0.7 * typical
-        )
-        if ends_paragraph:
-            out.append(current)
-            current = ""
-    if current:
-        out.append(current)
-    return "\n\n".join(out)
+            out.append(f"{line} ")
+    return "".join(out)
 
 
 def _title(metadata: str | None, first_page: str | None) -> str | None:
@@ -294,8 +315,8 @@ def _title(metadata: str | None, first_page: str | None) -> str | None:
 
 def _read_with_pdfium(data: bytes, started: float) -> tuple[list[str], int, str | None] | None:
     """Every page's text from PDFium, the document's page count and its metadata title, or
-    `None` where PDFium cannot open the file. Under the lock, and short: it stops at the
-    character bound and at half the budget."""
+    `None` where PDFium cannot open the file. A page it cannot load is a page with no text.
+    Under the lock, and between pages it stops at the character bound and at half the budget."""
     import pypdfium2 as pdfium
 
     with PDFIUM_LOCK:
@@ -308,13 +329,14 @@ def _read_with_pdfium(data: bytes, started: float) -> tuple[list[str], int, str 
             characters = 0
             count = len(document)
             for index in range(min(count, MAXIMUM_PAGES)):
-                page = document[index]
-                text_page = page.get_textpage()
-                try:
-                    text = text_page.get_text_range()
-                finally:
-                    text_page.close()
-                    page.close()
+                text = ""
+                with (
+                    suppress(pdfium.PdfiumError),
+                    closing(document[index]) as page,
+                    closing(page.get_textpage()) as text_page,
+                ):
+                    # U+FFFE is PDFium's mark for a hyphen that breaks a word at a line end.
+                    text = text_page.get_text_range().replace("\ufffe", "-\n")
                 pages.append(text)
                 characters += len(text)
                 if characters >= MAXIMUM_CHARACTERS * 1.5:
@@ -327,10 +349,10 @@ def _read_with_pdfium(data: bytes, started: float) -> tuple[list[str], int, str 
             document.close()
 
 
-def read_text_layer(data: bytes, *, budget_seconds: float = BUDGET_SECONDS) -> TextLayer | None:
+def read_text_layer(data: bytes) -> TextLayer | None:
     """The text layer of a PDF, or `None` where the file cannot be opened at all.
 
-    Synchronous and CPU-bound: call it through `asyncio.to_thread`.
+    CPU-bound, and unbounded inside a page: call it through `reader.MarkupReader`.
     """
     started = time.monotonic()
     read = _read_with_pdfium(data, started)
@@ -348,11 +370,11 @@ def read_text_layer(data: bytes, *, budget_seconds: float = BUDGET_SECONDS) -> T
         text: str | None = raw
         if _is_arabic(raw):
             text = None
-            if time.monotonic() - started < budget_seconds:
+            if time.monotonic() - started < BUDGET_SECONDS:
                 reader = reader or _open_pypdf(data)
                 logical = _pypdf_page(reader, index)
                 if logical is not None and _agreement(raw, logical) >= AGREEMENT_FLOOR:
-                    text = _fold(logical)
+                    text = _numbers_as_printed(_fold(logical), raw)
         chosen.append(text if text is not None and _reads_as_language(text) else None)
 
     kept: list[str] = []

@@ -2,8 +2,8 @@
 
 Exercised against a `MockTransport` rather than the live API — the same posture
 `tests/conftest.py`'s `turnstile_transport` takes toward a third party this suite must
-never actually reach. What is under test is the OAuth1 signing and the item-to-
-`ImportedEntry` conversion, not Zotero's own service.
+never actually reach. What is under test is the OAuth1 signing, the key a read presents and the
+item-to-`ImportedEntry` conversion, not Zotero's own service.
 """
 
 from __future__ import annotations
@@ -14,6 +14,10 @@ import httpx2
 import pytest
 
 from eulen.workspace.reference_manager import zotero
+
+KEY = "the-key"
+CREDENTIALS = zotero.ZoteroCredentials(access_token=KEY, access_token_secret=KEY, user_id="123")
+"""Zotero issues one key, and returns it as the token and its secret alike."""
 
 
 def _oauth_query(url: str) -> dict[str, str]:
@@ -59,9 +63,11 @@ async def test_exchange_verifier_signs_with_the_request_token_and_returns_creden
     seen: dict[str, str] = {}
 
     def respond(request: httpx2.Request) -> httpx2.Response:
+        assert request.url.path == "/oauth/access"
         seen.update(_oauth_query(str(request.url)))
         return httpx2.Response(
-            200, text="oauth_token=at&oauth_token_secret=ats&userID=123&username=student"
+            200,
+            text=f"oauth_token={KEY}&oauth_token_secret={KEY}&userID=123&username=student",
         )
 
     request_token = zotero.RequestToken(token="rt", secret="rts")
@@ -74,10 +80,7 @@ async def test_exchange_verifier_signs_with_the_request_token_and_returns_creden
             verifier="verifier-code",
         )
 
-    assert credentials.access_token == "at"
-    assert credentials.access_token_secret == "ats"
-    assert credentials.user_id == "123"
-    assert credentials.username == "student"
+    assert credentials == CREDENTIALS
     assert seen["oauth_verifier"] == "verifier-code"
     assert seen["oauth_token"] == "rt"
 
@@ -101,13 +104,8 @@ async def test_fetch_items_converts_zotero_items_into_imported_entries() -> None
         assert "/users/123/items" in str(request.url)
         return httpx2.Response(200, json=page_one)
 
-    credentials = zotero.ZoteroCredentials(
-        access_token="at", access_token_secret="ats", user_id="123", username="student"
-    )
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
-        fetched = await zotero.fetch_items(
-            http, client_id="c", client_secret="s", credentials=credentials, max_entries=100
-        )
+        fetched = await zotero.fetch_items(http, credentials=CREDENTIALS, max_entries=100)
 
     entries = fetched.entries
     assert len(entries) == 1
@@ -138,24 +136,27 @@ async def test_fetch_items_stops_at_max_entries_across_pages() -> None:
         limit = int(query.get("limit", "0"))
         return httpx2.Response(200, json=make_page(start, limit))
 
-    credentials = zotero.ZoteroCredentials(
-        access_token="at", access_token_secret="ats", user_id="123", username="student"
-    )
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
-        fetched = await zotero.fetch_items(
-            http, client_id="c", client_secret="s", credentials=credentials, max_entries=5
-        )
+        fetched = await zotero.fetch_items(http, credentials=CREDENTIALS, max_entries=5)
 
     assert len(fetched.entries) == 5
     assert fetched.resume_at == 5
 
 
+async def test_a_read_presents_the_key_and_leaves_out_attachments_and_notes() -> None:
+    """Zotero looks for the key and never for a signature: a signed read is an anonymous one,
+    which a private library refuses. One leading `-` negates every type after it."""
+    asked: list[httpx2.Request] = []
+
+    await _fetch([httpx2.Response(200, json=_items(0, 1))], seen=asked)
+
+    (request,) = asked
+    assert request.headers["Zotero-API-Key"] == KEY
+    assert not [name for name in request.url.params if name.startswith("oauth_")]
+    assert request.url.params["itemType"] == "-attachment || note"
+
+
 # ------------------------------------------------------- Zotero's rate limiting rules ---
-
-
-CREDENTIALS = zotero.ZoteroCredentials(
-    access_token="at", access_token_secret="ats", user_id="123", username="student"
-)
 
 
 def _items(offset: int, count: int) -> list[dict[str, object]]:
@@ -185,30 +186,23 @@ async def _fetch(
     *,
     max_entries: int = 100,
     start: int = 0,
-    seen: list[str] | None = None,
+    seen: list[httpx2.Request] | None = None,
 ) -> zotero.Fetched:
     queue = list(answers)
 
     def respond(request: httpx2.Request) -> httpx2.Response:
         if seen is not None:
-            seen.append(str(request.url))
+            seen.append(request)
         return queue.pop(0)
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
         return await zotero.fetch_items(
-            http,
-            client_id="c",
-            client_secret="s",
-            credentials=CREDENTIALS,
-            max_entries=max_entries,
-            start=start,
+            http, credentials=CREDENTIALS, max_entries=max_entries, start=start
         )
 
 
-async def _import(
-    answers: list[httpx2.Response], *, max_entries: int = 100, seen: list[str] | None = None
-) -> tuple[object, ...]:
-    return (await _fetch(answers, max_entries=max_entries, seen=seen)).entries
+async def _import(answers: list[httpx2.Response], *, max_entries: int = 100) -> tuple[object, ...]:
+    return (await _fetch(answers, max_entries=max_entries)).entries
 
 
 async def test_a_429_is_waited_out_for_the_seconds_retry_after_states(slept: list[float]) -> None:
@@ -249,24 +243,6 @@ async def test_a_503_with_retry_after_is_waited_out_like_a_429(slept: list[float
 
     assert len(entries) == 1
     assert slept == [5.0]
-
-
-async def test_every_attempt_is_signed_afresh(slept: list[float]) -> None:
-    """An OAuth 1.0a signature carries a nonce and a timestamp: replaying the first attempt's URL
-    would be a replay."""
-    urls: list[str] = []
-
-    await _import(
-        [
-            httpx2.Response(429, headers={"Retry-After": "1"}),
-            httpx2.Response(200, json=_items(0, 1)),
-        ],
-        seen=urls,
-    )
-
-    nonces = [_oauth_query(url)["oauth_nonce"] for url in urls]
-    assert len(nonces) == 2
-    assert nonces[0] != nonces[1]
 
 
 async def test_a_backoff_header_on_a_successful_page_pauses_before_the_next_one(
@@ -344,11 +320,14 @@ async def test_the_total_a_sync_sleeps_is_bounded(slept: list[float]) -> None:
     assert fetched.wait_seconds == 50.0
 
 
+@pytest.mark.parametrize(
+    "answer", [httpx2.Response(500), httpx2.Response(200, text="<html>Down for repairs</html>")]
+)
 async def test_any_other_failure_is_still_a_plain_error_with_no_retry(
-    slept: list[float],
+    slept: list[float], answer: httpx2.Response
 ) -> None:
     with pytest.raises(zotero.ZoteroError) as failed:
-        await _import([httpx2.Response(500)])
+        await _import([answer])
 
     assert not isinstance(failed.value, zotero.ZoteroRateLimitedError)
     assert slept == []
@@ -360,11 +339,11 @@ async def test_any_other_failure_is_still_a_plain_error_with_no_retry(
 async def test_a_run_reads_from_where_the_last_one_stopped_in_a_stable_order() -> None:
     """Oldest-added first, from `start`: a run beginning at the first item again, every time,
     never read anything past the ceiling."""
-    urls: list[str] = []
+    asked: list[httpx2.Request] = []
 
-    fetched = await _fetch([httpx2.Response(200, json=_items(200, 3))], start=200, seen=urls)
+    fetched = await _fetch([httpx2.Response(200, json=_items(200, 3))], start=200, seen=asked)
 
-    query = _oauth_query(urls[0])
+    query = asked[0].url.params
     assert query["start"] == "200"
     assert query["sort"] == "dateAdded"
     assert query["direction"] == "asc"
@@ -386,6 +365,16 @@ async def test_a_library_of_exactly_one_runs_size_is_read_to_its_end() -> None:
 async def test_a_library_larger_than_one_run_says_where_the_next_begins() -> None:
     fetched = await _fetch(
         [httpx2.Response(200, json=_items(0, 5), headers={"Total-Results": "12"})],
+        max_entries=5,
+    )
+
+    assert fetched.resume_at == 5
+
+
+async def test_a_total_that_is_no_number_is_not_believed() -> None:
+    """A superscript two is a digit to `str.isdigit` and nothing `int` reads."""
+    fetched = await _fetch(
+        [httpx2.Response(200, json=_items(0, 5), headers=[(b"Total-Results", b"\xb2")])],
         max_entries=5,
     )
 
@@ -486,6 +475,25 @@ def test_the_venue_is_read_from_the_field_the_item_type_keeps_it_in(
 
 
 @pytest.mark.parametrize(
+    ("item_type", "title", "date"),
+    [
+        ("case", "caseName", "dateDecided"),
+        ("statute", "nameOfAct", "dateEnacted"),
+        ("email", "subject", "date"),
+        ("patent", "title", "issueDate"),
+    ],
+)
+def test_a_title_and_a_date_are_read_from_the_fields_the_item_type_keeps_them_in(
+    item_type: str, title: str, date: str
+) -> None:
+    entry = zotero._from_zotero_item(
+        {"key": "K1", "data": {"itemType": item_type, title: "The Title", date: "1962-05-07"}}
+    )
+
+    assert (entry.title, entry.year, entry.published_on) == ("The Title", 1962, "1962-05-07")
+
+
+@pytest.mark.parametrize(
     ("date", "year"),
     [
         ("2019", 2019),
@@ -522,11 +530,6 @@ def test_zoteros_own_parsed_date_is_preferred() -> None:
 # ----------------------------------------------------- a refused key, and revocation ---
 
 
-CREDENTIALS = zotero.ZoteroCredentials(
-    access_token="the-key", access_token_secret="the-secret", user_id="4242", username=""
-)
-
-
 @pytest.mark.parametrize("refused", [401, 403])
 async def test_a_refused_key_is_reported_as_one_only_the_student_can_renew(refused: int) -> None:
     """Revoked in Zotero's settings, or deleted: retrying cannot help."""
@@ -536,13 +539,7 @@ async def test_a_refused_key_is_reported_as_one_only_the_student_can_renew(refus
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
         with pytest.raises(zotero.ZoteroUnauthorizedError):
-            await zotero.fetch_items(
-                http,
-                client_id="c",
-                client_secret="s",
-                credentials=CREDENTIALS,
-                max_entries=10,
-            )
+            await zotero.fetch_items(http, credentials=CREDENTIALS, max_entries=10)
 
 
 async def test_revoking_deletes_the_key_with_a_signed_request() -> None:
@@ -561,9 +558,9 @@ async def test_revoking_deletes_the_key_with_a_signed_request() -> None:
     (request,) = seen
     assert request.method == "DELETE"
     assert request.url.host == "api.zotero.org"
-    assert request.url.path == "/keys/the-key"
+    assert request.url.path == f"/keys/{KEY}"
     assert "oauth_signature" in request.url.params
-    assert request.url.params["oauth_token"] == "the-key"
+    assert request.url.params["oauth_token"] == KEY
 
 
 @pytest.mark.parametrize("already_gone", [403, 404])

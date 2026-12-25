@@ -399,6 +399,24 @@ async def test_an_unsettled_turn_has_no_retention_to_charge(
     assert charge is None
 
 
+# ---------------------------------------------------------------- the account's lock ---
+
+
+async def test_locking_an_account_says_whether_it_is_still_open(
+    database: Database, student: uuid.UUID
+) -> None:
+    async with database.session() as session:
+        assert await ledger.lock_account(session, student)
+
+        user = await session.get(User, student)
+        assert user is not None
+        user.deleted_at = NOW
+        await session.flush()
+
+        assert not await ledger.lock_account(session, student)
+        assert not await ledger.lock_account(session, uuid.uuid4())
+
+
 # ------------------------------------------------------------ in flight, stranded ---
 
 

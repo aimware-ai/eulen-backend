@@ -104,6 +104,24 @@ def test_a_message_that_needs_nothing_gets_nothing(message: str) -> None:
     assert recall.excerpts(message, (), _conversation()) is None
 
 
+@pytest.mark.parametrize(
+    "message",
+    [
+        *("i need help", "do you know why", "I want more", "what do you think?", "still?"),
+        *("أحتاج مساعدة", "هل هي ممكنة؟"),
+    ],
+)
+def test_words_about_the_talking_match_no_earlier_message(message: str) -> None:
+    earlier = [
+        Message.user("What did the Dilthey paper argue?"),
+        Message.assistant("People need and want to know what others think, still."),
+        Message.user("وبالعربي؟"),
+        Message.assistant("كل مساعدة ممكنة."),
+    ]
+
+    assert recall.excerpts(message, (), earlier) is None
+
+
 def test_nothing_earlier_is_nothing_to_bring_back() -> None:
     assert recall.excerpts("the yoga study", (), ()) is None
 

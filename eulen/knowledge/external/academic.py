@@ -97,8 +97,9 @@ when they all answered with nothing and `error` only when every provider that wa
 failed — because "the literature has nothing on this" and "we could not reach the literature"
 are different statements about a student's coursework (§10.11, §32.44). And when the plan
 selects no provider at all — none is applicable to the turn's language and none was reachable
-through translation — the rung reports `not_checked`/`no_provider_selected`, because a rung
-that asked nobody must not claim the literature was searched and came back bare.
+through translation, or the message holds nothing to search for — the rung reports
+`not_checked`/`no_provider_selected`, because a rung that asked nobody must not claim the
+literature was searched and came back bare.
 """
 
 from __future__ import annotations
@@ -296,8 +297,8 @@ class _Harvest:
 
         Its own outcome, and not a shade of `nothing_asked`: nothing was learned about the
         literature here either, but not because Eulen declined a vendor — no provider the plan
-        names was available in the deployment, so the plan was empty before a call could be
-        planned (`plans.select`).
+        names was available in the deployment, or the message held nothing to ask one, so the plan
+        was empty before a call could be planned (`_policies`).
         Recorded as `not_checked`/`no_provider_selected`, never `empty`: reporting "the
         literature had nothing" for a rung that asked nobody is the §10.11 false statement
         this rung exists to avoid.
@@ -406,9 +407,10 @@ class AcademicSource:
                 reason=NotCheckedReason.RATE_LIMITED,
             )
         if harvest.nothing_planned:
-            # No provider was asked, because the plan selected none for this turn. Not
-            # `empty`: nothing was learned about the literature, so claiming it had nothing
-            # would be a false statement about the student's coursework (§10.11).
+            # No provider was asked, because the plan selected none for this turn or the message
+            # held nothing to search for. Not `empty`: nothing was learned about the literature,
+            # so claiming it had nothing would be a false statement about the student's
+            # coursework (§10.11).
             return self._outcome(
                 CapabilityState.NOT_CHECKED,
                 (),
@@ -540,14 +542,19 @@ class AcademicSource:
         The query is analysed once, here, and the identical `QueryPlan` goes to every provider.
         Each renders it into its own syntax; none of them re-derives it, which is what keeps the
         per-turn query budget a property of the turn rather than of whichever provider ran last.
+
+        The hint comes first, so a long message cannot crowd it out, and on a line of its own, so
+        it makes no phrase with the question. The course a turn is about is left out: OpenAlex is
+        first asked for the works that hold every word, and no abstract holds a course's name in
+        two languages and its code. A question that is nothing but asking has nothing to look for,
+        and is not one the literature had no answer to.
         """
         usable = [provider for provider in self._providers if self.asks(provider)]
         if not usable:
             return _Harvest(candidates=(), outcomes=())
 
         plan = query.build(
-            " ".join(part for part in (request.query, request.hint, request.about) if part),
-            language=request.language,
+            "\n".join(part for part in (request.hint, request.query) if part),
             translated=request.translated_terms,
         )
         policies = self._policies(request.language, usable, plan)
@@ -684,15 +691,21 @@ class AcademicSource:
         A provider whose policy was not selected is *not consulted*, and its absence is not
         recorded as a failure: nothing was asked of it, which is `_Disposition`'s
         `NOT_CHECKED`/`RATE_LIMITED` distinction applied to routing rather than to pacing. The
-        outcome list simply has no entry for it, and the log line reports who was asked.
+        outcome list simply has no entry for it, and the log line reports who was asked. Nor is one
+        asked in a language the question has no words in: that would be charged as a search.
 
         When that leaves the list empty, no provider was asked at all and the rung reports
         `not_checked`/`no_provider_selected` — an empty plan is not an empty literature.
         """
-        return plans.select(
+        selected = plans.select(
             language,
             available=frozenset(provider.name for provider in usable),
             translated=bool(plan.translated),
+        )
+        return tuple(
+            policy
+            for policy in selected
+            if plan.members_for(policy.language, question_language=language)
         )
 
     async def _consult_one(

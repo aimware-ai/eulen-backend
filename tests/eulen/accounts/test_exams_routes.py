@@ -3,6 +3,7 @@ calendar file."""
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -12,10 +13,17 @@ import httpx2
 import pytest
 from fastapi import FastAPI, status
 from icalendar import Calendar
+from sqlalchemy import delete, update
 
-from eulen.accounts.models import Role
+from eulen.accounts.models import Exam, Role
 from eulen.data.engine import Database
-from tests.conftest import StubIdentityProvider, bearer, become, catalogue_course
+from tests.conftest import (
+    StubIdentityProvider,
+    bearer,
+    become,
+    catalogue_course,
+    until_waiting_on_a_lock,
+)
 from tests.eulen.agent.conftest import signed_in_fresh
 
 TOKEN = "exams-student"
@@ -128,6 +136,46 @@ async def test_an_exam_that_could_not_be_one_is_refused_and_not_stored(
 
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, response.text
     assert await _list(api) == []
+
+
+async def test_an_exam_already_sat_can_be_corrected_but_not_moved_to_another_past_day(
+    api: httpx2.AsyncClient, student: uuid.UUID, app_database: Database
+) -> None:
+    saved = await _save(api)
+    sat = date.fromisoformat(_day(-3))
+    async with app_database.session() as session:
+        await session.execute(
+            update(Exam).where(Exam.id == uuid.UUID(saved["id"])).values(on_date=sat)
+        )
+
+    corrected = await api.put(
+        f"/v1/exams/{saved['id']}",
+        json=_body(title="Midterm, second sitting", on_date=_day(-3)),
+        headers=bearer(TOKEN),
+    )
+    moved = await api.put(
+        f"/v1/exams/{saved['id']}", json=_body(on_date=_day(-2)), headers=bearer(TOKEN)
+    )
+
+    assert corrected.status_code == status.HTTP_200_OK, corrected.text
+    assert corrected.json()["days_left"] == -3
+    assert moved.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+    assert [each["title"] for each in await _list(api)] == ["Midterm, second sitting"]
+
+
+async def test_a_change_to_an_exam_another_request_removes_is_not_found(
+    api: httpx2.AsyncClient, student: uuid.UUID, app_database: Database
+) -> None:
+    saved = await _save(api)
+
+    async with app_database.session() as removal:
+        await removal.execute(delete(Exam).where(Exam.id == uuid.UUID(saved["id"])))
+        changing = asyncio.create_task(
+            api.put(f"/v1/exams/{saved['id']}", json=_body(title="Final"), headers=bearer(TOKEN))
+        )
+        await until_waiting_on_a_lock(app_database)
+
+    assert (await changing).status_code == status.HTTP_404_NOT_FOUND
 
 
 async def test_a_researcher_may_save_an_exam_but_not_of_a_course(

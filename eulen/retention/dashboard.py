@@ -369,11 +369,17 @@ async def _deadlines(
     labels it.
 
     **One exam is one entry.** The preparation for a course on the day of an exam saved for that
-    course is that exam, which `upcoming_exams` already lists; its course's page holds both.
+    course is that exam, which `upcoming_exams` already lists; its course's page holds both. One
+    more is read for each exam, so the ones left out do not shorten the list.
     """
-    deadlines = await agent_reads().upcoming_deadlines(
-        session, user_id=user_id, now=now, limit=UPCOMING_DEADLINES
+    found = await agent_reads().upcoming_deadlines(
+        session, user_id=user_id, now=now, limit=UPCOMING_DEADLINES + len(ahead)
     )
+    deadlines = [
+        deadline
+        for deadline in found
+        if not any(_prepares_for(deadline, entry.exam) for entry in ahead)
+    ][:UPCOMING_DEADLINES]
     courses = await _courses(
         session, {deadline.course_id for deadline in deadlines if deadline.course_id is not None}
     )
@@ -385,7 +391,6 @@ async def _deadlines(
             course=courses.get(deadline.course_id) if deadline.course_id is not None else None,
         )
         for deadline in deadlines
-        if not any(_prepares_for(deadline, entry.exam) for entry in ahead)
     )
 
 

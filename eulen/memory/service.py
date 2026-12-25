@@ -70,7 +70,7 @@ from sqlalchemy.orm import defer
 from eulen.accounts.events import memory_outbox
 from eulen.accounts.ledger import lock_account
 from eulen.accounts.models import Major, University, User
-from eulen.accounts.reference import normalise
+from eulen.accounts.reference import names_in, normalise
 from eulen.knowledge import text as text_tools
 from eulen.knowledge.corpus import UnstorableEmbeddingError, storable_embedding
 from eulen.memory.models import (
@@ -370,8 +370,7 @@ def naming(content: str, names: Mapping[str, uuid.UUID]) -> frozenset[uuid.UUID]
     Normalised by the reference resolver's own `normalise`, so a fact names "جامعة اليرموك"
     however its alef or its teh marbuta was typed, exactly as a profile edit resolves it.
     """
-    text = f" {normalise(content)} "
-    return frozenset(entity for name, entity in names.items() if f" {name} " in text)
+    return frozenset(names[name] for name in names_in(normalise(content), names))
 
 
 def bound(

@@ -13,35 +13,32 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Annotated, Final
 
-from fastapi import APIRouter, Header, Query, Request, Response, status
+from fastapi import APIRouter, Query, Request, Response, status
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import inspect, select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import catalogue, errors
-from eulen.accounts.credits import refusal_error
 from eulen.accounts.dependencies import (
     ConsumingPrincipalDep,
+    IdempotencyKey,
     PrincipalDep,
     enforce_workload_limit,
-    release_reservation,
+    hold_for_worker,
 )
 from eulen.accounts.dependencies import runtime_of as accounts_runtime_of
 from eulen.accounts.metering import Action
 from eulen.accounts.models import Course
 from eulen.accounts.storage import require_room, stored_bytes
-from eulen.accounts.subscriptions import Subscription
 from eulen.data.locks import lock_content_address
 from eulen.data.objects import StoragePrefix, content_addressed_key
 from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.knowledge.external.works import LookupFailure, WorkLookupError
 from eulen.knowledge.ingestion.metering import one_page_hold
 from eulen.knowledge.ingestion.registry import by_mime
-from eulen.knowledge.ingestion.upload import IngestErrorReason
+from eulen.knowledge.ingestion.upload import FileName, IngestErrorReason, awaited_upload
 from eulen.services import pagination
 from eulen.workspace import library, reading
-from eulen.workspace.indexing import Indexing
 from eulen.workspace.models import LibraryIngestStatus, LibraryItem, LibraryItemKind
 from eulen.workspace.reference_export import (
     ReferenceFormat,
@@ -100,7 +97,7 @@ MAX_TITLE_CHARACTERS: Final = 200
 becomes the title (`create_upload`), so a renamed item and an uploaded one obey one rule."""
 
 MAX_PAGE: Final = 100_000
-"""The highest page a passage or a reading position may name. Where a file's page count is known
+"""The highest page of a file a request may name. Where a file's page count is known
 it is the bound (`library.require_page`); where it is not, this keeps the value inside the
 column's `integer` — no file Eulen reads has this many pages — and is the ceiling the client's
 own address check uses."""
@@ -204,7 +201,6 @@ def _response(
     item: LibraryItem,
     details: library.Details,
     *,
-    upload: dict[str, str] | None = None,
     url: str | None = None,
     existing: bool = False,
 ) -> LibraryItemResponse:
@@ -248,7 +244,6 @@ def _response(
         ),
         has_references=details.has_references,
         existing=existing,
-        upload=upload,
         url=url,
     )
 
@@ -389,7 +384,7 @@ async def read_library_capabilities(
     of the student's storage allowance is in use."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
-        used, _ = await stored_bytes(session, principal.user_id)
+        files = await stored_bytes(session, principal.user_id)
     return LibraryCapabilities(
         max_tags=MAX_TAGS,
         max_tag_length=MAX_TAG_CHARACTERS,
@@ -402,7 +397,7 @@ async def read_library_capabilities(
         ),
         storage=StorageUse(
             allowance_bytes=accounts_runtime_of(request).settings.storage_allowance_bytes,
-            used_bytes=used,
+            used_bytes=sum(files.values()),
         ),
     )
 
@@ -410,7 +405,7 @@ async def read_library_capabilities(
 class UploadRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    filename: str = Field(min_length=1, max_length=255)
+    filename: FileName
     mime: str = Field(min_length=1, max_length=255)
     bytes: int = Field(gt=0)
     sha256: str = Field(pattern=_DIGEST_PATTERN)
@@ -427,7 +422,7 @@ async def create_upload(
     request: Request,
     principal: ConsumingPrincipalDep,
     body: UploadRequest,
-    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    idempotency_key: IdempotencyKey = None,
 ) -> LibraryItemResponse:
     """A presigned Library upload — the same shape and the same discipline
     `POST /v1/attachments` uses (§7.6, §16.1, §18.5)."""
@@ -451,16 +446,11 @@ async def create_upload(
         raise errors.attachment_too_large(entry.max_bytes)
 
     digest = body.sha256.casefold()
-    retrying: uuid.UUID | None = None
     async with runtime.database.session() as session:
         await catalogue.known_course(session, body.course_id, principal.user)
-        # Serialised here as well as at the insert, so two simultaneous requests for one file
-        # cannot both find a removed item and both restore it, and so the answer a client gets is
-        # decided by the order the locks were taken rather than by the order the reads ran.
-        await lock_content_address(session, str(principal.user_id), digest)
-        answered, retrying = await _settle_existing(request, session, principal, digest)
-    if answered is not None:
-        return answered
+        answer = await _answered(session, principal.user_id, digest)
+    if answer is not None:
+        return await _awaiting(request, answer)
 
     async with runtime.database.session() as session:
         await require_room(
@@ -473,179 +463,109 @@ async def create_upload(
 
     # One page's bound, as an attachment holds: the job tops it up to the file's own bound
     # before anything is billed (`eulen/knowledge/ingestion/metering.py`).
-    now = datetime.now(UTC)
-    admission = await accounts.credits.reserve(
+    async with hold_for_worker(
+        request,
         principal.entitlements.subscription,
         action=Action.ATTACHMENT_PROCESSING,
-        now=now,
-        hold=one_page_hold(accounts.credits, runtime.ingestor.pipeline.ocr_engine_name, now),
-    )
-    if admission.reservation is None:
-        raise refusal_error(admission)
-
-    key = content_addressed_key(StoragePrefix.ATTACHMENT, digest)
-    already_stored = await runtime.storage.exists(key) if runtime.storage.is_configured() else False
-
-    try:
+        bound=one_page_hold(
+            accounts.credits, runtime.ingestor.pipeline.ocr_engine_name, datetime.now(UTC)
+        ),
+    ) as hold:
         async with runtime.database.session() as session:
-            # **Serialised on the content address before deciding to insert** (`data/locks.py`).
-            # The read above and this write are separate transactions, so a request for the same
-            # bytes may have committed in between — and the answer then is that request's entry,
-            # not a second ingestion of a file the student already has.
-            await lock_content_address(session, str(principal.user_id), digest)
-            # Re-applied under the lock, through the *same* function the read above used: between
-            # that read and here the request this one is racing may have committed, and the answer
-            # is then its entry — or its row to retry, where that is what its state means. A second
-            # copy of that rule is how the retry stopped working.
-            answered, discovered = await _settle_existing(request, session, principal, digest)
-            if answered is not None:
-                await release_reservation(
-                    request, principal.entitlements.subscription, admission.reservation.id
+            # Asked again: a request for the same bytes may have committed since the read above,
+            # and the answer then is its entry, not a second reading of a file the student has.
+            answer = await _answered(session, principal.user_id, digest)
+            unread = answer is None
+            if answer is None:
+                item = await _existing_upload(session, principal.user_id, digest)
+                if item is None:
+                    item = LibraryItem(
+                        id=uuid.uuid4(),
+                        user_id=principal.user_id,
+                        kind=LibraryItemKind.UPLOAD,
+                        title=body.filename[:MAX_TITLE_CHARACTERS],
+                        tags=list(body.tags),
+                        course_ids=[] if body.course_id is None else [body.course_id],
+                        mime=entry.mime,
+                        bytes=body.bytes,
+                        sha256=digest,
+                        storage_key=content_addressed_key(StoragePrefix.ATTACHMENT, digest),
+                        ingest_status=LibraryIngestStatus.PENDING,
+                    )
+                    session.add(item)
+                else:
+                    item.mime = entry.mime
+                    item.bytes = body.bytes
+                    item.ingest_status = LibraryIngestStatus.PENDING
+                    item.ingest_status_changed_at = datetime.now(UTC)
+                    item.error_reason = None
+                await session.flush()
+                answer = _response(item, await _detailed(session, item))
+        if unread:
+            hold.taken = await _enqueue(
+                request, item_id=answer.id, reservation_id=hold.reservation_id
+            )
+            if not hold.taken:
+                # Failed rather than pending, with nothing to upload to: the response says what
+                # the row now says.
+                return answer.model_copy(
+                    update={
+                        "ingest_status": LibraryIngestStatus.FAILED.value,
+                        "error_reason": IngestErrorReason.NOT_DISPATCHED,
+                    }
                 )
-                return answered
-            retrying = discovered if discovered is not None else retrying
-
-            item = await session.get(LibraryItem, retrying) if retrying is not None else None
-            if item is None:
-                item = LibraryItem(
-                    id=uuid.uuid4(),
-                    user_id=principal.user_id,
-                    kind=LibraryItemKind.UPLOAD,
-                    title=body.filename.strip()[:MAX_TITLE_CHARACTERS] or "Untitled upload",
-                    tags=list(body.tags),
-                    course_ids=[] if body.course_id is None else [body.course_id],
-                    mime=entry.mime,
-                    bytes=body.bytes,
-                    sha256=digest,
-                    storage_key=key,
-                    ingest_status=LibraryIngestStatus.PENDING,
-                )
-                session.add(item)
-            else:
-                item.mime = entry.mime
-                item.ingest_status = LibraryIngestStatus.PENDING
-                item.ingest_status_changed_at = datetime.now(UTC)
-                item.error_reason = None
-            await session.flush()
-            upload = None if already_stored else await _upload_for(request, item)
-            created = _response(item, await _detailed(session, item), upload=upload)
-    except IntegrityError:
-        # The unique index is the invariant, and this is its one legitimate refusal: a writer that
-        # did not take the lock above — another process, an older deploy mid-rollout — inserted
-        # the row first. It is not an error to report: the reservation is returned in full
-        # (nothing was ingested) and the answer is the entry that won.
-        settled = await _after_duplicate(request, principal, digest, admission.reservation.id)
-        if settled is None:
-            raise  # a constraint violation with no competing row: a real defect, not this race
-        return settled
-
-    dispatched = await _enqueue(
-        request,
-        item_id=created.id,
-        reservation_id=admission.reservation.id,
-        subscription=principal.entitlements.subscription,
-    )
-    if dispatched:
-        return created
-    # Failed rather than pending, with nothing to upload to: the response says what the
-    # row now says.
-    return created.model_copy(
-        update={
-            "ingest_status": LibraryIngestStatus.FAILED.value,
-            "error_reason": IngestErrorReason.NOT_DISPATCHED,
-            "upload": None,
-        }
-    )
+    return await _awaiting(request, answer)
 
 
 async def _answered(
-    request: Request, item: LibraryItem, details: library.Details, *, existing: bool
-) -> LibraryItemResponse:
-    """The answer for an entry this student already holds (§32.22).
-
-    The row itself, and an upload URL **only** where the object is still missing: a re-`POST` after
-    a completed upload is a client that lost the response, not one that needs to send the bytes
-    again.
-    """
-    runtime = runtime_of(request)
-    stored = (
-        await runtime.storage.exists(item.storage_key)
-        if runtime.storage.is_configured() and item.storage_key is not None
-        else False
-    )
-    return _response(
-        item,
-        details,
-        upload=None if stored else await _upload_for(request, item),
-        existing=existing,
-    )
-
-
-async def _settle_existing(
-    request: Request, session: AsyncSession, principal: ConsumingPrincipalDep, digest: str
-) -> tuple[LibraryItemResponse | None, uuid.UUID | None]:
-    """What this student's existing entry for these bytes means for *this* request (§16.1).
-
-    Reads the row under the caller's lock and applies the one policy both reads need — which is why
-    it is a function rather than a block. The read before the reservation and the re-read under the
-    lock have to reach the same conclusion, and a second copy of this rule is exactly how the retry
-    below stops working.
+    session: AsyncSession, user_id: uuid.UUID, digest: str
+) -> LibraryItemResponse | None:
+    """The answer this student's entry for these bytes already is, or `None` where the file is to
+    be read: there is no entry, or its last reading failed (§16.1).
 
     - a **removed** entry is restored and then answered: identical bytes are how a student undoes a
       removal, and nothing is charged for it — the chunks, vectors and page renders are all still
       there and the entry never left `ready`;
-    - a **failed** one is not answered at all; it is the id to retry, because returning a dead row
-      makes every transient failure permanent (`POST /v1/attachments` makes the same call);
+    - a **failed** one is not answered but retried, because returning a dead row makes every
+      transient failure permanent (`POST /v1/attachments` makes the same call);
     - anything else is answered exactly as a repeat `POST` of the same file would be.
 
     The answer says `existing: true` only for an entry that was already in the Library — not for
     one this call put back, which the student sees return, nor for a failed one it retries.
 
-    `(None, None)` means there is no entry, and the caller creates one.
+    Serialised on the content address (`data/locks.py`): a `None` is followed by a write, so two
+    requests for one file must not both read it before either writes.
     """
-    existing = await _existing_upload(session, principal.user_id, digest)
-    if existing is None:
-        return None, None
-    was_live = existing.deleted_at is None
+    await lock_content_address(session, str(user_id), digest)
+    item = await _existing_upload(session, user_id, digest)
+    if item is None:
+        return None
+    was_live = item.deleted_at is None
     if not was_live:
-        existing = await library.restore_item(session, principal.user_id, existing.id)
-    if existing.ingest_status is LibraryIngestStatus.FAILED:
-        return None, existing.id
-    details = await _detailed(session, existing)
-    session.expunge_all()
-    return await _answered(request, existing, details, existing=was_live), None
+        item = await library.restore_item(session, user_id, item.id)
+    if item.ingest_status is LibraryIngestStatus.FAILED:
+        return None
+    return _response(item, await _detailed(session, item), existing=was_live)
 
 
-async def _after_duplicate(
-    request: Request,
-    principal: ConsumingPrincipalDep,
-    digest: str,
-    reservation_id: uuid.UUID,
-) -> LibraryItemResponse | None:
-    """What a request that lost the race for its own content address answers with (§32.22).
-
-    The reservation is returned first and unconditionally: nothing was ingested either way. Then
-    the entry that won is read back through the same policy a repeat `POST` gets — the same id, and
-    an upload URL only where the bytes are still missing.
-
-    `None` where no competing row exists, which is not this race at all but a genuine constraint
-    violation; the caller re-raises rather than disguising a defect as a success.
-    """
-    await release_reservation(request, principal.entitlements.subscription, reservation_id)
-    async with runtime_of(request).database.session() as session:
-        answered, _ = await _settle_existing(request, session, principal, digest)
-    return answered
+async def _awaiting(request: Request, answer: LibraryItemResponse) -> LibraryItemResponse:
+    """`answer`, with where to send the file if its bytes are still to come."""
+    if answer.ingest_status == LibraryIngestStatus.READY.value or answer.mime is None:
+        return answer
+    url = await awaited_upload(
+        runtime_of(request).storage, answer.id, mime=answer.mime, size=answer.bytes or 0
+    )
+    if url is None:
+        return answer
+    upload = {"url": url, "method": "PUT", "content_type": answer.mime}
+    return answer.model_copy(update={"upload": upload})
 
 
 async def _existing_upload(
     session: AsyncSession, user_id: uuid.UUID, digest: str
 ) -> LibraryItem | None:
-    """This student's item for these exact bytes, live or removed, **taken with a write lock**.
-
-    The lock is what makes the upload path concurrency-safe against itself: two requests for the
-    same file serialise here, so the second observes the first's outcome — a restored item reads
-    as a live one and is answered as "already stored" — rather than both deciding to restore, or
-    one restoring while the other starts a second ingestion of the same bytes.
+    """This student's item for these exact bytes, live or removed, locked so that a removal
+    under way is seen for what it came to.
 
     Removed items are *included* deliberately: skipping them was what made a re-upload create a
     second, freshly-billed ingestion of a file the corpus already held.
@@ -664,30 +584,13 @@ async def _existing_upload(
     return found.scalars().first()
 
 
-async def _upload_for(request: Request, item: LibraryItem) -> dict[str, str] | None:
-    runtime = runtime_of(request)
-    if not runtime.storage.is_configured() or item.storage_key is None or item.mime is None:
-        return None
-    url = await runtime.storage.presigned_write_url(
-        item.storage_key, content_type=item.mime, content_length=item.bytes or 0
-    )
-    return {"url": url, "method": "PUT", "content_type": item.mime}
-
-
-async def _enqueue(
-    request: Request,
-    *,
-    item_id: uuid.UUID,
-    reservation_id: uuid.UUID,
-    subscription: Subscription,
-) -> bool:
-    """Hand the upload to a worker with the reservation it has to close.
+async def _enqueue(request: Request, *, item_id: uuid.UUID, reservation_id: uuid.UUID) -> bool:
+    """Hand the upload to a worker with the reservation it has to close, and say whether one has it.
 
     **An upload no worker receives is failed, not left `pending`.** Nothing sweeps a pending
-    Library item back into the queue, and this one holds a reservation: left as it was, the
-    student would watch it "pending" forever with the credits spent. The row records
-    `not_dispatched` and the reservation is returned in full — the request itself still
-    succeeds, and the item's own state is what says what happened (§7.7's visible state).
+    Library item back into the queue, so the student would watch it wait for nothing. The row
+    records `not_dispatched`, and its hold goes back with the request (`hold_for_worker`) — which
+    itself still succeeds: the item's own state is what says what happened (§7.7's visible state).
     """
     runtime = runtime_of(request)
     if runtime.queue is not None and runtime.queue_of is not None:
@@ -708,7 +611,6 @@ async def _enqueue(
         if item is not None and item.ingest_status is LibraryIngestStatus.PENDING:
             item.ingest_status = LibraryIngestStatus.FAILED
             item.error_reason = IngestErrorReason.NOT_DISPATCHED
-    await release_reservation(request, subscription, reservation_id)
     return False
 
 
@@ -952,6 +854,14 @@ async def look_up_reference(
     return ReferenceLookupResponse(reference=fields_from_work(work), failure=None)
 
 
+async def _registered_preprint(request: Request, doi: str | None) -> dict[str, bool]:
+    """The registrant's word that this DOI is a preprint, where it says so (§22.4)."""
+    if doi is None:
+        return {}
+    answered = await runtime_of(request).preprints.resolve([f"doi:{doi}"])
+    return {doi: True} if answered.get(f"doi:{doi}") is True else {}
+
+
 @router.post(
     "/library/items/reference", status_code=status.HTTP_201_CREATED, summary="Add a reference"
 )
@@ -963,14 +873,9 @@ async def create_reference(
     put back). "Already" is the import's rule: the same DOI, or the same title and year."""
     runtime = runtime_of(request)
     entry = entry_of(body)
-    preprints = (
-        {body.doi: True}
-        if body.doi is not None
-        and (await runtime.preprints.resolve([f"doi:{body.doi}"])).get(f"doi:{body.doi}") is True
-        else {}
-    )
+    preprints = await _registered_preprint(request, body.doi)
 
-    async def write(session: AsyncSession, indexing: Indexing | None) -> library.Saved:
+    async def write(session: AsyncSession) -> library.Saved:
         await reference_service.one_import_at_a_time(session, principal.user_id)
         saved = await reference_service.save_entry(
             session,
@@ -983,8 +888,6 @@ async def create_reference(
         )
         if saved.item is None:
             raise errors.not_found()
-        if saved.chunk is not None and indexing is not None:
-            await indexing.embed(session, [saved.chunk])
         return library.Saved(item=saved.item, outcome=saved.outcome)
 
     return await _save_passage_with(request, response, principal, write)
@@ -1002,8 +905,9 @@ async def update_reference(
     keeps the correction when its library is synced again. `not_found` for an item that is not a
     reference."""
     runtime = runtime_of(request)
+    preprints = await _registered_preprint(request, body.doi)
 
-    async def write(session: AsyncSession, indexing: Indexing | None) -> library.Saved:
+    async def write(session: AsyncSession) -> library.Saved:
         item = await reference_service.edit_entry(
             session,
             owner_user_id=principal.user_id,
@@ -1011,15 +915,15 @@ async def update_reference(
             entry=entry_of(body),
             english_configuration=runtime.english_configuration,
             arabic_configuration=runtime.arabic_configuration,
-            indexing=indexing,
+            preprints=preprints,
         )
         return library.Saved(item=item, outcome="restored")
 
     return await _save_passage_with(request, response, principal, write)
 
 
-SaveWrite = Callable[[AsyncSession, Indexing | None], Awaitable[library.Saved]]
-"""One passage door's write, given the session and the indexing action to embed through."""
+SaveWrite = Callable[[AsyncSession], Awaitable[library.Saved]]
+"""One passage door's write, in the session it is given."""
 
 
 async def _save_passage_with(
@@ -1028,25 +932,17 @@ async def _save_passage_with(
     """Run a passage door's write, charged as every passage is (§16.1).
 
     Saving is free; the passage's embedding is the student's cost, charged through one indexing
-    action (`eulen.workspace.indexing`). An account that may not consume credits (§6.2) still
-    saves, and its passage is lexically rankable only. The session commits before the indexing
-    action closes, so the student is charged only for a vector that was kept — and an answer
-    with the item they already had wrote and embedded nothing, so charges nothing.
+    action (`eulen.workspace.indexing`) once the write has committed. An account that may not
+    consume credits (§6.2) still saves, and its passage is lexically rankable only. An answer
+    with the item they already had embeds and charges nothing, unless it never got its vector.
     """
     runtime = runtime_of(request)
-    if not principal.entitlements.may_consume_credits:
-        async with runtime.database.session() as session:
-            saved = await write(session, None)
-            details = await _detailed(session, saved.item)
-            session.expunge_all()
-        return _saved(response, saved, details)
-    async with (
-        runtime.indexer.charging(principal.entitlements.subscription) as indexing,
-        runtime.database.session() as session,
-    ):
-        saved = await write(session, indexing)
+    async with runtime.database.session() as session:
+        saved = await write(session)
         details = await _detailed(session, saved.item)
         session.expunge_all()
+    if principal.entitlements.may_consume_credits:
+        await runtime.indexer.index(principal.entitlements.subscription, [saved.item.id])
     return _saved(response, saved, details)
 
 
@@ -1064,11 +960,11 @@ async def create_pin(
 
     `201` for a new pin. A passage the student has already pinned is answered `200` with that
     item (`existing: true`), or put back if they had removed it (`existing: false`); neither
-    writes or embeds anything, so neither is charged.
+    writes anything, and neither is charged unless the passage still lacks its embedding.
     """
     runtime = runtime_of(request)
 
-    async def write(session: AsyncSession, indexing: Indexing | None) -> library.Saved:
+    async def write(session: AsyncSession) -> library.Saved:
         return await library.pin_passage(
             session,
             principal.user_id,
@@ -1077,7 +973,6 @@ async def create_pin(
             note=body.note,
             english_configuration=runtime.ingestor.english_configuration,
             arabic_configuration=runtime.ingestor.arabic_configuration,
-            indexing=indexing,
         )
 
     try:
@@ -1130,12 +1025,13 @@ async def create_passage(
 
     `201` for a new passage, charged exactly as a pin is. The same passage of the same file
     already saved answers `200` with that item (`existing: true`), or puts back the one the
-    student removed (`existing: false`); neither writes or charges anything. The item's
-    `passage.source_file` names the file, so it can be read there again.
+    student removed (`existing: false`); neither writes anything, and neither is charged unless
+    the passage still lacks its embedding. The item's `passage.source_file` names the file, so it
+    can be read there again.
     """
     runtime = runtime_of(request)
 
-    async def write(session: AsyncSession, indexing: Indexing | None) -> library.Saved:
+    async def write(session: AsyncSession) -> library.Saved:
         return await library.save_passage(
             session,
             principal.user_id,
@@ -1147,7 +1043,6 @@ async def create_passage(
             note=body.note,
             english_configuration=runtime.ingestor.english_configuration,
             arabic_configuration=runtime.ingestor.arabic_configuration,
-            indexing=indexing,
         )
 
     return await _save_passage_with(request, response, principal, write)
@@ -1251,8 +1146,9 @@ class PositionRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     page: int = Field(ge=1, le=MAX_PAGE)
-    read_at: AwareDatetime
-    """When the student was on `page`, by their device's clock, with its offset."""
+    read_at: AwareDatetime = Field(ge=datetime(1970, 1, 1, tzinfo=UTC))
+    """When the student was on `page`, by their device's clock, with its offset. No clock starts
+    earlier, and a time near year one with an offset has no UTC form to store."""
 
 
 class PositionResponse(BaseModel):

@@ -23,9 +23,20 @@ def test_a_multiple_choice_cards_answer_must_be_one_of_its_choices() -> None:
 def test_a_multiple_choice_cards_choices_must_differ_as_they_are_graded() -> None:
     """Two options the grader would read as one answer cannot both be offered."""
     with pytest.raises(cards.CardShapeError, match="different"):
-        cards._validate_card(CardKind.MULTIPLE_CHOICE, "Q", "The cell", ["The cell", "the CELL."])
+        cards._validate_card(CardKind.MULTIPLE_CHOICE, "Q", "The cell", ["The cell", " The  cell"])
     with pytest.raises(cards.CardShapeError, match="different"):
         cards._validate_card(CardKind.MULTIPLE_CHOICE, "Q", "A", ["A", "B", "B"])
+
+
+@pytest.mark.parametrize(
+    "choices", [["AA", "Aa", "aa"], ["n", "n!", "2n"], ["=", "==", "!="], ["CO", "Co"]]
+)
+def test_choices_that_differ_only_in_case_or_a_symbol_are_different(choices: list[str]) -> None:
+    """Genotypes, formulas and operators: each is its own answer, offered and graded as one."""
+    for answer in choices:
+        cards._validate_card(CardKind.MULTIPLE_CHOICE, "Q", answer, choices)
+        card = _card(CardKind.MULTIPLE_CHOICE, "Q", answer, choices)
+        assert [choice for choice in choices if cards.graded(card, choice)] == [answer]
 
 
 def test_a_valid_multiple_choice_card_is_accepted() -> None:

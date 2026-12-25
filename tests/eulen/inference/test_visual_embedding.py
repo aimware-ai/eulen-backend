@@ -212,11 +212,19 @@ async def test_a_rate_limit_that_never_cleared_is_not_taken_to_be_billed() -> No
 async def test_a_timeout_and_a_transport_failure_are_typed() -> None:
     with pytest.raises(ProviderTimeoutError):
         await _client(Route(httpx2.ReadTimeout("slow"))).embed_query("q")
-    with pytest.raises(ProviderError) as unreached:
-        await _client(Route(httpx2.ConnectError("refused"))).embed_query("q")
-    assert not may_have_been_billed(unreached.value), "it never left"
+    for never_left in (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout):
+        with pytest.raises(ProviderError) as unreached:
+            await _client(Route(never_left("unreached"))).embed_query("q")
+        assert not may_have_been_billed(unreached.value), never_left.__name__
     with pytest.raises(ProviderConnectionLostError):
         await _client(Route(httpx2.ReadError("dropped"))).embed_query("q")
+
+
+async def test_an_answer_that_is_not_json_violates_the_wire_contract() -> None:
+    """A page left out of picture search, not a file whose processing fails (`embed_page`)."""
+    route = Route(httpx2.Response(200, text="<html>busy</html>"))
+    with pytest.raises(WireContractViolationError, match="not JSON"):
+        await _client(route).embed_query("q")
 
 
 async def test_an_answer_without_an_embedding_violates_the_wire_contract() -> None:

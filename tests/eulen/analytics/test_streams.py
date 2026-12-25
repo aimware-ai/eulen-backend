@@ -6,10 +6,10 @@ is logged and swallowed: a dropped analytics row costs a gap in an aggregate, an
 that could fail a turn would cost the student their answer.
 
 **The registry is a process-level registration rather than a threaded collaborator**, for
-the reason `analytics/streams.py` records: the two producers are reached from a request
-handler, a worker job and a scheduled sweep through three different runtimes, and a
-nullable analytics parameter on every memory mutation would be the price of a sink whose
-entire failure mode is a missing row.
+the reason `accounts/events/streams.py` records: its producer is reached from a request handler, a
+worker job and a scheduled sweep through three different runtimes, and a nullable analytics
+parameter on every retrieval path would be the price of a sink whose entire failure mode is a
+missing row.
 """
 
 from __future__ import annotations
@@ -274,14 +274,13 @@ async def test_appending_nothing_is_not_a_request() -> None:
 async def test_the_producer_is_a_no_op_until_the_process_registers_its_streams() -> None:
     """The state of every unit test and of a deployment with no Tinybird — and the correct
     one: `retrieval_events` is the live store either way."""
-    assert streams.registered_streams() is None
     assert await streams.record_retrieval_events() is False
 
 
 async def test_a_registered_process_streams_what_its_write_paths_produce() -> None:
     """The registration is what connects §10.11's write path to its sink without a nullable
     parameter on every retrieval path. Memory events are not sent through it: they leave by
-    the outbox drain, after the write commits (`analytics/memory_outbox.py`)."""
+    the outbox drain, after the write commits (`accounts/events/memory_outbox.py`)."""
     transport, seen = capturing()
     streams.register_streams(built(transport))
 

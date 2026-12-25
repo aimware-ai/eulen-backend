@@ -68,11 +68,32 @@ def _token(raw: str) -> str:
         _token(f"yesterday|{ID}"),
         _token("2026-10-13T12:30:45+00:00|not-a-uuid"),
         _token("2026-10-13T12:30:45+00:00|"),
+        _token(f"0001-01-01T00:00:00+14:00|{ID}"),  # before the first instant UTC can name
         base64.urlsafe_b64encode(b"\xff\xfe|\xff").decode(),  # not UTF-8
     ],
 )
 def test_a_value_this_module_did_not_produce_is_not_a_cursor(value: str) -> None:
     assert pagination.Cursor.decode(value) is None
+
+
+def test_a_sequence_cursor_round_trips_exactly() -> None:
+    cursor = pagination.SequenceCursor(7, ID)
+
+    assert pagination.SequenceCursor.decode(cursor.encode()) == cursor
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pagination.Cursor(AT, ID).encode(),
+        _token(f"seq:|{ID}"),
+        _token(f"seq:-1|{ID}"),
+        _token(f"seq:2147483648|{ID}"),  # one past what the counter's column holds
+        _token("seq:7|not-a-uuid"),
+    ],
+)
+def test_a_value_this_module_did_not_produce_is_not_a_sequence_cursor(value: str) -> None:
+    assert pagination.SequenceCursor.decode(value) is None
 
 
 def test_no_cursor_is_the_first_page() -> None:

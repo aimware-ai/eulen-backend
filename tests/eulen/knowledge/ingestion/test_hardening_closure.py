@@ -27,7 +27,9 @@ from pypdf.generic import (
     ArrayObject,
     DictionaryObject,
     NameObject,
+    NullObject,
     NumberObject,
+    PdfObject,
     StreamObject,
     TextStringObject,
 )
@@ -169,6 +171,16 @@ def test_a_file_the_verification_walk_still_finds_something_in_is_refused(
 
     with pytest.raises(SanitisationError, match="remained"):
         sanitise_pdf(_pdf_with_file_attachment_annotation())
+
+
+@pytest.mark.parametrize("names", [NullObject(), NumberObject(4)])
+def test_a_pdf_whose_name_tree_is_not_one_is_read_as_the_file_it_is(names: PdfObject) -> None:
+    """A viewer opens it: a null entry is an absent one (ISO 32000-1 §7.3.9)."""
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    writer.root_object[NameObject("/Names")] = names
+
+    assert len(PdfReader(io.BytesIO(sanitise_pdf(_written(writer)))).pages) == 1
 
 
 def _encrypted(*, user_password: str) -> bytes:

@@ -62,9 +62,6 @@ from __future__ import annotations
 import re
 from typing import Final
 
-_ARXIV_KEY: Final = "arxiv:"
-"""The scheme `CredibilitySignals.key` gives a preprint that has no DOI."""
-
 _DOI_PREFIXES: Final[tuple[str, ...]] = (
     "doi:10.48550/",  # arXiv (DataCite)
     "doi:10.2139/",  # SSRN
@@ -120,10 +117,7 @@ def is_preprint(canonical_id: str) -> bool:
     cannot be reached.
     """
     identity = canonical_id.strip().casefold()
-    return (
-        identity.startswith((_ARXIV_KEY, *_DOI_PREFIXES))
-        or _BIORXIV_DEPOSIT.match(identity) is not None
-    )
+    return identity.startswith(_DOI_PREFIXES) or _BIORXIV_DEPOSIT.match(identity) is not None
 
 
 def registrant_is_preprint(

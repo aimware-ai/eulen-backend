@@ -94,8 +94,6 @@ class TestAnUpload:
         stored: WorkspaceRuntime,
         queue: RecordingQueue,
     ) -> None:
-        # Unique per run: the bucket is real and content-addressed, so bytes a previous run
-        # stored would (correctly) need no upload at all.
         data = NOTES + f"\n<!-- {uuid.uuid4()} -->\n".encode()
         created = await api.post(
             "/v1/library/items/upload", json=_upload(data), headers=bearer(TOKEN)
@@ -118,7 +116,9 @@ class TestAnUpload:
         [(args, _)] = early["redis"].enqueued  # type: ignore[attr-defined]
         assert args == ("ingest_library_item", item_id, reservation_id, 1)
 
-        await stored.storage.put(StoragePrefix.ATTACHMENT, data, content_type=MARKDOWN)
+        await stored.storage.put_named(
+            StoragePrefix.TEMPORARY, item_id, data, content_type=MARKDOWN
+        )
         assert await workspace_jobs.ingest_library_item(ctx(jobs), item_id, reservation_id) == (
             "ready"
         )
@@ -158,15 +158,11 @@ class TestAnUpload:
         declared = f"# Declared {uuid.uuid4()}\n\nThe file the student said it was.\n".encode()
         await api.post("/v1/library/items/upload", json=_upload(declared), headers=bearer(TOKEN))
         [(_, (item_id, reservation_id))] = queue.jobs
-        # Something else lands under the declared key.
-        key = (await _item(stored, item_id)).storage_key
-        assert key is not None
-        await asyncio.to_thread(
-            stored.storage.client.put_object,
-            Bucket=stored.storage.bucket,
-            Key=key,
-            Body=b"different bytes entirely",
-            ContentType=MARKDOWN,
+        await stored.storage.put_named(
+            StoragePrefix.TEMPORARY,
+            item_id,
+            b"different bytes entirely",
+            content_type=MARKDOWN,
         )
 
         status_ = await workspace_jobs.ingest_library_item(
@@ -263,6 +259,17 @@ class TestAnUpload:
         assert response.json()["error"]["code"] == code
         assert queue.jobs == []
         assert await _ledger(workspace) == []
+
+    async def test_a_file_with_no_visible_name_is_refused(
+        self, api: httpx2.AsyncClient, student: uuid.UUID, queue: RecordingQueue
+    ) -> None:
+        """The name is the item's title, which a student has to be able to see to open it."""
+        response = await api.post(
+            "/v1/library/items/upload", json=_upload(filename="\u200b "), headers=bearer(TOKEN)
+        )
+
+        assert response.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        assert queue.jobs == []
 
     async def test_a_failed_upload_is_retried_by_uploading_the_same_bytes_again(
         self,
@@ -471,7 +478,9 @@ class TestRemovalRestorationAndErasure:
         """A Library upload that has been ingested and is `ready`, and its item id."""
         await api.post("/v1/library/items/upload", json=_upload(data), headers=bearer(TOKEN))
         [(_, (item_id, reservation_id))] = queue.jobs
-        await stored.storage.put(StoragePrefix.ATTACHMENT, data, content_type=MARKDOWN)
+        await stored.storage.put_named(
+            StoragePrefix.TEMPORARY, item_id, data, content_type=MARKDOWN
+        )
         assert (
             await workspace_jobs.ingest_library_item(
                 ctx(jobs_for(api_app, stored)), item_id, reservation_id
@@ -507,7 +516,7 @@ class TestRemovalRestorationAndErasure:
         body = again.json()
         assert body["id"] == item_id  # the same item, not a second one for the same file
         assert body["ingest_status"] == "ready"  # it never left `ready`: nothing to redo
-        assert body["upload"] is None  # the bytes are still stored, so no URL is handed out
+        assert body["upload"] is None  # it has been read: there is nothing to send
         assert queue.jobs == dispatched  # no job: nothing was re-ingested
         assert await _charged(stored) == charged  # and nothing was charged again
         listed = (await api.get("/v1/library/items", headers=bearer(TOKEN))).json()

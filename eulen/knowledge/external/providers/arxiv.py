@@ -1,20 +1,18 @@
-"""arXiv: preprints, free, and the one source with no DOI to key on (§10.7).
+"""arXiv: preprints, and free (§10.7).
 
 **In MVP and free** (§10.7), with no key and no negotiation. It answers Atom XML rather than
 JSON, parsed through `providers.parse_xml` with entity expansion off for the reason PubMed's
 module records — §21.3 treats an external response as untrusted regardless of how reputable
 the endpoint is.
 
-**The one source that routinely has no DOI, which is why `external_ids` exists.** A preprint
-before journal publication has an arXiv identifier and nothing else, and a `source_records`
-schema that keyed only on DOI would be unable to store a credibility signal for a large part
-of the physics, mathematics and computer-science literature. `CredibilitySignals.key` falls
-through to `arxiv:2103.01234` and the GIN index on `external_ids` serves the lookup.
+**An entry names a DOI only once a journal has published the paper.** Before that it carries
+its arXiv id alone, and `CredibilitySignals` reads the id as the DOI arXiv registers for every
+deposit, so a preprint found here and the same preprint found through OpenAlex are one work.
 
 **A preprint is labelled as one, in the passage the model reads.** §22.4's rule is that a
 non-academic source is never presented as an academic one; the finer distinction — that a
-preprint has not been peer reviewed — is made per candidate by `preprints`, which describes an
-`arxiv:` identity (and a DOI under arXiv's own prefix) as "a preprint, not peer reviewed".
+preprint has not been peer reviewed — is made per candidate by `preprints`, which describes a
+DOI under arXiv's own prefix as "a preprint, not peer reviewed".
 `SourceKind.ACADEMIC`'s "peer-reviewed **or preprint** literature" remains what the rung says
 of a candidate that is not recognisably one: arXiv is the rung's largest un-reviewed
 contributor, and the set-level wording is no longer the only thing standing between a student
@@ -172,11 +170,12 @@ def _text(entry: Any, tag: str) -> str:
 
 
 def _identifier(entry: Any) -> str:
-    """The bare arXiv id, version suffix removed. See this module's docstring."""
-    raw = _text(entry, f"{_ATOM}id")
-    if not raw:
-        return ""
-    return _VERSION_SUFFIX.sub("", raw.rsplit("/abs/", 1)[-1].rsplit("/", 1)[-1])
+    """The bare arXiv id, version suffix removed. See this module's docstring.
+
+    All of it after `/abs/`: a deposit from before April 2007 is `hep-th/9901001`, and its number
+    without its archive's name is a different paper in every other archive.
+    """
+    return _VERSION_SUFFIX.sub("", _text(entry, f"{_ATOM}id").partition("/abs/")[2])
 
 
 def _as_candidate(entry: Any, *, language: str) -> ExternalCandidate | None:

@@ -501,8 +501,6 @@ async def discover_before(
 
 
 async def discover_after(
-    client: httpx2.AsyncClient,
-    settings: Any,
     providers: tuple[AcademicProvider, ...],
     *,
     text: str,
@@ -516,7 +514,7 @@ async def discover_after(
     orders it, which is the quantity item 6's precision@10 measured. The rerank stage is
     deliberately out of the loop so the comparison isolates retrieval and fusion.
     """
-    plan = query.build(text, language=language, translated=translated)
+    plan = query.build(text, translated=translated)
     policies = plans.select(
         language,
         available=frozenset(provider.name for provider in providers),
@@ -602,8 +600,6 @@ async def discover(limit: int) -> int:
                 limiters=limiters,
             )
             after = await discover_after(
-                client,
-                settings,
                 providers,
                 text=row["text"],
                 language=row["language"],

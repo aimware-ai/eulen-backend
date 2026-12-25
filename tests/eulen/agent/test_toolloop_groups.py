@@ -1,6 +1,5 @@
-"""§14.4's tool loop, as Deep Research now drives it: the calls of one turn run together, the
-repeat guard spans the run, and a caller can stop the loop between steps (F3, F6 of the
-agentic-boundary audit)."""
+"""§14.4's tool loop, as Deep Research drives it: the calls of one turn run together, and a
+caller can stop the loop between steps (F3, F6 of the agentic-boundary audit)."""
 
 from __future__ import annotations
 
@@ -18,7 +17,6 @@ from eulen.agent.toolloop import (
     StopRequestedError,
     ToolExecution,
     ToolRunSet,
-    canonicalise,
     run_tool_loop,
 )
 from eulen.inference.client import Completion, Usage
@@ -101,7 +99,6 @@ async def _loop(
     *,
     ceiling: int = 10,
     timeout: float = 5.0,
-    seen: set[tuple[str, str]] | None = None,
     should_stop: Any = None,
 ) -> list[str]:
     result = await run_tool_loop(
@@ -112,7 +109,6 @@ async def _loop(
         tools=tools,
         call_ceiling=ceiling,
         default_timeout_seconds=timeout,
-        seen=seen,
         should_stop=should_stop,
     )
     return [message.content for message in result.messages if message.tool_call_id]
@@ -185,23 +181,6 @@ async def test_a_group_that_fails_or_times_out_answers_every_call_it_covered() -
             ]
         )
         assert await _loop(turn, tools, timeout=timeout) == [expected, expected]
-
-
-async def test_a_repeat_is_remembered_across_loops_when_the_caller_shares_the_guard() -> None:
-    """Deep Research runs one loop per batch; a query an earlier batch ran is not run again."""
-    seen: set[tuple[str, str]] = set()
-    received: list[list[dict[str, Any]]] = []
-
-    async def one_loop() -> list[str]:
-        turn = _ScriptedTurn(
-            [_completion(content="", tool_calls=(_call("a", "c1"),)), _completion(content="done")]
-        )
-        return await _loop(turn, _group_tools(received), seen=seen)
-
-    assert await one_loop() == ["answer a"]
-    assert await one_loop() == [REPEAT_TOOL_REMINDER]
-    assert received == [[{"query": "a"}]]
-    assert seen == {canonicalise("search", '{"query": "a"}')}
 
 
 async def _always() -> bool:

@@ -10,6 +10,7 @@ import logging
 import os
 import sys
 import time
+from weakref import WeakSet
 
 logger = logging.getLogger("tests.reader_calls")
 
@@ -31,13 +32,50 @@ def die(_: object) -> None:
     os._exit(3)
 
 
+def run_out_of_memory(_: object) -> None:
+    raise MemoryError
+
+
+def hold(size: int) -> int:
+    return len(bytearray(size))
+
+
 def log_then_return(message: str) -> str:
     logger.warning("child says %s", message, extra={"reader_test_field": message})
     return message
 
 
+def log_times(count: int) -> None:
+    for number in range(count):
+        logger.warning("line %d", number, exc_info=ValueError("." * 20_000))
+
+
+def bytes_of(size: int) -> bytes:
+    return bytes(size)
+
+
 def raise_value_error(message: str) -> None:
     raise ValueError(message)
+
+
+class Page:
+    """What a reader makes of a page, whose parts refer to each other."""
+
+    def __init__(self) -> None:
+        self.itself = self
+
+
+PAGES: WeakSet[Page] = WeakSet()
+
+
+def make_page_and_fail(_: object) -> None:
+    page = Page()
+    PAGES.add(page)
+    raise ValueError("no room for more")
+
+
+def pages_held(_: object) -> int:
+    return len(PAGES)
 
 
 class TwoArgumentError(Exception):

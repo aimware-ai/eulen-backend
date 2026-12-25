@@ -9,6 +9,9 @@ buffers, and an SSE generation stream (§7.5) must not be buffered.
 
 Binding happens around the whole call, so a log line emitted while the response is still
 streaming carries the same id as the line that opened the request.
+
+A failure nothing handled is logged here for the same reason: the server logs it too, but only
+after the id is gone, and the id is all a student has to quote (§26.3).
 """
 
 from __future__ import annotations
@@ -46,4 +49,8 @@ class CorrelationIdMiddleware:
                     message = {**message, "headers": headers}
                 await send(message)
 
-            await self.app(scope, receive, send_with_header)
+            try:
+                await self.app(scope, receive, send_with_header)
+            except Exception:
+                logger.exception("A request failed")
+                raise

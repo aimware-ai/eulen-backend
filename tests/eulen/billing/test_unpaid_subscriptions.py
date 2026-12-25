@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -92,6 +93,21 @@ async def _deliver_at(
 
 T0 = 1_800_000_000
 """An instant to order events around; each test adds seconds to it."""
+
+
+async def _paused_on_max(database: Database, user_id: uuid.UUID) -> None:
+    """A Max subscriber whose plan ended, still naming the subscription it was."""
+    async with database.session() as session:
+        await transition(
+            session,
+            user_id,
+            tier=Tier.MAX,
+            status=SubscriptionStatus.PAUSED,
+            reason=TransitionReason.CANCELLED,
+            at=datetime.now(UTC),
+            stripe_customer_id="cus_test_1",
+            stripe_subscription_id="sub_old",
+        )
 
 
 def _ending(user_id: uuid.UUID, **fields: Any) -> dict[str, Any]:
@@ -167,17 +183,7 @@ async def test_a_paused_account_keeps_the_plan_it_had_until_the_new_one_is_paid(
     """A paused Max subscriber starts a Plus checkout whose payment is incomplete. What they
     would resume is still Max — the plan they had — and once Plus is paid it applies exactly
     as a paid creation would (a downgrade from the held tier, replacing the old subscription)."""
-    async with database.session() as session:
-        await transition(
-            session,
-            student,
-            tier=Tier.MAX,
-            status=SubscriptionStatus.PAUSED,
-            reason=TransitionReason.CANCELLED,
-            at=datetime.now(UTC),
-            stripe_customer_id="cus_test_1",
-            stripe_subscription_id="sub_old",
-        )
+    await _paused_on_max(database, student)
 
     await _deliver(
         two_plan_app,
@@ -490,6 +496,75 @@ async def test_an_unpaid_creation_after_its_own_activation_changes_nothing(
     tier, status, _, subscription_id, _ = await _account(database, student)
     assert (tier, status, subscription_id) == (Tier.PLUS, SubscriptionStatus.ACTIVE, "sub_test_1")
     assert await _reasons(database, student) == [TransitionReason.CHECKOUT]
+
+
+@pytest.mark.parametrize("cover", ["a-paused-plan", "a-seat"])
+async def test_a_payment_that_completes_before_its_unpaid_creation_arrives_starts_the_plan(
+    two_plan_app: FastAPI,
+    api: httpx2.AsyncClient,
+    database: Database,
+    student: uuid.UUID,
+    cover: str,
+) -> None:
+    """The account is on something else, so the `active` update named a subscription nothing
+    knew and was ignored. The creation arriving after it applies it: the student has paid,
+    and Stripe says nothing more about the plan until it renews."""
+    if cover == "a-seat":
+        _, keys = await _institution(database, tier=Tier.PLUS)
+        await _on_seat(database, student, keys[0])
+    else:
+        await _paused_on_max(database, student)
+    now = int(time.time())
+    for event_type, status, created in ((UPDATED, "active", now + 5), (CREATED, "incomplete", now)):
+        await _deliver_at(
+            two_plan_app,
+            api,
+            database,
+            event_type,
+            _subscription(student, subscription_id="sub_new", status=status),
+            created,
+        )
+
+    tier, status_now, _, subscription_id, _ = await _account(database, student)
+    assert (tier, status_now, subscription_id) == (
+        Tier.PLUS,
+        SubscriptionStatus.ACTIVE,
+        "sub_new",
+    )
+    assert await _pending(database, student) is None
+
+
+@pytest.mark.parametrize(
+    "order",
+    [
+        [(DELETED, "canceled", 20), (CREATED, "active", 0)],
+        [(CREATED, "incomplete", 0), (DELETED, "canceled", 20), (UPDATED, "active", 5)],
+    ],
+    ids=["before-its-creation", "before-its-activation"],
+)
+async def test_a_subscription_that_ended_before_it_was_on_file_stays_ended(
+    billing_app: FastAPI,
+    api: httpx2.AsyncClient,
+    database: Database,
+    student: uuid.UUID,
+    order: list[tuple[str, str, int]],
+) -> None:
+    """An event can be retried for days — a price this deployment did not configure yet — and
+    be applied after the student has cancelled. The end that was processed meanwhile had no
+    plan to end, and is applied with the plan: a plan nobody pays for is never left active."""
+    now = int(time.time())
+    for event_type, status, after in order:
+        await _deliver_at(
+            billing_app,
+            api,
+            database,
+            event_type,
+            _subscription(student, status=status),
+            now + after,
+        )
+
+    tier, status_now, _, _, _ = await _account(database, student)
+    assert (tier, status_now) == (Tier.PLUS, SubscriptionStatus.PAUSED)
 
 
 async def test_a_second_unpaid_subscription_leaves_the_plan_in_force_alone(

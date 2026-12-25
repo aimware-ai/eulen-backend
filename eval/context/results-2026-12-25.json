@@ -13,7 +13,7 @@
         ],
         "tokens": {
           "tail": 1042,
-          "recall": 1403,
+          "recall": 1408,
           "whole": 14684
         }
       },
@@ -27,7 +27,7 @@
         "missed": [],
         "tokens": {
           "tail": 1042,
-          "recall": 1407,
+          "recall": 1409,
           "whole": 14684
         }
       }
@@ -37,7 +37,7 @@
         "messages": 50,
         "excerpts_shown": 3,
         "evidence_shown": 3,
-        "average_tokens": 45.6
+        "average_tokens": 45.8
       },
       "new_subject": {
         "messages": 65,
@@ -59,8 +59,8 @@
       "evidence_shown": 1
     },
     "latency": {
-      "median_ms": 22.1,
-      "longest_ms": 22.4
+      "median_ms": 32.8,
+      "longest_ms": 35.3
     }
   },
   "ar": {
@@ -77,7 +77,7 @@
         ],
         "tokens": {
           "tail": 1300,
-          "recall": 1874,
+          "recall": 1991,
           "whole": 26239
         }
       },
@@ -85,15 +85,13 @@
         "probes": 12,
         "found": {
           "tail": 1,
-          "recall": 11,
+          "recall": 12,
           "whole": 12
         },
-        "missed": [
-          "cx-ar-07"
-        ],
+        "missed": [],
         "tokens": {
           "tail": 1300,
-          "recall": 1713,
+          "recall": 1831,
           "whole": 26239
         }
       }
@@ -109,7 +107,7 @@
         "messages": 64,
         "excerpts_shown": 3,
         "evidence_shown": 5,
-        "average_tokens": 66.4
+        "average_tokens": 66.3
       }
     },
     "evidence": {
@@ -125,8 +123,8 @@
       "evidence_shown": 25
     },
     "latency": {
-      "median_ms": 38.1,
-      "longest_ms": 39.8
+      "median_ms": 48.1,
+      "longest_ms": 52.0
     }
   }
 }

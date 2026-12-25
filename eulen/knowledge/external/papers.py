@@ -18,12 +18,12 @@ kind of evidence, and neither is a prerequisite for the other:**
 
 - Every `search_papers` hit with a non-empty abstract becomes an abstract-level candidate,
   identified the same way §10.7's stack identifies a paper — DOI first, then whichever
-  other scheme it carries — so a paper Firecrawl and, say, OpenAlex both surface in one turn
-  is one paper, not two (§32.40's retraction exclusion and §10.7's credibility adjustment
-  then apply to it exactly as they would if OpenAlex alone had found it — see
-  `candidate_ranking.py`). A paper with no resolvable external identifier still becomes
-  evidence, keyed on Firecrawl's own paper id; it simply cannot be cross-referenced or
-  retraction-checked, which is the honest limit of what an unidentified record supports.
+  other scheme it carries — so a paper Firecrawl and, say, OpenAlex both name by its DOI in
+  one turn is one paper, not two. §32.40's retraction exclusion and §10.7's credibility
+  adjustment apply to it by whichever identifier it carries (`candidate_ranking.py`). A paper
+  with no resolvable external identifier still becomes evidence, keyed on Firecrawl's own
+  paper id; it simply cannot be cross-referenced or retraction-checked, which is the honest
+  limit of what an unidentified record supports.
 - The top few hits — `MAX_PAPERS_READ`, still bounded because `read_paper` is the expensive
   per-paper call — are additionally read. Where a passage is found, it becomes its *own*
   citable unit, separate from the paper's abstract candidate: an abstract and a body excerpt
@@ -56,9 +56,11 @@ chose not to look, which is not the same fact as the index having nothing.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import time
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import replace
 from typing import Final
 
@@ -78,6 +80,7 @@ from eulen.knowledge.external.language import ENGLISH_SUBTAG, LanguageResolver, 
 from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.pacing import ProviderPacer
 from eulen.knowledge.external.preprint_resolution import PreprintResolver
+from eulen.knowledge.external.providers import ProviderError
 from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import Reranker
@@ -95,6 +98,12 @@ bounds how many papers this rung can return evidence for at all — `candidate_l
 that, and every paper it discovers keeps its abstract-level candidate whether or not it is
 one of these four.
 """
+
+VENDOR_SHARE: Final = 0.75
+"""The share of the rung's budget its calls to Firecrawl may take, the search and the reads
+together.
+
+The rest is for ranking what they found. A paper not read by then is left at its abstract."""
 
 ABSTRACT_DISCLOSURE: Final = "the abstract of an academic paper"
 """§22.4's disclosure for a `search_papers` hit that was not additionally read into a
@@ -129,9 +138,7 @@ class PaperPassageSource:
         self._firecrawl = firecrawl
         self._pacer = pacer
         self._database = database
-        # §0.3: nothing reaches a provider except through the credit service. Firecrawl
-        # bills per request and §18.9 Group F carries the marginal cost, so both of this
-        # rung's calls — the discovery search and each per-paper read — are invoice lines.
+        # For the reranker's charge: Firecrawl's research index bills nothing (`_consult`).
         self._credits = metering
         self._reranker = reranker
         self._resolver = resolver
@@ -154,9 +161,9 @@ class PaperPassageSource:
         """Discover candidate papers, enrich the best few, and rank what survived
         (§10.11).
 
-        Shaped like `AcademicSource.search`, deliberately: discovery gets its own bound,
-        ranking gets whatever is left, and a single backstop at the rung's full deadline
-        catches only a defect in Eulen's own code rather than a slow vendor.
+        Shaped like `AcademicSource.search`, deliberately: the vendor gets its own bound
+        (`VENDOR_SHARE`), ranking gets whatever is left, and a single backstop at the rung's
+        full deadline catches only a defect in Eulen's own code rather than a slow vendor.
         """
         started = time.monotonic()
         try:
@@ -247,6 +254,7 @@ class PaperPassageSource:
         `search_papers` found with something quotable, plus one passage per excerpt
         `read_paper` found inside the top few of them.
         """
+        until = time.monotonic() + request.deadline_seconds * VENDOR_SHARE
         asked = _asked(request)
         question = " ".join(
             part for part in ((request.hint or "").strip() or asked, request.about) if part
@@ -260,7 +268,14 @@ class PaperPassageSource:
                     extra={"retrieval_source": self.kind.value, "provider_vendor": FIRECRAWL},
                 )
                 raise _PacedOutError
-            hits = await self._firecrawl.search_papers(asked, limit=self._candidate_limit)
+            try:
+                hits = await asyncio.wait_for(
+                    self._firecrawl.search_papers(asked, limit=self._candidate_limit),
+                    timeout=until - time.monotonic(),
+                )
+            except TimeoutError as error:
+                # As the type the gate counts, so an index that stops answering is left alone.
+                raise ProviderError(FIRECRAWL, type(error).__name__) from error
         # Nothing to charge: Firecrawl's research index bills no credits for either call
         # (`eval/launch/price_catalog_evidence.json`); the invoice reconciliation is what
         # would notice if it started to (`tools.reconcile_invoice --vendor`).
@@ -282,20 +297,29 @@ class PaperPassageSource:
                 by_paper[hit.paper_id] = candidate
 
         to_read = ranked[:MAX_PAPERS_READ]
-        results = await asyncio.gather(
-            *(self._paced_read(hit.paper_id, question, request) for hit in to_read),
-            return_exceptions=True,
-        )
+        reads: dict[str, PaperRead] = {}
+        slots = asyncio.Semaphore(self._pacer.policy(FIRECRAWL).max_in_flight or MAX_PAPERS_READ)
+
+        async def read_one(paper_id: str) -> None:
+            # In turn for the vendor's slots, which the gate refuses rather than queues for.
+            async with slots:
+                reads[paper_id] = await self._paced_read(paper_id, question, request)
+
+        with suppress(TimeoutError):
+            async with asyncio.timeout(until - time.monotonic()):
+                await asyncio.gather(
+                    *(read_one(hit.paper_id) for hit in to_read), return_exceptions=True
+                )
 
         passage_candidates: list[ExternalCandidate] = []
-        for hit, result in zip(to_read, results, strict=True):
-            if isinstance(result, BaseException):
+        for hit in to_read:
+            read = reads.get(hit.paper_id)
+            if read is None:
                 logger.info(
                     "A paper could not be read; its abstract-level evidence, if any, stands",
                     extra={"retrieval_source": self.kind.value, "paper_id": hit.paper_id},
                 )
                 continue
-            read: PaperRead = result
             signals = signals_by_paper[hit.paper_id]
 
             # `read_paper`'s own record can date a paper `search_papers`' lighter one did
@@ -399,9 +423,9 @@ class PaperPassageSource:
         language = self._resolver.resolve(
             request.language, title=passage.title, abstract=text
         ).language
-        digest = f"{passage.paper_id}#{hash(text) & 0xFFFFFFFF:08x}"
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
         return ExternalCandidate(
-            canonical_id=f"{FIRECRAWL}:{digest}",
+            canonical_id=f"{FIRECRAWL}:{passage.paper_id}#{digest}",
             title=passage.title.strip() or passage.paper_id,
             text=text,
             language=language,
@@ -443,9 +467,9 @@ def _signals(
     """One paper's credibility identity, from whatever `search_papers`/`read_paper` gave.
 
     Firecrawl's own paper id always joins `external_ids`, exactly as every rung-3 provider
-    adds its own identifier alongside a DOI (§10.7) — harmless when a DOI is present, since
-    `CredibilitySignals.key` always prefers it, and the only identity a paper with no
-    external scheme at all can be looked up, stored or retraction-checked under.
+    adds its own identifier alongside a DOI (§10.7) — harmless beside a public identifier,
+    since `CredibilitySignals.key` always prefers one, and the only identity a paper with no
+    external scheme at all can be looked up or stored under.
     """
     merged = dict(external_ids)
     merged.setdefault(FIRECRAWL, paper_id)
@@ -456,10 +480,10 @@ def _locator(signals: CredibilitySignals) -> str:
     """A resolvable URL built from whichever identifier this paper carries.
 
     **Firecrawl's research index returns no URL for a paper at all** (§33.1 item 6) — every
-    other field a student could click through to the source from is absent. A DOI, a PMID,
-    a PMCID or an arXiv id each resolve through their registry's own stable address; a
-    paper identified only by Firecrawl's internal id has nothing this function can resolve,
-    and returns the empty string rather than a guess.
+    other field a student could click through to the source from is absent. A DOI, a PMID
+    and a PMCID each resolve through their registry's own stable address, and an arXiv id is
+    a DOI (`CredibilitySignals`); a paper identified only by Firecrawl's internal id has
+    nothing this function can resolve, and returns the empty string rather than a guess.
     """
     if signals.doi:
         return f"https://doi.org/{signals.doi}"
@@ -468,10 +492,7 @@ def _locator(signals: CredibilitySignals) -> str:
         return f"https://pubmed.ncbi.nlm.nih.gov/{pmid}/"
     pmcid = signals.external_ids.get("pmcid")
     if pmcid:
-        return f"https://www.ncbi.nlm.nih.gov/pmc/articles/{pmcid}/"
-    arxiv = signals.external_ids.get("arxiv")
-    if arxiv:
-        return f"https://arxiv.org/abs/{arxiv}"
+        return f"https://www.ncbi.nlm.nih.gov/pmc/articles/PMC{pmcid}/"
     return ""
 
 
@@ -485,10 +506,10 @@ def _abstract_candidate(
     than materialised as an empty document later.
 
     `canonical_id` is `signals.key` — never a second, independent identity — so a paper
-    Firecrawl surfaces under the same DOI (or other identifier) another rung already
-    surfaced is the same document, not two. The one case `signals.key` cannot resolve is a
-    paper with no doi and no external scheme at all, which cannot happen here: `_signals`
-    always adds Firecrawl's own paper id, so a key always exists.
+    Firecrawl names by the DOI another rung already surfaced it under is the same document,
+    not two. The one case `signals.key` cannot resolve is a paper with no doi and no external
+    scheme at all, which cannot happen here: `_signals` always adds Firecrawl's own paper id,
+    so a key always exists.
 
     `hit.score` is carried as the candidate's relevance score. It is the vendor's own ranking
     for this hit, and before the shared ranking stage it is the only relevance signal this

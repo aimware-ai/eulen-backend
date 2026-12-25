@@ -32,6 +32,7 @@ import logging
 import re
 import unicodedata
 import uuid
+from collections.abc import Iterable
 from typing import Final, TypeVar
 
 from sqlalchemy import or_, select, text
@@ -98,6 +99,47 @@ def normalise(value: str) -> str:
     text = text.translate(_ARABIC_FOLDING)
     text = _NON_ALPHANUMERIC.sub(" ", text)
     return _WHITESPACE.sub(" ", text).strip().casefold()
+
+
+JOINED: Final = r"(?:[وف]?(?:لل|[بكلع]?ه?ال|[بكل])?)"
+"""What Arabic writes onto the front of a word, as a pattern over `normalise`d text: "and", then
+"at", "like" or "to", then "the" (وللامتحان is "and for the exam"). Everyday Jordanian joins "on
+the" and "this" as well (عالجامعة, هالفصل)."""
+
+
+def names_in(text: str, names: Iterable[str]) -> set[str]:
+    """Those of `names` that `text` holds as whole words, all of them `normalise`d.
+
+    **Each word is read once, and the longest name first.** "Jordan University" is not named by
+    "Jordan University of Science and Technology".
+
+    **A name counts behind the letters joined to it** (`JOINED`): "بجامعة اليرموك" is "at Yarmouk
+    University". A single Arabic word with a letter in front is as likely another word, so it counts
+    there only where its own article does: "بالطب" is medicine, but "بتاريخ" dates an exam rather
+    than naming history, and "كفن" is a shroud.
+    """
+    # Few of the names are in the text at all, and only those need their pattern built.
+    held = sorted(
+        (name for name in names if name.removeprefix("ال") in text), key=len, reverse=True
+    )
+    if not held:
+        return set()
+    each = "|".join(f"({_written(name)})" for name in held)
+    return {
+        name
+        for found in re.finditer(rf"(?<!\S)(?:{each})(?!\S)", text)
+        for name, part in zip(held, found.groups(), strict=True)
+        if part is not None
+    }
+
+
+def _written(name: str) -> str:
+    bare = name.removeprefix("ال")
+    if " " in name or name.isascii():
+        return JOINED + bare
+    if name == bare:
+        return name
+    return rf"[وف]?(?:[بكع]?ه?ال|لل|ل(?=ل)){bare}"
 
 
 class ReferenceNameTooLongError(ValueError):
@@ -201,24 +243,31 @@ class ReferenceResolver:
 
 _REFERENCES: Final = text(
     """
-    SELECT quote_ident(namespace.nspname) || '.' || quote_ident(source.relname),
+    SELECT target.relname,
+           quote_ident(namespace.nspname) || '.' || quote_ident(source.relname),
            quote_ident(attribute.attname)
       FROM pg_constraint AS reference
+      JOIN pg_class AS target ON target.oid = reference.confrelid
       JOIN pg_class AS source ON source.oid = reference.conrelid
       JOIN pg_namespace AS namespace ON namespace.oid = source.relnamespace
       JOIN pg_attribute AS attribute
         ON attribute.attrelid = reference.conrelid AND attribute.attnum = reference.conkey[1]
      WHERE reference.contype = 'f'
-       AND reference.confrelid = to_regclass(:target)
+       AND reference.confrelid IN (to_regclass('universities'), to_regclass('majors'))
        AND cardinality(reference.conkey) = 1
-     ORDER BY 1, 2
+     ORDER BY source.relname <> 'users', 2, 3
     """
 )
-"""Every column that names a row of `:target`, as the database itself declares them.
+"""Every column that names a university or a major, as the database itself declares them: the table
+it names, its own table, and its name.
 
 Read from the catalogue rather than listed here: the tables belong to packages above this one
 (`user_memories`, `corpus_documents`), and a table added later is moved without anyone
-remembering to add it."""
+remembering to add it.
+
+`users` first, because whoever writes what belongs to an account locks the account before it
+(`ledger.lock_account`). In the other order a fold holding a student's fact and a request holding
+their account would each wait for the other."""
 
 _FOLDED: Final = """
     SELECT uncurated.id AS held, (array_agg(canonical.id))[1] AS canonical
@@ -246,21 +295,18 @@ async def fold(session: AsyncSession) -> int:
     it a moment earlier still satisfies its foreign key, and the next run moves that one too.
     """
     moved = 0
-    for entity in (University, Major):
-        table = entity.__tablename__
-        folded = _FOLDED.format(table=table)
-        references = await session.execute(_REFERENCES, {"target": table})
-        for source, column in references.all():
-            # `source` and `column` are quoted identifiers from the database's own catalogue, and
-            # `table` is a constant of this module: no value here comes from a caller.
-            result = await session.execute(
-                text(
-                    f"UPDATE {source} AS source SET {column} = folded.canonical "
-                    f"FROM ({folded}) AS folded WHERE source.{column} = folded.held "
-                    "RETURNING 1"
-                )
+    references = await session.execute(_REFERENCES)
+    for table, source, column in references.all():
+        # `source` and `column` are quoted identifiers from the database's own catalogue, and
+        # `table` is one of the two `_REFERENCES` names: no value here comes from a caller.
+        result = await session.execute(
+            text(
+                f"UPDATE {source} AS source SET {column} = folded.canonical "
+                f"FROM ({_FOLDED.format(table=table)}) AS folded "
+                f"WHERE source.{column} = folded.held RETURNING 1"
             )
-            moved += len(result.all())
+        )
+        moved += len(result.all())
     if moved:
         logger.info("References moved onto curated entities", extra={"moved": moved})
     return moved

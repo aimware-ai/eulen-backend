@@ -16,13 +16,13 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Final
 
-from sqlalchemy import and_, exists, select
+from sqlalchemy import select
 
 from eulen.accounts.ledger import ModelCall
 from eulen.data.engine import Database
 from eulen.knowledge import corpus
 from eulen.knowledge.corpus import EmbedManyFn
-from eulen.knowledge.models import CorpusChunk, CorpusChunkEmbedding
+from eulen.knowledge.models import CorpusChunk
 
 PAGE: Final = 256
 """Rows embedded per request — the bound `knowledge.corpus.EMBEDDING_BATCH` measured."""
@@ -38,33 +38,40 @@ async def reembed_corpus(
     The old model's rows stay where they are, keyed beside the new ones (§32.14): retrieval
     reads only the configured model's, so they are inert, and they are what makes switching back
     free rather than another run.
+
+    The provider is called with no transaction open, so a document may be erased or read again
+    meanwhile, or a student's new passage get its vector from the save itself
+    (`workspace.indexing`): such a chunk is passed over rather than failing the pass. One being
+    erased or given its vector at that moment is not waited for, so the two never hold chunks
+    the other needs.
     """
     done = 0
     while True:
         async with database.session() as session:
             found = await session.execute(
-                select(CorpusChunk)
-                .where(
-                    CorpusChunk.superseded_at.is_(None),
-                    ~exists().where(
-                        and_(
-                            CorpusChunkEmbedding.chunk_id == CorpusChunk.id,
-                            CorpusChunkEmbedding.model == model,
-                        )
-                    ),
-                )
+                select(CorpusChunk.id, CorpusChunk.text)
+                .where(corpus.unembedded(model))
                 .order_by(CorpusChunk.id)
                 .limit(PAGE)
             )
-            batch = list(found.scalars().all())
-            if not batch:
-                return done, False
-            embedded = await embed(tuple(chunk.text for chunk in batch))
-            await record(embedded.calls)
-            if embedded.vectors is None:
-                return done, True
-            for chunk, vector in zip(batch, embedded.vectors, strict=True):
-                await corpus.add_embedding(session, chunk, model=model, embedding=vector)
+            batch = found.tuples().all()
+        if not batch:
+            return done, False
+        embedded = await embed(tuple(text for _, text in batch))
+        await record(embedded.calls)
+        if embedded.vectors is None:
+            return done, True
+        vectors = {
+            chunk_id: vector for (chunk_id, _), vector in zip(batch, embedded.vectors, strict=True)
+        }
+        async with database.session() as session:
+            current = await session.scalars(
+                select(CorpusChunk)
+                .where(CorpusChunk.id.in_(vectors), corpus.unembedded(model))
+                .with_for_update(key_share=True, skip_locked=True)
+            )
+            for chunk in current.all():
+                await corpus.add_embedding(session, chunk, model=model, embedding=vectors[chunk.id])
                 done += 1
         if len(batch) < PAGE:
             return done, False

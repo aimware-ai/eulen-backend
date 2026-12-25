@@ -272,7 +272,7 @@ def test_the_rendering_fusion_keeps_decides_the_language_check() -> None:
 
 
 def test_on_equal_length_the_earlier_provider_decides() -> None:
-    """`fusion._merge` keeps the left record on a tie, and the left is the provider fused first."""
+    """`fusion.merge` keeps the left record on a tie, and the left is the provider fused first."""
     cells = {
         "openalex": cell("openalex", [work("w", 0, chars=500, verified=False)]),
         "crossref": cell("crossref", [work("w", 0, chars=500, verified=True)]),

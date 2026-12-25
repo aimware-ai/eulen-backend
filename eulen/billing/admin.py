@@ -62,7 +62,7 @@ from decimal import Decimal
 from typing import Annotated, Final, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -115,14 +115,14 @@ def _discount_limit(request: Request, tier: Tier) -> Decimal:
     return limit
 
 
-Operator = Annotated[str, Field(min_length=1, max_length=200)]
+Operator = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 """Who is acting, as the operator's tooling names them. Recorded on the institution's
 history (`institution_events.actor`); the signature is what attests it."""
 
 MAX_SEATS: Final = 10_000
 """The largest pool one institution may hold: a bound on a typo, and on one request's work."""
 
-Evidence = Annotated[str, Field(min_length=1, max_length=2000)]
+Evidence = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
 """What the operator relied on — the contract, invoice, transfer reference or receipt, and
 why. Required on every change: it is the part of the record an audit most needs."""
 
@@ -132,7 +132,7 @@ class ProvisionRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    name: str = Field(min_length=1, max_length=200)
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
     tier: Tier
     """Plus, Pro or Max — one tier per institution, not a mix. Idle is refused."""
 
@@ -153,6 +153,10 @@ class ProvisionRequest(BaseModel):
 
     operator: Operator
     evidence: Evidence
+
+    institution_id: uuid.UUID | None = None
+    """The institution's id, chosen by the operator so that a lost answer can be recovered from:
+    a repeat under it is refused, and the institution is read by it. Absent, one is made."""
 
     admin_user_id: uuid.UUID | None = None
     """The one designated admin account (§19.6), if it already exists."""
@@ -453,9 +457,15 @@ async def provision_institution(
                 at=datetime.now(UTC),
                 discount=None if body.discount is None else _decimal(body.discount),
                 discount_limit=limit,
+                institution_id=body.institution_id,
                 admin_user_id=body.admin_user_id,
                 stripe_customer_id=body.stripe_customer_id,
             )
+        except AccountNotFoundError as error:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="No live account has that admin id. Nothing was provisioned.",
+            ) from error
         except ValueError as error:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)
@@ -481,9 +491,8 @@ async def quote(request: Request, seats: int, tier: Tier) -> QuoteResponse:
     """§19.6's volume-discount schedule, as a lookup.
 
     Exists so sales tooling quotes the same schedule provisioning applies, rather than
-    keeping its own copy in a spreadsheet that drifts. The schedule is **positioning, not
-    cost** (§19.6) — recorded there so it is never later defended as cost-constrained
-    when the simulation shows it is not.
+    keeping its own copy in a spreadsheet that drifts, and is told where the plan's cost
+    ceiling holds a band down (§32.107).
     """
     if seats < 0:
         raise HTTPException(

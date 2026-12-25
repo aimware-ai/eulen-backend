@@ -224,7 +224,9 @@ class HostThrottle:
         `Retry-After` wins where the host supplied a usable one — §21.4 treats it as an
         operational instruction rather than a hint — bounded by `MAX_COOLDOWN` so a header
         naming three days cannot silently remove a source from the hierarchy. Where the host
-        said only "too many", the configured penalty applies.
+        said only "too many", the configured penalty applies, and never shortens a wait the
+        host has already asked for: one descent can meet its `429` at two rungs, and the hosted
+        one reports it without the header.
 
         Returns the applied duration rather than `None`, so a caller logging the decision
         reports what actually happened rather than what was requested.
@@ -234,8 +236,12 @@ class HostThrottle:
         applied = min(requested if requested is not None else self._penalty, MAX_COOLDOWN)
         if not host or not self._connection.is_configured:
             return applied
-        until = datetime.now(UTC) + applied
+        now = datetime.now(UTC)
+        until = now + applied
         try:
+            standing = await self._cache.get(SEGMENT, COOLDOWN_SEGMENT, host)
+            if standing is not None and (asked := datetime.fromisoformat(standing)) > until:
+                return asked - now
             await self._cache.set(
                 SEGMENT,
                 COOLDOWN_SEGMENT,
@@ -262,9 +268,7 @@ class HostThrottle:
 def identifying_headers(user_agent: str) -> dict[str, str]:
     """The headers every outbound fetch carries (§21.4's honest identification).
 
-    `From` alongside `User-Agent` where the agent string carries a contact URL, because the
-    two are read by different things: a webmaster reads the agent string in a log, and some
-    automated abuse-reporting tooling reads `From`. Giving both costs nothing and is the
+    The agent string carries a contact URL, because a webmaster reads it in a log: the
     difference between an operator who can reach Eulen and one who can only block it.
     """
     agent = user_agent.strip() or DEFAULT_USER_AGENT

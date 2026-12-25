@@ -245,8 +245,9 @@ class AccountBillingResponse(BaseModel):
     had — or null on a plan that was never billed."""
 
     current_period_end: datetime | None
-    """When the paid period ends, as Stripe reports it; on a seat, the seat's paid-through date.
-    Null where nothing is paid for, or before Stripe has reported a period."""
+    """When the paid period ends, as Stripe reports it; on a seat, the seat's paid-through date;
+    on a paused plan, when its last period ended. Null on a plan that was never paid for, or
+    before Stripe has reported a period."""
 
     ends_at_period_end: bool
     """Whether a card plan is set to end at `current_period_end` instead of renewing — a
@@ -582,9 +583,8 @@ async def read_plans(request: Request, response: Response) -> PlansResponse:
     **Cached by the browser for as long as the server reuses the answer** (`Cache-Control`), so a
     cached copy is never older than what the server itself would answer.
 
-    A broker that cannot run answers `billing_unavailable` (`503`): the limiter and the price
-    cache both live there, and a surface that stopped limiting when its control was down would
-    be a surface with no limit.
+    A broker that cannot run answers `billing_unavailable` (`503`): the limiter lives there, and
+    a surface that stopped limiting when its control was down would be a surface with no limit.
     """
     runtime = runtime_of(request)
     try:
@@ -606,7 +606,7 @@ async def _count_address(request: Request, runtime: AccountsRuntime) -> None:
     spend every visitor's allowance; that is a deployment defect, so it is logged at error.
     """
     address = attributable_address(
-        dict(request.headers),
+        request.headers,
         request.client.host if request.client is not None else None,
         trusted_networks=runtime.settings.trusted_proxy_networks,
     )

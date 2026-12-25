@@ -44,7 +44,7 @@ from __future__ import annotations
 import logging
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, ROUND_UP, Decimal
 from typing import Any, Final
 
@@ -63,7 +63,7 @@ from eulen.accounts.institutions import (
     record_signal,
 )
 from eulen.accounts.ledger import lock_account
-from eulen.accounts.metering import CREDIT_SCALE
+from eulen.accounts.metering import CREDIT_SCALE, BalanceMovement
 from eulen.accounts.models import User
 from eulen.accounts.movements import Movements
 from eulen.accounts.subscriptions import (
@@ -87,6 +87,7 @@ from eulen.billing.models import (
     StripeEvent,
 )
 from eulen.billing.stripe_gateway import StripeGateway
+from eulen.data.locks import lock_content_address
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +107,15 @@ DISPUTE_RETURNED: Final[frozenset[str]] = frozenset({"won", "warning_closed"})
 that closed without becoming a chargeback. The disputed credits are returned."""
 
 DISPUTE_LOST: Final = "lost"
+
+ABOUT_A_SUBSCRIPTION: Final = (SUBSCRIPTION_UPDATED, SUBSCRIPTION_DELETED)
+ABOUT_A_PAYMENT: Final = (CHARGE_REFUNDED, DISPUTE_CREATED, DISPUTE_CLOSED)
+"""What can be processed before its subscription, or its purchase, is on file
+(`EventProcessor._apply_again`)."""
+
+CLOCK_MARGIN: Final = timedelta(hours=1)
+"""How far Stripe's clock and a worker's may disagree when the events processed since an
+instant of Stripe's are looked for (`EventProcessor._apply_again`)."""
 
 HANDLED_EVENT_TYPES: Final[frozenset[str]] = frozenset(
     {
@@ -418,6 +428,16 @@ def _plan_from_subscription(
     )
 
 
+async def _lock_payment(session: AsyncSession, payment_intent_id: str) -> None:
+    """Apply one payment's grant, refunds and disputes one at a time.
+
+    A refund or a dispute names a payment and no account, and the purchase it looks for may
+    be being recorded at that moment, so there is no row to lock yet. Taken before either
+    side reads: the refund then finds the purchase, or the grant finds the refund.
+    """
+    await lock_content_address(session, "stripe_payment", payment_intent_id)
+
+
 async def _grant_overage(
     session: AsyncSession,
     movements: Movements,
@@ -490,23 +510,6 @@ async def _grant_overage(
         extra={"user_id": str(user_id), "credits_granted": str(granted)},
     )
     return True
-
-
-@dataclass(frozen=True, slots=True)
-class InvoiceSubject:
-    """The account an invoice may act on, and the period it reports.
-
-    Produced by `EventProcessor._invoice_subject` once the identity, status and ordering
-    seams have all agreed the invoice is current. Frozen because it is a decision rather
-    than a working set: the two invoice handlers differ only in the status they move to,
-    and an outcome that recomputed its own subject could disagree with the one the decision
-    was made against.
-    """
-
-    user_id: uuid.UUID
-    subscription: Subscription
-    period_end: datetime | None
-    """The paid period's end as the invoice reports it, or `None` when it reports none."""
 
 
 def subscription_event_account(event: StripeEvent) -> uuid.UUID | None:
@@ -589,6 +592,37 @@ class EventProcessor:
             await self._invoice_paid(session, payload, at)
         elif event.event_type == INVOICE_PAYMENT_FAILED:
             await self._invoice_failed(session, payload, at)
+
+    async def _apply_again(
+        self,
+        session: AsyncSession,
+        event_types: tuple[str, ...],
+        field: str,
+        value: str,
+        *,
+        since: datetime,
+    ) -> None:
+        """Apply the events already processed about something only now on file, oldest first.
+
+        Stripe delivers in no particular order, so an event can be processed before the one
+        that puts its subject on file, and find nothing to act on. Whatever puts it on file
+        applies those events again here. One not processed yet is left to its own turn, which
+        will find its subject, so an event that cannot be applied holds up no other.
+
+        Both sides hold the account's lock or the payment's until they commit, so an event
+        that found nothing is marked processed by the time this looks.
+        """
+        processed = await session.execute(
+            select(StripeEvent)
+            .where(StripeEvent.event_type.in_(event_types))
+            .where(StripeEvent.processed_at >= since - CLOCK_MARGIN)
+            .where(StripeEvent.payload["data"]["object"][field].astext == value)
+        )
+        for event in sorted(
+            processed.scalars(),
+            key=lambda event: _instant(event.payload.get("created")) or event.created_at,
+        ):
+            await self.apply(session, event)
 
     async def _institution_event(
         self, session: AsyncSession, institution: Institution, event: StripeEvent, at: datetime
@@ -736,7 +770,8 @@ class EventProcessor:
         granted = self._rate.credits_for(paid * settled.net_ratio)
         if granted <= 0:
             raise UnpriceableOverageError("A paid overage checkout settled to nothing.")
-        await _grant_overage(
+        await _lock_payment(session, payment_intent_id)
+        recorded = await _grant_overage(
             session,
             self._movements,
             user_id=user_id,
@@ -745,6 +780,10 @@ class EventProcessor:
             payment_intent_id=payment_intent_id,
             at=at,
         )
+        if recorded:
+            await self._apply_again(
+                session, ABOUT_A_PAYMENT, "payment_intent", payment_intent_id, since=at
+            )
 
     async def _purchase(
         self, session: AsyncSession, payment_intent_id: object
@@ -753,6 +792,7 @@ class EventProcessor:
         charge — a subscription's, which moves no credits."""
         if not isinstance(payment_intent_id, str):
             return None
+        await _lock_payment(session, payment_intent_id)
         return (
             (
                 await session.execute(
@@ -773,7 +813,8 @@ class EventProcessor:
         Cumulative: Stripe reports the total refunded so far, so the share is recomputed
         from it and only the difference is taken — a second partial refund, or this event
         delivered again, moves nothing twice. Rounded up, in Eulen's favour, and never past
-        what the purchase granted less what a dispute already holds.
+        what the purchase granted: credits a dispute already holds become the refund's, and
+        that dispute's close does not return them.
 
         The clawback is named for the cumulative level it brings the refund to, not for
         this delivery: `refund:{payment_intent}:{total}`. A partial refund to 30 credits and
@@ -789,15 +830,19 @@ class EventProcessor:
         if not isinstance(amount, int) or amount <= 0 or not isinstance(refunded, int):
             logger.warning("A refund carried no amounts; nothing taken back")
             return
-        share = _share(purchase.credits_granted, refunded, amount)
-        target = min(share, purchase.credits_granted - purchase.credits_disputed)
-        taken = target - purchase.credits_refunded
+        already = purchase.credits_refunded + purchase.credits_disputed
+        purchase.credits_refunded = max(
+            purchase.credits_refunded, _share(purchase.credits_granted, refunded, amount)
+        )
+        purchase.credits_disputed = min(
+            purchase.credits_disputed, purchase.credits_granted - purchase.credits_refunded
+        )
+        taken = purchase.credits_refunded + purchase.credits_disputed - already
         if taken <= 0:
             return
-        purchase.credits_refunded = target
         await self._movements.queue(
             session,
-            op_id=f"refund:{purchase.stripe_payment_intent_id}:{target:.6f}",
+            op_id=f"refund:{purchase.stripe_payment_intent_id}:{purchase.credits_refunded:.6f}",
             user_id=purchase.user_id,
             pool=None,
             amount=-taken,
@@ -815,42 +860,47 @@ class EventProcessor:
     ) -> None:
         """Hold back the disputed share of an overage purchase's credits (§18.7).
 
-        Named for the cumulative level the hold reaches, like a refund:
-        `dispute_hold:{payment_intent}:{held}`. A dispute's amount is fixed, so this is one
-        effect per dispute and a redelivery derives its own name again.
+        Named for the dispute, `dispute_hold:{dispute}`: a payment can be disputed more than
+        once, and each dispute holds its own share, once however often it is delivered.
         """
         dispute = _object(payload)
         purchase = await self._purchase(session, dispute.get("payment_intent"))
         if purchase is None:
             return
+        dispute_id = dispute.get("id")
         disputed = dispute.get("amount")
         charge_id = dispute.get("charge")
-        if not isinstance(disputed, int) or not isinstance(charge_id, str):
-            logger.warning("A dispute carried no amount or charge; nothing held back")
+        if (
+            not isinstance(dispute_id, str)
+            or not isinstance(disputed, int)
+            or not isinstance(charge_id, str)
+        ):
+            logger.warning("A dispute carried no id, amount or charge; nothing held back")
             return
         charged = await self._gateway.charge_amount_minor(charge_id)
         if charged is None:
             raise ChargeNotSettledError("The disputed charge could not be read; retried.")
-        share = _share(purchase.credits_granted, disputed, charged)
-        target = min(share, purchase.credits_granted - purchase.credits_refunded)
-        held = target - purchase.credits_disputed
-        if held <= 0:
-            return
-        purchase.credits_disputed = target
-        await self._movements.queue(
+        held = min(
+            _share(purchase.credits_granted, disputed, charged),
+            purchase.credits_granted - purchase.credits_refunded - purchase.credits_disputed,
+        )
+        if held <= 0 or not await self._movements.queue(
             session,
-            op_id=f"dispute_hold:{purchase.stripe_payment_intent_id}:{target:.6f}",
+            op_id=f"dispute_hold:{dispute_id}",
             user_id=purchase.user_id,
             pool=None,
             amount=-held,
             from_overage=True,
             at=at,
             reference=charge_id,
-        )
+        ):
+            return
+        purchase.credits_disputed += held
         logger.info(
             "Overage credits held back for a dispute",
             extra={"user_id": str(purchase.user_id), "credits_held": str(held)},
         )
+        await self._apply_again(session, (DISPUTE_CLOSED,), "id", dispute_id, since=at)
 
     async def _dispute_closed(
         self, session: AsyncSession, payload: dict[str, Any], at: datetime
@@ -858,10 +908,11 @@ class EventProcessor:
         """Return the held-back credits if Eulen kept the money; otherwise keep them, and
         a lost dispute ends the account's overage purchases (§18.7).
 
-        Either outcome is one fact and takes one name, `dispute_close:{payment_intent}`:
-        a dispute closes once, and a redelivery of the close reaches that row rather than
-        moving the balance again. A loss still records a zero movement, because the close
-        was processed and the mirror has to say so.
+        Either outcome is one fact and takes one name, `dispute_close:{dispute}`: a dispute
+        closes once, and a redelivery of the close reaches that row rather than moving the
+        balance again. What is returned is what this dispute took, less what a refund has
+        taken over since. A loss still records a zero movement, because the close was
+        processed and the mirror has to say so.
         """
         dispute = _object(payload)
         purchase = await self._purchase(session, dispute.get("payment_intent"))
@@ -869,19 +920,23 @@ class EventProcessor:
             return
         status = dispute.get("status")
         if status in DISPUTE_RETURNED:
-            returned = purchase.credits_disputed
-            if returned <= 0:
-                return
-            purchase.credits_disputed = Decimal(0)
-            await self._movements.queue(
+            hold = await session.scalar(
+                select(BalanceMovement.amount).where(
+                    BalanceMovement.op_id == f"dispute_hold:{dispute.get('id')}"
+                )
+            )
+            returned = min(-(hold or Decimal(0)), purchase.credits_disputed)
+            if returned <= 0 or not await self._movements.queue(
                 session,
-                op_id=f"dispute_close:{purchase.stripe_payment_intent_id}",
+                op_id=f"dispute_close:{dispute.get('id')}",
                 user_id=purchase.user_id,
                 pool=None,
                 amount=returned,
                 from_overage=True,
                 at=at,
-            )
+            ):
+                return
+            purchase.credits_disputed -= returned
             logger.info(
                 "Overage credits returned after a dispute closed in Eulen's favour",
                 extra={"user_id": str(purchase.user_id), "credits_returned": str(returned)},
@@ -897,7 +952,7 @@ class EventProcessor:
                 balance.purchases_blocked_at = at
             await self._movements.queue(
                 session,
-                op_id=f"dispute_close:{purchase.stripe_payment_intent_id}",
+                op_id=f"dispute_close:{dispute.get('id')}",
                 user_id=purchase.user_id,
                 pool=None,
                 amount=Decimal(0),
@@ -1011,6 +1066,12 @@ class EventProcessor:
                 "A subscription is not paid for yet; the plan is unchanged",
                 extra={"user_id": str(user_id)},
             )
+            if creation:
+                # The event that starts it may have come first, and was ignored as being
+                # about a subscription this account is not on.
+                await self._apply_again(
+                    session, ABOUT_A_SUBSCRIPTION, "id", subscription_id, since=at
+                )
             return
 
         if current.status is SubscriptionStatus.INSTITUTIONAL and not starts:
@@ -1103,6 +1164,9 @@ class EventProcessor:
             applied.pending_stripe_subscription_id = None
         await session.flush()
         await self._reopen_departure(session, payload, user_id, subscription_id, status)
+        if subscription_id is not None and subscription_id != on_file:
+            # It may already have changed, or ended, while it was not on file.
+            await self._apply_again(session, ABOUT_A_SUBSCRIPTION, "id", subscription_id, since=at)
 
     async def _reopen_departure(
         self,
@@ -1252,8 +1316,8 @@ class EventProcessor:
 
     async def _invoice_subject(
         self, session: AsyncSession, payload: dict[str, Any]
-    ) -> InvoiceSubject | None:
-        """The account an invoice is about, if this invoice may act on its plan.
+    ) -> Subscription | None:
+        """The plan an invoice is about, locked, if this invoice may act on it.
 
         Three seams, and each one is a way a late or misplaced invoice could otherwise move
         a plan that is no longer its business (§19.2, §19.5):
@@ -1266,11 +1330,11 @@ class EventProcessor:
            Idle is free.
         2. **Identity.** The invoice names a subscription, and an invoice for one the
            account is not on changes nothing.
-        3. **Order.** Stripe delivers at least once and says nothing about order, so the
-           invoice for one period can arrive after the next period's. A transition is
-           recorded against the period it reports, and acting on an older one after a newer
-           has landed would walk the account's payment state backwards — `past_due` after
-           the retry that cleared it, or `active` on a period that has already lapsed.
+        3. **Order.** An invoice's `period_end` is when its items closed — on a renewal, the
+           moment the new period began, so it is never recorded as the plan's own. A plan
+           on file that runs past it has already heard from the subscription itself, and an
+           invoice arriving after that would walk its payment state backwards: `past_due`
+           after the retry that cleared it.
 
         Returns `None` when the invoice may not act, and every caller then does nothing.
         """
@@ -1311,11 +1375,11 @@ class EventProcessor:
         stored_end = subscription.current_period_end
         if period_end is not None and stored_end is not None and period_end < stored_end:
             logger.info(
-                "An invoice for an earlier billing period arrived after a later one; ignoring",
+                "An invoice closed before the period on file ends; ignoring",
                 extra={"user_id": str(user_id)},
             )
             return None
-        return InvoiceSubject(user_id=user_id, subscription=subscription, period_end=period_end)
+        return subscription
 
     async def _invoice_paid(
         self, session: AsyncSession, payload: dict[str, Any], at: datetime
@@ -1326,18 +1390,16 @@ class EventProcessor:
         transitioned back to active, and an audit trail that showed the failure but not
         the recovery would misrepresent the account.
         """
-        subject = await self._invoice_subject(session, payload)
-        if subject is None:
+        current = await self._invoice_subject(session, payload)
+        if current is None:
             return
-        current = subject.subscription
         await transition(
             session,
-            subject.user_id,
+            current.user_id,
             tier=current.tier,
             status=SubscriptionStatus.ACTIVE,
             reason=TransitionReason.RENEWAL,
             at=at,
-            current_period_end=subject.period_end,
         )
 
     async def _invoice_failed(
@@ -1350,13 +1412,12 @@ class EventProcessor:
         deletion. Pausing here would cut a student off during the retry window their
         card may well clear in.
         """
-        subject = await self._invoice_subject(session, payload)
-        if subject is None:
+        current = await self._invoice_subject(session, payload)
+        if current is None:
             return
-        current = subject.subscription
         await transition(
             session,
-            subject.user_id,
+            current.user_id,
             tier=current.tier,
             status=SubscriptionStatus.PAST_DUE,
             reason=TransitionReason.PAYMENT_FAILED,

@@ -1,7 +1,7 @@
 {"universities":[{
  "name_en":"Zarqa University",
  "name_ar":"جامعة الزرقاء الخاصة",
- "aliases":["ZU"],
+ "aliases":["ZU","Zarqa Private University","جامعة الزرقاء","جامعة الزرقا"],
  "country":"JO",
  "grading":{"scale":"percentage","out_of":100,"pass_mark":50,"minimum_average":60,"source_url":"https://www.zu.edu.jo/ar/SubForm/files/2022/Instuctionbac.pdf"},
  "logo":"zu",

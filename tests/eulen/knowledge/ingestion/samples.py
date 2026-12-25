@@ -43,9 +43,9 @@ def wav(seconds: float = 1.0) -> bytes:
     return buffer.getvalue()
 
 
-def mp3(frames: int = 40) -> bytes:
+def mp3(frames: int = 40, *, header: bytes = b"\xff\xfb\x90", size: int = 417) -> bytes:
     """MPEG-1 Layer III, 128 kbit/s, 44.1 kHz, no CRC: a 417-byte frame is 26 ms."""
-    return b"".join(bytes([0xFF, 0xFB, 0x90, 0x00]) + bytes(413) for _ in range(frames))
+    return (header + bytes(size - len(header))) * frames
 
 
 def flac(seconds: int = 2) -> bytes:
@@ -100,18 +100,22 @@ def _atom(kind: bytes, body: bytes) -> bytes:
     return struct.pack(">I", 8 + len(body)) + kind + body
 
 
-def m4a(seconds: int = 2) -> bytes:
+def m4a(
+    seconds: int = 2, *, brand: bytes = b"M4A ", tracks: tuple[bytes, ...] = (b"soun",)
+) -> bytes:
     """An MP4 audio file: `ftyp`, a `moov` whose movie and media headers state the duration, and
     a `mdat`."""
     timescale = 8000
     duration = struct.pack(">II", timescale, timescale * seconds)
     movie = _atom(b"mvhd", bytes(12) + duration + bytes(80))
     media = _atom(b"mdhd", bytes(12) + duration + bytes(4))
-    handler = _atom(b"hdlr", bytes(8) + b"soun" + bytes(13))
-    track = _atom(b"trak", _atom(b"mdia", media + handler))
+    declared = b"".join(
+        _atom(b"trak", _atom(b"mdia", media + _atom(b"hdlr", bytes(8) + kind + bytes(13))))
+        for kind in tracks
+    )
     return (
-        _atom(b"ftyp", b"M4A " + bytes(4) + b"M4A mp42isom")
-        + _atom(b"moov", movie + track)
+        _atom(b"ftyp", brand + bytes(4) + brand + b"mp42isom")
+        + _atom(b"moov", movie + declared)
         + _atom(b"mdat", bytes(64))
     )
 

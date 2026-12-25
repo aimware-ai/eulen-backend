@@ -211,10 +211,11 @@ class ResumableEngine(Protocol):
     """An OCR engine that bills per page, reads pages as a stream, and can be told what it has
     already done.
 
-    Declared by the one adopted engine and by no other: the engines that run on hardware Eulen
-    already pays for cost nothing to re-read, and a checkpoint for them would be a write per
-    page in exchange for no saving. Nor do they read pages concurrently, so they have no pool
-    for a stream to keep full.
+    Declared by the adopted engine alone. The engines that run on hardware Eulen already pays for
+    cost nothing to re-read, so a checkpoint for them would be a write per page in exchange for no
+    saving, and they read one page after another, so they have no pool for a stream to keep full.
+    `deepseek_ocr.py` bills per page as well and is a candidate: a scan it fails on is read again
+    from its first page.
     """
 
     @property

@@ -18,12 +18,14 @@ from typing import cast
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import User
 from eulen.chat.attachments import Attachment, IngestStatus
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage, StoragePrefix, content_addressed_key
 from eulen.knowledge import corpus
+from eulen.knowledge.ingestion.upload import staged_key
 from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind
 from eulen.workspace import erase, library
 from eulen.workspace.models import LibraryIngestStatus, LibraryItem, LibraryItemKind
@@ -123,7 +125,10 @@ async def test_an_item_is_erased_with_its_data_and_the_object_it_alone_named(
 
     assert result.erased == (item_id,)
     assert result.complete
-    assert storage.deleted == [content_addressed_key(StoragePrefix.ATTACHMENT, digest)]
+    assert storage.deleted == [
+        staged_key(item_id),
+        content_addressed_key(StoragePrefix.ATTACHMENT, digest),
+    ]
     async with database.session() as session:
         assert await session.get(LibraryItem, item_id) is None
         assert await session.get(CorpusDocument, item_id) is None
@@ -170,7 +175,13 @@ async def test_a_digest_erases_every_accounts_copy_and_the_shared_object_once(
     )
 
     assert set(result.erased) == {first, second}
-    assert storage.deleted == [content_addressed_key(StoragePrefix.ATTACHMENT, digest)]
+    assert sorted(storage.deleted) == sorted(
+        [
+            staged_key(first),
+            staged_key(second),
+            content_addressed_key(StoragePrefix.ATTACHMENT, digest),
+        ]
+    )
     assert result.objects_kept == ()
     assert await _exists(database, unrelated)
 
@@ -202,8 +213,52 @@ async def test_content_a_chat_still_carries_is_kept_and_reported(database: Datab
     )
 
     assert result.erased == (item_id,)
-    assert storage.deleted == []
+    assert storage.deleted == [staged_key(item_id)]
     assert result.objects_kept == (key,)
+
+
+async def test_a_document_its_owner_also_bookmarked_is_erased_with_the_bookmark(
+    database: Database,
+) -> None:
+    owner = await _student(database)
+    item_id = await _upload(database, owner, _digest("bookmarked"))
+    async with database.session() as session:
+        bookmark = (await library.create_bookmark(session, owner, document_id=item_id)).item.id
+
+    result = await erase.erase(
+        database, _bucket(RecordingStorage()), operator=OPERATOR, reason=REASON, item_ids=(item_id,)
+    )
+
+    assert result.erased == (item_id,)
+    assert not await _exists(database, item_id)
+    assert not await _exists(database, bookmark)
+
+
+async def test_a_run_that_stops_has_deleted_the_bytes_of_every_item_it_erased(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Once an item's rows are gone nothing names its file, so no later run could find it."""
+    owner = await _student(database)
+    digests = {await _upload(database, owner, digest): digest for digest in map(_digest, "ab")}
+    first, second = sorted(digests)
+    erase_item = library.erase_item
+
+    async def failing(session: AsyncSession, owner_id: uuid.UUID, item_id: uuid.UUID) -> object:
+        if item_id == second:
+            raise RuntimeError("the database went away")
+        return await erase_item(session, owner_id, item_id)
+
+    monkeypatch.setattr(library, "erase_item", failing)
+    storage = RecordingStorage()
+
+    with pytest.raises(RuntimeError):
+        await erase.erase(
+            database, _bucket(storage), operator=OPERATOR, reason=REASON, item_ids=(first, second)
+        )
+
+    assert not await _exists(database, first)
+    assert content_addressed_key(StoragePrefix.ATTACHMENT, digests[first]) in storage.deleted
+    assert await _exists(database, second)
 
 
 async def test_an_unknown_id_is_reported_and_the_rest_still_run(database: Database) -> None:
@@ -240,7 +295,7 @@ async def test_an_object_the_store_refuses_is_reported_not_claimed(database: Dat
 
     # The rows are gone either way; the bytes are what the operator still has to remove.
     assert result.erased == (item_id,)
-    assert result.objects_deleted == ()
+    assert result.objects_deleted == (staged_key(item_id),)
     assert result.objects_failed == (key,)
     assert not result.complete
 

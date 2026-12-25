@@ -1,9 +1,9 @@
 """Local development profile (§30.3).
 
 Every external dependency is optional here, so a fresh checkout runs with no
-environment configured at all: `uv sync && uv run uvicorn eulen.main:app` boots, serves
-`/health`, and reports every dependency as `not_configured` on `/health/ready` rather
-than failing. §25.5 is explicit that a not-configured dependency is not a fault in a
+environment configured at all: `uv sync && uv run uvicorn eulen.main:create_app --factory`
+boots, serves `/health`, and reports every dependency as `not_configured` on `/health/ready`
+rather than failing. §25.5 is explicit that a not-configured dependency is not a fault in a
 development environment -- only in production, where it is a boot failure.
 
 The documented fallbacks are exactly two, and both are development ergonomics rather

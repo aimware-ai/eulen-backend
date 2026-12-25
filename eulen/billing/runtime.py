@@ -35,8 +35,7 @@ class BillingRuntime:
     Optional deliberately. §19.2's ordering makes the durable row the queue and the
     dispatch an optimisation on top of it — a deployment with no Redis still receives,
     verifies, persists and acknowledges every webhook, and the scheduled sweeper collects
-    what was never dispatched. Making this required would turn a Redis outage into lost
-    entitlement changes, which is precisely what persisting first exists to prevent.
+    what was never dispatched.
     """
 
     queue_of: Callable[[str], str] | None = None

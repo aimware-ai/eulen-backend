@@ -889,6 +889,26 @@ def test_a_failure_is_classified_rather_than_only_counted() -> None:
     assert load_test._classify(TimeoutError("slow")) == "timeout"
 
 
+async def test_a_throttled_request_is_a_failure_and_never_repeated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The SDK repeats a `429` twice unless told not to, which would hide the level's knee."""
+    import openai
+
+    configured(monkeypatch, load_test)
+    built: list[dict[str, Any]] = []
+    make = openai.AsyncOpenAI
+
+    def watched(**kwargs: Any) -> Any:
+        built.append(kwargs)
+        return make(**kwargs)
+
+    monkeypatch.setattr(openai, "AsyncOpenAI", watched)
+    await load_test.run(levels=(1,), prompt_tokens=1_024, requests=1)
+
+    assert [client["max_retries"] for client in built] == [0]
+
+
 async def test_an_over_budget_matrix_is_refused_before_any_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -902,6 +922,28 @@ async def test_an_over_budget_matrix_is_refused_before_any_call(
     assert status == load_test.EXIT_OVER_BUDGET
     assert Decimal(payload["projected_cost_usd"]) > Decimal("0.01")
     assert clients == []
+
+
+async def test_a_run_whose_prompts_outgrow_its_projection_stops_before_the_fuse(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A prompt is never shorter than one paragraph, so asking for one token under-projects the
+    run. What is sent stays within the fuse, and the dataset still verifies."""
+    clients = configured(monkeypatch, load_test)
+    cell = load_test.Cell(label="a", concurrency=1, prompt_tokens=1, requests=3)
+    _, refused = await load_test.run(cells=(cell,), max_tokens=32, fuse=0.0)
+    fuse = Decimal(refused["projected_cost_usd"])
+
+    status, payload = await load_test.run(
+        cells=(cell,), max_tokens=32, fuse=float(fuse), evidence_dir=str(tmp_path)
+    )
+
+    assert status == load_test.EXIT_OK
+    [client] = clients
+    assert 0 < len(client.calls) < 3
+    assert payload["levels"][0]["skipped"] == 3 - len(client.calls)
+    assert Decimal(payload["projected_cost_usd"]) <= fuse
+    assert load_test.verify_evidence(tmp_path)[1]["problems"] == []
 
 
 async def test_the_evidence_dataset_records_every_request_and_response(

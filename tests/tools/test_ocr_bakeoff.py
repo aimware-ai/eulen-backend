@@ -10,12 +10,15 @@ would set `INGESTION_OCR_ENGINE` from a number that measured nothing.
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from eulen.knowledge.ingestion.bakeoff import Capture, Modality
+from eulen.accounts.pricing.vendors import Vendor
+from eulen.knowledge.ingestion.bakeoff import Capture, EngineReport, Modality, RunReport
 from eulen.knowledge.ingestion.ocr import RAPIDOCR_ENGINE
+from eulen.knowledge.ingestion.runtime import BILLED_OCR_ENGINES
 from tests.eulen.knowledge.ingestion.conftest import png
 from tools import ocr_bakeoff
 
@@ -233,3 +236,34 @@ def test_the_report_records_the_run_rather_than_a_verdict(case_set: Path, tmp_pa
     assert {"reading_order", "text_fidelity", "table_structure"} <= set(
         engine["summary"]["ar"][Modality.HANDWRITTEN.value]
     )
+
+
+async def test_a_resumed_run_files_only_the_pages_it_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The run that read the kept pages has already filed them, so filing the whole report again
+    would double what the register says the bake-off cost."""
+    filed: list[tuple[Vendor, int]] = []
+
+    class Spend:
+        async def record_vendor(self, vendor: Vendor, units: int) -> None:
+            filed.append((vendor, units))
+
+        def report(self) -> dict[str, object]:
+            return {}
+
+    monkeypatch.setattr(ocr_bakeoff, "recorder", lambda *_: Spend())
+    hosted, vendor = next(iter(BILLED_OCR_ENGINES.items()))
+
+    await ocr_bakeoff._record_spend(
+        RunReport(
+            case_set="acceptance-test",
+            fingerprint="fingerprint",
+            started_at=datetime.now(UTC),
+            engines=(
+                EngineReport(engine=hosted, pages=40, pages_read=3),
+                EngineReport(engine=RAPIDOCR_ENGINE, pages=40, pages_read=40),
+            ),
+            handwriting_floor=0.5,
+        )
+    )
+
+    assert filed == [(vendor, 3)]

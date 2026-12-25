@@ -661,6 +661,7 @@ def build_search_tool(
         timeout_seconds=context.descent_seconds + SEARCH_TIMEOUT_MARGIN_SECONDS,
         counts_toward_repeat_guard=True,
         run_group=run_group,
+        failures=frozenset({SEARCH_FAILED}),
     )
 
 

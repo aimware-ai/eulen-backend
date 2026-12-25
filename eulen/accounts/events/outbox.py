@@ -13,15 +13,10 @@ request handler.** Two properties carry that, and both are easy to break by acci
    survive a transaction that rolled back, and a state change must not commit without
    the event that tells Track A about it.
 
-**What is here, and what is not.** This phase *causes* two of §23.2's events —
-`user.registered` when an account is created (§5.1), and `abuse.flag_raised` when a
-free-tier abuse control fires (§6.1, §6.3) — so this phase writes them. Signing,
-delivery, backoff and §23.4's reconciliation endpoint are Phase 12's, which is where the
-plan's coverage map places §23. Splitting it this way is not a compromise: an event
-written to a durable outbox before its sender exists is an event that will be delivered
-once the sender does, whereas an event not written is one that is simply lost. Rows
-accumulated as `pending` until Phase 12's drain shipped, which was the correct resting
-state for an outbox with no drain yet; `jobs.deliver_outbound_events` is that drain.
+**What is here, and what is not.** The table, and writing to it: whoever changes the state
+records the event. Signing, delivery and backoff are `analytics.sender`'s, run by
+`analytics.jobs.deliver_outbound_events`, and §23.4's reconciliation read is
+`analytics.router`'s.
 
 **Revenue is deliberately absent from the vocabulary** (§23.2). Financial reporting is
 Stripe's feed, received by Track A directly, and Eulen must never emit an event that
@@ -70,28 +65,27 @@ _TRANSACTION_TIMEOUT_SINCE: Final = (17,)
 class EventType(StrEnum):
     """The v1 event vocabulary Eulen emits (§23.2).
 
-    The whole vocabulary is declared here, not just the two this phase raises, because
-    it is Track A's published contract rather than a list this backend grows — Eulen
-    implements the contract exactly as published and does not negotiate changes to it.
+    Track A's published contract rather than a list this backend grows: Eulen implements it
+    exactly as published and does not negotiate changes to it.
     """
 
     USER_REGISTERED = "user.registered"
     """A new account is created (§5.1, §23.2)."""
 
     USER_PLAN_CHANGED = "user.plan_changed"
-    """A plan tier changes (§19). Raised in Phase 4."""
+    """A plan tier changes (§19)."""
 
     USAGE_WINDOW_SUMMARY = "usage.window_summary"
-    """Periodic rollup of the dual rolling windows (§18.1). Raised in Phase 12."""
+    """Periodic rollup of the dual rolling windows (§18.1)."""
 
     ABUSE_FLAG_RAISED = "abuse.flag_raised"
     """A free-tier abuse control fires (§6.1, §6.3)."""
 
     SYSTEM_HEALTH_SNAPSHOT = "system.health_snapshot"
-    """Periodic platform health telemetry (§25.5). Raised in Phase 12."""
+    """Periodic platform health telemetry (§25.5)."""
 
     INSTITUTION_LICENSE_ACTIVATED = "institution.license_activated"
-    """An institutional license becomes active (§19.6). Raised in Phase 4."""
+    """An institutional license becomes active (§19.6)."""
 
 
 class DeliveryStatus(StrEnum):
@@ -173,8 +167,7 @@ class OutboundEvent(Base):
         server_default=text(f"'{DeliveryStatus.PENDING.value}'"),
     )
     """One of `DeliveryStatus`. Text for the same reason `event_type` is: this column is
-    read by the Phase 12 sender, and a database enum would make its state machine a
-    migration."""
+    read by the sender, and a database enum would make its state machine a migration."""
 
     attempts: Mapped[int] = mapped_column(Integer, server_default=text("0"), nullable=False)
     """Delivery attempts made. Zero for a row the sender has not reached yet."""
@@ -194,10 +187,8 @@ class OutboundEvent(Base):
 class Outbox:
     """Writes outbound events inside a caller-supplied transaction.
 
-    Write-only by design at this phase. The read side — claiming due rows, signing,
-    sending, recording the outcome — is the Phase 12 sender, and a half-built sender
-    living here would be a second answer to "has this been delivered" that could
-    disagree with the real one.
+    Write-only by design. The read side — claiming due rows, signing, sending, recording the
+    outcome — is `analytics.sender`, the one answer to "has this been delivered".
     """
 
     def __init__(self, session: AsyncSession) -> None:

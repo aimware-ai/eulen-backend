@@ -85,9 +85,9 @@ PRODUCT_NAME: Final = "Eulen"
 """Latin in both languages, and isolated wherever it appears so it keeps its own direction
 inside Arabic text (`AuthEmail.md` §2)."""
 
-LEFT_TO_RIGHT_ISOLATE: Final = "⁦"
-FIRST_STRONG_ISOLATE: Final = "⁨"
-POP_DIRECTIONAL_ISOLATE: Final = "⁩"
+LEFT_TO_RIGHT_ISOLATE: Final = "\u2066"
+FIRST_STRONG_ISOLATE: Final = "\u2068"
+POP_DIRECTIONAL_ISOLATE: Final = "\u2069"
 """Unicode's isolates, the plain-text counterpart of `<bdi>` (`AuthEmail.md` §2): left to right
 for a value that is always Latin, first-strong for one whose direction is its own."""
 
@@ -352,11 +352,11 @@ def render(email: Email, language: Language) -> Rendered:
     return Rendered(
         subject=email.subject,
         html=_html(email, language),
-        text=_text(email, language),
+        text=_text(email),
     )
 
 
-def _text(email: Email, language: Language) -> str:
+def _text(email: Email) -> str:
     """The plain-text part: the same words, the link or the code on a line of its own.
 
     The link and the code stand alone on their lines, with no isolate around them, so a client

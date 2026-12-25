@@ -18,11 +18,10 @@ and exactly", so it must not quietly re-add the spend the branch just saved.
 than by inspection, because §10.3.4's verification asks for exactly that.
 
 **Coordinates are translated once, here, into the one space everything downstream reads.**
-Docling reports provenance in PDF points with a bottom-left origin in the page's own content
-space; `corpus_chunks.bbox` stores fractions of the visible, rotated page with a top-left
-origin. `geometry.normalise` is where `/Rotate`, `CropBox`-versus-`MediaBox` and the vertical
-flip are reconciled, and it is called from here so that no consumer of a chunk has to know
-which parser produced it.
+Docling reports provenance in PDF points with a bottom-left origin, on the page already turned
+and trimmed (`_page_geometry`); `corpus_chunks.bbox` stores fractions of that page with a
+top-left origin. `geometry.normalise` makes one from the other, and it is called from here so
+that no consumer of a chunk has to know which parser produced it.
 
 **A converter is built once and reused.** Docling loads a layout model and a table model on
 first construction; building one per document would reload them per document, and the batch
@@ -35,9 +34,11 @@ import io
 import logging
 import re
 import sys
-import threading
+import zipfile
+from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from importlib.util import find_spec
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -87,36 +88,27 @@ version belongs in the deployment's own record. A re-parse under a new version w
 same value, which is correct — it is still Docling that read it.
 """
 
-_FURNITURE_LABELS: Final = frozenset({"page_header", "page_footer"})
-"""Docling labels that §10.3.1's cleaning stage treats as page furniture.
-
-Running heads and footers are what §10.3.1 discards along with front matter and indices. They
-are **labelled** rather than dropped here, because the discard is a chunking decision taken
-where the whole document is visible — and a parser that dropped them itself would also drop
-the evidence that it did.
-
-**A footnote is not furniture** (§32.87). §10.3.1 names "page furniture" and says to retain
-"core academic content", and a footnote is the second: a derivation, the hardware a figure was
-measured on, a hyperparameter, a source. Four arXiv papers read through Docling labelled 24
-footnotes, most of them quotable facts, and a discarded one can be neither retrieved nor cited
-(§10.12). The Azure path has always kept them (`azure_ocr._kind`), so one corpus no longer
-treats the same content two ways depending on which engine read the page.
-"""
-
 _HEADING_LABELS: Final = frozenset({"section_header", "title"})
 _TABLE_LABELS: Final = frozenset({"table", "document_index"})
-_CAPTION_LABELS: Final = frozenset({"caption"})
 
 
 def _kind(label: str) -> BlockKind:
-    if label in _FURNITURE_LABELS:
-        return BlockKind.FURNITURE
+    """What a Docling label is here, for a line that is not a running head (`_items`).
+
+    **A footnote is text** (§32.87). §10.3.1 names "page furniture" and says to retain "core
+    academic content", and a footnote is the second: a derivation, the hardware a figure was
+    measured on, a hyperparameter, a source. Four arXiv papers read through Docling labelled 24
+    footnotes, most of them quotable facts, and a discarded one can be neither retrieved nor
+    cited (§10.12).
+    """
     if label in _HEADING_LABELS:
         return BlockKind.HEADING
     if label in _TABLE_LABELS:
         return BlockKind.TABLE
-    if label in _CAPTION_LABELS:
+    if label == "caption":
         return BlockKind.CAPTION
+    if label == "code":
+        return BlockKind.PREFORMATTED
     return BlockKind.TEXT
 
 
@@ -127,17 +119,15 @@ class DoclingParser:
     and PPTX — because they are one capability in one library and splitting them would be two
     adapters over one converter. Spreadsheets are `openpyxl`'s (`plain.SpreadsheetParser`), and
     the converter is built to refuse every other format (`_build`).
+
+    For one thread at a time: Docling's converter holds model state and is not documented as
+    thread-safe. Jobs reach it through `apart.Apart`, which gives it one file at a time.
     """
 
     def __init__(self, *, ocr: bool = False, table_structure: bool = True) -> None:
         self._ocr = ocr
         self._table_structure = table_structure
         self._converter: DocumentConverter | None = None
-        # Docling's converter is not documented as thread-safe and holds model state; the
-        # worker runs `parse` through `asyncio.to_thread`, so two jobs on one process can
-        # reach it concurrently. One lock around construction and conversion is cheaper than
-        # a converter per job, which would reload the layout model per job.
-        self._lock = threading.Lock()
 
     @property
     def name(self) -> str:
@@ -146,21 +136,20 @@ class DoclingParser:
     def available(self) -> bool:
         """Whether the ingestion dependency group is installed (§32.44).
 
-        An import probe rather than a settings check, because the honest question is whether
-        the library is *here* — the `api` image installs no document-processing group, and a
-        configuration value claiming otherwise would offer a type that image cannot process.
+        Asked of the image rather than of a setting, because an image without the group cannot
+        process a type whatever a setting claims. Asked without importing it, which takes 300 MB
+        and several seconds that a process publishing the accepted types has no use for.
         """
-        try:
-            import docling.document_converter  # noqa: F401
-        except ImportError:
-            return False
-        return True
+        return find_spec("docling") is not None
 
     def _build(self) -> DocumentConverter:
         from docling.datamodel.base_models import InputFormat
         from docling.datamodel.pipeline_options import PdfPipelineOptions
         from docling.document_converter import DocumentConverter, PdfFormatOption
 
+        # What its readers could not follow they quote in a warning: a link's address, a name in a
+        # formula. That is the document, in a log (§21.1; see `_warning`).
+        logging.getLogger("docling.backend").setLevel(logging.ERROR)
         options = PdfPipelineOptions()
         # See this module's docstring. The branch already decided this document carries its
         # text; re-enabling OCR here would spend the budget the branch exists to save.
@@ -178,9 +167,9 @@ class DoclingParser:
             # `format_options` configures a format and restricts none: left alone, the converter
             # enables every one of Docling's 31 input formats and picks a backend from the
             # bytes' own content, whatever the registry said they were. §7.6 refuses a parser
-            # touching bytes that failed registry validation, and a ZIP that carries
+            # touching bytes that failed registry validation, and a workbook that also carries
             # `word/document.xml` passes the DOCX row's member-name check while Docling reads it
-            # as OpenDocument.
+            # as the workbook it is.
             allowed_formats=[InputFormat.PDF, InputFormat.DOCX, InputFormat.PPTX],
             format_options={InputFormat.PDF: PdfFormatOption(pipeline_options=options)},
         )
@@ -198,16 +187,11 @@ class DoclingParser:
         Measured with the models already on disk: the first parse in a process takes 5.8 s and
         every later one 1.4 s; with an empty cache the first takes 59.9 s and downloads 506 MB
         from huggingface.co — on a fresh container, at the moment a student's upload arrives.
-
-        Under the lock `parse` holds, so a document that arrives while this runs waits for it
-        instead of building a second converter beside it.
         """
         from docling.datamodel.base_models import InputFormat
-
-        with self._lock:
-            self._converter_for_process().initialize_pipeline(InputFormat.PDF)
         from docling.datamodel.settings import settings
 
+        self._converter_for_process().initialize_pipeline(InputFormat.PDF)
         logger.info(
             "The structural parser's models are loaded",
             extra={
@@ -229,11 +213,10 @@ class DoclingParser:
         from docling_core.types.io import DocumentStream
 
         try:
-            with self._lock:
-                result = self._converter_for_process().convert(
-                    DocumentStream(name="upload", stream=io.BytesIO(data)),
-                    raises_on_error=False,
-                )
+            result = self._converter_for_process().convert(
+                DocumentStream(name="upload", stream=io.BytesIO(_without_pictures(data))),
+                raises_on_error=False,
+            )
         except Exception as error:  # Docling raises a wide family from its backends.
             raise DocumentParseError(ENGINE_NAME, type(error).__name__) from error
 
@@ -252,6 +235,36 @@ class DoclingParser:
             unread_pages=unread,
             recovered=recovered,
         )
+
+
+_BEFORE_XML: Final = b"\xef\xbb\xbf\xff\xfe\0 \t\r\n"
+"""What a part that is XML may begin with before its first `<`: the marks and the zeros of an
+encoding, and blanks."""
+
+
+def _without_pictures(data: bytes) -> bytes:
+    """A Word file or a deck with a dot in place of every part that is not XML, and a PDF as it is.
+
+    Docling reads two kinds of part, XML and pictures. Nothing is read off a picture here, and it
+    decodes each one and encodes it again to keep: two seconds a photo, where the words of the whole
+    file take a tenth of one (measured 2026-12-24). It reads the same text either way. Which part is
+    a picture is asked of the part, never of its name, which is the file's to choose.
+    """
+    if not data.startswith(b"PK"):
+        return data
+    from PIL import Image
+
+    dot, lighter = io.BytesIO(), io.BytesIO()
+    Image.new("L", (8, 8)).save(dot, "PNG")
+    with zipfile.ZipFile(io.BytesIO(data)) as parts, zipfile.ZipFile(lighter, "w") as kept:
+        for part in parts.infolist():
+            try:
+                body = parts.read(part)
+            except Exception:  # As many kinds as there are ways to pack a part.
+                body = b""
+            is_xml = body.lstrip(_BEFORE_XML).startswith(b"<")
+            kept.writestr(part.filename, body if is_xml else dot.getvalue())
+    return lighter.getvalue()
 
 
 def _warning(error: Any) -> str:
@@ -290,10 +303,8 @@ def _unread_pages(result: Any) -> tuple[int, ...]:
 def _page_geometry(page: Any) -> Page | None:
     """The `Page` a rectangle on this Docling page must be normalised against.
 
-    Docling reports provenance in the page's own content space and gives the page's size in
-    the same units, so the visible area starts at the origin. Rotation is already applied to
-    the reported size — Docling renders and measures the rotated page — so `Page` takes zero
-    rather than re-applying a turn `geometry.normalise` would then apply twice.
+    Docling reports provenance on the page as it renders it, already turned and trimmed, and
+    gives that page's size in the same units, so nothing is left to undo.
 
     Measured rather than assumed: at all four rotations, and with an inset `CropBox` whose
     origin is not the `MediaBox`'s, the rectangles land on PDFium's own rendering of the text
@@ -307,7 +318,7 @@ def _page_geometry(page: Any) -> Page | None:
     height = float(getattr(size, "height", 0.0))
     if width <= 0 or height <= 0:
         return None
-    return Page.of(media=(0.0, 0.0, width, height))
+    return Page(width=width, height=height)
 
 
 def _rect(provenance: Any, page: Page) -> Rect | None:
@@ -321,12 +332,11 @@ def _rect(provenance: Any, page: Page) -> Rect | None:
     if box is None:
         return None
     try:
-        top = float(box.t)
-        bottom = float(box.b)
-        # Docling reports either origin depending on the backend. `Box` is bottom-left, and
-        # `ordered()` fixes the corners either way, so the only thing that matters is that
-        # both edges reach it — which they do, whichever way round they arrived.
-        return normalise(Box(x0=float(box.l), y0=bottom, x1=float(box.r), y1=top), page)
+        # A slide's shapes are measured from its top, a PDF's text from the foot of the page.
+        box = box.to_bottom_left_origin(page_height=page.height)
+        return normalise(
+            Box(x0=float(box.l), y0=float(box.b), x1=float(box.r), y1=float(box.t)), page
+        )
     except (DegenerateBoxError, TypeError, ValueError):
         return None
 
@@ -351,21 +361,118 @@ def _table_text(item: Any) -> str:
     for row in grid:
         cells: list[str] = []
         for cell in row:
-            text = str(getattr(cell, "text", "") or "").strip() if id(cell) not in seen else ""
+            text = " ".join(str(getattr(cell, "text", "") or "").split())
+            cells.append(text if id(cell) not in seen else "")
             seen.add(id(cell))
-            cells.append(text)
         if any(cells):
             rows.append(" | ".join(cells))
     return "\n".join(rows)
 
 
-def _text(item: Any, label: str) -> str:
-    """The text an item contributes: its rows if it is a table, else its own `text`."""
-    if label in _TABLE_LABELS:
-        rendered = _table_text(item)
-        if rendered:
-            return rendered
-    return str(getattr(item, "text", "") or "").strip()
+def _raw(item: Any) -> str:
+    """An item's own words, spaces included. A PDF formula has them in `orig` alone."""
+    text = str(getattr(item, "text", "") or "")
+    if not text and _label(item) == "formula":
+        return str(getattr(item, "orig", "") or "")
+    return text
+
+
+def _numbered(item: Any, text: str) -> str:
+    """`text` behind the mark its list item was printed with. A bare bullet says nothing; a
+    number, or a tick against a cross, does."""
+    marker = str(getattr(item, "marker", "") or "").strip()
+    said = any(mark.isalnum() or mark in "+✓✔✗✘" for mark in marker)
+    return f"{marker} {text}" if text and said else text
+
+
+def _items(document: Any) -> Iterator[tuple[Any, str, BlockKind]]:
+    """Every item that is one block: the item that places it, its text and its kind.
+
+    Docling keeps a paragraph with a bold word in it as a group of runs, and a table cell with
+    formatting as items of their own beside the cell's text. Both are read as one here.
+
+    A line Docling puts in a page's margin is furniture (§10.3.1) where it is on more than one
+    page, its numbers aside. On one page alone it is content that stands high or low: the date
+    of an exam, the source under a chart. A Word file's own header has no page and is on every
+    one. Furniture is **labelled** rather than dropped, because the discard is a chunking
+    decision, and a parser that dropped it would also drop the evidence that it did.
+    """
+    from docling_core.types.doc.common.content_layer import ContentLayer
+
+    layers = {ContentLayer.BODY, ContentLayer.FURNITURE}
+    written: set[str] = set()
+    margins = {
+        (_unnumbered(item.text), provenance.page_no)
+        for item in document.texts
+        if item.content_layer is ContentLayer.FURNITURE
+        for provenance in item.prov
+    }
+    heads = Counter(head for head, _page in margins)
+
+    def running(item: Any, text: str) -> bool:
+        head = _unnumbered(text)
+        return not (head and getattr(item, "prov", None)) or heads[head] > 1
+
+    def under(root: Any) -> list[Any]:
+        walk = document.iterate_items(root=root, with_groups=True, included_content_layers=layers)
+        return [item for item, _level in walk]
+
+    def run_together(group: Any) -> str:
+        return "".join(_raw(run) for run in under(group) if run is not group)
+
+    for item, _level in document.iterate_items(with_groups=True, included_content_layers=layers):
+        if item.self_ref in written:
+            continue
+        label, placed = _label(item), item
+        if label in _TABLE_LABELS:
+            text = _table_text(item)
+            said = _comparable(text)
+            for cell in item.data.table_cells:
+                if (ref := getattr(cell, "ref", None)) is None:
+                    continue
+                for inner in under(ref.resolve(document)):
+                    # A nested table is not in the cell's text, so it stays an item of its own.
+                    own = run_together(inner) if _label(inner) == "inline" else _raw(inner)
+                    if own and _comparable(own) in said:
+                        written.add(inner.self_ref)
+        elif label == "inline":
+            runs = [run for run in under(item) if run is not item]
+            written.update(run.self_ref for run in runs)
+            text = "".join(map(_raw, runs)).strip()
+            placed = runs[0] if runs else item
+            parent = item.parent.resolve(document) if item.parent else None
+            if parent is not None and not _raw(parent).strip():
+                text = _numbered(parent, text)
+        else:
+            text = _numbered(item, _raw(item).strip())
+        if text:
+            furniture = item.content_layer is ContentLayer.FURNITURE and running(placed, text)
+            yield placed, text, BlockKind.FURNITURE if furniture else _kind(label)
+
+
+_SENTENCE_END: Final = re.compile(r"(?<=[.!?۔؟])\s+(?![a-z\d(\s])")
+
+
+def _parts(item: Any, text: str) -> Iterator[tuple[Any, str]]:
+    """`text` by the page it is printed on, for a paragraph that continues overleaf.
+
+    The sentence that crosses stays whole, on the page it begins on: a quotation of it has to
+    match one chunk.
+    """
+    provenances = list(getattr(item, "prov", None) or [])
+    if not provenances:
+        yield None, text
+        return
+    here, start, prefix = provenances[0], 0, len(text) - len(_raw(item).strip())
+    for after in provenances[1:]:
+        if after.page_no == here.page_no:
+            continue
+        end = _SENTENCE_END.search(text, max(start, after.charspan[0] + prefix - 1))
+        if end is None:
+            break
+        yield here, text[start : end.start()]
+        here, start = after, end.end()
+    yield here, text[start:]
 
 
 def _blocks(document: Any) -> Iterator[tuple[int | None, ParsedBlock]]:
@@ -376,36 +483,21 @@ def _blocks(document: Any) -> Iterator[tuple[int | None, ParsedBlock]]:
     re-sorted by position, which would discard the model's judgement about a two-column page.
     """
     pages: dict[int, Page | None] = {}
-    for item, _level in document.iterate_items():
-        label = _label(item)
-        text = _text(item, label)
-        if not text:
-            continue
-        kind = _kind(label)
-
-        provenances = list(getattr(item, "prov", None) or [])
-        if not provenances:
-            yield None, ParsedBlock(text=text, kind=kind)
-            continue
-
-        first = provenances[0]
-        number = int(getattr(first, "page_no", 0) or 0)
-        if number < 1:
-            yield None, ParsedBlock(text=text, kind=kind)
-            continue
-
-        if number not in pages:
-            pages[number] = _page_geometry(document.pages.get(number))
-        geometry = pages[number]
-        rect = _rect(first, geometry) if geometry is not None else None
-        if rect is None:
-            # A page whose geometry Docling did not report, or a rectangle with no area.
-            # The text is real and stays; what it loses is the rectangle, and a page without
-            # one is a page that cannot be highlighted — so it travels unpaginated rather
-            # than carrying a page number no highlight can resolve (§10.4).
-            yield None, ParsedBlock(text=text, kind=kind)
-            continue
-        yield number, ParsedBlock(text=text, kind=kind, page=number, bbox=rect)
+    for item, text, kind in _items(document):
+        for provenance, part in _parts(item, text):
+            number = int(getattr(provenance, "page_no", 0) or 0)
+            if number >= 1 and number not in pages:
+                pages[number] = _page_geometry(document.pages.get(number))
+            geometry = pages.get(number)
+            rect = _rect(provenance, geometry) if geometry is not None else None
+            if rect is None:
+                # No page, a page whose geometry Docling did not report, or a rectangle with no
+                # area. The text is real and stays; what it loses is the rectangle, and a page
+                # without one is a page that cannot be highlighted — so it travels unpaginated
+                # rather than carrying a page number no highlight can resolve (§10.4).
+                yield None, ParsedBlock(text=part, kind=kind)
+            else:
+                yield number, ParsedBlock(text=part, kind=kind, page=number, bbox=rect)
 
 
 @dataclass(frozen=True, slots=True)
@@ -435,6 +527,11 @@ def _comparable(text: str) -> str:
     return _NOT_LETTERS.sub("", text).casefold()
 
 
+def _unnumbered(text: str) -> str:
+    """`_comparable` text without its digits, so that a page's number does not set it apart."""
+    return re.sub(r"\d", "", _comparable(text))
+
+
 def _parsed_text(document: Any) -> dict[int, str]:
     """For each page, everything the parse says on it, reduced by `_comparable`.
 
@@ -443,10 +540,7 @@ def _parsed_text(document: Any) -> dict[int, str]:
     nothing Docling kept on its page contains it.
     """
     gathered: dict[int, list[str]] = {}
-    for item, _level in document.iterate_items():
-        text = _text(item, _label(item))
-        if not text:
-            continue
+    for item, text, _ in _items(document):
         for provenance in getattr(item, "prov", None) or []:
             gathered.setdefault(int(getattr(provenance, "page_no", 0) or 0), []).append(text)
     return {number: _comparable(" ".join(parts)) for number, parts in gathered.items()}
@@ -456,17 +550,28 @@ def _layer_lines(data: bytes, numbers: Sequence[int]) -> Iterator[tuple[int, lis
     """The text layer of the given pages, a line at a time, read the way the parse read it.
 
     Through `docling-parse`, the backend Docling itself reads a PDF with, so a line the layout
-    stage did not keep is judged against the same cells it was given. A page is unloaded once
-    read: the backend caches every decoded page.
+    stage did not keep is judged against the same cells it was given, and through the clean-up
+    Docling gives them, which turns the shaped letters an Arabic font stores into plain ones. A page
+    is unloaded once read: the backend caches every decoded page.
     """
-    from docling_parse.pdf_parser import DoclingPdfParser
+    from docling.utils.text_normalization import normalize_extracted_text
+    from docling_parse.pdf_parser import ContentConfig, ContentLevel, DoclingPdfParser
 
-    document = DoclingPdfParser().load(io.BytesIO(data), lazy=True)
+    # Only the lines are made into Python objects: all of it took one real file four times as long.
+    lines_only = ContentConfig(
+        char_cells_content_level=ContentLevel.COMPUTE,
+        word_cells_content_level=ContentLevel.COMPUTE,
+        shapes_content_level=ContentLevel.COMPUTE,
+        bitmaps_content_level=ContentLevel.COMPUTE,
+    )
+    document = DoclingPdfParser().load(io.BytesIO(data), lazy=True, content_config=lines_only)
     try:
         for number in numbers:
             try:
-                page = document.get_page(number)
-                lines = [_Line(text=cell.text, box=_cell_box(cell)) for cell in page.textline_cells]
+                lines = [
+                    _Line(text=normalize_extracted_text(cell.text), box=_cell_box(cell))
+                    for cell in document.get_page(number).textline_cells
+                ]
             finally:
                 document.unload_pages((number, number + 1))
             yield number, lines
@@ -540,9 +645,9 @@ def _recover(
     So the guarantee is made from what is deterministic: the text layer. Every line of it long
     enough to judge that the parse does not contain is kept, as a paragraph block with its own
     rectangle, after the page's other blocks, and counted on the page
-    (`ParsedPage.recovered_characters`). Measured on four real papers this adds 0.2-0.6% of
-    their characters - margin stamps, a few reference lines, and the text inside figures, which
-    §32.85's standard (content is not discarded on a model's say-so) keeps.
+    (`ParsedPage.recovered_characters`). On a real paper this adds under one per cent of its
+    characters - margin stamps and the text inside figures, which §32.85's standard (content is
+    not discarded on a model's say-so) keeps.
 
     **Pages Docling failed on are not touched**: they are `unread_pages`, and the pipeline reads
     them with OCR (§32.86); recovering their layer here would index the very text that policy

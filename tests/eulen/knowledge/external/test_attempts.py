@@ -57,7 +57,7 @@ class ScriptedProvider(StubProvider):
         limit: int,
         timeout: float,
     ) -> tuple[ExternalCandidate, ...]:
-        self.calls.append(plan.original)
+        self.calls.append(plan)
         if self.failures:
             raise self.failures.pop(0)
         return ()

@@ -310,11 +310,10 @@ class ProfilePatch(BaseModel):
 class PreferencesPatch(BaseModel):
     """`PATCH /v1/me/preferences` — §9.5's Settings taxonomy, as far as it exists.
 
-    **Every field is independently optional, and a body may carry either or both.** A
-    student changing their language does not restate their reasoning setting, and the
-    absence of a field is not a request to clear it — unlike `ProfilePatch`, where an
-    explicit `null` clears a value, neither of these is nullable, because neither has an
-    "unset" state to return to.
+    **Every field is independently optional, and one left out keeps its value.** A student
+    changing their language does not restate their reasoning setting. `null` reads as left out
+    too, unlike in `ProfilePatch`, where it clears a value: a preference has no "unset" state
+    to return to. Only `study_reminder_time` has one, and `null` turns it off.
 
     `preferred_language` has no gate: it is the language every user-visible string this backend
     emits is resolved by (§22.1), so it has to be settable from the moment there are strings.

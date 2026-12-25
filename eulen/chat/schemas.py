@@ -2,7 +2,8 @@
 
 **No response discloses internal mechanics** (§26.3, `EULEN_VOICE.md` §2.1). Nothing here
 carries a model name, a reasoning effort, a token count the student did not spend, a
-provider identifier, or a queue position. What a client gets is the conversation it owns.
+provider identifier, or how busy the service is: a submission's `position` is its place in its
+own thread. What a client gets is the conversation it owns.
 
 **`reasoning_content` is returned**, on both the stream and the message. **[DECIDED —
 founder, 2026-08-26]** §4.2 stores it and §9.3 round-trips it either way; whether it
@@ -16,8 +17,8 @@ beyond `parent_message_id`, so these are counted per read rather than maintained
 
 **Cursor pagination, never offset** (§26.3), because offset pagination over a list that grows
 at the head skips rows whenever something is created between two page loads. The student's own
-list pages by an opaque `(last_activity_at, id)` cursor (`ThreadPage`); a study group's list
-still by the last row's `created_at` (`GroupThreadPage`).
+list pages by an opaque `(last_activity_at, id)` cursor (`ThreadPage`), a study group's list by
+an opaque `(created_at, id)` one (`GroupThreadPage`).
 """
 
 from __future__ import annotations
@@ -55,7 +56,7 @@ from eulen.chat.models import (
     TurnRequestMode,
     TurnRequestStatus,
 )
-from eulen.knowledge.external.sanitize import strip_invisible_characters
+from eulen.knowledge.external.sanitize import is_blank, strip_invisible_characters
 from eulen.knowledge.scope import ScopeKind
 from eulen.services.diagrams import InlineDiagram
 from eulen.services.skills import SkillChoice
@@ -85,14 +86,24 @@ million bytes, under this ceiling yet seconds to count. The budget's own check r
 on their byte length before counting (`inference.context.BYTES_PER_TOKEN_CEILING`), with
 the same typed `413`."""
 
+
+def _says_something(text: str) -> str:
+    """A message as it was written, or refused where there is nothing in it to see: the direction
+    marks a keyboard or a paste leaves behind, say."""
+    if is_blank(text):
+        raise ValueError("A message needs at least one visible character.")
+    return text
+
+
 TurnText = Annotated[
     str,
     StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_MESSAGE_CHARACTERS),
+    AfterValidator(_says_something),
 ]
 """A message a student actually wrote.
 
-`min_length=1` after stripping, so whitespace is a validation error rather than a turn
-that reserves credits and asks the model nothing. `max_length` is the transport ceiling
+One with nothing in it to see is a validation error rather than a turn that reserves
+credits and asks the model nothing. `max_length` is the transport ceiling
 (`MAX_MESSAGE_CHARACTERS`), not the budget: the budget's own refusal stays the typed `413`
 a real over-budget message meets, at every door this alias guards — sending a turn, editing
 a message, and rewording a queued one.
@@ -613,12 +624,16 @@ class GroupThreadPage(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     threads: tuple[ThreadResponse, ...]
-    next_cursor: datetime | None
-    """Where the next page starts, or null at the end. The oldest row's `created_at`."""
+    next_cursor: str | None
+    """Where the next page starts, sent back unchanged as `cursor`, or null on the last page. Any
+    other value is `422`."""
 
 
 class Refusal(BaseModel):
-    """Why a submission did not run: §26.3's typed code and its facts, never prose."""
+    """Why a submission did not run: §26.3's typed code and its facts, never prose.
+
+    `details` can say what the submission's author had left to spend, so it is theirs alone and
+    null to everyone else who reads the thread."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -659,8 +674,9 @@ class TurnRequestResponse(BaseModel):
     refusal: Refusal | None
     resume_at: datetime | None = None
     """Where this waiting submission's author's usage window is full and they keep auto-resume on
-    (`users.auto_resume`), the instant it will start; null otherwise. It may still be reworded or
-    withdrawn while it waits, never charged."""
+    (`users.auto_resume`), the instant it starts at the latest: a new plan or bought credits can
+    make room sooner. Null otherwise. It may still be reworded or withdrawn while it waits, never
+    charged."""
 
     created_at: datetime
 

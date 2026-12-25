@@ -253,7 +253,7 @@ stream through all three would put a nullable analytics parameter on every retri
 for a sink whose entire failure mode is "the row was not recorded".
 
 The memory event log is not sent from here. A memory write records its event in its own
-transaction (`analytics/memory_outbox.py`), and the scheduled drain sends it through the
+transaction (`accounts/events/memory_outbox.py`), and the scheduled drain sends it through the
 worker's own `AnalyticsStreams` once the write has committed.
 
 The registry is process-global and is emptied between tests by the suite's own fixture,
@@ -265,11 +265,6 @@ def register_streams(streams: AnalyticsStreams | None) -> None:
     """Make `streams` the process's analytics sinks. `None` unregisters them."""
     global _registered
     _registered = streams
-
-
-def registered_streams() -> AnalyticsStreams | None:
-    """The process's streams, or `None` where none were registered."""
-    return _registered
 
 
 async def record_retrieval_events(*rows: RetrievalTelemetry) -> bool:
@@ -322,5 +317,4 @@ __all__ = [
     "build_streams",
     "record_retrieval_events",
     "register_streams",
-    "registered_streams",
 ]

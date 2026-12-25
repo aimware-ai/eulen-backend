@@ -81,13 +81,9 @@ DOI — a sweep that recorded the notices instead would exclude the retraction a
 and keep citing the retracted papers.
 """
 
-MAX_ROWS: Final = 200
-"""Crossref's practical page size for a cursor walk.
-
-Larger pages mean fewer round trips and a longer-held connection; two hundred is where
-Crossref's own guidance and this backend's timeout budget meet. The sweep is a scheduled job
-(§24.1), so its latency is nobody's turn.
-"""
+MAX_ROWS: Final = 1000
+"""The most rows Crossref returns in one page, so a walk of the whole feed fits in one run of
+the sweep (§24.1)."""
 
 ABSENT_MARKER: Final = "Resource not found."
 """What Crossref's body says when it holds no record of the work asked for.

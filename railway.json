@@ -4,7 +4,7 @@
     "builder": "NIXPACKS"
   },
   "deploy": {
-    "startCommand": "uvicorn eulen.main:create_app --factory --host 0.0.0.0 --port $PORT",
+    "startCommand": "uvicorn eulen.main:create_app --factory --host 0.0.0.0 --port $PORT --forwarded-allow-ips 127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,169.254.0.0/16,fc00::/7,fe80::/10",
     "preDeployCommand": "bash -c 'alembic upgrade head && python -m eulen.accounts.catalogue sync'",
     "healthcheckPath": "/health/ready",
     "healthcheckTimeout": 30,

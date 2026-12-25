@@ -10,12 +10,23 @@ import asyncio
 import logging
 import os
 import pickle
+import sys
 import time
+from collections.abc import Callable
+from types import SimpleNamespace
 
 import psutil
 import pytest
 
-from eulen.knowledge.external.reader import MarkupReader, ReaderUnavailableError, ReadRefusedError
+from eulen.knowledge.external import reader as reader_module
+from eulen.knowledge.external.reader import (
+    MAXIMUM_RECORD_CHARACTERS,
+    MAXIMUM_RECORDS,
+    MEMORY_BYTES,
+    MarkupReader,
+    ReaderUnavailableError,
+    ReadRefusedError,
+)
 from tests.eulen.knowledge.external import reader_calls
 
 
@@ -56,11 +67,27 @@ async def test_a_call_past_the_deadline_is_refused_and_its_child_replaced() -> N
     assert after != before
 
 
-async def test_a_child_that_dies_mid_call_is_refused_and_replaced() -> None:
+@pytest.mark.parametrize("ending", [reader_calls.die, reader_calls.run_out_of_memory])
+async def test_a_child_that_dies_mid_call_is_refused_and_replaced(
+    ending: Callable[[object], None],
+) -> None:
     reader = MarkupReader(processes=1, deadline_seconds=30)
     try:
         with pytest.raises(ReadRefusedError, match="its reader stopped"):
-            await reader.run(reader_calls.die, None)
+            await reader.run(ending, None)
+        assert await reader.run(reader_calls.double, 4) == 8
+    finally:
+        await reader.close()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only Linux keeps a limit on a child's memory")
+@pytest.mark.parametrize("memory", [MEMORY_BYTES, 2 * MEMORY_BYTES])
+async def test_a_child_cannot_hold_more_than_its_memory(memory: int) -> None:
+    reader = MarkupReader(processes=1, deadline_seconds=30, memory_bytes=memory)
+    try:
+        assert await reader.run(reader_calls.hold, memory // 2) == memory // 2
+        with pytest.raises(ReadRefusedError, match="its reader stopped"):
+            await reader.run(reader_calls.hold, memory)
         assert await reader.run(reader_calls.double, 4) == 8
     finally:
         await reader.close()
@@ -102,6 +129,69 @@ async def test_what_the_child_logs_is_logged_by_the_parent(
     assert record.reader_test_field == "hello"  # type: ignore[attr-defined]
 
 
+async def test_a_page_cannot_flood_the_parent_with_what_it_logs(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A small file can earn a warning for each of a million objects, and some quote it."""
+    reader = MarkupReader(processes=1, deadline_seconds=30)
+    try:
+        with caplog.at_level(logging.WARNING):
+            await reader.run(reader_calls.log_times, MAXIMUM_RECORDS + 1)
+            await reader.run(reader_calls.log_then_return, "hello")
+    finally:
+        await reader.close()
+
+    *flood, cut, after = [record.getMessage() for record in caplog.records]
+    assert [int(line.split()[1]) for line in flood] == list(range(MAXIMUM_RECORDS))
+    assert {len(line) for line in flood} == {MAXIMUM_RECORD_CHARACTERS}
+    assert "may have logged more" in cut
+    assert after == "child says hello"
+
+
+async def test_an_answer_too_long_to_take_refuses_its_page_and_the_next_is_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(reader_module, "ANSWER_SHARE", MEMORY_BYTES // 10_000)
+    reader = MarkupReader(processes=1, deadline_seconds=30)
+    try:
+        assert len(await reader.run(reader_calls.bytes_of, 9_000)) == 9_000
+        with pytest.raises(ReadRefusedError):
+            await reader.run(reader_calls.bytes_of, 11_000)
+        assert await reader.run(reader_calls.double, 4) == 8
+    finally:
+        await reader.close()
+
+
+async def test_what_a_page_was_read_into_is_gone_before_the_next() -> None:
+    """A reader may catch its own `MemoryError`, as Docling does. The exception it raises instead
+    holds all it had made, and the next page was refused for want of room."""
+    reader = MarkupReader(processes=1, deadline_seconds=30)
+    try:
+        with pytest.raises(ValueError, match="no room"):
+            await reader.run(reader_calls.make_page_and_fail, None)
+        assert await reader.run(reader_calls.pages_held, None) == 0
+    finally:
+        await reader.close()
+
+
+async def test_a_child_is_gone_before_its_socket_is_closed() -> None:
+    """A thread may be waiting on that socket for as long as the deadline allows. Closed first, its
+    number goes to the next one this process opens, and the thread waits on that one instead."""
+    reader = MarkupReader(processes=1, deadline_seconds=30)
+    await reader.run(reader_calls.double, 1)
+    [child] = reader._live
+    close, ended = child.connection.close, []
+
+    def watched() -> None:
+        ended.append(child.process.poll() is not None)
+        close()
+
+    child.connection = SimpleNamespace(close=watched)  # type: ignore[assignment]
+    await reader.close()
+
+    assert ended == [True]
+
+
 async def test_a_caller_that_stops_waiting_leaves_no_stale_answer_behind() -> None:
     """A search cancels the reads still running at its deadline. The child must finish that
     read and return to the pool clean, or the next caller would receive the abandoned answer."""
@@ -140,9 +230,9 @@ async def test_a_closed_reader_stops_its_children_and_refuses_calls() -> None:
 
     # The page was not read, and its caller is told so rather than cancelled: a caller that
     # drops one page on an error would otherwise unwind as though it had itself been stopped.
-    with pytest.raises(ReaderUnavailableError, match="closed"):
+    with pytest.raises(ReaderUnavailableError, match="stopped"):
         await running
-    with pytest.raises(ReaderUnavailableError):
+    with pytest.raises(ReaderUnavailableError, match="closed"):
         await reader.run(reader_calls.double, 1)
 
 

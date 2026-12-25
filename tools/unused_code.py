@@ -49,6 +49,10 @@ reports as dead whose only removal path runs through a file another workstream o
 are printed on every run rather than suppressed, and an entry that stops matching a finding
 fails the build so it cannot outlive the code it describes.
 
+**A module's own `__all__` is not a reader.** Nearly every module here lists its public names,
+and vulture takes that list as a use of each, so a definition nothing calls would be hidden by
+the very line that exports it. The rule leaves those lists out of the scan (`check`).
+
 **A name is not a reach, and vulture cannot tell them apart.** Vulture counts every occurrence
 of a spelling as a use of every definition spelled that way, so a local variable, a parameter or
 a dict named `document_of` anywhere in the scanned roots keeps a dead `GoldSet.document_of`
@@ -301,9 +305,9 @@ ALLOWANCES: Final[tuple[Allowance, ...]] = (
         class_name="Mock",
         reason='`getattr(self, f"_route_{provider}")` in `handle`',
     ),
-    # Substituted for a module: `clock_ahead` does `setattr(IDENTITY, "time", _Time)`, so the
-    # verifier's own `time.monotonic()` reaches this one, through a name the checker types as
-    # the `time` module's.
+    # Substituted for a module: `clock_ahead` patches the verifier's `time` with `_Time`, so its
+    # own `time.monotonic()` reaches this one, through a name the checker types as the `time`
+    # module's.
     Allowance(
         path="tools/identity_bakeoff/eulen_verifier.py",
         name="monotonic",
@@ -377,25 +381,6 @@ ALLOWANCES: Final[tuple[Allowance, ...]] = (
         class_name="OpenAlexProvider",
         reason="the billed-search counter §10.7.2 records; read by the suite that pins it",
     ),
-    # The two below are observations a suite makes of a stream the live path reads another
-    # way. A student's connection follows a generation's buffer and the notification channel
-    # through `StreamHub.follow` over the same keys (`GET /v1/events`, `Last-Event-ID`); these
-    # read the same entries as a list, which is how a suite checks what a job or a turn
-    # published without opening a stream, and nothing else observes it.
-    Allowance(
-        path="eulen/chat/streaming.py",
-        name="replay",
-        kind="method",
-        class_name="GenerationStream",
-        reason="the suite's reader of what a generation's buffer holds",
-    ),
-    Allowance(
-        path="eulen/chat/streaming.py",
-        name="since",
-        kind="method",
-        class_name="NotificationStream",
-        reason="the suite's reader of what was published to a student's channel",
-    ),
     # `LedgerLine`'s docstring states the audit property this serves: a line's `price_version`
     # is "resolvable with `PriceCatalog.by_version` forever, because the catalog is
     # append-only", so any historical charge can be recomputed. The suite proves the lookup;
@@ -413,6 +398,12 @@ ALLOWANCES: Final[tuple[Allowance, ...]] = (
     # half deleted is not the ratio the architecture publishes.
     Allowance(
         path="eulen/knowledge/ingestion/quality.py",
+        name="score_triage",
+        kind="function",
+        reason="§10.3.3's stated obligation to publish the triage's precision and recall",
+    ),
+    Allowance(
+        path="eulen/knowledge/ingestion/quality.py",
         name="precision",
         kind="property",
         class_name="TriageScore",
@@ -424,6 +415,21 @@ ALLOWANCES: Final[tuple[Allowance, ...]] = (
         kind="property",
         class_name="TriageScore",
         reason="half of §10.3.3's published triage ratio; `score_triage` is the stated obligation",
+    ),
+    # The corpus's lexeme counts are written by `knowledge/corpus.py` and read by the ranking
+    # query, both in SQL that names the tables. The classes are what declares those tables:
+    # `Base.metadata` is the schema the migrations are checked against (`alembic check`).
+    Allowance(
+        path="eulen/knowledge/models.py",
+        name="CorpusLexemeFrequency",
+        kind="class",
+        reason="declares `corpus_lexeme_frequencies`, which SQL reaches by its table name",
+    ),
+    Allowance(
+        path="eulen/knowledge/models.py",
+        name="CorpusLexemeTotal",
+        kind="class",
+        reason="declares `corpus_lexeme_totals`, which SQL reaches by its table name",
     ),
     # The registry's two observation seams. `names` is the only side-effect-free reading of what
     # the application wiring registered — `evaluate()` runs the probes, so it cannot pin a
@@ -565,6 +571,8 @@ def check(base: Path) -> list[Violation]:
 
     vulture = _analyser()
     scanner = vulture.Vulture(ignore_decorators=list(IGNORED_DECORATORS))
+    # The one thing vulture reads from an assignment is `__all__`, whose names it counts as used.
+    scanner.visit_Assign = lambda _node: None
     scanner.scavenge(
         [str(base / root) for root in SCAN_ROOTS],
         exclude=list(EXCLUDED_PATHS),

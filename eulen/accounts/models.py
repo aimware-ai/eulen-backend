@@ -312,8 +312,8 @@ class Course(Base):
     code only: two departments may each teach a "Field Training" under codes of their own."""
 
     search_key: Mapped[str] = mapped_column(nullable=False)
-    """The names and codes it is known by, each `reference.normalise`d, joined by a space: what a
-    search matches, so a student finds a course typing either name in either keyboard's spelling."""
+    """The names and codes it is known by, as `catalogue.search_key` writes them: what a search
+    matches, so a student finds a course typing either name in either keyboard's spelling."""
 
     withdrawn_at: Mapped[datetime | None] = mapped_column(default=None)
     """When an import stopped listing the course, or null while it is listed."""

@@ -3,15 +3,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
 
 import pytest
 
+from eulen.accounts.ledger import lock_account
 from eulen.data.engine import Database
-from eulen.memory import consolidation, service
+from eulen.memory import consolidation, lifecycle, service
 from eulen.memory.consolidation import Retirement, RetireReason, ReviewJudgement
 from eulen.memory.models import MemoryCategory, MemoryStatus, StudentContext, UserMemory
+from tests.conftest import until_waiting_on_a_lock
 from tests.eulen.memory.test_memory import (
     _add,
     _age,
@@ -176,6 +179,76 @@ async def test_a_fact_changed_while_the_reviewer_read_it_is_left_and_unread(
     assert stored.status is MemoryStatus.ACTIVE and stored.reviewed_at is None
 
 
+async def test_a_kept_fact_reworded_while_the_reviewer_read_it_retires_nothing(
+    database: Database, student: uuid.UUID
+) -> None:
+    """What the reviewer called the same is no longer what the kept fact says."""
+    kept = await _eulens(database, student, "works at the bookshop")
+    duplicate = await _eulens(database, student, "works at a bookshop")
+    shown = await _shown(database, student)
+    async with database.session() as session:
+        row = await service.locked(session, student, kept.id)
+        assert row is not None
+        await service.edit(session, row, content="works at the bookshop on Fridays only")
+
+    assert await _review(database, student, shown, _duplicate(duplicate, kept)) == ()
+    stored = await _stored(database, duplicate.id)
+    assert stored is not None and stored.status is MemoryStatus.ACTIVE
+
+
+async def test_a_duplicate_is_kept_where_the_other_fact_reaches_fewer_answers(
+    database: Database, student: uuid.UUID
+) -> None:
+    """The reviewer reads words alone. A fact every answer follows (§11.5) is not given up for one
+    that has to rank, nor one true anywhere for one a move sets aside (§11.7), nor one a turn may
+    use for one it may not (§8.5). A contradicted fact is wrong however far it reached."""
+    just = await _university(database, "JUST")
+    await _studies(database, student, university=just)
+    anywhere = await _eulens(database, student, "prefers explanations in Arabic")
+    here = await _add(
+        database,
+        student,
+        "wants Arabic explanations",
+        anchored_to=StudentContext(just),
+        learned_from=uuid.uuid4(),
+    )
+    ranked = await _eulens(database, student, "likes short paragraphs")
+    always = await _eulens(database, student, "wants every answer in short paragraphs")
+    async with database.session() as session:
+        row = await service.locked(session, student, always.id)
+        assert row is not None
+        await service.edit(session, row, standing=True, actor=service.ACTOR_SYSTEM)
+    used = await _eulens(database, student, "takes a tablet for migraine")
+    withheld = await _add(
+        database,
+        student,
+        "takes migraine tablets",
+        MemoryCategory.SAFETY_SENSITIVE,
+        learned_from=uuid.uuid4(),
+    )
+    shown = await _shown(database, student)
+
+    kept = await _review(
+        database,
+        student,
+        shown,
+        _duplicate(anywhere, here),
+        _duplicate(always, ranked),
+        _duplicate(used, withheld),
+    )
+    retired = await _review(
+        database,
+        student,
+        shown,
+        _duplicate(here, anywhere),
+        Retirement(target_id=always.id, reason=RetireReason.OUTDATED, kept_id=ranked.id),
+        _duplicate(withheld, used),
+    )
+
+    assert kept == ()
+    assert [fact.id for fact in retired] == [here.id, always.id, withheld.id]
+
+
 async def test_an_entry_about_a_fact_it_was_not_shown_or_whose_keeper_is_gone_is_skipped(
     database: Database, student: uuid.UUID
 ) -> None:
@@ -201,6 +274,48 @@ async def test_an_entry_about_a_fact_it_was_not_shown_or_whose_keeper_is_gone_is
     for standing in (duplicate, other):
         stored = await _stored(database, standing.id)
         assert stored is not None and stored.status is MemoryStatus.ACTIVE
+
+
+async def test_an_answer_to_a_message_waits_for_a_review_before_it_holds_a_fact(
+    database: Database, student: uuid.UUID
+) -> None:
+    """A review holds the student's lock and then takes the facts it retires. An answer that
+    revises one of them and adds another needs both as well: were it to take the fact first, each
+    would wait for the other."""
+    lapsed = await _eulens(database, student, "has a statics exam on 2026-12-01")
+    shown = await _shown(database, student)
+    answer = lifecycle.MemoryJudgements(
+        operations=[
+            lifecycle.MemoryJudgement(action=lifecycle.MemoryAction.DELETE, target_id=lapsed.id),
+            lifecycle.MemoryJudgement(action=lifecycle.MemoryAction.ADD, content="passed statics"),
+        ]
+    )
+
+    async def judge() -> tuple[lifecycle.Outcome, ...]:
+        async with database.session() as session:
+            return await lifecycle.apply_all(
+                session,
+                student,
+                answer,
+                source_turn_id=uuid.uuid4(),
+                existing=shown,
+                context=StudentContext(),
+            )
+
+    async with database.session() as reviewing:
+        await lock_account(reviewing, student)
+        judging = asyncio.create_task(judge())
+        await until_waiting_on_a_lock(database)
+        retired = await consolidation.apply(
+            reviewing,
+            student,
+            ReviewJudgement(retire=[Retirement(target_id=lapsed.id, reason=RetireReason.LAPSED)]),
+            shown=shown,
+            at=AT,
+        )
+
+    assert [fact.id for fact in retired] == [lapsed.id]
+    assert lifecycle.summary(await judging) == "add"
 
 
 async def test_one_students_review_cannot_reach_another_students_fact(

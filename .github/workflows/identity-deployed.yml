@@ -3,10 +3,10 @@
 #
 # It is separate from `identity-bakeoff.yml` for two reasons. The battery there compares three
 # products against each other, and a fourth job would compare a `docker build` against three
-# measurements that do not have one. And its trigger is different: this one runs on a change to the
-# vendor integration — a pin bump, a Dockerfile edit, a template edit, an SQL edit — because that is
-# what an upgrade to a running identity provider is, and the thing to re-prove afterwards is that the
-# twenty-five contract gates still hold against the artifact those edits produced.
+# measurements that do not have one. And its trigger is different: this one runs on a push that
+# changes the vendor integration — a pin bump, a Dockerfile edit, a template edit, an SQL edit — or
+# the verifier its tokens are checked by, because the thing to re-prove afterwards is that the
+# twenty-five contract gates still hold between the artifact and the backend those edits produced.
 #
 # `tools/identity_bakeoff/candidates/supabase_deployed.py` is what makes any of this measurable: it
 # launches the built image, with a volume, through the entrypoint, and answers the suite's questions
@@ -17,12 +17,10 @@ name: Identity deployed
 
 on:
   push:
-    branches: [eval/identity-bakeoff]
     paths:
       - vendors/supabase_auth/**
-      - tools/identity_bakeoff/candidates/supabase_deployed.py
-      - tools/identity_bakeoff/run.py
-      - tools/identity_bakeoff/dockerx.py
+      - eulen/accounts/identity.py
+      - tools/identity_bakeoff/**
       - .github/workflows/identity-deployed.yml
   workflow_dispatch:
 
@@ -73,8 +71,7 @@ jobs:
 
       - name: Run the suite against it
         run: |
-          uv run --no-project --python 3.13 --with "httpx2>=2.12" --with "pyjwt[crypto]>=2.10" \
-            python -m tools.identity_bakeoff.run supabase-deployed --out out
+          uv run --frozen python -m tools.identity_bakeoff.run supabase-deployed --out out
 
       - name: Keep the evidence
         if: always()

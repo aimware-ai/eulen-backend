@@ -324,6 +324,23 @@ def test_every_attempt_a_server_error_ended_is_estimated_at_the_recordings_lengt
     assert failure.value.estimated_units == TRANSCRIPTION_ATTEMPTS * 3
 
 
+def test_an_answer_cut_off_part_way_is_estimated_at_the_recordings_length() -> None:
+    """It may have been billed (§32.110), so it is counted, and it is not sent again."""
+    sent: list[int] = []
+
+    def cut_off(_request: httpx.Request) -> httpx.Response:
+        sent.append(1)
+        return httpx.Response(
+            200, content=b'{"text": "Good mor', headers={"content-type": "application/json"}
+        )
+
+    with pytest.raises(DocumentParseError) as failure:
+        _transcribing(TRANSCRIPT, handler=cut_off).parse(_recording(seconds=3))
+
+    assert len(sent) == 1
+    assert failure.value.estimated_units == 3
+
+
 def _transcribing(
     transcript: str,
     *,

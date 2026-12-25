@@ -1,23 +1,22 @@
 """A byte bound on every request body, applied before any endpoint reads it (§21.7's
 transport hardening, numbat F4).
 
-**Why a bound at all.** Four handlers read whole bodies *before* anything has authenticated
-the caller: the Stripe webhook and the identity provider's send-email hook verify a signature
-over the raw bytes, and the two signed internal surfaces (`/internal/v1/admin`,
-`/internal/v1/agent`, `/internal/v1`) verify before FastAPI parses their models. An unbounded
-read is an unbounded allocation — measured at 256 MiB of attacker-shaped body the peak traced
-memory was 1 GiB, and even the rejection
-that the logic would eventually reach happened only after every byte had been buffered. The
-bound lives at the ASGI layer, on the stream itself: a body that declares a length over its
-cap is refused `413` before a byte is read, and a body that declares no length is counted as
-it arrives and cut off the moment it crosses.
+**Why a bound at all.** Some handlers read a whole body *before* anything has authenticated
+the caller: the Stripe webhook, the identity provider's send-email hook and the signed surfaces
+under `/internal/` verify a signature over the raw bytes, and a notification email's one-click
+unsubscribe is posted by a mail provider that has no session. An unbounded read is an
+unbounded allocation — measured at 256 MiB of attacker-shaped body the peak traced memory was
+1 GiB, and even the rejection that the logic would eventually reach happened only after every
+byte had been buffered. The bound lives at the ASGI layer, on the stream itself: a body that
+declares a length over its cap is refused `413` before a byte is read, and a body that declares
+no length is counted as it arrives and cut off the moment it crosses.
 
-**Three numbers, because one cannot be right for both populations.** The ordinary API
+**A cap per population, because one cannot be right for them all.** The ordinary API
 accepts Writer documents and card sets whose declared bounds reach several megabytes, so the
 default is 16 MiB and a smaller number there would refuse requests the product accepts today.
 The pre-authentication readers are the opposite case — a Stripe event is tens of kilobytes
-and a signed administrative request is a few — so those prefixes get caps two orders of
-magnitude tighter than anything they legitimately carry. That tightness is the point of the
+and a signed administrative request is a few — so those prefixes get caps far below the
+default and still well above anything they legitimately carry. That tightness is the point of the
 split: it keeps the unauthenticated read small regardless of what the default has to be.
 
 **Starlette's responder is the mechanism; this module is only the per-path choice.**
@@ -29,7 +28,7 @@ provide (`app.max_body_size` on a FastAPI application is inert — measured).
 
 **The `413` is a plain body, and that is the contract rather than an omission.** A refusal
 made before routing exists belongs to the same class of answer as FastAPI's own `422`
-(`{"detail": …}`, deliberately never overridden here) and Starlette's rejected preflight
+(`{"detail": …}`, a shape deliberately never overridden) and Starlette's rejected preflight
 (`400`, plain text): the application's error envelope (`accounts.errors`) is what *the
 application* renders where it raises, and this package is written never to decide what a
 student is told — it is kept free of any dependency on `accounts` so that it cannot

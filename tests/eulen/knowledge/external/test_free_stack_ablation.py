@@ -335,7 +335,7 @@ def test_degeneracy_flag_fires_when_an_arm_returns_nothing() -> None:
     after = record("after", "en-01", per_provider={"openalex": [work("doi:10.1000/a", 0)]})
     campaign = campaign_from(empty, after)
     outputs = fsa._arm_rank_outputs(campaign)
-    degeneracy = fsa._degeneracy(campaign, outputs, fsa.candidate_pool(campaign), {})
+    degeneracy = fsa._degeneracy(campaign, outputs, {})
     assert degeneracy["L0"]["en"]["degenerate"] is True
     assert degeneracy["L0"]["en"]["queries_with_empty_input"] == 1
     assert degeneracy["L3"]["en"]["degenerate"] is False

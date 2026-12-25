@@ -26,6 +26,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import catalogue, errors
+from eulen.accounts.ledger import lock_account
 from eulen.accounts.models import Course, Exam, User
 
 MAX_EXAMS: Final = 200
@@ -84,17 +85,11 @@ def starts_at(exam: Exam) -> datetime:
     return local.astimezone(UTC)
 
 
-async def _checked(session: AsyncSession, user: User, fields: ExamFields, now: datetime) -> None:
-    """Refuse a course the person cannot file under, and a day that is over or years away."""
-    await catalogue.known_course(session, fields.course_id, user)
+def _require_ahead(fields: ExamFields, now: datetime) -> None:
+    """Refuse a day that is over, or years away."""
     today = now.astimezone(ZoneInfo(fields.timezone)).date()
     if not today <= fields.on_date <= today + MAX_AHEAD:
         raise errors.invalid_scope("`on_date` must be from today to three years ahead.")
-
-
-async def _locked(session: AsyncSession, user: User) -> None:
-    """Serialise one account's exam writes, so a repeated request finds the first one's row."""
-    await session.execute(select(User.id).where(User.id == user.id).with_for_update())
 
 
 async def _with_course(session: AsyncSession, exam: Exam) -> SavedExam:
@@ -106,8 +101,9 @@ async def create(
     session: AsyncSession, user: User, fields: ExamFields, *, now: datetime
 ) -> SavedExam:
     """Save an exam. The same exam sent twice is one exam, so a retried request adds nothing."""
-    await _checked(session, user, fields, now)
-    await _locked(session, user)
+    await catalogue.known_course(session, fields.course_id, user)
+    _require_ahead(fields, now)
+    await lock_account(session, user.id)
     held = (await session.execute(select(Exam).where(Exam.user_id == user.id))).scalars().all()
     for exam in held:
         if _fields_of(exam) == fields:
@@ -124,9 +120,12 @@ async def create(
 async def replace(
     session: AsyncSession, user: User, exam_id: uuid.UUID, fields: ExamFields, *, now: datetime
 ) -> SavedExam:
-    """Save an exam over the one it was."""
-    exam = await _own(session, user.id, exam_id)
-    await _checked(session, user, fields, now)
+    """Save an exam over the one it was. Its day is checked only where it changes, so what an
+    exam already sat was called, or covered, can still be corrected."""
+    exam = await _own(session, user.id, exam_id, lock=True)
+    await catalogue.known_course(session, fields.course_id, user)
+    if (fields.on_date, fields.timezone) != (exam.on_date, exam.timezone):
+        _require_ahead(fields, now)
     _write(exam, fields)
     exam.updated_at = now
     await session.flush()
@@ -166,9 +165,12 @@ async def ahead(
     return tuple(entry for entry in held if not is_past(entry.exam, now))
 
 
-async def _own(session: AsyncSession, user_id: uuid.UUID, exam_id: uuid.UUID) -> Exam:
-    found = await session.execute(select(Exam).where(Exam.id == exam_id, Exam.user_id == user_id))
-    exam = found.scalars().first()
+async def _own(
+    session: AsyncSession, user_id: uuid.UUID, exam_id: uuid.UUID, *, lock: bool = False
+) -> Exam:
+    """The person's exam, or a `404`; with `lock`, held so that it is still there when written."""
+    statement = select(Exam).where(Exam.id == exam_id, Exam.user_id == user_id)
+    exam = await session.scalar(statement.with_for_update() if lock else statement)
     if exam is None:
         raise errors.not_found()
     return exam

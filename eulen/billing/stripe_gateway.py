@@ -30,6 +30,7 @@ path, which is exactly where §19.2 requires verification to happen before anyth
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -40,13 +41,19 @@ from typing import Any, Final, cast
 import stripe
 
 from eulen.accounts.subscriptions import BillingInterval, Tier
-from eulen.data.redis import Cache
+from eulen.data.redis import BROKER_UNAVAILABLE, Cache
 
 logger = logging.getLogger(__name__)
 
 SIGNATURE_HEADER: Final = "Stripe-Signature"
 """The header `construct_event` verifies. Named here so the route reads the same
 constant the verification uses."""
+
+ANSWER_SECONDS: Final = 20.0
+"""How long one request waits for Stripe. The SDK's own limit is eighty seconds, and it sends an
+unanswered request twice more: a silent Stripe held a student's checkout, or an event's transaction
+with their account's lock, for four minutes. A request sent again carries the key of the first, so
+one that Stripe did carry out is answered and not repeated."""
 
 PRICE_CACHE_SEGMENT: Final = "stripe_price_terms"
 """Cache key segment for a fetched price's terms — amount, currency, whether it is active,
@@ -341,6 +348,7 @@ class StripeGateway:
             stripe.StripeClient(
                 secret_key,
                 base_addresses={"api": api_base} if api_base is not None else None,
+                http_client=stripe.HTTPXClient(timeout=ANSWER_SECONDS),
             )
             if secret_key
             else None
@@ -496,7 +504,7 @@ class StripeGateway:
         Their price must be active, a one-off charge, in dollars: a grant is computed from
         what the buyer paid at the dollar overage rate, so any amount buys exactly what it
         paid for, and a purchase in another currency would be paid and never granted
-        (`UnconvertibleOverageError`). `False` where none is configured, Stripe cannot be
+        (`UnpriceableOverageError`). `False` where none is configured, Stripe cannot be
         read, or the price is not that — so the checkout is refused rather than taken.
         """
         if self._overage_price_id is None:
@@ -514,8 +522,13 @@ class StripeGateway:
         return True
 
     async def _terms(self, price_id: str) -> _Terms | None:
-        """One price's terms as Stripe states them, through the cache (§19.3, §4.4)."""
-        cached = await self._cache.get(PRICE_CACHE_SEGMENT, price_id)
+        """One price's terms as Stripe states them, through the cache (§19.3, §4.4).
+
+        Unreachable, the cache saves nothing: Stripe is asked, and its answer is not kept.
+        """
+        cached: str | None = None
+        with contextlib.suppress(*BROKER_UNAVAILABLE):
+            cached = await self._cache.get(PRICE_CACHE_SEGMENT, price_id)
         if cached is not None:
             amount, currency, active, cadence = cached.split("|")
             return _Terms(
@@ -548,15 +561,16 @@ class StripeGateway:
             active=bool(fetched.active),
             cadence=_cadence(fetched),
         )
-        await self._cache.set(
-            PRICE_CACHE_SEGMENT,
-            price_id,
-            value=(
-                f"{terms.amount_usd}|{terms.currency}|{'1' if terms.active else '0'}"
-                f"|{terms.cadence.value}"
-            ),
-            ttl=self._cache_ttl,
-        )
+        with contextlib.suppress(*BROKER_UNAVAILABLE):
+            await self._cache.set(
+                PRICE_CACHE_SEGMENT,
+                price_id,
+                value=(
+                    f"{terms.amount_usd}|{terms.currency}|{'1' if terms.active else '0'}"
+                    f"|{terms.cadence.value}"
+                ),
+                ttl=self._cache_ttl,
+            )
         return terms
 
     async def settled_charge(self, payment_intent_id: str) -> SettledCharge | None:
@@ -614,8 +628,8 @@ class StripeGateway:
         """Open a Checkout session and return its URL (§19.2).
 
         `client_reference_id` carries Eulen's own user id, and `metadata` carries what
-        the resulting webhook needs in order to act — the tier, the interval, and for an
-        overage purchase the price it was bought at. The webhook must never have to infer
+        the resulting webhook needs in order to act — the student, what the payment is for,
+        and a plan's tier and interval. The webhook must never have to infer
         which student a payment belongs to from an email address.
         """
         if not self.can_checkout:
@@ -873,9 +887,10 @@ class StripeGateway:
         outlasting it, another plan or seat covering the student, or their consent withdrawn —
         and the plan of an account that was deleted (`billing.departures`). Either way the
         student keeps the period they paid for and nothing is refunded or prorated (founder,
-        2026-10-22). `False` where Stripe could not be reached; the caller's sweep asks again. A
-        request Stripe refuses outright — the subscription is gone or already cancelled — is
-        `True`: there is nothing left to end, and asking again forever would not change that.
+        2026-10-22). A subscription that is gone or already over is `True`: there is nothing
+        left to end, and asking again forever would not change that. `False` where Stripe could
+        not be reached, or refused for any other reason — the subscription still charges its
+        student — and the caller's sweep asks again.
         Raises `StripeNotConfiguredError` where this deployment has no Stripe key.
         """
         try:
@@ -885,6 +900,12 @@ class StripeGateway:
                 cast(Any, {"idempotency_key": idempotency_key}),
             )
         except stripe.InvalidRequestError as error:
+            if error.code != "resource_missing" and not await self._is_over(subscription_id):
+                logger.error(
+                    "Stripe refused to end a subscription that still runs",
+                    extra={"stripe_error": _code(error), "subscription_id": subscription_id},
+                )
+                return False
             logger.warning(
                 "A subscription had nothing left to end", extra={"stripe_error": _code(error)}
             )
@@ -896,3 +917,12 @@ class StripeGateway:
             )
             return False
         return True
+
+    async def _is_over(self, subscription_id: str) -> bool:
+        """Whether Stripe says a subscription will never charge again; `False` where it cannot
+        say."""
+        try:
+            found = await self._require().v1.subscriptions.retrieve_async(subscription_id)
+        except stripe.StripeError:
+            return False
+        return found.status in ("canceled", "incomplete_expired")

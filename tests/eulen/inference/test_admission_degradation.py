@@ -67,6 +67,8 @@ class _Scripts:
     ) -> None:
         self.grant = grant
         self.outage = outage
+        self.stalled: set[str] = set()
+        """Scripts that ran, and whose reply never comes back."""
         self.broken: set[str] = set()
         self.calls: list[str] = []
         self.tasks: dict[str, asyncio.Task[Any]] = {}
@@ -85,6 +87,8 @@ class _Scripts:
             task = asyncio.current_task()
             if task is not None:
                 self.tasks[name] = task
+            if name in self.stalled:
+                await asyncio.Event().wait()
             if name in self.broken:
                 raise self.outage("the broker is not answering")
             if name == "acquire":
@@ -215,6 +219,29 @@ async def test_a_withdrawal_that_fails_leaves_the_waiters_own_exit_intact(
 
     assert "abandon" in scripts.calls
     assert "could not be withdrawn" in caplog.text
+
+
+async def test_a_wait_ended_while_its_grant_was_on_the_way_gives_the_slot_back() -> None:
+    """The script may have granted the slot before the caller stopped waiting for its answer.
+
+    Nobody would use that lease and nobody would release it, so it held a unit of capacity
+    until it lapsed. Releasing one that was never granted does nothing.
+    """
+    scripts = _Scripts()
+    scripts.stalled.add("acquire")
+    admission = _controller(scripts)
+
+    async def call() -> None:
+        async with admission.admit(QueuePriority.STANDARD):
+            pass  # pragma: no cover — the grant never arrives
+
+    waiting = asyncio.create_task(call())
+    await _within(lambda: "acquire" in scripts.calls)
+    waiting.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting
+
+    assert scripts.calls == ["acquire", "abandon", "release"]
 
 
 @pytest.mark.parametrize("outage", [BrokerConnectionError, OSError])

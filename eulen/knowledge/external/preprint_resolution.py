@@ -79,8 +79,8 @@ number the founder decision names — a label is never worth holding a write ope
 buys is bounded: past this, the works still unresolved keep the generic label, which is still
 true of them.
 
-Callers with a budget of their own pass it instead. A turn's rung passes what is left of its
-descent; a background import may pass more, because no student is waiting inside it."""
+A caller with a shorter budget passes that instead: a turn's rung gives it no more than a share
+of the time it has left (`candidate_ranking.REGISTRANT_SHARE`)."""
 
 MAXIMUM_BATCHES: Final = 4
 """How many requests one resolution may make in each direction.
@@ -117,9 +117,9 @@ class PreprintResolver:
         """The record rung's answer for each identifier a registrant spoke about.
 
         Keys are the identifiers **exactly as given**, so a caller can look up its own
-        `ExternalCandidate.canonical_id` or its own `f"doi:{doi}"` without re-deriving either.
+        `ExternalCandidate.work` or its own `f"doi:{doi}"` without re-deriving either.
         An identifier a registrant did not speak about is absent from the result — which is not
-        the same as `False`, and `materialise`'s `is True` test is what keeps the two apart.
+        the same as `False`: `materialise` keeps the label a document has.
 
         `timeout` bounds the **whole** resolution, not each request: what a slow or unreachable
         registrant may cost is the label, never the write.
@@ -180,10 +180,10 @@ class PreprintResolver:
     def _to_ask(ids: Sequence[str]) -> dict[str, list[str]]:
         """The normalised DOIs worth asking about, mapped to the identifiers that asked.
 
-        Only identifiers the **venue** rung declined, and only ones carrying a DOI: an
-        `arxiv:…` or a `doi:10.2139/…` is already decided and an `openalex:…` is not something
-        a registrant indexes. Several identifiers can name one work — a candidate's
-        `canonical_id` and an import entry's `doi:{doi}` — so each DOI keeps every identity
+        Only identifiers the **venue** rung declined, and only ones carrying a DOI: a
+        `doi:10.2139/…` is already decided and an `openalex:…` is not something a registrant
+        indexes. Several identifiers can name one work — a candidate's
+        `work` and an import entry's `doi:{doi}` — so each DOI keeps every identity
         that asked for it, and all of them receive the same answer.
         """
         asking: dict[str, list[str]] = {}

@@ -505,13 +505,38 @@ async def test_a_redundant_fallback_ends_at_its_period_end() -> None:
     ]
 
 
-async def test_a_subscription_with_nothing_left_to_end_counts_as_ended() -> None:
-    """Gone or already cancelled: asking again forever would not change that."""
+async def test_a_subscription_stripe_no_longer_has_counts_as_ended() -> None:
+    """Asking again forever would not change that."""
     gone = stripe.InvalidRequestError("No such subscription.", None, code="resource_missing")  # type: ignore[no-untyped-call]
 
     built = fallback_gateway(subscriptions=Recorder(error=gone))
 
     assert await built.end_at_period_end("sub_gone", idempotency_key="k") is True
+
+
+@pytest.mark.parametrize(
+    ("read", "ended"),
+    [
+        (Recorder(answer=subscription("canceled")), True),
+        (Recorder(answer=subscription("incomplete_expired")), True),
+        (Recorder(answer=subscription("active")), False),
+        (Recorder(error=unreachable()), False),
+    ],
+    ids=["cancelled", "never-paid", "still-running", "unreadable"],
+)
+async def test_a_refused_end_counts_only_when_the_subscription_is_over(
+    read: Recorder, ended: bool
+) -> None:
+    """Stripe refuses for reasons that have nothing to do with being over, a schedule managing
+    the subscription among them. Read as ended, a deleted account's card would go on being
+    charged with nobody told."""
+    refused = stripe.InvalidRequestError("Managed by a schedule.", None)  # type: ignore[no-untyped-call]
+    subscriptions = SimpleNamespace(
+        update_async=Recorder(error=refused).update_async, retrieve_async=read.retrieve_async
+    )
+    built = fallback_gateway(subscriptions=cast(Recorder, subscriptions))
+
+    assert await built.end_at_period_end("sub_fallback_1", idempotency_key="k") is ended
 
 
 async def test_an_end_stripe_did_not_answer_is_asked_again() -> None:

@@ -108,8 +108,7 @@ class IngestionRoute(StrEnum):
     """
 
     SPREADSHEET = "spreadsheet"
-    """XLSX and CSV — typed structured parse, shared with the Writer spreadsheet import
-    path (§16.2)."""
+    """XLSX and CSV — typed structured parse (§7.7)."""
 
     IMAGE = "image"
     """JPEG, PNG, WebP, HEIC — OCR/VLM, typeset or handwritten (§7.6, §7.7).
@@ -138,7 +137,7 @@ class IngestionRoute(StrEnum):
     """
 
     CITATION = "citation"
-    """`.bib` and `.ris` — citation parse, shared with reference-manager import (§16.1)."""
+    """`.bib` and `.ris` — citation parse (§7.7)."""
 
 
 class Mitigation(StrEnum):
@@ -423,15 +422,16 @@ ACCEPTED_TYPES: Final[tuple[AcceptedType, ...]] = (
         extensions=(".mp3",),
         route=IngestionRoute.AUDIO,
         sniff=SniffKind.MAGIC,
-        # An ID3 tag, or a bare MPEG frame header for a file written without one. The four
-        # second bytes are the layer-III variants with and without CRC at both MPEG
-        # versions, which is what a recorder actually produces.
+        # An ID3 tag, or a bare layer-III frame header for a file written without one: MPEG 1,
+        # 2 and 2.5, each without a checksum and with one.
         signatures=(
             Signature(b"ID3"),
             Signature(b"\xff\xfb"),
+            Signature(b"\xff\xfa"),
             Signature(b"\xff\xf3"),
             Signature(b"\xff\xf2"),
             Signature(b"\xff\xe3"),
+            Signature(b"\xff\xe2"),
         ),
         max_bytes=AUDIO_MAX_BYTES,
         mitigations=_UNIVERSAL,
@@ -443,6 +443,7 @@ ACCEPTED_TYPES: Final[tuple[AcceptedType, ...]] = (
         extensions=(".m4a", ".mp4a"),
         route=IngestionRoute.AUDIO,
         sniff=SniffKind.MAGIC,
+        # Apple's brand. A file with any other is told by its tracks (`sniff._is_recording`).
         signatures=(Signature(b"ftypM4A", offset=4),),
         max_bytes=AUDIO_MAX_BYTES,
         mitigations=_UNIVERSAL,

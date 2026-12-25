@@ -18,8 +18,12 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
+import struct
 import sys
 import zipfile
+import zlib
+from collections.abc import Sequence
 from importlib.util import find_spec
 from pathlib import Path
 
@@ -99,6 +103,45 @@ def born_digital_pdf(lines: list[str], *, rotate: int = 0, pages: int = 1) -> by
         )
     objects.append(b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
     return _assemble(objects)
+
+
+def drawn_pdf(
+    content: bytes, drawing: bytes = b"<< >>", *, text: Sequence[str] = (), width: int = 612
+) -> bytes:
+    """A page of `text` that then draws `content`, in which `/X` is `drawing`, object 5."""
+    written = _content_stream(list(text)) + b"\n" + content
+    return _assemble(
+        [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %d 792] /Contents 4 0 R "
+            b"/Resources << /Font << /F1 6 0 R >> /XObject << /X 5 0 R >> >> >>" % width,
+            b"<< /Length %d >>\nstream\n%s\nendstream" % (len(written), written),
+            drawing,
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        ]
+    )
+
+
+def endless_drawing_pdf() -> bytes:
+    """A drawing that contains itself. `docling-parse` follows it until its process ends."""
+    return drawn_pdf(
+        b"/X Do",
+        b"<< /Type /XObject /Subtype /Form /BBox [0 0 612 792] /Length 5 "
+        b"/Resources << /XObject << /X 5 0 R >> >> >>\nstream\n/X Do\nendstream",
+    )
+
+
+def crowded_pdf(*, text: Sequence[str] = (), width: int = 612) -> bytes:
+    """A page that draws one picture twenty thousand times over. It is read in a third of a second,
+    and drawing it takes PDFium 76 seconds and `docling-parse` 39 (measured 2026-12-24)."""
+    return drawn_pdf(
+        b"q 490 0 0 792 0 0 cm /X Do Q\n" * 20_000,
+        b"<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceGray "
+        b"/BitsPerComponent 8 /Length 2 >>\nstream\n\x40\x80\nendstream",
+        text=text,
+        width=width,
+    )
 
 
 def embedded_cmap_pdf(lines: list[str]) -> bytes:
@@ -294,6 +337,39 @@ def identity_font_pdf(
         stream(f"<< /Length1 {len(font)} >>".encode(), font),
     ]
     return _assemble(objects)
+
+
+def arabic_pdf(lines: list[str]) -> bytes:
+    """`lines` as a page holds them: glyphs from left to right in the order they are printed, so
+    the letters of a line run backwards and the digits of a number do not."""
+    drawn = (re.sub(r"\d+", lambda number: number[0][::-1], line)[::-1] for line in lines)
+    drawing = " ".join(f"<{line.encode('utf-16-be').hex()}> Tj T*" for line in drawn)
+    cmap = (
+        "/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /Eulen-UCS def "
+        "/CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange "
+        "1 beginbfrange <0000> <FFFF> <0000> endbfrange endcmap end end"
+    )
+
+    def stream(data: str) -> bytes:
+        return f"<< /Length {len(data)} >>\nstream\n{data}\nendstream".encode("ascii")
+
+    return _assemble(
+        [
+            b"<< /Type /Catalog /Pages 2 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] "
+            b"/Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+            stream(f"BT /F1 14 Tf 72 720 Td 18 TL {drawing} ET"),
+            b"<< /Type /Font /Subtype /Type0 /BaseFont /EulenNaskh /Encoding /Identity-H "
+            b"/ToUnicode 6 0 R /DescendantFonts [7 0 R] >>",
+            stream(cmap),
+            b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /EulenNaskh /CIDSystemInfo "
+            b"<< /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> "
+            b"/FontDescriptor 8 0 R /DW 500 >>",
+            b"<< /Type /FontDescriptor /FontName /EulenNaskh /Flags 4 /FontBBox [0 -200 1000 800] "
+            b"/ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >>",
+        ]
+    )
 
 
 HIDDEN_TEXT_LINES: dict[str, str] = {
@@ -569,6 +645,18 @@ def png(width: int = 40, height: int = 20, colour: tuple[int, int, int] = (255, 
     return buffer.getvalue()
 
 
+def declared_png(width: int, height: int) -> bytes:
+    """A few dozen bytes whose header declares `width` x `height` pixels and which hold none, so
+    anything that decoded them would fail for a different reason than their size."""
+
+    def part(kind: bytes, body: bytes) -> bytes:
+        checksum = struct.pack(">I", zlib.crc32(kind + body))
+        return struct.pack(">I", len(body)) + kind + body + checksum
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", header) + part(b"IDAT", b"") + part(b"IEND", b"")
+
+
 def zip_container(members: dict[str, bytes]) -> bytes:
     """A ZIP with the named members — for the OOXML sniffing cases."""
     buffer = io.BytesIO()
@@ -698,26 +786,15 @@ def require_docling_models() -> None:
 
 
 def without_packages(monkeypatch: pytest.MonkeyPatch, packages: frozenset[str]) -> None:
-    """Simulate an image that never installed `packages`.
+    """Simulate an image that never installed `packages`, for a probe that imports one and for a
+    probe that only looks for it (§32.44).
 
-    Both halves are needed and the second is the one that is easy to forget: an import hook
-    alone is not enough, because `import x` consults `sys.modules` before it consults
-    `sys.meta_path`, and by the time these tests run the suite has already imported most of
-    the document-processing stack. A test that only installed the hook would pass while
-    measuring nothing.
-
-    Shared rather than written twice: §32.44 makes availability an import probe, so every
-    test that holds a probe honest has to be able to take a package away, and a second copy
-    of the `sys.modules` half is a second place to forget it.
+    What the suite has already imported is forgotten first: `import x.y` finds an `x.y` that is
+    there without asking about `x`, and a test would pass while measuring nothing.
     """
-
-    class Blocker:
-        def find_spec(self, name: str, path: object = None, target: object = None) -> None:
-            if name.split(".")[0] in packages:
-                raise ImportError(f"No module named {name!r} (this image did not install it)")
-            return None
-
     for name in list(sys.modules):
         if name.split(".")[0] in packages:
-            monkeypatch.delitem(sys.modules, name, raising=False)
-    monkeypatch.setattr(sys, "meta_path", [Blocker(), *sys.meta_path])
+            monkeypatch.delitem(sys.modules, name)
+    for package in packages:
+        # Python's own mark for a package that is not there.
+        monkeypatch.setitem(sys.modules, package, None)

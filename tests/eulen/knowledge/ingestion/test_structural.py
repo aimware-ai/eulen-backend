@@ -18,10 +18,16 @@ what stops that passing silently in CI, which installs every group.
 
 from __future__ import annotations
 
+import io
+import logging
+import sys
+import zipfile
+from collections.abc import Callable
 from typing import Any
 
 import pytest
 
+from eulen.knowledge.ingestion import structural
 from eulen.knowledge.ingestion.parsers import BlockKind
 from eulen.knowledge.ingestion.structural import ENGINE_NAME, DoclingParser
 from tests.eulen.knowledge.ingestion.conftest import (
@@ -29,10 +35,14 @@ from tests.eulen.knowledge.ingestion.conftest import (
     LEFT_MARGIN,
     PAGE_HEIGHT,
     PAGE_WIDTH,
+    arabic_pdf,
     born_digital_pdf,
     docx,
+    png,
     pptx,
     require_docling_models,
+    xlsx,
+    zip_container,
 )
 
 pytestmark = pytest.mark.skipif(
@@ -53,12 +63,23 @@ def parser() -> DoclingParser:
     """One parser for the module.
 
     Docling loads a layout model on first construction; building one per test would reload it
-    per test, which is also why the production runtime builds one per process — and those
+    per test, which is also why production keeps one process for it (`apart.py`) — and those
     weights are what `require_docling_models` asks for before a test builds this one, since a
     machine without them fails inside the first PDF parse rather than here.
     """
     require_docling_models()
     return DoclingParser()
+
+
+def test_asking_whether_docling_is_installed_does_not_load_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The API asks as it starts, and would hold the libraries for as long as it runs."""
+    for name in [name for name in sys.modules if name.partition(".")[0] == "docling"]:
+        monkeypatch.delitem(sys.modules, name)
+
+    assert DoclingParser().available()
+    assert "docling" not in sys.modules
 
 
 # ------------------------------------------------------------------------ the PDF ---
@@ -147,8 +168,8 @@ def _drawn_text(data: bytes) -> tuple[float, float, float, float]:
 def test_docling_reports_provenance_in_the_rotated_cropped_page_it_sizes(
     parser: DoclingParser, rotate: int, crop: str | None
 ) -> None:
-    """`_page_geometry` hands `normalise` the size Docling reports and a rotation of zero, on
-    the premise that Docling has already turned and trimmed the page. That premise was
+    """`_page_geometry` hands `normalise` the size Docling reports and nothing else, on the
+    premise that Docling has already turned and trimmed the page. That premise was
     asserted in a docstring and never measured; the older rotation test only held that boxes
     stay inside the unit square, which a box in the wrong quadrant also does.
 
@@ -236,34 +257,17 @@ def test_the_converter_is_built_to_refuse_every_format_the_registry_does_not_rou
 def test_a_container_that_passes_the_docx_sniff_but_reads_as_another_format_is_refused(
     parser: DoclingParser,
 ) -> None:
-    """The registry's DOCX row checks member names only, so an OpenDocument package that also
-    carries `word/document.xml` is a DOCX to the sniffer and an ODT to Docling's own content
-    guess. Unrestricted, that reached the OpenDocument backend (an `ImportError` here, a real
-    parse wherever `odfdo` is installed); now it ends as a refusal naming the status."""
-    import io
-    import zipfile
-
+    """The registry's DOCX row checks member names only, so a workbook that also carries
+    `word/document.xml` is a DOCX to the sniffer and a workbook to Docling's own guess.
+    Unrestricted, it was read as one; now it ends as a refusal naming the status."""
     from eulen.knowledge.ingestion.parsers import DocumentParseError
     from eulen.knowledge.ingestion.sniff import sniff
 
     docx_mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as archive:
-        archive.writestr(
-            "mimetype", "application/vnd.oasis.opendocument.text", compress_type=zipfile.ZIP_STORED
-        )
-        archive.writestr(
-            "content.xml",
-            '<?xml version="1.0"?><office:document-content '
-            'xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" '
-            'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0">'
-            "<office:body><office:text><text:p>Hello</text:p></office:text></office:body>"
-            "</office:document-content>",
-        )
-        archive.writestr("word/document.xml", "<w:document/>")
-    package = buffer.getvalue()
+    workbook = _members(xlsx("Marks", [["Student", "Mark"], ["Amal", 17]]))
+    package = zip_container({**workbook, "word/document.xml": b"<w:document/>"})
 
-    assert sniff(package, declared=docx_mime).entry.mime == docx_mime
+    assert sniff(package, declared=docx_mime).mime == docx_mime
     with pytest.raises(DocumentParseError, match="skipped"):
         parser.parse(package)
 
@@ -309,6 +313,285 @@ def test_a_pptx_yields_real_text_rather_than_a_title_slide(parser: DoclingParser
     assert "Calvin cycle" in body
 
 
+def test_a_slides_text_is_placed_where_it_is_on_the_slide(parser: DoclingParser) -> None:
+    """A slide is measured from its top edge and a PDF page from its foot."""
+    from pptx import Presentation
+    from pptx.util import Inches
+
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[6])
+    for text, top in (("At the top", 0.3), ("At the foot", 6.6)):
+        box = slide.shapes.add_textbox(Inches(1), Inches(top), Inches(4), Inches(0.6))
+        box.text_frame.text = text
+    buffer = io.BytesIO()
+    presentation.save(buffer)
+
+    placed = {block.text: block.bbox for block in parser.parse(buffer.getvalue()).all_blocks}
+
+    assert {text: rect and round(rect.top, 2) for text, rect in placed.items()} == {
+        "At the top": 0.04,
+        "At the foot": 0.88,
+    }
+
+
+def _illustrated_report(picture: bytes) -> bytes:
+    from docx import Document
+
+    document = Document()
+    paragraph = document.add_paragraph("The organelle ")
+    paragraph.add_run().add_picture(io.BytesIO(picture))
+    paragraph.add_run(" makes ATP.")
+    document.add_picture(io.BytesIO(picture))
+    document.add_paragraph("Figure 1. A cell.", style="Caption")
+    cell = document.add_table(rows=1, cols=1).cell(0, 0).paragraphs[0]
+    cell.add_run("Beside it, ")
+    cell.add_run().add_picture(io.BytesIO(picture))
+    cell.add_run("a nucleus.")
+    buffer = io.BytesIO()
+    document.save(buffer)
+    return buffer.getvalue()
+
+
+def _illustrated_deck(picture: bytes) -> bytes:
+    from pptx import Presentation
+
+    presentation = Presentation()
+    slide = presentation.slides.add_slide(presentation.slide_layouts[8])
+    title, frame, caption = slide.placeholders
+    title.text = "The organelle"
+    frame.insert_picture(io.BytesIO(picture))
+    caption.text = "Figure 1. A cell."
+    slide.shapes.add_group_shape().shapes.add_picture(io.BytesIO(picture), 0, 0)
+    buffer = io.BytesIO()
+    presentation.save(buffer)
+    return buffer.getvalue()
+
+
+def _members(data: bytes) -> dict[str, bytes]:
+    with zipfile.ZipFile(io.BytesIO(data)) as parts:
+        return {name: parts.read(name) for name in parts.namelist()}
+
+
+def _disguised_report(picture: bytes) -> bytes:
+    """A report whose picture is neither where Word keeps one nor named as one."""
+    members = _members(_illustrated_report(picture))
+    members["word/picture.xml"] = members.pop("word/media/image1.png")
+    links = "word/_rels/document.xml.rels"
+    members[links] = members[links].replace(b"media/image1.png", b"picture.xml")
+    return zip_container(members)
+
+
+def _charted_deck(picture: bytes) -> bytes:
+    """A chart keeps its numbers in a workbook inside the deck, and again beside the drawing."""
+    from pptx import Presentation
+    from pptx.chart.data import CategoryChartData
+    from pptx.enum.chart import XL_CHART_TYPE
+
+    presentation = Presentation(io.BytesIO(_illustrated_deck(picture)))
+    numbers: Any = CategoryChartData()  # type: ignore[no-untyped-call]
+    numbers.categories = ["Amman", "Irbid"]
+    numbers.add_series("Yield", (17, 23))
+    presentation.slides[0].shapes.add_chart(
+        XL_CHART_TYPE.COLUMN_CLUSTERED, 0, 0, 5_000_000, 3_000_000, numbers
+    )
+    buffer = io.BytesIO()
+    presentation.save(buffer)
+    return buffer.getvalue()
+
+
+@pytest.mark.parametrize(
+    "illustrated", [_illustrated_report, _illustrated_deck, _disguised_report, _charted_deck]
+)
+def test_no_picture_is_decoded_and_every_word_is_read(
+    parser: DoclingParser, monkeypatch: pytest.MonkeyPatch, illustrated: Callable[[bytes], bytes]
+) -> None:
+    """Docling decodes each and encodes it again to keep, which takes two seconds a photo."""
+    from PIL import Image
+
+    data = illustrated(png(400, 300, (10, 120, 200)))
+    with monkeypatch.context() as pictures_and_all:
+        pictures_and_all.setattr(structural, "_without_pictures", lambda data: data)
+        whole = parser.parse(data)
+
+    decoded: list[tuple[int, int]] = []
+    open_image = Image.open
+
+    def seen(*arguments: Any, **options: Any) -> Image.Image:
+        image = open_image(*arguments, **options)
+        decoded.append(image.size)
+        return image
+
+    monkeypatch.setattr(Image, "open", seen)
+
+    assert parser.parse(data) == whole
+    assert "Figure 1. A cell." in whole.text
+    assert set(decoded) == {(8, 8)}
+
+
+def test_a_report_is_read_though_a_picture_of_it_is_damaged(parser: DoclingParser) -> None:
+    picture = png(40, 30)
+    report = zip_container(_members(_illustrated_report(picture)))
+
+    damaged = report.replace(picture, picture[:-1] + b"?")
+
+    assert damaged != report
+    assert "Figure 1. A cell." in parser.parse(damaged).text
+
+
+@pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16"])
+def test_a_report_is_read_in_whatever_encoding_its_text_is(
+    parser: DoclingParser, encoding: str
+) -> None:
+    members = _members(docx(["Chloroplasts capture light energy."]))
+    text = members["word/document.xml"].decode("utf-8")
+    declared = text.replace("UTF-8", encoding.removesuffix("-sig").upper(), 1)
+    members["word/document.xml"] = declared.encode(encoding)
+
+    assert "Chloroplasts" in parser.parse(zip_container(members)).text
+
+
+def _word_blocks(
+    parser: DoclingParser, write: Callable[[Any], object]
+) -> list[tuple[BlockKind, str]]:
+    """What the parser makes of a Word file whose body `write` fills in."""
+    from docx import Document
+
+    document = Document()
+    write(document)
+    buffer = io.BytesIO()
+    document.save(buffer)
+    return [(block.kind, block.text) for block in parser.parse(buffer.getvalue()).all_blocks]
+
+
+def _formatted(paragraph: Any, *runs: str) -> None:
+    """`runs` one after another, every second one bold."""
+    for index, run in enumerate(runs):
+        paragraph.add_run(run).bold = bool(index % 2)
+
+
+def _write_paragraph(document: Any) -> None:
+    _formatted(document.add_paragraph(), "The ", "mitochondrion", " makes ", "ATP", ".")
+
+
+def _write_list(document: Any) -> None:
+    document.add_paragraph("Define osmosis.", style="List Number")
+    _formatted(document.add_paragraph(style="List Number"), "State ", "three", " functions.")
+    document.add_paragraph("A bare bullet says nothing.", style="List Bullet")
+
+
+def _write_equation(document: Any) -> None:
+    from docx.oxml import parse_xml
+
+    paragraph = document.add_paragraph("Energy is ")
+    paragraph._p.append(
+        parse_xml(
+            '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
+            "<m:r><m:t>E=mc</m:t></m:r></m:oMath>"
+        )
+    )
+    paragraph.add_run(", he wrote.")
+
+
+def _write_code(document: Any) -> None:
+    for line in ("def area(r):", "    return 3.14 * r ** 2"):
+        document.add_paragraph().add_run(line).font.name = "Courier New"
+
+
+def _write_header(document: Any) -> None:
+    document.sections[0].header.paragraphs[0].text = "Department of Physics"
+    document.add_paragraph("The body.")
+
+
+def _write_table(document: Any) -> None:
+    table = document.add_table(rows=2, cols=2)
+    _formatted(table.cell(0, 0).paragraphs[0], "", "Organelle")
+    _formatted(table.cell(0, 1).paragraphs[0], "", "Found ", "in")
+    table.cell(1, 0).text = "Chloroplast"
+    table.cell(1, 1).text = "Plants"
+    table.cell(1, 1).add_paragraph("and algae")
+
+
+def _write_nested_table(document: Any) -> None:
+    outer = document.add_table(rows=1, cols=2)
+    outer.cell(0, 0).text = "Outer"
+    inner = outer.cell(0, 1).add_table(rows=1, cols=2)
+    inner.cell(0, 0).text = "Kept"
+    inner.cell(0, 1).text = "once"
+
+
+@pytest.mark.parametrize(
+    ("write", "blocks"),
+    [
+        (_write_paragraph, [(BlockKind.TEXT, "The mitochondrion makes ATP.")]),
+        (
+            _write_list,
+            [
+                (BlockKind.TEXT, "1. Define osmosis."),
+                (BlockKind.TEXT, "2. State three functions."),
+                (BlockKind.TEXT, "A bare bullet says nothing."),
+            ],
+        ),
+        (_write_equation, [(BlockKind.TEXT, "Energy is E=mc, he wrote.")]),
+        (
+            _write_code,
+            [(BlockKind.PREFORMATTED, "def area(r):\n    return 3.14 * r ** 2")],
+        ),
+        (
+            _write_header,
+            [(BlockKind.TEXT, "The body."), (BlockKind.FURNITURE, "Department of Physics")],
+        ),
+        (
+            _write_table,
+            [(BlockKind.TABLE, "Organelle | Found in\nChloroplast | Plants and algae")],
+        ),
+        (
+            _write_nested_table,
+            [(BlockKind.TABLE, "Outer | "), (BlockKind.TABLE, "Kept | once")],
+        ),
+    ],
+    ids=["formatted-words", "list", "equation", "code", "running-head", "table", "nested-table"],
+)
+def test_a_word_file_reads_as_it_was_written(
+    parser: DoclingParser, write: Callable[[Any], object], blocks: list[tuple[BlockKind, str]]
+) -> None:
+    """Docling breaks a paragraph at every change of formatting and lists a formatted table cell
+    a second time beside its table. A sentence in pieces can be neither found nor quoted."""
+    assert _word_blocks(parser, write) == blocks
+
+
+def _write_what_docling_cannot_follow(document: Any) -> None:
+    """A link typed with a space in it, and two names in formulas that are not functions."""
+    from docx.opc.constants import RELATIONSHIP_TYPE
+    from docx.oxml import parse_xml
+    from docx.oxml.ns import nsdecls
+
+    paragraph = document.add_paragraph()
+    target = paragraph.part.relate_to(
+        "http://my notes on Sara", RELATIONSHIP_TYPE.HYPERLINK, is_external=True
+    )
+    math = 'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+    for part in (
+        f'<w:hyperlink {nsdecls("w", "r")} r:id="{target}">'
+        "<w:r><w:t>here</w:t></w:r></w:hyperlink>",
+        f"<m:oMath {math}><m:func><m:fName><m:r><m:t>Sara</m:t></m:r></m:fName>"
+        "<m:e><m:r><m:t>x</m:t></m:r></m:e></m:func></m:oMath>",
+        f"<m:oMath {math}><m:limLow><m:e><m:r><m:t>Sara</m:t></m:r></m:e>"
+        "<m:lim><m:r><m:t>n</m:t></m:r></m:lim></m:limLow></m:oMath>",
+    ):
+        paragraph._p.append(parse_xml(part))
+
+
+def test_what_docling_could_not_follow_is_not_quoted_in_the_log(
+    parser: DoclingParser, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Its readers' warnings quote the file: a link's address, a name in a formula (§21.1)."""
+    with caplog.at_level(logging.INFO):
+        _word_blocks(parser, _write_what_docling_cannot_follow)
+
+    assert "Finished converting document upload" in caplog.text
+    assert "Sara" not in caplog.text
+
+
 def test_an_unreadable_file_raises_rather_than_returning_nothing(
     parser: DoclingParser,
 ) -> None:
@@ -323,31 +606,32 @@ def test_an_unreadable_file_raises_rather_than_returning_nothing(
 # ------------------------------------------- what Docling reports, at its edges ---
 
 
-def _item(text: str, label: str = "text", prov: list[object] | None = None) -> object:
-    from types import SimpleNamespace
+def _document(pages: dict[int, float]) -> Any:
+    """A document with no items yet and pages of the given widths (US Letter tall)."""
+    from docling_core.types.doc.base import Size
+    from docling_core.types.doc.document import DoclingDocument
 
-    return SimpleNamespace(text=text, label=SimpleNamespace(value=label), prov=prov)
+    document = DoclingDocument(name="upload")
+    for number, width in pages.items():
+        document.add_page(page_no=number, size=Size(width=width, height=792.0))
+    return document
 
 
-def _prov(page_no: int, box: object | None) -> object:
-    from types import SimpleNamespace
+def _prov(
+    page_no: int, *, right: float = 300.0, foot: float = 690.0, start: int = 0, end: int = 0
+) -> Any:
+    """A place on a page: 72 points in, from 700 points up down to `foot`."""
+    from docling_core.types.doc.base import BoundingBox, CoordOrigin
+    from docling_core.types.doc.common.reference import ProvenanceItem
 
-    return SimpleNamespace(page_no=page_no, bbox=box)
-
-
-def _box(left: float, top: float, right: float, bottom: float) -> object:
-    from types import SimpleNamespace
-
-    return SimpleNamespace(l=left, t=top, r=right, b=bottom)
+    return ProvenanceItem(
+        page_no=page_no,
+        charspan=(start, end),
+        bbox=BoundingBox(l=72, t=700, r=right, b=foot, coord_origin=CoordOrigin.BOTTOMLEFT),
+    )
 
 
 # ---------------------------------------------------- a table is its cells (§32.91) ---
-
-
-def _cell(text: str) -> object:
-    from types import SimpleNamespace
-
-    return SimpleNamespace(text=text)
 
 
 def test_a_table_item_has_no_text_so_its_rows_are_what_reaches_the_block() -> None:
@@ -355,23 +639,24 @@ def test_a_table_item_has_no_text_so_its_rows_are_what_reaches_the_block() -> No
     text: a paper's captions were indexed and not one cell of its tables (measured: 2 of the first
     30 cell strings of a BERT paper's first table). A merged cell is one object repeated through
     the grid and is written once."""
-    from types import SimpleNamespace
+    from docling_core.types.doc.items.table.table_data import TableCell, TableData
 
     from eulen.knowledge.ingestion import structural
 
-    merged = _cell("Score")
-    grid = [
-        [_cell("System"), merged, merged],
-        [_cell("BERT"), _cell("84.6"), _cell("83.4")],
-        [_cell(""), _cell(""), _cell("")],
-    ]
-    table = SimpleNamespace(
-        label=SimpleNamespace(value="table"),
-        data=SimpleNamespace(grid=grid),
-        prov=[_prov(1, _box(72, 700, 300, 600))],
-    )
-    sized = SimpleNamespace(size=SimpleNamespace(width=612.0, height=792.0))
-    document = SimpleNamespace(iterate_items=lambda: [(table, 0)], pages={1: sized})
+    def cell(text: str, row: int, column: int, columns: int = 1) -> TableCell:
+        return TableCell(
+            text=text,
+            start_row_offset_idx=row,
+            end_row_offset_idx=row + 1,
+            start_col_offset_idx=column,
+            end_col_offset_idx=column + columns,
+            col_span=columns,
+        )
+
+    cells = [cell("System", 0, 0), cell("Score", 0, 1, 2)]
+    cells += [cell("BERT", 1, 0), cell("84.6", 1, 1), cell("83.4", 1, 2), cell("", 2, 0)]
+    document = _document({1: 612.0})
+    document.add_table(TableData(table_cells=cells, num_rows=3, num_cols=3), prov=_prov(1))
 
     ((number, block),) = list(structural._blocks(document))
 
@@ -383,8 +668,6 @@ def test_a_table_item_has_no_text_so_its_rows_are_what_reaches_the_block() -> No
 
 def test_a_docx_table_reaches_the_document_as_its_cells(parser: DoclingParser) -> None:
     """Through the real Office backend: the cells of a table in a Word file are in the parse."""
-    import io
-
     import docx as word
 
     document = word.Document()
@@ -459,19 +742,6 @@ def test_a_fragment_is_neither_judged_nor_carried_out_of_a_run() -> None:
     assert [line.text for line in run] == ["The only substantial line that is missing here", "tion"]
 
 
-def _document_with_pages(pages: dict[int, float]) -> object:
-    """A parsed document with no items and pages of the given widths (US Letter tall)."""
-    from types import SimpleNamespace
-
-    return SimpleNamespace(
-        iterate_items=lambda: [],
-        pages={
-            number: SimpleNamespace(size=SimpleNamespace(width=width, height=792.0))
-            for number, width in pages.items()
-        },
-    )
-
-
 def _lost_everything(monkeypatch: pytest.MonkeyPatch) -> None:
     """A layout stage that kept nothing: what a picture-classified page looks like downstream."""
     from eulen.knowledge.ingestion import structural
@@ -519,7 +789,7 @@ def test_a_page_docling_failed_on_is_left_to_ocr_not_recovered() -> None:
     from tests.eulen.knowledge.ingestion.conftest import boxed_paragraph_pdf
 
     recovered, notes = structural._recover(
-        boxed_paragraph_pdf(), _document_with_pages({1: 612.0}), skip=frozenset({1})
+        boxed_paragraph_pdf(), _document({1: 612.0}), skip=frozenset({1})
     )
 
     assert recovered == {}
@@ -561,9 +831,7 @@ def test_a_layer_that_cannot_be_read_is_named_not_skipped(
 
     monkeypatch.setattr(structural, "_layer_lines", unreadable)
 
-    recovered, notes = structural._recover(
-        b"%PDF-1.4", _document_with_pages({1: 612.0}), skip=frozenset()
-    )
+    recovered, notes = structural._recover(b"%PDF-1.4", _document({1: 612.0}), skip=frozenset())
 
     assert recovered == {}
     assert notes == ["text layer not reconciled: RuntimeError"]
@@ -573,51 +841,100 @@ def test_every_item_keeps_its_text_and_loses_only_what_cannot_be_addressed() -> 
     """The parser output a highlight cannot resolve — no provenance, no page, a page with no
     size, a box with no area — keeps its text and travels unpaginated, never dropped and
     never carrying a page number nothing can highlight (§10.4)."""
-    from types import SimpleNamespace
+    from docling_core.types.doc.labels import DocItemLabel
 
     from eulen.knowledge.ingestion import structural
 
-    sized = SimpleNamespace(size=SimpleNamespace(width=612.0, height=792.0))
-    pages = {
-        1: sized,
-        2: SimpleNamespace(size=None),
-        3: SimpleNamespace(size=SimpleNamespace(width=0.0, height=792.0)),
-    }
-    items = [
-        _item("   "),
-        _item("Running header", "page_header", [_prov(1, _box(72, 780, 300, 770))]),
-        _item("Chapter One", "title"),
-        _item("Table 1", "table", [_prov(0, _box(72, 700, 300, 690))]),
-        _item("Figure 1: a cell", "caption", [_prov(2, _box(72, 700, 300, 690))]),
-        _item("Zero-width page", "text", [_prov(3, _box(72, 700, 300, 690))]),
-        _item("No box", "text", [_prov(1, None)]),
-        _item("A flat box", "text", [_prov(1, _box(72, 700, 72, 690))]),
-        _item("An unreadable box", "text", [_prov(1, _box("x", 700, 300, 690))]),  # type: ignore[arg-type]
-        _item("Addressed text", "text", [_prov(1, _box(72, 700, 300, 690))]),
-    ]
-    document = SimpleNamespace(iterate_items=lambda: [(item, 0) for item in items], pages=pages)
+    document = _document({1: 612.0, 3: 0.0})
+    document.add_text(DocItemLabel.TEXT, "   ")
+    document.add_title("Chapter One")
+    document.add_text(DocItemLabel.CAPTION, "Figure 1: a cell", prov=_prov(2))
+    document.add_text(DocItemLabel.TEXT, "Zero-width page", prov=_prov(3))
+    document.add_text(DocItemLabel.TEXT, "A flat box", prov=_prov(1, right=72.0))
+    document.add_text(DocItemLabel.TEXT, "Addressed text", prov=_prov(1))
 
-    blocks = list(structural._blocks(document))
+    blocks = [(number, block.kind, block.text) for number, block in structural._blocks(document)]
 
-    assert [block.text for _, block in blocks] == [
-        "Running header",
-        "Chapter One",
-        "Table 1",
-        "Figure 1: a cell",
-        "Zero-width page",
-        "No box",
-        "A flat box",
-        "An unreadable box",
-        "Addressed text",
+    assert blocks == [
+        (None, BlockKind.HEADING, "Chapter One"),
+        (None, BlockKind.CAPTION, "Figure 1: a cell"),
+        (None, BlockKind.TEXT, "Zero-width page"),
+        (None, BlockKind.TEXT, "A flat box"),
+        (1, BlockKind.TEXT, "Addressed text"),
     ]
-    assert [block.kind for _, block in blocks[:4]] == [
-        BlockKind.FURNITURE,
-        BlockKind.HEADING,
-        BlockKind.TABLE,
-        BlockKind.CAPTION,
+    # And every one of them is known to be in the parse, so the text layer does not add it again.
+    assert structural._parsed_text(document)[1] == "aflatboxaddressedtext"
+
+
+def test_a_list_keeps_its_numbers_and_a_formula_its_words() -> None:
+    """What Docling holds outside an item's `text`: the number of a question or a reference, a
+    tick in a checklist, and the whole of a PDF's formula."""
+    from docling_core.types.doc.labels import DocItemLabel
+
+    from eulen.knowledge.ingestion import structural
+
+    document = _document({1: 612.0})
+    questions = document.add_list_group()
+    for marker, text in (("[12]", "Devlin et al."), ("✓", "Has DNA"), ("•", "A point")):
+        document.add_list_item(text, marker=marker, parent=questions, prov=_prov(1))
+    document.add_text(DocItemLabel.FORMULA, "", orig="F = ma", prov=_prov(1))
+
+    assert [block.text for _, block in structural._blocks(document)] == [
+        "[12] Devlin et al.",
+        "✓ Has DNA",
+        "A point",
+        "F = ma",
     ]
-    assert [number for number, _ in blocks] == [1, None, None, None, None, None, None, None, 1]
-    assert blocks[-1][1].bbox is not None
+
+
+def test_a_paragraph_that_continues_overleaf_is_cited_to_the_page_it_is_on() -> None:
+    """The sentence that crosses stays whole, on the page it begins on, so that a quotation of it
+    matches one chunk; "et al. (2003)" does not end one."""
+    from docling_core.types.doc.labels import DocItemLabel
+
+    from eulen.knowledge.ingestion import structural
+
+    first = "A stone falls. Its motion, as shown by"
+    second = "Okafor et al. (2003), becomes heat. The next section uses this."
+    document = _document({1: 612.0, 2: 612.0})
+    paragraph = document.add_text(
+        DocItemLabel.TEXT, f"{first} {second}", prov=_prov(1, end=len(first))
+    )
+    paragraph.prov.append(_prov(2, foot=600.0, start=len(first) + 1, end=len(first) + 64))
+
+    one, two = structural._blocks(document)
+
+    assert (one[0], one[1].text) == (1, f"{first} Okafor et al. (2003), becomes heat.")
+    assert (two[0], two[1].text) == (2, "The next section uses this.")
+    assert one[1].bbox != two[1].bbox
+
+
+def test_a_page_of_numbered_questions_is_read_once(parser: DoclingParser) -> None:
+    """With the real layout model: whatever it calls these lines, each is in the parse with its
+    number, and the text layer finds nothing missing to add."""
+    questions = [
+        "1. Define osmosis and give one example from a plant cell.",
+        "2. Name two organelles that contain their own DNA.",
+        "3. Explain why the inner membrane of a mitochondrion is folded.",
+    ]
+    spaced = [line for question in questions for line in (question, "")]
+
+    document = parser.parse(born_digital_pdf(["Midterm Examination: Cell Biology", "", *spaced]))
+
+    assert [document.text.count(question) for question in questions] == [1, 1, 1]
+    assert [page.recovered_characters for page in document.pages] == [0]
+
+
+def test_the_text_layer_gives_arabic_as_it_is_written() -> None:
+    """A number runs left to right inside a line that runs right to left, and a font may hold
+    letters as joined shapes. Read otherwise, 1948 is indexed as 8491, and every line twice."""
+    from eulen.knowledge.ingestion import structural
+
+    dated = "عام ١٩٤٨ وعام 1665، ثم"
+
+    ((_, lines),) = structural._layer_lines(arabic_pdf([dated, "ﻋﺎﻡ ﺍﻟﻤﺪﻳﻨﺔ"]), [1])
+
+    assert [line.text for line in lines] == [dated, "عام المدينة"]
 
 
 def test_pages_docling_fails_on_are_reported_not_dropped(
@@ -633,9 +950,7 @@ def test_pages_docling_fails_on_are_reported_not_dropped(
     """
     from docling.datamodel.base_models import InputFormat
 
-    converter = parser._converter_for_process()
-    converter.initialize_pipeline(InputFormat.PDF)
-    pipeline: Any = next(iter(converter.initialized_pipelines.values()))
+    pipeline: Any = parser._converter_for_process()._get_pipeline(InputFormat.PDF)
     layout = pipeline.layout_model
     original = type(layout).__call__
 
@@ -730,15 +1045,34 @@ def test_only_a_partial_success_has_unread_pages() -> None:
     assert _unread_pages(office) == ()
 
 
-def test_a_footnote_is_content_and_a_running_head_or_footer_is_furniture() -> None:
-    """§32.87. A footnote carries what a student asks about (a derivation, a figure's hardware,
-    a hyperparameter, a source), so it chunks like text; running heads and footers are what
-    §10.3.1's cleaning stage discards."""
+def test_a_head_that_runs_through_the_pages_is_furniture_and_any_other_line_is_content() -> None:
+    """§32.87. A running head or foot is what §10.3.1's cleaning stage discards, whatever its page
+    number. A footnote carries what a student asks about (a derivation, a figure's hardware, a
+    source), and so does a line the layout model puts in the margin of one page alone: an exam's
+    date, a chart's source."""
+    from docling_core.types.doc.common.content_layer import ContentLayer
+    from docling_core.types.doc.labels import DocItemLabel
+
     from eulen.knowledge.ingestion import structural
 
-    assert structural._kind("footnote") is BlockKind.TEXT
-    assert structural._kind("page_header") is BlockKind.FURNITURE
-    assert structural._kind("page_footer") is BlockKind.FURNITURE
+    document = _document({1: 612.0, 2: 612.0})
+    for page, label, text in (
+        (1, DocItemLabel.PAGE_HEADER, "Final exam, 12 June 2026"),
+        (1, DocItemLabel.PAGE_FOOTER, "University Physics 214"),
+        (1, DocItemLabel.PAGE_FOOTER, "7"),
+        (2, DocItemLabel.FOOTNOTE, "Measured on eight graphics cards"),
+        (2, DocItemLabel.PAGE_FOOTER, "University Physics 215"),
+    ):
+        layer = ContentLayer.BODY if label is DocItemLabel.FOOTNOTE else ContentLayer.FURNITURE
+        document.add_text(label, text, prov=_prov(page), content_layer=layer)
+
+    assert [(block.text, block.kind) for _, block in structural._blocks(document)] == [
+        ("Final exam, 12 June 2026", BlockKind.TEXT),
+        ("University Physics 214", BlockKind.FURNITURE),
+        ("7", BlockKind.FURNITURE),
+        ("Measured on eight graphics cards", BlockKind.TEXT),
+        ("University Physics 215", BlockKind.FURNITURE),
+    ]
 
 
 def _converter_held(parser: DoclingParser) -> Any:
@@ -763,30 +1097,6 @@ def test_warming_up_builds_the_pdf_pipeline_before_any_document(
     (loaded,) = [r for r in caplog.records if "models are loaded" in r.getMessage()]
     assert isinstance(loaded.models_prefetched, bool)  # type: ignore[attr-defined]
     assert loaded.models_from  # type: ignore[attr-defined]
-
-
-def test_a_document_that_arrives_during_warm_up_waits_for_it_instead_of_building_a_second(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The warm-up runs on a thread while uploads may already be arriving. Both take the
-    parser's lock, so exactly one converter is ever built."""
-    import threading
-
-    fresh = DoclingParser()
-    built: list[object] = []
-    real = fresh._build
-
-    def counted() -> object:
-        built.append(object())
-        return real()
-
-    monkeypatch.setattr(fresh, "_build", counted)
-    warming = threading.Thread(target=fresh.warm_up)
-    warming.start()
-    fresh.parse(born_digital_pdf(LINES))
-    warming.join()
-
-    assert len(built) == 1
 
 
 def test_prefetch_downloads_the_two_models_the_pipeline_loads_and_nothing_else(

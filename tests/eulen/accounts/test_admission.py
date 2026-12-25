@@ -6,8 +6,9 @@ reservation and its hold's movement, lands the debit in a second transaction, an
 answer back from what that landing wrote — because a debit taken inside a caller's
 transaction is exactly the phantom this shape ends: credits gone, nothing naming them, and
 an action that never ran. These tests pin each seam of that: the intent survives its
-caller's rollback, a pending reservation books nothing, an interruption between the two
-phases is recovered by the sweep, a refusal holds nothing at all, and a step that runs
+caller's rollback, a pending reservation books nothing, a process killed between the two
+phases is recovered by the sweep, an admission that ends without its answer or a step whose
+action has closed costs nothing, a refusal holds nothing at all, and a step that runs
 twice — or is refused once and asked again — behaves the way a durable outbox should.
 
 Everything runs against real Postgres and real Redis, because the property under test is
@@ -16,12 +17,15 @@ what the two of them agree on after each path.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
+from contextlib import AsyncExitStack
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from eulen.accounts.credits import CreditService, Refusal
 from eulen.accounts.entitlements import capacities_for
@@ -35,8 +39,11 @@ from eulen.accounts.metering import (
     MovementState,
     Pool,
 )
+from eulen.accounts.movements import Landing
 from eulen.accounts.subscriptions import Subscription, Tier
-from eulen.data.engine import Database
+from eulen.data.engine import POOL_MAX_OVERFLOW, POOL_SIZE, Database
+from tests.conftest import LOCK_WAIT_TIMEOUT_SECONDS
+from tests.eulen.accounts.test_call_exposures import exposures
 from tests.eulen.accounts.test_credits import metering, metering_settings, plan, student
 
 __all__ = ["metering", "metering_settings", "student"]
@@ -77,6 +84,15 @@ async def _movement(database: Database, op_id: str) -> BalanceMovement:
         movement = found.scalars().one()
         session.expunge(movement)
         return movement
+
+
+async def _owed(database: Database) -> list[str]:
+    """Every movement that has still to land."""
+    async with database.session() as session:
+        found = await session.execute(
+            select(BalanceMovement.op_id).where(BalanceMovement.state == MovementState.PENDING)
+        )
+        return list(found.scalars().all())
 
 
 async def _remaining(
@@ -124,25 +140,49 @@ async def test_an_admission_outlives_the_transaction_that_asked_for_it(
     assert await _remaining(metering, database, subscription, now) == before
 
 
+async def test_an_admission_never_waits_for_a_connection_its_callers_hold(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    """Every caller of `reserve` that already holds a transaction holds a connection with it, so
+    a full pool of them must still each get the one more their admission needs."""
+    subscription = plan(student, Tier.IDLE)
+
+    async with AsyncExitStack() as callers:
+        for _ in range(POOL_SIZE + POOL_MAX_OVERFLOW):
+            caller = await callers.enter_async_context(database.session())
+            await caller.execute(text("SELECT 1"))
+        async with asyncio.timeout(LOCK_WAIT_TIMEOUT_SECONDS):
+            admission = await metering.reserve(
+                subscription,
+                action=Action.ATTACHMENT_PROCESSING,
+                now=datetime.now(UTC),
+                hold=Decimal(20),
+            )
+
+    assert admission.reservation is not None
+
+
 async def test_a_pending_reservation_books_nothing_and_is_recovered_by_the_sweep(
     metering: CreditService, database: Database, student: uuid.UUID, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An interruption between the two phases, which is the only window this shape opens.
+    """A process killed between the two phases, which is the only window this shape opens.
 
-    Phase one commits the row and the movement; the landing is interrupted, so nothing was
-    debited. The action must not be settleable or releasable in that state — a settlement
-    would charge against credits that were never taken, and a release would return hold
-    credits the student still has. What resolves it is the sweep, landing the movement the
-    killed process left owed: one debit, one `reserved` row, and the figures agreeing.
+    Phase one commits the row and the movement; the process gets no further, not even to the
+    closing a failure is given, so nothing was debited. The action must not be settleable or
+    releasable in that state — a settlement would charge against credits that were never
+    taken, and a release would return hold credits the student still has. What resolves it is
+    the sweep, landing the movement the killed process left owed: one debit, one `reserved`
+    row, and the figures agreeing.
     """
     subscription = plan(student, Tier.IDLE)
     now = datetime.now(UTC)
     before = await _remaining(metering, database, subscription, now)
 
-    async def interrupted(op_id: str) -> None:
+    async def killed(*_: object) -> None:
         raise RuntimeError("the process went away between the two phases")
 
-    monkeypatch.setattr(metering.movements, "land", interrupted)
+    monkeypatch.setattr(metering.movements, "land", killed)
+    monkeypatch.setattr(metering, "abandon", killed)
     with pytest.raises(RuntimeError, match="the process went away"):
         await metering.reserve(
             subscription, action=Action.ATTACHMENT_PROCESSING, now=now, hold=Decimal(20)
@@ -171,6 +211,55 @@ async def test_a_pending_reservation_books_nothing_and_is_recovered_by_the_sweep
     movement = await _movement(database, f"hold:{entries[0].reservation_id}")
     assert movement.kind is MovementKind.HOLD
     assert movement.state is MovementState.APPLIED
+
+
+@pytest.mark.parametrize(
+    ("step", "completes"),
+    [("_land_asked", False), ("_land_asked", True), ("land", True)],
+    ids=["before the debit", "before the debit is recorded", "before the answer is read"],
+)
+async def test_an_admission_that_ends_without_its_answer_holds_nothing(
+    metering: CreditService,
+    database: Database,
+    student: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
+    step: str,
+    completes: bool,
+) -> None:
+    """Its caller never learned the action's id, so nobody else would ever close it.
+
+    Wherever it is interrupted: with nothing taken, with the credits gone and only the
+    bucket's marker to say so, or with the hold in place.
+    """
+    subscription = plan(student, Tier.IDLE)
+    now = datetime.now(UTC)
+    # Held by another action, so that credits given back twice would show.
+    await metering.reserve(
+        subscription, action=Action.ATTACHMENT_PROCESSING, now=now, hold=Decimal(30)
+    )
+    before = await _remaining(metering, database, subscription, now)
+    landing = getattr(metering.movements, step)
+
+    async def interrupted(*arguments: object) -> None:
+        monkeypatch.undo()
+        if completes:
+            await landing(*arguments)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(metering.movements, step, interrupted)
+    with pytest.raises(asyncio.CancelledError):
+        await metering.reserve(
+            subscription, action=Action.ATTACHMENT_PROCESSING, now=now, hold=Decimal(20)
+        )
+
+    _, unanswered = await _entries(database, student)
+    assert unanswered.status is LedgerStatus.RELEASED
+    assert unanswered.unaccounted_credits is None
+
+    await metering.movements.sweep(now)
+
+    assert await _remaining(metering, database, subscription, now) == before
+    assert await _owed(database) == []
 
 
 async def test_a_refused_admission_voids_its_row_and_holds_nothing(
@@ -269,6 +358,98 @@ async def test_a_step_that_runs_twice_extends_the_hold_once(
     assert (await _entry(database, reservation.id)).held_credits == Decimal(50)
     movement = await _movement(database, f"top:{reservation.id}:wider")
     assert movement.state is MovementState.APPLIED
+
+
+@pytest.mark.parametrize("closes", ["before the step asks", "before the step lands"])
+async def test_a_step_takes_nothing_for_an_action_that_closed_first(
+    metering: CreditService,
+    database: Database,
+    student: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
+    closes: str,
+) -> None:
+    """Work an action leaves running can ask for more after the action has settled, and nothing
+    settles it a second time."""
+    subscription = plan(student, Tier.IDLE)
+    now = datetime.now(UTC)
+    # Held by another action, so that credits given back twice would show.
+    await metering.reserve(
+        subscription, action=Action.ATTACHMENT_PROCESSING, now=now, hold=Decimal(30)
+    )
+    before = await _remaining(metering, database, subscription, now)
+    admission = await metering.reserve(
+        subscription, action=Action.ATTACHMENT_PROCESSING, now=now, hold=Decimal(20)
+    )
+    assert admission.reservation is not None
+    reservation: Reservation = admission.reservation
+    landing = metering.movements.land
+
+    async def settle() -> None:
+        async with database.session() as session:
+            await metering.settle(session, subscription, reservation=reservation, at=now)
+
+    async def settled_first(op_id: str) -> Landing:
+        monkeypatch.undo()
+        await settle()
+        return await landing(op_id)
+
+    if closes == "before the step asks":
+        await settle()
+    else:
+        monkeypatch.setattr(metering.movements, "land", settled_first)
+    extended = await metering.top_up(
+        subscription, reservation=reservation, amount=Decimal(15), step="read", now=now
+    )
+
+    assert extended is None
+    assert await _remaining(metering, database, subscription, now) == before
+    assert await _owed(database) == []
+    assert await exposures(database, student) == 0
+    assert (await _entry(database, reservation.id)).held_credits == Decimal(20)
+
+
+async def test_a_step_interrupted_after_its_debit_is_given_back_once_its_action_closes(
+    metering: CreditService, database: Database, student: uuid.UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bucket was debited and the row still says owed, so the credits are only found by
+    landing the step again — after the action that would have settled them has gone."""
+    subscription = plan(student, Tier.IDLE)
+    now = datetime.now(UTC)
+    # Held by another action, so that credits given back twice would show.
+    await metering.reserve(
+        subscription, action=Action.ATTACHMENT_PROCESSING, now=now, hold=Decimal(30)
+    )
+    before = await _remaining(metering, database, subscription, now)
+    admission = await metering.reserve(
+        subscription, action=Action.ATTACHMENT_PROCESSING, now=now, hold=Decimal(20)
+    )
+    assert admission.reservation is not None
+    landing = metering.movements._land_asked
+
+    async def interrupted(*arguments: Any) -> None:
+        await landing(*arguments)
+        raise RuntimeError("the connection went away before the commit")
+
+    monkeypatch.setattr(metering.movements, "_land_asked", interrupted)
+    with pytest.raises(RuntimeError, match="the connection went away"):
+        await metering.top_up(
+            subscription,
+            reservation=admission.reservation,
+            amount=Decimal(15),
+            step="read",
+            now=now,
+        )
+    monkeypatch.undo()
+    assert await exposures(database, student) == 0  # the step makes no call
+    async with database.session() as session:
+        await metering.settle(session, subscription, reservation=admission.reservation, at=now)
+    assert await _remaining(metering, database, subscription, now) == before - Decimal(15)
+
+    assert await metering.movements.sweep(now) == 1
+
+    assert await _remaining(metering, database, subscription, now) == before
+    assert await _owed(database) == []
+    assert await metering.movements.sweep(now) == 0
 
 
 async def test_a_refused_top_up_is_asked_again_once_the_window_refills(

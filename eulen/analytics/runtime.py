@@ -1,9 +1,7 @@
 """The per-process analytics collaborators, assembled once (§23, §25.4).
 
 One dataclass built in the application's lifespan and read off `app.state`, like every
-other runtime. The Track A sender and the account-export surface both need a database and
-an HTTP client, and rebuilding either per request would open a connection pool on a
-machine-only endpoint that is called nightly.
+other runtime.
 
 **The two secrets here are different credentials for different counterparties**, and
 keeping them apart is the point. `track_a_shared_secret` signs the outbound feed and
@@ -23,8 +21,6 @@ from arq import ArqRedis
 from fastapi import Request
 
 from config.base import AppSettings
-from eulen.accounts.events.streams import AnalyticsStreams
-from eulen.analytics.sender import OutboxSender
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
 from eulen.security.ratelimit import RateLimiter
@@ -39,8 +35,6 @@ class AnalyticsRuntime:
 
     database: Database
     storage: ObjectStorage
-    streams: AnalyticsStreams
-    sender: OutboxSender
     track_a_secret: str | None
     """§23.2's HMAC key, and §23.4's reconciliation credential. `None` means the feed and
     its counterpart are both unavailable — never open (§32.44)."""
@@ -51,7 +45,7 @@ class AnalyticsRuntime:
     operations: it should not have to carry a credential that can assemble one."""
 
     queue: ArqRedis | None = None
-    """Where an account export is dispatched, or `None` where no broker is reachable."""
+    """Where an account export is dispatched, or `None` where no broker is configured."""
 
     queue_of: Callable[[str], str] | None = None
     """Which queue a job is registered on — `eulen.worker.queue_of`, injected for the reason
@@ -90,8 +84,6 @@ def build_analytics_runtime(
     settings: AppSettings,
     database: Database,
     storage: ObjectStorage,
-    streams: AnalyticsStreams,
-    sender: OutboxSender,
     queue: ArqRedis | None,
     queue_of: Callable[[str], str] | None,
     limiter: RateLimiter | None,
@@ -100,8 +92,6 @@ def build_analytics_runtime(
     return AnalyticsRuntime(
         database=database,
         storage=storage,
-        streams=streams,
-        sender=sender,
         track_a_secret=settings.track_a_shared_secret,
         admin_secret=settings.admin_api_secret,
         queue=queue,

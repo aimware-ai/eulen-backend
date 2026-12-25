@@ -7,6 +7,7 @@ what is asserted is the request this engine builds and what it makes of each doc
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -88,6 +89,25 @@ def test_text_outside_every_region_is_kept_without_a_rectangle() -> None:
     assert plain.page is None
     assert leading.text == "Before." and leading.bbox is None
     assert body.text == "After."
+
+
+def test_a_region_that_never_got_its_box_keeps_its_text() -> None:
+    boxless = f"<{BAR}ref{BAR}>title<{BAR}/ref{BAR}>\nCell Structure\n"
+
+    leading, body = blocks_of(
+        boxless + region("text", "[[0, 0, 10, 10]]") + "The cell divides.", page()
+    )
+
+    assert "Cell Structure" in leading.text and leading.bbox is None
+    assert body.text == "The cell divides." and body.bbox is not None
+
+
+def test_regions_left_open_are_read_at_once() -> None:
+    started = time.thread_time()
+
+    blocks_of(f"<{BAR}ref{BAR}>text<{BAR}/ref{BAR}><{BAR}box{BAR}>[" * 600, page())
+
+    assert time.thread_time() - started < 1
 
 
 def test_an_empty_page_has_no_blocks() -> None:

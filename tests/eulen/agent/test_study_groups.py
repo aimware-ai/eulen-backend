@@ -1,5 +1,6 @@
 """§16.5's membership rules below the routes: the participant resolver, the invite
-lifecycle against a clock the test controls, and the two races a shared thread creates.
+lifecycle against a clock the test controls, and what two people acting on one group, or on
+one thread, at the same moment may do to each other.
 
 `chat.service.thread_for_participant` is the mechanism every route resolves a shared
 thread through — its creator always, and a group member at or above a role. Its rules
@@ -20,7 +21,7 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.errors import ApiError, ErrorCode
@@ -323,6 +324,100 @@ async def test_a_share_that_waited_on_a_removal_is_refused_rather_than_landing_a
     async with database.session() as session:
         stored = await session.get(Thread, thread_id)
         assert stored is not None and stored.shared_thread_id is None
+
+
+async def _recorded(session: AsyncSession, thread_id: uuid.UUID, kind: StudyGroupEventKind) -> int:
+    found = await session.execute(
+        select(func.count())
+        .select_from(StudyGroupEvent)
+        .where(StudyGroupEvent.thread_id == thread_id, StudyGroupEvent.kind == kind)
+    )
+    return found.scalar_one()
+
+
+async def test_two_unshares_at_once_leave_everyone_one_copy(database: Database) -> None:
+    """A second request to take a thread out of its group waits for the first, reads the thread
+    again, and finds nothing left to unshare."""
+    async with database.session() as session:
+        owner, thread, group_id = await _shared(session)
+        member = await _member(session, group_id, GroupRole.CONTRIBUTOR)
+        await chat_service.append(
+            session, thread, role=MessageRole.USER, content="Mine", parent=None, author=member.id
+        )
+        owner_id, thread_id = owner.id, thread.id
+
+    async def unshare(session: AsyncSession) -> None:
+        group = await session.get(StudyGroup, group_id)
+        thread = await session.get(Thread, thread_id)
+        assert group is not None and thread is not None
+        await study_groups.unshare_thread(session, group, thread, user_id=owner_id)
+
+    async def unshare_again() -> ApiError | None:
+        async with database.session() as session:
+            try:
+                await unshare(session)
+            except ApiError as refused:
+                return refused
+            return None
+
+    async with database.session() as first:
+        await unshare(first)
+        racing = asyncio.create_task(unshare_again())
+        await until_waiting_on_a_lock(database)
+    refused = await racing
+
+    assert refused is not None and refused.code is ErrorCode.NOT_FOUND
+    async with database.session() as session:
+        copies = await session.scalar(
+            select(func.count())
+            .select_from(Thread)
+            .where(Thread.snapshot_of_thread_id == thread_id)
+        )
+        assert copies == 1
+        assert await _recorded(session, thread_id, StudyGroupEventKind.THREAD_UNSHARED) == 1
+
+
+async def test_a_thread_shared_with_two_groups_at_once_reaches_only_the_first(
+    database: Database,
+) -> None:
+    """Each share holds a different group, so only the thread's own lock makes the second one
+    see what the first decided."""
+    async with database.session() as session:
+        _, _, first_group = await _shared(session)
+        _, _, second_group = await _shared(session)
+        student = await _member(session, first_group, GroupRole.CONTRIBUTOR)
+        session.add(
+            StudyGroupMember(group_id=second_group, user_id=student.id, role=GroupRole.CONTRIBUTOR)
+        )
+        theirs = Thread(user_id=student.id)
+        session.add(theirs)
+        await session.flush()
+        student_id, thread_id = student.id, theirs.id
+
+    async def share(session: AsyncSession, group_id: uuid.UUID) -> None:
+        group = await session.get(StudyGroup, group_id)
+        thread = await session.get(Thread, thread_id)
+        assert group is not None and thread is not None
+        await study_groups.share_thread(session, group, thread, user_id=student_id)
+
+    async def share_elsewhere() -> bool:
+        async with database.session() as session:
+            try:
+                await share(session, second_group)
+            except study_groups.GroupConflictError:
+                return False
+            return True
+
+    async with database.session() as first:
+        await share(first, first_group)
+        racing = asyncio.create_task(share_elsewhere())
+        await until_waiting_on_a_lock(database)
+
+    assert await racing is False
+    async with database.session() as session:
+        stored = await session.get(Thread, thread_id)
+        assert stored is not None and stored.shared_thread_id == first_group
+        assert await _recorded(session, thread_id, StudyGroupEventKind.THREAD_SHARED) == 1
 
 
 # --------------------------------------------------------------------- departures ---
@@ -914,6 +1009,41 @@ async def test_one_student_redeeming_two_invites_at_once_joins_once(database: Da
     assert unredeemed == 1
 
 
+async def test_an_invite_that_expires_while_its_group_is_held_has_expired(
+    database: Database,
+) -> None:
+    async with database.session() as session:
+        owner, _, group_id = await _shared(session)
+        joiner = await _user(session)
+        owner_id, joiner_id = owner.id, joiner.id
+    token = await _invited(database, group_id, owner_id)
+
+    async def redeem() -> bool:
+        async with database.session() as session:
+            user = await session.get(User, joiner_id)
+            assert user is not None
+            try:
+                await study_groups.redeem_invite(
+                    session, token=token, user=user, subscription=_plus(joiner_id)
+                )
+            except study_groups.InviteInvalidError:
+                return False
+            return True
+
+    async with database.session() as holding:
+        await holding.get(StudyGroup, group_id, with_for_update=True)
+        racing = asyncio.create_task(redeem())
+        await until_waiting_on_a_lock(database)
+        await holding.execute(
+            update(StudyGroupInvite)
+            .where(StudyGroupInvite.group_id == group_id)
+            .values(expires_at=datetime.now(UTC))
+        )
+
+    assert await racing is False
+    assert await _members_of(database, group_id) == {owner_id}
+
+
 async def test_a_group_holds_no_more_seats_than_it_is_allowed(session: AsyncSession) -> None:
     """A seat is a member or an invite still able to admit one: an invite holds its seat
     until it is redeemed, revoked or lapses, so a redemption never finds the group full."""
@@ -1218,3 +1348,35 @@ async def test_deleting_an_account_leaves_its_groups_and_ends_those_it_owns(
         (joined.id, StudyGroupEventKind.LEFT, leaver.id),
     }
     assert await study_groups.leave_all(session, leaver.id) == []
+
+
+async def test_two_accounts_in_each_others_groups_may_be_deleted_at_once(
+    database: Database,
+) -> None:
+    """Each owns one group and is in the other's. Both take the two groups in one order, so the
+    second waits for the first instead of each holding what the other needs."""
+    async with database.session() as session:
+        one, _, ones_group = await _shared(session)
+        other, _, others_group = await _shared(session)
+        for group_id, member in ((ones_group, other), (others_group, one)):
+            session.add(
+                StudyGroupMember(group_id=group_id, user_id=member.id, role=GroupRole.CONTRIBUTOR)
+            )
+        (first_group, first_owner), (_, second_owner) = sorted(
+            ((ones_group, one.id), (others_group, other.id))
+        )
+
+    async def second_deletion() -> None:
+        async with database.session() as session:
+            await study_groups.leave_all(session, second_owner)
+
+    async with database.session() as first:
+        await first.get(StudyGroup, first_group, with_for_update=True)
+        racing = asyncio.create_task(second_deletion())
+        await until_waiting_on_a_lock(database)
+        await study_groups.leave_all(first, first_owner)
+    await racing
+
+    async with database.session() as session:
+        for group_id in (ones_group, others_group):
+            assert await study_groups.live_group(session, group_id) is None

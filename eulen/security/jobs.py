@@ -14,7 +14,7 @@ happens again.
 
 **A failed fetch leaves the stored list alone.** A list that emptied itself because an
 endpoint was rate-limited would silently disarm the signal, which is worse than a stale
-one — so `fetch_domain_list` refuses an empty parse and this job lets the exception
+one — so `fetch_domain_list` refuses what is not a list and this job lets the exception
 reach ARQ's retry (§24.3).
 
 **Idempotent, as §24.3 requires of every job.** Running it twice replaces the same set

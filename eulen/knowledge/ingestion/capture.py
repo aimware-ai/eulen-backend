@@ -56,14 +56,13 @@ capture to re-acquire, which is what `RETRY` says.
 
 from __future__ import annotations
 
-import io
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Final
 
-from PIL import Image, ImageFilter, ImageOps, ImageStat
+from PIL import ImageFilter, ImageStat
 
-from eulen.knowledge.ingestion.render import register_heif
+from eulen.knowledge.ingestion.render import as_seen, open_image
 
 FIDELITY_FLOOR: Final = 0.75
 """The mean text fidelity a degraded capture must still reach to be accepted.
@@ -203,19 +202,15 @@ def measure(data: bytes) -> CaptureMetrics:
     that into a `REJECT` rather than a crash, because a corrupt upload is an ordinary input and
     the ingest path already has a vocabulary for it (`PageRenderError`).
     """
-    # A HEIC capture is measured as what it is, not refused for a decoder Pillow lacks.
-    register_heif()
-    with Image.open(io.BytesIO(data)) as opened:
+    with open_image(data) as opened:
         declared = opened.format or ""
         try:
             exif = opened.getexif()
             orientation = int(exif.get(0x0112, 1)) if exif else 1
         except (AttributeError, TypeError, ValueError):
             orientation = 1
-        # Orientation is corrected before measuring: a rotated phone capture is measured as the
-        # page a reader would see, which is what recognition sees once we transpose it too.
-        upright = ImageOps.exif_transpose(opened)
-        luma = upright.convert("L")
+        # Measured as the page a reader would see, which is what recognition is given too.
+        luma = as_seen(opened).convert("L")
 
     width, height = luma.width, luma.height
     total = max(1, width * height)

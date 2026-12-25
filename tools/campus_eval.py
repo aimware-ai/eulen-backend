@@ -51,10 +51,9 @@ def _ask(
     message, previous = probe["text"], probe.get("previous")
     if not campus.may_ask(message, previous):
         return None
-    named = any(
-        campus.names_it(message, (one.name_en, one.name_ar, *one.aliases)) for one in universities
-    )
-    return campus.asked(message, previous, named=named)
+    known = {one.name_en: (one.name_en, one.name_ar, *one.aliases) for one in universities}
+    named = campus.named_in(message, previous, known)
+    return campus.asked(message, previous, named=bool(named))
 
 
 def measure(probes: Path) -> dict[str, Any]:

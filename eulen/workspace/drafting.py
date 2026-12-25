@@ -77,8 +77,8 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any, Final, NoReturn
 
-from pydantic import BaseModel, ValidationError
-from sqlalchemy import select, update
+from pydantic import BaseModel
+from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -91,7 +91,7 @@ from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
 from eulen.data.engine import Database
 from eulen.inference.audience import Audience, briefed
-from eulen.inference.client import InferenceError, InferenceRequest
+from eulen.inference.client import InferenceRequest
 from eulen.inference.metered import MeteredInference, Turn, request_prediction
 from eulen.inference.prompt import region_a
 from eulen.inference.reasoning import ReasoningLevels, effort_for
@@ -150,8 +150,8 @@ newer ones brings them back into view."""
 
 
 class DraftRefusedError(ValueError):
-    """The assistant's draft could not be used — it did not parse, or it failed the same
-    validation a student's own edit would have failed."""
+    """What was asked, or what came back, could not be used: an answer that failed the same
+    validation a student's own edit would have failed, or a request with nothing to draft from."""
 
     def __init__(self, reason: str) -> None:
         self.reason = reason
@@ -200,7 +200,6 @@ class EditRequestRefusedError(ValueError):
 
 async def draft_document(
     database: Database,
-    session: AsyncSession,
     *,
     metered: MeteredInference,
     subscription: Subscription,
@@ -237,24 +236,25 @@ async def draft_document(
     edit. The write carries that version as its `expected_version`, and a document that moved on
     refuses the draft, uncharged, as any other draft Eulen could not store is refused.
 
-    `database` is where the hold and the request row are taken, and `session` is the caller's
-    transaction, which commits the revision and the request's outcome together. They are separate
-    for the reason `LibraryIndexer` separates them: the hold must commit on its own, or a charge
-    could be rolled back with a failed write.
+    Every step takes a short session of its own on `database`, so no connection is held while the
+    model answers (`inference/metered.py`): the document is read, the request row is written, and
+    once there is an answer the revision and the request's outcome commit together, inside the
+    hold.
 
     Raises `DraftRefusedError` where the answer cannot be used (the document untouched, the
     charge released), `DraftInFlightError` where the key is already being answered,
     `EditRequestRefusedError` where the key names another request, and
     `writer_content.TargetMismatchError` where the target does not address the document.
     """
-    document, current = await _prepared(
-        session,
-        owner_user_id=owner_user_id,
-        document_id=document_id,
-        instruction=instruction,
-        target=target,
-        diagram_max_characters=diagram_max_characters,
-    )
+    async with database.session() as session:
+        document, current = await _prepared(
+            session,
+            owner_user_id=owner_user_id,
+            document_id=document_id,
+            instruction=instruction,
+            target=target,
+            diagram_max_characters=diagram_max_characters,
+        )
     request_row = await _reserve_request(
         database,
         owner_user_id=owner_user_id,
@@ -268,26 +268,28 @@ async def draft_document(
     if request_row.status is EditRequestStatus.APPLIED:
         # A retry of an edit that already succeeded: the document it produced, no second call
         # and no second charge.
-        return await writer.get_document(session, owner_user_id, document_id)
+        async with database.session() as session:
+            return await writer.get_document(session, owner_user_id, document_id)
 
     async def write(proposed: dict[str, Any], applied: Sequence[Skill]) -> Document:
-        updated = await writer.update_document(
-            session,
-            owner_user_id,
-            document_id,
-            content=proposed,
-            origin=RevisionOrigin.ASSISTANT,
-            diagram_max_characters=diagram_max_characters,
-            max_content_bytes=max_content_bytes,
-            expected_version=document.version,
-        )
-        await _mark_applied(
-            session,
-            request_row.id,
-            await writer.latest_revision_id(session, document_id),
-            applied,
-        )
-        return updated
+        async with database.session() as session:
+            updated = await writer.update_document(
+                session,
+                owner_user_id,
+                document_id,
+                content=proposed,
+                origin=RevisionOrigin.ASSISTANT,
+                diagram_max_characters=diagram_max_characters,
+                max_content_bytes=max_content_bytes,
+                expected_version=document.version,
+            )
+            await _mark_applied(
+                session,
+                request_row.id,
+                await writer.latest_revision_id(session, document_id),
+                applied,
+            )
+            return updated
 
     return await _answered(
         database,
@@ -308,7 +310,6 @@ async def draft_document(
 
 async def propose_document(
     database: Database,
-    session: AsyncSession,
     *,
     metered: MeteredInference,
     subscription: Subscription,
@@ -340,14 +341,15 @@ async def propose_document(
     same `Idempotency-Key` is handed the same proposal, whatever has become of it since, with no
     second call and no second charge.
     """
-    document, current = await _prepared(
-        session,
-        owner_user_id=owner_user_id,
-        document_id=document_id,
-        instruction=instruction,
-        target=target,
-        diagram_max_characters=diagram_max_characters,
-    )
+    async with database.session() as session:
+        document, current = await _prepared(
+            session,
+            owner_user_id=owner_user_id,
+            document_id=document_id,
+            instruction=instruction,
+            target=target,
+            diagram_max_characters=diagram_max_characters,
+        )
     request_row = await _reserve_request(
         database,
         owner_user_id=owner_user_id,
@@ -359,29 +361,32 @@ async def propose_document(
         base_version=document.version,
     )
     if request_row.status in _ANSWERED:
-        return await _proposal(session, owner_user_id, document_id, request_row.id)
+        async with database.session() as session:
+            return await _proposal(session, owner_user_id, document_id, request_row.id)
 
-    async def keep(proposed: dict[str, Any], applied: Sequence[Skill]) -> None:
-        stored = await writer.checked_content(
-            session,
-            owner_user_id,
-            document,
-            proposed,
-            diagram_max_characters=diagram_max_characters,
-            max_content_bytes=max_content_bytes,
-        )
-        await session.execute(
-            update(DocumentEditRequest)
-            .where(DocumentEditRequest.id == request_row.id)
-            .values(
-                status=EditRequestStatus.PROPOSED,
-                proposed_content=stored,
-                error_reason=None,
-                applied_skills=skill_library.identifiers(applied),
+    async def keep(proposed: dict[str, Any], applied: Sequence[Skill]) -> DocumentEditRequest:
+        async with database.session() as session:
+            stored = await writer.checked_content(
+                session,
+                owner_user_id,
+                document,
+                proposed,
+                diagram_max_characters=diagram_max_characters,
+                max_content_bytes=max_content_bytes,
             )
-        )
+            await session.execute(
+                update(DocumentEditRequest)
+                .where(DocumentEditRequest.id == request_row.id)
+                .values(
+                    status=EditRequestStatus.PROPOSED,
+                    proposed_content=stored,
+                    error_reason=None,
+                    applied_skills=skill_library.identifiers(applied),
+                )
+            )
+            return await _proposal(session, owner_user_id, document_id, request_row.id)
 
-    await _answered(
+    return await _answered(
         database,
         metered=metered,
         subscription=subscription,
@@ -396,7 +401,6 @@ async def propose_document(
         request_id=request_row.id,
         store=keep,
     )
-    return await _proposal(session, owner_user_id, document_id, request_row.id)
 
 
 _ANSWERED: Final = frozenset(
@@ -518,12 +522,10 @@ def _composition_fault(
     holds, or `None`. Synchronous parsing of up to three documents, so the caller runs it in a
     worker thread, as `writer._gate` runs the gate."""
     model = writer_content.CONTENT_MODEL[kind]
-    try:
-        candidate = model.model_validate(content)
-    except ValidationError as error:
-        raise writer_content.ContentValidationError(str(error)) from error
     return writer_content.foreign_unit(
-        candidate, model.model_validate(stored), model.model_validate(proposed)
+        writer_content.parse(kind, content),
+        model.model_validate(stored),
+        model.model_validate(proposed),
     )
 
 
@@ -635,53 +637,45 @@ async def _answered[T](
     `store` receives the content the document would hold (the whole answer, or the answer merged
     into the region it named) and the skills the call followed; what it returns is returned.
     """
-    levels = metered.client.levels
-    selection = skill_library.selection(
-        skills,
-        language=language,
-        content=instruction,
-        levels=levels,
-        output_bound=metered.credits.settings.inference_max_output_tokens_router,
-    )
-    # Held at the most skill text the draft could follow, and for the selection that would
-    # choose it; the call itself is made with the skills actually chosen.
-    held = _request(
-        document=document,
-        current=current,
-        target=target,
-        instruction=instruction,
-        language=language,
-        levels=levels,
-        audience=audience,
-        skills=selection.held,
-        passages=sources.longest if sources is not None else (),
-    )
-    now = datetime.now(UTC)
-    predicted = request_prediction(metered.credits, metered.client, held, now)
-    if selection.request is not None:
-        predicted += request_prediction(metered.credits, metered.client, selection.request, now)
-    admission = await metered.credits.reserve(
-        subscription,
-        action=Action.WRITER_DRAFT,
-        now=now,
-        hold=hold_credits(usd_of(predicted)),
-    )
-    if admission.reservation is None:
-        # Discarded rather than refused, because a credit refusal is not a fact about the
-        # *request* — it is a fact about the student's window at that moment. Recording it
-        # against the key would make an edit whose window had since refilled hear the same
-        # exhaustion refusal for good; the key names the ask, not the account's state. Nothing
-        # was asked of the provider and nothing was charged, so there is nothing here for a
-        # retry to be idempotent *about*.
-        await _discard_request(database, request_id)
-        raise refusal_error(admission)
-
-    parser = (
-        writer_content.CONTENT_MODEL[document.kind]
-        if target is None
-        else writer_content.region_schema(target)
-    )
     try:
+        levels = metered.client.levels
+        selection = skill_library.selection(
+            skills,
+            language=language,
+            content=instruction,
+            levels=levels,
+            output_bound=metered.credits.settings.inference_max_output_tokens_router,
+        )
+        # Held at the most skill text the draft could follow, and for the selection that would
+        # choose it; the call itself is made with the skills actually chosen.
+        held = _request(
+            document=document,
+            current=current,
+            target=target,
+            instruction=instruction,
+            language=language,
+            levels=levels,
+            audience=audience,
+            skills=selection.held,
+            passages=sources.longest if sources is not None else (),
+        )
+        now = datetime.now(UTC)
+        predicted = request_prediction(metered.credits, metered.client, held, now)
+        if selection.request is not None:
+            predicted += request_prediction(metered.credits, metered.client, selection.request, now)
+        parser = (
+            writer_content.CONTENT_MODEL[document.kind]
+            if target is None
+            else writer_content.region_schema(target)
+        )
+        admission = await metered.credits.reserve(
+            subscription,
+            action=Action.WRITER_DRAFT,
+            now=now,
+            hold=hold_credits(usd_of(predicted)),
+        )
+        if admission.reservation is None:
+            raise refusal_error(admission)
         async with metered.adopt(subscription, admission.reservation) as turn:
             applied = await selection.applied(turn)
             passages = (
@@ -721,15 +715,14 @@ async def _answered[T](
         writer_content.ContentValidationError,
         writer_content.TargetMismatchError,
         writer.CitationVerificationError,
-        DraftRefusedError,
     ) as error:
-        # Recorded where the caller's own transaction cannot roll it back: the route raises out
-        # of its session, so a row written there would disappear with it.
         await _refuse_request(database, request_id, str(error))
         raise DraftRefusedError(str(error)) from error
-    except InferenceError:
-        # No answer came, so the key names nothing: left pending, it would refuse every retry as
-        # still in flight until `STALE_AFTER`.
+    except BaseException:
+        # No answer was kept, so the key names nothing: left pending, it would refuse every
+        # retry as still in flight until `STALE_AFTER`. A credit refusal is one of these,
+        # because it is a fact about the student's window at that moment and not about the
+        # request: recorded, an edit whose window had since refilled would hear it for good.
         await _discard_request(database, request_id)
         raise
 
@@ -818,9 +811,9 @@ def _retried(
     if existing.status in _ANSWERED:
         return existing
     if _is_stale(existing):
-        existing.status = EditRequestStatus.PENDING
-        existing.error_reason = None
-        # Made again from the document as it is now, so a proposal is against that version.
+        # Asked again now, so the next retry finds it in flight, and of the document as it is
+        # now, so a proposal is against that version.
+        existing.created_at = datetime.now(UTC)
         existing.base_version = base_version
         return existing
     _raise_for(existing)
@@ -834,14 +827,18 @@ async def _by_key(
     A *blank* key is no key: it is what a client sends when it builds the header from a variable
     that was never set, and `(user_id, '')` would make every keyless edit share one row — so the
     second edit a student asked for would be answered with the first one's outcome.
+
+    Locked, so of two retries that find it abandoned one takes it over and the other sees that.
     """
     if not idempotency_key:
         return None
     found = await session.execute(
-        select(DocumentEditRequest).where(
+        select(DocumentEditRequest)
+        .where(
             DocumentEditRequest.user_id == owner_user_id,
             DocumentEditRequest.idempotency_key == idempotency_key,
         )
+        .with_for_update()
     )
     return found.scalars().first()
 
@@ -891,21 +888,19 @@ async def _mark_applied(
 
 
 async def _discard_request(database: Database, request_id: uuid.UUID) -> None:
-    """Remove a request that never reached the provider, freeing its key.
+    """Remove a request that was never answered, freeing its key.
 
-    In its own transaction for the same reason the refusal is: the caller's session is about to
-    be rolled back by the exception this runs beside, so a delete there would be undone with it.
-
-    Deleting rather than marking is only ever right where *nothing happened* — no call, no
-    charge, no content. `document_edit_requests` is the record of what was asked and answered,
-    and an attempt that was never answered has no place in it.
+    `document_edit_requests` is the record of what was asked and answered, and an attempt that
+    was never answered has no place in it. One that was is left alone: where only the charge
+    failed after its answer was kept, that answer is what a retry is handed.
     """
     async with database.session() as session:
-        row = await session.get(DocumentEditRequest, request_id)
-        if row is None:  # pragma: no cover — the row was just written
-            return
-        await session.delete(row)
-        await session.flush()
+        await session.execute(
+            delete(DocumentEditRequest).where(
+                DocumentEditRequest.id == request_id,
+                DocumentEditRequest.status == EditRequestStatus.PENDING,
+            )
+        )
 
 
 async def _refuse_request(database: Database, request_id: uuid.UUID, reason: str) -> None:
@@ -978,7 +973,7 @@ _CITE_SOURCES: Final = (
 class Sources:
     """What a draft may be written from: the student's own Library items (`writer_sources`)."""
 
-    session: AsyncSession
+    database: Database
     owner_user_id: uuid.UUID
     document_ids: tuple[uuid.UUID, ...]
     longest: tuple[Passage, ...]
@@ -1011,7 +1006,7 @@ class Sources:
                 turn.record_call(call)
             embedding = tuple(embedded.vectors[0]) if embedded.vectors else None
         return await writer_sources.found(
-            self.session,
+            self.database,
             self.knowledge,
             self.owner_user_id,
             self.document_ids,
@@ -1023,7 +1018,7 @@ class Sources:
 
 
 async def sources_of(
-    session: AsyncSession,
+    database: Database,
     owner_user_id: uuid.UUID,
     item_ids: Sequence[uuid.UUID],
     *,
@@ -1034,14 +1029,15 @@ async def sources_of(
     Refused where nothing in them can be read."""
     if not item_ids:
         return None
-    document_ids = await writer_sources.documents_of(session, owner_user_id, item_ids)
-    longest = await writer_sources.longest(
-        session, owner_user_id, document_ids, limit=knowledge.top_k
-    )
+    async with database.session() as session:
+        document_ids = await writer_sources.documents_of(session, owner_user_id, item_ids)
+        longest = await writer_sources.longest(
+            session, owner_user_id, document_ids, limit=knowledge.top_k
+        )
     if not longest:
         raise DraftRefusedError("there is no readable text in the sources you chose.")
     return Sources(
-        session=session,
+        database=database,
         owner_user_id=owner_user_id,
         document_ids=document_ids,
         longest=longest,

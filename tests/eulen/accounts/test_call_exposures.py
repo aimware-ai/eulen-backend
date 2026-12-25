@@ -16,6 +16,7 @@ from decimal import Decimal
 import pytest
 from sqlalchemy import func, select
 
+from config.base import AppSettings
 from eulen.accounts import ledger
 from eulen.accounts.cost_ceiling import CEILING_PERIOD
 from eulen.accounts.credits import CreditService, Recorded, VendorUse
@@ -369,25 +370,94 @@ async def test_a_reported_call_replaces_its_bound_with_its_cost(
     assert await committed(database, student, now) == Decimal("1.2")
 
 
-async def test_closing_an_action_closes_what_it_still_has_open(
-    metering: CreditService, database: Database, student: uuid.UUID
+async def close(
+    metering: CreditService,
+    database: Database,
+    subscription: Subscription,
+    reservation: Reservation,
+    now: datetime,
+    closing: str,
+    *,
+    resolved: tuple[uuid.UUID, ...] = (),
+    unresolved: tuple[uuid.UUID, ...] = (),
 ) -> None:
-    now = datetime.now(UTC)
-    subscription = plan(student)
-    reservation = await opened(metering, subscription, now, hold="10")
-    assert await clear(metering, subscription, reservation, Decimal(100), now) is not None
-
+    """`settle` or `release` an action whose one recorded call cost 1.2 credits."""
     async with database.session() as session:
-        await metering.settle(
+        await getattr(metering, closing)(
             session,
             subscription,
             reservation=reservation,
             calls=[Recorded(call=output_call(1_000, now))],
             at=now,
+            resolved=resolved,
+            unresolved=unresolved,
         )
+
+
+@pytest.mark.parametrize("closing", ["settle", "release"])
+async def test_closing_an_action_replaces_the_bound_of_a_call_that_reported(
+    metering: CreditService, database: Database, student: uuid.UUID, closing: str
+) -> None:
+    now = datetime.now(UTC)
+    subscription = plan(student)
+    reservation = await opened(metering, subscription, now, hold="10")
+    exposure = await clear(metering, subscription, reservation, Decimal(100), now)
+    assert exposure is not None
+
+    await close(metering, database, subscription, reservation, now, closing, resolved=(exposure,))
 
     assert await exposures(database, student) == 0
     assert await committed(database, student, now) == Decimal("1.2")
+
+
+@pytest.mark.parametrize("closing", ["settle", "release"])
+async def test_a_call_a_dead_attempt_left_counts_until_the_sweep_records_it(
+    metering: CreditService,
+    metering_settings: AppSettings,
+    database: Database,
+    student: uuid.UUID,
+    closing: str,
+) -> None:
+    """A resumed run closes the action and knows nothing of the call its first worker died in.
+    The provider may have billed it, so it is never dropped, and never counted twice."""
+    now = datetime.now(UTC)
+    subscription = plan(student)
+    reservation = await opened(metering, subscription, now, hold="10")
+    assert await clear(metering, subscription, reservation, Decimal(100), now) is not None
+
+    await close(metering, database, subscription, reservation, now, closing)
+
+    assert await exposures(database, student) == 1
+    assert await committed(database, student, now) == Decimal("101.2")
+
+    lease = timedelta(seconds=metering_settings.metering_concurrency_lease_seconds + 60)
+    for _ in range(2):
+        await metering.release_stranded(datetime.now(UTC) + lease)
+        assert await exposures(database, student) == 0
+        assert await committed(database, student, now) == Decimal("101.2")
+
+
+async def test_a_late_report_closes_its_own_call_and_leaves_what_others_may_have_cost(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    """A search still in flight when its turn failed reports afterwards. What an earlier call may
+    have been billed is no better known for it."""
+    now = datetime.now(UTC)
+    subscription = plan(student)
+    reservation = await opened(metering, subscription, now)
+    unknown = await clear(metering, subscription, reservation, Decimal(30), now)
+    late = await clear(metering, subscription, reservation, Decimal(100), now)
+    assert unknown is not None
+    assert late is not None
+    await metering.conclude_call(reservation_id=reservation.id, exposure=unknown, billed=True)
+    async with database.session() as session:
+        await metering.release(session, subscription, reservation=reservation, at=now)
+
+    report = Recorded(call=output_call(1_000, now))
+    for _ in range(2):  # delivered twice
+        await metering.record_calls(reservation.id, [report], resolved=[late])
+        assert await exposures(database, student) == 0
+        assert await committed(database, student, now) == Decimal("31.2")
 
 
 @pytest.mark.parametrize("closing", ["settle", "release"])
@@ -395,40 +465,34 @@ async def test_a_call_that_never_reported_stays_on_the_record(
     metering: CreditService, database: Database, student: uuid.UUID, closing: str
 ) -> None:
     """Cancelled mid-flight, or a worker gone: the provider may have billed it, so what it
-    could have cost counts against the ceiling after the action has closed."""
+    could have cost counts against the ceiling after the action has closed, beside what an
+    earlier call had left there while it was open."""
     now = datetime.now(UTC)
     subscription = plan(student)
     reservation = await opened(metering, subscription, now)
+    earlier = await clear(metering, subscription, reservation, Decimal(30), now)
+    assert earlier is not None
+    await metering.conclude_call(reservation_id=reservation.id, exposure=earlier, billed=True)
     exposure = await clear(metering, subscription, reservation, Decimal(100), now)
     assert exposure is not None
 
-    async with database.session() as session:
-        if closing == "settle":
-            await metering.settle(
-                session,
-                subscription,
-                reservation=reservation,
-                calls=[Recorded(call=output_call(1_000, now))],
-                at=now,
-                unresolved=[exposure],
-            )
-        else:
-            await metering.release(
-                session, subscription, reservation=reservation, at=now, unresolved=[exposure]
-            )
+    await close(metering, database, subscription, reservation, now, closing, unresolved=(exposure,))
 
     assert await exposures(database, student) == 0
-    expected = Decimal(100) + (Decimal("1.2") if closing == "settle" else Decimal(0))
-    assert await committed(database, student, now) == expected
+    assert await committed(database, student, now) == Decimal("131.2")
 
 
 async def test_a_swept_hold_records_its_largest_possible_cost(
     metering: CreditService, database: Database, student: uuid.UUID
 ) -> None:
-    """A hold is a prediction, so what a dead process can have spent is its call in flight."""
+    """A hold is a prediction, so what a dead process can have spent is its call in flight,
+    and any before it that may have been billed."""
     long_ago = datetime.now(UTC) - timedelta(hours=3)
     subscription = plan(student)
     reservation = await opened(metering, subscription, long_ago)
+    earlier = await clear(metering, subscription, reservation, Decimal(30), long_ago)
+    assert earlier is not None
+    await metering.conclude_call(reservation_id=reservation.id, exposure=earlier, billed=True)
     assert await clear(metering, subscription, reservation, Decimal(100), long_ago) is not None
     async with database.session() as session:
         row = await ledger.entry_for(session, reservation.id, lock=True)
@@ -440,7 +504,7 @@ async def test_a_swept_hold_records_its_largest_possible_cost(
     async with database.session() as session:
         row = await ledger.entry_for(session, reservation.id)
         assert row is not None
-        assert row.unaccounted_credits == Decimal(100)
+        assert row.unaccounted_credits == Decimal(130)
     assert await exposures(database, student) == 0
 
 
@@ -473,7 +537,8 @@ async def test_a_top_up_counts_from_the_moment_it_is_granted_until_it_lands(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A hold grows when its movement lands, after the admission lock is gone. Between the two
-    a second admission must already see the money as spoken for."""
+    a second admission must already see the money as spoken for. It is no provider call, so
+    nothing of it can be taken for one that may have been billed."""
     now = datetime.now(UTC)
     subscription = plan(student)
     reservation = await opened(metering, subscription, now, hold="10")
@@ -482,6 +547,7 @@ async def test_a_top_up_counts_from_the_moment_it_is_granted_until_it_lands(
 
     async def watching(op_id: str):  # type: ignore[no-untyped-def]
         seen.append(await committed(database, student, now))
+        assert await exposures(database, student) == 0
         return await landing(op_id)
 
     monkeypatch.setattr(metering.movements, "land", watching)
@@ -490,8 +556,7 @@ async def test_a_top_up_counts_from_the_moment_it_is_granted_until_it_lands(
         subscription, reservation=reservation, amount=Decimal(40), step="s", now=now
     )
 
-    assert seen == [Decimal(40)]
-    assert await exposures(database, student) == 0
+    assert seen == [Decimal(50)]
     assert await committed(database, student, now) == Decimal(50)
 
 

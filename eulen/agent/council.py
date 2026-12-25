@@ -50,11 +50,12 @@ names an "agent", a "panelist", or a model — the deliberation is visible to th
 as their own product feature, never as an implementation detail leaking into the
 answer's voice.
 
-**One hold for the whole session, at every call's hard bound** (§18.5, §18.6). A Council
-half-run has no answer to give, so it is held whole before its first call — the takes at
-their prompts' bounds, each review at the others' takes' output caps, the synthesis at every
-take and review's — and charged exactly what it cost when it finishes. A session that
-fails on Eulen's or the provider's side is released and its calls recorded as Eulen's
+**One hold for the whole session, as predicted** (`opening_hold`, §18.5, §32.108). A Council
+half-run has no answer to give, so it is held whole before its first call, and charged exactly
+what it cost when it finishes. For the same reason it is refused at the start where the
+student's 31-day ceiling could not let all its reviews out at once (`reviews_bound`), and one
+whose room something else took meanwhile fails at once: the ceiling lifts over days. A session
+that fails on Eulen's or the provider's side is released and its calls recorded as Eulen's
 (§20.5).
 
 ## Durable, resumable, cancellable, and settled once
@@ -67,10 +68,11 @@ delivers the answer when it completes.
 **Each take and each review is stored the moment it completes**, under its stage and
 position and with its trail step, in one transaction fenced by the lease, so a session that is
 interrupted resumes owing only the calls it has not made: the takes that finished are read back,
-not asked again, the review stage starts from them, and the trail already shows them. The
-stored `reasoning_effort` is the setting the hold was sized for and the setting every call runs
-at, whatever the student's dial says by the time the session starts. When one call of a
-concurrent stage fails, its siblings are cancelled rather than left running unrecorded.
+not asked again, the review stage starts from them, and the trail already shows them. A call that
+was paid for and not kept is made again at Eulen's cost (`_lost`). The stored
+`reasoning_effort` is the setting the hold was sized for and the setting every call runs at,
+whatever the student's dial says by the time the session starts. When one call of a concurrent
+stage fails, its siblings are cancelled rather than left running unrecorded.
 
 **The answer streams once delivered.** The synthesis is never streamed as it is written: after
 the transaction that delivers it, it is published on the session's stream as `delta`s, then
@@ -88,15 +90,21 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, Final, Protocol
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.base import AppSettings
 from eulen.accounts import errors as accounts_errors
-from eulen.accounts.credits import CreditService, Recorded, refusal_error
-from eulen.accounts.ledger import Purpose, Reservation, lock_account, reservation_for
-from eulen.accounts.metering import Action
+from eulen.accounts.credits import CreditService, refusal_error
+from eulen.accounts.ledger import (
+    Purpose,
+    Reservation,
+    absorb_lines,
+    lock_account,
+    reservation_for,
+)
+from eulen.accounts.metering import Action, LedgerLine
 from eulen.accounts.models import Language, User
 from eulen.accounts.pricing.bounds import input_bound
 from eulen.accounts.pricing.units import hold_credits, usd_of
@@ -123,9 +131,14 @@ from eulen.chat.streaming import (
 )
 from eulen.data.engine import Database
 from eulen.inference.admission import AdmissionController
-from eulen.inference.client import InferenceClient, InferenceRequest, answer_of
+from eulen.inference.client import (
+    CostCeilingReachedError,
+    InferenceClient,
+    InferenceRequest,
+    answer_of,
+)
 from eulen.inference.metered import Turn as MeteredTurn
-from eulen.inference.metered import predicted_cost, request_prediction
+from eulen.inference.metered import call_bound, predicted_cost, request_prediction
 from eulen.inference.prompt import region_a
 from eulen.inference.reasoning import effort_for
 from eulen.inference.structured import StructuredOutput
@@ -357,6 +370,44 @@ def opening_hold(
     return hold_credits(usd_of(total + selection))
 
 
+def reviews_bound(
+    metering: CreditService,
+    client: InferenceClient,
+    *,
+    language: Language,
+    question: str,
+    dial: str,
+    at: datetime,
+    context: Sequence[WireMessage] = (),
+    skills: Sequence[Skill] = (),
+) -> Decimal:
+    """The most a session needs at once: its reviews, which are out together, each at the most it
+    can cost, once the takes they read are paid for. The room the student's 31-day ceiling must
+    have for a session to start (§32.108), for the question at its largest, as its hold is."""
+    panelists = metering.settings.council_panelist_count
+    effort = effort_for(Purpose.COUNCIL_TAKE, dial, client.levels)
+    choice = _selection(skills, language, question, context, metering, client)
+    take = InferenceRequest(
+        messages=(
+            region_a(language),
+            *context,
+            WireMessage.user(skill_library.fold(choice.held, question)),
+            WireMessage.user(take_message(0)),
+        ),
+        purpose=Purpose.COUNCIL_TAKE,
+        effort=effort,
+    )
+    cap = client.max_output_tokens(effort)
+    written = metering.predicted_output(Purpose.COUNCIL_TAKE.value, effort, cap=cap, at=at)
+    review = call_bound(
+        metering,
+        input_tokens=_estimate(take.messages, metering) + (panelists - 1) * written,
+        max_output_tokens=cap,
+        at=at,
+    )
+    return panelists * (request_prediction(metering, client, take, at) + review)
+
+
 def _selection(
     skills: Sequence[Skill],
     language: Language,
@@ -412,6 +463,8 @@ async def start(
     existing session is returned before any hold is taken, so a double-click convenes one
     Council and holds one reservation, not two.
     """
+    # A blank key names no request.
+    idempotency_key = idempotency_key or None
     if idempotency_key is not None:
         # Locked before the key is looked up, so two retries arriving at once serialise: the
         # second waits for the first's session to commit and finds it, rather than both missing
@@ -446,6 +499,16 @@ async def start(
             context=context,
             skills=skills,
         ),
+        room=reviews_bound(
+            credit_service,
+            client,
+            language=user.preferred_language,
+            question=question,
+            dial=dial,
+            at=moment,
+            context=context,
+            skills=skills,
+        ),
     )
     if admission.reservation is None:
         raise refusal_error(admission)
@@ -463,7 +526,12 @@ async def start(
         credits_reserved=admission.reservation.credits,
     )
     session.add(council_session)
-    await session.flush()
+    try:
+        await session.flush()
+    except BaseException:
+        # The hold is committed already, and no session will name it.
+        await asyncio.shield(credit_service.abandon(subscription, admission.reservation.id, moment))
+        raise
     return council_session
 
 
@@ -525,22 +593,13 @@ async def _close_cancelled(
     subscription: Subscription,
     *,
     at: datetime,
-    reservation: Reservation | None = None,
-    recorded: Sequence[Recorded] = (),
+    turn: MeteredTurn | None = None,
 ) -> None:
     """Finish a session as cancelled, settling what it did. The caller holds the row lock."""
     council_session.status = CouncilStatus.CANCELLED
     council_session.finished_at = at
     runs.surrender(council_session)
-    await runs.settle_or_release(
-        metering,
-        session,
-        council_session,
-        subscription,
-        at=at,
-        reservation=reservation,
-        recorded=recorded,
-    )
+    await runs.settle_or_release(metering, session, council_session, subscription, at=at, turn=turn)
 
 
 class Channels(Protocol):
@@ -563,12 +622,24 @@ async def announce(
     status: str,
     *,
     message_id: uuid.UUID | None = None,
+    delivered_in: uuid.UUID | None = None,
 ) -> None:
     """Tell everyone watching how a session ended — its student on the session's own stream, and
     everyone who shares its thread on the thread's activity stream (`council_progress`).
 
+    An answer `delivered_in` another thread than the one it was asked for in (§16.5.1) ends the
+    session for both, and only the thread that holds it is told which message it is.
+
     After the commit that decided it, and never able to fail the session: a stream is a courtesy
     on top of rows that already say the same thing."""
+
+    def progress(message: uuid.UUID | None) -> Event:
+        return council_progress(
+            session_id=str(session_id),
+            status=status,
+            message_id=str(message) if message is not None else None,
+        )
+
     terminal: Event
     if status == "completed" and message_id is not None:
         terminal = done(message_id=str(message_id))
@@ -580,14 +651,10 @@ async def announce(
         await channels.stream.publish(str(session_id), terminal)
         if thread_id is None:  # never started, so never shown in a thread (`_own_thread`)
             return
-        await channels.activity.publish(
-            str(thread_id),
-            council_progress(
-                session_id=str(session_id),
-                status=status,
-                message_id=str(message_id) if message_id is not None else None,
-            ),
-        )
+        if delivered_in not in (None, thread_id):
+            await channels.activity.publish(str(delivered_in), progress(message_id))
+            message_id = None
+        await channels.activity.publish(str(thread_id), progress(message_id))
     except Exception:
         logger.warning(
             "A Council session's ending could not be announced; its row says it",
@@ -608,6 +675,9 @@ class _Claimed:
     effort: str
     subscription: Subscription
     reservation: Reservation
+    lost: Sequence[ColumnElement[bool]]
+    """Which of the session's ledger lines are for calls an earlier executor lost (`_lost`)."""
+
     skills: tuple[Skill, ...] = ()
     """The student's own choice, read back leniently."""
 
@@ -638,13 +708,13 @@ async def _claim(session_id: uuid.UUID, c: RunCollaborators) -> _Claimed | Outco
             runs.surrender(row)
             ended = ("failed", row.thread_id, row.user_id)
         elif row.cancel_requested_at is not None:
-            await _close_cancelled(
-                c.credits, session, row, subscription, at=now, reservation=reservation
-            )
+            await _close_cancelled(c.credits, session, row, subscription, at=now)
             ended = ("cancelled", row.thread_id, row.user_id)
         else:
             token = runs.grant(row, now, c.settings.agent_run_lease_seconds)
             row.status = CouncilStatus.RUNNING
+            lost = _lost(row, now)
+            await absorb_lines(session, reservation.id, *lost)
             asked_in = row.thread_id or await _own_thread(session, row)
             return _Claimed(
                 session_id=row.id,
@@ -657,6 +727,7 @@ async def _claim(session_id: uuid.UUID, c: RunCollaborators) -> _Claimed | Outco
                 effort=row.reasoning_effort,
                 subscription=subscription,
                 reservation=reservation,
+                lost=lost,
                 skills=skill_library.recall(row.skills),
                 applied=(
                     skill_library.recall(row.applied_skills)
@@ -668,6 +739,23 @@ async def _claim(session_id: uuid.UUID, c: RunCollaborators) -> _Claimed | Outco
     status, thread_id, user_id = ended
     await announce(c, session_id, thread_id, user_id, status)
     return Outcome(status)
+
+
+def _lost(row: CouncilSession, claimed_at: datetime) -> list[ColumnElement[bool]]:
+    """Which of a session's ledger lines are for calls made before it was claimed and not kept.
+    Whoever claimed it makes them again, and a student pays for work once."""
+    kept = (
+        select(CouncilTake.id)
+        .where(
+            CouncilTake.session_id == row.id,
+            CouncilTake.provider_request_id == LedgerLine.provider_request_id,
+        )
+        .exists()
+    )
+    lost = [LedgerLine.occurred_at <= claimed_at, ~kept]
+    if row.applied_skills is not None:
+        lost.append(LedgerLine.purpose != Purpose.SKILL_SELECTION.value)
+    return lost
 
 
 async def _own_thread(session: AsyncSession, row: CouncilSession) -> uuid.UUID:
@@ -775,6 +863,12 @@ class _Execution:
         except asyncio.CancelledError:
             await asyncio.shield(self._yield_lease())
             raise
+        except CostCeilingReachedError:
+            logger.warning(
+                "A Council session no longer fits its student's 31-day ceiling",
+                extra={"council_session_id": str(self.claimed.session_id)},
+            )
+            return await self._fail()
         except Exception:
             logger.exception(
                 "Council session failed",
@@ -1016,6 +1110,13 @@ class _Execution:
             raise runs.LeaseLostError
         return row
 
+    async def _lock_to_charge(self, session: AsyncSession) -> CouncilSession:
+        """The session, for an ending its student pays for. A call an earlier executor still had
+        out when this one took over may have been filed since, and is Eulen's too."""
+        row = await self._lock(session)
+        await absorb_lines(session, self.turn.reservation.id, *self.claimed.lost)
+        return row
+
     async def _complete(self, answer: str) -> Outcome:
         """Deliver the answer into the thread, complete the session and settle its hold: one
         transaction, unless the student cancelled — read under the row lock the cancel route
@@ -1027,17 +1128,12 @@ class _Execution:
         now = datetime.now(UTC)
         notice: Notification | None = None
         message_id: uuid.UUID | None = None
+        delivered_in: uuid.UUID | None = None
         async with self.c.database.session() as session:
-            row = await self._lock(session)
+            row = await self._lock_to_charge(session)
             if row.cancel_requested_at is not None:
                 await _close_cancelled(
-                    self.c.credits,
-                    session,
-                    row,
-                    self.claimed.subscription,
-                    at=now,
-                    reservation=self.turn.reservation,
-                    recorded=self.turn.recorded,
+                    self.c.credits, session, row, self.claimed.subscription, at=now, turn=self.turn
                 )
             else:
                 message = await chat_service.deliver(
@@ -1057,10 +1153,11 @@ class _Execution:
                     self.claimed.subscription,
                     reservation=self.turn.reservation,
                     calls=self.turn.recorded,
+                    resolved=self.turn.resolved,
                     unresolved=self.turn.unresolved,
                     at=now,
                 )
-                message_id = message.id
+                message_id, delivered_in = message.id, message.thread_id
                 notice = await self.c.notifier.record_for(
                     session,
                     self.claimed.user_id,
@@ -1079,7 +1176,7 @@ class _Execution:
                 failure="A Council answer could not be streamed; its message holds it",
                 extra={"council_session_id": str(self.claimed.session_id)},
             )
-        await self._announce(status, message_id)
+        await self._announce(status, message_id, delivered_in)
         if notice is not None:
             try:
                 await self.c.notifier.deliver(notice, at=now)
@@ -1094,15 +1191,9 @@ class _Execution:
     async def _cancel(self) -> Outcome:
         now = datetime.now(UTC)
         async with self.c.database.session() as session:
-            row = await self._lock(session)
+            row = await self._lock_to_charge(session)
             await _close_cancelled(
-                self.c.credits,
-                session,
-                row,
-                self.claimed.subscription,
-                at=now,
-                reservation=self.turn.reservation,
-                recorded=self.turn.recorded,
+                self.c.credits, session, row, self.claimed.subscription, at=now, turn=self.turn
             )
         await self._announce("cancelled", None)
         return Outcome("cancelled")
@@ -1122,6 +1213,7 @@ class _Execution:
                     self.claimed.subscription,
                     reservation=self.turn.reservation,
                     calls=self.turn.recorded,
+                    resolved=self.turn.resolved,
                     unresolved=self.turn.unresolved,
                     at=now,
                 )
@@ -1130,7 +1222,12 @@ class _Execution:
         await self._announce("failed", None)
         return Outcome("failed")
 
-    async def _announce(self, status: str, message_id: uuid.UUID | None) -> None:
+    async def _announce(
+        self,
+        status: str,
+        message_id: uuid.UUID | None,
+        delivered_in: uuid.UUID | None = None,
+    ) -> None:
         await announce(
             self.c,
             self.claimed.session_id,
@@ -1138,10 +1235,13 @@ class _Execution:
             self.claimed.user_id,
             status,
             message_id=message_id,
+            delivered_in=delivered_in,
         )
 
     async def _yield_lease(self) -> None:
+        """Hand the session back, with what its calls cost (`deep_research._yield_lease`)."""
         try:
+            await self.turn.persist()
             async with self.c.database.session() as session:
                 row = await session.get(
                     CouncilSession, self.claimed.session_id, with_for_update=True
@@ -1193,12 +1293,20 @@ async def _deliver_one(database: Database, channels: Channels, session_id: uuid.
         )
         for notice in notices.scalars().all():
             notice.payload = {**notice.payload, "message_id": str(message.id)}
-        user_id, message_id = row.user_id, message.id
+        user_id, message_id, delivered_in = row.user_id, message.id, message.thread_id
     logger.warning(
         "A Council answer the previous release completed was delivered into its thread",
         extra={"council_session_id": str(session_id)},
     )
-    await announce(channels, session_id, asked_in, user_id, "completed", message_id=message_id)
+    await announce(
+        channels,
+        session_id,
+        asked_in,
+        user_id,
+        "completed",
+        message_id=message_id,
+        delivered_in=delivered_in,
+    )
     return True
 
 

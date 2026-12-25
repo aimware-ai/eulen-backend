@@ -386,6 +386,29 @@ async def test_a_period_end_is_read_from_the_subscription_item(
     assert stored == datetime.fromtimestamp(period_end, tz=UTC)
 
 
+async def test_a_plan_bought_while_on_a_seat_renews_on_its_own_date(
+    billing_app: FastAPI, api: httpx2.AsyncClient, database: Database, student: uuid.UUID
+) -> None:
+    """The seat runs for most of a year and the plan is monthly. What the student reads is
+    when their own card is charged next, not when the seat behind the plan ends."""
+    _, keys = await _institution(database)
+    seat_id = await _on_seat(database, student, keys[0])
+    period_end = int(time.time()) + 30 * 86_400
+    assert await _paid_through(database, seat_id) > datetime.fromtimestamp(period_end, tz=UTC)
+
+    await _deliver(
+        billing_app,
+        api,
+        database,
+        "customer.subscription.created",
+        _subscription(student, period_end=period_end),
+    )
+
+    _, status, _, _, stored = await _account(database, student)
+    assert status is SubscriptionStatus.ACTIVE
+    assert stored == datetime.fromtimestamp(period_end, tz=UTC)
+
+
 # ------------------------------------------------------------- the fallback's webhooks ---
 
 

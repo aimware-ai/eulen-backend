@@ -515,7 +515,6 @@ def _fusion_effect(
 def _degeneracy(
     campaign: Campaign,
     outputs: dict[str, dict[str, tuple[Work, ...]]],
-    pool: dict[str, tuple[str, ...]],
     grades: dict[tuple[str, str], int],
 ) -> dict[str, Any]:
     """Which arms are computable but not meaningful, with the evidence rather than a label.
@@ -774,7 +773,7 @@ def build_report(campaign: Campaign, grades: dict[tuple[str, str], int]) -> dict
         "differences": differences,
         "decomposition": decomposition,
         "fusion_effect": _fusion_effect(campaign, outputs),
-        "degeneracy": _degeneracy(campaign, outputs, pool, grades),
+        "degeneracy": _degeneracy(campaign, outputs, grades),
         "provider_contribution": _contributions(campaign),
         "failures": _failure_classes(campaign),
         "ungraded": {"count": len(ungraded), "pairs": ungraded[:200]},

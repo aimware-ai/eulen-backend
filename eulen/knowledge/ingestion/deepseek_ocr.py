@@ -72,10 +72,11 @@ COORDINATE_SCALE: Final = 1000.0
 _BAR: Final = chr(0xFF5C)
 """The fullwidth vertical bar (U+FF5C) the service's region markers are spelled with."""
 _REGION: Final = re.compile(
-    "<" + _BAR + "ref" + _BAR + ">(.*?)<" + _BAR + "/ref" + _BAR + ">\\s*"
-    "<" + _BAR + "box" + _BAR + ">\\s*(\\[.*?\\]\\])\\s*<" + _BAR + "/box" + _BAR + ">",
+    rf"<{_BAR}ref{_BAR}>((?:(?!<{_BAR}ref{_BAR}>).)*?)<{_BAR}/ref{_BAR}>\s*"
+    rf"<{_BAR}box{_BAR}>\s*(\[[^<]*\]\])\s*<{_BAR}/box{_BAR}>",
     re.DOTALL,
 )
+"""A region: its label, then its box. One that never got its box ends where the next begins."""
 _CORNERS: Final = re.compile(
     r"\[\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,"
     r"\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\]"

@@ -15,8 +15,10 @@ from typing import Any
 import httpx2
 import pytest
 from fastapi import status
+from pydantic import BaseModel, ValidationError
 
 from eulen.accounts.subscriptions import Subscription, Tier
+from eulen.workspace import cards_router, writer_router
 from eulen.workspace.runtime import WorkspaceRuntime
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.agent.conftest import signed_in
@@ -27,6 +29,7 @@ TOKEN = "writer-student"
 OTHER = "writer-other"
 DOC: dict[str, Any] = {"blocks": [{"type": "paragraph", "runs": [{"text": "First draft."}]}]}
 SHEET: dict[str, Any] = {"sheets": [{"name": "Sheet1", "cells": {"A1": {"value": 1}}}]}
+CARD: dict[str, Any] = {"kind": "flashcard", "prompt": "ATP?", "answer": "Energy"}
 
 
 @pytest.fixture
@@ -52,6 +55,32 @@ def _text(content: dict[str, Any]) -> str:
     they sent.
     """
     return str(content["blocks"][0]["runs"][0]["text"])
+
+
+@pytest.mark.parametrize(
+    ("model", "field", "rest"),
+    [
+        (writer_router.CreateDocumentRequest, "title", {"kind": "doc", "content": DOC}),
+        (writer_router.CopyDocumentRequest, "title", {}),
+        (writer_router.UpdateDocumentRequest, "title", {}),
+        (writer_router.DraftRequest, "instruction", {}),
+        (cards_router.CreateCardSetRequest, "title", {"kind": "flashcards", "cards": [CARD]}),
+        (
+            cards_router.GenerateCardsRequest,
+            "title",
+            {"source": "document", "source_id": str(uuid.uuid4()), "kind": "flashcards"},
+        ),
+        (cards_router.CardSetUpdate, "title", {}),
+    ],
+)
+def test_a_name_or_an_instruction_is_trimmed_and_never_blank(
+    model: type[BaseModel], field: str, rest: dict[str, Any]
+) -> None:
+    """A set nobody can find by its name, or a draft paid for on an empty instruction."""
+    kept = model.model_validate({**rest, field: "  Cell biology "})
+    assert getattr(kept, field) == "Cell biology"
+    with pytest.raises(ValidationError, match=field):
+        model.model_validate({**rest, field: "   "})
 
 
 async def test_a_document_is_created_listed_edited_revised_reverted_and_deleted(

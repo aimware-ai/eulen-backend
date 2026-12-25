@@ -56,6 +56,36 @@ def test_a_question_about_using_eulen_is_told_the_place(message: str, place: str
 
 
 @pytest.mark.parametrize(
+    ("message", "plan", "emails"),
+    [
+        ("How do I unsubscribe?", True, False),
+        ("unsubscribe from Eulen Plus", True, False),
+        ("كيف ألغي الاشتراك من Plus", True, False),
+        ("How do I unsubscribe from these emails", False, True),
+        ("please unsubscribe me from the study reminders", False, True),
+        ("How do I unsubscribe from the mailing list?", False, True),
+        ("كيف ألغي الاشتراك من هاي الإيميلات", False, True),
+        ("الغي الاشتراك من رسائلكم", False, True),
+        ("هل في طريقة لإلغاء الاشتراك من النشرة البريدية؟", False, True),
+        ("I keep getting emails. How do I unsubscribe?", True, True),
+        ("How do I unsubscribe from Pro? I never got the confirmation emails.", True, True),
+        ("How do I unsubscribe from the plan, my reminders stopped", True, True),
+        ("I want to unsubscribe. My email is sara@example.com", True, True),
+        ("بدي إلغاء اشتراكي بالنشرة البريدية", True, True),
+        ("الغي الاشتراك. رسائلي خلصت", True, True),
+    ],
+)
+def test_unsubscribing_from_emails_is_told_apart_from_ending_a_plan(
+    message: str, plan: bool, emails: bool
+) -> None:
+    """The plan's line is left out only where the emails are named as what to unsubscribe from."""
+    told = guide.told(message, Language.EN)
+    assert told is not None
+    assert ("Plan and usage" in told) is plan
+    assert ("Settings > Notifications" in told) is emails
+
+
+@pytest.mark.parametrize(
     "message",
     [
         "Explain how memory works in the brain",

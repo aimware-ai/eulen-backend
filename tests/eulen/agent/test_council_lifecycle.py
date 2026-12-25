@@ -11,26 +11,45 @@ from __future__ import annotations
 import asyncio
 import uuid
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from config.base import AppSettings
-from eulen.accounts.ledger import Purpose
-from eulen.accounts.metering import Attribution, CreditLedgerEntry, LedgerLine, LedgerStatus
+from eulen.accounts.credits import Recorded
+from eulen.accounts.errors import ApiError, ErrorCode
+from eulen.accounts.ledger import ModelCall, Purpose
+from eulen.accounts.metering import (
+    AbsorbedCause,
+    Attribution,
+    CreditLedgerEntry,
+    LedgerLine,
+    LedgerStatus,
+)
 from eulen.accounts.models import Role, User
-from eulen.agent import council, trail
-from eulen.agent.models import CouncilSession, CouncilStage, CouncilStatus, CouncilTake
+from eulen.agent import council, study_groups, trail
+from eulen.agent.models import (
+    CouncilSession,
+    CouncilStage,
+    CouncilStatus,
+    CouncilTake,
+    GroupRole,
+    StudyGroup,
+    StudyGroupMember,
+)
+from eulen.chat.models import Message, Thread
 from eulen.chat.streaming import EventKind
 from eulen.data.engine import Database
 from eulen.inference import audience
-from eulen.inference.client import ProviderError
+from eulen.inference.client import InferenceError, ProviderError
 from eulen.inference.reasoning import effort_for
 from eulen.services import skills as skill_library
 from eulen.services.models import Notification, NotificationCategory
 from tests.conftest import become
-from tests.eulen.agent.harness import Fail, Say, World, build_world
+from tests.eulen.agent.harness import Fail, Say, World, build_world, leave_room
 
 TAKE = "council_take"
 REVIEW = "council_review"
@@ -58,7 +77,9 @@ def _collaborators(world: World) -> council.RunCollaborators:
     )
 
 
-async def _start(world: World, *, skills: tuple[str, ...] = ()) -> uuid.UUID:
+async def _start(
+    world: World, *, skills: tuple[str, ...] = (), key: str | None = None
+) -> uuid.UUID:
     async with world.database.session() as session:
         user = await session.get(User, world.user.id)
         assert user is not None
@@ -70,6 +91,7 @@ async def _start(world: World, *, skills: tuple[str, ...] = ()) -> uuid.UUID:
             question=QUESTION,
             credit_service=world.credits,
             client=world.client,  # type: ignore[arg-type]
+            idempotency_key=key,
             skills=skill_library.checked(skills),
         )
         return row.id
@@ -103,6 +125,12 @@ async def _lines(world: World, row: CouncilSession) -> list[LedgerLine]:
         rows = list(found.scalars().all())
         session.expunge_all()
         return rows
+
+
+def _student_credits(lines: list[LedgerLine]) -> Decimal:
+    """What the student pays: the lines that are theirs, not Eulen's."""
+    theirs = [line.credits for line in lines if line.attribution is Attribution.STUDENT]
+    return sum(theirs, Decimal(0))
 
 
 async def _entry(world: World, row: CouncilSession) -> CreditLedgerEntry:
@@ -217,24 +245,26 @@ async def test_a_failure_cancels_the_other_calls_instead_of_leaving_them_running
     world: World,
 ) -> None:
     """With `asyncio.gather`, a failed take left its siblings calling the provider after the
-    session had been released — spend recorded nowhere. A task group cancels them.
+    session had been released — spend recorded nowhere. A task group cancels them, and what each
+    may have cost by then is on the ledger as Eulen's.
 
-    **Ordered by events, not by sleeps.** The failing call fails once the first answer is stored,
-    and the others wait for that failure and would finish shortly after it if nothing cancelled
-    them. A fixed 50 ms head start for the first answer lost that race on a loaded runner (main's
-    gate, run 41137840112): its storage was still in flight when the failure landed, so the task
-    group cancelled it too and nothing was stored."""
+    **Ordered by events, not by sleeps.** The failing call fails once the first answer is stored
+    and every other call has left, and the others wait for that failure and would finish shortly
+    after it if nothing cancelled them. A fixed 50 ms head start for the first answer lost that
+    race on a loaded runner (main's gate, run 41137840112): its storage was still in flight when
+    the failure landed, so the task group cancelled it too and nothing was stored. A call still
+    waiting to leave costs nothing, so how many had left decided the count (run 51765313631)."""
     count = world.settings.council_panelist_count
     started: list[uuid.UUID] = []
     failing = asyncio.Event()
 
-    async def after_the_first_answer_is_stored() -> None:
+    async def once_one_is_stored_and_the_rest_have_left() -> None:
         for _ in range(500):
-            if await _takes(world, started[0]):
+            if len(world.client.calls(TAKE)) == count and await _takes(world, started[0]):
                 failing.set()
                 return
             await asyncio.sleep(0.01)
-        raise AssertionError("the first take was never stored")
+        raise AssertionError("the first take was never stored, or another never left")
 
     async def finishing_after_the_failure() -> None:
         await failing.wait()
@@ -243,7 +273,7 @@ async def test_a_failure_cancels_the_other_calls_instead_of_leaving_them_running
     world.client.say(
         TAKE,
         Say("take 0"),
-        Fail(before=after_the_first_answer_is_stored),
+        Fail(before=once_one_is_stored_and_the_rest_have_left),
         *(Say(f"take {i}", before=finishing_after_the_failure) for i in range(2, count)),
     )
     session_id = await _start(world)
@@ -252,7 +282,7 @@ async def test_a_failure_cancels_the_other_calls_instead_of_leaving_them_running
     with pytest.raises(ProviderError):
         await council.execute(session_id, _collaborators(world), final_attempt=False)
 
-    # Only the call that finished before the failure is stored and on the ledger. Which
+    # Only the call that finished before the failure is stored and the student's to pay. Which
     # panelist index that is is not fixed: the script is answered in the order the provider is
     # called, and `_take` awaits `guard.check()` — a database round trip — before it calls, so
     # the first-created task is not reliably the first to arrive. That the stored answer is the
@@ -261,12 +291,18 @@ async def test_a_failure_cancels_the_other_calls_instead_of_leaving_them_running
     assert [(t.stage, t.content) for t in await _takes(world, session_id)] == [
         (CouncilStage.TAKE, "take 0")
     ]
-    assert len(await _lines(world, row)) == 2  # the selection, then the one stored take
+    lines = await _lines(world, row)
+    theirs = [line.purpose for line in lines if line.attribution is Attribution.STUDENT]
+    assert sorted(theirs) == [TAKE, SELECTION]
+    cut_off = [line for line in lines if line.attribution is Attribution.PLATFORM]
+    assert [(line.purpose, line.cause, line.estimated) for line in cut_off] == [
+        (TAKE, AbsorbedCause.FAILED_ACTION, True)
+    ] * (count - 2)
     assert row.status is CouncilStatus.RUNNING and row.lease_token is None
     # Give the cancelled calls the time they would have needed (0.2 s after the failure):
     # nothing more appears.
     await asyncio.sleep(0.6)
-    assert len(await _lines(world, row)) == 2  # the selection, then the one stored take
+    assert len(await _lines(world, row)) == len(lines)
 
 
 async def test_a_retried_session_makes_only_the_calls_it_still_owes(world: World) -> None:
@@ -313,9 +349,56 @@ async def test_a_retried_session_makes_only_the_calls_it_still_owes(world: World
     assert answered_takes == count + (answered_first - stored_first)
     row = await _row(world, session_id)
     entry = await _entry(world, row)
-    lines = await _lines(world, row)
     assert entry.status is LedgerStatus.SETTLED
-    assert entry.charged_credits == sum(line.credits for line in lines)
+    assert entry.charged_credits == _student_credits(await _lines(world, row))
+
+
+async def test_work_an_interruption_lost_is_done_again_at_eulens_cost(world: World) -> None:
+    """A student pays for a call once, however many attempts it took."""
+    _script(world)
+    world.client.script[SYNTHESIS] = [Say(""), Say("The considered answer.")]
+    session_id = await _start(world)
+
+    with pytest.raises(InferenceError):
+        await council.execute(session_id, _collaborators(world), final_attempt=False)
+    assert (await council.execute(session_id, _collaborators(world))).status == "completed"
+
+    row = await _row(world, session_id)
+    lines = await _lines(world, row)
+    [lost] = [line for line in lines if line.attribution is Attribution.PLATFORM]
+    assert (lost.purpose, lost.cause) == (SYNTHESIS, AbsorbedCause.FAILED_ACTION)
+    # The takes and reviews that were kept stay the student's, and every call is there once.
+    assert len(lines) == len(world.client.requests)
+    assert (await _entry(world, row)).charged_credits == _student_credits(lines)
+
+
+async def test_a_call_a_replaced_executor_finishes_late_is_eulens_cost(world: World) -> None:
+    """It was still out when another executor took the session over and made it again."""
+    _script(world)
+    session_id = await _start(world)
+    row = await _row(world, session_id)
+    reservation_id = row.reservation_id
+    assert reservation_id is not None
+    late = ModelCall(
+        purpose=Purpose.COUNCIL_TAKE,
+        model_requested=world.client.model,
+        occurred_at=datetime.now(UTC),
+        input_tokens=1_000,
+        output_tokens=200,
+        provider_request_id="late",
+    )
+
+    async def reports() -> None:
+        await world.credits.record_calls(reservation_id, [Recorded(call=late)])
+
+    world.client.script[SYNTHESIS] = [Say("The considered answer.", before=reports)]
+
+    assert (await council.execute(session_id, _collaborators(world))).status == "completed"
+
+    lines = await _lines(world, row)
+    [lost] = [line for line in lines if line.attribution is Attribution.PLATFORM]
+    assert (lost.provider_request_id, lost.cause) == ("late", AbsorbedCause.FAILED_ACTION)
+    assert (await _entry(world, row)).charged_credits == _student_credits(lines)
 
 
 async def test_the_last_attempt_failing_releases_the_hold_and_does_not_say_the_session_is_ready(
@@ -448,10 +531,153 @@ async def test_a_session_whose_hold_is_closed_is_failed_not_run_unpaid(world: Wo
     assert (await _row(world, session_id)).status is CouncilStatus.FAILED
 
 
-def _keep(_: Any) -> None: ...
+async def test_a_session_that_cannot_be_stored_gives_its_hold_back(world: World) -> None:
+    """The hold is committed on its own, before the session that would name it."""
+    before = world.buckets.credits_of(world.user.id)
+    world.thread_id = uuid.uuid4()  # its thread is gone by the time the session is written
+
+    with pytest.raises(IntegrityError):
+        await _start(world)
+
+    async with world.database.session() as session:
+        [entry] = (
+            await session.scalars(
+                select(CreditLedgerEntry).where(CreditLedgerEntry.user_id == world.user.id)
+            )
+        ).all()
+        assert entry.status is LedgerStatus.RELEASED
+    assert world.buckets.credits_of(world.user.id) == before
+
+
+async def test_a_blank_key_is_no_key(world: World) -> None:
+    assert await _start(world, key="") != await _start(world, key="")
+
+
+# --------------------------------------------------------------- the 31-day ceiling ---
+
+
+def _reviews_bound(world: World) -> Decimal:
+    """What the reviews may cost at most, where an answer may run as long as production lets
+    it."""
+    world.client.longest_answer = 64_000
+    return council.reviews_bound(
+        world.credits,
+        world.client,  # type: ignore[arg-type]
+        language=world.user.preferred_language,
+        question=QUESTION,
+        dial=world.client.levels.resolve(world.user.council_reasoning_default),
+        at=datetime.now(UTC),
+    )
+
+
+async def test_a_session_whose_reviews_could_not_all_go_out_is_refused_before_it_spends(
+    world: World,
+) -> None:
+    """They are out at once, so room for what the session is predicted to cost is not enough:
+    admitted on that, it would pay for its takes and have no answer to give."""
+    await leave_room(world, _reviews_bound(world) - 1)
+
+    with pytest.raises(ApiError) as refused:
+        await _start(world)
+
+    assert refused.value.code is ErrorCode.COST_CEILING_REACHED
+    assert world.client.requests == []
+
+
+async def test_a_session_with_room_for_its_reviews_reaches_its_answer(world: World) -> None:
+    _script(world)
+    async with world.database.session() as session:
+        session.add(world.subscription())  # the executor reads the plan from its row
+    # A little more, for what who the student is adds to every call.
+    await leave_room(world, _reviews_bound(world) + 10)
+
+    session_id = await _start(world)
+
+    assert (await council.execute(session_id, _collaborators(world))).status == "completed"
+
+
+async def test_a_session_whose_reviews_no_longer_fit_fails_at_once_and_is_refunded(
+    world: World,
+) -> None:
+    """The ceiling lifts over days, so an attempt made again would only be refused again."""
+    count = _script(world)
+    world.client.script[TAKE][-1] = Say(
+        f"take {count - 1}", before=lambda: leave_room(world, Decimal(0))
+    )
+    async with world.database.session() as session:
+        session.add(world.subscription())  # the executor reads the plan from its row
+    session_id = await _start(world)
+
+    outcome = await council.execute(session_id, _collaborators(world), final_attempt=False)
+
+    assert outcome.status == "failed"
+    assert world.client.calls(REVIEW) == []
+    row = await _row(world, session_id)
+    assert row.status is CouncilStatus.FAILED
+    assert (await _entry(world, row)).status is LedgerStatus.RELEASED
 
 
 # ---------------------------------------------------------- endings the route never sees ---
+
+
+async def _asked_in_a_group(world: World) -> uuid.UUID:
+    """Move the question to a thread another student shares with a group this one is in."""
+    async with world.database.session() as session:
+        owner = User(email=f"{uuid.uuid4().hex}@example.edu.jo")
+        session.add(owner)
+        await session.flush()
+        group = StudyGroup(owner_user_id=owner.id, name="Physics")
+        session.add(group)
+        await session.flush()
+        thread = Thread(user_id=owner.id, shared_thread_id=group.id)
+        session.add_all(
+            [
+                thread,
+                StudyGroupMember(group_id=group.id, user_id=owner.id, role=GroupRole.OWNER),
+                StudyGroupMember(
+                    group_id=group.id, user_id=world.user.id, role=GroupRole.CONTRIBUTOR
+                ),
+            ]
+        )
+        await session.flush()
+        world.thread_id = thread.id
+        return group.id
+
+
+async def test_an_answer_that_lands_in_its_students_copy_ends_the_session_in_both_threads(
+    world: World,
+) -> None:
+    """The group its student has left is told the session is over, and only the copy that holds
+    the answer which message it is (§16.5.1)."""
+    group_id = await _asked_in_a_group(world)
+
+    async def leave() -> None:
+        async with world.database.session() as session:
+            group = await session.get(StudyGroup, group_id)
+            assert group is not None
+            await study_groups.remove_member(
+                session, group, requesting_user_id=world.user.id, target_user_id=world.user.id
+            )
+
+    _script(world)
+    world.client.script[SYNTHESIS] = [Say("The considered answer.", before=leave)]
+    session_id = await _start(world)
+
+    assert (await council.execute(session_id, _collaborators(world))).status == "completed"
+
+    message_id = (await _row(world, session_id)).message_id
+    async with world.database.session() as session:
+        answer = await session.get(Message, message_id)
+        assert answer is not None and answer.content == "The considered answer."
+        copy = await session.get(Thread, answer.thread_id)
+        assert copy is not None and copy.user_id == world.user.id
+        assert copy.snapshot_of_thread_id == world.thread_id
+    ending = {
+        key: event.data.get("message_id")
+        for key, event in world.activity.published
+        if event.data["status"] == "completed"
+    }
+    assert ending == {str(copy.id): str(message_id), str(world.thread_id): None}
 
 
 async def test_a_session_cancelled_while_no_worker_held_it_is_closed_by_the_next_one(

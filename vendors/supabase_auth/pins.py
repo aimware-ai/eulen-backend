@@ -31,23 +31,14 @@ from __future__ import annotations
 
 from typing import Final
 
-UPSTREAM_REPOSITORY: Final = "https://github.com/supabase/auth"
-"""The project's source. `supabase/gotrue` is the same project under its former name, which the
-container image still carries — so the repository in prose and the image in a `FROM` differ, and
-both are correct."""
-
-UPSTREAM_LICENCE: Final = "MIT"
-"""The licence we redistribute under by shipping the image. §28's register carries it; nothing in
-this package modifies upstream code, which is the assumption the MIT terms are being relied on
-for."""
-
 UPSTREAM_RELEASE: Final = "v2.197.0"
 """The release tag. The image's own tag, not a git tag with a different spelling — they agree
 here, and the test that reads the bake-off's candidate keeps them agreeing."""
 
 IMAGE_REPOSITORY: Final = "supabase/gotrue"
-"""The image repository. Docker Hub, official publisher, no mirror and no private copy: a build
-that could not pull the pinned reference should fail rather than silently use something else."""
+"""The image repository: the project's former name, which its image still carries. Docker Hub,
+official publisher, no mirror and no private copy: a build that could not pull the pinned reference
+should fail rather than silently use something else."""
 
 IMAGE_DIGEST: Final = "sha256:1736a63078f5922b198c4cbe50f80ab9a2d3b54fe8b7b6cfb2e9dc5dbbc12c6b"
 """The digest `supabase/gotrue:v2.197.0` resolved to, read from the registry's own
@@ -66,7 +57,5 @@ __all__ = [
     "IMAGE_DIGEST",
     "IMAGE_REFERENCE",
     "IMAGE_REPOSITORY",
-    "UPSTREAM_LICENCE",
     "UPSTREAM_RELEASE",
-    "UPSTREAM_REPOSITORY",
 ]

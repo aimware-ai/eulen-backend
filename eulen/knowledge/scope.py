@@ -26,6 +26,12 @@ empty.** The token means "what this student is studying", which the account alre
 Library item or an attachment named without an id is a narrowing that narrows to nothing, and a
 turn scoped to nothing would retrieve nothing while looking like it had been scoped.
 
+**A file the student named is all the turn answers from** (`Scope.names_files`): a Library item or
+an attachment. It is searched whatever the classification said, nothing else is, and no relevance
+floor is held over it: the floor decides when to look elsewhere, and there is nowhere else to
+look. A Writer document is not such a file: it is the student's own writing, whose text the turn
+already carries, and what supports it is looked for elsewhere.
+
 **A course is context, not a list of sources.** It says what the conversation is about: the
 student's own files filed under it are what their own rung reads, the books are ranked for its
 university, the course's names sharpen the search, and the model is told which course it is.
@@ -157,6 +163,11 @@ class Scope:
         conversation is about, and those are part of it."""
         return self.kind is not ScopeKind.COURSE
 
+    @property
+    def names_files(self) -> bool:
+        """Whether the student named the files the turn answers from, and so all of it (§10.6)."""
+        return self.kind in (ScopeKind.LIBRARY_ITEM, ScopeKind.ATTACHMENT)
+
 
 def of(kind: str | None, ids: Sequence[uuid.UUID] | None) -> Scope | None:
     """Build a scope from what a request carried, or `None` for automatic (§10.6).
@@ -185,6 +196,7 @@ _LIBRARY_ITEMS = table(
     column("id"),
     column("user_id"),
     column("course_ids", ARRAY(Uuid)),
+    column("deleted_at"),
     column("bookmarked_document_id"),
 )
 """`library_items`, referenced **by name rather than by import**, as `lifecycle.py` references
@@ -202,10 +214,13 @@ _DOCUMENTS = table("documents", column("id"), column("user_id"), column("deleted
 async def _standing_for(
     session: AsyncSession, identifiers: tuple[uuid.UUID, ...], user_id: uuid.UUID
 ) -> dict[uuid.UUID, uuid.UUID]:
-    """Each Library identifier, and the document it stands for (`resolve_scope`)."""
+    """Each Library identifier, and the document it stands for (`resolve_scope`). An item the
+    student removed stands for nothing but its own id."""
     found = await session.execute(
         select(_LIBRARY_ITEMS.c.id, _LIBRARY_ITEMS.c.bookmarked_document_id).where(
-            _LIBRARY_ITEMS.c.id.in_(identifiers), _LIBRARY_ITEMS.c.user_id == user_id
+            _LIBRARY_ITEMS.c.id.in_(identifiers),
+            _LIBRARY_ITEMS.c.user_id == user_id,
+            _LIBRARY_ITEMS.c.deleted_at.is_(None),
         )
     )
     standing = {row.id: row.bookmarked_document_id or row.id for row in found}
@@ -239,10 +254,10 @@ async def unavailable_scope_ids(
 
     Checked when a turn is submitted, so a scope that could only ever step aside as
     `scope_excluded` is refused while the student can still act on it. **One answer for every
-    reason**: an item that does not exist, that is another student's, that was deleted, or whose
+    reason**: an item that does not exist, that is another student's, that was removed, or whose
     document is not cleared for use (§10.3.1) is the same entry here. Telling them apart would
-    let a student probe which identifiers belong to someone else. It is the predicate
-    retrieval applies (`ranking.eligible`): cleared, and ownerless or the student's own.
+    let a student probe which identifiers belong to someone else. It is the predicate retrieval
+    applies (`ranking.eligible`): cleared, not removed, and ownerless or the student's own.
 
     **An attachment is the student's own upload, wherever it was attached.** That is what the
     owned rung can retrieve it as (its document is the attachment's id, under the student's
@@ -284,6 +299,7 @@ async def unavailable_scope_ids(
             select(CorpusDocument.id).where(
                 CorpusDocument.id.in_(tuple(set(standing_for.values()))),
                 CorpusDocument.licence_cleared_at.is_not(None),
+                CorpusDocument.deleted_at.is_(None),
                 or_(
                     CorpusDocument.owner_user_id.is_(None),
                     CorpusDocument.owner_user_id == user_id,

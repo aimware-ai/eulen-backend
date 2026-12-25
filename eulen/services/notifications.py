@@ -288,7 +288,7 @@ async def mark_read_through(
     showed, so a notification recorded after that row stays unread: a list that was open
     while a task finished never reads the result on the student's behalf. The order is the
     one `listing` pages by, so "at or before" means exactly "this row and everything below it
-    in the list".
+    in the list", and what `hidden` leaves out of the list stays unread too.
 
     Idempotent and never un-reads, as `mark_read` is: a row already read keeps its `read_at`.
     One `UPDATE` for every row it marks, so two of these at once each mark what they find
@@ -313,6 +313,7 @@ async def mark_read_through(
             Notification.user_id == user_id,
             Notification.in_app.is_(True),
             Notification.read_at.is_(None),
+            Notification.category.not_in(hidden),
             tuple_(Notification.created_at, Notification.id)
             <= tuple_(
                 literal(created_at, type_=Notification.created_at.type),

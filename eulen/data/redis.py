@@ -31,9 +31,13 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from enum import StrEnum
-from typing import Final
+from typing import Any, Final
 from urllib.parse import urlsplit
+from uuid import uuid4
 
+from arq import ArqRedis
+from arq.constants import default_queue_name, job_key_prefix, result_key_prefix
+from arq.jobs import Job
 from redis.asyncio import Redis
 from redis.asyncio.lock import Lock
 from redis.exceptions import LockError, RedisError
@@ -54,6 +58,13 @@ closed port raises `redis.exceptions.TimeoutError` from both `create_pool` and
 it catches only the bare socket errors that escape before the client wraps them. Every
 "the row stays pending" or "degrade rather than fail" promise around a broker call is only
 true if it names this tuple."""
+
+ANSWER_TIMEOUT: Final = timedelta(seconds=10)
+"""How long a connection or a command waits for Redis before it is an outage
+(`BROKER_UNAVAILABLE`). The client's own default is for ever, so a Redis that froze or was cut
+off without closing its connections would hold every request that asked it anything. Far above
+what any command here takes, the live streams' 250 ms blocking read (`chat.streaming`)
+included."""
 
 NAMESPACE: Final = "eulen"
 """Root of every key this backend owns."""
@@ -176,6 +187,18 @@ def namespaced_key(role: KeyRole, *parts: str) -> str:
     return SEPARATOR.join((NAMESPACE, role.value, *parts))
 
 
+def _checked_url(settings: AppSettings) -> str | None:
+    """`REDIS_URL`, refused in production where the connection would not be encrypted."""
+    url = settings.redis_url
+    if (
+        url is not None
+        and settings.environment is Environment.PRODUCTION
+        and not _is_encrypted_in_transit(url)
+    ):
+        raise InsecureRedisUrlError(urlsplit(url).scheme)
+    return url
+
+
 class RedisConnection:
     """The process's Redis client.
 
@@ -186,22 +209,16 @@ class RedisConnection:
 
     def __init__(self, settings: AppSettings) -> None:
         self._client: Redis | None = None
-        if settings.redis_url is None:
+        url = _checked_url(settings)
+        if url is None:
             return
 
-        if settings.environment is Environment.PRODUCTION and not _is_encrypted_in_transit(
-            settings.redis_url
-        ):
-            raise InsecureRedisUrlError(urlsplit(settings.redis_url).scheme)
-
         self._client = Redis.from_url(
-            settings.redis_url,
-            decode_responses=True,
+            url, decode_responses=True, socket_timeout=ANSWER_TIMEOUT.total_seconds()
         )
         """`decode_responses=True` because everything Eulen itself puts in Redis is
-        text: cached JSON, bucket balances, stream chunks. ARQ is unaffected — it builds
-        its own connection from its own settings and needs bytes for its pickled
-        payloads, which is one more reason its keyspace is separate from this one."""
+        text: cached JSON, bucket balances, stream chunks. The job queues have a client of
+        their own (`queue_client`), whose pickled payloads are bytes."""
 
     @property
     def is_configured(self) -> bool:
@@ -223,6 +240,49 @@ class RedisConnection:
         """Release the pool. Called at shutdown; safe when unconfigured."""
         if self._client is not None:
             await self._client.aclose()
+
+
+class QueueClient(ArqRedis):
+    """ARQ's client, which never takes a dropped connection for a job already queued.
+
+    `enqueue_job` answers `None` where the job's id is taken, and every caller reads that as "a
+    worker has it". ARQ answers `None` too where the connection drops while it writes the job,
+    because redis-py reports that with the `WatchError` a competing enqueue raises. So a `None`
+    is checked, and a job Redis does not know raises the outage it is (`BROKER_UNAVAILABLE`).
+    """
+
+    async def enqueue_job(
+        self,
+        function: str,
+        *args: Any,
+        _job_id: str | None = None,
+        _queue_name: str | None = None,
+        **kwargs: Any,
+    ) -> Job | None:
+        job_id = _job_id or uuid4().hex
+        job = await super().enqueue_job(
+            function, *args, _job_id=job_id, _queue_name=_queue_name, **kwargs
+        )
+        if job is None and not await self.exists(
+            job_key_prefix + job_id, result_key_prefix + job_id
+        ):
+            raise ConnectionError("The connection dropped before Redis had the job.")
+        return job
+
+
+def queue_client(settings: AppSettings, queue: str = default_queue_name) -> QueueClient:
+    """The job queues' client, on the same `REDIS_URL` (§24.2).
+
+    A pool of its own, because ARQ's pickled payloads are bytes and `RedisConnection` decodes to
+    text. Like that one it opens no socket here, so a process that starts while Redis is away
+    has its queue as soon as Redis is back. `queue` is where a job goes that names none.
+    """
+    url = _checked_url(settings)
+    if url is None:
+        raise RedisNotConfiguredError
+    client: QueueClient = QueueClient.from_url(url, socket_timeout=ANSWER_TIMEOUT.total_seconds())
+    client.default_queue_name = queue
+    return client
 
 
 class Cache:
@@ -322,3 +382,6 @@ class Claims:
                     # Warning rather than raising: the work succeeded, and whoever holds the
                     # claim now is running against the same key and will store the same artifact.
                     logger.warning("A claim outlived its lease", extra={"claim_key": key})
+                except BROKER_UNAVAILABLE:
+                    # The work is done, and the lease ends by itself.
+                    logger.warning("A claim could not be released", extra={"claim_key": key})

@@ -7,6 +7,7 @@ Plain data in and out, so every rule the orchestration rests on is pinned withou
 from __future__ import annotations
 
 import json
+import time
 import uuid
 
 import pytest
@@ -81,8 +82,16 @@ def test_a_finding_its_passages_do_not_say_is_dropped_and_counted(line: str) -> 
         ("Sleep helps by 45% in adults aged 18 to 30", "45"),
         ("In 1,200 adults followed for 2.5 years", "1,200, 2.5"),
         ("Trial 20 says “200 percent” loosely", None),
+        ("لدى ١٢٬٣٤٬٥٦٧ شخصا و 12٬5 بالمئة", "١٢٬٣٤٬٥٦٧, 12٬5"),
     ],
-    ids=["all-stated", "arabic-digits", "one-invented", "two-invented", "a-quoted-term-is-not-it"],
+    ids=[
+        "all-stated",
+        "arabic-digits",
+        "one-invented",
+        "two-invented",
+        "a-quoted-term-is-not-it",
+        "a-separator-that-groups-no-thousands",
+    ],
 )
 def test_a_figure_the_source_does_not_state_is_marked_and_the_finding_kept(
     claim: str, marked: str | None
@@ -166,6 +175,12 @@ def test_an_arabic_sentence_keeps_its_punctuation() -> None:
             "anything on adolescents",
             "Sleep helps recall.",
         ),
+        (
+            "Missing: data on children. [2] Summary: Sleep helps recall.",
+            "data on children.",
+            "Sleep helps recall.",
+        ),
+        ("Missing: data on naps [1] **Summary:** It helps [2].", "data on naps", ""),
         ("Missing: nothing\nSummary:\nSleep helps recall.", "", "Sleep helps recall."),
         ("الملخص: يحسن النوم التذكر.", "", "يحسن النوم التذكر."),
         ("Missing: nothing\nملخص: يحسن النوم التذكر.", "", "يحسن النوم التذكر."),
@@ -244,6 +259,24 @@ def test_a_sentence_too_long_to_be_one_is_dropped_rather_than_cut() -> None:
     long = "Sleep helps. " * (findings.MAX_SUMMARY_CHARACTERS // 10)
     assert findings.read_note(f"Summary: {long}", [SLEEP]).summary == ""
     assert findings.read_note("No summary line at all.", [SLEEP]).summary == ""
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Summary: naps" + "_" * 50_000 + "x",
+        "Missing: naps" + "_" * 50_000 + "x",
+        "- Sleep helps: " + "“" * 50_000,
+        "- Sleep helps:" + " [1" * 50_000,
+        "- Sleep helps:" + " " * 50_000 + "x",
+    ],
+    ids=["summary", "gap", "quotations", "numbers", "blanks"],
+)
+def test_a_line_that_never_ends_is_read_at_once(line: str) -> None:
+    started = time.thread_time()
+    findings.read_note(line, [SLEEP])
+
+    assert time.thread_time() - started < 2
 
 
 def test_a_note_cannot_flood_the_record() -> None:

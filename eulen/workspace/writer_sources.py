@@ -36,6 +36,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import Language
+from eulen.data.engine import Database
 from eulen.knowledge import ranking, retrieval
 from eulen.knowledge import text as text_tools
 from eulen.knowledge.models import RETRIEVABLE_KINDS, CorpusChunk, CorpusDocument
@@ -113,7 +114,7 @@ async def _read(
 
 
 async def found(
-    session: AsyncSession,
+    database: Database,
     knowledge: KnowledgeRuntime,
     owner_user_id: uuid.UUID,
     document_ids: Sequence[uuid.UUID],
@@ -143,9 +144,12 @@ async def found(
         eligible=(SourceKind.PERSONAL_MATERIAL,),
         top_k=knowledge.top_k,
     )
-    return grounding.passages or await _read(
-        session, owner_user_id, document_ids, CorpusChunk.order_index, limit=knowledge.top_k
-    )
+    if grounding.passages:
+        return grounding.passages
+    async with database.session() as session:
+        return await _read(
+            session, owner_user_id, document_ids, CorpusChunk.order_index, limit=knowledge.top_k
+        )
 
 
 def _stand_in(number: int) -> uuid.UUID:

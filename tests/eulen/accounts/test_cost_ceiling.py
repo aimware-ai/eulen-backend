@@ -234,6 +234,48 @@ async def test_a_top_up_past_the_ceiling_is_refused(
     assert allowed is not None
 
 
+async def test_an_action_worth_nothing_without_its_last_call_is_left_room_for_it(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    """Asked before it starts and again before each call on the way: a run whose report no longer
+    fits has nothing to give for what it spends."""
+    now = datetime.now(UTC)
+    subscription = plan(student)
+    await spent(database, student, cap(metering, Tier.PLUS, now) - Decimal(20), at=now)
+
+    async def start(room: str) -> Admission:
+        return await metering.reserve(
+            subscription,
+            action=Action.DEEP_RESEARCH,
+            now=now,
+            hold=Decimal(5),
+            room=Decimal(room),
+        )
+
+    refused = await start("21")
+    started = await start("19")
+
+    assert refused.refusal is Refusal.COST_CEILING
+    assert refused.reset_at == now + timedelta(days=31) + CEILING_RESOLUTION
+    assert started.reservation is not None
+    assert started.reservation.credits == Decimal(5)  # the room is asked for, never held
+
+    async def call(bound: str) -> bool:
+        assert started.reservation is not None
+        clearance = await metering.open_call(
+            subscription,
+            reservation_id=started.reservation.id,
+            bound=Decimal(bound),
+            absorbed=False,
+            now=now,
+            leaving=Decimal(14),
+        )
+        return clearance.allowed
+
+    assert await call("7") is False
+    assert await call("5") is True
+
+
 def idle(user: uuid.UUID) -> Subscription:
     return Subscription(user_id=user, tier=Tier.IDLE, status=SubscriptionStatus.ACTIVE)
 

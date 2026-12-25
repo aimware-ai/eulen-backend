@@ -112,8 +112,8 @@ class QueuePriority(StrEnum):
 class TierEntitlements:
     """What one tier may do — `EULEN_UX_BLUEPRINT.md` §10.2's matrix, as data.
 
-    Everything §10.2 lists appears, including the rows that are identical across all
-    three tiers. Export and reference-manager import are included on every tier by
+    Everything §10.2 lists appears, including the rows that are identical on every
+    tier. Export and reference-manager import are included on every tier by
     founder decision (§13.3: full parity, every tier), and stating them explicitly is
     the point: a matrix that only lists differences is a matrix a reader has to infer
     the defaults of.

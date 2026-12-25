@@ -165,6 +165,10 @@ because Apple cannot be asked and a bad secret would stop sign-ins the moment Go
 A shell in the running service, then:
 
 ```sh
+# Such a shell is root's. Become the service's own user first: what root writes, neither GoTrue nor
+# the hourly pass can read until the next restart.
+su-exec supabase sh
+
 # What is due, what is overdue, and what the provider is publishing right now.
 python3 -m vendors.supabase_auth.rotation.rotate --base /var/lib/auth status
 
@@ -180,9 +184,10 @@ python3 -m vendors.supabase_auth.rotation.rotate --base /var/lib/auth apply --fo
 python3 -m vendors.supabase_auth.rotation.rotate --base /var/lib/auth apply --retire <kid>
 ```
 
-`status` exits 2 when a credential is inside its alarm margin and `apply` exits non-zero when a
-rotation it attempted did not verify, so both are usable from a monitoring script as well as by
-hand.
+`status` exits 2 when a credential is inside its alarm margin. `apply` exits non-zero when a
+rotation it attempted did not verify and, where nothing was due, when the running service is not
+publishing exactly the managed keys. Both are usable from a monitoring script as well as by hand.
+Passes take turns: an `apply` started while another is under way says so and waits for it.
 
 ### Watched from outside
 
@@ -218,7 +223,9 @@ test asserts that, by scanning the trail for the material a rotation had just wr
 Automatic, and the only path that matters. Every write is preceded by a copy of the previous
 document, and a rotation is finished only when the *running provider* is observed serving the new
 material through its own `/.well-known/jwks.json`. Verification that fails restores the
-previous document, records the rollback, and exits non-zero. A document GoTrue itself refuses is
+previous document, records the rollback, and exits non-zero. The exception is a pass that withdrew
+a key: the previous document would trust that key again, so it is not restored, and no later pass
+takes the key back in. A document GoTrue itself refuses is
 harmless: the reload fails, GoTrue keeps serving the configuration it already had, and the traffic
 proves it — that is one of the container proof's assertions.
 
@@ -241,7 +248,7 @@ it does not know. Expect one failed request per active client, not a sign-out.
 
 **Apple sign-in refuses with `invalid_client`.** Either the team key was rotated in the Apple portal
 without updating `AUTH_APPLE_TEAM_KEY`, or the key id and team id do not match the key. Both are
-variable changes; the rotation re-mints on the next boot.
+variable changes; the rotation re-mints on the next boot, however long the old secret still had.
 
 **Sign-up or a password reset fails, and no email arrives.** The send-email hook answered with an
 error, which GoTrue turns into the student's request failing — by design: the token is rolled back
@@ -258,8 +265,10 @@ of them is a configuration mistake rather than a code failure.
 
 **A key is compromised.** `apply --force` publishes a replacement; the next pass promotes it and the
 old key starts its overlap; then `apply --retire <old kid>` drops it at once instead of waiting out
-the overlap. Until that last command the old key is still published, so if the compromise is
-believed active, expect that trade: dropping it early refuses the live tokens it signed.
+the overlap, and succeeds only once the service has stopped publishing it. If it fails, the key is
+out of the document for good but the running service still trusts it: restart the service. Until that
+last command the old key is still published, so if the compromise is believed active, expect that
+trade: dropping it early refuses the live tokens it signed.
 
 ---
 

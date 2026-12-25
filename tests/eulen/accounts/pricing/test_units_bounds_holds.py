@@ -35,7 +35,6 @@ from eulen.accounts.pricing.units import (
     CREDIT_USD,
     MICRO_CREDIT,
     charge_credits,
-    grant_credits,
     hold_credits,
     usd_of,
 )
@@ -95,12 +94,9 @@ def test_a_charge_rounds_up_to_the_micro_credit() -> None:
         charge_credits(Decimal("-0.001"))
 
 
-def test_a_grant_rounds_down_and_a_hold_up_to_a_whole_credit() -> None:
-    assert grant_credits(Decimal("1"), price_per_credit_usd=Decimal("3")) == Decimal("0.333333")
+def test_a_hold_rounds_up_to_a_whole_credit() -> None:
     assert hold_credits(Decimal("0.0021")) == Decimal(3)
     assert hold_credits(Decimal("0.002")) == Decimal(2)
-    with pytest.raises(ValueError):
-        grant_credits(Decimal(1), price_per_credit_usd=Decimal(0))
     with pytest.raises(ValueError):
         hold_credits(Decimal(-1))
 

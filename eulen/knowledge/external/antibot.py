@@ -68,18 +68,13 @@ hierarchy, never to try harder.
 most challenge vendors return when they are not returning `200`.
 """
 
-CHALLENGE_HEADERS: Final[tuple[str, ...]] = (
-    "cf-mitigated",
-    "x-datadome",
-    "x-datadome-cid",
-    "x-akamai-bot-manager",
-    "x-iinfo",
-)
+CHALLENGE_HEADERS: Final[tuple[str, ...]] = ("cf-mitigated", "x-akamai-bot-manager")
 """Response headers whose presence is a vendor telling you it intervened.
 
 `cf-mitigated` is Cloudflare's own signal that a challenge was issued and is the highest-
 confidence marker available — it exists precisely so a client can tell a challenge from a
-page. The rest are the equivalents from DataDome, Akamai Bot Manager and Imperva.
+page. Imperva's `x-iinfo` and DataDome's `x-datadome` are not here: they are on every answer
+from a site those vendors protect, the ordinary pages included.
 """
 
 CHALLENGE_PHRASES: Final[tuple[str, ...]] = (
@@ -100,8 +95,9 @@ CHALLENGE_PHRASES: Final[tuple[str, ...]] = (
     "unusual traffic from your computer network",
     "access denied",
     "request blocked",
-    "bot detection",
-    "captcha",
+    "complete the captcha",
+    "solve the captcha",
+    "incapsula incident id",
     "ddos protection by",
     "your browser will redirect to your requested content shortly",
     # §22.1: an Arabic-language site behind a regional WAF serves an Arabic interstitial,
@@ -116,11 +112,15 @@ CHALLENGE_PHRASES: Final[tuple[str, ...]] = (
 )
 """Visible-text phrases that identify an interstitial, lower-cased for comparison.
 
-Ordinary prose can contain any of these — an article *about* CAPTCHAs says "captcha" — so
-the phrase tier alone would produce false positives on exactly the academic material Eulen
-wants. `_phrase` therefore only fires on a document short enough that the phrase is
-plausibly the whole page: a challenge page is a few hundred characters of chrome, and a
-paper that mentions bot detection is thousands of characters of argument.
+**What a challenge says to its visitor, never the name of the subject.** The word "captcha" is
+in the notice Google requires of every page with a protected form, and in the abstract of a
+paper about one, and both can be the whole of a short page.
+
+Ordinary prose can still contain any of these, so the phrase tier alone would produce false
+positives on exactly the academic material Eulen wants. `phrase` therefore only fires on a
+document short enough that the phrase is plausibly the whole page: a challenge page is a few
+hundred characters of chrome, and a paper that quotes one is thousands of characters of
+argument.
 """
 
 PHRASE_TEXT_CEILING: Final = 4_000

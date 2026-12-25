@@ -35,7 +35,7 @@ import httpx
 import httpx2
 import pytest
 from fastapi import FastAPI, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from eulen.accounts.entitlements import capacities_for
 from eulen.accounts.metering import Action, CreditLedgerEntry, LedgerLine, Pool
@@ -74,7 +74,7 @@ from eulen.services import skills as skill_library
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.agent.conftest import Provider, RecordingQueue, answer, signed_in_fresh, tool_call
 from tests.eulen.agent.conftest import install as install_agent
-from tests.eulen.chat.conftest import ANSWER, answering, paused
+from tests.eulen.chat.conftest import ANSWER, answering, paused, recorded
 from tests.eulen.chat.conftest import install as install_chat
 from tests.eulen.chat.test_turn_attachments import _file
 from tests.eulen.inference.conftest import (
@@ -278,6 +278,34 @@ async def test_a_shared_thread_is_read_by_every_member_and_by_nobody_else(
     assert listed.json()["next_cursor"] is None
 
 
+async def test_a_groups_threads_are_read_a_page_at_a_time_and_none_is_skipped(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    chatting: ChatRuntime,
+) -> None:
+    """Threads opened at one instant are still a total order, so a page boundary among them loses
+    none; and only a cursor this list issued is read."""
+    circle = await _circle(api, identity, subscribe)
+    threads = [await _shared_thread(api, circle) for _ in range(3)]
+    async with chatting.database.session() as session:
+        await session.execute(update(Thread).values(created_at=datetime(2026, 12, 1, tzinfo=UTC)))
+    path = f"/v1/study-groups/{circle.group_id}/threads"
+
+    async def page(**params: Any) -> httpx2.Response:
+        return await api.get(path, params={"limit": 2, **params}, headers=bearer(READER))
+
+    first = (await page()).json()
+    rest = (await page(cursor=first["next_cursor"])).json()
+
+    assert [len(read["threads"]) for read in (first, rest)] == [2, 1]
+    seen = [thread["id"] for read in (first, rest) for thread in read["threads"]]
+    assert sorted(seen) == sorted(threads)
+    assert rest["next_cursor"] is None
+    refused = await page(cursor="2026-12-01T00:00:00+00:00")
+    assert refused.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+
+
 async def test_every_member_may_rate_an_answer_and_reads_back_only_their_own(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
@@ -362,7 +390,8 @@ async def test_every_cost_of_a_shared_turn_lands_on_the_participant_who_asked(
     thread_id = await _shared_thread(api, circle)
 
     assert (await _send(api, thread_id, MEMBER)).status_code == status.HTTP_200_OK
-    outcome = await chat_jobs.generate_title({chat_jobs.STATE_KEY: runtime}, thread_id)
+    [_, answer] = await _messages(api, thread_id, MEMBER)
+    outcome = await chat_jobs.generate_title({chat_jobs.STATE_KEY: runtime}, answer["id"])
 
     assert outcome == "titled"
     async with runtime.database.session() as session:
@@ -1292,7 +1321,8 @@ async def test_a_title_is_paid_for_by_the_member_whose_turn_caused_it(
     circle = await _circle(api, identity, subscribe)
     thread_id = await _shared_thread(api, circle)
     assert (await _send(api, thread_id, MEMBER)).status_code == status.HTTP_200_OK
-    outcome = await chat_jobs.generate_title({chat_jobs.STATE_KEY: runtime}, thread_id)
+    [_, answer] = await _messages(api, thread_id, MEMBER)
+    outcome = await chat_jobs.generate_title({chat_jobs.STATE_KEY: runtime}, answer["id"])
 
     assert outcome == "titled"
     async with runtime.database.session() as session:
@@ -1647,8 +1677,7 @@ async def _answer_begun(runtime: ChatRuntime, author: uuid.UUID) -> uuid.UUID:
                 )
             ).scalar_one_or_none()
         if found is not None and any(
-            event.kind is EventKind.DELTA
-            for event in await runtime.stream.replay(str(found), after=None)
+            event.kind is EventKind.DELTA for event in await recorded(runtime.stream, str(found))
         ):
             return found
         await asyncio.sleep(0.02)

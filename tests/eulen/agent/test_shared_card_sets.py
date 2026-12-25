@@ -9,6 +9,7 @@ shared with them, and a suspended plan pauses all of it but the taking away.
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx2
@@ -266,3 +267,26 @@ async def test_the_list_is_read_a_page_at_a_time(api: httpx2.AsyncClient, circle
     assert [entry["title"] for entry in first["card_sets"]] == ["Three", "Two"]
     assert [entry["title"] for entry in rest["card_sets"]] == ["One"]
     assert rest["next_cursor"] is None
+
+
+async def test_sets_shared_at_one_instant_are_each_listed_once(
+    api: httpx2.AsyncClient, circle: Circle, agent: AgentRuntime
+) -> None:
+    for title in ("One", "Two", "Three", "Four"):
+        await _share(api, circle, await _set(api, OWNER, title), OWNER)
+    async with agent.database.session() as session:
+        await session.execute(
+            update(StudyGroupCardSet).values(created_at=datetime(2026, 12, 1, tzinfo=UTC))
+        )
+    path = f"/v1/study-groups/{circle.group_id}/card-sets"
+
+    first = (await api.get(path, params={"limit": 2}, headers=bearer(READER))).json()
+    rest = (
+        await api.get(
+            path, params={"limit": 2, "cursor": first["next_cursor"]}, headers=bearer(READER)
+        )
+    ).json()
+
+    listed = [entry["title"] for page in (first, rest) for entry in page["card_sets"]]
+    assert sorted(listed) == ["Four", "One", "Three", "Two"]
+    assert rest["next_cursor"] is None  # a full last page is not followed by an empty one

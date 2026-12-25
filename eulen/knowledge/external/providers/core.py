@@ -94,7 +94,7 @@ the analysis failed to remove, and as a bare token it would change the query's s
 
 _SYNTAX: Final = re.compile(r'[+\-&|!(){}\[\]^"~*?:\\/]')
 """Characters that are syntax, not text, in CORE's query language. `query.normalise` has already
-removed punctuation, so this is the belt to that braces: a member is never allowed to carry one."""
+removed them, so this is the belt to that braces: a member is never allowed to carry one."""
 
 
 class CoreProvider:

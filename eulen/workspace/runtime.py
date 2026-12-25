@@ -103,7 +103,7 @@ class WorkspaceRuntime:
 
     queue: ArqRedis | None = None
     """Where Library ingestion, reference-manager import and export-render jobs are
-    dispatched, or `None` where no broker is reachable (§24.2)."""
+    dispatched, or `None` where no broker is configured (§24.2)."""
 
     queue_of: Callable[[str], str] | None = None
     """Which queue a job is registered on — `eulen.worker.queue_of`, injected for the reason

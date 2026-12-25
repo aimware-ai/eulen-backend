@@ -330,6 +330,15 @@ def test_a_notebook_cell_keeps_its_indentation() -> None:
     assert rebuilt == cell.rstrip()
 
 
+@pytest.mark.parametrize("syntax", [syntax for syntax in TextSyntax if syntax != "prose"])
+def test_a_blank_file_has_no_blocks(syntax: TextSyntax) -> None:
+    assert _blocks("", syntax) == _blocks(" \n\n", syntax) == []
+
+
+def test_a_notebook_with_nothing_in_it_has_no_blocks() -> None:
+    assert NotebookParser().parse(b'{"cells": []}').blocks == ()
+
+
 def test_prose_is_not_a_structure_to_follow() -> None:
     with pytest.raises(ValueError, match="prose"):
         structured_blocks("words", TextSyntax.PROSE, target_characters=TARGET)
@@ -471,6 +480,16 @@ def test_every_bracketed_definition_that_fits_lands_whole_in_one_chunk() -> None
 
     assert whole(TextSyntax.GO) == len(units)
     assert whole(TextSyntax.SOURCE) < len(units)
+
+
+def test_a_long_expression_with_no_statement_inside_it_stays_one_block() -> None:
+    """The bracket that opened deepest closes in the middle of a line, so nothing at the level
+    the division would follow begins a statement."""
+    terms = "".join(f"  value{index} +\n" for index in range(200))
+    text = f"register(name, (\n{terms}  last) * scale,\n  options);\n"
+    assert len(text) > TARGET
+
+    assert _blocks(text, TextSyntax.SCRIPT) == [text]
 
 
 def test_brackets_that_do_not_balance_are_read_as_indented_source() -> None:

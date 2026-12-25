@@ -50,7 +50,7 @@ import io
 import logging
 import re
 import unicodedata
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -97,6 +97,9 @@ not lower, because a legitimate full-width diagram with two paragraphs beneath i
 be sent to OCR — the text under it is real and exact.
 """
 
+_CELLS: Final = 200
+"""The cells across, and down, a page its images are counted in: to half a percent each way."""
+
 SCRIPT_COVERAGE_FLOOR: Final = 0.2
 """The share of a page's letters that must belong to the declared script.
 
@@ -106,6 +109,14 @@ afford to be strict, while this one decides whether to spend OCR money on a page
 not misfire on a legitimately mixed page — an Arabic textbook's glossary, a page of
 chemical formulae, a bilingual table.
 """
+
+_DRAWN_AT: Final = 1.0
+"""Pixels to a point, as Docling draws every page. One that holds a table it draws again at twice
+that."""
+
+_OUT_OF_MEMORY: Final = "bad_alloc"
+"""What the native reader's message for a page says when it had no memory left. A page too long to
+draw says something else: Docling leaves that one unread, and reads the others."""
 
 _GLYPH_PLACEHOLDER: Final = re.compile(r"GLYPH<[^>]*>")
 """What `docling-parse` emits for a glyph it cannot map to a character.
@@ -299,7 +310,72 @@ def printable_characters(text: str) -> int:
     return sum(1 for character in text if unicodedata.category(character)[0] in "LNPS")
 
 
-def probe_pdf(data: bytes, *, language: str | None = None) -> Triage:
+def _image_area_ratio(page: Any) -> float:
+    """The share of a page its images cover, a spot under two of them counted once.
+
+    Counted in cells, a row of them to an integer, because some producers draw a page as
+    thousands of strips. The parser reports each image clipped to the page and from its corner.
+    """
+    box = page.dimension.crop_bbox
+    width, height = abs(box.r - box.l), abs(box.t - box.b)
+    if not width * height > 0:
+        return 1.0
+    rows = [0] * _CELLS
+    for resource in page.bitmap_resources:
+        rect = resource.rect.to_bounding_box()
+        left, right = (round(edge / width * _CELLS) for edge in (rect.l, rect.r))
+        bottom, top = (round(edge / height * _CELLS) for edge in (rect.b, rect.t))
+        for row in range(bottom, top):
+            rows[row] |= (1 << right) - (1 << left)
+    return sum(row.bit_count() for row in rows) / _CELLS**2
+
+
+def draw_pdf(data: bytes, *, on_page: Callable[[], None]) -> None:
+    """Draw every page as Docling will, and keep none, to see that it can be done (`apart.py`).
+
+    A page that cannot be drawn is Docling's to report (`ParsedDocument.unread_pages`), unless there
+    was no memory for it: Docling would ask for several times as much.
+    """
+    for page in _pages_of(data, drawn=True):
+        on_page()
+        if _OUT_OF_MEMORY in page.error_message:
+            raise MemoryError(page.error_message)
+
+
+def _pages_of(data: bytes, *, drawn: bool = False) -> Iterator[Any]:
+    """A PDF's pages in order, each read by the code Docling reads it with, and drawn if asked."""
+    from docling_parse.pdf_parser import (  # type: ignore[attr-defined]  # as Docling imports it
+        ContentConfig,
+        ContentLevel,
+        DoclingThreadedPdfParser,
+        RenderConfig,
+        ThreadedPdfParserConfig,
+    )
+
+    drawing = RenderConfig()
+    drawing.scale = _DRAWN_AT
+    parser = DoclingThreadedPdfParser(
+        ThreadedPdfParserConfig(
+            threads=1,
+            max_concurrent_results=1,
+            render_config=drawing if drawn else None,
+            # Only what is measured is made into Python objects. All of it took a page of a real
+            # file 4.6 seconds, and this 0.2.
+            page_content_config=ContentConfig(
+                word_cells_content_level=ContentLevel.COMPUTE,
+                line_cells_content_level=ContentLevel.COMPUTE,
+                shapes_content_level=ContentLevel.COMPUTE,
+                include_bitmap_bytes=False,
+            ),
+        )
+    )
+    parser.load(io.BytesIO(data))
+    yield from parser.iterate_results()
+
+
+def probe_pdf(
+    data: bytes, *, language: str | None = None, on_page: Callable[[], None] = lambda: None
+) -> Triage:
     """Measure a PDF's text layer, page by page (§10.3.2).
 
     **Measured through `docling-parse`, the backend Docling reads a PDF's text layer with**,
@@ -317,8 +393,9 @@ def probe_pdf(data: bytes, *, language: str | None = None) -> Triage:
     no text, which routes it to OCR — the safe direction, because the alternative is a page
     silently indexed as empty. A file that cannot be opened at all is a different failure
     and belongs to the parser that is about to be handed it.
+
+    `on_page` is called as each page arrives.
     """
-    from docling_parse.pdf_parser import DoclingPdfParser
     from pypdf import PdfReader
 
     tagged = False
@@ -338,62 +415,52 @@ def probe_pdf(data: bytes, *, language: str | None = None) -> Triage:
     known: dict[int, bool] = {}
 
     probes: list[PageProbe] = []
-    document = DoclingPdfParser().load(io.BytesIO(data), lazy=True)
-    try:
-        for number in range(1, document.number_of_pages() + 1):
-            try:
-                page = document.get_page(number)
-                unmapped = (
-                    _unmapped_fonts(reader, number, known) if reader is not None else frozenset()
-                )
-                text = _GLYPH_PLACEHOLDER.sub(
-                    REPLACEMENT_CHARACTER,
-                    "".join(
-                        REPLACEMENT_CHARACTER
-                        if getattr(cell, "font_name", None) in unmapped
-                        else cell.text
-                        for cell in page.char_cells
-                    ),
-                )
-                box = page.dimension.crop_bbox
-                area = abs(box.r - box.l) * abs(box.t - box.b)
-                covered = sum(
-                    resource.rect.to_bounding_box().area() for resource in page.bitmap_resources
-                )
-            except Exception:
-                logger.warning(
-                    "A page could not be probed; it routes to OCR",
-                    exc_info=True,
-                    extra={"ingestion_page": number},
-                )
-                probes.append(
-                    PageProbe(
-                        number=number,
-                        character_count=0,
-                        replacement_ratio=0.0,
-                        script_coverage=0.0,
-                        image_area_ratio=1.0,
-                        tagged=tagged,
-                    )
-                )
-                continue
-            finally:
-                # The backend caches every decoded page; on a 900-page textbook that is a
-                # corpus's worth of memory held for a measurement that is already finished.
-                document.unload_pages((number, number + 1))
-
+    for result in _pages_of(data):
+        on_page()
+        number = result.page_number
+        try:
+            page = result.get_page()
+            unmapped = _unmapped_fonts(reader, number, known) if reader is not None else frozenset()
+            text = _GLYPH_PLACEHOLDER.sub(
+                REPLACEMENT_CHARACTER,
+                "".join(
+                    REPLACEMENT_CHARACTER
+                    if getattr(cell, "font_name", None) in unmapped
+                    else cell.text
+                    for cell in page.char_cells
+                ),
+            )
+            image_area = _image_area_ratio(page)
+        except Exception as error:
+            if isinstance(error, MemoryError) or _OUT_OF_MEMORY in str(error):
+                raise MemoryError from error
+            logger.warning(
+                "A page could not be probed; it routes to OCR",
+                exc_info=True,
+                extra={"ingestion_page": number},
+            )
             probes.append(
                 PageProbe(
                     number=number,
-                    character_count=printable_characters(text),
-                    replacement_ratio=_replacement_ratio(text),
-                    script_coverage=script_coverage(text, language),
-                    image_area_ratio=min(1.0, covered / area) if area > 0 else 1.0,
+                    character_count=0,
+                    replacement_ratio=0.0,
+                    script_coverage=0.0,
+                    image_area_ratio=1.0,
                     tagged=tagged,
                 )
             )
-    finally:
-        document.unload()
+            continue
+
+        probes.append(
+            PageProbe(
+                number=number,
+                character_count=printable_characters(text),
+                replacement_ratio=_replacement_ratio(text),
+                script_coverage=script_coverage(text, language),
+                image_area_ratio=image_area,
+                tagged=tagged,
+            )
+        )
 
     return Triage(
         born_digital=bool(probes) and all(page.carries_text for page in probes),
@@ -411,6 +478,7 @@ __all__ = [
     "TAGGED_MINIMUM_CHARACTERS",
     "PageProbe",
     "Triage",
+    "draw_pdf",
     "printable_characters",
     "probe_pdf",
     "script_coverage",

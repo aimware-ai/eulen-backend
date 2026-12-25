@@ -15,10 +15,10 @@ set of proxy considerations for a product with no bidirectional need.
 expires an hour after completion (§7.5); the assembled content is written to `messages`
 when the generation finishes, and *that* is what a thread is read from. A client that
 reattaches after the stream has expired is told the generation is complete and reads the
-message — which is why `replay` distinguishes "nothing yet" from "gone".
+message — which is why `exists` tells "nothing yet" from "gone".
 
 **Event ids are the stream's own ids**, not a counter this module keeps. Redis assigns a
-monotonic `id` per entry and `XRANGE` resumes exclusively after one, so resumption is the
+monotonic `id` per entry and `XREAD` reads exclusively after one, so resumption is the
 datastore's guarantee rather than arithmetic that could double-count a chunk under a
 reconnect that raced a write.
 """
@@ -30,6 +30,8 @@ import contextlib
 import json
 import logging
 import re
+import time
+import uuid
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -110,7 +112,8 @@ class EventKind(StrEnum):
 
     On an ungrounded turn these arrive as the provider produces them. On a grounded one
     they arrive after §10.12's verification has passed, because a citation that is stripped
-    and regenerated cannot be un-read — see `chat/turn.py`.
+    and regenerated cannot be un-read — see `chat/turn.py`. They may stop before the answer
+    does (`AnswerStream`): on `done`, the message it names is the answer.
 
     A Deep Research report arrives the same way on its run's stream, and later still: after the
     citation check and after the transaction that delivered it, immediately before the run's
@@ -358,7 +361,7 @@ class Event:
         """This event in SSE wire format.
 
         The `id:` line is what makes `Last-Event-ID` work at all — a client's browser
-        returns the last id it saw, and `replay` resumes exclusively after it.
+        returns the last id it saw, and `StreamHub.follow` resumes exclusively after it.
         """
         lines = [f"event: {self.kind.value}"]
         if self.id is not None:
@@ -400,11 +403,18 @@ def _activity_key(thread_id: str) -> str:
 
 
 def _parse(entry_id: str, fields: Mapping[str, str]) -> Event | None:
+    """A stored entry as its event, or `None` for a kind this process does not know: a newer
+    release publishes to the same streams while a deployment replaces the older one."""
     raw = fields.get(FIELD)
     if raw is None:  # pragma: no cover — every entry is written with the field
         return None
     parsed = json.loads(raw)
-    return Event(kind=EventKind(parsed["kind"]), data=parsed["data"], id=str(entry_id))
+    try:
+        kind = EventKind(parsed["kind"])
+    except ValueError:
+        logger.warning("Stream event of an unknown kind passed over", exc_info=True)
+        return None
+    return Event(kind=kind, data=parsed["data"], id=str(entry_id))
 
 
 class GenerationStream:
@@ -458,21 +468,6 @@ class GenerationStream:
             for event, stored in zip(events, results[: len(events)], strict=True)
         ]
 
-    async def replay(self, generation_id: str, *, after: str | None) -> list[Event]:
-        """Everything recorded since `after`, or everything where it is `None` (§7.5).
-
-        Exclusive of `after`, which is what "resume exactly where it dropped" means: the
-        last event the client acknowledged is the last one it has, and re-sending it would
-        duplicate a chunk in the rendered answer.
-        """
-        start = f"({after}" if after else "-"
-        entries = await self._connection.client.xrange(_key(generation_id), min=start)
-        return [
-            event
-            for entry_id, fields in entries
-            if (event := _parse(str(entry_id), fields)) is not None
-        ]
-
     async def exists(self, generation_id: str) -> bool:
         """Whether the buffer is still there.
 
@@ -481,6 +476,41 @@ class GenerationStream:
         because the first is worth waiting on and the second means read the message.
         """
         return bool(await self._connection.client.exists(_key(generation_id)))
+
+
+class AnswerStream:
+    """One answer's events, offered to whoever is watching and never required.
+
+    The answer is its message (§4.4), so Redis failing costs a watcher the live text and not
+    the answer. After a first failure only what ends the stream is offered: a piece published
+    past one that was lost would read as an answer nobody wrote, and a Redis that takes a
+    command and says nothing would cost every piece `ANSWER_TIMEOUT`.
+    """
+
+    def __init__(self, stream: GenerationStream, generation_id: uuid.UUID) -> None:
+        self._stream = stream
+        self._generation_id = str(generation_id)
+        self._lost = False
+
+    async def publish(self, event: Event) -> Event:
+        """Append one event and return it: with the id it was stored under, if it was."""
+        [offered] = await self.publish_many((event,))
+        return offered
+
+    async def publish_many(self, events: Sequence[Event]) -> list[Event]:
+        """Append `events` in one round trip (`GenerationStream.publish_many`)."""
+        if self._lost and not any(event.kind in TERMINAL for event in events):
+            return list(events)
+        try:
+            return await self._stream.publish_many(self._generation_id, events)
+        except BROKER_UNAVAILABLE:
+            logger.warning(
+                "An answer could not be streamed; it is read from its message",
+                exc_info=True,
+                extra={"generation_id": self._generation_id},
+            )
+            self._lost = True
+            return list(events)
 
 
 class NotificationStream:
@@ -540,20 +570,6 @@ class NotificationStream:
             notification_event(notification_id=notification_id, category=category, payload=payload),
         )
 
-    async def since(self, user_id: str, *, after: str | None) -> list[Event]:
-        """Everything queued since `after`, exclusive."""
-        start = f"({after}" if after else "-"
-        entries = await self._connection.client.xrange(self.key(user_id), min=start)
-        return [
-            Event(
-                kind=EventKind(json.loads(fields[FIELD])["kind"]),
-                data=json.loads(fields[FIELD])["data"],
-                id=str(entry_id),
-            )
-            for entry_id, fields in entries
-            if FIELD in fields
-        ]
-
 
 class ThreadActivity:
     """One thread's activity — its running turn and its queue — for every reader (§7.9).
@@ -586,12 +602,19 @@ class ThreadActivity:
 
         What a follower interested only in what happens *next* starts after — read before
         the state it is about to wait on, so a change landing in between is never missed.
+
+        While Redis is away nothing is recorded, so what comes next is what follows this
+        moment, and `StreamHub` waits for it.
         """
-        entries = await self._connection.client.xrevrange(_activity_key(thread_id), count=1)
+        try:
+            entries = await self._connection.client.xrevrange(_activity_key(thread_id), count=1)
+        except BROKER_UNAVAILABLE:
+            return f"{time.time_ns() // 1_000_000}-0"
         return str(entries[0][0]) if entries else None
 
 
-def _position(stream_id: str) -> tuple[int, int]:
+def position(stream_id: str) -> tuple[int, int]:
+    """Where an entry stands in its stream, for comparing two: ids do not sort as text."""
     milliseconds, _, sequence = stream_id.partition("-")
     return int(milliseconds), int(sequence or 0)
 
@@ -707,7 +730,7 @@ class StreamHub:
         failures = 0
         while self._followers:
             streams = {
-                key: min((follower.cursor for follower in followers), key=_position)
+                key: min((follower.cursor for follower in followers), key=position)
                 for key, followers in self._followers.items()
                 if followers
             }
@@ -743,13 +766,13 @@ class StreamHub:
             failures = 0
             for key, entries in result or ():
                 for entry_id, fields in entries:
-                    event = _parse(str(entry_id), fields)
-                    if event is None or event.id is None:  # pragma: no cover — see `_parse`
-                        continue
+                    read_to = str(entry_id)
+                    event = _parse(read_to, fields)
                     for follower in tuple(self._followers.get(str(key), ())):
-                        if _position(event.id) > _position(follower.cursor):
-                            follower.cursor = event.id
-                            follower.inbox.put_nowait(event)
+                        if position(read_to) > position(follower.cursor):
+                            follower.cursor = read_to
+                            if event is not None:
+                                follower.inbox.put_nowait(event)
 
     async def _evict_unreadable(self, streams: Mapping[str, str]) -> bool:
         """Read each key of a refused read alone, and end the followers of every key whose
@@ -1008,7 +1031,8 @@ def accepted(request: Mapping[str, Any]) -> Event:
 
 def waiting(*, position: int, resume_at: datetime | None = None) -> Event:
     """A submission's place in its thread's queue (§7.9) and, where it waits for its author's
-    usage window (`users.auto_resume`), the instant it will start — ISO-8601 with an offset."""
+    usage window (`users.auto_resume`), the instant it starts at the latest: a new plan or bought
+    credits can make room sooner. ISO-8601 with an offset."""
     data: dict[str, Any] = {"position": position}
     if resume_at is not None:
         data["resume_at"] = resume_at.isoformat()

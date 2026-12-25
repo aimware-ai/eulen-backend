@@ -41,11 +41,12 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from itertools import pairwise
 from typing import Final
 
-from eulen.knowledge.text import ARABIC_SUBTAG
+from eulen.knowledge.text import is_arabic
 
 MAX_TERMS: Final = 8
 """Content terms a plan carries.
@@ -84,6 +85,10 @@ bound exists so a malformed turn degrades to "no useful terms" — which callers
 rather than to an over-long request.
 """
 
+MAX_ANALYSED_CHARACTERS: Final = 4_000
+"""How much of a question is read. A plan is full long before that, and a pasted page would
+otherwise be worked through to its end on the event loop."""
+
 MAX_QUERY_CHARACTERS: Final = 400
 """Ceiling on a rendered query.
 
@@ -103,15 +108,21 @@ which word it is, and an index that does not fold them would treat a vowelised s
 different term from the plain one.
 """
 
-_NUMERIC: Final = re.compile(r"^[\d\u0660-\u0669\u06f0-\u06f9]+$")
-"""A token that is only digits, in either the ASCII or the Arabic-Indic range.
+_NUMERIC: Final = re.compile(r"^[\d.]+$")
+"""A token that is only a number, in ASCII or Arabic-Indic digits.
 
 Excluded from `terms` because `type 1` and `type 2` are distinguished by the digit but a
 standalone `1` retrieves nothing; kept *inside* phrases for exactly that reason.
 """
 
-_PUNCTUATION: Final = re.compile(r"[^\w\s]", re.UNICODE)
-"""Everything that is not a word character or whitespace.
+_PUNCTUATION: Final = re.compile(r"[^\w\s'.]|(?<!\w)'|'(?!\w)|(?<!\d)\.|\.(?!\d)", re.UNICODE)
+"""Everything that is not a word character, whitespace, an apostrophe inside a word or the point
+inside a number.
+
+**That apostrophe is part of the word**, as in `Parkinson's` and `Qur'an`. Read as punctuation it
+leaves a lone letter behind, and `s disease` is a phrase no abstract holds. **So is that point:**
+Europe PMC holds 44,531 works on `PM2.5`, and 1,091 on `PM2 5`. No provider reads either as
+syntax, and each index treats them in a question as it did in the texts it holds.
 
 Deliberately *not* written as an allow-list of Arabic ranges. An earlier version kept
 `U+0600-U+06FF` to preserve Arabic letters, and that range also contains the Arabic comma,
@@ -124,6 +135,36 @@ string, where it would be read as syntax — exactly the failure DOAJ's Elastics
 invites.
 """
 
+_STOPS: Final = re.compile(
+    r"(?!(?<=\b[A-Z])(?<!\n[A-E])\. [a-z])[,;:.!?)\]،؛؟…](?=\s|$)"
+    r"|\s[(\[](?![^\Wa-z]\w{0,2}[)\]])|\s[–—-](?!\s?\d{1,3}\b)|\n"
+)
+"""Where one clause ends and the next begins, which no phrase crosses. A mark inside a word or a
+number (`7.4`, `CRISPR-Cas9`, `Fe(III)`) is not one, nor is an initial's full stop (`E. coli`, but
+not the `A.` that begins a line of options), nor what sets off a letter or a number that belongs to
+the word before it (`type (2)`, `COVID - 19`)."""
+
+_WANTING: Final = (
+    r"(?:(?:would|really|just|also)\s+)*"
+    r"(?:want|need|know|understand|like|do\s+not|don.?t|can.?t|cannot)"
+)
+
+_ASKING: Final = re.compile(
+    rf"""
+    ^(?:(?-i:[Hh]i)(?!-)|hey|hello)\b
+    | \b(?:thanks|thank\s+you|مرحبا|شكرا|السلام\s+عليكم|لو\s+سمحت\w*)\b
+    | \b(?:(?:can|could|will|would|should|do|did)\s+(?:i|you)
+        | (?:i|we)(?:['’]d)?(?=\s+{_WANTING}\b) | help\s+(?:me|with) | need\s+help)
+      (?:\s+(?:{_WANTING}|me|you|to|help))*\b
+    """,
+    re.IGNORECASE | re.MULTILINE | re.VERBOSE,
+)
+"""Someone speaking to whoever answers, in words that are a subject anywhere else: `could you help
+me understand`, but not `need for achievement`, `help-seeking`, `Attention Is All You Need` or
+`what does photosystem I do`."""
+
+_POSSESSIVE: Final = re.compile(r"'s\b", re.IGNORECASE)
+
 _WHITESPACE: Final = re.compile(r"\s+")
 
 
@@ -131,9 +172,8 @@ def _words(block: str) -> frozenset[str]:
     """A whitespace-separated word list as a set.
 
     The lists below are written as prose so that a reader can see what is in them. Formatting
-    them as collection literals instead would put one word on each line — a hundred and thirty
-    lines for the English function words alone — because that is what the formatter does with
-    any collection too long for one line.
+    them as collection literals instead would put one word on each line, because that is what the
+    formatter does with any collection too long for one line.
     """
     return frozenset(block.split())
 
@@ -147,17 +187,23 @@ FUNCTION_WORDS: Final[frozenset[str]] = _words(
     what which who whom whose how why when where
     it its as so not no yes any all both each other another same also too
     only just very more most less least much many some
+    me my we our your they them their whats
     can could should would may might must will shall have has had having
+    don't doesn't didn't isn't aren't wasn't weren't haven't hasn't hadn't
+    can't couldn't won't wouldn't shouldn't mustn't
+    i'm i've i'll i'd we're we've we'll we'd you're you've they're they've
 
-    ما ماذا من في على عن إلى الى هل كيف لماذا متى أين اين أي اي أنى
+    ال وال بال لل
+    ما ماذا ماهو ماهي من في على عن إلى الى هل كيف لماذا متى أين اين أي اي أنى
+    شو وشو ايش أيش ليش وين مين قديش كم مش عشان هاي هاد
     هي هو هم هن أنا انا أنت انت نحن
     و أو او ثم لكن بل لا لم لن إن ان أن قد لقد ألا إلا غير سوى
     كان كانت يكون تكون هذا هذه ذلك تلك هؤلاء
-    التي الذي اللذان اللتان الذين اللواتي
+    التي الذي اللذان اللتان الذين اللواتي اللي
     مع بين بعد قبل عند لدى كل بعض عبر
     نحو خلال حتى إذا اذا حيث كما لكي كي لأن
     عليه عليها له لها به بها منه منها فيه فيها لهم لنا
-    ولا وما ومن وهو وهي فهي فإن بأن جدا أيضا أيضاً هناك هنالك كذلك إذ اذ
+    ولا وما ومن وهو وهي فهي فإن بأن جدا أيضا أيضاً ايضا هناك هنالك كذلك إذ اذ
     """
 )
 """Grammatical words, dropped before any term is chosen.
@@ -171,7 +217,7 @@ any later stage — which is why the list holds grammar and not vocabulary.
 SCAFFOLDING: Final[frozenset[str]] = _words(
     """
     difference differences compare comparison compared versus vs
-    explain explanation explains summarise summarize summary overview
+    explain explanation explains explained summarise summarize summary overview
     meaning definition define defined importance important significance
     role effect effects example examples describe description discuss discussion
     tell give list name state outline mention identify happens happen
@@ -179,12 +225,14 @@ SCAFFOLDING: Final[frozenset[str]] = _words(
     typically commonly mainly primarily particularly especially different
     main key basic simple general common answer question please briefly shortly
 
-    الفرق فروق فرق قارن قارنوا المقارنة مقارنة بالمقارنة
-    شرح اشرح وضح وضحوا فسر فهمني ملخص لخص تعريف عرف معنى يعني
-    أهمية اهمية أهم مهم دور تأثير آثار أثر
-    اذكر عدد ناقش أعط أعطني اكتب صف علل حلل
-    مثال أمثلة امثلة معلومات معلومة نبذة نظرة عامة باختصار مختصر
-    عادة دائما أحيانا غالبا فعلا بسيط أساسي رئيسي مختلف
+    الفرق فروق فرق قارن قارنوا المقارنة المقارنه مقارنة مقارنه بالمقارنة بالمقارنه
+    شرح اشرح اشرحلي وضح وضحوا فسر فهمني ملخص لخص لخصلي تعريف عرف معنى يعني
+    أهمية اهمية اهميه أهم اهم مهم دور تأثير تاثير آثار أثر اثر
+    اذكر عدد ناقش أعط اعط أعطني اعطني اعطيني اكتب اكتبلي صف علل حلل
+    مثال أمثلة امثلة امثله معلومات معلومة معلومه باختصار مختصر
+    نبذة نبذه نظرة نظره عامة عامه عادة عاده دائما أحيانا احيانا غالبا فعلا
+    بسيط أساسي اساسي رئيسي مختلف
+    أريد اريد بدي ممكن أحتاج احتاج أعرف اعرف أفهم افهم ساعدني
     """
 )
 """Question scaffolding: the words that describe the *ask*, or modify without naming.
@@ -204,6 +252,16 @@ Measured: the Arabic question that opens this module's docstring retrieves on `�
 `النوع الأول` / `النوع الثاني`. Adding `الفرق` to that conjunction only makes the conjunction
 harder to satisfy.
 """
+
+_NAME_BEGINS: Final[frozenset[str]] = _words("common general effect explained")
+"""Scaffolding that is part of a name where the subject begins with it, as in `common law`,
+`effect size` and `explained variance`. After a word of the subject it asks: `asthma common
+triggers`."""
+
+_NAME_ENDS: Final[frozenset[str]] = _words("effect key list state عامة عامه معلومات")
+"""Scaffolding that is part of a name where the subject ends with it, as in `the greenhouse
+effect`, `a linked list` and `صحة عامة`. Where the subject goes on it asks: `caffeine effect on
+sleep`, `photosynthesis key points`."""
 
 _FOLDING: Final[dict[int, str]] = {
     0x0622: "\u0627",  # آ  -> ا
@@ -228,7 +286,7 @@ def normalise(text: str) -> str:
     whitespace collapsed. Applied before anything is tokenised, so every downstream stage sees
     one spelling of a word rather than several.
     """
-    decomposed = unicodedata.normalize("NFKC", text)
+    decomposed = unicodedata.normalize("NFKC", text).replace("\N{RIGHT SINGLE QUOTATION MARK}", "'")
     without_tatweel = decomposed.replace(_TATWEEL, "")
     without_marks = _ARABIC_MARKS.sub("", without_tatweel)
     without_punctuation = _PUNCTUATION.sub(" ", without_marks)
@@ -236,12 +294,12 @@ def normalise(text: str) -> str:
 
 
 def fold(text: str) -> str:
-    """`normalise(text)` with the Arabic letter variants collapsed.
+    """`normalise(text)` with the Arabic letter variants collapsed and the English `'s` dropped.
 
     For comparing two strings Eulen already holds — a cache key, a duplicate check — and not
     for anything sent to a provider. See `_FOLDING`.
     """
-    return normalise(text).translate(_FOLDING)
+    return _POSSESSIVE.sub("", normalise(text)).translate(_FOLDING)
 
 
 def _tokens(text: str) -> tuple[str, ...]:
@@ -253,9 +311,10 @@ def _is_content(token: str) -> bool:
 
     No minimum length: `1` is not a search term, but it is what turns `type 1` into a phrase
     rather than two unrelated words. Grammatical words and scaffolding both break adjacency —
-    see `SCAFFOLDING` for why the second class had to join the first.
+    see `SCAFFOLDING` for why the second class had to join the first. `'s` is not judged, because
+    it ends both kinds of word: `what's` is grammar and `Parkinson's` is not.
     """
-    folded = token.casefold()
+    folded = _POSSESSIVE.sub("", token.casefold())
     return (
         len(token) <= MAXIMUM_TERM_CHARACTERS
         and folded not in FUNCTION_WORDS
@@ -264,67 +323,72 @@ def _is_content(token: str) -> bool:
 
 
 def _is_term(token: str) -> bool:
-    """Whether a token may stand alone as a search term."""
-    if not _is_content(token) or len(token) < MINIMUM_TERM_CHARACTERS:
-        return False
-    return not _NUMERIC.match(token)
+    """Whether a content word may stand alone as a search term."""
+    return len(token) >= MINIMUM_TERM_CHARACTERS and not _NUMERIC.match(token)
 
 
-def content_terms(text: str, *, limit: int = MAX_TERMS) -> tuple[str, ...]:
+def _runs(text: str) -> Iterator[list[str]]:
+    """The words of the subject, in the runs in which they stand next to each other.
+
+    A run ends at a stop, at the words of someone asking, and at a word that is not content. It
+    holds the scaffolding that begins or ends a name (`_NAME_BEGINS`, `_NAME_ENDS`).
+    """
+    for clause in _STOPS.split(_ASKING.sub("\n", text[:MAX_ANALYSED_CHARACTERS])):
+        run: list[str] = []
+        for token, after in pairwise((*_tokens(clause), "")):
+            word = token.casefold()
+            begins = not run and word in _NAME_BEGINS and after and _is_content(after)
+            if _is_content(token) or begins:
+                run.append(token)
+                continue
+            if run and word in _NAME_ENDS and (not after or after.casefold() in SCAFFOLDING):
+                run.append(token)
+            yield run
+            run = []
+        yield run
+
+
+def _pairs(text: str) -> Iterator[str]:
+    """Every phrase of `text`: two words of one run, the first of them not a bare numeral."""
+    for run in _runs(text):
+        for first, second in pairwise(run):
+            if not _NUMERIC.match(first):
+                yield f"{first} {second}"
+
+
+def _distinct(members: Iterable[str], limit: int) -> tuple[str, ...]:
+    """The first `limit` of `members`, each once however it is spelled."""
+    kept: dict[str, str] = {}
+    for member in members:
+        kept.setdefault(fold(member).casefold(), member)
+        if len(kept) == limit:
+            break
+    return tuple(kept.values())
+
+
+def content_terms(text: str) -> tuple[str, ...]:
     """The question's standalone search terms, in the order the student wrote them.
 
     Function words, question scaffolding and bare numerals are gone; duplicates keep their first
     position. A question made entirely of function words yields nothing here, which callers must
     handle rather than treat as an empty query — see `QueryPlan.empty`.
     """
-    chosen: list[str] = []
-    seen: set[str] = set()
-    for token in _tokens(text):
-        if not _is_term(token):
-            continue
-        key = fold(token)
-        if key in seen:
-            continue
-        seen.add(key)
-        chosen.append(token)
-        if len(chosen) >= limit:
-            break
-    return tuple(chosen)
+    return _distinct((word for run in _runs(text) for word in run if _is_term(word)), MAX_TERMS)
 
 
-def phrases(text: str, *, limit: int = MAX_PHRASES) -> tuple[str, ...]:
-    """Adjacent multi-word phrases, at most `limit` of them, in appearance order.
+def phrases(text: str) -> tuple[str, ...]:
+    """Adjacent multi-word phrases, at most `MAX_PHRASES` of them, in appearance order.
 
     A phrase is two consecutive tokens that are both content words *and* were adjacent in the
-    question. Adjacency is why this reads the original token stream rather than the filtered
+    question. Adjacency is why this reads the runs (`_runs`) rather than the filtered
     term list: dropping `and` from `type 1 and type 2 diabetes` must not manufacture the phrase
-    `1 type`, which appears in no abstract ever written.
+    `1 type`, which appears in no abstract ever written. Nor do two words with a stop between
+    them: "Thanks. Next question: how does CRISPR work?" does not ask for `Thanks Next`.
 
     A phrase may not begin with a bare numeral. `type 1` is a concept; `1 type` is noise, and
     the rule is cheap because numerals are exactly where adjacency-after-filtering goes wrong.
     """
-    tokens = _tokens(text)
-    found: list[str] = []
-    seen: set[str] = set()
-    for first, second in pairwise(tokens):
-        if not (_is_content(first) and _is_content(second)) or _NUMERIC.match(first):
-            continue
-        phrase = f"{first} {second}"
-        key = fold(phrase)
-        if key in seen:
-            continue
-        seen.add(key)
-        found.append(phrase)
-        if len(found) >= limit:
-            break
-    return tuple(found)
-
-
-def _crosses_languages(language: str, question_language: str) -> bool:
-    """Whether asking in `language` is asking in a different language from the question's."""
-    asking_in_arabic = language.casefold().split("-")[0] == ARABIC_SUBTAG
-    asked_in_arabic = question_language.casefold().split("-")[0] == ARABIC_SUBTAG
-    return asking_in_arabic != asked_in_arabic
+    return _distinct(_pairs(text), MAX_PHRASES)
 
 
 @dataclass(frozen=True, slots=True)
@@ -351,14 +415,10 @@ class Rung:
 class QueryPlan:
     """One question, analysed once and reused by every provider."""
 
-    original: str
-    """The student's turn, exactly as written. Never searched for, and never discarded: it is
-    what the reranker scores against and what a log line shows a human."""
-
     terms: tuple[str, ...]
     phrases: tuple[str, ...]
     translated: tuple[str, ...]
-    """Terms in another language, where the caller supplied them.
+    """The router's English terms, where the caller supplied them (`_translated`).
 
     Kept apart from `terms` rather than merged, because a provider whose corpus is English-only
     should be asked in English terms while a provider with an Arabic corpus should be asked in
@@ -374,7 +434,7 @@ class QueryPlan:
         """
         return not self.terms and not self.phrases and not self.translated
 
-    def ladder(self, *, relaxed: int = RELAXED_TERMS) -> tuple[Rung, ...]:
+    def ladder(self) -> tuple[Rung, ...]:
         """The relaxation ladder, strictest first.
 
         `strict` requires everything, which is the highest-precision and lowest-recall rung.
@@ -393,32 +453,50 @@ class QueryPlan:
 
         rungs = [Rung(name="strict", members=members, operator="AND")]
 
-        relaxed_members = self.phrases[:2] or self.terms[:relaxed]
-        if relaxed_members and set(relaxed_members) != set(members):
+        # A question of one word can still be asked in several of another language's.
+        relaxed_members = self.phrases[:2] or self.terms[:RELAXED_TERMS]
+        if relaxed_members and (
+            set(relaxed_members) != set(members) or len(self.translated) > RELAXED_TERMS
+        ):
             rungs.append(Rung(name="relaxed", members=relaxed_members, operator="AND"))
 
-        if len(members) > 1:
+        if len(members) > 1 or len(self.translated) > 1:
             rungs.append(Rung(name="broad", members=members, operator="OR"))
         return tuple(rungs)
 
     def members_for(self, language: str, *, question_language: str) -> tuple[str, ...]:
         """Every phrase and term to search for when asking a provider that works in `language`.
 
-        **A translated term set has no phrases.** The phrases were derived from the adjacency of
-        the student's own words, and a term list a model produced has no adjacency to derive
-        from; pairing two translated terms into a phrase would invent a collocation nobody wrote.
+        The student's own, and in English the router's for an Arabic question or for one with none
+        of its own (`can you explain more?`). Empty where there is nothing to ask in `language`.
+
+        **A translated term set has no phrases but its names** (`_translated`). The phrases were
+        derived from the adjacency of the student's own words, and a term list a model produced has
+        no adjacency to derive from; pairing two translated terms into a phrase would invent a
+        collocation nobody wrote.
         """
-        if _crosses_languages(language, question_language) and self.translated:
-            return self.translated
-        return self.phrases + self.terms
+        own = self.phrases + self.terms
+        if is_arabic(language) or not self.translated:
+            return own
+        return self.translated if is_arabic(question_language) or not own else own
 
 
-def build(
-    query: str,
-    *,
-    language: str,
-    translated: tuple[str, ...] = (),
-) -> QueryPlan:
+def _translated(terms: tuple[str, ...]) -> tuple[str, ...]:
+    """The words of another language's terms, after the names a letter or short number belongs to.
+
+    Word by word `vitamin D` is only `vitamin`, and `type 2 diabetes` any diabetes. A year names
+    nothing: `politics 1287` stands in no abstract.
+    """
+    text = "\n".join(terms)
+    names = (
+        pair
+        for pair in _pairs(text)
+        if any(len(word) < 4 and not _is_term(word) for word in pair.split())
+    )
+    return _distinct(names, MAX_PHRASES) + content_terms(text)
+
+
+def build(query: str, *, translated: tuple[str, ...] = ()) -> QueryPlan:
     """Analyse `query` once for the whole rung.
 
     `translated` is the caller's other-language terms — the router's, where it supplied any (see
@@ -427,27 +505,22 @@ def build(
     sentence: the expansion is an input to this analysis, never a bypass of it.
     """
     return QueryPlan(
-        original=query,
         terms=content_terms(query),
         phrases=phrases(query),
-        translated=content_terms(" ".join(translated)) if translated else (),
+        translated=_translated(translated),
     )
 
 
-def render(members: tuple[str, ...], operator: str, *, quote_with: str = '"') -> str:
+def render(members: tuple[str, ...], operator: str) -> str:
     """`members` joined by `operator`, each multi-word member quoted.
 
     Quoting is not cosmetic: every provider here gives a bare word a different meaning from a
     quoted phrase (`type 1` versus `type` and `1`), and the providers that support Boolean
-    operators all document the same convention. A provider whose grammar forbids quoting passes
-    an empty `quote_with`.
+    operators all document the same convention.
     """
     if not members:
         raise ValueError("cannot render an empty member list")
-    rendered = [
-        f"{quote_with}{member}{quote_with}" if " " in member and quote_with else member
-        for member in members
-    ]
+    rendered = [f'"{member}"' if " " in member else member for member in members]
     joined = f" {operator} ".join(rendered)
     if len(joined) <= MAX_QUERY_CHARACTERS:
         return joined

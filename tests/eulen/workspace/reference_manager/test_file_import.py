@@ -4,10 +4,13 @@ against a hostile upload (§32.53).
 
 from __future__ import annotations
 
+import time
+from contextlib import suppress
+
 import pytest
 
 from eulen.workspace.reference_manager import file_import
-from eulen.workspace.reference_manager.entries import UNTITLED, normalise_doi
+from eulen.workspace.reference_manager.entries import UNTITLED, Author, normalise_doi
 
 RIS_SAMPLE = """TY  - JOUR
 TI  - The Structure of Scientific Revolutions
@@ -46,6 +49,13 @@ ENDNOTE_XML_SAMPLE = """<?xml version="1.0"?>
 </records></xml>
 """
 
+KUHN = Author(given="Thomas S.", family="Kuhn")
+
+
+def _whole(name: str) -> Author:
+    return Author(literal=name)
+
+
 XXE_XML_SAMPLE = """<?xml version="1.0"?>
 <!DOCTYPE xml [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>
 <xml><records><record><titles><title><style>&xxe;</style></title></titles></record></records></xml>
@@ -59,7 +69,7 @@ def test_ris_parses_the_core_bibliographic_fields() -> None:
     assert entry.title == "The Structure of Scientific Revolutions"
     assert entry.year == 1962
     assert entry.doi == "10.7208/chicago/9780226458106.001.0001"
-    assert entry.authors[0].literal == "Kuhn, Thomas S."
+    assert entry.authors == (KUHN,)
 
 
 def test_bibtex_parses_the_core_bibliographic_fields() -> None:
@@ -69,6 +79,7 @@ def test_bibtex_parses_the_core_bibliographic_fields() -> None:
     assert entry.title == "The Structure of Scientific Revolutions"
     assert entry.year == 1962
     assert entry.venue == "University of Chicago Press"
+    assert entry.authors == (KUHN,)
 
 
 def test_endnote_xml_parses_the_core_bibliographic_fields() -> None:
@@ -77,7 +88,7 @@ def test_endnote_xml_parses_the_core_bibliographic_fields() -> None:
     entry = entries[0]
     assert entry.title == "The Structure of Scientific Revolutions"
     assert entry.year == 1962
-    assert entry.authors[0].literal == "Kuhn, Thomas S."
+    assert entry.authors == (KUHN,)
     assert entry.item_type == "Journal Article"
 
 
@@ -131,6 +142,15 @@ def test_malformed_endnote_xml_is_refused() -> None:
         file_import.parse_endnote_xml(b"<not><valid")
 
 
+@pytest.mark.parametrize("outer", ["xml", "records"])
+def test_endnote_records_right_under_the_root_are_read(outer: str) -> None:
+    record = "<record><titles><title>A title</title></titles></record>"
+
+    [entry] = file_import.parse_endnote_xml(f"<{outer}>{record}</{outer}>".encode())
+
+    assert entry.title == "A title"
+
+
 def test_an_endnote_record_with_a_blank_author_imports_the_others() -> None:
     """An empty `<author>` element is no author, exactly as an empty RIS `AU  -` line is not
     one: the record imports with the authors it actually has rather than a nameless entry."""
@@ -147,7 +167,7 @@ def test_an_endnote_record_with_a_blank_author_imports_the_others() -> None:
 
     [entry] = file_import.parse_endnote_xml(xml)
 
-    assert [author.literal for author in entry.authors] == ["Kuhn, Thomas S."]
+    assert entry.authors == (KUHN,)
 
 
 def test_a_ris_export_with_a_byte_order_mark_is_read() -> None:
@@ -162,7 +182,40 @@ def test_a_ris_export_with_a_byte_order_mark_is_read() -> None:
 def test_an_empty_ris_author_line_is_no_author() -> None:
     [entry] = file_import.parse_ris(b"TY  - JOUR\nTI  - A title\nAU  - \nAU  - Kuhn, T.\nER  - \n")
 
-    assert [author.literal for author in entry.authors] == ["Kuhn, T."]
+    assert entry.authors == (Author(given="T.", family="Kuhn"),)
+
+
+@pytest.mark.parametrize(
+    ("name", "author"),
+    [
+        ("Kuhn, Thomas S.", KUHN),
+        ("الخطيب، محمد علي", Author(given="محمد علي", family="الخطيب")),
+        ("محمد الخطيب", _whole("محمد الخطيب")),
+        ("Ministry of Education, Jordan", _whole("Ministry of Education, Jordan")),
+        ("وزارة التربية والتعليم، الأردن", _whole("وزارة التربية والتعليم، الأردن")),
+        # EndNote ends an organisation's name with a comma, and doubles a comma inside one.
+        ("The Royal Library,", _whole("The Royal Library")),
+        ("Library of Congress,, Washington", _whole("Library of Congress, Washington")),
+        ("King, Martin Luther, Jr.", _whole("King, Martin Luther, Jr.")),
+        ("King Jr., Martin Luther", Author(given="Martin Luther", family="King Jr.")),
+        ("National Academies Press, US", _whole("National Academies Press, US")),
+        # A family name that is also a word of organisations' names.
+        ("Union, Ann", Author(given="Ann", family="Union")),
+        ("Union, Inc.", _whole("Union, Inc.")),
+    ],
+)
+def test_only_a_persons_name_is_taken_apart(name: str, author: Author) -> None:
+    """A name taken apart is cited by its initials, which an organisation does not have."""
+    [ris] = file_import.parse_ris(_ris(f"AU  - {name}", f"A2  - {name}"))
+    [endnote] = file_import.parse_endnote_xml(
+        "<xml><records><record><contributors>"
+        f"<authors><author>{name}</author></authors>"
+        f"<secondary-authors><author>{name}</author></secondary-authors>"
+        "</contributors></record></records></xml>".encode()
+    )
+
+    assert ris.authors == ris.editors == endnote.authors == endnote.editors == (author,)
+    assert endnote.raw["authors"] == [name]
 
 
 def test_an_empty_bibtex_or_endnote_file_is_refused_rather_than_imported_as_nothing() -> None:
@@ -172,11 +225,61 @@ def test_an_empty_bibtex_or_endnote_file_is_refused_rather_than_imported_as_noth
         file_import.parse_endnote_xml(b"<xml><records></records></xml>")
 
 
-def test_a_bibtex_file_that_cannot_be_read_is_refused() -> None:
-    """A title built from a string macro the file never defines is a file the parser
-    cannot resolve — refused, never imported with the field silently dropped."""
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"@article{k, title = undefined # macro}",
+        b'@article{k, title = "A, year = {2020}}',
+        b"@article{k, title = {A}, {B}, year = {2020}}",
+        # Each abbreviation is twice the one before it.
+        b"@string{a0 = {text}}\n"
+        + b"".join(b"@string{a%d = a%d # a%d}\n" % (n + 1, n, n) for n in range(40))
+        + b"@article{k, title = a40}",
+    ],
+    ids=["undefined-abbreviation", "open-quotation", "value-with-no-name", "endless-abbreviation"],
+)
+def test_a_bibtex_file_that_cannot_be_read_is_refused(data: bytes) -> None:
+    """Refused whole, never imported with a field wrong or missing."""
     with pytest.raises(file_import.UnrecognisedReferenceFileError, match="BibTeX"):
-        file_import.parse_bibtex(b"@article{k, title = undefined # macro}")
+        file_import.parse_bibtex(data)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"@ article { k , title = { A } , year = 2020 }\n@book\n{ l, title={B}}",
+        b"@article{k, title={A}} @book{l, title={B}}",
+        b'@article(k, title="A") @book(l, note="1) b", title={B})',
+        b"@article{\n author={C, D}, title={A}}\n@book{, title={B}}",
+        b"@article{k, title={A} year=2020}\n@book{l, title={B},}",
+        b"@article{smith=2020a, title={A}}\n@book{year=2020, title={B}}",
+        b"@article{k,\r title={A}}\r@book{l,\r title={B}}\r",
+    ],
+    ids=[
+        "spaced",
+        "one-line",
+        "parenthesised",
+        "no-key",
+        "comma-left-out",
+        "equals-in-a-key",
+        "carriage-returns",
+    ],
+)
+def test_a_bibtex_entry_is_read_however_it_is_laid_out(data: bytes) -> None:
+    assert [entry.title for entry in file_import.parse_bibtex(data)] == ["A", "B"]
+
+
+def test_a_bibtex_value_is_put_together_from_its_parts() -> None:
+    data = (
+        b'@string{acm = "ACM"}\n@STRING{press = acm # { Press}}\n'
+        b'@book{k, title = "On {"}a = b{"}, " # {the {C} # part}, publisher = Press,\n'
+        b"month = mar, year = 2020}"
+    )
+
+    [entry] = file_import.parse_bibtex(data)
+
+    assert (entry.title, entry.publisher) == ('On "a = b", the C # part', "ACM Press")
+    assert entry.published_on == "2020-03"
 
 
 @pytest.mark.parametrize(
@@ -285,7 +388,7 @@ def test_a_ris_record_with_only_the_other_common_tags_is_read_whole() -> None:
     [entry] = file_import.parse_ris(
         _ris("A1  - Kuhn, T.", "JF  - Journal of Examples", "N2  - An abstract.")
     )
-    assert [author.literal for author in entry.authors] == ["Kuhn, T."]
+    assert entry.authors == (Author(given="T.", family="Kuhn"),)
     assert entry.venue == "Journal of Examples"
     assert entry.abstract == "An abstract."
 
@@ -296,7 +399,22 @@ def test_a_ris_record_with_only_the_other_common_tags_is_read_whole() -> None:
 def test_an_author_written_under_both_ris_author_tags_is_one_author() -> None:
     [entry] = file_import.parse_ris(_ris("AU  - Kuhn, T.", "A1  - Kuhn, T.", "A1  - Popper, K."))
 
-    assert [author.literal for author in entry.authors] == ["Kuhn, T.", "Popper, K."]
+    assert [author.display() for author in entry.authors] == ["T. Kuhn", "K. Popper"]
+
+
+def test_a_books_series_is_not_its_publisher() -> None:
+    """RIS and EndNote keep the series where another record keeps the journal it is in."""
+    ris = b"TY  - BOOK\nTI  - A book\nT2  - The Series\nPB  - Press\nER  - \n"
+    endnote = (
+        b'<xml><records><record><ref-type name="Book">6</ref-type><titles><title>A book</title>'
+        b"<secondary-title>The Series</secondary-title></titles><publisher>Press</publisher>"
+        b"</record></records></xml>"
+    )
+    [book] = file_import.parse_ris(ris)
+    [other] = file_import.parse_endnote_xml(endnote)
+    [chapter] = file_import.parse_ris(ris.replace(b"BOOK", b"CHAP"))
+
+    assert (book.venue, other.venue, chapter.venue) == ("Press", "Press", "The Series")
 
 
 def test_a_bibtex_doi_that_only_the_url_field_carries_is_recovered() -> None:
@@ -339,12 +457,18 @@ def test_a_bibtex_title_left_empty_is_a_record_with_no_title() -> None:
     assert empty.title == blank.title == UNTITLED
 
 
-def test_a_bibtex_title_keeps_its_protected_words() -> None:
-    [whole] = file_import.parse_bibtex(b"@article{k, title={{Whole Braced Title}}}")
-    [inner] = file_import.parse_bibtex(b"@article{k, title={{IEEE} Standard for {X}}}")
+def test_a_bibtex_record_is_read_as_text_and_its_addresses_as_they_are() -> None:
+    [entry] = file_import.parse_bibtex(
+        rb"""@book{k, title={{IEEE} Standard
+            for {\'E}coles}, publisher={Wiley \& Sons}, doi={10.1007/978-3-319-24574-4\_28},
+            url={\url{https://example.org/~x/a\_b--c?d=1\&e=\%20}}}"""
+    )
 
-    assert whole.title == "Whole Braced Title"
-    assert inner.title == "{IEEE} Standard for {X}"
+    assert (entry.title, entry.publisher) == ("IEEE Standard for Écoles", "Wiley & Sons")
+    assert entry.doi == "10.1007/978-3-319-24574-4_28"
+    assert entry.url == "https://example.org/~x/a_b--c?d=1&e=%20"
+    # What the file said is kept as it said it.
+    assert entry.raw["publisher"] == r"Wiley \& Sons"
 
 
 # ---------------------------------------------------------------------------- biblatex ---
@@ -358,7 +482,7 @@ BIBLATEX_SAMPLE = b"""@online{site, title={A Web Page}, url={https://example.org
 
 
 def test_biblatex_entry_types_are_imported_not_dropped() -> None:
-    """The parser's default drops every type outside classic BibTeX's fourteen."""
+    """Zotero's exports are full of types that classic BibTeX does not have."""
     entries = file_import.parse_bibtex(BIBLATEX_SAMPLE)
 
     assert [entry.title for entry in entries] == [
@@ -406,25 +530,124 @@ def test_the_venue_is_read_from_the_field_each_entry_type_keeps_it_in(
 @pytest.mark.parametrize(
     ("field", "names"),
     [
-        ("{Johnson and Johnson}", ["Johnson and Johnson"]),
-        ("{{World Health Organization}}", ["World Health Organization"]),
-        ("{World Health Organization}", ["World Health Organization"]),
-        ("Kuhn, Thomas and Popper, Karl", ["Kuhn, Thomas", "Popper, Karl"]),
-        ("Kuhn, Thomas and {Johnson and Johnson}", ["Kuhn, Thomas", "Johnson and Johnson"]),
-        ("Kuhn, Thomas\n  and Popper, Karl", ["Kuhn, Thomas", "Popper, Karl"]),
-        ('M{\\"u}ller, J. and Smith, A.', ['M{\\"u}ller, J.', "Smith, A."]),
+        ("Kuhn, Thomas S. and Popper, Karl", [KUHN, Author(given="Karl", family="Popper")]),
+        ("Kuhn, Thomas S.\n  and Popper, Karl", [KUHN, Author(given="Karl", family="Popper")]),
+        # Given names first, as arXiv and DBLP write them.
+        ("Thomas S. Kuhn and Karl Popper", [KUHN, Author(given="Karl", family="Popper")]),
+        ("Ludwig van Beethoven", [Author(given="Ludwig", family="van Beethoven")]),
+        ("King, Jr., Martin Luther", [Author(given="Martin Luther", family="King Jr.")]),
+        ("King, Martin Luther, Jr.", [_whole("King, Martin Luther, Jr.")]),
+        ("Martin Luther King Jr.", [_whole("Martin Luther King Jr.")]),
+        ("Martin Luther King~Jr.", [_whole("Martin Luther King Jr.")]),
+        ("Garcia Lopez, JR.", [Author(given="JR.", family="Garcia Lopez")]),
+        ("Randolph E. Bank", [Author(given="Randolph E.", family="Bank")]),
+        (r"{\'E}douard M{\"u}ller", [Author(given="Édouard", family="Müller")]),
+        ("الخطيب، محمد", [Author(given="محمد", family="الخطيب")]),
+        ("محمد الخطيب", [_whole("محمد الخطيب")]),
+        ("Plato", [_whole("Plato")]),
+        ("Smith, J., Jones, K., Brown, L.", [_whole("Smith, J., Jones, K., Brown, L.")]),
+        ("Thomas Kuhn\\ ", [_whole("Thomas Kuhn\\")]),
+        # An organisation, braced or not.
+        ("Kuhn, Thomas S. and {Johnson and Johnson}", [KUHN, _whole("Johnson and Johnson")]),
+        ("{{Northfield Press, Amman}}", [_whole("Northfield Press, Amman")]),
+        ("World Health Organization", [_whole("World Health Organization")]),
+        ("Human Rights Watch", [_whole("Human Rights Watch")]),
+        ("European Central Bank", [_whole("European Central Bank")]),
+        ("Council, James", [Author(given="James", family="Council")]),
+        # A list Google Scholar has cut short.
+        ("Kuhn, Thomas S. and others", [KUHN]),
     ],
 )
-def test_bibtex_names_split_only_outside_braces(field: str, names: list[str]) -> None:
-    """A braced name is one name: a corporate author was split into `{Johnson` and `Johnson}`."""
-    data = ("@article{k, title={T}, author={" + field + "}}").encode()
+def test_bibtex_names_are_read_as_bibtex_reads_them(field: str, names: list[Author]) -> None:
+    data = ("@article{k, title={T}, author={" + field + "}, editor={" + field + "}}").encode()
 
     [entry] = file_import.parse_bibtex(data)
 
-    assert [author.literal for author in entry.authors] == names
+    assert list(entry.authors) == list(entry.editors) == names
 
 
-# ------------------------------------------------------------------ a damaged file ---
+# ------------------------------------------------------------------ an older encoding ---
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "cp1256"])
+def test_an_arabic_file_from_an_older_program_is_read(encoding: str) -> None:
+    title = "أثر النوم في الذاكرة"
+    ris = _ris("A1  - الخطيب، سمر", "JO  - مجلة العلوم").replace(b"A title", title.encode())
+
+    [entry] = file_import.parse_ris(ris.decode().encode(encoding))
+
+    assert (entry.title, entry.venue) == (title, "مجلة العلوم")
+    assert entry.authors == (Author(given="سمر", family="الخطيب"),)
+
+
+def test_a_file_with_a_line_in_an_older_encoding_keeps_every_other_line() -> None:
+    """Files kept for years are joined from exports of different programs."""
+    data = "@article{a, title={Naïve “café”}}\n".encode() + "@article{b, title={Über}}\n".encode(
+        "cp1252"
+    )
+
+    assert [entry.title for entry in file_import.parse_bibtex(data)] == ["Naïve “café”", "Über"]
+
+
+def test_a_byte_that_stands_for_nothing_costs_one_character_and_not_the_file() -> None:
+    data = _ris("JO  - Science").replace(b"A title", b"A t\x9dtle")
+
+    [entry] = file_import.parse_ris(data)
+
+    assert (entry.title, entry.venue) == ("A t\N{REPLACEMENT CHARACTER}tle", "Science")
+
+
+# ------------------------------------------------------ a damaged or a hostile file ---
+
+
+@pytest.mark.parametrize(
+    ("name", "data"),
+    [
+        ("a.bib", b"@a{b}\n" * 100_000),
+        ("a.bib", b"@a{k, " + b"a=1," * 150_000 + b"}"),
+        ("a.ris", b"TY  - JOUR\nAB  - a\n" + b"a\n" * 1_000_000 + b"ER  - \n"),
+        (
+            "a.ris",
+            b"TY  - JOUR\n"
+            + b"".join(b"AU  - a%d\nA1  - b%d\n" % (n, n) for n in range(20_000))
+            + b"ER  - \n",
+        ),
+        (
+            "a.xml",
+            b"<xml>"
+            + b"<records><record><titles><title>" * 30_000
+            + b"</title></titles></record></records>" * 30_000
+            + b"</xml>",
+        ),
+    ],
+    ids=["no-fields", "many-fields", "wrapped-text", "two-author-tags", "nested-records"],
+)
+def test_a_file_built_to_stall_the_reader_is_read_in_linear_time(name: str, data: bytes) -> None:
+    """A step that grows with the square of the file takes minutes here, on a thread nothing can
+    stop, in a worker other students' jobs share."""
+    started = time.perf_counter()
+    with suppress(file_import.UnrecognisedReferenceFileError):  # One of these holds no reference.
+        file_import.parse(name, data)
+
+    assert time.perf_counter() - started < 20
+
+
+def test_a_wrapped_ris_text_is_one_value_and_a_wrapped_list_several() -> None:
+    [entry] = file_import.parse_ris(
+        _ris(
+            "AB  - The first line",
+            "   and the second.",
+            "",
+            "AU  - Kuhn, T.",
+            "Popper, K.",
+            "UR  - https://example.org/a",
+            "https://doi.org/10.1234/abc",
+        )
+    )
+
+    assert entry.abstract == "The first line and the second."
+    assert [author.display() for author in entry.authors] == ["T. Kuhn", "K. Popper"]
+    assert (entry.url, entry.doi) == ("https://example.org/a", "https://doi.org/10.1234/abc")
 
 
 @pytest.mark.parametrize(
@@ -435,9 +658,8 @@ def test_bibtex_names_split_only_outside_braces(field: str, names: list[str]) ->
     ],
     ids=["cut-short", "unclosed-in-the-middle"],
 )
-def test_a_bibtex_file_with_an_entry_the_parser_could_not_close_is_refused(data: bytes) -> None:
-    """The parser drops such an entry and says nothing; the rest used to import as if it were
-    the whole file."""
+def test_a_bibtex_file_with_an_entry_that_never_closes_is_refused(data: bytes) -> None:
+    """Imported without it, the rest would pass for the whole file."""
     with pytest.raises(file_import.UnrecognisedReferenceFileError, match="incomplete"):
         file_import.parse_bibtex(data)
 
@@ -462,7 +684,7 @@ def test_a_line_of_a_field_that_starts_like_an_entry_is_part_of_that_field() -> 
 
 
 def test_an_entry_with_no_fields_does_not_make_the_file_incomplete() -> None:
-    """The parser drops it, and there was nothing in it to lose."""
+    """There is nothing in it to lose."""
     data = b"@article{a, title={A}}\n@article{b,\n}\n"
 
     assert [entry.title for entry in file_import.parse_bibtex(data)] == ["A"]
@@ -498,9 +720,10 @@ def test_a_ris_file_with_a_record_that_never_ends_is_refused(data: bytes) -> Non
         file_import.parse_ris(data)
 
 
-@pytest.mark.parametrize("encoding", ["UTF-8-BOM", "unicode", "x-nonsense"])
-def test_an_xml_declaration_naming_no_known_encoding_is_refused(encoding: str) -> None:
-    """The parser raises `LookupError` for it, which escaped the boundary and was retried."""
+@pytest.mark.parametrize("encoding", ["UTF-8-BOM", "unicode", "x-nonsense", "GB18030", "Big5"])
+def test_an_xml_declaration_naming_an_encoding_the_parser_has_not_is_refused(encoding: str) -> None:
+    """The parser raises `LookupError` for one it does not know and `ValueError` for one of
+    several bytes a character; let through, either would be retried."""
     data = (
         f'<?xml version="1.0" encoding="{encoding}"?>'
         "<xml><records><record><rec-number>1</rec-number></record></records></xml>"
@@ -543,7 +766,7 @@ def test_an_endnote_field_split_into_formatting_runs_is_read_whole() -> None:
     assert entry.title == "The role of Escherichia coli in gut health"
     assert entry.venue == "Journal of Microbiology"
     assert entry.abstract == "A study of Drosophila genetics."
-    assert [author.literal for author in entry.authors] == ["Lovelace, Ada"]
+    assert entry.authors == (Author(given="Ada", family="Lovelace"),)
     assert entry.raw["title"] == entry.title
 
 

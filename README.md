@@ -87,11 +87,11 @@ wire-correct:
   (Idle gets every level but the most intensive), and
   **structurally decoupled from tools**: the tool-selection function cannot
   receive the reasoning parameter, held by a test against the source tree.
-- **Structured output** (§9.6, §32.10) — `instructor` in native `json_schema`
-  mode, with Eulen's own JSON-object retry beneath it that appends the schema
-  as a trailing message rather than rewriting the system prompt, because the
-  library's own fallback would invalidate the prefix cache in front of the
-  whole conversation (§32.32).
+- **Structured output** (§9.6, §32.10) — JSON-object mode, with the schema in
+  one trailing message rather than in the system prompt, which would invalidate
+  the prefix cache in front of the whole conversation (§32.32). The reply is
+  repaired and validated here, and one that does not validate is asked for once
+  more.
 - **Admission control and saturation** (§20, §32.59) — a Redis-held concurrency
   semaphore sized to the provider's capacity, fronted by a three-class priority
   queue whose wait-time aging is structural rather than a timer, so the
@@ -148,7 +148,8 @@ Phase 7 added grounding, and the citation promise stopped being a prompt:
   `corpus_chunks` carrying `(document_id, page, bbox)`, and
   `corpus_chunk_embeddings` in a table of their own so re-embedding never
   rewrites a chunk row. The coordinate transform behind the promised highlight
-  is implemented and round-trip tested, rotation and `CropBox` offset included.
+  is implemented and checked against the page as PDFium draws it, turned and
+  trimmed pages included.
 - **The citation guarantee** (§10.12) — every quoted span is verified **in
   code** before an answer is finalised: a literal substring of the chunk it
   cites, with the cited page inside that chunk's span. A violation strips the
@@ -168,10 +169,10 @@ Phase 7 added grounding, and the citation promise stopped being a prompt:
   `empty`**, and the distinction survives into the text the answer is written
   from.
 - **The routing layer** (§10.2) — one structured call per turn at
-  `purpose = router` on the internal rung, briefly cached per (thread,
-  normalised turn) so a resend does not re-pay, with the deep-research
-  escalation as a second threshold on the same classification and omitted
-  entirely for a tier that cannot act on it.
+  `purpose = router` on the internal rung, briefly cached per (thread, the
+  message above, normalised turn) so a resend does not re-pay, with the
+  deep-research escalation as a second threshold on the same classification
+  and omitted entirely for a tier that cannot act on it.
 - **Silos as metadata scoping** (§10.5, §32.39) — one index, metadata predicates
   and a scope-derived boost rather than three physical indexes, with the lexical
   arm lexed per language because Arabic morphology is not English morphology.
@@ -231,7 +232,7 @@ security boundary in front of all of them:
   exists without a browser binary in the image. Each rung is reached on a
   defined failure signal, never opportunistically: a refusal, a challenge, an
   page the pipeline made no document of after a precision and a recall pass, or a PDF that is
-  mostly scan (a PDF with a text layer is read in-process; rung 2 is the only OCR). A response
+  mostly scan (a PDF with a text layer is read locally; rung 2 is the only OCR). A response
   that is not a page — an error status, JSON, an image — never escalates and
   never becomes a document. Rung 1 is pinned to every validated address and
   ignores proxy environment variables; rung 3 is a second renderer (it clicks
@@ -291,8 +292,8 @@ opposite latency, quality and cost profiles:
   `.ipynb` parsed as JSON with stored outputs stripped; code files read as text
   and never executed, interpreted or written to a path.
 - **`POST /v1/attachments` issues a presigned upload** (§26.2, §4.3) — the bytes
-  never cross the API process, the object is content-addressed by its SHA-256 so
-  two students uploading the same file share one object (§32.22), and the
+  never cross the API process, a file is kept under its SHA-256 once the ingestion
+  has verified it, so two students uploading it share one object (§32.22), and the
   attachment-processing weight is reserved where the student is present so a
   refusal can name its binding window.
 - **The born-digital versus scanned branch, before any OCR second is spent**

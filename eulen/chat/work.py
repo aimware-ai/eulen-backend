@@ -57,7 +57,9 @@ enforces rather than with an instruction the model may follow:
 
 **A thread's record is made of the thread's words and nothing else.** Never memory, never the
 profile: a record travels into a shared thread's answers and into a Deep Research report written
-into the thread, and must hold nothing private to one participant (§16.5.1).
+into the thread, and must hold nothing private to one participant (§16.5.1). **And of the words
+it still shows**: what came from a message since deleted (§7.4) is left out wherever a record is
+read (`_standing`).
 
 **Records are versions, not one row.** A record is written as a new row covering the thread up to
 a message (`work_records.through_message_id`), and a turn reads the newest whose message is on its
@@ -69,7 +71,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Final
@@ -792,10 +794,49 @@ def parse(stored: object) -> Record | None:
         return None
 
 
+def _standing(record: Record, shown: Collection[uuid.UUID]) -> Record | None:
+    """What of `record` rests on messages the thread still shows (§7.4), or `None` where the one
+    that stated the objective is gone.
+
+    A requirement, a decision or a rejected approach goes with the message it came from, and what
+    was met or done on words since deleted is open again. The open questions and the next step
+    name no message, so they go too once anything else has."""
+    if record.objective is not None and record.objective.message_id not in shown:
+        return None
+
+    def proven(item: Criterion | Milestone) -> bool:
+        return item.evidence is None or item.evidence.message_id in shown
+
+    standing = record.model_copy(
+        update={
+            "criteria": [
+                criterion
+                if proven(criterion)
+                else criterion.model_copy(update={"status": CriterionStatus.OPEN, "evidence": None})
+                for criterion in record.criteria
+                if criterion.message_id is None or criterion.message_id in shown
+            ],
+            "milestones": [
+                stage
+                if proven(stage)
+                else stage.model_copy(update={"status": MilestoneStatus.PENDING, "evidence": None})
+                for stage in record.milestones
+            ],
+            "decisions": [note for note in record.decisions if note.message_id in shown],
+            "set_aside": [note for note in record.set_aside if note.message_id in shown],
+        }
+    )
+    if standing != record:
+        standing.open_questions, standing.next_step = [], None
+    return standing
+
+
 async def latest_on(
     session: AsyncSession, thread_id: uuid.UUID, lineage: Sequence[uuid.UUID]
 ) -> StoredRecord | None:
-    """The newest record of `thread_id` that covers the thread through a message on `lineage`."""
+    """The newest record of `thread_id` that covers the thread through a message on `lineage` —
+    every message still shown, root first — less what came from one since deleted
+    (`_standing`)."""
     if not lineage:
         return None
     found = await session.execute(
@@ -811,7 +852,8 @@ async def latest_on(
     row = found.first()
     if row is None:
         return None
-    record = parse(row[0])
+    stored = parse(row[0])
+    record = _standing(stored, set(lineage)) if stored is not None else None
     return None if record is None else StoredRecord(record=record, through_message_id=row[1])
 
 
@@ -828,7 +870,6 @@ async def claim(
             thread_id=thread_id,
             through_message_id=through.id,
             through_sequence=through.sequence,
-            record=None,
         )
         .on_conflict_do_nothing(constraint="uq_work_records_thread_id_through_message_id")
         .returning(WorkRecordRow.id)

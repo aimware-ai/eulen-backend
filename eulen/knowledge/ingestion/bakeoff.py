@@ -35,9 +35,8 @@ decision somebody has to take on trust.
 **Group D spend is recorded twice, in two places that check each other** (§32.72). Every
 `EngineReport` carries `ACTIVITY`, the page count, the wall-clock and the engine's own reported
 cost — the run's account of itself — and `tools/ocr_bakeoff.py` files the same spend on §25.2's
-stream, where it is summable against every other activity. Both shapes: a hosted engine that
-bills per page is a `vendor_call`, one that bills per token is a `model_call`, and a local
-engine spends CPU on hardware already paid for and is neither.
+stream, where it is summable against every other activity. A hosted engine bills per page and is
+a `vendor_call`; a local engine spends CPU on hardware already paid for and files nothing.
 
 **Nothing here selects an engine.** The harness measures; `INGESTION_OCR_ENGINE` and
 `INGESTION_OCR_HANDWRITING_ACCEPTED` are what a person sets from the result, which is what
@@ -80,10 +79,9 @@ A dimension on §25.2's cost stream rather than a `purpose`, because a bake-off 
 `generations` row and §9.4's closed enum admits no member that could never appear in the
 column.
 
-`tools/ocr_bakeoff.py` files this run's spend against it on §25.2's stream — per **page** for
-the hosted engine that bills that way, per token for the one on `INFERENCE_BASE_URL`. It is
-the kernel's own member, not a copy of its wire value, so the run report and the stream cannot
-name the run differently.
+`tools/ocr_bakeoff.py` files this run's spend against it on §25.2's stream, per **page** a
+hosted engine read. It is the kernel's own member, not a copy of its wire value, so the run
+report and the stream cannot name the run differently.
 """
 
 
@@ -251,6 +249,9 @@ class CaseSet:
         Over the case identifiers, languages, modalities, captures and truths — not over the
         files — because what makes two runs comparable is that they asked the same questions,
         and a re-scan of the same page at a different resolution is the same question.
+
+        A table's cells are not in it, and the published runs are tied to the digest without
+        them: a set whose cells alone were corrected starts a checkpoint of its own.
         """
         digest = hashlib.sha256()
         for case in sorted(self.cases, key=lambda entry: entry.identifier):
@@ -525,18 +526,18 @@ def _crop(image: Any, bbox: tuple[float, float, float, float], pad: int = 2) -> 
 
 def localisation(
     blocks: Sequence[GroundedBlock],
-    source: Path,
+    seen: PageImage,
     reference: OcrEngine,
     *,
     language: str | None = None,
-    limit: int = 12,
+    limit: int = DEFAULT_GROUNDING_LIMIT,
 ) -> tuple[float, float]:
     """Read what is actually inside each rectangle and compare it with the claim.
 
     **This is what the grounding question reduces to.** A rectangle is right when the text
     attached to it is the text drawn there, and without hand-annotated boxes the only way to
-    establish that is to look: crop the region and recognise it with an engine that is not
-    the one under test.
+    establish that is to look: crop the region out of the page the engine was shown and
+    recognise it with an engine that is not the one under test.
 
     The verifier is a confound, and is deliberately the same independent engine for every
     candidate — so comparison between candidates holds even though the absolute figure
@@ -558,7 +559,7 @@ def localisation(
         return max(0.0, x1 - x0) * max(0.0, y1 - y0)
 
     boxed.sort(key=area, reverse=True)
-    page = Image.open(source).convert("RGB")
+    page = Image.open(io.BytesIO(seen.content)).convert("RGB")
 
     agreements: list[float] = []
     for block in boxed[:limit]:
@@ -601,13 +602,12 @@ def localisation(
 def score_grounding(
     blocks: Sequence[GroundedBlock],
     case: Case,
+    seen: PageImage,
     reference: OcrEngine,
     *,
-    width: float,
-    height: float,
-    limit: int = 12,
+    limit: int = DEFAULT_GROUNDING_LIMIT,
 ) -> GroundingScore:
-    """Every grounding measure for one page.
+    """Every grounding measure for one page, over the image of it the engine was shown.
 
     An engine that returned text and no rectangles scores zero here rather than being
     excluded, for the same reason `CaseScore.failed` scores zero: a measure that quietly
@@ -622,13 +622,11 @@ def score_grounding(
     boxed = sum(1 for block in blocks if block.bbox is not None)
     if not blocks or not boxed:
         return GroundingScore(len(blocks), 0, 0.0, 0.0, 0.0, 0.0)
-    mean, cleared = localisation(
-        blocks, case.source, reference, language=case.language, limit=limit
-    )
+    mean, cleared = localisation(blocks, seen, reference, language=case.language, limit=limit)
     return GroundingScore(
         blocks=len(blocks),
         boxed=boxed,
-        valid=round(box_validity(blocks, width, height), 4),
+        valid=round(box_validity(blocks, seen.width, seen.height), 4),
         localisation=round(mean, 4),
         well_grounded=round(cleared, 4),
         coverage=round(coverage(blocks, ground_truth(case)), 4),
@@ -670,10 +668,14 @@ class EngineReport:
     activity: Activity = ACTIVITY
     scores: tuple[CaseScore, ...] = field(default_factory=tuple)
     pages: int = 0
-    seconds: float = 0.0
-    """Wall-clock across the whole run.
+    pages_read: int = 0
+    """The pages this run itself put to the engine: `pages` without those a resumed run kept,
+    whose reading the run that did it has already filed."""
 
-    The unit a *local* engine's cost is reconstructed from: four of the five run on hardware
+    seconds: float = 0.0
+    """What reading every case took, the cases a resumed run kept included.
+
+    The unit a *local* engine's cost is reconstructed from: three of the five run on hardware
     the ingestion image already pays for, so seconds are what they spend and the ledger
     would be wrong to carry them as money."""
 
@@ -690,11 +692,6 @@ class EngineReport:
     account, checkable against `tools.ledger --report register`, which is where the same
     spend is summable against every other activity's (§25.2, §32.72).
     """
-
-    input_tokens: int = 0
-    output_tokens: int = 0
-    """What a hosted engine consumed. Recorded beside the cost rather than instead of it, so
-    a later rate change can be applied to the same run without re-scoring it."""
 
     @property
     def failures(self) -> int:
@@ -1050,6 +1047,7 @@ def score_case(
             extra={"bakeoff_case": case.identifier, "bakeoff_engine": engine.name},
         )
         produced, failed = "", True
+    seconds = time.monotonic() - started
 
     # A failed case has no rectangles to verify, and scoring it as zero grounding would count
     # one failure twice — once on every accuracy measure and again here.
@@ -1058,9 +1056,8 @@ def score_case(
         grounding = score_grounding(
             _grounded_blocks(document, float(page.width), float(page.height)),
             case,
+            page,
             reference,
-            width=float(page.width),
-            height=float(page.height),
             limit=grounding_limit,
         )
 
@@ -1078,7 +1075,7 @@ def score_case(
             if case.modality is Modality.TABLE
             else 0.0
         ),
-        seconds=time.monotonic() - started,
+        seconds=seconds,
         failed=failed,
         grounding=grounding,
     )
@@ -1092,7 +1089,7 @@ class Checkpoint:
     cost. A resumed run keeps every case scored successfully against the same set by the same
     engine, and scores only the failed and missing ones; a case that failed is scored again,
     because a failure is what the resume exists to fix. Written before the next case starts, so
-    an interruption loses at most the case in flight.
+    an interruption loses at most the case in flight, and a line cut off half-way is that case.
     """
 
     def __init__(self, path: Path, *, fingerprint: str) -> None:
@@ -1101,9 +1098,10 @@ class Checkpoint:
         self._kept: dict[tuple[str, str], tuple[CaseScore, float]] = {}
         if path.exists():
             for line in path.read_text(encoding="utf-8").splitlines():
-                if not line.strip():
+                try:
+                    entry = json.loads(line)
+                except ValueError:
                     continue
-                entry = json.loads(line)
                 if entry["fingerprint"] != fingerprint or entry["score"]["failed"]:
                     continue
                 score = _case_score(entry["score"])
@@ -1116,8 +1114,10 @@ class Checkpoint:
     def record(self, engine: str, score: CaseScore, cost_usd: float) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         with self._path.open("a", encoding="utf-8") as handle:
+            # The line break comes first, so that a line cut off before this one stays its own.
             handle.write(
-                json.dumps(
+                "\n"
+                + json.dumps(
                     {
                         "engine": engine,
                         "fingerprint": self._fingerprint,
@@ -1126,7 +1126,6 @@ class Checkpoint:
                     },
                     ensure_ascii=False,
                 )
-                + "\n"
             )
 
 
@@ -1166,8 +1165,8 @@ def score_engine(
     keeps no such attributes reports zero, which is the honest figure for one that runs
     locally.
     """
-    started = time.monotonic()
     scores: list[CaseScore] = []
+    pages_read = 0
     kept_cost = 0.0
     for case in case_set.cases:
         kept = checkpoint.kept(engine.name, case.identifier) if checkpoint is not None else None
@@ -1178,16 +1177,16 @@ def score_engine(
         before = float(getattr(engine, "cost_usd", 0.0))
         score = score_case(engine, case, reference=reference, grounding_limit=grounding_limit)
         scores.append(score)
+        pages_read += 1
         if checkpoint is not None:
             checkpoint.record(engine.name, score, float(getattr(engine, "cost_usd", 0.0)) - before)
     return EngineReport(
         engine=engine.name,
         scores=tuple(scores),
         pages=len(scores),
-        seconds=time.monotonic() - started,
+        pages_read=pages_read,
+        seconds=sum(score.seconds for score in scores),
         cost_usd=kept_cost + float(getattr(engine, "cost_usd", 0.0)),
-        input_tokens=int(getattr(engine, "input_tokens", 0)),
-        output_tokens=int(getattr(engine, "output_tokens", 0)),
     )
 
 

@@ -40,6 +40,13 @@ reservation row and the hold's movement first and lands the hold immediately aft
 own call rather than from an after-commit callback, because it has to read the answer. A
 crash in between leaves both rows `pending` and the sweeper lands the hold exactly as the
 caller would have (`MovementKind`).
+
+**An action can close before the credits asked for it land**: its caller gave up, or its
+work ended first. Nothing will settle them then, and the row cannot say whether an earlier
+attempt already took them. So the landing asks for them as it always does, which takes them
+once, and owes them back under a name of their own (`return:{op_id}`) in the transaction that
+ends the movement. Only one landing finds the row `pending` under its lock, so the return is
+owed once too.
 """
 
 from __future__ import annotations
@@ -50,7 +57,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import literal, select, tuple_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -68,6 +75,7 @@ from eulen.accounts.buckets import (
 from eulen.accounts.entitlements import capacities_for, effective_tier
 from eulen.accounts.metering import (
     BalanceMovement,
+    LedgerStatus,
     MovementKind,
     MovementState,
     Pool,
@@ -78,12 +86,8 @@ from eulen.data.engine import Database, queue_after_commit
 logger = logging.getLogger(__name__)
 
 SWEEP_BATCH: int = 200
-"""How many stranded movements one sweep picks up.
-
-A bound rather than "everything pending", so a long outage cannot turn one sweep into an
-unbounded transaction against a table that has been accumulating for as long as the outage
-lasted. Anything past the batch is simply the next sweep's problem, five minutes later
-(`eulen.accounts.jobs`)."""
+"""How many stranded movements the sweep reads at a time, so that a long outage's backlog is
+never held in memory at once."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -227,7 +231,7 @@ class Movements:
         for the life of its action — its reservation has already been voided and its caller
         told. The one thing this exists for is a stepped action whose step runs again.
         """
-        async with self._database.session() as session:
+        async with self._database.apart() as session:
             movement = await _locked_movement(session, op_id)
             if movement is None:
                 raise LookupError(f"No movement is recorded as {op_id}.")
@@ -253,7 +257,8 @@ class Movements:
         movement's own name, whose answer is written onto the action's `credit_ledger` row
         in the same transaction as the debit — `ledger.admit` when the bucket allowed it,
         `ledger.void_reservation` when it did not — and the movement ends `applied` or
-        `refused` to match, which is how a caller still waiting learns which happened.
+        `refused` to match, which is how a caller still waiting learns which happened. Where
+        the action has closed in the meantime, what was debited is owed back instead.
 
         Idempotent under a crash at either of the two writes. If the row is already
         terminal, there is nothing to do and `spend` is `None`: the answer was recorded by
@@ -263,7 +268,7 @@ class Movements:
         A *refusal* leaves no marker, because it took nothing to replay: only an allowed
         decision is one a second attempt must not take twice.
         """
-        async with self._database.session() as session:
+        async with self._database.apart() as session:
             movement = await _locked_movement(session, op_id)
             if movement is None:
                 raise LookupError(f"No movement is recorded as {op_id}.")
@@ -388,16 +393,29 @@ class Movements:
             overage=spend.overage_remaining,
             capacities=capacities,
         )
-        if movement.kind is MovementKind.HOLD:
-            if refused:
-                # Asked for and refused: the action holds nothing, and its row says so.
-                # Deleting it would leave the refusal unrecorded and its id reusable.
-                await ledger.void_reservation(session, movement.reservation_id)
-            else:
-                await ledger.admit(
-                    session, movement.reservation_id, from_overage=spend.from_overage
+        holding = movement.kind is MovementKind.HOLD
+        awaited = LedgerStatus.PENDING if holding else LedgerStatus.RESERVED
+        # Locked until this commits, so the action cannot close under the answer it is given.
+        entry = await ledger.entry_for(session, movement.reservation_id, lock=True)
+        if entry is None or entry.status is not awaited:
+            if not refused:
+                # As of the instant they were taken, so the pair leaves the window as it was.
+                await self.queue(
+                    session,
+                    op_id=f"return:{movement.op_id}",
+                    user_id=movement.user_id,
+                    pool=pool,
+                    amount=-movement.amount,
+                    from_overage=spend.from_overage,
+                    at=movement.effective_at,
+                    capacities=capacities,
                 )
-                movement.from_overage = spend.from_overage
+        elif holding and refused:
+            # Asked for and refused: the action holds nothing, and its row says so.
+            # Deleting it would leave the refusal unrecorded and its id reusable.
+            await ledger.void_reservation(session, movement.reservation_id)
+        elif holding:
+            await ledger.admit(session, movement.reservation_id, from_overage=spend.from_overage)
         elif not refused:
             # The hold never covers credits that were not taken — the direction that would
             # refund a stepped action more than it was charged.
@@ -405,6 +423,7 @@ class Movements:
 
         movement.state = MovementState.REFUSED if refused else MovementState.APPLIED
         if not refused:
+            movement.from_overage = spend.from_overage
             movement.applied_at = datetime.now(UTC)
         await session.flush()
         return Landing(state=movement.state, applied=True, spend=spend)
@@ -414,42 +433,50 @@ class Movements:
 
         The backstop for every path that could not run its own callback: a process killed
         between a commit and its after-commit work, a failed apply, a row written by a
-        release that did not yet know how to apply it. Bounded per run by `SWEEP_BATCH`,
-        so a deep backlog is drained over successive sweeps rather than in one transaction
-        that holds its locks for as long as the backlog is deep.
+        release that did not yet know how to apply it. Each lands in a transaction of its
+        own, and the sweep reads on to the end, so a movement that cannot land is passed over
+        rather than keeping those behind it waiting.
 
         `now` is the sweep's own clock and is deliberately not the instant any effect is
         as-of: each movement carries its own `effective_at`, and a movement applied late
         must not look like it landed late (§18.4).
         """
-        async with self._database.session() as session:
-            found = await session.execute(
-                select(BalanceMovement.op_id)
-                .where(BalanceMovement.state == MovementState.PENDING)
-                .order_by(BalanceMovement.created_at, BalanceMovement.op_id)
-                .limit(SWEEP_BATCH)
-            )
-            pending = list(found.scalars().all())
-        if not pending:
-            return 0
-
-        applied = 0
-        for op_id in pending:
-            try:
-                if await self.apply(op_id):
-                    applied += 1
-            except Exception:
-                # Left `pending` on purpose. The row is durable, the next sweep retries it,
-                # and swallowing the error to keep the loop moving would turn a stuck
-                # effect into a silent one.
-                logger.exception(
-                    "A movement could not be applied; it stays pending",
-                    extra={"op_id": op_id},
-                )
-        logger.info(
-            "Movement sweep finished",
-            extra={"pending": len(pending), "applied": applied, "at": now.isoformat()},
+        owed = (
+            select(BalanceMovement.created_at, BalanceMovement.op_id)
+            .where(BalanceMovement.state == MovementState.PENDING)
+            .order_by(BalanceMovement.created_at, BalanceMovement.op_id)
+            .limit(SWEEP_BATCH)
         )
+        pending = applied = 0
+        page = owed
+        while True:
+            async with self._database.session() as session:
+                rows = list((await session.execute(page)).tuples())
+            for _, op_id in rows:
+                try:
+                    if await self.apply(op_id):
+                        applied += 1
+                except Exception:
+                    # Left `pending` on purpose. The row is durable, the next sweep retries it,
+                    # and swallowing the error to keep the loop moving would turn a stuck
+                    # effect into a silent one.
+                    logger.exception(
+                        "A movement could not be applied; it stays pending",
+                        extra={"op_id": op_id},
+                    )
+            pending += len(rows)
+            if len(rows) < SWEEP_BATCH:
+                break
+            created_at, op_id = rows[-1]
+            page = owed.where(
+                tuple_(BalanceMovement.created_at, BalanceMovement.op_id)
+                > tuple_(literal(created_at), literal(op_id))
+            )
+        if pending:
+            logger.info(
+                "Movement sweep finished",
+                extra={"pending": pending, "applied": applied, "at": now.isoformat()},
+            )
         return applied
 
 

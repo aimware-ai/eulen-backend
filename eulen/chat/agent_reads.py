@@ -14,7 +14,7 @@ Research run's status and stop reason — and it deliberately imports nothing fr
 where the application is assembled: `eulen/main.py`'s lifespan for the API process and
 `eulen/worker.py`'s `on_startup` for the worker, which are the two roles that serve these
 reads. `eulen/scheduler.py` displays nothing and registers nothing. The shape is the one
-`analytics.streams`, `accounts.service`'s departure hook and `data`'s dependency registry
+`accounts.events.streams`, `accounts.service`'s departure hook and `data`'s dependency registry
 already use.
 
 **Every method takes the caller's session.** These are queries, not a second data layer:

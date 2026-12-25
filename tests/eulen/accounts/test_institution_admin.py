@@ -231,6 +231,61 @@ async def test_a_redeemed_seat_names_who_holds_it(
     assert held[0]["redeemed_at"] is not None
 
 
+async def test_the_seats_are_listed_in_one_order(
+    api: httpx2.AsyncClient, database: Database, admin: uuid.UUID
+) -> None:
+    """Seats minted together share the instant they were made at, so their ids settle the order:
+    two reads of the page never shuffle it."""
+    async with database.session() as session:
+        await provision(
+            session,
+            **contract(),
+            name="University of Jordan",
+            tier=Tier.PLUS,
+            seats=8,
+            admin_user_id=admin,
+        )
+
+    seats = (await api.get(SEATS, headers=bearer(ADMIN_TOKEN))).json()["seats"]
+
+    listed = [seat["seat_id"] for seat in seats]
+    assert len(listed) == 8
+    assert listed == sorted(listed)
+
+
+async def test_a_holder_who_deletes_their_account_is_shown_no_longer(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    database: Database,
+    institution: ProvisionedSeats,
+) -> None:
+    """§4.6: a deleted account is hidden at once, from its institution as from everyone. The
+    seat is still in use; who held it and what they did are gone from the list, the usage view,
+    its totals and the file."""
+    leaving = await _student(api, identity, token="s1", email="leaving@ju.edu.jo")
+    staying = await _student(api, identity, token="s2", email="staying@ju.edu.jo")
+    left = await _claim(database, institution.keys[0], leaving)
+    await _claim(database, institution.keys[1], staying)
+    await _spend(database, leaving, status=LedgerStatus.SETTLED, estimated="2", settled="2")
+    await _spend(database, staying, status=LedgerStatus.SETTLED, estimated="1", settled="1")
+
+    assert (await api.delete("/v1/me", headers=bearer("s1"))).status_code == 204
+    seats = await api.get(SEATS, headers=bearer(ADMIN_TOKEN))
+    usage = await api.get(USAGE, headers=bearer(ADMIN_TOKEN))
+    export = await api.get(EXPORT, headers=bearer(ADMIN_TOKEN))
+
+    for answer in (seats, usage, export):
+        assert "staying@ju.edu.jo" in answer.text
+        assert "leaving@ju.edu.jo" not in answer.text
+    assert seats.json()["seats_redeemed"] == 2
+    (held,) = [seat for seat in seats.json()["seats"] if seat["seat_id"] == str(left.id)]
+    assert (held["status"], held["holder_email"]) == ("redeemed", None)
+    assert [seat["user_id"] for seat in usage.json()["seats"]] == [str(staying)]
+    assert usage.json()["total_actions"] == 1
+    assert Decimal(usage.json()["total_credits_spent"]) == Decimal(1)
+    assert len(_rows(export.content)) == 2
+
+
 async def test_the_seat_list_never_carries_a_display_name(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,

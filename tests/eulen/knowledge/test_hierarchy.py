@@ -21,6 +21,7 @@ import pytest
 from eulen.knowledge import retrieval
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
 from eulen.knowledge.passages import Passage
+from eulen.knowledge.scope import Scope, ScopeKind
 from eulen.knowledge.sources import (
     ALWAYS_CONSULTED,
     DEFAULT_HIERARCHY,
@@ -62,6 +63,8 @@ class Stub:
     for the cross-rung deduplication tests, which need two different `Stub`s to agree on
     what "the same document" means — every other test is indifferent to the actual value
     and leaves this empty."""
+    stepped_aside: NotCheckedReason | None = None
+    """Why the rung declined from inside its own `search`; `state` is then `NOT_CHECKED`."""
     consulted: list[SourceRequest] = field(default_factory=list)
 
     def available(self) -> bool:
@@ -85,7 +88,13 @@ class Stub:
             if self.state is CapabilityState.OK
             else ()
         )
-        return SourceOutcome(source=self.kind, rung=0, state=self.state, passages=passages)
+        return SourceOutcome(
+            source=self.kind,
+            rung=0,
+            state=self.state,
+            passages=passages,
+            not_checked_reason=self.stepped_aside,
+        )
 
 
 def request(**overrides: Any) -> SourceRequest:
@@ -105,12 +114,12 @@ def budget(rungs: int = 5, seconds: float = 5.0) -> DescentBudget:
 
 
 async def walk(registry: SourceRegistry, **kwargs: Any) -> retrieval.Grounding:
+    """One descent. Whatever the descent itself does not take is a field of the request."""
+    bounds = kwargs.pop("budget", budget())
+    eligible = kwargs.pop("eligible", None)
+    top_k = kwargs.pop("top_k", 8)
     return await retrieval.descend(
-        registry,
-        request=request(),
-        budget=kwargs.pop("budget", budget()),
-        eligible=kwargs.pop("eligible", None),
-        top_k=kwargs.pop("top_k", 8),
+        registry, request=request(**kwargs), budget=bounds, eligible=eligible, top_k=top_k
     )
 
 
@@ -289,6 +298,26 @@ async def test_the_rung_ceiling_bounds_the_descent(caplog: pytest.LogCaptureFixt
     assert reasons.count(NotCheckedReason.RUNG_CEILING_REACHED) == 3
 
 
+async def test_a_rung_that_steps_aside_does_not_use_up_the_ceiling() -> None:
+    """In a shared thread the student's own rung is not read. It was not asked, so the rung
+    beneath it still gets its turn."""
+    academic = Stub(SourceKind.ACADEMIC)
+    registry = SourceRegistry()
+    registry.register(Stub(SourceKind.BOOK_LIBRARY, state=CapabilityState.EMPTY))
+    registry.register(
+        Stub(
+            SourceKind.PERSONAL_MATERIAL,
+            state=CapabilityState.NOT_CHECKED,
+            stepped_aside=NotCheckedReason.SHARED_THREAD,
+        )
+    )
+    registry.register(academic)
+
+    await walk(registry, budget=budget(rungs=2))
+
+    assert len(academic.consulted) == 1
+
+
 async def test_an_exhausted_deadline_skips_the_remaining_rungs_for_budget() -> None:
     """The other bound. A rung skipped for time is recorded as such rather than as an
     `error`, so §25.3 reads a capacity problem as a capacity problem."""
@@ -373,6 +402,55 @@ async def test_the_router_cannot_narrow_away_the_internal_rungs() -> None:
         NotCheckedReason.ROUTER_DID_NOT_SELECT
     )
     assert web.consulted == []
+
+
+@pytest.mark.parametrize("kind", [ScopeKind.LIBRARY_ITEM, ScopeKind.ATTACHMENT])
+async def test_a_file_the_student_named_is_the_only_thing_searched(kind: ScopeKind) -> None:
+    """§10.6: the turn answers from that file. One that has little on the question is not topped
+    up from papers and the web, whatever the classification named."""
+    registry = SourceRegistry()
+    for each, _ in DEFAULT_HIERARCHY:
+        registry.register(Stub(each, state=CapabilityState.EMPTY))
+
+    grounding = await walk(
+        registry,
+        eligible=[SourceKind.ACADEMIC, SourceKind.WEB_SEARCH],
+        scope=Scope(kind=kind, ids=(uuid.uuid4(),)),
+    )
+
+    reasons = {
+        outcome.source: outcome.not_checked_reason for outcome in grounding.consultation.outcomes
+    }
+    assert reasons == {
+        SourceKind.BOOK_LIBRARY: None,
+        SourceKind.PERSONAL_MATERIAL: None,
+        SourceKind.ACADEMIC: NotCheckedReason.SCOPE_EXCLUDED,
+        SourceKind.PAPER_PASSAGES: NotCheckedReason.SCOPE_EXCLUDED,
+        SourceKind.WEB_SEARCH: NotCheckedReason.SCOPE_EXCLUDED,
+    }
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        Scope(kind=ScopeKind.COURSE, ids=(uuid.uuid4(),)),
+        Scope(kind=ScopeKind.COURSE_CONTEXT),
+        Scope(kind=ScopeKind.DOCUMENT, ids=(uuid.uuid4(),)),
+    ],
+    ids=["course", "course_context", "document"],
+)
+async def test_what_a_conversation_is_about_leaves_every_source_in_reach(scope: Scope) -> None:
+    """A course, or what the student studies, says which material is preferred, and a Writer
+    document is the student's own writing. None names a file to answer from, so papers and the
+    web still answer what the material does not."""
+    academic = Stub(SourceKind.ACADEMIC)
+    registry = SourceRegistry()
+    registry.register(Stub(SourceKind.BOOK_LIBRARY, state=CapabilityState.EMPTY))
+    registry.register(academic)
+
+    await walk(registry, scope=scope)
+
+    assert len(academic.consulted) == 1
 
 
 def test_the_internal_rungs_are_exactly_the_two_with_no_vendor_behind_them() -> None:

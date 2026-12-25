@@ -216,25 +216,29 @@ async def save(
     tokens: Tokens,
     external_account_id: str | None = None,
     expires_at: datetime | None = None,
-) -> ReferenceManagerConnection:
+) -> Tokens | None:
     """Create or renew a connection: sealed tokens, `connected`, and a clean slate.
 
     Renewing resets the status and clears the last sync's outcome, because a student who just
-    connected again has fixed whatever it was reporting.
+    connected again has fixed whatever it was reporting. The tokens it replaced are returned, for
+    the grant they carry to be revoked as `remove`'s are; `None` for a first connection.
     """
     connection = await find(session, user_id, vendor, for_update=True)
+    replaced: Tokens | None = None
     if connection is None:
         connection = ReferenceManagerConnection(
             id=uuid.uuid4(), user_id=user_id, vendor=vendor, access_token=""
         )
         session.add(connection)
+    else:
+        replaced = _to_revoke(box, connection)
     _store(box, connection, tokens)
     connection.external_account_id = external_account_id
     connection.token_expires_at = expires_at
     connection.status = ConnectionStatus.CONNECTED.value
     connection.last_sync_outcome = None
     await session.flush()
-    return connection
+    return replaced
 
 
 async def load(
@@ -317,9 +321,11 @@ async def record_sync(
     now: datetime,
     imported: int | None = None,
     skipped: int | None = None,
+    grant: str | None = None,
 ) -> None:
     """Leave the sync's outcome where the student can read it. A no-op for a connection that
-    has since been removed.
+    has since been removed, or renewed since `grant`, the stored access token the sync ran on:
+    what the vendor said of the old grant is not true of the new one.
 
     The counts are those of a sync that wrote something: one that finished or is part-way
     through (`ok`, `truncated`), and one paused by the vendor after writing what it had read
@@ -327,7 +333,7 @@ async def record_sync(
     than the last sync's numbers.
     """
     connection = await find(session, user_id, vendor)
-    if connection is None:
+    if connection is None or (grant is not None and connection.access_token != grant):
         return
     connection.last_sync_at = now
     connection.last_sync_outcome = outcome.value
@@ -349,23 +355,28 @@ async def remove(
     vendor: ReferenceManagerVendor,
 ) -> Tokens | None:
     """Delete the connection, and return its open tokens so the grant can be revoked at the
-    vendor. `None` if there was no connection. If the tokens cannot be opened the row is still
-    deleted — the student's intent comes first — and the revocation is simply not attempted.
+    vendor. `None` if there was no connection.
     """
     connection = await find(session, user_id, vendor, for_update=True)
     if connection is None:
         return None
-    try:
-        tokens: Tokens | None = open_tokens(box, connection)
-    except SecretBoxError:
-        logger.warning(
-            "A connection's tokens could not be opened; it is removed without revocation",
-            extra={"vendor": vendor.value},
-        )
-        tokens = None
+    tokens = _to_revoke(box, connection)
     await session.delete(connection)
     await session.flush()
-    return tokens if tokens is not None else Tokens(access_token="")
+    return tokens
+
+
+def _to_revoke(box: SecretBox | None, connection: ReferenceManagerConnection) -> Tokens:
+    """The tokens of a grant that is ending. Empty where they cannot be opened: the student's
+    intent comes first, and the revocation is simply not attempted."""
+    try:
+        return open_tokens(box, connection)
+    except SecretBoxError:
+        logger.warning(
+            "A connection's tokens could not be opened; it ends without revocation",
+            extra={"vendor": connection.vendor.value},
+        )
+        return Tokens(access_token="")
 
 
 async def remove_all(
@@ -418,7 +429,6 @@ async def revoke(
             access_token=tokens.access_token,
             access_token_secret=tokens.access_token_secret,
             user_id="",
-            username="",
         ),
     )
 
@@ -460,8 +470,9 @@ def departure(
     return leave
 
 
-async def rotate(session: AsyncSession, box: SecretBox) -> int:
-    """Seal every token under the current primary key; returns how many rows changed.
+async def rotate(session: AsyncSession, box: SecretBox) -> tuple[int, int]:
+    """Seal every token under the current primary key; returns how many rows changed, and how many
+    no key in the ring opens. Those are left as they are, and hold back none of the others.
 
     What lets an old key be retired: run it after a new key is put in front, and when it reports
     nothing left, the old one can be removed from the setting. Also seals any plain value left by
@@ -472,14 +483,19 @@ async def rotate(session: AsyncSession, box: SecretBox) -> int:
         .scalars()
         .all()
     )
-    changed = 0
+    changed = unreadable = 0
     for connection in rows:
-        values = (connection.access_token, connection.access_token_secret, connection.refresh_token)
-        if any(value is not None and box.needs_rotation(value) for value in values):
-            _store(box, connection, open_tokens(box, connection))
-            changed += 1
+        if not _needs_healing(box, connection):
+            continue
+        try:
+            tokens = open_tokens(box, connection)
+        except SecretBoxError:
+            unreadable += 1
+            continue
+        _store(box, connection, tokens)
+        changed += 1
     await session.flush()
-    return changed
+    return changed, unreadable
 
 
 __all__ = [

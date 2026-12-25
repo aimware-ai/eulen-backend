@@ -290,10 +290,11 @@ class DueWorkRepository:
         next instant from its own rule and schedules the next row, which is why this
         table needs no notion of a rule.
         """
-        # One statement by id, so a row `ensure_scheduled` has meanwhile taken over — under a
-        # new id — is left standing as the successor it now is.
+        # One statement by id, and only while claimed, so a row that has meanwhile become its
+        # own successor is left standing: taken over under a new id (`ensure_scheduled`), or
+        # written again under the same one (`eulen.agent.tasks.rearm`).
         await self._session.execute(
-            delete(DueWork).where(DueWork.id == work_id),
+            delete(DueWork).where(DueWork.id == work_id, DueWork.claimed_at.is_not(None)),
             execution_options={"synchronize_session": False},
         )
 
@@ -309,7 +310,8 @@ class DueWorkRepository:
         The dispatch failure path. Clearing the claim rather than waiting for the lease
         to lapse means a retry happens when the backoff says so instead of a minute
         later, and recording `error` is what stops a row that has quietly stopped
-        dispatching from looking identical to one that has nothing to do.
+        dispatching from looking identical to one that has nothing to do. A row nobody holds
+        is not this dispatcher's to move (`complete`).
         """
         values: dict[str, object] = {
             "next_run_at": next_run_at,
@@ -321,7 +323,9 @@ class DueWorkRepository:
         if error is not None:
             values["last_error"] = error
         await self._session.execute(
-            update(DueWork).where(DueWork.id == work_id).values(**values),
+            update(DueWork)
+            .where(DueWork.id == work_id, DueWork.claimed_at.is_not(None))
+            .values(**values),
             execution_options={"synchronize_session": False},
         )
 

@@ -235,9 +235,10 @@ def test_a_refusal_names_what_is_wrong_not_an_empty_list_that_is_not_empty(
 
 
 def test_course_codes_and_search_keys_are_normalised() -> None:
+    """A code is also found without its space, and a number typed on either keyboard."""
     assert catalogue.course_code("  cs   101 ") == "CS 101"
-    assert catalogue.search_key("General Physics", "فيزياء عامّة", "PHY 101") == " ".join(
-        [normalise("General Physics"), normalise("فيزياء عامّة"), normalise("PHY 101")]
+    assert catalogue.search_key("General Physics", "فيزياء عامّة ١", "PHY 101", "0301") == " ".join(
+        ["general physics", normalise("فيزياء عامة 1"), "phy 101", "0301", "phy101"]
     )
 
 
@@ -294,6 +295,42 @@ async def test_what_a_later_import_drops_is_withdrawn_or_removed_never_deleted(
     assert withdrawn is not None and withdrawn.withdrawn_at == NOW
     found = await catalogue.search(session, "law", university_id=None)
     assert withdrawn.id not in {course.id for course in found}
+
+
+async def test_a_course_given_a_code_later_is_the_same_course(session: AsyncSession) -> None:
+    """What a student filed under it before its university published the code stays there."""
+    await catalogue.apply(session, _parsed(_file()), now=NOW)
+    training = await session.scalar(select(Course).where(Course.name_en == "Field Training"))
+    assert training is not None
+    document = _file()
+    document["universities"][0]["courses"][2]["code"] = "FT 400"
+    document["universities"][0]["programmes"][0]["plan"][2]["course"] = "FT 400"
+
+    report = await catalogue.apply(session, _parsed(document), now=NOW)
+
+    assert (report.courses_created, report.courses_withdrawn) == (0, 0)
+    assert training.code == "FT 400"
+
+
+@pytest.mark.parametrize("position", [0, 4])
+async def test_two_courses_of_one_name_are_two_however_the_file_orders_them(
+    session: AsyncSession, position: int
+) -> None:
+    """One has a code and the other does not: the one without keeps its row, and what is filed
+    under it."""
+    await catalogue.apply(session, _parsed(_file()), now=NOW)
+    training = await session.scalar(select(Course).where(Course.name_en == "Field Training"))
+    assert training is not None
+    document = _file()
+    document["universities"][0]["courses"].insert(
+        position, _course("FT 400", "Field Training", "تدريب ميداني")
+    )
+
+    report = await catalogue.apply(session, _parsed(document), now=NOW)
+
+    assert (report.courses_created, report.courses_withdrawn) == (1, 0)
+    assert training.code is None
+    assert await session.scalar(select(func.count()).where(Course.code == "FT 400")) == 1
 
 
 async def test_students_who_typed_a_name_are_moved_onto_the_curated_row(
@@ -375,7 +412,12 @@ async def test_the_reads_offer_only_the_catalogue(session: AsyncSession) -> None
         ("فيزياء عامه", ["General Physics I"]),
         # The exact code first, then what holds both words: Southvale's P101 Physics One.
         ("PHY 101", ["General Physics I", "Physics One"]),
+        ("PHY ١٠١", ["General Physics I", "Physics One"]),
+        ("phy101", ["General Physics I"]),
+        ("فيزياء عامة ١", ["General Physics I"]),
         ("physics", ["General Physics I", "Physics One"]),
+        # Neither a letter nor a digit: no course is named, rather than every course.
+        ("؟", []),
     ],
 )
 async def test_a_search_matches_either_name_in_either_spelling_or_the_code(
@@ -454,11 +496,14 @@ async def _member(session: AsyncSession, role: Role | None, *, major: str | None
     [
         (Role.STUDENT, "Physics", "I am behind in general physics i", ("General Physics I",)),
         (Role.STUDENT, "Physics", "what do I need for PHY 101?", ("General Physics I",)),
+        (Role.STUDENT, "Physics", "what do I need for phy101?", ("General Physics I",)),
         (Role.STUDENT, "Physics", "وين وصلنا في فيزياء عامة ١", ("General Physics I",)),
+        (Role.STUDENT, "Physics", "عندي امتحان بفيزياء عامة ١ بكرا", ("General Physics I",)),
         # A course of another programme of the same university is not one of theirs.
         (Role.STUDENT, "Physics", "tell me about LAW 101", ()),
         (Role.STUDENT, "Physics", "what is energy?", ()),
         (Role.LECTURER, None, "write a quiz for law 101", ("Introduction to Law",)),
+        (Role.LECTURER, None, "write a quiz for LAW-101", ("Introduction to Law",)),
         (Role.LECTURER, None, "introduction to law", ()),
         (Role.RESEARCHER, "Physics", "PHY 101", ()),
         (None, None, "PHY 101", ()),

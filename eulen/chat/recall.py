@@ -180,6 +180,7 @@ _TALK_WORDS: Final = frozenset(
         thing things kind kinds sort point points part message messages sentence sentences
         paragraph word words table list answer reply response previous last earlier above
         everything anything something sure right wrong correct help called number numbers
+        need want know think still
         one two three four five first second third
         ok got now like again understand didn't different differently english arabic
         أنا أنت انت انتي نحن مرحبا أهلا اهلا شكرا
@@ -188,7 +189,7 @@ _TALK_WORDS: Final = frozenset(
         نقطة نقاط رسالة جملة جملتين فقرة كلمة جدول قائمة إجابة إجابتك جواب رد
         سابق سابقة سبق أخير أخيرة فوق كله متأكد صح غلط رقم أرقام هالرقم
         كثير أكثر أقل ساعدتني ساعدني أهلين مرة لو سمحت عشان اكتب اكتبها شكل أسلوب بأسلوب
-        اختصرها تختصرها رسمي إنجليزي عربي
+        اختصرها تختصرها رسمي إنجليزي عربي مساعدة ممكنة
         واحد واحدة اثنان اثنين ثلاثة أول أولى ثاني ثانية ثالث ثالثة
         """
     )

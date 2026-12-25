@@ -58,7 +58,7 @@ def install(monkeypatch: pytest.MonkeyPatch, handler: Handler) -> None:
 
 def plan_and_policy(provider: AcademicProvider) -> tuple[query.QueryPlan, Any]:
     return (
-        query.build("photosynthesis in plants", language="en"),
+        query.build("photosynthesis in plants"),
         plans.ProviderPlan(provider.name, "en", 1.0, ("strict",), max_calls=1),
     )
 

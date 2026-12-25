@@ -60,7 +60,7 @@ import hashlib
 import logging
 import uuid
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 
 from sqlalchemy import select
@@ -90,8 +90,8 @@ class ExternalCandidate:
     """
 
     canonical_id: str
-    """The scheme-prefixed identifier this candidate is stored under — `doi:…`,
-    `openalex:…`, `arxiv:…`, `url:…`. See `models.document_identity`."""
+    """The scheme-prefixed identifier this candidate is stored under — `doi:…`, `pmid:…`,
+    `openalex:…`, `url:…`. See `models.document_identity`."""
 
     title: str
     text: str
@@ -119,8 +119,7 @@ class ExternalCandidate:
     `Preprint` (DataCite), `False` on an explicit answer of anything else, and **`None`
     where none was consulted, which is not an answer** (`external.preprints`). Eulen never
     decides a source's review status from absence: a registrant that cannot be reached, or
-    that holds no record, has said nothing, and the source keeps whatever label the venue
-    rung gives it."""
+    that holds no record, has said nothing, and the source keeps the label it has."""
 
     disclosure: str | None = None
     """This candidate's own §22.4 disclosure, overriding whatever `materialise_all`'s
@@ -139,13 +138,15 @@ class ExternalCandidate:
     identity-ordered, one-candidate-per-SAVEPOINT write exactly as it is for every rung,
     including this one."""
 
+    @property
+    def work(self) -> str:
+        """The identity of the work this is, or is part of: what its credibility record and its
+        review status belong to.
 
-@dataclass(frozen=True, slots=True)
-class MaterialisedPassage:
-    """A candidate that now exists in the corpus, and the passage that points at it."""
-
-    passage: Passage
-    candidate: ExternalCandidate
+        `canonical_id` for every candidate but one kind. A passage read from inside a paper is
+        stored under an identity of its own, so that a second question about the paper does not
+        overwrite the first one's text, and its paper is named by its `signals`."""
+        return (self.signals.key if self.signals is not None else None) or self.canonical_id
 
 
 async def _existing_chunks(session: AsyncSession, document_id: uuid.UUID) -> list[CorpusChunk]:
@@ -161,6 +162,30 @@ async def _existing_chunks(session: AsyncSession, document_id: uuid.UUID) -> lis
         .order_by(CorpusChunk.order_index)
     )
     return list(rows.scalars())
+
+
+async def _printed_before(session: AsyncSession, document_id: uuid.UUID, body: str) -> bool:
+    """Whether a paper has already held `body`, and holds a text no shorter now.
+
+    Every index prints an abstract its own way, and which of them finds a paper changes from
+    turn to turn. A text the paper has not held may be a correction, so it is taken. One that
+    comes back is not news, and rewriting it at every meeting would retire chunks without end:
+    it is taken again only where it is the fuller one.
+    """
+    stored = await session.execute(
+        select(CorpusChunk.text, CorpusChunk.superseded_at).where(
+            CorpusChunk.document_id == document_id
+        )
+    )
+    retired: set[str] = set()
+    current = 0
+    for text, superseded_at in stored:
+        if superseded_at is None:
+            current += len(text)
+        else:
+            retired.add(text)
+    pieces = chunk_text(body)
+    return retired.issuperset(pieces) and sum(map(len, pieces)) <= current
 
 
 def _digest(body: str) -> str:
@@ -207,7 +232,8 @@ async def materialise(
     rewritten, and its stored chunks are returned — so a paper met by three students in one
     afternoon is written once and cited three times against the same rows. Only a genuinely
     changed body rewrites, which is the `changed`-versus-`same` distinction §10.10 already
-    draws for the cache, applied to the corpus the cache feeds.
+    draws for the cache, applied to the corpus the cache feeds. Another index's printing of a
+    paper's abstract is not a change (`_printed_before`).
 
     Returns an empty tuple for a candidate with nothing quotable. That is `empty` from the
     rung's side, not an error: a record whose abstract is missing is a real record with
@@ -222,10 +248,22 @@ async def materialise(
     document = await session.get(CorpusDocument, document_id)
     # Venue first, record only where the venue is silent (§22.4). `is_preprint` is decisive
     # wherever it fires; the registrant's own type is what reaches the preprints a general
-    # repository holds. `is True` is deliberate: an unconsulted registrant is `None`, and
-    # silence must not decide the label either way.
-    preprint = is_preprint(candidate.canonical_id) or candidate.registrant_preprint is True
+    # repository holds. An unconsulted registrant is `None`, and silence must not decide the
+    # label either way, so the stored one stands.
+    stated = is_preprint(candidate.work) or candidate.registrant_preprint
+    preprint = stated if stated is not None else document is not None and document.preprint
     chunks: Sequence[CorpusChunk]
+
+    if (
+        document is not None
+        and candidate.kind is DocumentKind.PAPER
+        and document.content_sha256 is not None
+        and document.content_sha256 != digest
+        and await _printed_before(session, document_id, body)
+    ):
+        # The text that is stored stands, and so does the title it came with.
+        digest = document.content_sha256
+        candidate = replace(candidate, title=document.title)
 
     if document is None or _changes(document, candidate, digest=digest, preprint=preprint):
         # Before this candidate's first write, so the turn holds no document, chunk or
@@ -433,4 +471,4 @@ async def _materialise_isolated(
         return await attempt()
 
 
-__all__ = ["ExternalCandidate", "MaterialisedPassage", "materialise", "materialise_all"]
+__all__ = ["ExternalCandidate", "materialise", "materialise_all"]

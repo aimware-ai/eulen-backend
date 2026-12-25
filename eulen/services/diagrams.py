@@ -45,7 +45,9 @@ this small.
 the format can hold them (a chart in a PDF), PNG everywhere else. DOCX cannot hold SVG
 (`python-docx` embeds raster images only), so a chart bound for DOCX is rasterised by
 `eulen/workspace/export/pdf_export.py`'s `rasterise` — through the same WeasyPrint the PDF
-draws it with, so a chart looks the same in both files, Arabic labels included.
+draws it with, so a chart looks the same in both files. WeasyPrint sets an SVG's text a letter
+at a time from the left, which breaks Arabic, so a chart with a word written from the right is
+drawn by the diagram browser in every format, as Mermaid is (`written_from_the_right`).
 
 **Every color is Eulen's** (`eulen-frontend` `docs/design/06-color.md` §5, whose values the
 constants under "colors" below copy exactly), **and a client is handed pictures, never a
@@ -121,7 +123,7 @@ from typing import TYPE_CHECKING, Annotated, Final, Literal, Protocol, get_args
 
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, ValidationError
 
 from eulen.services.xml_text import xml_safe
 
@@ -144,7 +146,7 @@ MERMAID_DIRECTIVES: Final[tuple[str, ...]] = (
 these is not one of the diagrams this phase supports, whatever else it might parse as."""
 
 _DISALLOWED_PATTERN: Final = re.compile(
-    r"(?im)^[ \t]*(?:click|href|links?)\b"  # Mermaid's interactive-statement keywords, line-start
+    r"(?im)^[ \t]*(?:click|href|links?)[ \t]+(?![ox][-=.]{2})[\w`]"  # an interactive statement
     r"|</?script"  # markup, in either direction
     r"|javascript:"  # a script URL
 )
@@ -153,15 +155,19 @@ _DISALLOWED_PATTERN: Final = re.compile(
 **Every interactivity keyword is refused, in every family's spelling.** Mermaid attaches a URL
 or a callback to a node through a statement whose first word is `click` (flowchart), `href`
 (flowchart's URL form), or `link`/`links` (class and sequence diagrams — `link Animal
-"https://…"` is the class-diagram statement, `links` the sequence-diagram one). Each is anchored
-to the start of a line, because that is where the keyword has to be to be a statement, and
-because a node the model labelled `Click to expand` is ordinary text and validates. Measured
+"https://…"` is the class-diagram statement, `links` the sequence-diagram one). Measured
 2026-10-23: the pattern this replaces named only `click`, so `link`/`links`/`href` statements
 passed validation while this module's docstring promised interactivity was refused. Under
 `securityLevel: 'strict'` Mermaid's `sanitizeUrl` neutralises `javascript:`, `data:` and
 `vbscript:` but returns an `http(s)` link intact, so what got through was a clickable external
-link inside a diagram. `linkStyle` — a styling statement, and no URL — is not matched, because
-the word boundary after `link` falls inside it.
+link inside a diagram.
+
+**A keyword is a statement where a name follows it**: the node, class or actor it attaches to.
+One *called* `Link` is content, because an arrow follows it (`Link --> Network`,
+`LINK ||--o{ PACKET : carries`; `o--` and `x--` are arrows that open with a letter, where `o-1` is
+a name), and so is `linkStyle`, a styling statement with no URL. Looked for at the start of a
+line alone. A flowchart's statement may follow a `;` too, but so may the words `click here` in a
+label, and what is drawn is a picture, with nothing in it to click.
 
 **A `%%{ ... }%%` directive or front matter is not refused** (founder decision, 2026-11-23). Each
 can reconfigure the renderer, its theme above all, so `drawable` leaves both out of the text
@@ -362,12 +368,27 @@ def _kind(text: str) -> str:
     return opening.split(maxsplit=1)[0] if opening else ""
 
 
+MAX_PROBLEM_CHARACTERS: Final = 300
+"""The most `problem_in` says: what it names can be the client's own word, as long as it likes."""
+
+
+def problem_in(error: ValidationError) -> str:
+    """Where the first problem `error` holds is, and what was expected there.
+
+    Never `str(error)`, which lists every problem with the value at fault and a link to the
+    validating library: 635 kilobytes for one document a client had built wrongly (2026-12-25).
+    """
+    first = error.errors(include_url=False, include_context=False, include_input=False)[0]
+    where = ".".join(str(part) for part in first["loc"])
+    return (f"{where}: {first['msg']}" if where else first["msg"])[:MAX_PROBLEM_CHARACTERS]
+
+
 def validate_chart(spec: dict[str, object]) -> ChartSpec:
     """§16.4.1's chart validation, against the constrained schema above."""
     try:
         return ChartSpec.model_validate(spec)
-    except Exception as error:
-        raise DiagramValidationError(DiagramInvalidReason.MALFORMED, str(error)) from error
+    except ValidationError as error:
+        raise DiagramValidationError(DiagramInvalidReason.MALFORMED, problem_in(error)) from error
 
 
 def validate(
@@ -382,9 +403,9 @@ def validate(
     stripped = _bounded(spec, max_characters=max_characters)
     try:
         parsed = json.loads(stripped)
-    except ValueError as error:
+    except (ValueError, RecursionError) as error:
         raise DiagramValidationError(
-            DiagramInvalidReason.MALFORMED, f"chart specification is not valid JSON: {error}"
+            DiagramInvalidReason.MALFORMED, "chart specification is not valid JSON"
         ) from error
     if not isinstance(parsed, dict):
         raise DiagramValidationError(
@@ -394,7 +415,8 @@ def validate(
 
 
 def _bounded(spec: str, *, max_characters: int) -> str:
-    stripped = spec.strip()
+    # Half an emoji, where an editor cut one in two, has no UTF-8 form to hand a renderer.
+    stripped = xml_safe(spec).strip()
     if not stripped:
         raise DiagramValidationError(
             DiagramInvalidReason.EMPTY, "a diagram specification must not be empty"
@@ -608,8 +630,15 @@ _LEGEND_ROW_HEIGHT: Final = 16
 _AXIS_TICKS: Final = 4
 _PIE_LEGEND_ITEM_WIDTH: Final = 140
 _PIE_LEGEND_TOP: Final = _CHART_HEIGHT - _MARGIN + 8
-_LEGEND_FONT_SIZE: Final = 11
-"""The size a legend entry is set in, in CSS pixels — `font-size="11"` on every legend label."""
+_TITLE_FONT_SIZES: Final = (16, 14, 12)
+"""The sizes a title may be set in, in CSS pixels: the largest it fits the canvas at, and the
+smallest, cut, where it fits at none."""
+
+_LABEL_FONT_SIZE: Final = 11
+"""The size a category label and a legend entry are set in, in CSS pixels."""
+
+_LABEL_GAP: Final = 4
+"""The space, in CSS pixels, kept between two neighbouring category labels."""
 
 _LEGEND_TEXT_INDENT: Final = 14
 """Where a bar or pie legend entry's label starts, in CSS pixels from the entry's swatch: the
@@ -654,7 +683,7 @@ of slots: 45°, then 135°, then both — drawn in the surface color over the se
 _ADVANCE_EM: Final = 0.62
 """A conservative average glyph advance, as a fraction of the font size.
 
-Only ever used to decide where to *stop* a legend label, never to place text: the drawing names
+Only ever used to decide where to *stop* a label, never to place text: the drawing names
 a font stack and never loads a font file, so no exact measure exists here, and erring wide
 leaves a label short rather than past the edge. 0.62 em is above the average lowercase advance
 of Noto Sans (about 0.5 em) and above Noto Naskh Arabic's (about 0.45 em)."""
@@ -694,35 +723,46 @@ def _escape(text: str) -> str:
 
 
 def _is_wide(char: str) -> bool:
-    """Whether a glyph may be as wide as its em at legend size."""
+    """Whether a glyph may be as wide as its em."""
     return char in _WIDE_GLYPHS or unicodedata.east_asian_width(char) in ("W", "F")
 
 
-def _text_width(text: str) -> float:
-    """A conservative estimate of `text`'s width in CSS pixels at `_LEGEND_FONT_SIZE`.
-
-    An estimate, and only ever used to decide where to *stop* a legend label — never to place
-    text. The drawing names a font stack and loads no font file, so no exact measure exists
-    here; erring wide leaves a label short rather than past the canvas edge."""
-    return sum(
-        _LEGEND_FONT_SIZE * (_WIDE_ADVANCE_EM if _is_wide(char) else _ADVANCE_EM) for char in text
-    )
+def _text_width(text: str, size: int = _LABEL_FONT_SIZE) -> float:
+    """A conservative estimate of `text`'s width in CSS pixels, set at `size` (`_ADVANCE_EM`)."""
+    return sum(size * (_WIDE_ADVANCE_EM if _is_wide(char) else _ADVANCE_EM) for char in text)
 
 
-def _fitted_label(text: str, width: float) -> str:
-    """`text` cut to fit `width` CSS pixels, ending in an ellipsis where it was cut.
+def _fitted_label(text: str, width: float, size: int = _LABEL_FONT_SIZE) -> str:
+    """`text` cut to fit `width` CSS pixels at `size`, ending in an ellipsis where it was cut.
 
     A legend entry wider than its column is unreadable and runs over its neighbour: measured
     2026-10-23, a 49-character category in the fourth pie column reached x = 742 on a
     640-pixel canvas, and an ordinary 40-character series name already overran its column by
     2 pixels. Cut rather than wrapped, because a legend is a key: a two-line entry misaligns
     with the row it names."""
-    if _text_width(text) <= width:
+    if _text_width(text, size) <= width:
         return text
-    kept = text
-    while kept and _text_width(f"{kept}…") > width:
-        kept = kept[:-1]
+    room = width - _text_width("…", size)
+    reached = itertools.accumulate(_text_width(char, size) for char in text)
+    kept = text[: sum(end <= room for end in reached)].rstrip()
     return f"{kept}…" if kept else ""
+
+
+def _category_labels(categories: Sequence[str], slot_width: float) -> dict[int, str]:
+    """The category labels to draw, by position, each cut to the room it has: every one, or
+    every nth where labels cut to a single slot could no longer be told apart — twelve weeks all
+    cut to `Wee…` name none of them, and every other week in full names them all."""
+    step = 1
+    while True:
+        # Centred under its own slot, a label may reach the canvas edge and no further.
+        room = min(step * slot_width, slot_width + 2 * _MARGIN) - _LABEL_GAP
+        shown = range(0, len(categories), step)
+        labels = {index: _fitted_label(categories[index], room) for index in shown}
+        # The blank in both: a label cut to nothing names nothing.
+        told_apart = len({"", *labels.values()}) == len({"", *(categories[i] for i in shown)})
+        if told_apart or len(shown) == 1:
+            return labels
+        step += 1
 
 
 def _legend_columns(count: int, width: float, item_width: float) -> int:
@@ -751,10 +791,9 @@ def _canvas_height(chart: ChartSpec) -> int:
 
 
 def _format_number(value: float) -> str:
-    """A value-axis tick label: an integer where it is one, brief otherwise."""
-    if math.isfinite(value) and abs(value) < 1e15 and value == int(value):
-        return str(int(value))
-    return f"{value:.3g}"
+    """A value-axis tick label: three significant digits, or the whole number where that is
+    longer — up to ten digits, which is as many as fit beside the axis."""
+    return f"{value:.0f}" if 100 <= abs(value) < 1e10 else f"{value:.3g}"
 
 
 def _series_mark(index: int) -> tuple[int, int]:
@@ -863,13 +902,18 @@ def _chart_svg(chart: ChartSpec, scheme: ColorScheme) -> bytes:
     else:
         body, height = _render_cartesian(chart, colors)
     defs = _texture_patterns(chart, colors)
+    room = _CHART_WIDTH - _MARGIN
+    title_size = next(
+        (size for size in _TITLE_FONT_SIZES if _text_width(chart.title, size) <= room),
+        _TITLE_FONT_SIZES[-1],
+    )
     svg = (
         f'<svg xmlns="http://www.w3.org/2000/svg" '
         f'width="{_CHART_WIDTH}" height="{height}" viewBox="0 0 {_CHART_WIDTH} {height}">'
         + (f"<defs>{defs}</defs>" if defs else "")
         + f'<text fill="{colors.title}" x="{_CHART_WIDTH / 2}" y="24" '
-        f'text-anchor="middle" font-family="{_FONT_FAMILY}" font-size="16" font-weight="bold">'
-        f"{_escape(chart.title)}</text>"
+        f'text-anchor="middle" font-family="{_FONT_FAMILY}" font-size="{title_size}" '
+        f'font-weight="bold">{_escape(_fitted_label(chart.title, room, title_size))}</text>'
         f"{body}</svg>"
     )
     return svg.encode("utf-8")
@@ -885,6 +929,13 @@ def render_chart(chart: ChartSpec) -> RenderedDiagram:
         width=_CHART_WIDTH,
         height=_canvas_height(chart),
     )
+
+
+def written_from_the_right(chart: ChartSpec) -> bool:
+    """Whether any of `chart`'s words holds a right-to-left letter, which WeasyPrint cannot set in
+    an SVG."""
+    words = (chart.title, *chart.categories, *(series.name for series in chart.series))
+    return any(unicodedata.bidirectional(char) in ("AL", "R") for char in "".join(words))
 
 
 def _render_cartesian(chart: ChartSpec, colors: ChartColors) -> tuple[str, int]:
@@ -919,7 +970,9 @@ def _render_cartesian(chart: ChartSpec, colors: ChartColors) -> tuple[str, int]:
     parts: list[str] = []
     # The value axis: gridlines and their labels, drawn first so they sit behind the data.
     for step in range(_AXIS_TICKS + 1):
-        value = minimum + span * step / _AXIS_TICKS
+        rise = span * step / _AXIS_TICKS
+        # Zero is written as zero, not as what rounding leaves of it (`5.55e-17`).
+        value = 0.0 if math.isclose(rise, -minimum) else minimum + rise
         y = y_of(value)
         parts.append(
             f'<line x1="{plot_left}" y1="{y:.1f}" x2="{plot_right}" y2="{y:.1f}" '
@@ -945,11 +998,11 @@ def _render_cartesian(chart: ChartSpec, colors: ChartColors) -> tuple[str, int]:
     category_count = len(chart.categories)
     slot_width = plot_width / category_count
 
-    for index, label in enumerate(chart.categories):
+    for index, label in _category_labels(chart.categories, slot_width).items():
         x = plot_left + slot_width * (index + 0.5)
         parts.append(
             f'<text fill="{colors.label}" x="{x:.1f}" y="{plot_bottom + 16}" '
-            f'text-anchor="middle" font-family="{_FONT_FAMILY}" font-size="11">'
+            f'text-anchor="middle" font-family="{_FONT_FAMILY}" font-size="{_LABEL_FONT_SIZE}">'
             f"{_escape(label)}</text>"
         )
 
@@ -1049,7 +1102,7 @@ def _cartesian_legend(
             )
         parts.append(
             f'<text fill="{colors.label}" x="{legend_x + indent:.1f}" '
-            f'y="{legend_y - 1:.1f}" font-family="{_FONT_FAMILY}" font-size="{_LEGEND_FONT_SIZE}">'
+            f'y="{legend_y - 1:.1f}" font-family="{_FONT_FAMILY}" font-size="{_LABEL_FONT_SIZE}">'
             f"{_escape(_fitted_label(series.name, label_width))}</text>"
         )
     return "".join(parts)
@@ -1111,7 +1164,7 @@ def _render_pie(chart: ChartSpec, colors: ChartColors) -> tuple[str, int]:
         parts.append(f'<rect x="{legend_x}" y="{legend_y}" width="10" height="10" fill="{fill}"/>')
         parts.append(
             f'<text fill="{colors.label}" x="{legend_x + _LEGEND_TEXT_INDENT}" '
-            f'y="{legend_y + 9}" font-family="{_FONT_FAMILY}" font-size="{_LEGEND_FONT_SIZE}">'
+            f'y="{legend_y + 9}" font-family="{_FONT_FAMILY}" font-size="{_LABEL_FONT_SIZE}">'
             f"{_escape(_fitted_label(label, label_width))}</text>"
         )
     return "".join(parts), height
@@ -1170,7 +1223,8 @@ def fence_closed(token: Token, lines: Sequence[str]) -> bool:
     # lint gate on 2026-10-23. `lines[start]` is the opening line and the group is a `str`.
     prefix: str = opening["prefix"]
     quotes = prefix.count(">")
-    indent = len(prefix) - len(prefix.rstrip())
+    # A list marker is as wide as the indentation its item's later lines have in its place.
+    indent = len(prefix.rpartition(">")[2])
     closing = re.compile(
         rf"(?:[ \t]*>[ \t]?){{{quotes}}}[ \t]{{0,{indent + 3}}}"
         rf"{re.escape(token.markup[0])}{{{len(token.markup)},}}[ \t]*"
@@ -1586,13 +1640,18 @@ def _without_styling(
 _MERMAID_PAGE: Final = (
     '<!doctype html><html><head><meta charset="utf-8">'
     "<style>:root { color-scheme: light; } html, body { margin: 0; background: transparent; }"
-    "</style></head>"
+    " text, foreignObject * { unicode-bidi: plaintext; }</style></head>"
     '<body><div id="diagram"></div></body></html>'
 )
 """The page every picture is drawn in. It carries no specification: a diagram reaches Mermaid as
 an argument to `_DRAW`, serialised by the browser protocol as data, so nothing a student or a
 model wrote is ever parsed as this page's markup or script. Its ground is transparent, and so is
-every picture captured from it, so the page or document it is shown on is its background."""
+every picture captured from it, so the page or document it is shown on is its background.
+
+Every label, a chart's and Mermaid's alike, runs the way its own words do: `unicode-bidi:
+plaintext` takes a line's direction from its first strong letter, the rule an export's paragraphs
+follow (`workspace/export/bidi.py`), so an Arabic label holding an English term reads from the
+right with the term in its place. A label in English is set as it always would be."""
 
 _DRAW: Final = """async ([id, text, config]) => {
   const host = document.getElementById('diagram');
@@ -1697,21 +1756,23 @@ async def _capture(page: Page, *, device: bool) -> bytes:
 
 class DiagramRenderer(Protocol):
     """§16.4.1's diagram rendering as an extension point (`EULEN_MODULAR_MONOLITH.md` §3.3):
-    what an export draws a validated Mermaid specification with.
+    what an export draws Mermaid with, and a chart `written_from_the_right`.
 
     An export is handed one by the composition root, or none where this deployment has no
     browser to draw with, and then carries the diagram's labelled source in place of its
     picture (§32.44). `MermaidRenderer` is the one implementation today.
     """
 
-    async def render(self, specs: Sequence[MermaidSpec]) -> list[RenderedDiagram | None]:
+    async def render(
+        self, specs: Sequence[MermaidSpec | ChartSpec]
+    ) -> list[RenderedDiagram | None]:
         """Each specification's picture, in order, or `None` where there is none."""
         ...
 
 
 @dataclass(frozen=True, slots=True)
 class MermaidRenderer:
-    """Renders validated Mermaid specifications to PNG in Eulen's own diagram browser — a
+    """Renders validated specifications to PNG in Eulen's own diagram browser — a
     Playwright server on the private network (`deploy/diagram-browser/`), reached with
     Playwright's `connect` at `DIAGRAM_RENDER_BROWSER_URL`. The `DiagramRenderer` the
     composition root hands the export jobs.
@@ -1729,7 +1790,9 @@ class MermaidRenderer:
         draw in. Unavailable is never an error (§32.44): diagrams then carry their source."""
         return {DIAGRAMS_EXTENSION: self.browser_url is not None}
 
-    async def render(self, specs: Sequence[MermaidSpec]) -> list[RenderedDiagram | None]:
+    async def render(
+        self, specs: Sequence[MermaidSpec | ChartSpec]
+    ) -> list[RenderedDiagram | None]:
         """Each specification's picture, in order, or `None` where there is none.
 
         **One browser per call.** The Playwright server launches a fresh browser for each
@@ -1769,7 +1832,10 @@ class MermaidRenderer:
         return drawn + [None] * (len(specs) - len(drawn))
 
     async def _render(
-        self, browser_url: str, specs: Sequence[MermaidSpec], drawn: list[RenderedDiagram | None]
+        self,
+        browser_url: str,
+        specs: Sequence[MermaidSpec | ChartSpec],
+        drawn: list[RenderedDiagram | None],
     ) -> None:
         from playwright.async_api import async_playwright
 
@@ -1791,11 +1857,17 @@ class MermaidRenderer:
                 await browser.close()
 
 
-async def _export_picture(page: Page, index: int, spec: MermaidSpec) -> RenderedDiagram | None:
+async def _export_picture(
+    page: Page, index: int, spec: MermaidSpec | ChartSpec
+) -> RenderedDiagram | None:
     """One diagram's light PNG for an export, or `None` where Mermaid refused the specification.
 
     Logged without the specification: it is a student's content (§25.1).
     """
+    if isinstance(spec, ChartSpec):
+        chart = render_chart(spec)
+        await page.evaluate(_PLACE, chart.data.decode("utf-8"))
+        return replace(chart, data=await _capture(page, device=True), media_type="image/png")
     try:
         size = await _draw_mermaid(page, f"diagram-{index}", drawable(spec), "light")
     except DiagramValidationError as refused:
@@ -1984,7 +2056,8 @@ class PictureRenderer:
 
         `admit` is awaited before a drawing is actually made — not for a remembered one, not for
         one already being drawn, and not when no browser can be reached — so a caller can count
-        only the work it causes against a limit; whatever it raises propagates.
+        only the work it causes against a limit; whatever it raises propagates, and a request
+        that was to share the drawing is answered `None`.
         """
         key = _picture_key(spec)
         remembered = self._cache.get(key)
@@ -1996,11 +2069,12 @@ class PictureRenderer:
         drawing = self._drawing.get(key)
         if drawing is not None:
             return _answer(await asyncio.shield(drawing))
-        if admit is not None:
-            await admit()
+        # Registered before `admit`, which waits: a request that arrives meanwhile shares this one.
         drawing = asyncio.get_running_loop().create_future()
         self._drawing[key] = drawing
         try:
+            if admit is not None:
+                await admit()
             outcome = await self._outcome(self._browser_url, spec)
         except BaseException:
             drawing.set_result(None)
@@ -2228,6 +2302,7 @@ __all__ = [
     "FENCE_LANGUAGES",
     "MAX_PICTURE_PIXELS",
     "MAX_PICTURE_SIDE",
+    "MAX_PROBLEM_CHARACTERS",
     "MERMAID_CONFIGS",
     "MERMAID_DIRECTIVES",
     "MERMAID_SCRIPT_INTEGRITY",
@@ -2260,9 +2335,11 @@ __all__ = [
     "inline_diagrams",
     "markdown_lines",
     "mermaid_script",
+    "problem_in",
     "render_chart",
     "scale_to_fit",
     "validate",
     "validate_chart",
     "validate_mermaid",
+    "written_from_the_right",
 ]
