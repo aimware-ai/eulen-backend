@@ -501,8 +501,6 @@ async def discover_before(
 
 
 async def discover_after(
-    client: httpx2.AsyncClient,
-    settings: Any,
     providers: tuple[AcademicProvider, ...],
     *,
     text: str,
@@ -602,8 +600,6 @@ async def discover(limit: int) -> int:
                 limiters=limiters,
             )
             after = await discover_after(
-                client,
-                settings,
                 providers,
                 text=row["text"],
                 language=row["language"],

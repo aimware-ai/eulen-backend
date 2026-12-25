@@ -1056,7 +1056,7 @@ async def execute(runtime: ChatRuntime, generation_id: uuid.UUID) -> str:
         )
         if claimed.scalars().first() is None:
             return "not_queued"
-        loaded = await _load(runtime, session, generation_id)
+        loaded = await _load(session, generation_id)
         session.expunge_all()
 
     reservation = None
@@ -1202,7 +1202,7 @@ async def _await_attachments(runtime: ChatRuntime, loaded: _Loaded, control: Tur
     )
 
 
-async def _load(runtime: ChatRuntime, session: AsyncSession, generation_id: uuid.UUID) -> _Loaded:
+async def _load(session: AsyncSession, generation_id: uuid.UUID) -> _Loaded:
     generation = await session.get(Generation, generation_id)
     request = (
         await session.execute(select(TurnRequest).where(TurnRequest.generation_id == generation_id))

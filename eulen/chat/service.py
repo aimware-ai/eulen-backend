@@ -911,7 +911,7 @@ async def append(
         content=content,
         reasoning_content=reasoning_content,
         sequence=(parent.sequence + 1) if parent is not None else 0,
-        branch_root_id=await _branch_root(session, thread, parent, identifier),
+        branch_root_id=await _branch_root(session, parent, identifier),
     )
     session.add(message)
     await session.flush()
@@ -927,7 +927,7 @@ async def append(
 
 
 async def _branch_root(
-    session: AsyncSession, thread: Thread, parent: Message | None, identifier: uuid.UUID
+    session: AsyncSession, parent: Message | None, identifier: uuid.UUID
 ) -> uuid.UUID:
     """Which branch this new message belongs to (§4.2's `branch_root_id`, §7.3).
 

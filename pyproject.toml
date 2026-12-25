@@ -1160,8 +1160,8 @@ paths = [
 extend_exclude = ["economics"]
 # The four import roots that are this repository's own code — the same boundary
 # `[tool.ruff.lint.isort]`'s `known-first-party` and `[tool.ruff]`'s `src` list
-# draw. `vendors/scrapling` is vendored source rather than an installed
-# distribution, and `tools` is the harness tree.
+# draw. `vendors` is what is deployed beside the application, and `tools` is the
+# harness tree.
 known_first_party = ["eulen", "config", "tools", "vendors"]
 # **`ingest` and `bakeoff` are deployment groups, not development ones.** Neither
 # is installed by a developer's `uv sync`, and both are installed into images that

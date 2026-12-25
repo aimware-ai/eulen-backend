@@ -523,7 +523,7 @@ async def test_a_failed_search_returns_its_reservation(
         after = (await metering.usage(db, subscription, datetime.now(UTC))).web_search.remaining_5h
 
     assert outcome.state is CapabilityState.ERROR
-    assert after == pytest.approx(Decimal(before), rel=1e-6)
+    assert after == pytest.approx(Decimal(before), rel=Decimal("1e-6"))
 
 
 @pytest.mark.parametrize(
@@ -934,7 +934,7 @@ async def test_a_search_that_outlasts_the_rung_is_an_error_and_returns_its_reser
         after = (await metering.usage(db, subscription, datetime.now(UTC))).web_search.remaining_5h
 
     assert outcome.state is CapabilityState.ERROR
-    assert after == pytest.approx(Decimal(before), rel=1e-6)
+    assert after == pytest.approx(Decimal(before), rel=Decimal("1e-6"))
 
 
 async def test_a_settlement_that_fails_never_fails_a_search_that_ran(

@@ -554,7 +554,7 @@ def build() -> int:
         keys, relevant, language_of, query_ids, oa_answered
     )
     report["precision_at_10"] = precision(keys, relevant, language_of, query_ids, oa_answered)
-    report["passages"] = passage_metrics(passages, per_system_works, grades, language_of)
+    report["passages"] = passage_metrics(passages, per_system_works)
     report["metadata_completeness"] = metadata_metrics(per_system_works)
     report["latency_ms"] = {
         f"{system}|{language}": {
@@ -787,8 +787,6 @@ def precision(
 def passage_metrics(
     passages: dict[str, list[int]],
     per_system_works: dict[str, list[Any]],
-    grades: dict[tuple[str, str], int],
-    language_of: dict[str, str],
 ) -> dict[str, Any]:
     """`S1` — whether either vendor actually delivers passage-shaped text, and how often.
 

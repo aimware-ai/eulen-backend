@@ -1051,7 +1051,7 @@ def _arm_block(
             "reason": "no committed vectors for this scenario's queries",
         }
     chosen = choose(rows)
-    premature, stopped = (0, 0) if chosen is None else premature_count_rows(cases, rows, chosen)
+    premature, stopped = (0, 0) if chosen is None else premature_count_rows(rows, chosen)
     return {
         "available": True,
         "model": stored.get("model"),
@@ -1111,9 +1111,7 @@ def hybrid_confidences(
     return runs
 
 
-def premature_count_rows(
-    cases: Sequence[Case], rows: list[dict[str, Any]], threshold: float
-) -> tuple[int, int]:
+def premature_count_rows(rows: list[dict[str, Any]], threshold: float) -> tuple[int, int]:
     """`(premature, stopped)` from a semantic sweep's own rows."""
     for row in rows:
         if row["threshold"] == threshold:

@@ -512,8 +512,8 @@ def test_an_arm_with_no_rows_reports_why_it_has_no_result() -> None:
 
 def test_a_threshold_the_sweep_never_tried_counts_nothing() -> None:
     rows = [{"threshold": 0.5, "premature": 1, "stopped": 2}]
-    assert calibration.premature_count_rows([], rows, 0.75) == (0, 0)
-    assert calibration.premature_count_rows([], rows, 0.5) == (1, 2)
+    assert calibration.premature_count_rows(rows, 0.75) == (0, 0)
+    assert calibration.premature_count_rows(rows, 0.5) == (1, 2)
 
 
 def test_a_minimum_sources_outside_the_checked_set_is_refused(

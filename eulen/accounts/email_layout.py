@@ -352,11 +352,11 @@ def render(email: Email, language: Language) -> Rendered:
     return Rendered(
         subject=email.subject,
         html=_html(email, language),
-        text=_text(email, language),
+        text=_text(email),
     )
 
 
-def _text(email: Email, language: Language) -> str:
+def _text(email: Email) -> str:
     """The plain-text part: the same words, the link or the code on a line of its own.
 
     The link and the code stand alone on their lines, with no isolate around them, so a client

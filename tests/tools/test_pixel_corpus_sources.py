@@ -187,7 +187,7 @@ def test_only_parquet_under_the_prefix_is_listed(monkeypatch: pytest.MonkeyPatch
         ),
     )
 
-    paths = _parquet(object(), "vidore/vidore_v3_industrial", "rev-1", "documents_metadata/")
+    paths = _parquet("vidore/vidore_v3_industrial", "rev-1", "documents_metadata/")
 
     assert paths == ["datasets/vidore/vidore_v3_industrial@rev-1/documents_metadata/a.parquet"]
 

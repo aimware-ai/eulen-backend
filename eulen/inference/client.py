@@ -466,7 +466,7 @@ class FreeAllowanceSpentError(CostCeilingReachedError):
 class ReasoningLevelsNotServedError(InferenceError):
     """The configured reasoning levels name one the served model does not declare (§9.5)."""
 
-    def __init__(self, model: str, unsupported: Sequence[str], declared: Sequence[str]) -> None:
+    def __init__(self, unsupported: Sequence[str], declared: Sequence[str]) -> None:
         self.unsupported = tuple(unsupported)
         self.declared = tuple(declared)
         super().__init__(
@@ -1868,7 +1868,7 @@ class InferenceClient:
                 level for level in self._levels.levels if level != NONE and level not in declared
             ]
             if unsupported:
-                raise ReasoningLevelsNotServedError(self.model, unsupported, declared)
+                raise ReasoningLevelsNotServedError(unsupported, declared)
 
     async def aclose(self) -> None:
         """Release the SDK's connection pool at shutdown."""

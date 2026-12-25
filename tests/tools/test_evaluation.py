@@ -502,7 +502,7 @@ def test_the_two_relevance_rates_count_the_side_of_the_floor_they_name() -> None
 async def test_the_capability_fixtures_force_each_condition() -> None:
     """§10.13's capability-state metric. A source that started reporting `empty` when it
     means `error` retrieves exactly as well as it did, so no ranking metric can see it."""
-    checks = await tier1.check_capability_states(None)  # type: ignore[arg-type]
+    checks = await tier1.check_capability_states()
 
     assert checks
     assert all(check.correct for check in checks)

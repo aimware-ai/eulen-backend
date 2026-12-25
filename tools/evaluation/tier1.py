@@ -504,7 +504,7 @@ async def score(
             )
         )
 
-    capability = await check_capability_states(session)
+    capability = await check_capability_states()
     return Report(
         version=gold.manifest.version,
         at=datetime.now(UTC),
@@ -588,7 +588,7 @@ class RaisingSource:
         raise RuntimeError("forced retrieval failure")
 
 
-async def check_capability_states(session: AsyncSession) -> tuple[CapabilityCheck, ...]:
+async def check_capability_states() -> tuple[CapabilityCheck, ...]:
     """Force each of §10.11's five conditions and record what came back.
 
     The point of scoring this alongside recall is that a capability-state regression is

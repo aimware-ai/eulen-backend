@@ -381,7 +381,7 @@ def _commit(repository: str) -> str:
     return commit
 
 
-def _parquet(filesystem: Any, repository: str, revision: str, prefix: str) -> list[str]:
+def _parquet(repository: str, revision: str, prefix: str) -> list[str]:
     from huggingface_hub import HfApi
 
     files = HfApi().list_repo_files(repository, repo_type="dataset", revision=revision)
@@ -446,13 +446,13 @@ def build_vidore(
         row["doc_id"]: row
         for row in _read(
             filesystem,
-            _parquet(filesystem, repository, revision, "documents_metadata/"),
+            _parquet(repository, revision, "documents_metadata/"),
             columns=METADATA_COLUMNS,
         )
     }
     corpus = _read(
         filesystem,
-        _parquet(filesystem, repository, revision, "corpus/"),
+        _parquet(repository, revision, "corpus/"),
         columns=CORPUS_COLUMNS,
     )
     pages = {
@@ -496,12 +496,10 @@ def build_vidore(
     selected, dropped = select_vidore_queries(
         _read(
             filesystem,
-            _parquet(filesystem, repository, revision, "queries/"),
+            _parquet(repository, revision, "queries/"),
             columns=QUERY_COLUMNS,
         ),
-        _read(
-            filesystem, _parquet(filesystem, repository, revision, "qrels/"), columns=QREL_COLUMNS
-        ),
+        _read(filesystem, _parquet(repository, revision, "qrels/"), columns=QREL_COLUMNS),
         pages,
         frozenset(doc_ids),
         subset=subset,
@@ -580,7 +578,7 @@ def tydi_articles(
 
     revision = _commit(TYDI_DATASET)
     filesystem = HfFileSystem()
-    paths = _parquet(filesystem, TYDI_DATASET, revision, "primary_task/")
+    paths = _parquet(TYDI_DATASET, revision, "primary_task/")
     name = TYDI_LANGUAGES[language]
 
     per_article: collections.Counter[str] = collections.Counter()

@@ -195,8 +195,6 @@ class TestTheAfterArm:
         async with web.client() as client:
             providers = _providers(client, keyed)
             found = await campaign.discover_after(
-                client,
-                keyed,
                 providers,
                 text="photosynthesis in plants",
                 language="en",
@@ -223,8 +221,6 @@ class TestTheAfterArm:
         web = RecordedWeb(extra={"api.openalex.org": broken})
         async with web.client() as client:
             found = await campaign.discover_after(
-                client,
-                keyed,
                 _providers(client, keyed),
                 text="photosynthesis in plants",
                 language="en",

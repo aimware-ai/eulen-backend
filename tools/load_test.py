@@ -313,7 +313,6 @@ async def _one(
     model: str,
     prompt: str,
     *,
-    request_id: str,
     max_tokens: int,
     stream: bool,
 ) -> Attempt:
@@ -462,7 +461,6 @@ async def _cell(
                 client,
                 model,
                 prompt,
-                request_id=request_id,
                 max_tokens=max_tokens,
                 stream=stream,
             )

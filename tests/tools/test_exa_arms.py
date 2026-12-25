@@ -122,7 +122,7 @@ class TestExaAgainstBrave:
             Activity.PAPER_RETRIEVAL_COMPARISON,
         )
         report = arm.build_report(
-            {}, [], [], started=datetime.now(UTC), budget=Budget(limit=0), spend=spend
+            {}, [], started=datetime.now(UTC), budget=Budget(limit=0), spend=spend
         )
         assert report["summary"]["en"]["rung_yield"]["exa"] is None
         assert report["summary"]["ar"]["language_match_at_3"]["brave"] is None

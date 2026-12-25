@@ -230,7 +230,7 @@ async def run(args: argparse.Namespace) -> int:
             row["urls"] = [opaque(u) for u in discovery.urls]
             handle.write(json.dumps(row, ensure_ascii=False) + "\n")
 
-    report = build_report(cells, discoveries, queries, started=started, budget=budget, spend=spend)
+    report = build_report(cells, queries, started=started, budget=budget, spend=spend)
     REPORT.parent.mkdir(parents=True, exist_ok=True)
     REPORT.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(report["summary"], ensure_ascii=False, indent=2))  # noqa: T201 — this is a CLI
@@ -245,7 +245,6 @@ async def run(args: argparse.Namespace) -> int:
 
 def build_report(
     cells: dict[str, Cell],
-    discoveries: list[Discovery],
     queries: list[dict[str, Any]],
     *,
     started: datetime,
