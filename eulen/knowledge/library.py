@@ -320,17 +320,24 @@ class CorpusSource:
         configuration = text_config.configuration(
             request.language, english=self._english, arabic=self._arabic, sample=question
         )
+        asked = [(question, configuration)]
+        # An English book carries no word of a question in Arabic, so by words it is asked in the
+        # router's English ones too, and a match is weighed by whichever says more of it (§32.148).
+        if request.in_english:
+            asked.append((request.in_english, self._english))
         _, owned_only = self._retrieval_scope(document_ids)
-        lexical = await ranking.lexical_arm(
-            session,
-            query=f"{question} {request.about}" if request.about else question,
-            configuration=configuration,
-            kinds=kinds,
-            user_id=owner,
-            document_ids=document_ids,
-            limit=self._candidate_limit,
-            owned_only=owned_only,
-        )
+        lexical: list[ranking.Candidate] = []
+        for words, lexed_as in asked:
+            lexical += await ranking.lexical_arm(
+                session,
+                query=f"{words} {request.about}" if request.about else words,
+                configuration=lexed_as,
+                kinds=kinds,
+                user_id=owner,
+                document_ids=document_ids,
+                limit=self._candidate_limit,
+                owned_only=owned_only,
+            )
         vector: list[ranking.Candidate] = []
         if request.embedding is not None and self._embedding_model is not None:
             vector = await ranking.vector_arm(
@@ -348,12 +355,11 @@ class CorpusSource:
         # relevance floor downstream gates on it (`ranking.relevance`). The names of the turn's
         # course are searched for and not weighed here: a passage that answers the question
         # seldom says which course it is for.
-        candidates = await ranking.with_match_strengths(
-            session,
-            ranking.merge(lexical, vector),
-            query=question,
-            configuration=configuration,
-        )
+        candidates = ranking.merge(lexical, vector)
+        for words, lexed_as in asked:
+            candidates = await ranking.with_match_strengths(
+                session, candidates, query=words, configuration=lexed_as
+            )
         if request.embedding is None or self._embedding_model is None:
             # No vector arm ran, so no candidate has a vector score and each is judged on its
             # lexical arm alone (§11.6 — less precise ranking, never absent).

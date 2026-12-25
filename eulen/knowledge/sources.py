@@ -45,6 +45,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Final, Protocol, runtime_checkable
 
+from eulen.knowledge.external.language import ENGLISH_SUBTAG, primary
 from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
 from eulen.knowledge.passages import Passage
 
@@ -416,7 +417,8 @@ class SourceRequest:
     translated_terms: tuple[str, ...] = ()
     """§10.2's retrieval terms: the English representation of the question.
 
-    What an English-native index is asked when the question is in another language. The measured
+    What an English-native index is asked when the question is in another language, and what
+    English books and files are searched by beside it (`in_english`). The measured
     alternative to asking it these terms is not a worse answer: arXiv answered an Arabic query with
     `406`, Springer's open-access API with `404`, and PMC with an arbitrary slice of its entire
     2.4-million-record subset, because it discards non-Latin terms and answers the rest of the
@@ -447,6 +449,14 @@ class SourceRequest:
     direction is what keeps this protocol readable by every rung including the ones that
     do not implement scoping.
     """
+
+    @property
+    def in_english(self) -> str:
+        """The question in the router's English words: empty for one asked in English, whose own
+        words are the better ones, and for one the router put into none."""
+        if primary(self.language) == ENGLISH_SUBTAG:
+            return ""
+        return " ".join(dict.fromkeys(self.translated_terms))
 
 
 @dataclass(frozen=True, slots=True)

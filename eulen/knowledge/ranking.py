@@ -337,8 +337,8 @@ async def lexical_arm(
 
     The configuration is chosen by the *query's* language (§10.5, `text.configuration`) and
     the chunks were lexed by their *document's*. Matching them is what makes the arm work
-    per language and what makes an Arabic query miss English chunks — correctly, because
-    those are different documents.
+    per language, and what makes an Arabic query miss every English chunk: the caller asks for
+    those a second time, in English (`library.CorpusSource`).
     """
     tsquery = text_tools.to_tsquery(configuration, literal(query))
     score = func.ts_rank_cd(CorpusChunk.search_vector, tsquery)
@@ -468,7 +468,8 @@ async def with_match_strengths(
     query: str,
     configuration: str,
 ) -> list[Candidate]:
-    """Each candidate with its `match_strength` filled, whatever arm surfaced it.
+    """Each candidate with its `match_strength` filled, whatever arm surfaced it. Asked again in
+    another language's words, a candidate keeps the better of the two.
 
     One statement for the whole set, run after `merge`, because the strength is a
     property of (chunk, query) and not of an arm: computing it inside the lexical arm
@@ -546,7 +547,10 @@ async def with_match_strengths(
     )
     strengths = {row.chunk_id: float(row.strength or 0.0) for row in rows}
     return [
-        replace(candidate, match_strength=strengths.get(candidate.chunk_id, 0.0))
+        replace(
+            candidate,
+            match_strength=max(candidate.match_strength, strengths.get(candidate.chunk_id, 0.0)),
+        )
         for candidate in candidates
     ]
 

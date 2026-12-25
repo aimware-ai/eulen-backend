@@ -76,7 +76,7 @@ from eulen.knowledge.external.firecrawl import (
     PaperRead,
     PaperSearchHit,
 )
-from eulen.knowledge.external.language import ENGLISH_SUBTAG, LanguageResolver, primary
+from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.pacing import ProviderPacer
 from eulen.knowledge.external.preprint_resolution import PreprintResolver
@@ -445,9 +445,7 @@ def _asked(request: SourceRequest) -> str:
     the router already derived in English (`translated_terms`, phrases first). A question already
     in English is asked as written, and so is any question the router supplied nothing for.
     """
-    if primary(request.language) != ENGLISH_SUBTAG and request.translated_terms:
-        return " ".join(dict.fromkeys(request.translated_terms))
-    return request.query
+    return request.in_english or request.query
 
 
 class _PacedOutError(Exception):
