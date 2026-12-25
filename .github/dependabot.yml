@@ -34,10 +34,11 @@ updates:
     # **Versions another dependency's declared cap rules out.** Each was proposed by the
     # 2026-10-17 run, and each failed it — the update job went red every week over updates
     # that could not resolve, or resolved only by downgrading something else (numpy 2.5 took
-    # paddleocr from 3.7.0 back to 3.4.1). An entry names the cap that blocks it; review them
-    # all by 2026-11-18, or as soon as the named cap lifts, because an ignore without a
-    # reason or a date is an update nobody is asked to take again. Security updates still
-    # arrive (`ci.yml`'s `audit` job fails on an advisory whatever this file says).
+    # paddleocr from 3.7.0 back to 3.4.1). An entry names the cap that blocks it. All were
+    # reviewed against the newest releases on 2026-12-25; review them again by 2027-03-25, or as
+    # soon as a named cap lifts, because an ignore without a reason or a date is an update nobody
+    # is asked to take again. Security updates still arrive (`ci.yml`'s `audit` job fails on an
+    # advisory whatever this file says).
     #
     # A cap of this project's own is named here too, or the bot tries to lift it
     # (`tests/eulen/test_ci_audit.py` holds the two files together).
@@ -54,10 +55,9 @@ updates:
         versions: [">=2.4"]
       - dependency-name: pyyaml
         versions: [">6.0.2"]
-      # `docling` (2.123 onward, through `docling-slim[standard]`) requires
-      # `huggingface-hub<2` — the 2026-10-19 run's one unresolvable proposal.
+      # `docling-slim`, `datasets`, `transformers` and `tokenizers` require `huggingface-hub<3`.
       - dependency-name: huggingface-hub
-        versions: [">=2"]
+        versions: [">=3"]
       # `botocore` 1.43 requires `python-dateutil<3.0.0` — the 2026-10-31 run's one
       # unresolvable proposal.
       - dependency-name: python-dateutil
