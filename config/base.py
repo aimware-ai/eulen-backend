@@ -809,15 +809,15 @@ class AppSettings(BaseSettings):
     `ranking._scan_until_the_limit` exists because the filtered HNSW scan answered forty of the
     fifty for it (`docs/evaluations/tessera/EVALUATION.md` F1)."""
 
-    retrieval_rung_ceiling: int = Field(default=3, ge=1)
+    retrieval_rung_ceiling: int = Field(default=5, ge=1)
     """How many of §10.1.1's rungs one turn may actually consult.
 
-    §10.1.1's second implementation requirement, as a number: "Descent is bounded by
-    budget, not just by exhaustion... capped by the turn's own budget (§18.5) and a
-    per-turn rung ceiling." Walking all five rungs on every turn multiplies latency and
-    external cost for diminishing returns, and the rungs beneath the third are the
-    expensive ones. Skipped rungs are recorded with their reason rather than silently
-    omitted (§10.11)."""
+    Five, which is every one (founder, 2026-12-25, §32.148). It was three, and the student's
+    course books and own files are always searched, so a question that needed papers never
+    reached the web however little had been found. What bounds the walk now is what the turn
+    needs: it stops at `retrieval_top_k` passages, at the deadline below, and at the sources
+    the router chose. Lower this to stop it sooner; a skipped rung is recorded with its
+    reason (§10.11)."""
 
     retrieval_descent_timeout_seconds: float = Field(default=8.0, gt=0.0)
     """The wall-clock deadline the whole descent shares, in seconds.

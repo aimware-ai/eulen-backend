@@ -201,12 +201,11 @@ empty one costs a query and reports `absent` or `empty`, and the descent walks o
 class DescentBudget:
     """What bounds one turn's walk down the hierarchy (§10.1.1 requirement 2).
 
-    Two bounds rather than one, because they fail differently. The **rung ceiling** stops
-    a turn from spending money on the fourth and fifth rungs when the first three had
-    nothing; the **deadline** stops a single slow rung from doubling a turn's latency
-    while the others wait behind it. A rung skipped for either reason is recorded with
-    which (§10.11), so "we stopped early" and "we ran out of time" stay distinguishable in
-    the one place §25.3 looks.
+    Two bounds rather than one, because they fail differently. The **rung ceiling** is how
+    many sources a turn may consult, all five by default (§32.148); the **deadline** stops a
+    single slow rung from doubling a turn's latency while the others wait behind it. A rung
+    skipped for either reason is recorded with which (§10.11), so "we stopped early" and "we
+    ran out of time" stay distinguishable in the one place §25.3 looks.
 
     `monotonic` is injected so the deadline is testable without sleeping. It defaults to
     the clock that cannot go backwards, which is the only correct one for a deadline: a

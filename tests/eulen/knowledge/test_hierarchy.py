@@ -18,6 +18,7 @@ from typing import Any
 
 import pytest
 
+from config import Environment, load_settings
 from eulen.knowledge import retrieval
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
 from eulen.knowledge.passages import Passage
@@ -286,8 +287,7 @@ async def test_a_rung_fully_absorbed_by_deduplication_does_not_satisfy_the_turn(
 
 
 async def test_the_rung_ceiling_bounds_the_descent(caplog: pytest.LogCaptureFixture) -> None:
-    """§10.1.1 requirement 2: walking every rung on every turn multiplies latency and cost
-    for diminishing returns, and the rungs beneath the third are the expensive ones."""
+    """§10.1.1 requirement 2: a deployment can stop the walk sooner than the turn would."""
     registry = SourceRegistry()
     for kind, _ in DEFAULT_HIERARCHY:
         registry.register(Stub(kind, state=CapabilityState.EMPTY))
@@ -296,6 +296,25 @@ async def test_the_rung_ceiling_bounds_the_descent(caplog: pytest.LogCaptureFixt
 
     reasons = [outcome.not_checked_reason for outcome in grounding.consultation.outcomes]
     assert reasons.count(NotCheckedReason.RUNG_CEILING_REACHED) == 3
+
+
+async def test_a_question_that_needs_papers_still_reaches_the_web_when_it_is_short() -> None:
+    """The course books and the student's own files are asked on every turn. With the shipped
+    ceiling they no longer use up the places of the sources the router chose."""
+    web = Stub(SourceKind.WEB_SEARCH)
+    registry = SourceRegistry()
+    for kind, _ in DEFAULT_HIERARCHY[:-1]:
+        registry.register(Stub(kind, state=CapabilityState.EMPTY))
+    registry.register(web)
+
+    grounding = await walk(
+        registry,
+        budget=budget(rungs=load_settings(Environment.TEST).retrieval_rung_ceiling),
+        eligible=(SourceKind.ACADEMIC, SourceKind.PAPER_PASSAGES, SourceKind.WEB_SEARCH),
+    )
+
+    assert len(web.consulted) == 1
+    assert grounding.is_grounded
 
 
 async def test_a_rung_that_steps_aside_does_not_use_up_the_ceiling() -> None:

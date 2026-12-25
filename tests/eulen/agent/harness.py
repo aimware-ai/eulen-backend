@@ -623,9 +623,7 @@ async def build_world(database: Database, settings: AppSettings, **overrides: An
         activity=RecordingStream(),
         notifications=RecordingStream(),
         notifier=RecordingNotifier(),
-        knowledge=SimpleNamespace(
-            registry=object(), budget=lambda: None, rung_ceiling=3, descent_seconds=1.0
-        ),
+        knowledge=SimpleNamespace(registry=object(), budget=lambda: None, descent_seconds=1.0),
     )
     async with database.session() as session:
         user = User(email=f"{uuid.uuid4().hex}@example.edu.jo")
