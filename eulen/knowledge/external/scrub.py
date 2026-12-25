@@ -30,9 +30,9 @@ into the model's context on every subsequent request in that thread.
 patterns that drift apart are worse than one that is imperfect: a rule added to the logging
 side and forgotten here would produce an error string that is safe in Sentry and unsafe in
 a student's conversation. So the same `Redactor` — the same markers, the same patterns, the
-same live configured secret values — is what runs, and this module's own contribution is
-the two things a redactor does not cover: a credential in a URL's query string, and the length
-of a text whose author is the server that failed.
+same live configured secret values — is what runs, and this module's own contribution is the
+one thing a redactor does not cover: the length of a text whose author is the server that
+failed.
 
 **A scrubbed message still says something true.** The point is not silence. §10.11's whole
 discipline is that `error` is never presented as `empty`, and an unusable error message
@@ -43,28 +43,9 @@ honestly and what a model needs to avoid claiming the material does not exist.
 
 from __future__ import annotations
 
-import re
 from typing import Final
 
-from eulen.observability.redaction import REDACTED, Redactor
-
-_QUERY_CREDENTIAL: Final = re.compile(
-    r"(?i)([?&](?:api[-_]?key|access[-_]?token|auth|key|token|signature|sig|password|passwd)"
-    r"=)[^&\s\"']+"
-)
-"""Credentials carried in a URL's query string.
-
-The one shape `redaction._TEXT_PATTERNS` does not cover, and the shape this package meets
-most: `redaction` handles bearer headers, JWTs, Stripe keys and connection-string userinfo,
-none of which is how a hosted CDP endpoint or a keyed academic API presents a credential.
-OpenAlex, Springer and Browserbase all put theirs in the query string, and an `httpx` error
-quotes the full request URL by default — so without this the most common failure in this
-package would be the one that leaks.
-
-The value is replaced and the parameter *name* is kept, because "the API key was rejected"
-and "the signature was rejected" are different diagnoses and a caller loses the distinction
-if the whole pair disappears.
-"""
+from eulen.observability.redaction import Redactor
 
 _MAX_LENGTH: Final = 500
 """How much of a scrubbed message survives.
@@ -83,15 +64,8 @@ assuming it ended there."""
 
 
 def scrub_text(text: str, redactor: Redactor) -> str:
-    """One string, with credentials removed and its length bounded.
-
-    Query-string credentials first, then the shared redactor. The order matters: the
-    redactor's live-secret substring pass replaces a configured value wherever it appears,
-    and running it first would leave a `?api_key=[redacted]` pair that this pattern then
-    matches again to no effect — harmless, but it would mean two rules describing one
-    replacement and no way to tell which one fired.
-    """
-    scrubbed = redactor.text(_QUERY_CREDENTIAL.sub(rf"\1{REDACTED}", text))
+    """One string, with credentials removed and its length bounded."""
+    scrubbed = redactor.text(text)
     if len(scrubbed) <= _MAX_LENGTH:
         return scrubbed
     return scrubbed[:_MAX_LENGTH] + TRUNCATION_NOTICE

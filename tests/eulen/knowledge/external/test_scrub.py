@@ -45,13 +45,9 @@ def redactor() -> Redactor:
     ],
 )
 def test_a_credential_in_a_query_string_is_removed(message: str, redactor: Redactor) -> None:
-    """**The shape this package meets most, and the one the shared redactor does not
-    cover.**
-
-    `observability.redaction` handles bearer headers, JWTs, Stripe keys and connection-string
-    userinfo — none of which is how a hosted CDP endpoint or a keyed academic API presents a
-    credential. OpenAlex, Springer and Browserbase all put theirs in the query string, and an
-    HTTP client quotes the full request URL in its error by default.
+    """**The shape this package meets most.** OpenAlex, Springer and Browserbase all put their
+    credential in the query string, and an HTTP client quotes the full request URL in its error
+    by default.
     """
     scrubbed = scrub_text(message, redactor)
 

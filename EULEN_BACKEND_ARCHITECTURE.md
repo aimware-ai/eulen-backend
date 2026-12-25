@@ -2941,7 +2941,7 @@ Retries use bounded exponential backoff. A job that exhausts retries writes a du
 
 ### 25.1 Logging and errors
 
-Structured JSON logging with a request/generation correlation id threaded through every layer, including worker jobs. **Redaction is applied at the logging boundary**, not at call sites — credentials, tokens, and message content are never logged verbatim, nor is the row a database error quotes. Sentry receives exceptions with the same scrubbing. A failure nothing handled is logged under its request's id, and its `500` carries that id and the CORS headers, so a browser can read it and a student can quote it; a `422` names the field and the rule, never the value it refused.
+Structured JSON logging with a request/generation correlation id threaded through every layer, including worker jobs. **Redaction is applied at the logging boundary**, not at call sites — credentials, tokens, and message content are never logged verbatim, nor is the row a database error quotes. An address keeps the names in its query and loses the values, whether Eulen, the server or a library wrote the line: they are what a student searched for, or a key. Sentry receives exceptions with the same scrubbing. A failure nothing handled is logged under its request's id, and its `500` carries that id and the CORS headers, so a browser can read it and a student can quote it; a `422` names the field and the rule, never the value it refused.
 
 ### 25.2 The cost ledger
 

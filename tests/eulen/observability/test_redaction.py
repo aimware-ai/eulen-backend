@@ -6,6 +6,7 @@ line that Eulen retains indefinitely (§4.6, §21.1).
 
 from __future__ import annotations
 
+import time
 import traceback
 import uuid
 from enum import Enum
@@ -226,6 +227,68 @@ def test_credential_shaped_text_is_scrubbed(
     redactor: Redactor, text: str, must_not_contain: str
 ) -> None:
     assert must_not_contain not in redactor.text(text)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # The access log's request line: what a student typed in a search box.
+        (
+            "/v1/threads/search?q=what%20it%27s%20called&limit=20",
+            "/v1/threads/search?q=[redacted]&limit=[redacted]",
+        ),
+        # The way back from a sign-in elsewhere, with its one-time code.
+        (
+            "/v1/library/reference-managers/mendeley/callback?code=Zx9&state=abc",
+            "/v1/library/reference-managers/mendeley/callback?code=[redacted]&state=[redacted]",
+        ),
+        # An HTTP library's error, which quotes the address it failed at.
+        (
+            "Client error '429' for url 'https://api.openalex.org/works?search=%22a+b%22&api_key=k'",
+            "Client error '429' for url "
+            "'https://api.openalex.org/works?search=[redacted]&api_key=[redacted]",
+        ),
+        # A signed link somebody pasted.
+        (
+            "https://files.example/notes.pdf?X-Amz-Signature=c0ffee",
+            "https://files.example/notes.pdf?X-Amz-Signature=[redacted]",
+        ),
+    ],
+)
+def test_an_address_keeps_the_names_in_its_query_and_not_the_values(
+    redactor: Redactor, text: str, expected: str
+) -> None:
+    """§25.1: the names say what was asked and which parameter was refused; the values are what
+    a student searched for, or a credential."""
+    assert redactor.text(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "DELETE https://api.zotero.org/keys/P9NiFoyLeZu2bZNvvuQPDWsd?oauth_version=1.0",
+            "DELETE https://api.zotero.org/keys/[redacted]?oauth_version=[redacted]",
+        ),
+        (
+            "GET https://doaj.org/api/search/articles/title%3A%22metformin%22?pageSize=5",
+            "GET https://doaj.org/api/search/articles/[redacted]?pageSize=[redacted]",
+        ),
+    ],
+)
+def test_a_key_or_a_search_in_an_addresss_path_is_removed(
+    redactor: Redactor, text: str, expected: str
+) -> None:
+    """Revoking a Zotero key names it, and a DOAJ search is a path."""
+    assert redactor.text(text) == expected
+
+
+@pytest.mark.parametrize("unit", ["?a", "&b", "?a=&", "/?/&=", "&=", "?=x&"])
+def test_a_crafted_address_costs_no_more_than_its_length(redactor: Redactor, unit: str) -> None:
+    """Anybody can send a request line of tens of thousands of characters, and it is logged."""
+    started = time.perf_counter()
+    redactor.text("/v1" + unit * 20_000)
+    assert time.perf_counter() - started < 1.0
 
 
 def test_scrubbing_keeps_the_part_that_makes_an_error_diagnosable(redactor: Redactor) -> None:

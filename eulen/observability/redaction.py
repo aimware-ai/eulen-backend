@@ -26,8 +26,9 @@ Three things are redacted:
    tokens, JWTs, Stripe keys, and credentials embedded in connection-string userinfo.
    Plus every live configured secret value (§21.1's "any error names the failing entry
    point and never the key"), so a provider that echoes a key back inside an error
-   cannot write it to the log. And the row a Postgres error quotes when it refuses one,
-   which is content nobody chose to log.
+   cannot write it to the log. And two things nobody chose to log: the row a Postgres error
+   quotes when it refuses one, and what an address carries in its query, which is the words a
+   student searched for as often as it is a key.
 
 The same redactor is what Sentry's `before_send` hook applies (`sentry.py`), so an
 exception reaches Sentry scrubbed exactly as it reaches the log.
@@ -122,17 +123,20 @@ CONTENT_FIELD_NAMES: Final[frozenset[str]] = frozenset(
         "chunk",
         "content",
         "email",
+        "http.query",
         "message",
         "messages",
         "prompt",
         "query",
+        "query_string",
         "quote",
         "reasoning_content",
         "system_prompt",
         "text",
     }
 )
-"""Exact field names that carry user or model-visible content (§25.1)."""
+"""Exact field names that carry user or model-visible content (§25.1). `http.query` and
+`query_string` are where Sentry's SDK puts the query of a request sent and of one received."""
 
 _TEXT_PATTERNS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
     # Authorization headers and any other bearer-token presentation.
@@ -144,9 +148,17 @@ _TEXT_PATTERNS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
     # `whsec_` body is standard base64 and so carries `+`, `/` and `=` (§32.115). Stopping at
     # the first `+` would have left the rest of that secret in the line.
     (re.compile(r"\b(?:sk|rk|whsec)_[A-Za-z0-9_+/=]{8,}"), REDACTED),
-    # A one-time or signed token carried in a query string — the notification unsubscribe link's
-    # `token=` (§32.117), which the access log would otherwise write with its request line.
-    (re.compile(r"(?i)([?&]token=)[^&\s\"']+"), r"\1" + REDACTED),
+    # The values in an address's query, whoever wrote the line: the access log, an HTTP library that
+    # logs each request it sends, an error quoting the address it failed at. They are a search, a
+    # signature, a one-time code. The names stay, because "the API key was refused" and "the
+    # signature was refused" are different diagnoses.
+    (re.compile(r"([?&][^\s?&=]+=)[^\s&]+"), r"\1" + REDACTED),
+    # The two vendors that take theirs in the path: the Zotero key a revocation names, and the
+    # words of a DOAJ search.
+    (
+        re.compile(r"(//(?:api\.zotero\.org/keys|doaj\.org/api/search/articles)/)[^\s/?]+"),
+        r"\1" + REDACTED,
+    ),
     # Credentials embedded in connection-string userinfo, e.g. postgres://u:p@host, or
     # redis://:p@host, which names no user.
     (re.compile(r"(?<=://)[^/\s:@]*:[^/\s@]+(?=@)"), REDACTED),

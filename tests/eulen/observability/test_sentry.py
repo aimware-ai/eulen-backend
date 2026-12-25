@@ -12,13 +12,16 @@ that was never passed to `init` protects nothing.
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Iterator
 from enum import Enum
 from typing import Any
 
+import httpx2
 import pytest
 import sentry_sdk
+from sentry_sdk.envelope import Envelope
 
 from config import Environment, load_settings
 from config.base import AppSettings
@@ -300,6 +303,50 @@ def test_breadcrumb_data_is_redacted_by_content_name(redactor: Redactor) -> None
         "message": "GET https://provider.test/v1",
         "data": {"query": REDACTED, "status_code": 200},
     }
+
+
+async def test_the_trail_of_requests_sent_holds_no_words_and_no_key(
+    configured: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The SDK records every request `httpx2` sends, twice: the library's log line and a crumb of
+    its own, with the query under `http.query` and no `?` before it."""
+    configure_sentry(configured, build_redactor(configured))
+    envelopes: list[Envelope] = []
+    monkeypatch.setattr(sentry_sdk.get_client().transport, "capture_envelope", envelopes.append)
+    answered = httpx2.MockTransport(lambda request: httpx2.Response(200))
+    with sentry_sdk.isolation_scope():
+        async with httpx2.AsyncClient(transport=answered) as client:
+            await client.get("https://api.openalex.org/works", params={"search": "metformin mood"})
+            await client.delete("https://api.zotero.org/keys/P9NiFoyLeZu2bZNvvuQPDWsd")
+        sentry_sdk.capture_message("something else failed")
+
+    (event,) = [event for envelope in envelopes if (event := envelope.get_event()) is not None]
+    sent = json.dumps(event)
+    trail = [
+        crumb for crumb in json.loads(sent)["breadcrumbs"]["values"] if crumb["type"] == "http"
+    ]
+    assert [crumb["data"]["url"] for crumb in trail] == [
+        "https://api.openalex.org/works",
+        f"https://api.zotero.org/keys/{REDACTED}",
+    ]
+    assert "metformin" not in sent and "P9NiFoy" not in sent
+
+
+def test_a_failed_request_is_reported_without_what_it_searched_for(redactor: Redactor) -> None:
+    """The SDK attaches the request an exception ended, its query decoded and under a name of its
+    own."""
+    event = {
+        "request": {
+            "method": "GET",
+            "url": "https://api.eulen.test/v1/threads/search",
+            "query_string": "q=what it was called&limit=20",
+        }
+    }
+
+    scrubbed = _scrub(event, redactor, in_eulen_section=False)
+
+    assert scrubbed["request"]["query_string"] == REDACTED
+    assert scrubbed["request"]["url"] == "https://api.eulen.test/v1/threads/search"
 
 
 def test_local_variable_capture_is_disabled(configured: AppSettings) -> None:

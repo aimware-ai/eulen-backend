@@ -19,6 +19,7 @@ what stops that passing silently in CI, which installs every group.
 from __future__ import annotations
 
 import io
+import logging
 import sys
 import zipfile
 from collections.abc import Callable
@@ -556,6 +557,39 @@ def test_a_word_file_reads_as_it_was_written(
     """Docling breaks a paragraph at every change of formatting and lists a formatted table cell
     a second time beside its table. A sentence in pieces can be neither found nor quoted."""
     assert _word_blocks(parser, write) == blocks
+
+
+def _write_what_docling_cannot_follow(document: Any) -> None:
+    """A link typed with a space in it, and two names in formulas that are not functions."""
+    from docx.opc.constants import RELATIONSHIP_TYPE
+    from docx.oxml import parse_xml
+    from docx.oxml.ns import nsdecls
+
+    paragraph = document.add_paragraph()
+    target = paragraph.part.relate_to(
+        "http://my notes on Sara", RELATIONSHIP_TYPE.HYPERLINK, is_external=True
+    )
+    math = 'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+    for part in (
+        f'<w:hyperlink {nsdecls("w", "r")} r:id="{target}">'
+        "<w:r><w:t>here</w:t></w:r></w:hyperlink>",
+        f"<m:oMath {math}><m:func><m:fName><m:r><m:t>Sara</m:t></m:r></m:fName>"
+        "<m:e><m:r><m:t>x</m:t></m:r></m:e></m:func></m:oMath>",
+        f"<m:oMath {math}><m:limLow><m:e><m:r><m:t>Sara</m:t></m:r></m:e>"
+        "<m:lim><m:r><m:t>n</m:t></m:r></m:lim></m:limLow></m:oMath>",
+    ):
+        paragraph._p.append(parse_xml(part))
+
+
+def test_what_docling_could_not_follow_is_not_quoted_in_the_log(
+    parser: DoclingParser, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Its readers' warnings quote the file: a link's address, a name in a formula (§21.1)."""
+    with caplog.at_level(logging.INFO):
+        _word_blocks(parser, _write_what_docling_cannot_follow)
+
+    assert "Finished converting document upload" in caplog.text
+    assert "Sara" not in caplog.text
 
 
 def test_an_unreadable_file_raises_rather_than_returning_nothing(

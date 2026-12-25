@@ -147,6 +147,9 @@ class DoclingParser:
         from docling.datamodel.pipeline_options import PdfPipelineOptions
         from docling.document_converter import DocumentConverter, PdfFormatOption
 
+        # What its readers could not follow they quote in a warning: a link's address, a name in a
+        # formula. That is the document, in a log (§21.1; see `_warning`).
+        logging.getLogger("docling.backend").setLevel(logging.ERROR)
         options = PdfPipelineOptions()
         # See this module's docstring. The branch already decided this document carries its
         # text; re-enabling OCR here would spend the budget the branch exists to save.
