@@ -83,7 +83,7 @@ async def conversation(
     path = await active_path(session, thread_id)
     window = path[-limit:]
     record = await work.for_agents(session, thread_id, path) if path else None
-    trailing = (WireMessage.user(record),) if record is not None else ()
+    trailing: tuple[WireMessage, ...] = (WireMessage.user(record),) if record is not None else ()
     if thread.shared_thread_id is None:
         told = brief(await audience_of(session, user), await _course(session, thread, user))
         if told is not None:

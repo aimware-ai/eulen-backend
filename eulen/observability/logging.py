@@ -153,7 +153,7 @@ class JsonFormatter(logging.Formatter):
         if extra:
             payload["extra"] = self._redactor.mapping(extra)
 
-        if record.exc_info is not None:
+        if record.exc_info:  # `False` from asyncio, for a failure that carries no exception
             exc_type, exc_value, _ = record.exc_info
             payload["exception"] = {
                 "type": exc_type.__name__ if exc_type is not None else None,

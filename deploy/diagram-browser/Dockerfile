@@ -27,9 +27,9 @@
 #   the same typeface as the document around them.
 # - `tini` — PID 1 reaps the browser processes the server launches and forwards SIGTERM on a
 #   redeploy, which a Node process as PID 1 does not do.
-FROM mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3d4d72b7cdc149823ebe8ced8df5d9cd2ceb543cfc92e1bfac071d2e5
+FROM mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199
 
-ARG PLAYWRIGHT_VERSION=1.65.2
+ARG PLAYWRIGHT_VERSION=1.66.1
 
 RUN apt-get update \
     && apt-get install --yes --no-install-recommends fonts-noto-core tini \

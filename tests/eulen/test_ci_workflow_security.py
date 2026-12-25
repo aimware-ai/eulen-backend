@@ -27,7 +27,7 @@ def _jobs() -> dict[str, Any]:
 
 
 def _step() -> dict[str, Any]:
-    steps = _jobs()["workflow-security"]["steps"]
+    steps: list[dict[str, Any]] = _jobs()["workflow-security"]["steps"]
     name = "Audit the workflows and composite actions"
     return next(step for step in steps if step.get("name") == name)
 
