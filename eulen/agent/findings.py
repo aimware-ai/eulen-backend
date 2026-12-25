@@ -151,22 +151,25 @@ class AngleState:
 
 _QUOTED: Final = re.compile(
     "|".join(
-        f"{re.escape(opening)}([^{re.escape(closing)}]+){re.escape(closing)}"
+        f"{opening}([^{closing}]{{1,{MAX_LINE_CHARACTERS}}}){closing}"
         for opening, closing in QUOTATION_MARKS
     )
 )
 _BULLET: Final = re.compile(r"^\s*(?:[-*•]|\d{1,2}[.)])\s+")
 _MISSING: Final = re.compile(r"^\W*missing\W*?:\W*(.*)$", re.IGNORECASE)
 _SUMMARY_LABEL: Final = r"(?:summary|الملخص|ملخص)"
-_SUMMARY: Final = re.compile(rf"^\W*{_SUMMARY_LABEL}\W*?:[\s*_]*(.*?)[\s*_]*$", re.IGNORECASE)
+_SUMMARY: Final = re.compile(rf"^\W*{_SUMMARY_LABEL}\W*?:[\s*_]*+((?:.*[^\s*_])?)", re.IGNORECASE)
 """The note's last line, its sentence for the student; markdown emphasis around it is not part of
 it. The label is asked for in English, and accepted in Arabic as well."""
+_BRACKETED_NUMBER: Final = r"\[\s*\d[^\]\n]{0,200}\]"
 _SUMMARY_WITHIN: Final = re.compile(
-    rf"(?:(?<=[.!?؟])\s*|\s*[*_]+\s*){_SUMMARY_LABEL}[*_]*\s*:[\s*_]*", re.IGNORECASE
+    rf"(?:(?<=[.!?؟])|(?<![*_])[*_]+)(?:\s*{_BRACKETED_NUMBER})*\s*"
+    rf"{_SUMMARY_LABEL}[*_]*\s*:[\s*_]*",
+    re.IGNORECASE,
 )
 """A summary run onto the end of the `Missing:` line rather than given a line of its own: the label
 after a sentence's end or behind emphasis, so a gap that merely mentions a summary ("a chapter
-summary: not found") stays the gap."""
+summary: not found") stays the gap. The gap's own passage number may stand between the two."""
 _INTERNAL: Final = re.compile(
     r"\[\s*\d"
     r"|\b(?:I|we)\s+(?:searched|queried|looked\s+up)\b"
@@ -190,7 +193,7 @@ _NOTHING_MISSING: Final = frozenset(
 a note written in Arabic may answer it in Arabic."""
 _CLOSING: Final = " \t.!?؟۔،,؛;"
 """Sentence punctuation in either script, which says nothing about whether a gap is one."""
-_MARKER: Final = re.compile(r"\s*\[\s*\d[^\]\n]*\]")
+_MARKER: Final = re.compile(rf"(?<!\s)\s*{_BRACKETED_NUMBER}")
 """A bracketed number. Passages are numbered afresh in every search result, so a number a task
 wrote means nothing outside it; the quotation is what identifies the passage."""
 
@@ -266,13 +269,11 @@ def read_note(note: str, shown: Sequence[Passage]) -> Note:
             continue
         said = _MISSING.match(line)
         if said is not None:
-            text = said.group(1).strip()
-            within = _SUMMARY_WITHIN.search(text)
+            within = _SUMMARY_WITHIN.search(unmarked)
             if within is not None:
-                text = text[: within.start()].strip()
-                said_within = _SUMMARY_WITHIN.search(unmarked)
-                assert said_within is not None  # the same label, before markers were taken out
-                summary = _summary(unmarked[said_within.end() :])
+                line = _MARKER.sub("", unmarked[: within.start()]).strip()
+                summary = _summary(unmarked[within.end() :])
+            text = line[said.start(1) :].strip()
             if text.rstrip(_CLOSING).casefold() not in _NOTHING_MISSING:
                 missing = text[:MAX_LINE_CHARACTERS]
             continue
