@@ -473,25 +473,20 @@ def normalise(text: str) -> str:
     """`text` as intent matching compares it: NFKC, case-folded, Arabic letter forms unified,
     marks and the tatweel removed, whitespace collapsed.
 
-    Unifying the alef and yeh forms is what lets `أسلوب` and `اسلوب` — the same word typed with
-    and without its hamza — match one phrase, which is how Arabic is commonly typed.
+    Unifying the letter forms is what lets `أسلوب` and `اسلوب`, or `طريقة` and `طريقه` — the same
+    word typed with and without its marks — match one phrase, which is how Arabic is commonly typed.
     """
     folded = unicodedata.normalize("NFKC", text).casefold()
     folded = _ARABIC_MARKS.sub("", folded)
-    folded = _ALEF_FORMS.sub(_ALEF, folded).replace(_ALEF_MAKSURA, _YEH)
-    return " ".join(folded.split())
+    return " ".join(folded.translate(_LETTER_FORMS).split())
 
 
 _ARABIC_MARKS: Final = re.compile(f"[{chr(0x064B)}-{chr(0x0652)}{chr(0x0670)}{chr(0x0640)}]")
 """The short-vowel and other marks (U+064B–U+0652), the superscript alef (U+0670) and the tatweel
 (U+0640): written by some and omitted by most, so never what tells two words apart here."""
 
-_ALEF_FORMS: Final = re.compile(f"[{chr(0x0622)}{chr(0x0623)}{chr(0x0625)}]")
-"""Alef with madda, with hamza above and with hamza below — typed as a bare alef as often as not."""
-
-_ALEF: Final = chr(0x0627)
-_ALEF_MAKSURA: Final = chr(0x0649)
-_YEH: Final = chr(0x064A)
+_LETTER_FORMS: Final = str.maketrans("آأإىة", "ااايه")
+"""Letters typed one for another as often as not: a bare alef for any, `ي` for `ى`, `ه` for `ة`."""
 
 _CONJUNCTIONS_AND_PREPOSITIONS: Final = "".join(map(chr, (0x0648, 0x0641, 0x0628, 0x0644, 0x0643)))
 _ARABIC_PROCLITICS: Final = (
@@ -510,7 +505,8 @@ def _intent_pattern(phrase: str) -> re.Pattern[str]:
         (_ARABIC_PROCLITICS if _is_arabic(word) else "") + re.escape(word)
         for word in normalise(phrase).split(" ")
     )
-    number = r"[\s-](?:std\.? )?\d{3}(?!\d|[\s-]?(?:word|كلم))"
+    count = r"(?:\s?(?:[–-]|to|or|الي|او)\s?\d+)*\+?[\s-]?(?:word|كلم)"
+    number = rf"[\s-](?:std\.? )?\d{{3}}(?!\d|{count})"
     standard = f"|{number}" if normalise(phrase) == "ieee" else ""
     return re.compile(rf"(?<!\w){r'\s+'.join(words)}(?!\w{standard})")
 
