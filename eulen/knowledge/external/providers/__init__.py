@@ -447,7 +447,11 @@ def _paragraphs(marked_up: str) -> str:
 
     text = marked_up
     for _ in range(ENCODING_LAYERS):
-        text = html.unescape(_TAG.sub(replace, text))
+        text = _TAG.sub(replace, text)
+        try:
+            text = html.unescape(text)
+        except ValueError:  # a character whose number is too long to convert: all stay as written
+            break
         if not any(_is_markup(match) for match in _TAG.finditer(text)):
             break
     paragraphs = (" ".join(block.split()) for block in _BLANK_LINE.split(text))

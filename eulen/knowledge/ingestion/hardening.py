@@ -496,7 +496,7 @@ def strip_notebook_outputs(source: str) -> str:
     """
     try:
         notebook = json.loads(source)
-    except (json.JSONDecodeError, RecursionError) as error:
+    except (ValueError, RecursionError) as error:
         raise SanitisationError("it is not valid notebook JSON") from error
     if not isinstance(notebook, dict):
         raise SanitisationError("its top level is not a notebook object")

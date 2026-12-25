@@ -146,16 +146,16 @@ def canonicalise(name: str, arguments: str) -> tuple[str, str]:
     `{"b": 2, "a": 1}` canonicalise identically — the provider's own JSON encoding order
     is an implementation detail, not a fact about what the model asked for. Parsed string
     values are then folded (case and whitespace, `_normalise`) so the same request spelled
-    differently is recognised as the same request. Arguments that fail to parse as JSON are
-    compared as their folded raw text instead, which still detects the common case (the
-    model repeating near byte-for-byte) without raising on a malformed call the executor
-    will reject anyway.
+    differently is recognised as the same request. Arguments that cannot be read as JSON, a
+    runaway number or nesting among them, are compared as their folded raw text instead, which
+    still detects the common case (the model repeating near byte-for-byte) without raising on a
+    malformed call the executor will reject anyway.
     """
     try:
-        parsed = json.loads(arguments)
-    except (json.JSONDecodeError, TypeError):
+        parsed = _normalise(json.loads(arguments))
+        return (name, json.dumps(parsed, sort_keys=True, ensure_ascii=False))
+    except (ValueError, TypeError, RecursionError):
         return (name, " ".join(arguments.split()).casefold())
-    return (name, json.dumps(_normalise(parsed), sort_keys=True, ensure_ascii=False))
 
 
 GroupFn = Callable[[list[dict[str, Any]]], Awaitable[list[str]]]
@@ -419,7 +419,7 @@ def _admit(
         parsed = json.loads(arguments) if arguments.strip() else {}
         if not isinstance(parsed, dict):
             raise TypeError("Tool arguments must be a JSON object.")
-    except (json.JSONDecodeError, TypeError) as error:
+    except (ValueError, TypeError, RecursionError) as error:
         # Never claimed: an argument set that could not be read is not a call that ran, and
         # the model that fixes it and asks again is asking once.
         return f"These arguments could not be read: {error}."

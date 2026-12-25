@@ -67,8 +67,13 @@ def test_canonicalise_ignores_key_order() -> None:
     assert a == b
 
 
-def test_canonicalise_falls_back_to_the_raw_string_on_bad_json() -> None:
-    assert canonicalise("search", "not json") == ("search", "not json")
+@pytest.mark.parametrize(
+    "arguments",
+    ["not json", "9" * 5_000, "[" * 50_000, '{"a":' * 1_500 + "1" + "}" * 1_500],
+    ids=["not-json", "endless-number", "endless-nesting", "too-deep"],
+)
+def test_canonicalise_falls_back_to_the_raw_string_on_bad_json(arguments: str) -> None:
+    assert canonicalise("search", arguments) == ("search", arguments)
 
 
 def test_canonicalise_folds_case_and_whitespace() -> None:
@@ -303,7 +308,9 @@ async def test_one_call_is_guarded_whatever_the_model_sends() -> None:
     assert await _execute(TOOL_DEFINITION.name, "", tools, seen, 1.0) == "ran with []"
     assert await _execute(TOOL_DEFINITION.name, "", tools, seen, 1.0) == REPEAT_TOOL_REMINDER
     assert "could not be read" in await _execute(TOOL_DEFINITION.name, "[1]", tools, seen, 1.0)
-    assert "could not be read" in await _execute(TOOL_DEFINITION.name, "{not", tools, seen, 1.0)
+    for unreadable in ("{not", "9" * 5_000, "[" * 50_000):
+        answer = await _execute(TOOL_DEFINITION.name, unreadable, tools, seen, 1.0)
+        assert "could not be read" in answer
     # A bookkeeping tool may be called identically again; its own failure is text too.
     for _ in range(2):
         assert await _execute("note", "{}", tools, seen, 1.0) == (

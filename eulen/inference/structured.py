@@ -204,16 +204,16 @@ class StructuredOutput:
 
 def _validated[T: BaseModel](completion: Completion, response_model: type[T]) -> T:
     """`completion`'s answer repaired and validated as `response_model`, or rejected."""
-    repaired: object = json_repair.repair_json(completion.message.content)
-    # `repair_json` returns the repaired document as a string with its default arguments; a
-    # non-string would mean a bare scalar, which is not an instance of the schema.
-    if not isinstance(repaired, str):  # pragma: no cover - library contract
-        raise _RejectedAnswerError(
-            "The structured response was not an object", completion.usage, final=False
-        )
     try:
+        repaired: object = json_repair.repair_json(completion.message.content)
+        # `repair_json` returns the repaired document as a string with its default arguments; a
+        # non-string would mean a bare scalar, which is not an instance of the schema.
+        if not isinstance(repaired, str):  # pragma: no cover - library contract
+            raise _RejectedAnswerError(
+                "The structured response was not an object", completion.usage, final=False
+            )
         return response_model.model_validate_json(repaired)
-    except ValidationError as invalid:
+    except (ValidationError, RecursionError) as invalid:  # a runaway answer nests without end
         raise _RejectedAnswerError(
             "The structured response did not validate", completion.usage, final=False
         ) from invalid

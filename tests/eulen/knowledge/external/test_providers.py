@@ -1182,6 +1182,16 @@ def test_html_escaped_inside_jats_is_unwrapped_too() -> None:
     assert clean_abstract(escaped) == "This study explores"
 
 
+def test_a_character_numbered_without_end_is_left_as_written() -> None:
+    """One such record made its whole source fail, and every other paper it had found was lost
+    (2026-12-25)."""
+    from eulen.knowledge.external.providers import clean_abstract
+
+    endless = f"&#{'9' * 5_000};"
+
+    assert clean_abstract(f"<p>One.</p><p>{endless}</p>") == f"One.\n\n{endless}"
+
+
 def test_a_namespaced_or_html_element_is_markup_wherever_it_appears() -> None:
     """The prefixes Crossref is seen to emit (`jats:`, `JATS1:`, `mml:`) and the HTML some
     repositories hand OpenAlex and DOAJ are all tags; so is a self-closing break."""

@@ -32,13 +32,13 @@
   "modules": {
     "eulen/inference/structured.py": {
       "measured": "4b182ae3d3d4772bfba3979cba6da5eb90527c200238f81f473ba9e8f6f0df32",
-      "current": "98b23d32b1cd0b422c25b8214cd05c449a32c97efca86a7b7c3658f8f1e39ee3",
+      "current": "6d454858ac385cbd8cc7baae4df4ffaec0840771318a307de657ce76442c5d7d",
       "commit": "a322159110d1de30ef19ef0f2519eea3484c3927",
       "surface": "b8ffdb1ce104637ad6c684352ec676e11cc279b5de680ec6dbf30c04bf5080c4"
     },
     "eulen/knowledge/citations.py": {
       "measured": "c28f6a49b0a9ae20a5a7591b27a1fb8ad6846da9580f09f41300a78f840e8841",
-      "current": "82231cb749f102247a02112edc14d2ac670a5d9f8b7bd55cc1e67951d59a4bf7",
+      "current": "a65a4aaa2aaa0d8a84cd4311ba0460da7fc160f4fbc2df6767d954b40fcbf1f1",
       "commit": "a322159110d1de30ef19ef0f2519eea3484c3927",
       "surface": "8fe93616e39ee8e5b794aeaaf1601369d3e13f5903335bb98ba0a4d960149d17"
     },

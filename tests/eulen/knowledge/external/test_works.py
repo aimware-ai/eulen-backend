@@ -274,6 +274,7 @@ async def test_a_page_keeps_what_it_says_where_its_doi_is_not_registered() -> No
         Ladder(AuthenticationWallError("locked")),
         Ladder(page(judgement=Judgement(refused="too large"))),
         Ladder(page("<html><body><p>Nothing</p></body></html>")),
+        Ladder(page("<iframe>html")),
         Ladder(page("")),
     ],
 )

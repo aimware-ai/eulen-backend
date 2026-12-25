@@ -258,7 +258,12 @@ class VisualEmbeddingClient:
                 raise lost from error
 
             if response.status_code == 200:
-                body = response.json()
+                try:
+                    body = response.json()
+                except ValueError as error:
+                    raise WireContractViolationError(
+                        "The visual embedding response is not JSON."
+                    ) from error
                 if not isinstance(body, dict):
                     raise WireContractViolationError("The visual embedding response is invalid.")
                 data = body.get("data")

@@ -430,7 +430,7 @@ def from_datacite(record: Mapping[str, Any], doi: str) -> Work | None:
 
 
 def from_page(page: tuple[str, str]) -> Work | None:
-    """What a page's own tags say it is, or `None` where it states no title or is no page.
+    """What a page's own tags say it is, or `None` where it states no title or cannot be read.
 
     One argument, because it runs in a reader process (`reader.MarkupReader.run`)."""
     body, address = page
@@ -456,7 +456,11 @@ def from_page(page: tuple[str, str]) -> Work | None:
         ),
         None,
     )
-    read = extract_metadata(body, default_url=address)
+    try:
+        read = extract_metadata(body, default_url=address)
+    except Exception:  # it raises on markup it did not expect, such as a page that is one frame
+        logger.warning("A page's own description could not be read", exc_info=True)
+        return None
     title = tag("citation_title") or _line(read.title)
     if title is None:
         return None

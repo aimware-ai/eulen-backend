@@ -866,9 +866,9 @@ class FetchLadder:
         Every page the ladder returns has been through here — whichever rung produced it, and
         whether or not a rung above was wanted — so the boundary never reads markup on the
         caller's loop. A response that is not a page (`404`, JSON, an image, a PDF already read),
-        or that has been read, is returned as it is. A page held past the deadline, or one whose
-        reader died on it, is refused rather than read. Raises `ReaderUnavailableError` where no
-        reader could be started: that is no fact about the page.
+        or that has been read, is returned as it is. A page held past the deadline, or one its
+        reader died or failed on, is refused rather than read. Raises `ReaderUnavailableError`
+        where no reader could be started: that is no fact about the page.
         """
         if (
             response.judgement is not None
@@ -878,12 +878,21 @@ class FetchLadder:
             return response
         try:
             judged = await self._reader.run(assess, response)
+        except ReaderUnavailableError:
+            raise
         except ReadRefusedError as refusal:
             logger.warning(
                 "A fetched page was refused: it was not read within bounds",
                 extra={"fetch_rung": response.rung, "fetch_refusal": refusal.reason},
             )
             judged = Judgement(refused=refusal.reason)
+        except Exception:
+            logger.warning(
+                "A fetched page was refused: reading it failed",
+                exc_info=True,
+                extra={"fetch_rung": response.rung},
+            )
+            judged = Judgement(refused="its markup could not be read")
         return replace(response, judgement=judged)
 
     async def _read_pdf(self, response: RawResponse) -> RawResponse:

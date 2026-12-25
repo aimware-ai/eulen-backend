@@ -220,6 +220,13 @@ async def test_a_timeout_and_a_transport_failure_are_typed() -> None:
         await _client(Route(httpx2.ReadError("dropped"))).embed_query("q")
 
 
+async def test_an_answer_that_is_not_json_violates_the_wire_contract() -> None:
+    """A page left out of picture search, not a file whose processing fails (`embed_page`)."""
+    route = Route(httpx2.Response(200, text="<html>busy</html>"))
+    with pytest.raises(WireContractViolationError, match="not JSON"):
+        await _client(route).embed_query("q")
+
+
 async def test_an_answer_without_an_embedding_violates_the_wire_contract() -> None:
     with pytest.raises(WireContractViolationError):
         await _client(Route(_answer([]))).embed_query("q")

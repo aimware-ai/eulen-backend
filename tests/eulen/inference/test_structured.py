@@ -190,6 +190,20 @@ async def test_a_blank_answer_is_discarded_and_retried_like_an_invalid_one() -> 
     assert result.value.needs_grounding is True
 
 
+async def test_an_answer_nested_without_end_is_discarded_and_retried_like_an_invalid_one() -> None:
+    """A model that loops can write brackets until it stops. The repair gave up on them with an
+    error of its own, and the turn failed with the call's cost unrecorded (2026-12-25)."""
+    client = build_client(
+        _answers(_ok("[" * 50_000, prompt_tokens=150, completion_tokens=9), _ok(VALID))
+    )
+
+    result = await StructuredOutput(client).parse(router_request(), GroundingDecision)
+
+    [discarded] = result.discarded
+    assert (discarded.input_tokens, discarded.output_tokens) == (150, 9)
+    assert result.value.needs_grounding is True
+
+
 async def test_a_retry_that_answers_nothing_still_returns_both_discarded_attempts() -> None:
     """Both calls were billed, so both reach the ledger as Eulen's (§18.9 `structured_retry`)."""
     client = build_client(

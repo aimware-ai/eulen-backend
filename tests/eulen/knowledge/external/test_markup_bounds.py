@@ -374,6 +374,19 @@ async def test_a_page_past_the_deadline_is_refused_without_climbing_the_ladder()
         boundary.extract(answer)
 
 
+async def test_a_page_its_reader_fails_on_is_refused_without_climbing_the_ladder() -> None:
+    """A style with a number longer than Python converts made the style reader raise, and the
+    check of a watched page failed as if Eulen itself had broken (2026-12-25)."""
+    firecrawl = StubFirecrawl(page=ScrapedPage(url="x", html=page(ARTICLE)))
+    markup = page(ARTICLE + f'<p style="width:{"9" * 5_000}px">w</p>')
+    ladder = _ladder(response(markup), InlineReader(), firecrawl)
+
+    answer = await ladder.fetch("https://example.edu/page", meter=RecordingMeter())
+
+    assert firecrawl.calls == []
+    assert answer.judgement == boundary.Judgement(refused="its markup could not be read")
+
+
 async def test_a_pdf_its_reader_refuses_climbs_to_the_hosted_parser() -> None:
     """Unlike a page, which a rung above hands back as markup, a PDF comes back from the hosted
     parser as the text of its first pages."""
