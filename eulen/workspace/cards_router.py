@@ -39,7 +39,7 @@ from eulen.workspace import (
     writer,
 )
 from eulen.workspace.card_material import Evidence, Pages, whole
-from eulen.workspace.library_router import ReadingPlaceResponse
+from eulen.workspace.library_router import MAX_PAGE, ReadingPlaceResponse
 from eulen.workspace.models import (
     Card,
     CardAttempt,
@@ -73,7 +73,7 @@ class CardPassageRequest(BaseModel):
 
     kind: library.FileKind
     id: uuid.UUID
-    page: int = Field(ge=1)
+    page: int = Field(ge=1, le=MAX_PAGE)
     text: str = Field(min_length=1, max_length=library.MAX_PASSAGE_CHARACTERS)
 
 
@@ -432,8 +432,8 @@ class GenerateCardsRequest(BaseModel):
     course_id: uuid.UUID | None = None
     """The catalogue course to file the set under, or null."""
 
-    page_from: int | None = Field(default=None, ge=1)
-    page_to: int | None = Field(default=None, ge=1)
+    page_from: int | None = Field(default=None, ge=1, le=MAX_PAGE)
+    page_to: int | None = Field(default=None, ge=1, le=MAX_PAGE)
     """The pages of a Library item to make the set from, both ends included, or null for all of
     it. Counted from the file's first page, as the reader counts them."""
 

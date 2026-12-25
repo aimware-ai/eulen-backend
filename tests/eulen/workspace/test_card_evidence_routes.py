@@ -263,6 +263,29 @@ class TestOneCard:
         assert refused.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
         assert len(await _cards(api, set_id)) == 1
 
+    async def test_a_page_no_file_has_is_refused_where_the_count_is_unknown(
+        self,
+        api: httpx2.AsyncClient,
+        workspace: WorkspaceRuntime,
+        student: uuid.UUID,
+        answering: Provider,
+    ) -> None:
+        """Past the column's `integer`, for a card and for a set alike: refused, not a 500."""
+        item = await _upload(workspace, student, page_count=None)
+        set_id, _ = await _set(api, "What divides?")
+        passage = {"kind": "library_item", "id": str(item), "page": 2**31, "text": "Ubiquitin"}
+
+        added = await api.post(
+            f"/v1/card-sets/{set_id}/cards",
+            json={"kind": "flashcard", "prompt": "Q", "answer": "A", "passage": passage},
+            headers=AUTH,
+        )
+        made = await _generate(api, item, page_from=1, page_to=2**31)
+
+        assert added.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, added.text
+        assert made.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, made.text
+        assert answering.bodies("agent_task") == []
+
     async def test_another_students_file_is_not_a_source(
         self,
         api: httpx2.AsyncClient,

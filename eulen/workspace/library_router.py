@@ -97,7 +97,7 @@ MAX_TITLE_CHARACTERS: Final = 200
 becomes the title (`create_upload`), so a renamed item and an uploaded one obey one rule."""
 
 MAX_PAGE: Final = 100_000
-"""The highest page a passage or a reading position may name. Where a file's page count is known
+"""The highest page of a file a request may name. Where a file's page count is known
 it is the bound (`library.require_page`); where it is not, this keeps the value inside the
 column's `integer` — no file Eulen reads has this many pages — and is the ceiling the client's
 own address check uses."""

@@ -245,6 +245,17 @@ async def test_a_task_that_cannot_run_is_refused_with_the_reason(
             "does not exist in America/New_York",
             "local_time_nonexistent",
         ),
+        (
+            {
+                "kind": TaskKind.DEADLINE_PREP.value,
+                "schedule_kind": ScheduleKind.DEADLINE.value,
+                "rrule": None,
+                "monitoring_target_url": None,
+                "deadline_at": "0001-01-01T00:00:00",
+            },
+            "a deadline within the years",
+            "no_future_occurrence",
+        ),
     ],
 )
 async def test_a_schedule_breaking_a_stated_rule_is_a_validation_refusal_not_a_500(
