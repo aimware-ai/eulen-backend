@@ -635,7 +635,7 @@ class AppSettings(BaseSettings):
     does not re-derive that; it widens the ceiling the measurement set, so that the bound
     clears every arm rather than the default's p99.
 
-    **A streamed turn was never the exposure.** `httpx` reads this as the gap *between*
+    **A streamed turn was never the exposure.** `httpx2` reads this as the gap *between*
     bytes, and a generation that keeps emitting never trips it. Three paths call
     `complete` rather than `stream` at the student's own effort, and for those it bounds
     the whole call: §10.12's corrective regeneration, Council's takes and synthesis, and
@@ -668,7 +668,7 @@ class AppSettings(BaseSettings):
     inference_stream_deadline_seconds: float = Field(default=1_800.0, gt=0.0)
     """A total bound on one streamed generation (§20.5), which nothing else provides.
 
-    `inference_request_timeout_seconds` reaches the SDK as a single float, which `httpx`
+    `inference_request_timeout_seconds` reaches the SDK as a single float, which `httpx2`
     spreads across connect, read, write and pool. For a stream, `read` is the gap between
     bytes — so a generation that keeps emitting **has no total bound at all**, and
     §20.5's honest-failure path can never fire however long it runs.

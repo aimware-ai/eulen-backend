@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
-import httpx
+import httpx2
 import numpy as np
 import pytest
 
@@ -41,11 +41,11 @@ RELEVANT = {("book", 4): 2, ("book", 5): 1}
 async def test_visual_experiment_uses_current_contract_and_never_invents_usage(
     tokens: object,
 ) -> None:
-    requests: list[httpx.Request] = []
+    requests: list[httpx2.Request] = []
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         requests.append(request)
-        return httpx.Response(
+        return httpx2.Response(
             200,
             json={
                 "model": VISUAL_MODEL,
@@ -55,7 +55,7 @@ async def test_visual_experiment_uses_current_contract_and_never_invents_usage(
         )
 
     spend = AsyncMock()
-    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
         client = VisualClient(http=http, key="test-key", spend=spend)
         message = {"role": "query", "content": [{"type": "text", "text": "Question"}]}
         if type(tokens) is int:

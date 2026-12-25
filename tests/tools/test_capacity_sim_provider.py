@@ -16,7 +16,6 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
 
-import httpx
 import httpx2
 import pytest
 import uvicorn
@@ -99,7 +98,7 @@ def client(
 ) -> InferenceClient:
     """The backend's client, over an in-process transport or (`transport=None`) a real socket."""
     http = (
-        httpx.AsyncClient(transport=httpx.ASGITransport(app=build_app(served)))
+        httpx2.AsyncClient(transport=httpx2.ASGITransport(app=build_app(served)))
         if transport is IN_PROCESS
         else None
     )
@@ -192,7 +191,7 @@ def test_an_unknown_response_model_is_refused() -> None:
 async def listening(served: Provider) -> AsyncIterator[str]:
     """The provider on a real loopback socket, as the simulation runs it.
 
-    `httpx.ASGITransport` collects a whole response before returning it, so a stream in flight
+    `httpx2.ASGITransport` collects a whole response before returning it, so a stream in flight
     can only be observed over a real server.
     """
     server = uvicorn.Server(
@@ -255,8 +254,8 @@ async def test_an_outage_answers_503() -> None:
 
 async def test_a_wrong_key_is_unauthorised() -> None:
     served = provider()
-    transport = httpx.ASGITransport(app=build_app(served))
-    async with httpx.AsyncClient(transport=transport, base_url="http://provider.test") as raw:
+    transport = httpx2.ASGITransport(app=build_app(served))
+    async with httpx2.AsyncClient(transport=transport, base_url="http://provider.test") as raw:
         response = await raw.post(
             "/deepseek/chat/completions",
             headers={"Authorization": "Bearer something-else"},
@@ -276,9 +275,9 @@ async def test_embeddings_are_unit_vectors_of_the_schema_dimension() -> None:
     assert unit_vector("one", 1024) == list(embedded.vectors[0])
 
 
-async def native(served: Provider, path: str, body: dict[str, Any]) -> httpx.Response:
-    transport = httpx.ASGITransport(app=build_app(served))
-    async with httpx.AsyncClient(transport=transport, base_url="http://provider.test") as raw:
+async def native(served: Provider, path: str, body: dict[str, Any]) -> httpx2.Response:
+    transport = httpx2.ASGITransport(app=build_app(served))
+    async with httpx2.AsyncClient(transport=transport, base_url="http://provider.test") as raw:
         return await raw.post(path, headers={"Authorization": f"Bearer {API_KEY}"}, json=body)
 
 
@@ -327,8 +326,8 @@ async def test_a_gateway_model_is_unlimited_unless_a_scenario_says_otherwise() -
 
 async def test_behaviour_changes_mid_run_and_rejects_unknown_fields() -> None:
     served = provider()
-    transport = httpx.ASGITransport(app=build_app(served))
-    async with httpx.AsyncClient(transport=transport, base_url="http://provider.test") as raw:
+    transport = httpx2.ASGITransport(app=build_app(served))
+    async with httpx2.AsyncClient(transport=transport, base_url="http://provider.test") as raw:
         changed = await raw.post("/_sim/behaviour", json={"concurrency_limit": 7})
         refused = await raw.post("/_sim/behaviour", json={"limit": 7})
         invalid = await raw.post("/_sim/behaviour", json={"busy_429_probability": 2})

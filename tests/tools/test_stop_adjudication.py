@@ -8,7 +8,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, cast
 
-import httpx
+import httpx2
 import openai
 import pytest
 from openai.types.chat import ChatCompletion
@@ -504,13 +504,13 @@ class _Judges:
         self.status = 200
         self.finish = "stop"
 
-    def answer(self, request: httpx.Request) -> httpx.Response:
+    def answer(self, request: httpx2.Request) -> httpx2.Response:
         assert request.url.host == "openrouter.ai"
         assert request.url.path == "/api/v1/chat/completions"
         body = json.loads(request.content)
         self.requests.append(body)
         if self.status != 200:
-            return httpx.Response(self.status, json={"error": {"message": "unavailable"}})
+            return httpx2.Response(self.status, json={"error": {"message": "unavailable"}})
         schema = body["response_format"]["json_schema"]["name"]
         task = json.loads(body["messages"][1]["content"])
         content: dict[str, Any]
@@ -549,14 +549,14 @@ class _Judges:
         }
         if self.tamper is not None:
             self.tamper(reply)
-        return httpx.Response(200, json=reply)
+        return httpx2.Response(200, json=reply)
 
 
 def _sdk(judges: _Judges) -> openai.AsyncOpenAI:
     return openai.AsyncOpenAI(
         api_key=REGISTERED["model_gateway_api_key"],
         base_url=REGISTERED["model_gateway_base_url"],
-        http_client=httpx.AsyncClient(transport=httpx.MockTransport(judges.answer)),
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(judges.answer)),
         max_retries=0,
     )
 

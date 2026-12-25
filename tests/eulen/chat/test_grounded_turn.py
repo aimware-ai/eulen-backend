@@ -21,7 +21,6 @@ from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
 from typing import Any
 
-import httpx
 import httpx2
 import pytest
 from fastapi import FastAPI, status
@@ -52,7 +51,7 @@ PASSAGE = (
 
 def responding(
     *, routing: RoutingDecision, answers: list[str]
-) -> Callable[[httpx.Request], httpx.Response]:
+) -> Callable[[httpx2.Request], httpx2.Response]:
     """A provider that classifies, then answers — and re-answers on the corrective retry.
 
     One transport for both call shapes, because that is how the real endpoint behaves: the
@@ -61,18 +60,18 @@ def responding(
     from `answers` is what lets a test say "fail verification, then pass".
     """
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         body: dict[str, Any] = json.loads(request.content)
         if not body.get("stream"):
             if body.get("response_format") is not None:
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json=completion_payload(
                         content=routing.model_dump_json(),
                     ),
                 )
             # The corrective regeneration (§10.12), or the router's JSON-object fallback.
-            return httpx.Response(200, json=completion_payload(content=answers.pop(0)))
+            return httpx2.Response(200, json=completion_payload(content=answers.pop(0)))
         payload = [chunk_payload(delta={"content": answers.pop(0)})]
         payload.append(chunk_payload(delta={}, finish_reason="stop"))
         payload.append(chunk_payload(usage=usage_payload(prompt_tokens=400, completion_tokens=20)))
@@ -890,11 +889,11 @@ async def test_a_regeneration_that_fails_still_returns_an_answer(
     error. The fabricated citation is still stripped; only the attribution is lost.
     """
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         body: dict[str, Any] = json.loads(request.content)
         if not body.get("stream"):
             if body.get("response_format") is not None:
-                return httpx.Response(
+                return httpx2.Response(
                     200,
                     json=completion_payload(
                         content=RoutingDecision(
@@ -903,7 +902,7 @@ async def test_a_regeneration_that_fails_still_returns_an_answer(
                     ),
                 )
             # The corrective regeneration: the provider refuses it.
-            return httpx.Response(503, json={"error": "unavailable"})
+            return httpx2.Response(503, json={"error": "unavailable"})
         return stream_response(
             [
                 chunk_payload(delta={"content": 'It says "not in the passage" [1].'}),
@@ -943,7 +942,7 @@ async def test_stop_is_heard_while_an_answer_is_being_corrected(
         answers=['It says "not in the passage" [1].'],
     )
 
-    async def respond(request: httpx.Request) -> httpx.Response:
+    async def respond(request: httpx2.Request) -> httpx2.Response:
         body: dict[str, Any] = json.loads(request.content)
         if not body.get("stream") and body.get("response_format") is None:
             correcting.set()
@@ -1061,7 +1060,7 @@ async def test_an_ungrounded_turn_streams_without_buffering(
 
 def _searching_once(
     answers: list[str], prompts: list[str]
-) -> Callable[[httpx.Request], httpx.Response]:
+) -> Callable[[httpx2.Request], httpx2.Response]:
     """A provider whose classifier asks for a search on the first turn and on no later one, and
     which keeps the text of every answer's prompt."""
     plain = responding(routing=RoutingDecision(needs_retrieval=False), answers=answers)
@@ -1069,7 +1068,7 @@ def _searching_once(
         routing=RoutingDecision(needs_retrieval=True, detected_language="en"), answers=answers
     )
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         body: dict[str, Any] = json.loads(request.content)
         if body.get("stream"):
             prompts.append(
@@ -1156,7 +1155,7 @@ async def test_a_long_thread_still_has_the_words_its_summary_lost(
     prompts: list[str] = []
     answers = ["Working on: the cohort study.", "It was 4.7 nanograms.", "You are welcome."]
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         body: dict[str, Any] = json.loads(request.content)
         if body.get("stream"):
             prompts.append(
@@ -1227,7 +1226,7 @@ async def test_the_same_words_are_classified_again_only_beneath_another_answer(
     )
     classifications = 0
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         nonlocal classifications
         body: dict[str, Any] = json.loads(request.content)
         classifications += body.get("response_format") is not None

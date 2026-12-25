@@ -7,7 +7,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 
 from config.base import AppSettings
@@ -67,7 +67,7 @@ class _Provider:
         self.width = width
         self.batches: list[list[str]] = []
 
-    def answer(self, request: httpx.Request) -> httpx.Response:
+    def answer(self, request: httpx2.Request) -> httpx2.Response:
         assert request.url.host == "openrouter.ai"
         assert request.url.path == "/api/v1/embeddings"
         body = json.loads(request.content)
@@ -75,7 +75,7 @@ class _Provider:
         texts: list[str] = body["input"]
         self.batches.append(texts)
         tokens = sum(len(text.split()) + 2 for text in texts)
-        return httpx.Response(
+        return httpx2.Response(
             200,
             json={
                 "object": "list",

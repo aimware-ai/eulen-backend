@@ -252,10 +252,10 @@ class PaperRead:
 class FirecrawlClient:
     """The hosted Firecrawl API, as the rest of this package sees it.
 
-    Constructed once per process. The SDK builds its own transport, which is a third HTTP
-    stack in this backend alongside `httpx2` and the `openai` SDK's own — accepted because
-    §32.42 fixes the vendor and the SDK is what carries the endpoint contract; the
-    alternative is Eulen maintaining a hand-rolled client for an API it does not own.
+    Constructed once per process. The SDK builds its own transport, on `httpx` rather than the
+    `httpx2` of this backend's own calls — accepted because §32.42 fixes the vendor and the SDK
+    is what carries the endpoint contract; the alternative is Eulen maintaining a hand-rolled
+    client for an API it does not own.
     """
 
     def __init__(self, api_key: str | None, *, timeout_seconds: float, pdf_max_pages: int) -> None:

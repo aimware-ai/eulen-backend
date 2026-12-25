@@ -56,10 +56,9 @@ dependencies = [
     # Inference (§9, §27). `openai` pointed at the served endpoint, because there is no
     # first-party SDK for this model -- which is exactly why §32.9 puts an Eulen-owned
     # serialization layer over it rather than trusting the client to implement rules it
-    # has never heard of. It brings its own `httpx` for its own transport; that is the
-    # SDK's connection pool, separate from the `httpx2` client every other outbound call
-    # uses, and neither is a substitute for the other.
-    "openai>=2.54",
+    # has never heard of. Its transport is `httpx2`, as every other outbound call's is, on a
+    # connection pool of its own.
+    "openai>=3.74",
     # Structured output (§9.6, §32.10): the served route has JSON-object mode only, so the
     # schema travels in the prompt and `json-repair` closes what the model left unbalanced
     # before Pydantic validates it. `outlines` and `guidance` are ruled out by architecture,
@@ -160,8 +159,7 @@ dependencies = [
     # the SDK's error mapping would silently stop firing on exactly the failure path it
     # exists for. So Tavily gets a dedicated `httpx` client and Brave uses the shared
     # `httpx2` one, both constructed from one `FetchPolicy`, which is what §33.1 item 7's
-    # "scored on the same measure" actually requires. `pyproject.toml` already records the
-    # same two-stack coexistence for the `openai` SDK's own transport.
+    # "scored on the same measure" actually requires.
     #
     # Licence: MIT (§28's standing check). It brings `requests` and `tiktoken`, both
     # permissive.
@@ -294,16 +292,16 @@ dependencies = [
     # whatever the transitive graph happens to supply today.*
     #
     # **None of the four adds a package.** Each is already in the base closure —
-    # `httpx` through `openai`, `pillow` through `weasyprint` and `python-pptx`,
+    # `httpx` through `tavily-python`, `pillow` through `weasyprint` and `python-pptx`,
     # `starlette` through `fastapi`, `botocore` through `boto3` — so declaring
     # them pins nothing new and pulls nothing new; what changes is that the
     # dependency is visible to the licence check and to a reader.
     #
-    # `httpx` is the SDK's own transport, distinct from the `httpx2` client every
-    # Eulen-owned outbound call uses (§21.4): `inference/client.py` imports it for
-    # the exception types the SDK raises and does not wrap, `knowledge/external/`
-    # for the same, and `tools/capacity_sim/` drives the shipped application over
-    # it. Licence: BSD-3-Clause (§28's standing check).
+    # `httpx` is the Tavily and Firecrawl SDKs' transport, distinct from the `httpx2`
+    # client every other outbound call uses (§21.4): `knowledge/external/` imports it
+    # for the exception types those SDKs raise and for the client Tavily is given, and
+    # `tools/capacity_sim/` drives the shipped application over it. Licence:
+    # BSD-3-Clause (§28's standing check).
     "httpx>=0.28",
     # `pillow` decodes and re-encodes every page image the ingestion pipeline
     # renders (§10.3.2) and every chart a PDF or DOCX export draws (§16.4.1). It

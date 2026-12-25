@@ -768,12 +768,12 @@ def test_the_judge_reads_no_embedding_model() -> None:
 
 def recording_client(bodies: list[dict[str, Any]]) -> Any:
     """An `AsyncOpenAI` whose every request body is kept, answered with an empty claim list."""
-    import httpx
+    import httpx2
     from openai import AsyncOpenAI
 
-    def answer(request: httpx.Request) -> httpx.Response:
+    def answer(request: httpx2.Request) -> httpx2.Response:
         bodies.append(json.loads(request.content))
-        return httpx.Response(
+        return httpx2.Response(
             200,
             json={
                 "id": "c",
@@ -795,7 +795,7 @@ def recording_client(bodies: list[dict[str, Any]]) -> Any:
         api_key="x" * 32,
         base_url="https://inference.invalid/v1",
         max_retries=0,
-        http_client=httpx.AsyncClient(transport=httpx.MockTransport(answer)),
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(answer)),
     )
 
 

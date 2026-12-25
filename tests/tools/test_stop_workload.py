@@ -9,7 +9,6 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-import httpx
 import httpx2
 import pytest
 
@@ -95,8 +94,8 @@ async def test_provider_receipts_release_only_the_measured_cost(tmp_path: Path, 
             response = await client.post(route, json=body)
             assert response.json() == reply
     else:
-        async with httpx.AsyncClient(
-            transport=httpx.MockTransport(lambda _: httpx.Response(200, json=reply)),
+        async with httpx2.AsyncClient(
+            transport=httpx2.MockTransport(lambda _: httpx2.Response(200, json=reply)),
             event_hooks={"request": [receipts.request], "response": [receipts.response]},
         ) as sdk:
             sdk_response = await sdk.post(route, json=body)
@@ -116,7 +115,7 @@ async def test_parallel_calls_cannot_exceed_the_aggregate_hold(tmp_path: Path) -
     outcomes = await asyncio.gather(
         *(
             receipts.request(
-                httpx.Request("POST", "https://api.deepseek.com/chat/completions", json=body)
+                httpx2.Request("POST", "https://api.deepseek.com/chat/completions", json=body)
             )
             for _ in range(2)
         ),
@@ -163,7 +162,7 @@ async def test_unregistered_routes_never_authorize_spend(tmp_path: Path, route: 
     receipts = Receipts(tmp_path / "calls.jsonl", Decimal(1), [])
     with pytest.raises(ValueError, match="registered"):
         await receipts.request(
-            httpx.Request("POST", route, json={"model": EMBEDDING, "input": "q"})
+            httpx2.Request("POST", route, json={"model": EMBEDDING, "input": "q"})
         )
     assert not receipts.calls
     assert not receipts.path.exists()

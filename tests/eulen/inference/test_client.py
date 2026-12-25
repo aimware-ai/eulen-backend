@@ -18,7 +18,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import replace
 from typing import Any
 
-import httpx
+import httpx2
 import openai
 import pytest
 
@@ -100,7 +100,7 @@ async def test_a_completion_with_no_answer_text_is_refused_rather_than_returned(
     so the turn must fail rather than be stored as a completion. The measured consequence of
     storing it was a turn that reached a student as an answer that arrived blank.
     """
-    client = build_client(lambda _: httpx.Response(200, json=completion_payload(content=None)))
+    client = build_client(lambda _: httpx2.Response(200, json=completion_payload(content=None)))
 
     with pytest.raises(EmptyResponseError) as raised:
         await client.complete(chat())
@@ -136,7 +136,7 @@ async def test_a_stream_that_answers_with_nothing_is_refused_before_its_events()
 async def test_a_completion_of_whitespace_alone_is_refused() -> None:
     """`"\\n\\n"` is content to a check written `if message.content:`, and nothing to a reader:
     both entry points ask `answered`, the predicate `answer_of` asks."""
-    client = build_client(lambda _: httpx.Response(200, json=completion_payload(content="\n\n")))
+    client = build_client(lambda _: httpx2.Response(200, json=completion_payload(content="\n\n")))
 
     with pytest.raises(EmptyResponseError):
         await client.complete(chat())
@@ -173,7 +173,7 @@ async def test_a_completion_the_provider_interrupted_is_its_failure_not_an_answe
     the usage it billed, filed exactly as an empty response's is — and reported as a server
     failure rather than as an empty reply."""
     client = build_client(
-        lambda _: httpx.Response(
+        lambda _: httpx2.Response(
             200, json=completion_payload(content="The first half of", finish_reason=finish_reason)
         )
     )
@@ -234,7 +234,7 @@ async def test_an_answer_the_content_filter_withheld_is_an_empty_response() -> N
 
 async def test_reasoning_content_is_captured_from_a_completion() -> None:
     client = build_client(
-        lambda _: httpx.Response(200, json=completion_payload(reasoning_content="step by step"))
+        lambda _: httpx2.Response(200, json=completion_payload(reasoning_content="step by step"))
     )
 
     completion = await client.complete(chat())
@@ -246,7 +246,7 @@ async def test_a_turn_with_no_reasoning_replays_without_the_key() -> None:
     """Absent and null are different messages, and only one of them is meant (§9.3)."""
     recorder = Recorder()
     client = build_client(
-        lambda _: httpx.Response(200, json=completion_payload()), recorder=recorder
+        lambda _: httpx2.Response(200, json=completion_payload()), recorder=recorder
     )
     first = await client.complete(chat())
 
@@ -260,7 +260,7 @@ async def test_a_turn_with_no_reasoning_replays_without_the_key() -> None:
 async def test_a_reasoning_carrying_turn_is_replayed_with_its_trace() -> None:
     recorder = Recorder()
     client = build_client(
-        lambda _: httpx.Response(200, json=completion_payload(reasoning_content="why")),
+        lambda _: httpx2.Response(200, json=completion_payload(reasoning_content="why")),
         recorder=recorder,
     )
     first = await client.complete(chat())
@@ -380,7 +380,7 @@ async def test_a_stream_that_ends_without_usage_is_a_contract_violation() -> Non
             pass
 
 
-class _StallingTransport(httpx.AsyncBaseTransport):
+class _StallingTransport(httpx2.AsyncBaseTransport):
     """A provider that accepts the request and then does not answer in time.
 
     The shape that matters: it is not a dropped connection and not a refused request.
@@ -388,7 +388,7 @@ class _StallingTransport(httpx.AsyncBaseTransport):
     like from this side, and what a between-bytes read timeout cannot catch.
     """
 
-    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
         await asyncio.sleep(30)  # pragma: no cover - cancelled by the deadline
         raise AssertionError("the deadline should have fired long before this")
 
@@ -396,7 +396,7 @@ class _StallingTransport(httpx.AsyncBaseTransport):
 async def test_a_stream_that_never_answers_fails_instead_of_running_forever() -> None:
     """§20.5's honest failure needs a bound the transport does not give it.
 
-    `inference_request_timeout_seconds` reaches `httpx` as a gap *between* bytes, so a
+    `inference_request_timeout_seconds` reaches `httpx2` as a gap *between* bytes, so a
     call that keeps the connection alive is bounded by nothing. That is not theoretical:
     during `eval/thinking/`'s sweep one turn streamed for 26 minutes, and from outside
     the process that is indistinguishable from a stall.
@@ -415,7 +415,7 @@ async def test_a_stream_that_never_answers_fails_instead_of_running_forever() ->
         attachment_byte_budget=ATTACHMENT_BYTE_BUDGET,
         max_output_tokens=OUTPUT_CAPS,
         context_window_tokens=CONTEXT_WINDOW,
-        http_client=httpx.AsyncClient(transport=_StallingTransport()),
+        http_client=httpx2.AsyncClient(transport=_StallingTransport()),
     )
 
     with pytest.raises(ProviderTimeoutError):
@@ -503,7 +503,7 @@ async def test_a_rung_bounded_by_its_own_deadline_outlives_the_fallback() -> Non
 
 async def test_a_rung_with_no_deadline_of_its_own_is_still_bounded_by_the_fallback() -> None:
     client = build_client(
-        lambda _: httpx.Response(
+        lambda _: httpx2.Response(
             200, headers={"content-type": "text/event-stream"}, stream=_OpenBody(b"")
         ),
         stream_deadline_seconds=0.2,
@@ -529,7 +529,7 @@ def _unterminated(chunks: Sequence[dict[str, Any]]) -> bytes:
     return "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks).encode("utf-8")
 
 
-class _OpenBody(httpx.AsyncByteStream):
+class _OpenBody(httpx2.AsyncByteStream):
     """A response body that delivers its events and then keeps the connection open.
 
     Not a failed connection and not a closed stream: the shape §20.5's deadline exists to
@@ -550,7 +550,7 @@ class _OpenBody(httpx.AsyncByteStream):
 
 def _open_client(body: _OpenBody, *, deadline: float) -> InferenceClient:
     return build_client(
-        lambda _: httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=body),
+        lambda _: httpx2.Response(200, headers={"content-type": "text/event-stream"}, stream=body),
         stream_deadline_seconds=deadline,
     )
 
@@ -661,7 +661,7 @@ async def test_a_consumers_own_cancellation_is_not_reported_as_a_provider_timeou
         await task
 
 
-class _TruncatedBody(httpx.AsyncByteStream):
+class _TruncatedBody(httpx2.AsyncByteStream):
     """A response body that ends the way a dropped connection does."""
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
@@ -670,7 +670,7 @@ class _TruncatedBody(httpx.AsyncByteStream):
             + MODEL.encode()
             + b'","choices":[{"index":0,"delta":{"content":"par"}}]}\n\n'
         )
-        raise httpx.RemoteProtocolError(
+        raise httpx2.RemoteProtocolError(
             "peer closed connection without sending complete message body (incomplete chunked read)"
         )
 
@@ -678,8 +678,8 @@ class _TruncatedBody(httpx.AsyncByteStream):
         return None
 
 
-def _truncated(request: httpx.Request) -> httpx.Response:
-    return httpx.Response(
+def _truncated(request: httpx2.Request) -> httpx2.Response:
+    return httpx2.Response(
         200, headers={"content-type": "text/event-stream"}, stream=_TruncatedBody()
     )
 
@@ -703,7 +703,7 @@ async def test_a_stream_the_provider_cuts_short_is_a_provider_failure() -> None:
 
 async def test_a_completion_without_usage_is_a_contract_violation() -> None:
     client = build_client(
-        lambda _: httpx.Response(200, json=completion_payload(include_usage=False))
+        lambda _: httpx2.Response(200, json=completion_payload(include_usage=False))
     )
 
     with pytest.raises(WireContractViolationError):
@@ -717,7 +717,7 @@ async def test_cached_input_is_reported_apart_from_the_uncached_remainder() -> N
     the one metric that detects a silent cost increase.
     """
     client = build_client(
-        lambda _: httpx.Response(
+        lambda _: httpx2.Response(
             200,
             json=completion_payload(prompt_tokens=1000, cached_tokens=600, completion_tokens=50),
         )
@@ -737,7 +737,7 @@ async def test_the_cache_hit_count_is_read_from_the_field_the_route_requires() -
     payload = completion_payload(prompt_tokens=1000, completion_tokens=50)
     del payload["usage"]["prompt_tokens_details"]
     payload["usage"] |= {"prompt_cache_hit_tokens": 640, "prompt_cache_miss_tokens": 360}
-    client = build_client(lambda _: httpx.Response(200, json=payload))
+    client = build_client(lambda _: httpx2.Response(200, json=payload))
 
     completion = await client.complete(chat())
 
@@ -750,7 +750,7 @@ async def test_the_required_cache_hit_field_wins_where_both_are_sent() -> None:
     is the one the route stands behind."""
     payload = completion_payload(prompt_tokens=1000, cached_tokens=100, completion_tokens=50)
     payload["usage"] |= {"prompt_cache_hit_tokens": 512, "prompt_cache_miss_tokens": 488}
-    client = build_client(lambda _: httpx.Response(200, json=payload))
+    client = build_client(lambda _: httpx2.Response(200, json=payload))
 
     completion = await client.complete(chat())
 
@@ -768,7 +768,7 @@ async def test_every_request_carries_its_purpose_as_a_transport_header(
     """§9.3: without it internal traffic is inseparable from student generation."""
     recorder = Recorder()
     client = build_client(
-        lambda _: httpx.Response(200, json=completion_payload()), recorder=recorder
+        lambda _: httpx2.Response(200, json=completion_payload()), recorder=recorder
     )
 
     await client.complete(chat(purpose=purpose))
@@ -779,7 +779,7 @@ async def test_every_request_carries_its_purpose_as_a_transport_header(
 async def test_the_reasoning_effort_reaches_the_wire_in_the_providers_vocabulary() -> None:
     recorder = Recorder()
     client = build_client(
-        lambda _: httpx.Response(200, json=completion_payload()), recorder=recorder
+        lambda _: httpx2.Response(200, json=completion_payload()), recorder=recorder
     )
 
     await client.complete(chat(effort="max"))
@@ -793,7 +793,7 @@ async def test_a_students_call_carries_their_pseudonym_and_no_one_elses_call_doe
     that holds nothing of the account; a call made for no one carries no `user_id` at all."""
     recorder = Recorder()
     client = build_client(
-        lambda _: httpx.Response(200, json=completion_payload()), recorder=recorder
+        lambda _: httpx2.Response(200, json=completion_payload()), recorder=recorder
     )
     student = uuid.UUID("0b6a0f3e-8a1f-4e8e-9d55-0c1f7d4c2a11")
 
@@ -812,7 +812,7 @@ async def test_the_configured_model_is_what_goes_on_the_wire() -> None:
     """§9.1: the model identifier is configuration, never hardcoded."""
     recorder = Recorder()
     client = build_client(
-        lambda _: httpx.Response(200, json=completion_payload()), recorder=recorder
+        lambda _: httpx2.Response(200, json=completion_payload()), recorder=recorder
     )
 
     await client.complete(chat())
@@ -823,7 +823,7 @@ async def test_the_configured_model_is_what_goes_on_the_wire() -> None:
 async def test_tool_results_reach_the_wire_as_their_own_role() -> None:
     recorder = Recorder()
     client = build_client(
-        lambda _: httpx.Response(200, json=completion_payload()), recorder=recorder
+        lambda _: httpx2.Response(200, json=completion_payload()), recorder=recorder
     )
 
     await client.complete(
@@ -843,7 +843,7 @@ async def test_tool_results_reach_the_wire_as_their_own_role() -> None:
 async def test_tool_calls_are_read_back_from_a_completion() -> None:
     """An assistant turn that dropped its calls would leave every result unaddressable."""
     client = build_client(
-        lambda _: httpx.Response(
+        lambda _: httpx2.Response(
             200,
             json=completion_payload(
                 content=None,
@@ -987,7 +987,7 @@ async def test_a_malformed_credential_is_refused_with_the_entry_point_named(
 async def test_a_well_formed_credential_reaches_the_provider() -> None:
     recorder = Recorder()
     client = build_client(
-        lambda _: httpx.Response(200, json=completion_payload()), recorder=recorder
+        lambda _: httpx2.Response(200, json=completion_payload()), recorder=recorder
     )
 
     await client.complete(chat())
@@ -1000,7 +1000,7 @@ async def test_the_credential_is_resolved_on_every_request_not_captured_once() -
     stored = [API_KEY]
     recorder = Recorder()
     client = build_client(
-        lambda _: httpx.Response(200, json=completion_payload()),
+        lambda _: httpx2.Response(200, json=completion_payload()),
         recorder=recorder,
         reader=lambda: stored[0],
     )
@@ -1018,7 +1018,7 @@ async def test_the_credential_is_resolved_on_every_request_not_captured_once() -
 
 async def test_a_provider_five_hundred_is_a_transient_failure() -> None:
     """§20.5: retryable, reservation released, and it counts toward the breaker."""
-    client = build_client(lambda _: httpx.Response(503, json={"error": "unavailable"}))
+    client = build_client(lambda _: httpx2.Response(503, json={"error": "unavailable"}))
 
     with pytest.raises(ProviderError):
         await client.complete(chat())
@@ -1030,7 +1030,7 @@ async def test_a_four_hundred_is_not_a_transient_failure() -> None:
     Counting it toward §20.5's breaker would trip the whole admission layer into a queued
     posture over something waiting will never fix.
     """
-    client = build_client(lambda _: httpx.Response(400, json={"error": "bad request"}))
+    client = build_client(lambda _: httpx2.Response(400, json={"error": "bad request"}))
 
     with pytest.raises(ProviderRejectedRequestError) as raised:
         await client.complete(chat())
@@ -1040,7 +1040,7 @@ async def test_a_four_hundred_is_not_a_transient_failure() -> None:
 async def test_a_rejected_credential_never_echoes_the_key_back() -> None:
     """§21.1: a provider that echoes a key inside its error must not propagate it."""
     client = build_client(
-        lambda _: httpx.Response(401, json={"error": {"message": f"bad key {API_KEY}"}})
+        lambda _: httpx2.Response(401, json={"error": {"message": f"bad key {API_KEY}"}})
     )
 
     with pytest.raises(ProviderRejectedRequestError) as raised:
@@ -1052,7 +1052,7 @@ async def test_a_rejected_credential_never_echoes_the_key_back() -> None:
 
 def test_a_timeout_is_classified_as_a_transient_failure() -> None:
     assert isinstance(
-        translate(openai.APITimeoutError(httpx.Request("POST", "http://x"))), ProviderTimeoutError
+        translate(openai.APITimeoutError(httpx2.Request("POST", "http://x"))), ProviderTimeoutError
     )
 
 
@@ -1060,7 +1060,7 @@ def test_a_rate_limit_is_transient_rather_than_a_rejected_request() -> None:
     """429 is saturation on the provider's side, which §20.5 absorbs by queueing."""
     error = openai.RateLimitError(
         "rate limited",
-        response=httpx.Response(429, request=httpx.Request("POST", "http://x")),
+        response=httpx2.Response(429, request=httpx2.Request("POST", "http://x")),
         body=None,
     )
 
@@ -1071,21 +1071,21 @@ def test_a_rate_limit_is_transient_rather_than_a_rejected_request() -> None:
 
 
 def test_a_connection_that_dies_mid_response_is_transient_rather_than_raw() -> None:
-    """`httpx` errors reach `translate` because the SDK does not wrap every one of them.
+    """`httpx2` errors reach `translate` because the SDK does not wrap every one of them.
 
     A `RemoteProtocolError` is a transient provider failure like a refused connection, so
     it must not be mistaken for a rejected request — one is retried or queued, the other
     is deliberately not, and counting it as Eulen's fault would trip the breaker over the
     provider's dropped socket.
     """
-    translated = translate(httpx.RemoteProtocolError("peer closed connection"))
+    translated = translate(httpx2.RemoteProtocolError("peer closed connection"))
 
     assert isinstance(translated, ProviderError)
     assert not isinstance(translated, (ProviderRejectedRequestError, ProviderTimeoutError))
 
 
 def test_a_transport_timeout_that_escapes_the_sdk_is_still_a_timeout() -> None:
-    assert isinstance(translate(httpx.ConnectTimeout("slow")), ProviderTimeoutError)
+    assert isinstance(translate(httpx2.ConnectTimeout("slow")), ProviderTimeoutError)
 
 
 # --------------------------------------------------------------------- the probe ---
@@ -1102,7 +1102,7 @@ async def test_the_readiness_probe_reads_the_model_catalogue_rather_than_generat
     """
     recorder = Recorder()
     client = build_client(
-        lambda _: httpx.Response(200, json={"object": "list", "data": [{"id": MODEL}]}),
+        lambda _: httpx2.Response(200, json={"object": "list", "data": [{"id": MODEL}]}),
         recorder=recorder,
     )
 
@@ -1119,7 +1119,7 @@ async def test_a_model_the_catalogue_does_not_offer_fails_the_probe() -> None:
     by retrying, and nothing else about the deployment is wrong.
     """
     client = build_client(
-        lambda _: httpx.Response(200, json={"object": "list", "data": [{"id": "other/model"}]})
+        lambda _: httpx2.Response(200, json={"object": "list", "data": [{"id": "other/model"}]})
     )
 
     with pytest.raises(ModelNotServedError):
@@ -1139,7 +1139,7 @@ async def test_the_probe_refuses_when_no_provider_is_configured() -> None:
 def _status(code: int) -> openai.APIStatusError:
     return openai.APIStatusError(
         f"status {code}",
-        response=httpx.Response(code, request=httpx.Request("POST", "http://x")),
+        response=httpx2.Response(code, request=httpx2.Request("POST", "http://x")),
         body=None,
     )
 
@@ -1147,10 +1147,10 @@ def _status(code: int) -> openai.APIStatusError:
 def _connection_failure(cause: Exception) -> openai.APIConnectionError:
     """As the SDK raises it: a connection error from the transport failure beneath it, and its
     own timeout for any of the transport's."""
-    request = httpx.Request("POST", "http://x")
+    request = httpx2.Request("POST", "http://x")
     error = (
         openai.APITimeoutError(request)
-        if isinstance(cause, httpx.TimeoutException)
+        if isinstance(cause, httpx2.TimeoutException)
         else openai.APIConnectionError(request=request)
     )
     error.__cause__ = cause
@@ -1160,14 +1160,14 @@ def _connection_failure(cause: Exception) -> openai.APIConnectionError:
 @pytest.mark.parametrize(
     ("error", "expected", "rejected"),
     [
-        (_connection_failure(httpx.ConnectError("refused")), "reached", False),
-        (_connection_failure(httpx.ConnectTimeout("no route")), "reached", False),
-        (_connection_failure(httpx.ReadTimeout("silent")), "did not answer", False),
-        (_connection_failure(httpx.ReadError("reset")), "ended", False),
+        (_connection_failure(httpx2.ConnectError("refused")), "reached", False),
+        (_connection_failure(httpx2.ConnectTimeout("no route")), "reached", False),
+        (_connection_failure(httpx2.ReadTimeout("silent")), "did not answer", False),
+        (_connection_failure(httpx2.ReadError("reset")), "ended", False),
         (_status(403), "INFERENCE_API_KEY", True),
         (_status(404), "status 404", True),
         (_status(502), "status 502", False),
-        (openai.APIError("odd", httpx.Request("POST", "http://x"), body=None), "failed", False),
+        (openai.APIError("odd", httpx2.Request("POST", "http://x"), body=None), "failed", False),
         (RuntimeError("not the SDK's"), "failed", False),
     ],
     ids=[
@@ -1204,11 +1204,11 @@ def test_every_failure_lands_on_one_side_of_the_transient_split(
 def _refusal(
     status: int, body: object, *, headers: dict[str, str] | None = None
 ) -> openai.APIStatusError:
-    response = httpx.Response(
+    response = httpx2.Response(
         status,
         json=body,
         headers=headers or {},
-        request=httpx.Request("POST", "http://x"),
+        request=httpx2.Request("POST", "http://x"),
     )
     return openai.APIStatusError(f"status {status}", response=response, body=body)
 
@@ -1263,7 +1263,7 @@ async def test_a_prompt_this_process_measured_as_oversized_is_an_overflow() -> N
     what `test_live_provider.py` then re-measures against the route's real refusal.
     """
     client = build_client(
-        lambda _: httpx.Response(400, json={"error": {"message": "payload rejected"}}),
+        lambda _: httpx2.Response(400, json={"error": {"message": "payload rejected"}}),
         context_window_tokens=64,
     )
 
@@ -1279,7 +1279,7 @@ async def test_a_prompt_within_the_window_is_not_read_as_an_overflow() -> None:
     that called every unclassified 400 an overflow would report a malformed parameter as a
     message the student should shorten."""
     client = build_client(
-        lambda _: httpx.Response(400, json={"error": {"message": "unknown parameter 'foo'"}})
+        lambda _: httpx2.Response(400, json={"error": {"message": "unknown parameter 'foo'"}})
     )
 
     with pytest.raises(ProviderRejectedRequestError) as raised:
@@ -1386,7 +1386,7 @@ def test_an_unconfigured_client_names_no_sdk_and_no_model() -> None:
 async def test_a_completion_with_no_choices_violates_the_wire_contract() -> None:
     payload = completion_payload()
     payload["choices"] = []
-    client = build_client(lambda _: httpx.Response(200, json=payload))
+    client = build_client(lambda _: httpx2.Response(200, json=payload))
 
     with pytest.raises(WireContractViolationError, match="no choices"):
         await client.complete(chat())
@@ -1395,17 +1395,17 @@ async def test_a_completion_with_no_choices_violates_the_wire_contract() -> None
 @pytest.mark.parametrize(
     "unreadable",
     [
-        httpx.Response(200, html="<html>Service restarting</html>"),
-        httpx.Response(200, json={"error": {"message": "overloaded"}}),
-        httpx.Response(200, content=b'{"id": "x', headers={"content-type": "application/json"}),
-        httpx.Response(
+        httpx2.Response(200, html="<html>Service restarting</html>"),
+        httpx2.Response(200, json={"error": {"message": "overloaded"}}),
+        httpx2.Response(200, content=b'{"id": "x', headers={"content-type": "application/json"}),
+        httpx2.Response(
             200, json=completion_payload() | {"data": [{"embedding": [0.5]}], "usage": {}}
         ),
     ],
     ids=["a web page", "an error object", "cut off", "usage without counts"],
 )
 async def test_an_answer_the_sdk_cannot_read_violates_the_wire_contract(
-    unreadable: httpx.Response,
+    unreadable: httpx2.Response,
 ) -> None:
     """The SDK does not check a `200`, so the plain error that reading one raises is the
     provider's broken contract: transient, and possibly billed."""
@@ -1428,7 +1428,7 @@ async def test_an_answer_the_sdk_cannot_read_violates_the_wire_contract(
 async def test_a_completion_with_a_part_missing_violates_the_wire_contract(
     part: dict[str, Any],
 ) -> None:
-    client = build_client(lambda _: httpx.Response(200, json=completion_payload() | part))
+    client = build_client(lambda _: httpx2.Response(200, json=completion_payload() | part))
 
     with pytest.raises(WireContractViolationError):
         await client.complete(chat())
@@ -1460,7 +1460,7 @@ async def test_a_completion_with_a_part_missing_violates_the_wire_contract(
 async def test_an_event_that_cannot_be_read_violates_the_wire_contract(event: str) -> None:
     body = f"data: {event}\n\ndata: [DONE]\n\n".encode()
     client = build_client(
-        lambda _: httpx.Response(200, content=body, headers={"content-type": "text/event-stream"})
+        lambda _: httpx2.Response(200, content=body, headers={"content-type": "text/event-stream"})
     )
 
     with pytest.raises(WireContractViolationError):
@@ -1483,7 +1483,7 @@ async def test_embedding_refuses_unconfigured_and_translates_a_provider_failure(
     with pytest.raises(InferenceNotConfiguredError):
         await build_client(base_url=None, model=None).embed(("a",), model="qwen/qwen3-embedding-4b")
 
-    refusing = build_client(lambda _: httpx.Response(422, json={"detail": "too many"}))
+    refusing = build_client(lambda _: httpx2.Response(422, json={"detail": "too many"}))
     with pytest.raises(ProviderRejectedRequestError, match="status 422"):
         await refusing.embed(("a",), model="qwen/qwen3-embedding-4b")
 
@@ -1492,11 +1492,11 @@ async def test_embedding_refuses_unconfigured_and_translates_a_provider_failure(
 
 
 def _counted(
-    handler: Callable[[httpx.Request], Awaitable[httpx.Response]], timeout: float, retries: int
-) -> tuple[InferenceClient, list[httpx.Request]]:
-    seen: list[httpx.Request] = []
+    handler: Callable[[httpx2.Request], Awaitable[httpx2.Response]], timeout: float, retries: int
+) -> tuple[InferenceClient, list[httpx2.Request]]:
+    seen: list[httpx2.Request] = []
 
-    async def respond(request: httpx.Request) -> httpx.Response:
+    async def respond(request: httpx2.Request) -> httpx2.Response:
         seen.append(request)
         return await handler(request)
 
@@ -1509,7 +1509,7 @@ def _counted(
         attachment_byte_budget=65_536,
         max_output_tokens=OUTPUT_CAPS,
         context_window_tokens=CONTEXT_WINDOW,
-        http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(respond)),
     )
     return client, seen
 
@@ -1518,9 +1518,9 @@ async def test_a_timed_out_request_is_not_retried() -> None:
     """The provider may still be generating a request the client gave up on, counted against
     its limit; a retry would put a second copy beside it, past the limit admission granted."""
 
-    async def slow(_request: httpx.Request) -> httpx.Response:
+    async def slow(_request: httpx2.Request) -> httpx2.Response:
         await asyncio.sleep(5.0)
-        return httpx.Response(200, json=completion_payload())
+        return httpx2.Response(200, json=completion_payload())
 
     client, seen = _counted(slow, timeout=0.3, retries=2)
     started = asyncio.get_running_loop().time()
@@ -1533,8 +1533,10 @@ async def test_a_timed_out_request_is_not_retried() -> None:
 
 
 async def test_a_busy_provider_is_still_retried_and_then_reported_as_busy() -> None:
-    async def busy(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(429, json={"detail": "Rate limited"}, headers={"retry-after-ms": "1"})
+    async def busy(_request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            429, json={"detail": "Rate limited"}, headers={"retry-after-ms": "1"}
+        )
 
     client, seen = _counted(busy, timeout=5.0, retries=2)
 
@@ -1547,13 +1549,13 @@ async def test_a_busy_provider_is_still_retried_and_then_reported_as_busy() -> N
 
 async def test_a_connection_that_never_opened_is_retried() -> None:
     """Nothing reached the provider, so a second attempt cannot be a second bill."""
-    outcomes = iter([httpx.ConnectError("refused"), None])
+    outcomes = iter([httpx2.ConnectError("refused"), None])
 
-    async def flaky(_request: httpx.Request) -> httpx.Response:
+    async def flaky(_request: httpx2.Request) -> httpx2.Response:
         failure = next(outcomes)
         if failure is not None:
             raise failure
-        return httpx.Response(200, json=completion_payload())
+        return httpx2.Response(200, json=completion_payload())
 
     client, seen = _counted(flaky, timeout=5.0, retries=2)
 
@@ -1563,13 +1565,13 @@ async def test_a_connection_that_never_opened_is_retried() -> None:
 
 
 @pytest.mark.parametrize(
-    "lost", [httpx.ReadError("reset"), httpx.RemoteProtocolError("closed mid-response")]
+    "lost", [httpx2.ReadError("reset"), httpx2.RemoteProtocolError("closed mid-response")]
 )
 async def test_a_connection_lost_after_sending_is_never_sent_again(lost: Exception) -> None:
     """The provider may have generated and billed it. A second copy would be a bill the ledger
     could never name (§32.108)."""
 
-    async def dropped(_request: httpx.Request) -> httpx.Response:
+    async def dropped(_request: httpx2.Request) -> httpx2.Response:
         raise lost
 
     client, seen = _counted(dropped, timeout=5.0, retries=2)
@@ -1581,8 +1583,8 @@ async def test_a_connection_lost_after_sending_is_never_sent_again(lost: Excepti
 
 
 async def test_a_server_error_is_retried_and_then_reported() -> None:
-    async def failing(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(503, json={"error": "down"}, headers={"retry-after-ms": "1"})
+    async def failing(_request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(503, json={"error": "down"}, headers={"retry-after-ms": "1"})
 
     client, seen = _counted(failing, timeout=5.0, retries=2)
 
@@ -1597,8 +1599,8 @@ async def test_a_request_timeout_status_is_retried_and_then_reported_as_transien
     like a transport failure, and once retries run out it is reported as one rather than as a
     refusal that retrying could not fix."""
 
-    async def slow_upload(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(408, json={"error": {"message": "Request Timeout"}})
+    async def slow_upload(_request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(408, json={"error": {"message": "Request Timeout"}})
 
     client, seen = _counted(slow_upload, timeout=5.0, retries=2)
 
@@ -1634,9 +1636,9 @@ async def test_the_gateway_tells_its_providers_not_to_keep_what_they_embed() -> 
     provider to store it and train on it."""
     sent: list[dict[str, Any]] = []
 
-    def answer(request: httpx.Request) -> httpx.Response:
+    def answer(request: httpx2.Request) -> httpx2.Response:
         sent.append(json.loads(request.content))
-        return httpx.Response(
+        return httpx2.Response(
             200,
             json={
                 "object": "list",
@@ -1653,7 +1655,7 @@ async def test_the_gateway_tells_its_providers_not_to_keep_what_they_embed() -> 
             "embedding_model": "a-model",
         }
     )
-    async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as http:
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(answer)) as http:
         await build_gateway_client(settings, http_client=http).embed(
             ["a sentence"], model="a-model", dimensions=2
         )
@@ -1666,8 +1668,8 @@ async def test_the_gateway_tells_its_providers_not_to_keep_what_they_embed() -> 
 
 
 async def test_a_continuation_is_sent_to_the_beta_path_with_its_prefix() -> None:
-    async def answer(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=completion_payload())
+    async def answer(_request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json=completion_payload())
 
     client, seen = _counted(answer, timeout=5.0, retries=0)
     continued = replace(

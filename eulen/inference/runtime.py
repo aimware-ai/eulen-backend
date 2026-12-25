@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from typing import Final
 
-import httpx
+import httpx2
 
 from config.base import AppSettings
 from eulen.accounts.credits import CreditService
@@ -77,7 +77,7 @@ def build_inference_client(
     settings: AppSettings,
     *,
     max_output_tokens: Mapping[str, int] | None = None,
-    http_client: httpx.AsyncClient | None = None,
+    http_client: httpx2.AsyncClient | None = None,
 ) -> InferenceClient:
     """§9's provider client alone, without §20's admission layer or §18's metering.
 
@@ -125,7 +125,7 @@ def embedding_attempts(settings: AppSettings) -> int:
 
 
 def build_gateway_client(
-    settings: AppSettings, *, http_client: httpx.AsyncClient | None = None
+    settings: AppSettings, *, http_client: httpx2.AsyncClient | None = None
 ) -> InferenceClient:
     """The model gateway's client: every model besides the chat model (§9.1).
 
@@ -177,7 +177,7 @@ def build_inference_runtime(
     *,
     namespace: str = DEFAULT_NAMESPACE,
     max_output_tokens: Mapping[str, int] | None = None,
-    http_client: httpx.AsyncClient | None = None,
+    http_client: httpx2.AsyncClient | None = None,
 ) -> InferenceRuntime:
     """Assemble §9's client and §20's admission layer from the settings surface.
 

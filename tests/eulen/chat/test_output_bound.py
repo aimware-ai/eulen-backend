@@ -34,7 +34,6 @@ import uuid
 from collections.abc import Callable, Sequence
 from typing import Any
 
-import httpx
 import httpx2
 import pytest
 from fastapi import FastAPI, status
@@ -95,7 +94,7 @@ def reporting(
     output_tokens: int,
     chunks: Sequence[str] = ("an answer that ends normally",),
     routing: RoutingDecision | None = NO_RETRIEVAL,
-) -> Callable[[httpx.Request], httpx.Response]:
+) -> Callable[[httpx2.Request], httpx2.Response]:
     """A provider that streams `chunks`, then states how the generation ended and what it cost.
 
     One transport for both call shapes, as the other route tests use: the router's structured
@@ -106,14 +105,14 @@ def reporting(
     backend sent.
     """
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         body: dict[str, Any] = json.loads(request.content)
         if not body.get("stream"):
             if routing is not None and body.get("response_format") is not None:
-                return httpx.Response(
+                return httpx2.Response(
                     200, json=completion_payload(content=routing.model_dump_json())
                 )
-            return httpx.Response(200, json=completion_payload(content="".join(chunks)))
+            return httpx2.Response(200, json=completion_payload(content="".join(chunks)))
         payload = [chunk_payload(delta={"content": text}) for text in chunks]
         payload.append(chunk_payload(delta={}, finish_reason=finish_reason))
         payload.append(

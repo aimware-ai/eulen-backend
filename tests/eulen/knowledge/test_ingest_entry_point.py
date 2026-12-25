@@ -136,10 +136,10 @@ async def test_an_unreachable_provider_degrades_to_no_vectors(
 ) -> None:
     """`None` rather than a raise, so the absence is a value the ingestor branches on instead
     of an exception every call site has to catch."""
-    import httpx
+    import httpx2
 
-    def refuse(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(503, json={"error": "unavailable"})
+    def refuse(_request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(503, json={"error": "unavailable"})
 
     client = InferenceClient(
         base_url="https://inference.test/v1",
@@ -150,7 +150,7 @@ async def test_an_unreachable_provider_degrades_to_no_vectors(
         attachment_byte_budget=1024,
         max_output_tokens=OUTPUT_CAPS,
         context_window_tokens=CONTEXT_WINDOW,
-        http_client=httpx.AsyncClient(transport=httpx.MockTransport(refuse)),
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(refuse)),
     )
     embed = corpus.build_embedder(client, "qwen/qwen3-embedding-4b")
     assert embed is not None
@@ -165,10 +165,10 @@ async def test_an_unreachable_provider_degrades_to_no_vectors(
 
 async def test_a_refused_request_records_nothing(settings: AppSettings) -> None:
     """A `4xx` ran nothing, so nothing is on the record."""
-    import httpx
+    import httpx2
 
-    def refuse(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(400, json={"error": {"message": "invalid"}})
+    def refuse(_request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(400, json={"error": {"message": "invalid"}})
 
     client = InferenceClient(
         base_url="https://inference.test/v1",
@@ -179,7 +179,7 @@ async def test_a_refused_request_records_nothing(settings: AppSettings) -> None:
         attachment_byte_budget=1024,
         max_output_tokens=OUTPUT_CAPS,
         context_window_tokens=CONTEXT_WINDOW,
-        http_client=httpx.AsyncClient(transport=httpx.MockTransport(refuse)),
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(refuse)),
     )
     embed = corpus.build_embedder(client, "qwen/qwen3-embedding-4b")
     assert embed is not None
@@ -194,12 +194,12 @@ async def test_an_attempt_a_server_error_ended_is_recorded_beside_the_answer(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """§32.110: the retried attempt sent the same input, so the answer's count estimates it."""
-    import httpx
+    import httpx2
 
     monkeypatch.setattr("eulen.inference.client._retry_delay", lambda *_: 0.0)
     replies = [
-        httpx.Response(503, json={"error": "unavailable"}),
-        httpx.Response(
+        httpx2.Response(503, json={"error": "unavailable"}),
+        httpx2.Response(
             200,
             json={
                 "object": "list",
@@ -219,7 +219,7 @@ async def test_an_attempt_a_server_error_ended_is_recorded_beside_the_answer(
         attachment_byte_budget=1024,
         max_output_tokens=OUTPUT_CAPS,
         context_window_tokens=CONTEXT_WINDOW,
-        http_client=httpx.AsyncClient(transport=httpx.MockTransport(lambda _: replies.pop(0))),
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(lambda _: replies.pop(0))),
     )
     embed = corpus.build_embedder(client, "qwen/qwen3-embedding-4b")
     assert embed is not None
@@ -234,10 +234,10 @@ async def test_an_attempt_a_server_error_ended_is_recorded_beside_the_answer(
 
 async def test_a_reachable_provider_returns_vectors() -> None:
     """The ordinary path: §18.9 Group C's corpus embedding, batched per document."""
-    import httpx
+    import httpx2
 
-    def answer(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
+    def answer(_request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
             200,
             json={
                 "object": "list",
@@ -259,7 +259,7 @@ async def test_a_reachable_provider_returns_vectors() -> None:
         attachment_byte_budget=1024,
         max_output_tokens=OUTPUT_CAPS,
         context_window_tokens=CONTEXT_WINDOW,
-        http_client=httpx.AsyncClient(transport=httpx.MockTransport(answer)),
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(answer)),
     )
     embed = corpus.build_embedder(client, "qwen/qwen3-embedding-4b")
     assert embed is not None
@@ -278,19 +278,19 @@ def _route(*, limit: int, short_by: int = 0, seen: list[int] | None = None) -> I
     above 1,024, and answers each input with a vector naming the input it came from."""
     import json
 
-    import httpx
+    import httpx2
 
-    def answer(request: httpx.Request) -> httpx.Response:
+    def answer(request: httpx2.Request) -> httpx2.Response:
         texts = json.loads(request.content)["input"]
         if seen is not None:
             seen.append(len(texts))
         if len(texts) > limit:
-            return httpx.Response(422, json={"detail": "too many inputs"})
+            return httpx2.Response(422, json={"detail": "too many inputs"})
         data = [
             {"object": "embedding", "index": i, "embedding": _chunk_vector(float(text.split()[-1]))}
             for i, text in enumerate(texts[: len(texts) - short_by])
         ]
-        return httpx.Response(
+        return httpx2.Response(
             200,
             json={
                 "object": "list",
@@ -309,7 +309,7 @@ def _route(*, limit: int, short_by: int = 0, seen: list[int] | None = None) -> I
         attachment_byte_budget=1024,
         max_output_tokens=OUTPUT_CAPS,
         context_window_tokens=CONTEXT_WINDOW,
-        http_client=httpx.AsyncClient(transport=httpx.MockTransport(answer)),
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(answer)),
     )
 
 
@@ -365,16 +365,16 @@ def _credential() -> Any:
 def _answering(vector: list[float]) -> InferenceClient:
     """A provider that answers every input with `vector`.
 
-    Written as raw JSON with `allow_nan` rather than through httpx's `json=`, because two of
-    the shapes under test — a `NaN` and an infinity — are not JSON, and httpx refuses to
+    Written as raw JSON with `allow_nan` rather than through httpx2's `json=`, because two of
+    the shapes under test — a `NaN` and an infinity — are not JSON, and httpx2 refuses to
     encode them. A provider emitting them is emitting non-standard JSON that the standard
     library's parser accepts, which is exactly how both clients read it.
     """
     import json
 
-    import httpx
+    import httpx2
 
-    def answer(_request: httpx.Request) -> httpx.Response:
+    def answer(_request: httpx2.Request) -> httpx2.Response:
         body = json.dumps(
             {
                 "object": "list",
@@ -384,7 +384,7 @@ def _answering(vector: list[float]) -> InferenceClient:
             },
             allow_nan=True,
         )
-        return httpx.Response(200, content=body, headers={"content-type": "application/json"})
+        return httpx2.Response(200, content=body, headers={"content-type": "application/json"})
 
     return InferenceClient(
         base_url="https://inference.test/v1",
@@ -395,7 +395,7 @@ def _answering(vector: list[float]) -> InferenceClient:
         attachment_byte_budget=1024,
         max_output_tokens=OUTPUT_CAPS,
         context_window_tokens=CONTEXT_WINDOW,
-        http_client=httpx.AsyncClient(transport=httpx.MockTransport(answer)),
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(answer)),
     )
 
 

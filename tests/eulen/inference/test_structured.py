@@ -13,7 +13,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable, Iterator
 
-import httpx
+import httpx2
 import pytest
 from pydantic import BaseModel
 
@@ -59,9 +59,9 @@ def router_request() -> InferenceRequest:
     )
 
 
-def _answers(*responses: httpx.Response) -> Callable[[httpx.Request], httpx.Response]:
+def _answers(*responses: httpx2.Response) -> Callable[[httpx2.Request], httpx2.Response]:
     """The provider answering each attempt with the next response, in order."""
-    queue: Iterator[httpx.Response] = iter(responses)
+    queue: Iterator[httpx2.Response] = iter(responses)
     return lambda _: next(queue)
 
 
@@ -71,8 +71,8 @@ def _ok(
     prompt_tokens: int = 800,
     completion_tokens: int = 700,
     finish_reason: str = "stop",
-) -> httpx.Response:
-    return httpx.Response(
+) -> httpx2.Response:
+    return httpx2.Response(
         200,
         json=completion_payload(
             content=content,
@@ -301,7 +301,7 @@ async def test_an_attempt_is_reported_when_it_is_discarded_not_when_the_call_end
     client = build_client(
         _answers(
             _ok(INVALID, prompt_tokens=120, completion_tokens=30),
-            *[httpx.Response(500, json={"error": {"message": "upstream exploded"}})] * 4,
+            *[httpx2.Response(500, json={"error": {"message": "upstream exploded"}})] * 4,
         )
     )
 

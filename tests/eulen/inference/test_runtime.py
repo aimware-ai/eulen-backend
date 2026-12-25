@@ -11,7 +11,6 @@ from __future__ import annotations
 import math
 from typing import Final
 
-import httpx
 import httpx2
 import pytest
 
@@ -71,11 +70,11 @@ def _chat(effort: str) -> InferenceRequest:
 async def test_measurement_transport_reaches_the_real_sdk_client(
     settings: AppSettings, metering: CreditService
 ) -> None:
-    requests: list[httpx.Request] = []
+    requests: list[httpx2.Request] = []
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         requests.append(request)
-        return httpx.Response(
+        return httpx2.Response(
             200,
             json={
                 "object": "list",
@@ -86,7 +85,7 @@ async def test_measurement_transport_reaches_the_real_sdk_client(
         )
 
     configured = settings.model_copy(update=CONFIGURED)
-    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(respond)) as http:
         runtime = build_inference_runtime(
             configured,
             Database(configured),

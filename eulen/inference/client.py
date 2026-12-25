@@ -52,7 +52,7 @@ from enum import StrEnum
 from types import MappingProxyType
 from typing import Any, Final
 
-import httpx
+import httpx2
 import openai
 from openai import AsyncOpenAI, AsyncStream
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
@@ -1065,7 +1065,7 @@ def _reasoning_of(payload: Any) -> str | None:
     return value if isinstance(value, str) else None
 
 
-_NEVER_SENT: Final = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
+_NEVER_SENT: Final = (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout)
 """The transport failures that happen before a request exists on the wire."""
 
 _RETRY_BASE_SECONDS: Final = 0.5
@@ -1125,7 +1125,7 @@ def _retry_delay(attempt: int, error: BaseException) -> float:
     return float(min(_RETRY_BASE_SECONDS * 2**attempt, _RETRY_CEILING_SECONDS) * jitter)
 
 
-_FAILURES: Final = (openai.OpenAIError, httpx.HTTPError, ValueError, TypeError, AttributeError)
+_FAILURES: Final = (openai.OpenAIError, httpx2.HTTPError, ValueError, TypeError, AttributeError)
 """What making a call raises, and reading its answer (`translate`)."""
 
 
@@ -1151,7 +1151,7 @@ def translate(
     the provider's own message for a bad key sometimes echoes part of it back, so what
     propagates from here names the entry point instead.
 
-    The `httpx` errors are here because the SDK's own wrappers do not cover the whole
+    The `httpx2` errors are here because the SDK's own wrappers do not cover the whole
     call. It wraps a failure to *make* the request, but a connection that dies while the
     response body is being read raises from the byte stream instead, and a caller that saw
     that raw would be seeing a transport's vocabulary where §20.5 promises a retryable
@@ -1216,9 +1216,9 @@ def translate(
         return ProviderServerError(f"The provider returned status {status}.")
     if isinstance(error, openai.APIError):
         return ProviderServerError("The provider call failed before it answered.")
-    if isinstance(error, httpx.TimeoutException):
+    if isinstance(error, httpx2.TimeoutException):
         return ProviderTimeoutError("The provider did not answer within the request timeout.")
-    if isinstance(error, httpx.HTTPError):
+    if isinstance(error, httpx2.HTTPError):
         return ProviderConnectionLostError(
             "The provider connection failed before the response was complete."
         )
@@ -1334,7 +1334,7 @@ class InferenceClient:
         attachment_byte_budget: int,
         max_output_tokens: Mapping[str, int],
         context_window_tokens: int,
-        http_client: httpx.AsyncClient | None = None,
+        http_client: httpx2.AsyncClient | None = None,
         levels: ReasoningLevels | None = None,
         data_policy: Mapping[str, str] | None = None,
     ) -> None:
@@ -1641,7 +1641,7 @@ class InferenceClient:
         chunks: AsyncStream[ChatCompletionChunk] | None = None
 
         try:
-            # §20.5's honest failure needs a bound the transport does not give it. `httpx`
+            # §20.5's honest failure needs a bound the transport does not give it. `httpx2`
             # reads the configured timeout as the gap *between* bytes, so a generation that
             # keeps emitting runs forever; one measured turn streamed for 26 minutes without
             # tripping anything. The deadline covers every read of the iteration, so a stream

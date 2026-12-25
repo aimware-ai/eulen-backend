@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import math
 
-import httpx
+import httpx2
 import pytest
 
 from eulen.inference.client import CredentialReference
@@ -163,7 +163,7 @@ def _spoken(*segments: tuple[float, str], text: str | None = None) -> ParsedDocu
             for index, (start, words) in enumerate(segments)
         ],
     }
-    return _transcribing(TRANSCRIPT, handler=lambda _: httpx.Response(200, json=body)).parse(
+    return _transcribing(TRANSCRIPT, handler=lambda _: httpx2.Response(200, json=body)).parse(
         _recording(), language="en"
     )
 
@@ -208,8 +208,8 @@ def test_a_transcript_with_no_billable_duration_is_refused() -> None:
     """A transcription nobody can charge for is refused as a parse failure, which releases
     the student's hold, rather than served for free."""
 
-    def no_duration(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"task": "transcribe", "text": TRANSCRIPT})
+    def no_duration(_request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json={"task": "transcribe", "text": TRANSCRIPT})
 
     with pytest.raises(DocumentParseError, match="billable duration") as refused:
         _transcribing(TRANSCRIPT, handler=no_duration).parse(_recording(), language="en")
@@ -267,8 +267,8 @@ def test_a_provider_failure_never_carries_its_own_message() -> None:
     """§21.1: conversations are retained indefinitely and a provider error can echo a request
     header, so what propagates is the exception's type rather than its text."""
 
-    def refuse(_request: httpx.Request) -> httpx.Response:
-        return httpx.Response(401, json={"error": {"message": "invalid api key sk-secret-value"}})
+    def refuse(_request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(401, json={"error": {"message": "invalid api key sk-secret-value"}})
 
     with pytest.raises(DocumentParseError) as failure:
         _transcribing(TRANSCRIPT, handler=refuse).parse(b"ID3 audio bytes")
@@ -297,8 +297,8 @@ def test_an_attempt_a_server_error_ended_is_estimated_beside_the_answer(
     """§32.110: retried here rather than in the SDK, so each attempt a `5xx` ends is counted."""
     monkeypatch.setattr("eulen.knowledge.ingestion.transcribe._backoff", lambda _: 0.0)
     replies = [
-        httpx.Response(503, json={"error": "down"}),
-        httpx.Response(200, json={"task": "transcribe", "text": TRANSCRIPT, "duration": DURATION}),
+        httpx2.Response(503, json={"error": "down"}),
+        httpx2.Response(200, json={"task": "transcribe", "text": TRANSCRIPT, "duration": DURATION}),
     ]
 
     parsed = _transcribing(TRANSCRIPT, handler=lambda _: replies.pop(0)).parse(_recording())
@@ -313,9 +313,9 @@ def test_every_attempt_a_server_error_ended_is_estimated_at_the_recordings_lengt
     monkeypatch.setattr("eulen.knowledge.ingestion.transcribe._backoff", lambda _: 0.0)
     sent: list[int] = []
 
-    def down(_request: httpx.Request) -> httpx.Response:
+    def down(_request: httpx2.Request) -> httpx2.Response:
         sent.append(1)
-        return httpx.Response(503, json={"error": "down"})
+        return httpx2.Response(503, json={"error": "down"})
 
     with pytest.raises(DocumentParseError) as failure:
         _transcribing(TRANSCRIPT, handler=down).parse(_recording(seconds=3))
@@ -328,9 +328,9 @@ def test_an_answer_cut_off_part_way_is_estimated_at_the_recordings_length() -> N
     """It may have been billed (§32.110), so it is counted, and it is not sent again."""
     sent: list[int] = []
 
-    def cut_off(_request: httpx.Request) -> httpx.Response:
+    def cut_off(_request: httpx2.Request) -> httpx2.Response:
         sent.append(1)
-        return httpx.Response(
+        return httpx2.Response(
             200, content=b'{"text": "Good mor', headers={"content-type": "application/json"}
         )
 
@@ -354,13 +354,13 @@ def _transcribing(
     means by exercising a provider against a recorded fixture.
     """
 
-    def answer(request: httpx.Request) -> httpx.Response:
+    def answer(request: httpx2.Request) -> httpx2.Response:
         if seen is not None:
             seen["url"] = str(request.url)
             seen["body"] = request.content.decode("utf-8", errors="replace")
         # `verbose_json`, the shape the engine asks for because only it reports the billed
         # duration (`eval/launch/price_catalog_evidence.json`).
-        return httpx.Response(
+        return httpx2.Response(
             200, json={"task": "transcribe", "text": transcript, "duration": DURATION}
         )
 
@@ -370,5 +370,5 @@ def _transcribing(
         model="whisper-large-v3",
         credential=_credential(),
         timeout_seconds=5.0,
-        http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),  # type: ignore[arg-type]
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(respond)),  # type: ignore[arg-type]
     )

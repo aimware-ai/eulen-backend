@@ -25,7 +25,6 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 
-import httpx
 import httpx2
 import pytest
 from arq import ArqRedis
@@ -85,7 +84,7 @@ pytestmark = pytest.mark.usefixtures("api_app")
 
 def _transport(
     non_streamed: str, *, non_streamed_status: int = 200, non_streamed_finish: str = "stop"
-) -> Callable[[httpx.Request], httpx.Response]:
+) -> Callable[[httpx2.Request], httpx2.Response]:
     """Streams an answer for a turn; returns `non_streamed` for an auxiliary call.
 
     The two are told apart by the provider's own `stream` flag rather than by a call
@@ -93,12 +92,12 @@ def _transport(
     and an auxiliary call does not (§9.4).
     """
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         body: dict[str, Any] = json.loads(request.content)
         if not body.get("stream"):
             if non_streamed_status != 200:
-                return httpx.Response(non_streamed_status, json={"error": "unavailable"})
-            return httpx.Response(
+                return httpx2.Response(non_streamed_status, json={"error": "unavailable"})
+            return httpx2.Response(
                 200,
                 json=completion_payload(content=non_streamed, finish_reason=non_streamed_finish),
             )
@@ -453,7 +452,7 @@ def _instruction(body: dict[str, Any]) -> str:
     return str(messages[-2]["content"]) if last.startswith(schema) else last
 
 
-def _capturing(non_streamed: str, seen: list[str]) -> Callable[[httpx.Request], httpx.Response]:
+def _capturing(non_streamed: str, seen: list[str]) -> Callable[[httpx2.Request], httpx2.Response]:
     """`_transport`, recording the instruction of every non-streamed call.
 
     §9.4 puts an auxiliary call's instruction last, before only the JSON-object schema a
@@ -462,7 +461,7 @@ def _capturing(non_streamed: str, seen: list[str]) -> Callable[[httpx.Request], 
     """
     inner = _transport(non_streamed)
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         body: dict[str, Any] = json.loads(request.content)
         if not body.get("stream"):
             seen.append(_instruction(body))
@@ -476,13 +475,13 @@ def _capturing(non_streamed: str, seen: list[str]) -> Callable[[httpx.Request], 
 
 def _reviewing(
     judge: str, review: str | None, asked: list[str], *, review_status: int = 200
-) -> Callable[[httpx.Request], httpx.Response]:
+) -> Callable[[httpx2.Request], httpx2.Response]:
     """`_transport` for the judge, and `review` for a call asked with the review's instruction,
     recording which of the two each non-streamed call was."""
     judged = _transport(judge)
     reviewed = _transport(review or "{}", non_streamed_status=review_status)
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         body: dict[str, Any] = json.loads(request.content)
         if not body.get("stream"):
             last = _instruction(body)

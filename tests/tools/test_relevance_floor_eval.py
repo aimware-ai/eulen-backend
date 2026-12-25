@@ -15,7 +15,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 import pytest
 
 from config.base import AppSettings
@@ -116,12 +116,12 @@ def test_recorded_vectors_load_under_the_model_they_were_embedded_with(
 def _gateway(served: str) -> Any:
     """The gateway's embeddings route, answering in `served`'s name for the model."""
 
-    def answer(request: httpx.Request) -> httpx.Response:
+    def answer(request: httpx2.Request) -> httpx2.Response:
         assert request.url.path == "/api/v1/embeddings"
         body = json.loads(request.content)
         assert body["model"] == "qwen/qwen3-embedding-4b"
         texts: list[str] = body["input"]
-        return httpx.Response(
+        return httpx2.Response(
             200,
             json={
                 "object": "list",

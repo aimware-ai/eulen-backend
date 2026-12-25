@@ -68,7 +68,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Final
 
-import httpx
+import httpx2
 import numpy as np
 
 from eulen.accounts.ledger import ComputePurpose
@@ -649,7 +649,7 @@ async def text_rankings(
     from tools.scratch import ScratchDatabase
     from tools.spend import Usage as SpendUsage
 
-    async def count(response: httpx.Response) -> None:
+    async def count(response: httpx2.Response) -> None:
         if response.request.url.path.endswith("/embeddings") and response.status_code == 200:
             await response.aread()
             tokens = int(response.json().get("usage", {}).get("prompt_tokens", 0))
@@ -672,7 +672,7 @@ async def text_rankings(
         max_retries=settings.inference_max_retries,
         attachment_byte_budget=settings.inference_attachment_byte_budget,
         context_window_tokens=settings.inference_context_window_tokens,
-        http_client=httpx.AsyncClient(event_hooks={"response": [count]}, timeout=120),
+        http_client=httpx2.AsyncClient(event_hooks={"response": [count]}, timeout=120),
     )
     embed = build_embedder(client, settings.embedding_model)
     if embed is None:
@@ -783,7 +783,7 @@ def query_message(text: str) -> dict[str, Any]:
 class VisualClient:
     """The current multimodal embedding contract, one role-labelled input per call."""
 
-    http: httpx.AsyncClient
+    http: httpx2.AsyncClient
     key: str
     spend: Any
     tally: Tally = field(default_factory=Tally)
@@ -1073,7 +1073,7 @@ async def run(
             documents, queries, extractions, directory, settings, text_tally, spend, pipeline
         )
 
-        async with httpx.AsyncClient(timeout=240) as http:
+        async with httpx2.AsyncClient(timeout=240) as http:
             visual = VisualClient(http=http, key=key, spend=spend, budget_usd=budget_usd)
             pages_image = await page_vectors(
                 documents, extractions, directory, visual, with_text=False

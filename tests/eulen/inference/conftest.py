@@ -5,9 +5,8 @@ live sandbox in staging**. The fixtures are recorded at the transport, not one l
 this phase's deliverable is a serialization layer, and a stub that intercepted above the
 bytes would verify the stub rather than the contract.
 
-`httpx` here is the SDK's own client library, not the `httpx2` every other outbound call
-in this backend uses. The provider SDK owns its transport, so a fixture for it has to be
-written against the transport it actually has.
+The provider SDK owns its transport, so a fixture for it has to be written against the
+transport it actually has: `httpx2`, the library this backend makes its other calls with.
 
 Nothing here reaches a real endpoint. `tests/eulen/inference/test_live_provider.py` is the
 one module that does, and it skips unless a provider is configured in the ambient
@@ -21,7 +20,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-import httpx
+import httpx2
 
 from config import Environment, load_settings
 from eulen.inference.client import CredentialReference, InferenceClient
@@ -48,10 +47,10 @@ class Recorder:
     `reasoning_effort` on the wire — and each of those is a fact about the bytes.
     """
 
-    requests: list[httpx.Request] = field(default_factory=list)
+    requests: list[httpx2.Request] = field(default_factory=list)
 
     @property
-    def last(self) -> httpx.Request:
+    def last(self) -> httpx2.Request:
         return self.requests[-1]
 
     def body(self, index: int = -1) -> dict[str, Any]:
@@ -159,11 +158,11 @@ def sse(chunks: Sequence[dict[str, Any]]) -> bytes:
     return "".join(lines).encode("utf-8")
 
 
-def stream_response(chunks: Sequence[dict[str, Any]]) -> httpx.Response:
-    return httpx.Response(200, content=sse(chunks), headers={"content-type": "text/event-stream"})
+def stream_response(chunks: Sequence[dict[str, Any]]) -> httpx2.Response:
+    return httpx2.Response(200, content=sse(chunks), headers={"content-type": "text/event-stream"})
 
 
-Handler = Callable[[httpx.Request], httpx.Response | Awaitable[httpx.Response]]
+Handler = Callable[[httpx2.Request], httpx2.Response | Awaitable[httpx2.Response]]
 """What answers for the provider; an asynchronous one can hold a call in flight."""
 
 
@@ -203,13 +202,13 @@ def build_client(
     `build_inference_client` passes them.
     """
 
-    async def respond(request: httpx.Request) -> httpx.Response:
+    async def respond(request: httpx2.Request) -> httpx2.Response:
         if recorder is not None:
             recorder.requests.append(request)
         if handler is None:
-            return httpx.Response(200, json=completion_payload())
+            return httpx2.Response(200, json=completion_payload())
         answer = handler(request)
-        return answer if isinstance(answer, httpx.Response) else await answer
+        return answer if isinstance(answer, httpx2.Response) else await answer
 
     return InferenceClient(
         base_url=base_url,
@@ -226,5 +225,5 @@ def build_client(
         max_output_tokens=OUTPUT_CAPS,
         context_window_tokens=context_window_tokens,
         levels=LEVELS,
-        http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(respond)),
     )

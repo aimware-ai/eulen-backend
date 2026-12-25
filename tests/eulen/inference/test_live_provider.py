@@ -25,7 +25,7 @@ import secrets
 from collections.abc import Mapping
 from typing import Any, Final, NoReturn
 
-import httpx
+import httpx2
 import openai
 import pytest
 from pydantic import BaseModel
@@ -180,7 +180,7 @@ async def test_every_configured_level_is_one_the_route_accepts(
                 "max_tokens": 1,
                 "reasoning_effort": effort,
             },
-            cast_to=httpx.Response,
+            cast_to=httpx2.Response,
         )
     except openai.APIStatusError as rejected:
         assert rejected.status_code not in (400, 422), (
@@ -214,7 +214,7 @@ async def test_the_route_refuses_a_level_outside_its_vocabulary(
                     "max_tokens": 1,
                     "reasoning_effort": "off",
                 },
-                cast_to=httpx.Response,
+                cast_to=httpx2.Response,
             )
     finally:
         await live_client.aclose()
@@ -364,7 +364,7 @@ async def test_the_route_does_not_count_a_reasoning_trace_it_was_sent(
                 "max_tokens": 1,
                 "reasoning_effort": "low",
             },
-            cast_to=httpx.Response,
+            cast_to=httpx2.Response,
         )
         return int(response.json()["usage"]["prompt_tokens"])
 
@@ -453,7 +453,7 @@ async def _provider_count(client: InferenceClient, text: str) -> int:
             "max_tokens": 1,
             "reasoning_effort": "low",
         },
-        cast_to=httpx.Response,
+        cast_to=httpx2.Response,
     )
     return int(response.json()["usage"]["prompt_tokens"])
 
@@ -466,9 +466,9 @@ async def _catalogue(live_client: InferenceClient) -> dict[str, Any]:
     configured window and to the refusal itself.
     """
     try:
-        response = await live_client.sdk.get("/models", cast_to=httpx.Response)
+        response = await live_client.sdk.get("/models", cast_to=httpx2.Response)
         payload = response.json()
-    except (openai.OpenAIError, httpx.HTTPError, ValueError):
+    except (openai.OpenAIError, httpx2.HTTPError, ValueError):
         return {}
     if not isinstance(payload, Mapping):
         return {}
@@ -561,7 +561,7 @@ async def test_the_route_refuses_a_prompt_past_its_window(
                     "max_tokens": 1,
                     "reasoning_effort": "low",
                 },
-                cast_to=httpx.Response,
+                cast_to=httpx2.Response,
             )
         except openai.APIStatusError as rejected:
             if rejected.status_code == PAYMENT_REQUIRED:

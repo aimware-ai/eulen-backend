@@ -20,7 +20,6 @@ import json
 from collections.abc import Callable, Sequence
 from typing import Any
 
-import httpx
 import httpx2
 import pytest
 from fastapi import FastAPI, status
@@ -44,7 +43,7 @@ TOKEN = "answer-outcomes"
 
 def stopping(
     *chunks: str, finish_reason: str, completion_tokens: int = 9
-) -> Callable[[httpx.Request], httpx.Response]:
+) -> Callable[[httpx2.Request], httpx2.Response]:
     """A provider that streams `chunks` and then says why it stopped.
 
     The router's own call is answered with prose, which leaves the classification
@@ -53,10 +52,10 @@ def stopping(
     conftest). What these tests need is the *generation's* ending, not a classification.
     """
 
-    def respond(request: httpx.Request) -> httpx.Response:
+    def respond(request: httpx2.Request) -> httpx2.Response:
         body: dict[str, Any] = json.loads(request.content)
         if not body.get("stream"):
-            return httpx.Response(200, json=completion_payload(content="unclassified"))
+            return httpx2.Response(200, json=completion_payload(content="unclassified"))
         payload = [chunk_payload(delta={"content": text}) for text in chunks]
         payload.append(chunk_payload(delta={}, finish_reason=finish_reason))
         payload.append(
