@@ -214,6 +214,14 @@ def test_exceptions_are_captured_and_redacted(emit: Any) -> None:
 # ------------------------------------------------------------------ configuration ---
 
 
+def test_a_failure_that_carries_no_exception_is_still_a_line(emit: Any) -> None:
+    """asyncio reports a task destroyed while pending with `exc_info=False`."""
+    record = emit("Task was destroyed but it is pending!", exc_info=False)
+
+    assert record["message"] == "Task was destroyed but it is pending!"
+    assert "exception" not in record
+
+
 def test_secret_collection_finds_credentials_and_connection_strings(
     production_settings: AppSettings,
 ) -> None:

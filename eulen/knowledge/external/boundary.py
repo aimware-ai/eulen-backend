@@ -728,7 +728,7 @@ def _title(html: str, url: str) -> str:
     candidate: str | None = None
     if tree is not None:
         try:
-            meta = examine_meta(tree)
+            meta, _ = examine_meta(tree)
             candidate = meta.title or extract_title(tree) or None
         except Exception:
             candidate = None

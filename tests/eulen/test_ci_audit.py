@@ -28,7 +28,8 @@ def _jobs() -> dict[str, Any]:
 
 
 def _step(job: str, name: str) -> dict[str, Any]:
-    return next(step for step in _jobs()[job]["steps"] if step.get("name") == name)
+    steps: list[dict[str, Any]] = _jobs()[job]["steps"]
+    return next(step for step in steps if step.get("name") == name)
 
 
 def _command(job: str, name: str) -> str:

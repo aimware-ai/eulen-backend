@@ -548,7 +548,8 @@ def _reconciliation(summary: dict[str, Any], languages: list[str]) -> dict[str, 
     """
 
     def row(language: str, basis: str, floor: float) -> dict[str, float]:
-        return next(r for r in summary["languages"][language][basis] if r["floor"] == floor)
+        rows: list[dict[str, float]] = summary["languages"][language][basis]
+        return next(r for r in rows if r["floor"] == floor)
 
     acceptance: dict[str, Any] = {}
     trade: dict[str, Any] = {}
