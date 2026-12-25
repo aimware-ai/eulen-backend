@@ -1511,9 +1511,10 @@ re-derived before the ceiling is sized against them.
 
 **The storage allowance** (`STORAGE_ALLOWANCE_BYTES`, 5 GB) is confirmed product policy
 (founder, 2026-09-28): one allowance per account across chat attachments and Library uploads,
-counted once per distinct file, the same on every plan and never an upgrade prompt. A file a
-student removes is kept (§4.6) and still counts, so removing files frees nothing, and there is
-nothing to buy.
+counted once per distinct file, the same on every plan and never an upgrade prompt. A file
+removed from the Library is kept (§4.6) and paid for, and stops counting (founder, 2026-12-25), so
+a student can make room and what the bucket holds can pass the sum of the allowances. How fast is
+bounded by `LIBRARY_UPLOAD_RATE_LIMIT_PER_HOUR`. Bringing a removed file back needs room for it.
 
 **Firecrawl's price follows the account's plan — check it whenever the plan is chosen or
 changes, and monthly beside the invoices:**

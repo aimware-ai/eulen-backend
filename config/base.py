@@ -1331,8 +1331,9 @@ class AppSettings(BaseSettings):
 
     storage_allowance_bytes: int = Field(default=5_000_000_000, gt=0)
     """How many bytes of uploads one account may store, across chat attachments and
-    Library uploads, counted once per distinct file (`eulen.accounts.storage`).
-    **[DECIDED — founder, 2026-09-28: confirmed product policy]**
+    Library uploads, counted once per distinct file and not once it is removed from the Library
+    (`eulen.accounts.storage`). **[DECIDED — founder, 2026-09-28: confirmed product policy; removed
+    files, 2026-12-25]**
 
     Storage is the one cost processing charges cannot bound: it is billed every month for
     as long as a file is kept, and files are kept indefinitely (§4.6). 5 GB costs about

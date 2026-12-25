@@ -16,8 +16,15 @@ a plan sells.
 **Counted by content, once.** Uploads are content-addressed (§32.22): the same bytes in a
 chat attachment and a Library upload are one stored object, so a student's usage is the sum
 over their *distinct* digests across both. An upload that failed stored nothing, and counts for
-nothing. The tables are named rather than imported — `accounts` sits beneath both packages that
-own them.
+nothing.
+
+**A file removed from the Library stops counting** (founder, 2026-12-25), though it is kept
+(§4.6) and Eulen goes on paying for it: removing is a student's one way to make room, and a
+full account would otherwise stay full for good. Bringing it back takes the room again
+(`workspace.library.restore_item`). A chat attachment counts for as long as it exists: it stays
+part of the student's own material, and nothing takes it out.
+
+The tables are named rather than imported — `accounts` sits beneath both packages that own them.
 """
 
 from __future__ import annotations
@@ -54,12 +61,14 @@ _LIBRARY_ITEMS = table(
     column("bytes"),
     column("ingest_status"),
     column("storage_key"),
+    column("deleted_at"),
 )
 _FAILED: ColumnClause[str] = literal_column("'failed'")
 
 
 async def stored_bytes(session: AsyncSession, user_id: uuid.UUID) -> dict[str, int]:
-    """The files this student stores, or is sending: the size of each, by its digest."""
+    """The files this student stores and has not removed, or is sending: the size of each, by
+    its digest."""
     uploads = union(
         select(_ATTACHMENTS.c.sha256, _ATTACHMENTS.c.bytes).where(
             _ATTACHMENTS.c.owner_user_id == user_id,
@@ -69,6 +78,7 @@ async def stored_bytes(session: AsyncSession, user_id: uuid.UUID) -> dict[str, i
             _LIBRARY_ITEMS.c.user_id == user_id,
             _LIBRARY_ITEMS.c.kind == literal_column("'upload'"),
             _LIBRARY_ITEMS.c.ingest_status != _FAILED,
+            _LIBRARY_ITEMS.c.deleted_at.is_(None),
         ),
     ).subquery()
     rows = await session.execute(

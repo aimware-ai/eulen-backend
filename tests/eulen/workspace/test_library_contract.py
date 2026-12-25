@@ -112,6 +112,9 @@ async def _added(
         return {"id": str(item.id)}
 
 
+PAPER_BYTES = 4096
+
+
 async def _ready_upload(
     runtime: WorkspaceRuntime, owner: uuid.UUID, *, references: list[dict[str, Any]] | None
 ) -> uuid.UUID:
@@ -128,7 +131,7 @@ async def _ready_upload(
                 title="paper.pdf",
                 tags=[],
                 mime="application/pdf",
-                bytes=4096,
+                bytes=PAPER_BYTES,
                 sha256=digest,
                 storage_key=f"att/{digest}",
                 page_count=12,
@@ -150,6 +153,33 @@ async def _ready_upload(
         if references is not None:
             session.add(CorpusDocumentReferences(document_id=identifier, entries=references))
     return identifier
+
+
+async def _fill(runtime: WorkspaceRuntime, owner: uuid.UUID, total: int) -> list[uuid.UUID]:
+    """Files of `total` bytes together, each at most 1.9 GB: the column is 32-bit."""
+    items = []
+    async with runtime.database.session() as session:
+        while total > 0:
+            size = min(total, 1_900_000_000)
+            identifier = uuid.uuid4()
+            digest = sha256_digest(identifier.bytes)
+            session.add(
+                LibraryItem(
+                    id=identifier,
+                    user_id=owner,
+                    kind=LibraryItemKind.UPLOAD,
+                    title="stored.pdf",
+                    tags=[],
+                    mime="application/pdf",
+                    bytes=size,
+                    sha256=digest,
+                    storage_key=f"att/{digest}",
+                    ingest_status=LibraryIngestStatus.READY,
+                )
+            )
+            items.append(identifier)
+            total -= size
+    return items
 
 
 async def _citation(runtime: WorkspaceRuntime, owner: uuid.UUID, *, page: int = 12) -> uuid.UUID:
@@ -557,6 +587,45 @@ class TestRestoring:
             document = await session.get(CorpusDocument, paper)
             assert document is not None and document.deleted_at is None  # back in retrieval
 
+    async def test_a_removed_file_makes_room_and_comes_back_only_where_it_fits(
+        self, api: httpx2.AsyncClient, student: uuid.UUID, stored: WorkspaceRuntime
+    ) -> None:
+        """Removing a file is how a student makes room (founder, 2026-12-25), so it counts for
+        nothing until it is brought back, by undo or by the same bytes sent again, and either way
+        there has to be room for it."""
+
+        async def storage() -> dict[str, int]:
+            published = await api.get("/v1/capabilities/library", headers=bearer(TOKEN))
+            use: dict[str, int] = published.json()["storage"]
+            return use
+
+        paper = await _ready_upload(stored, student, references=None)
+        assert (await storage())["used_bytes"] == PAPER_BYTES
+        await api.delete(f"/v1/library/items/{paper}", headers=bearer(TOKEN))
+        assert (await storage())["used_bytes"] == 0
+
+        allowance = (await storage())["allowance_bytes"]
+        others = await _fill(stored, student, allowance - PAPER_BYTES + 1)
+        undone = await api.post(f"/v1/library/items/{paper}/restore", headers=bearer(TOKEN))
+        sent_again = await api.post(
+            "/v1/library/items/upload",
+            json=_upload(paper.bytes, mime="application/pdf"),
+            headers=bearer(TOKEN),
+        )
+
+        for refused in (undone, sent_again):
+            assert refused.status_code == status.HTTP_413_CONTENT_TOO_LARGE, refused.text
+            assert refused.json()["error"]["code"] == "storage_full"
+            assert refused.json()["error"]["details"] == {
+                "allowance_bytes": allowance,
+                "stored_bytes": allowance - PAPER_BYTES + 1,
+            }
+        assert str(paper) not in _by_id(await api.get("/v1/library/items", headers=bearer(TOKEN)))
+
+        await api.delete(f"/v1/library/items/{others[0]}", headers=bearer(TOKEN))
+        restored = await api.post(f"/v1/library/items/{paper}/restore", headers=bearer(TOKEN))
+        assert restored.status_code == status.HTTP_200_OK, restored.text
+
     async def test_a_bookmark_comes_back_without_touching_the_shared_document(
         self, api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime
     ) -> None:
@@ -794,7 +863,7 @@ async def test_the_library_publishes_the_limits_its_routes_enforce(
     assert published.status_code == status.HTTP_200_OK, published.text
     async with workspace.database.session() as session:
         used = sum((await stored_bytes(session, student)).values())
-    assert used == 4096
+    assert used == PAPER_BYTES
     body = published.json()
     allowance = body["storage"].pop("allowance_bytes")
     assert allowance > 0
