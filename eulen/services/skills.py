@@ -505,7 +505,7 @@ def _intent_pattern(phrase: str) -> re.Pattern[str]:
         (_ARABIC_PROCLITICS if _is_arabic(word) else "") + re.escape(word)
         for word in normalise(phrase).split(" ")
     )
-    count = r"(?:\s?(?:[–-]|to|or|الي|او)\s?\d+)*\+?[\s-]?(?:word|كلم)"
+    count = r"(?:\s?(?:[–/-]|to|or|and|الي|او|حتي)\s?[\d,]+)*\+?[\s-]?(?:word|كلم)"
     number = rf"[\s-](?:std\.? )?\d{{3}}(?!\d|{count})"
     standard = f"|{number}" if normalise(phrase) == "ieee" else ""
     return re.compile(rf"(?<!\w){r'\s+'.join(words)}(?!\w{standard})")
