@@ -167,10 +167,11 @@ class Refusal(StrEnum):
     helps."""
 
     TOO_MANY_ACTIONS = "too_many_actions"
-    """`metering_max_concurrent_actions` are already running for this student (§18.5).
+    """As many are already running for this student as may run at once (§18.5): uploads against
+    `metering_max_concurrent_uploads`, everything else against `metering_max_concurrent_actions`.
 
-    The bound that keeps an overrun — an action that cost more than it held — from being
-    multiplied across a flood of parallel actions. Waiting for one to finish helps."""
+    The second keeps an overrun — an action that cost more than it held — from being multiplied
+    across a flood of parallel actions. Waiting for one to finish helps."""
 
 
 _OVERAGE_PAYS_PAST: Final = frozenset({Refusal.COST_CEILING, Refusal.FREE_ALLOWANCE_EXHAUSTED})
@@ -708,13 +709,19 @@ class CreditService:
         op_id = f"hold:{reservation}"
         capacities = self._capacities(subscription, pool)
         lease = now - timedelta(seconds=self._settings.metering_concurrency_lease_seconds)
+        uploads = action is Action.ATTACHMENT_PROCESSING
+        limit = (
+            self._settings.metering_max_concurrent_uploads
+            if uploads
+            else self._settings.metering_max_concurrent_actions
+        )
 
         async with self._database.apart() as session:
             await lock_admission(session, subscription.user_id)
-            if (
-                await ledger.in_flight(session, subscription.user_id, since=lease)
-                >= self._settings.metering_max_concurrent_actions
-            ):
+            running = await ledger.in_flight(
+                session, subscription.user_id, uploads=uploads, since=lease
+            )
+            if running >= limit:
                 return Admission(
                     reservation=None,
                     refusal=Refusal.TOO_MANY_ACTIONS,

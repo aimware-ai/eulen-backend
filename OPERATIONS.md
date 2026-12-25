@@ -1455,7 +1455,9 @@ Idle is one free session per account, one chat turn with its files, then the pay
    process whose configured model has no price refuses to start.
 2. **Balances may go briefly negative.** A hold is the 97th percentile of a turn
    (`HOLD_QUANTILE`, §32.109), not its worst case; an action that overruns it is debited the difference. At most three actions
-   are in flight per student, so the overrun is bounded. A negative balance is not a bug.
+   are in flight per student, so the overrun is bounded. Files being read are counted apart, ten at
+   once (`METERING_MAX_CONCURRENT_UPLOADS`), and cannot overrun: what each step of reading one can
+   cost is held before it is billed. A negative balance is not a bug.
 3. **Overage needs four more Stripe webhook events** — `checkout.session.async_payment_succeeded`,
    `charge.refunded`, `charge.dispute.created` and `charge.dispute.closed` — enabled on the
    endpoint beside the existing ones (§6's Stripe secret is unchanged). Without them a

@@ -1345,11 +1345,21 @@ class AppSettings(BaseSettings):
     # -- Hard bounds on what one action can cost (§18.5) --------------------------------
 
     metering_max_concurrent_actions: int = Field(default=3, gt=0)
-    """How many metered actions one student may have in flight at once (§18.5). [DECIDED]
+    """How many metered actions one student may have in flight at once, uploads apart (§18.5).
+    [DECIDED]
 
     Settlement charges exact cost, so an action that costs more than its hold is debited
     the difference — a balance may go briefly negative, repaid by refill. This bounds how
     negative: three actions, each overrunning by at most its call bounds."""
+
+    metering_max_concurrent_uploads: int = Field(default=10, gt=0)
+    """How many files one student may have being sent or read at once, in chat and the Library
+    together (§18.5). **[DECIDED — founder, 2026-12-25]**
+
+    As many as one message carries (`MAXIMUM_ATTACHMENTS_PER_MESSAGE`), and counted apart from
+    every other action: a file being read neither keeps a message from being sent nor adds to how
+    far a balance can go negative, because what each step of reading it can cost is held before
+    that step is billed."""
 
     metering_concurrency_lease_seconds: int = Field(default=7200, gt=0)
     """How long an open reservation counts toward the concurrency limit (§18.5).

@@ -3264,7 +3264,7 @@ async def test_an_occurrence_with_no_room_beside_its_students_work_waits_for_it(
     for _ in range(agent.settings.metering_max_concurrent_actions):
         admission = await priced.reserve(
             subscription,
-            action=Action.ATTACHMENT_PROCESSING,
+            action=Action.LIBRARY_INDEXING,
             now=datetime.now(UTC),
             hold=Decimal(1),
         )
