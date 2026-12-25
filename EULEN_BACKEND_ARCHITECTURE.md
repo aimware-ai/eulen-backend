@@ -425,7 +425,7 @@ All three controls below are **MVP scope** (`AIMWARE_CONCEPT.md` §4.15) and all
 
 ### 6.1 CAPTCHA
 
-**Cloudflare Turnstile** at signup, at password reset, and at any suspicious-activity checkpoint (§6.3). Turnstile is chosen over hCaptcha/reCAPTCHA because it is free at Eulen's scale, requires no user interaction in the common case — which is what "genuinely unobtrusive" demands — and is natively supported by Supabase Auth's own signup path, so the check is enforced *by* the identity provider rather than bolted on in front of it. Verification is server-side; a failure emits an `abuse.flag_raised` event with `signal: "captcha_failed"` (§23.2). **[ARCHITECTURE — §32.16]**
+**Cloudflare Turnstile** at signup, at password reset, and at any suspicious-activity checkpoint (§6.3). Turnstile is chosen over hCaptcha/reCAPTCHA because it is free at Eulen's scale, requires no user interaction in the common case — which is what "genuinely unobtrusive" demands — and is natively supported by Supabase Auth's own signup path, so the check is enforced *by* the identity provider rather than bolted on in front of it. Verification is server-side; a failure emits an `abuse.flag_raised` event with `signal: "captcha_failed"` (§23.2). At §6.3's checkpoint, being asked is not a failure: the refusal that asks (`captcha_required`) is how a client learns to show the check, so it records the attempt and flags nothing. **[ARCHITECTURE — §32.16]**
 
 ### 6.2 Email verification gate
 
@@ -434,6 +434,8 @@ Full account activation requires a verified email. **[DECIDED — §4.15]** An u
 ### 6.3 Device fingerprinting
 
 **Server-side signal correlation, with a client-provided device signal as one input.** `device_signals` records, per signup and per suspicious event: a hashed client device signal (open-source FingerprintJS), a hashed IP, the resolved ASN, and coarse request-header entropy. Correlation thresholds — N distinct free accounts sharing one device signal in a window; M signups from one ASN in a window — escalate through a Turnstile challenge, then a soft block, then an `abuse.flag_raised` event with `signal: "device_fingerprint_reuse"`.
+
+**The web app sends the signal while an account is being opened on a device, and never after.** Identical devices give one signal — a room of lab computers, or every phone of one model set up alike — so after three accounts in 24 hours the next ones are asked for the challenge, which a person passes, and only after fifty, the network's own limit, are they refused (`ABUSE_DEVICE_ACCOUNT_BLOCK_THRESHOLD`). The network correlation needs the ASN its edge supplies (`CF-ASN`) and stays silent without one. **[DECIDED — founder, 2026-12-25; §32.148]**
 
 Stated honestly, because §21's threat model demands it: **an open-source fingerprint is evadable by a determined attacker.** It is adopted because the real target is *scripted, cheap, high-volume free-tier abuse*, where an evadable signal still raises attacker cost meaningfully, and because a commercial fingerprinting vendor is a per-MAU cost that cannot be justified before any abuse has been measured. **A commercial fingerprinting service is the named escalation path** if post-launch data warrants it; the signal is produced behind an interface, so swapping the producer changes one module. **[ARCHITECTURE — §32.16]**
 

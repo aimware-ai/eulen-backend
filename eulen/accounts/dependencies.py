@@ -391,19 +391,32 @@ async def _provision(
         correlation = await DeviceSignalRepository(session).correlate(
             fingerprint, runtime.thresholds, now
         )
+        if correlation.rung is not EscalationRung.CLEAR:
+            # Another request of this same sign-up may have made the account since this one looked
+            # for it, and that account is then one of those counted.
+            made = await find_by_identity(session, identity.provider, identity.subject)
+            if made is not None:
+                session.expunge(made)
+                return made
 
     if correlation.rung is EscalationRung.SOFT_BLOCK:
         await _refuse(runtime, fingerprint, AbuseSignal.DEVICE_FINGERPRINT_REUSE, now)
         raise errors.account_restricted()
 
     if correlation.rung is EscalationRung.CHALLENGE:
+        token = headers.get(TOKEN_HEADER)
+        if token is None:
+            # Asking for the check is not failing it: this answer is how a client learns to show
+            # one. The attempt is recorded, and nothing is flagged.
+            async with runtime.database.session() as session:
+                await DeviceSignalRepository(session).record(fingerprint, now)
+            raise errors.captcha_required()
         # Only a client's own address may be handed to the challenge. Cloudflare compares
         # `remoteip` against the one it saw, so a proxy's address would be a comparison
         # against the wrong party; `None` leaves the check to the token alone, which is
         # what the optional field is for.
         verified = await runtime.turnstile.verify(
-            headers.get(TOKEN_HEADER),
-            attributable_address(headers, host, trusted_networks=trusted),
+            token, attributable_address(headers, host, trusted_networks=trusted)
         )
         if not verified:
             await _refuse(runtime, fingerprint, AbuseSignal.CAPTCHA_FAILED, now)

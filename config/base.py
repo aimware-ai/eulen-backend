@@ -366,12 +366,15 @@ class AppSettings(BaseSettings):
     challenge is unobtrusive enough (§12.5) that a false positive costs a student a
     moment rather than access."""
 
-    abuse_device_account_block_threshold: int = Field(default=6, gt=0)
+    abuse_device_account_block_threshold: int = Field(default=50, gt=0)
     """Distinct accounts sharing one device signal within the window before the second
     rung fires — a soft block, and an `abuse.flag_raised` event (§6.3).
 
-    Twice the challenge threshold: an actor that has answered or evaded a challenge and
-    kept going is no longer plausibly a shared machine."""
+    Fifty, as the network's below, because the signal is hardly finer than a network: it is
+    computed from what a browser shows of its device, so a room of identical computers has
+    one, and so has every phone of one model set up alike. Those students are asked for the
+    challenge, which a person passes, and refused only past what a room holds (founder,
+    2026-12-25, §32.148). Raise it for a day when more than that sign up on one model."""
 
     abuse_asn_account_threshold: int = Field(default=25, gt=0)
     """Accounts created from one ASN within the window before the challenge rung fires.

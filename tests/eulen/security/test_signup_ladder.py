@@ -17,18 +17,20 @@ emitted beside it.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx2
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import Environment, load_settings
+from eulen.accounts.dependencies import STATE_ATTRIBUTE, _provision
 from eulen.accounts.errors import ErrorCode
 from eulen.accounts.events.outbox import EventType, OutboundEvent
 from eulen.accounts.models import User
-from eulen.security.abuse import DEVICE_SIGNAL_HEADER, AbuseSignal
+from eulen.security.abuse import DEVICE_SIGNAL_HEADER, AbuseSignal, DeviceSignal
 from eulen.security.email_domains import DisposableDomainRepository
 from eulen.security.turnstile import TOKEN_HEADER
 from tests.conftest import StubIdentityProvider, bearer, set_turnstile
@@ -166,20 +168,20 @@ async def test_a_failed_challenge_emits_the_captcha_signal(
     assert [payload["data"]["signal"] for payload in payloads] == [AbuseSignal.CAPTCHA_FAILED.value]
 
 
-async def test_an_absent_turnstile_token_is_a_failed_challenge(
+async def test_asking_for_the_challenge_records_the_attempt_and_flags_nobody(
     api: httpx2.AsyncClient, identity: StubIdentityProvider, session: AsyncSession
 ) -> None:
-    """A challenge nobody answered has not been passed, and the signal is the same one:
-    §6.1 attaches `captcha_failed` to server-side verification failing, and a missing
-    token fails verification without a round trip."""
+    """A client learns that it must show the challenge from this refusal, so every student on a
+    shared machine is refused once before they can answer. That is not a failed challenge."""
     await _signups(api, identity, SETTINGS.abuse_device_account_threshold)
 
     identity.issue("over", subject="subject-over", email="over@example.com")
     response = await api.get("/v1/me", headers=_headers("over"))
 
     assert response.json()["error"]["code"] == ErrorCode.CAPTCHA_REQUIRED.value
-    payloads = await _events(session, EventType.ABUSE_FLAG_RAISED)
-    assert [payload["data"]["signal"] for payload in payloads] == [AbuseSignal.CAPTCHA_FAILED.value]
+    assert await _events(session, EventType.ABUSE_FLAG_RAISED) == []
+    unattributed = select(DeviceSignal).where(DeviceSignal.observed_user_id.is_(None))
+    assert len((await session.scalars(unattributed)).all()) == 1
 
 
 async def test_a_passing_challenge_lets_the_account_through(
@@ -193,6 +195,27 @@ async def test_a_passing_challenge_lets_the_account_through(
     response = await api.get("/v1/me", headers=_headers("over", turnstile="a-real-token"))
 
     assert response.status_code == 200
+
+
+async def test_a_request_beaten_to_its_own_account_is_served_not_refused(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider, session: AsyncSession
+) -> None:
+    """Two first requests of one sign-up arrive together. The one that made the account took the
+    device to a limit, and the other had already looked for the account and not found it."""
+    await _signups(api, identity, SETTINGS.abuse_device_account_threshold)
+    request = Request(
+        {
+            "type": "http",
+            "headers": [(DEVICE_SIGNAL_HEADER.lower().encode(), DEVICE.encode())],
+            "client": ("127.0.0.1", 1),
+        }
+    )
+    runtime = getattr(api_app.state, STATE_ATTRIBUTE)
+
+    served = await _provision(request, runtime, identity.identities["token-0"], datetime.now(UTC))
+
+    assert served.email == "student0@example.com"
+    assert await _events(session, EventType.ABUSE_FLAG_RAISED) == []
 
 
 async def test_a_refused_signup_is_still_correlated(
