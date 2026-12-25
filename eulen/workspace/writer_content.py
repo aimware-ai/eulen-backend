@@ -46,7 +46,7 @@ from typing import Annotated, Any, Final, Literal
 
 from openpyxl.formula import Tokenizer
 from openpyxl.formula.tokenizer import TokenizerError
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError
 
 from eulen.services import diagrams
 from eulen.services.xml_text import xml_safe
@@ -741,6 +741,15 @@ class ContentValidationError(ValueError):
     """`documents.content` does not match the shape its `kind` requires."""
 
 
+def parse(kind: EditorKind, content: dict[str, Any]) -> BaseModel:
+    """`content` as its editor kind's model, or a `ContentValidationError` saying where it does
+    not fit."""
+    try:
+        return CONTENT_MODEL[kind].model_validate(content)
+    except ValidationError as error:
+        raise ContentValidationError(diagrams.problem_in(error)) from error
+
+
 def validate(
     kind: EditorKind,
     content: dict[str, Any],
@@ -766,11 +775,7 @@ def validate(
     being restored: those tabs are carried over without meeting rules they predate
     (`check_sheet`).
     """
-    model = CONTENT_MODEL[kind]
-    try:
-        parsed = model.model_validate(content)
-    except Exception as error:
-        raise ContentValidationError(str(error)) from error
+    parsed = parse(kind, content)
     if isinstance(parsed, SheetContent):
         raw_tabs = content.get("sheets")
         carried = (
@@ -1354,6 +1359,7 @@ __all__ = [
     "merge_region",
     "normalise_reference",
     "outline",
+    "parse",
     "plain_text",
     "plain_text_of",
     "references_in",

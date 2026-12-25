@@ -12,6 +12,7 @@ import uuid
 import pytest
 from pydantic import BaseModel
 
+from eulen.services import diagrams
 from eulen.workspace import writer
 from eulen.workspace import writer_content as content
 from eulen.workspace.models import DocumentRevision, EditorKind
@@ -200,6 +201,23 @@ def test_a_diagram_that_fails_validation_is_refused_with_its_position(
         )
     assert str(refused.value).startswith("block 2:")
     assert reason in str(refused.value)
+
+
+def test_a_refusal_says_where_and_what_without_the_words_at_fault() -> None:
+    """The client was sent the validating library's own text: every problem, the person's words at
+    each and a link to its documentation, 635 kilobytes for one document (2026-12-25)."""
+    paragraph = {"type": "paragraph", "runs": [{"text": "my own words", "bold": "maybe"}]}
+    with pytest.raises(content.ContentValidationError) as refused:
+        _validate(EditorKind.DOC, {"blocks": [paragraph] * 1_500})
+
+    message = str(refused.value)
+    assert message.startswith("blocks.0.paragraph.runs.0.bold: ")
+    assert "\n" not in message
+    assert not any(held in message for held in ("my own words", "maybe", "://"))
+
+    with pytest.raises(content.ContentValidationError) as refused:
+        _validate(EditorKind.DOC, {"blocks": [{"type": "x" * 10_000}]})
+    assert len(str(refused.value)) == diagrams.MAX_PROBLEM_CHARACTERS
 
 
 def test_the_configured_bound_is_the_one_applied() -> None:

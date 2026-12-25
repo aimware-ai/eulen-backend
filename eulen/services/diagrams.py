@@ -123,7 +123,7 @@ from typing import TYPE_CHECKING, Annotated, Final, Literal, Protocol, get_args
 
 from markdown_it import MarkdownIt
 from markdown_it.token import Token
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, ValidationError
 
 from eulen.services.xml_text import xml_safe
 
@@ -368,12 +368,27 @@ def _kind(text: str) -> str:
     return opening.split(maxsplit=1)[0] if opening else ""
 
 
+MAX_PROBLEM_CHARACTERS: Final = 300
+"""The most `problem_in` says: what it names can be the client's own word, as long as it likes."""
+
+
+def problem_in(error: ValidationError) -> str:
+    """Where the first problem `error` holds is, and what was expected there.
+
+    Never `str(error)`, which lists every problem with the value at fault and a link to the
+    validating library: 635 kilobytes for one document a client had built wrongly (2026-12-25).
+    """
+    first = error.errors(include_url=False, include_context=False, include_input=False)[0]
+    where = ".".join(str(part) for part in first["loc"])
+    return (f"{where}: {first['msg']}" if where else first["msg"])[:MAX_PROBLEM_CHARACTERS]
+
+
 def validate_chart(spec: dict[str, object]) -> ChartSpec:
     """§16.4.1's chart validation, against the constrained schema above."""
     try:
         return ChartSpec.model_validate(spec)
-    except Exception as error:
-        raise DiagramValidationError(DiagramInvalidReason.MALFORMED, str(error)) from error
+    except ValidationError as error:
+        raise DiagramValidationError(DiagramInvalidReason.MALFORMED, problem_in(error)) from error
 
 
 def validate(
@@ -388,7 +403,7 @@ def validate(
     stripped = _bounded(spec, max_characters=max_characters)
     try:
         parsed = json.loads(stripped)
-    except ValueError as error:
+    except (ValueError, RecursionError) as error:
         raise DiagramValidationError(
             DiagramInvalidReason.MALFORMED, f"chart specification is not valid JSON: {error}"
         ) from error
@@ -2287,6 +2302,7 @@ __all__ = [
     "FENCE_LANGUAGES",
     "MAX_PICTURE_PIXELS",
     "MAX_PICTURE_SIDE",
+    "MAX_PROBLEM_CHARACTERS",
     "MERMAID_CONFIGS",
     "MERMAID_DIRECTIVES",
     "MERMAID_SCRIPT_INTEGRITY",
@@ -2319,6 +2335,7 @@ __all__ = [
     "inline_diagrams",
     "markdown_lines",
     "mermaid_script",
+    "problem_in",
     "render_chart",
     "scale_to_fit",
     "validate",

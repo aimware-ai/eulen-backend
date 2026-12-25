@@ -77,7 +77,7 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import Any, Final, NoReturn
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -522,12 +522,10 @@ def _composition_fault(
     holds, or `None`. Synchronous parsing of up to three documents, so the caller runs it in a
     worker thread, as `writer._gate` runs the gate."""
     model = writer_content.CONTENT_MODEL[kind]
-    try:
-        candidate = model.model_validate(content)
-    except ValidationError as error:
-        raise writer_content.ContentValidationError(str(error)) from error
     return writer_content.foreign_unit(
-        candidate, model.model_validate(stored), model.model_validate(proposed)
+        writer_content.parse(kind, content),
+        model.model_validate(stored),
+        model.model_validate(proposed),
     )
 
 

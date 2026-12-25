@@ -174,9 +174,31 @@ def test_validate_dispatches_on_declared_format() -> None:
     assert isinstance(parsed_mermaid, diagrams.MermaidSpec)
 
 
-def test_malformed_json_chart_specification_is_refused() -> None:
+@pytest.mark.parametrize(
+    "spec",
+    ["{not json", '{"kind": ' + "9" * 5_000 + "}", "[" * 50_000],
+    ids=["malformed", "endless-number", "endless-nesting"],
+)
+def test_malformed_json_chart_specification_is_refused(spec: str) -> None:
     with pytest.raises(diagrams.DiagramValidationError):
-        diagrams.validate("chart", "{not json", max_characters=1_000)
+        diagrams.validate("chart", spec, max_characters=100_000)
+
+
+@pytest.mark.parametrize(
+    ("kind", "count", "said"),
+    [("bar", 0, "series: "), ("pie", 2, "Value error, a pie chart takes exactly one series")],
+    ids=["one-field", "the-whole-chart"],
+)
+def test_a_refused_chart_says_what_is_wrong_without_its_data(
+    kind: str, count: int, said: str
+) -> None:
+    series = [{"name": "Ward 7 deaths", "values": [1.0]}] * count
+    with pytest.raises(diagrams.DiagramValidationError) as refused:
+        diagrams.validate_chart({"kind": kind, "categories": ["my cases"], "series": series})
+
+    message = str(refused.value)
+    assert message.startswith(said)
+    assert not any(held in message for held in ("Ward 7", "my cases", "://"))
 
 
 def test_a_chart_specification_that_is_not_an_object_is_refused() -> None:
