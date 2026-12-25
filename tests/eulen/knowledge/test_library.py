@@ -12,7 +12,9 @@ rung tested against a stubbed repository would prove the stub.
 
 from __future__ import annotations
 
+import math
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -367,6 +369,82 @@ async def test_a_passage_is_judged_on_the_question_and_not_on_the_courses_names(
     )
 
     assert [passage.chunk_id for passage in outcome.passages] == [chunk_id]
+
+
+ARABIC_QUESTION = "كيف ينقسم الكروموسوم في الخلية؟"
+
+
+async def test_an_english_book_answers_an_arabic_question_by_the_routers_english_words(
+    database: Database,
+) -> None:
+    """A question in Arabic carries no word of an English page, so its likeness alone had to reach
+    0.764 to clear the floor. Asked in the router's English words too, the page is weighed by what
+    it carries of those (§32.148)."""
+    async with database.session() as session:
+        document = await corpus.add_document(
+            session,
+            kind=DocumentKind.BOOK,
+            title="A textbook",
+            language="en",
+            licence_cleared_at=datetime.now(UTC),
+        )
+        answer = await corpus.add_chunk(
+            session,
+            document,
+            body=PASSAGE,
+            order_index=0,
+            english_configuration="english",
+            arabic_configuration="arabic",
+        )
+        await corpus.add_embedding(
+            session, answer, model=EMBED_MODEL, embedding=unit_vector(angle=math.acos(0.6))
+        )
+    rung = _rung(database, embedding_model=EMBED_MODEL, floor=0.42)
+    asked = _request(query=ARABIC_QUESTION, language="ar", embedding=tuple(unit_vector(angle=0.0)))
+
+    by_its_own_words = await rung.search(asked)
+    in_english = await rung.search(replace(asked, translated_terms=("mitosis", "chromosomes")))
+
+    assert by_its_own_words.state is CapabilityState.EMPTY
+    assert [passage.chunk_id for passage in in_english.passages] == [answer.id]
+
+
+async def test_an_arabic_passage_keeps_what_it_is_worth_in_its_own_language(
+    database: Database,
+) -> None:
+    """The English words are a second way to ask and never replace the first."""
+    async with database.session() as session:
+        document = await corpus.add_document(
+            session,
+            kind=DocumentKind.BOOK,
+            title="كتاب",
+            language="ar",
+            licence_cleared_at=datetime.now(UTC),
+        )
+        answer = await corpus.add_chunk(
+            session,
+            document,
+            body="ينقسم الكروموسوم في الخلية إلى نصفين متطابقين.",
+            order_index=0,
+            english_configuration="english",
+            arabic_configuration="arabic",
+        )
+
+    outcome = await _rung(database, floor=0.42).search(
+        _request(query=ARABIC_QUESTION, language="ar", translated_terms=("mitosis", "chromosomes"))
+    )
+
+    assert [passage.chunk_id for passage in outcome.passages] == [answer.id]
+
+
+async def test_an_english_question_is_searched_by_its_own_words_alone(database: Database) -> None:
+    """The router writes its words for every question. One asked in English has better ones."""
+    async with database.session() as session:
+        await _write(session, UNRELATED)
+
+    outcome = await _rung(database).search(_request(translated_terms=("voltage", "resistance")))
+
+    assert outcome.state is CapabilityState.EMPTY
 
 
 async def test_the_vector_arm_joins_the_lexical_one_when_an_embedding_exists(

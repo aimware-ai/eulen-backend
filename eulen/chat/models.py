@@ -453,6 +453,8 @@ class MessageCitation(Base):
         ),
         # Every read is "the citations of this message", rendered beneath the answer.
         Index("ix_message_citations_message_id", "message_id"),
+        # Deleting a passage makes Postgres look here for what cites it (§10.3.6).
+        Index("ix_message_citations_chunk_id", "chunk_id"),
         # §25.3's verification failure rate, which is a scan over time rather than a
         # per-message read.
         Index("ix_message_citations_verified_created_at", "verified", "created_at"),

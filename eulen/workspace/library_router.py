@@ -350,7 +350,7 @@ class StorageUse(BaseModel):
     allowance_bytes: int
     used_bytes: int
     """Counted as an upload is checked against the allowance: each distinct file once, across the
-    Library and chat attachments (`accounts.storage`)."""
+    Library and chat attachments, and not what was removed (`accounts.storage`)."""
 
 
 class ReferenceFileLimits(BaseModel):
@@ -446,19 +446,16 @@ async def create_upload(
         raise errors.attachment_too_large(entry.max_bytes)
 
     digest = body.sha256.casefold()
+    allowance = accounts.settings.storage_allowance_bytes
     async with runtime.database.session() as session:
         await catalogue.known_course(session, body.course_id, principal.user)
-        answer = await _answered(session, principal.user_id, digest)
+        answer = await _answered(session, principal.user_id, digest, allowance=allowance)
     if answer is not None:
         return await _awaiting(request, answer)
 
     async with runtime.database.session() as session:
         await require_room(
-            session,
-            principal.user_id,
-            digest=digest,
-            size=body.bytes,
-            allowance=accounts.settings.storage_allowance_bytes,
+            session, principal.user_id, digest=digest, size=body.bytes, allowance=allowance
         )
 
     # One page's bound, as an attachment holds: the job tops it up to the file's own bound
@@ -474,7 +471,7 @@ async def create_upload(
         async with runtime.database.session() as session:
             # Asked again: a request for the same bytes may have committed since the read above,
             # and the answer then is its entry, not a second reading of a file the student has.
-            answer = await _answered(session, principal.user_id, digest)
+            answer = await _answered(session, principal.user_id, digest, allowance=allowance)
             unread = answer is None
             if answer is None:
                 item = await _existing_upload(session, principal.user_id, digest)
@@ -518,14 +515,14 @@ async def create_upload(
 
 
 async def _answered(
-    session: AsyncSession, user_id: uuid.UUID, digest: str
+    session: AsyncSession, user_id: uuid.UUID, digest: str, *, allowance: int
 ) -> LibraryItemResponse | None:
     """The answer this student's entry for these bytes already is, or `None` where the file is to
     be read: there is no entry, or its last reading failed (§16.1).
 
-    - a **removed** entry is restored and then answered: identical bytes are how a student undoes a
-      removal, and nothing is charged for it — the chunks, vectors and page renders are all still
-      there and the entry never left `ready`;
+    - a **removed** entry is restored, where its file still fits in `allowance`, and then answered:
+      identical bytes are how a student undoes a removal, and nothing is charged for it — the
+      chunks, vectors and page renders are all still there and the entry never left `ready`;
     - a **failed** one is not answered but retried, because returning a dead row makes every
       transient failure permanent (`POST /v1/attachments` makes the same call);
     - anything else is answered exactly as a repeat `POST` of the same file would be.
@@ -542,7 +539,7 @@ async def _answered(
         return None
     was_live = item.deleted_at is None
     if not was_live:
-        item = await library.restore_item(session, user_id, item.id)
+        item = await library.restore_item(session, user_id, item.id, allowance=allowance)
     if item.ingest_status is LibraryIngestStatus.FAILED:
         return None
     return _response(item, await _detailed(session, item), existing=was_live)
@@ -737,11 +734,15 @@ async def restore_library_item(
     item's `deleted_at`, and its own document's where it has one — so nothing is re-ingested or
     charged.
 
+    `storage_full` where it is a file and there is no longer room for it: a removed one takes up
+    none (`accounts.storage`).
+
     Idempotent: an item that is not removed is answered as it is. Another student's item, an id
     that names nothing and an item an operator erased are all `not_found`."""
     runtime = runtime_of(request)
+    allowance = accounts_runtime_of(request).settings.storage_allowance_bytes
     async with runtime.database.session() as session:
-        item = await library.restore_item(session, principal.user_id, item_id)
+        item = await library.restore_item(session, principal.user_id, item_id, allowance=allowance)
         details = await _detailed(session, item)
         session.expunge_all()
     return _response(item, details)

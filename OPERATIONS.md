@@ -1290,6 +1290,7 @@ the vendors whose spend the dollar total omits.
 | thinking level — third judge | `uv run python -m tools.thinking_subagent emit --split primary`, then launch the sub-agents, then `... ingest --split primary` | Judge C is an independent Claude sub-agent rather than a purchased model (founder decision, `PREREGISTRATION.md` §12b), so it costs no provider credit. `emit` writes blinded batches carrying the same system prompt and rubric the other two judges see; the arm-to-id map stays in `manifest.json`, which no sub-agent is given. `ingest` validates every score through the same `parse_judgment` the models go through |
 | thinking level — statistics | `uv run python -m tools.thinking_report --split primary` | Applies `eval/thinking/PREREGISTRATION.md` §9–§10 to the raw rows. Network-free, so the arithmetic can be re-checked without re-spending. `--cost-ceiling` supplies §10 step 4's founder-approved ceiling; without it the run reports the candidate and flags the decision as pending |
 | §18.9's register | `uv run python -m tools.ledger --report register --days 30` | Product cost against development cost |
+| §32.10 — the real inference route | `gh workflow run live-provider.yml --ref <branch>` | Whether the provider still answers the way the client is written for: every reasoning level, a structured answer, usage on a stream, cached input, the context window and a prompt past it. Before a launch, and after a change to `eulen/inference/`'s client, the `openai` library or the served model. About a cent; nothing starts it but a person (§32.148) |
 | §10.13 Tier 1 | `uv run python -m tools.retrieval_eval --tier 1` | Merge gate; per language; includes the memory arm, which must also reproduce `eval/launch/memory_parameters.json`'s production scores, and the evidence audit of `answers.jsonl` (`evaluation/evidence.py`): a recorded citation that does not verify is a breach, and so is a language whose answers cited the gold passage they were given less often than `evidence_reference_cited` (0.70), naming each answer that did not |
 | B6 — memory parameters, live | `gh workflow run ci.yml --ref <branch> -f memory_eval=<tune\|followup\|tune-extraction\|holdout\|confirm\|d11> -f memory_arms=<arms> -f memory_similar_vectors=<MODEL[:VARIANT]> -f tests=<a short selection>` | **Settled 2026-10-03** — `eval/launch/memory_parameters.json`. Embeds, lexes, times and judges the memory gold set, preserving its evidence as a commit to `memory-evidence/<run>`. Spends provider credit (B6's memory measurements in full: about $0.35) |
 | B6 — decision record | `uv run python -m tools.memory_eval report --check` (CI runs it beside Tier 1) | Re-derives every memory decision from the committed evidence; `report` without `--check` writes it. `-f memory_eval=report` re-derives in CI without measuring |
@@ -1455,7 +1456,9 @@ Idle is one free session per account, one chat turn with its files, then the pay
    process whose configured model has no price refuses to start.
 2. **Balances may go briefly negative.** A hold is the 97th percentile of a turn
    (`HOLD_QUANTILE`, §32.109), not its worst case; an action that overruns it is debited the difference. At most three actions
-   are in flight per student, so the overrun is bounded. A negative balance is not a bug.
+   are in flight per student, so the overrun is bounded. Files being read are counted apart, ten at
+   once (`METERING_MAX_CONCURRENT_UPLOADS`), and cannot overrun: what each step of reading one can
+   cost is held before it is billed. A negative balance is not a bug.
 3. **Overage needs four more Stripe webhook events** — `checkout.session.async_payment_succeeded`,
    `charge.refunded`, `charge.dispute.created` and `charge.dispute.closed` — enabled on the
    endpoint beside the existing ones (§6's Stripe secret is unchanged). Without them a
@@ -1509,9 +1512,10 @@ re-derived before the ceiling is sized against them.
 
 **The storage allowance** (`STORAGE_ALLOWANCE_BYTES`, 5 GB) is confirmed product policy
 (founder, 2026-09-28): one allowance per account across chat attachments and Library uploads,
-counted once per distinct file, the same on every plan and never an upgrade prompt. A file a
-student removes is kept (§4.6) and still counts, so removing files frees nothing, and there is
-nothing to buy.
+counted once per distinct file, the same on every plan and never an upgrade prompt. A file
+removed from the Library is kept (§4.6) and paid for, and stops counting (founder, 2026-12-25), so
+a student can make room and what the bucket holds can pass the sum of the allowances. How fast is
+bounded by `LIBRARY_UPLOAD_RATE_LIMIT_PER_HOUR`. Bringing a removed file back needs room for it.
 
 **Firecrawl's price follows the account's plan — check it whenever the plan is chosen or
 changes, and monthly beside the invoices:**
@@ -2781,6 +2785,14 @@ every row.
 nullable, two event kinds and two checks. Nothing is backfilled. The previous version writes none of
 it, reads the two kinds as `unknown`, and still redeems an added seat. `alembic downgrade` drops the
 columns and checks and keeps every event, seat and key.
+
+**0105 (when an address was asserted)** adds `users.email_asserted_at`, nullable, and backfills
+nothing: until an account's next change of address any token may set it, as before. The previous
+version ignores the column. `alembic downgrade` drops it and keeps every address.
+
+**0106 (citations indexed by passage)** adds an index on `message_citations.chunk_id` and one on
+`document_citations.chunk_id`, and changes no row. Each table takes no writes while its index is
+built. `alembic downgrade` drops both.
 
 **An institution's history survives a rollback past a new event kind, from this release on.**
 Postgres cannot drop an enum value, so a kind a later release adds to `institution_event_kind` stays

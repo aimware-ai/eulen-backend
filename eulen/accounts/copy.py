@@ -745,15 +745,18 @@ the categories are what a student needs, and the exact list is one request away 
 """
 
 STORAGE_FULL: Final = LocalisedText(
-    en="This file is larger than the storage your account has left.",
-    ar="هذا الملف أكبر من مساحة التخزين المتبقية في حسابك.",
+    en=(
+        "This file is larger than the storage your account has left. "
+        "Removing files from your Library makes room."
+    ),
+    ar=("هذا الملف أكبر من مساحة التخزين المتبقية في حسابك. إزالة ملفات من مكتبتك تتيح مساحة."),
 )
 """The account-wide storage allowance, refused (`eulen.accounts.storage`).
 
 Says what happened, which is as true of a small file at the end of the allowance as of a large
-one, and offers neither remedy a student might expect: a file they remove is kept (§4.6) and
-still counts, and the allowance is the same on every tier, so there is nothing to buy. The
-numbers are in `details` for a client to render, for the reason `ATTACHMENT_TOO_LARGE` gives."""
+one, and the one remedy there is: a file removed from the Library stops counting (founder,
+2026-12-25). The allowance is the same on every tier, so there is nothing to buy. The numbers are
+in `details` for a client to render, for the reason `ATTACHMENT_TOO_LARGE` gives."""
 
 PICTURE_REJECTED: Final = LocalisedText(
     en="I can't use that file as a picture. Choose a photo or a screenshot instead.",

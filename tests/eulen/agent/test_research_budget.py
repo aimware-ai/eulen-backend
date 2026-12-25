@@ -73,7 +73,6 @@ CONTEXT = SearchContext(
     language="en",
     university_id=None,
     major_id=None,
-    rung_ceiling=3,
     descent_seconds=1.0,
 )
 

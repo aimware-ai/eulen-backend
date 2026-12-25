@@ -454,6 +454,10 @@ class User(Base):
     property nothing in this backend needs.
     """
 
+    email_asserted_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the provider issued the token `email` was taken from, or null where that was not
+    recorded. An address is taken only from a token issued after it (migration 0105)."""
+
     email_verified_at: Mapped[datetime | None] = mapped_column(default=None)
     """When the provider reported the address verified, or null (§6.2).
 

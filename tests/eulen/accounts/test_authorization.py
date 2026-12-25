@@ -23,13 +23,14 @@ from __future__ import annotations
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx2
 import pytest
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
+from sqlalchemy import update
 from starlette.routing import BaseRoute
 
 from config import Environment, load_settings
@@ -422,6 +423,37 @@ async def test_what_the_provider_later_asserts_about_the_address_is_carried_forw
     assert kept["email_verified"] is True
 
 
+async def test_an_older_token_does_not_put_a_changed_address_back(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, database: Database
+) -> None:
+    """A token names the address as it was when issued, and lives an hour. Another device's older
+    one is still a valid sign-in, and its address is history. An account whose address was set
+    before the time was kept takes any token's."""
+    subject = f"changed-{uuid.uuid4().hex}"
+    now = datetime.now(UTC)
+    for token, address, minutes in (
+        ("laptop", "first@example.edu.jo", 0),
+        ("phone", "first@example.edu.jo", 10),
+        ("laptop-later", "moved@example.edu.jo", 20),
+        ("phone-later", "again@example.edu.jo", 30),
+    ):
+        issued_at = now + timedelta(minutes=minutes)
+        identity.issue(token, subject=subject, email=address, issued_at=issued_at)
+
+    async def address_after(token: str) -> str:
+        answered = await api.get("/v1/me", headers=bearer(token))
+        return str(answered.json()["email"])
+
+    assert await address_after("laptop") == "first@example.edu.jo"
+    assert await address_after("laptop-later") == "moved@example.edu.jo"
+    assert await address_after("phone") == "moved@example.edu.jo"
+    assert await address_after("phone-later") == "again@example.edu.jo"
+
+    async with database.session() as session:
+        await session.execute(update(User).values(email_asserted_at=None))
+    assert await address_after("laptop") == "first@example.edu.jo"
+
+
 async def test_carrying_an_address_forward_undoes_nothing_that_changed_meanwhile(
     api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider, database: Database
 ) -> None:
@@ -439,9 +471,10 @@ async def test_carrying_an_address_forward_undoes_nothing_that_changed_meanwhile
         changed.deleted_at = datetime.now(UTC)
         changed.sounds_enabled = False
 
-    await _reconcile(
-        getattr(api_app.state, STATE_ATTRIBUTE), read, replace(issued, email="moved@example.edu.jo")
+    later = replace(
+        issued, email="moved@example.edu.jo", issued_at=issued.issued_at + timedelta(minutes=1)
     )
+    await _reconcile(getattr(api_app.state, STATE_ATTRIBUTE), read, later)
 
     async with database.session() as session:
         kept = await session.get(User, read.id)

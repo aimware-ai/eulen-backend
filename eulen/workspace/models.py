@@ -491,8 +491,8 @@ class ReferenceManagerConnection(Base, UserScopedMixin):
     last_sync_at: Mapped[datetime | None] = mapped_column(default=None)
     last_sync_outcome: Mapped[str | None] = mapped_column(default=None)
     """How the last sync ended: `ok`, `truncated`, `rate_limited`, `unauthorized`,
-    `provider_error` or `tokens_unreadable` (`connections.SyncOutcome`). A typed code, for a
-    client to write its own copy for (§26.3)."""
+    `provider_error`, `save_failed` or `tokens_unreadable` (`connections.SyncOutcome`). A typed
+    code, for a client to write its own copy for (§26.3)."""
 
     last_sync_imported: Mapped[int | None] = mapped_column(Integer, default=None)
     last_sync_skipped: Mapped[int | None] = mapped_column(Integer, default=None)
@@ -693,6 +693,8 @@ class DocumentCitation(Base):
             ondelete="SET NULL",
         ),
         Index("ix_document_citations_revision_id", "revision_id"),
+        # As `message_citations`: deleting a passage looks here for what cites it.
+        Index("ix_document_citations_chunk_id", "chunk_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)

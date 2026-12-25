@@ -6,10 +6,10 @@ and a recorded fixture answers whatever it was recorded to answer: it cannot pro
 real route honours the contract the client is written against.
 
 Every test here **skips** unless a provider is configured in the ambient environment — and
-**fails instead under `CI`**, which injects the three variables from the `ci` environment's
-secrets, so a run that cannot reach the route is never read as one that passed. Each one
-costs real tokens when it runs. That is deliberate and it is the point: the answer is only
-worth having when it came from the endpoint the product will actually use.
+**fails instead under `CI`**, so a run that cannot reach the route is never read as one that
+passed. Each one costs real tokens when it runs. That is deliberate and it is the point: the
+answer is only worth having when it came from the endpoint the product will actually use. It is
+also why CI runs this module only when somebody starts `live-provider.yml` (§32.148).
 
 **What running these settles.** That a structured call in JSON-object mode validates on the real
 route (§9.6), and — the `cached_input_tokens` assertion, §33.1 item 4 — whether the route
@@ -86,12 +86,11 @@ def cannot_run(reason: str) -> NoReturn:
     """End a test that could not reach the route: a skip on a developer's machine, a
     failure under `CI`.
 
-    CI injects the provider from the `ci` environment's secrets (`ci.yml`'s "Inference provider"
-    step) and pays for the funding behind them, so there an unreachable route means a
-    reproduction that quietly stopped running — and a skip reads as a pass.
+    `live-provider.yml` is started on purpose and given the provider's secrets, so there an
+    unreachable route means the reproduction did not happen — and a skip reads as a pass.
     """
     if os.environ.get("CI"):
-        pytest.fail(f"{reason} CI is configured to run this reproduction.")
+        pytest.fail(f"{reason} In CI, `live-provider.yml` is what runs these.")
     pytest.skip(reason)
 
 

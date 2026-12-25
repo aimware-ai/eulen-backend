@@ -1222,7 +1222,6 @@ class _Execution:
             language=claimed.language.value,
             university_id=claimed.university_id,
             major_id=claimed.major_id,
-            rung_ceiling=collaborators.knowledge.rung_ceiling,
             descent_seconds=collaborators.knowledge.descent_seconds,
             embed=self._meter_embedding if collaborators.embed is not None else None,
             reservation_id=claimed.reservation.id,

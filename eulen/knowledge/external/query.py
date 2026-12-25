@@ -43,7 +43,7 @@ import re
 import unicodedata
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
-from itertools import pairwise
+from itertools import groupby, pairwise
 from typing import Final
 
 from eulen.knowledge.text import is_arabic
@@ -356,11 +356,16 @@ def _pairs(text: str) -> Iterator[str]:
                 yield f"{first} {second}"
 
 
+def _key(member: str) -> str:
+    """What two spellings of one word or phrase have in common."""
+    return fold(member).casefold()
+
+
 def _distinct(members: Iterable[str], limit: int) -> tuple[str, ...]:
     """The first `limit` of `members`, each once however it is spelled."""
     kept: dict[str, str] = {}
     for member in members:
-        kept.setdefault(fold(member).casefold(), member)
+        kept.setdefault(_key(member), member)
         if len(kept) == limit:
             break
     return tuple(kept.values())
@@ -496,17 +501,44 @@ def _translated(terms: tuple[str, ...]) -> tuple[str, ...]:
     return _distinct(names, MAX_PHRASES) + content_terms(text)
 
 
-def build(query: str, *, translated: tuple[str, ...] = ()) -> QueryPlan:
+def _subject(message: str, named: Iterable[str]) -> str:
+    """The words of a message too long for one plan that stand in `named` too, side by side only
+    where they were.
+
+    Empty for a message that fits, and where fewer than two are shared: one word is not a subject.
+    """
+    runs = list(_runs(message))
+    if len(_distinct((w for run in runs for w in run if _is_term(w)), MAX_TERMS + 1)) <= MAX_TERMS:
+        return ""
+    names = {_key(word) for text in named for run in _runs(text) for word in run}
+    shared = "\n".join(
+        " ".join(words)
+        for run in runs
+        for known, words in groupby(run, lambda word: _key(word) in names)
+        if known
+    )
+    return shared if len(content_terms(shared)) > 1 else ""
+
+
+def build(query: str, *, topic: str | None = None, translated: tuple[str, ...] = ()) -> QueryPlan:
     """Analyse `query` once for the whole rung.
+
+    `topic` is what the router says the question is about, where it says. It comes first and on a
+    line of its own, so it makes no phrase with the question.
+
+    **A message with more words than a plan holds is searched for by those the router used too**,
+    in `topic` or in `translated`. Its first eight are as likely what the student is writing for
+    as what they ask, and the strictest search asks for a work that holds every one (§32.148).
 
     `translated` is the caller's other-language terms — the router's, where it supplied any (see
     `RoutingDecision.retrieval_terms`). They are themselves run through the same term rules, so
     a model that answered with a whole sentence contributes its content words rather than the
     sentence: the expansion is an input to this analysis, never a bypass of it.
     """
+    asked = _subject(query, (topic or "", *translated)) or "\n".join(filter(None, (topic, query)))
     return QueryPlan(
-        terms=content_terms(query),
-        phrases=phrases(query),
+        terms=content_terms(asked),
+        phrases=phrases(asked),
         translated=_translated(translated),
     )
 

@@ -100,6 +100,7 @@ MANIFEST: Final = BlockManifest(
         "eulen/knowledge/external/boundary.py",
         "eulen/knowledge/ingestion/chunking.py",
         "eulen/knowledge/ingestion/source.py",
+        "eulen/knowledge/ingestion/structural.py",
         "eulen/knowledge/passages.py",
         "eulen/knowledge/routing.py",
     ),

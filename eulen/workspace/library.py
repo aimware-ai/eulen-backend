@@ -35,7 +35,7 @@ from sqlalchemy.orm import aliased
 
 from eulen.accounts import errors
 from eulen.accounts.entitlements import entitlements_for
-from eulen.accounts.storage import still_named
+from eulen.accounts.storage import require_room, still_named
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat import service as chat_service
 from eulen.chat.attachment_context import reassemble
@@ -381,7 +381,11 @@ async def remove_item(
 
 
 async def restore_item(
-    session: AsyncSession, owner_user_id: uuid.UUID, item_id: uuid.UUID
+    session: AsyncSession,
+    owner_user_id: uuid.UUID,
+    item_id: uuid.UUID,
+    *,
+    allowance: int | None = None,
 ) -> LibraryItem:
     """Put a removed item back: **the same rows, the same ids, the same citations** (§16.1).
 
@@ -392,6 +396,10 @@ async def restore_item(
     **Idempotent**, and safe to call on an item that was never removed: it returns the item
     unchanged. That is what lets the upload path call it unconditionally on a hit.
 
+    **A file has to fit again.** Removing it stopped it counting toward the student's storage
+    (`accounts.storage`), so whoever may bring back an upload names the `allowance`, and one there
+    is no longer room for is refused (`errors.storage_full`) and stays removed.
+
     Citations are reconnected by `_reconnect_citations` — normally a no-op, because soft
     deletion never nulled a pointer, and run anyway so the guarantee does not depend on which
     path a row came through.
@@ -399,6 +407,15 @@ async def restore_item(
     item = await _locked_item(session, owner_user_id, item_id)
     if item.deleted_at is None:
         return item
+    if (
+        allowance is not None
+        and item.sha256 is not None  # Only an upload has bytes of its own.
+        and item.bytes is not None
+        and item.ingest_status is not LibraryIngestStatus.FAILED
+    ):
+        await require_room(
+            session, owner_user_id, digest=item.sha256, size=item.bytes, allowance=allowance
+        )
     item.deleted_at = None
     if item.kind is not LibraryItemKind.BOOKMARK:
         document = await _owned_document(session, item.id)

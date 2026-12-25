@@ -366,12 +366,15 @@ class AppSettings(BaseSettings):
     challenge is unobtrusive enough (§12.5) that a false positive costs a student a
     moment rather than access."""
 
-    abuse_device_account_block_threshold: int = Field(default=6, gt=0)
+    abuse_device_account_block_threshold: int = Field(default=50, gt=0)
     """Distinct accounts sharing one device signal within the window before the second
     rung fires — a soft block, and an `abuse.flag_raised` event (§6.3).
 
-    Twice the challenge threshold: an actor that has answered or evaded a challenge and
-    kept going is no longer plausibly a shared machine."""
+    Fifty, as the network's below, because the signal is hardly finer than a network: it is
+    computed from what a browser shows of its device, so a room of identical computers has
+    one, and so has every phone of one model set up alike. Those students are asked for the
+    challenge, which a person passes, and refused only past what a room holds (founder,
+    2026-12-25, §32.148). Raise it for a day when more than that sign up on one model."""
 
     abuse_asn_account_threshold: int = Field(default=25, gt=0)
     """Accounts created from one ASN within the window before the challenge rung fires.
@@ -806,15 +809,15 @@ class AppSettings(BaseSettings):
     `ranking._scan_until_the_limit` exists because the filtered HNSW scan answered forty of the
     fifty for it (`docs/evaluations/tessera/EVALUATION.md` F1)."""
 
-    retrieval_rung_ceiling: int = Field(default=3, ge=1)
+    retrieval_rung_ceiling: int = Field(default=5, ge=1)
     """How many of §10.1.1's rungs one turn may actually consult.
 
-    §10.1.1's second implementation requirement, as a number: "Descent is bounded by
-    budget, not just by exhaustion... capped by the turn's own budget (§18.5) and a
-    per-turn rung ceiling." Walking all five rungs on every turn multiplies latency and
-    external cost for diminishing returns, and the rungs beneath the third are the
-    expensive ones. Skipped rungs are recorded with their reason rather than silently
-    omitted (§10.11)."""
+    Five, which is every one (founder, 2026-12-25, §32.148). It was three, and the student's
+    course books and own files are always searched, so a question that needed papers never
+    reached the web however little had been found. What bounds the walk now is what the turn
+    needs: it stops at `retrieval_top_k` passages, at the deadline below, and at the sources
+    the router chose. Lower this to stop it sooner; a skipped rung is recorded with its
+    reason (§10.11)."""
 
     retrieval_descent_timeout_seconds: float = Field(default=8.0, gt=0.0)
     """The wall-clock deadline the whole descent shares, in seconds.
@@ -1331,8 +1334,9 @@ class AppSettings(BaseSettings):
 
     storage_allowance_bytes: int = Field(default=5_000_000_000, gt=0)
     """How many bytes of uploads one account may store, across chat attachments and
-    Library uploads, counted once per distinct file (`eulen.accounts.storage`).
-    **[DECIDED — founder, 2026-09-28: confirmed product policy]**
+    Library uploads, counted once per distinct file and not once it is removed from the Library
+    (`eulen.accounts.storage`). **[DECIDED — founder, 2026-09-28: confirmed product policy; removed
+    files, 2026-12-25]**
 
     Storage is the one cost processing charges cannot bound: it is billed every month for
     as long as a file is kept, and files are kept indefinitely (§4.6). 5 GB costs about
@@ -1345,11 +1349,21 @@ class AppSettings(BaseSettings):
     # -- Hard bounds on what one action can cost (§18.5) --------------------------------
 
     metering_max_concurrent_actions: int = Field(default=3, gt=0)
-    """How many metered actions one student may have in flight at once (§18.5). [DECIDED]
+    """How many metered actions one student may have in flight at once, uploads apart (§18.5).
+    [DECIDED]
 
     Settlement charges exact cost, so an action that costs more than its hold is debited
     the difference — a balance may go briefly negative, repaid by refill. This bounds how
     negative: three actions, each overrunning by at most its call bounds."""
+
+    metering_max_concurrent_uploads: int = Field(default=10, gt=0)
+    """How many files one student may have being sent or read at once, in chat and the Library
+    together (§18.5). **[DECIDED — founder, 2026-12-25]**
+
+    As many as one message carries (`MAXIMUM_ATTACHMENTS_PER_MESSAGE`), and counted apart from
+    every other action: a file being read neither keeps a message from being sent nor adds to how
+    far a balance can go negative, because what each step of reading it can cost is held before
+    that step is billed."""
 
     metering_concurrency_lease_seconds: int = Field(default=7200, gt=0)
     """How long an open reservation counts toward the concurrency limit (§18.5).

@@ -23,10 +23,12 @@ import logging
 import sys
 import zipfile
 from collections.abc import Callable
+from functools import partial
 from typing import Any
 
 import pytest
 
+from eulen.knowledge.geometry import Rect
 from eulen.knowledge.ingestion import structural
 from eulen.knowledge.ingestion.parsers import BlockKind
 from eulen.knowledge.ingestion.structural import ENGINE_NAME, DoclingParser
@@ -332,6 +334,141 @@ def test_a_slides_text_is_placed_where_it_is_on_the_slide(parser: DoclingParser)
         "At the top": 0.04,
         "At the foot": 0.88,
     }
+
+
+def _saved(document: Any) -> bytes:
+    buffer = io.BytesIO()
+    document.save(buffer)
+    return buffer.getvalue()
+
+
+def _deck(*slides: tuple[str, str]) -> Any:
+    """A deck of titled slides, each with the notes its lecturer wrote under it."""
+    from pptx import Presentation
+
+    presentation = Presentation()
+    for title, notes in slides:
+        slide = presentation.slides.add_slide(presentation.slide_layouts[5])
+        slide.shapes.title.text = title
+        if notes:
+            slide.notes_slide.notes_text_frame.text = notes
+    return presentation
+
+
+def test_a_slides_notes_are_read_after_it_and_named_in_their_own_language(
+    parser: DoclingParser,
+) -> None:
+    """They were left out, and a lecture is often in them. They are not on the slide, so what
+    stands before them says where they are, and their place is all of it (§32.148)."""
+    document = parser.parse(
+        _saved(
+            _deck(
+                ("Mitosis", "Prophase takes longest.\nAsk who has seen it."),
+                ("Meiosis", ""),
+                ("الانقسام", "اسألهم عن المراحل."),
+            )
+        )
+    )
+
+    assert [[block.text for block in page.blocks] for page in document.pages] == [
+        ["Mitosis", "Speaker notes: Prophase takes longest.\nAsk who has seen it."],
+        ["Meiosis"],
+        ["الانقسام", "ملاحظات المتحدث: اسألهم عن المراحل."],
+    ]
+    assert document.pages[0].blocks[1].bbox == Rect(top=0.0, left=0.0, width=1.0, height=1.0)
+    assert document.blocks == ()
+
+
+def _commented_report(paragraph: str) -> bytes:
+    from docx import Document
+
+    document = Document()
+    commented = document.add_paragraph(paragraph)
+    document.add_comment(commented.runs, text="Which test was it?", author="A. Reader")
+    return _saved(document)
+
+
+def _commented_deck(title: str, *, modern: bool = False) -> bytes:
+    """A deck with one comment on its first slide, as PowerPoint wrote them until 2021 or since."""
+    from pptx.opc.constants import RELATIONSHIP_TYPE
+    from pptx.opc.package import Part
+    from pptx.opc.packuri import PackURI
+
+    presentation = _deck((title, ""))
+    slide = presentation.slides[0].part
+    if modern:
+        name, kind = "modernComment_100_0", "application/vnd.ms-powerpoint.comments+xml"
+        related = "http://schemas.microsoft.com/office/2018/10/relationships/comments"
+        written = (
+            b'<p188:cmLst xmlns:p188="http://schemas.microsoft.com/office/powerpoint/2018/8/main"'
+            b' xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+            b'<p188:cm id="{1}" authorId="{2}"><p188:txBody><a:p><a:r><a:t>Which test was it?'
+            b"</a:t></a:r></a:p></p188:txBody></p188:cm></p188:cmLst>"
+        )
+    else:
+        name, related = "comment1", RELATIONSHIP_TYPE.COMMENTS
+        kind = "application/vnd.openxmlformats-officedocument.presentationml.comments+xml"
+        written = (
+            b'<p:cmLst xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
+            b'<p:cm authorId="0" idx="1"><p:text>Which test was it?</p:text></p:cm></p:cmLst>'
+        )
+    uri = PackURI(f"/ppt/comments/{name}.xml")
+    slide.relate_to(Part(uri, kind, slide.package, written), related)
+    return _saved(presentation)
+
+
+@pytest.mark.parametrize(
+    ("file", "said"),
+    [
+        (partial(_commented_report, "The result is significant."), "en"),
+        (partial(_commented_report, "النتيجة مهمة."), "ar"),
+        (partial(_commented_deck, "The result is significant."), "en"),
+        (partial(_commented_deck, "The result is significant.", modern=True), "en"),
+    ],
+    ids=["report", "arabic-report", "deck", "modern-deck"],
+)
+def test_comments_are_not_read_and_the_file_says_so(
+    parser: DoclingParser, file: Callable[[], bytes], said: str
+) -> None:
+    """A comment is what somebody said of the file, under their name. A student who asks about
+    them has to be told that Eulen has not seen them, not that there are none (§32.148)."""
+    [own, line] = [block.text for block in parser.parse(file()).all_blocks]
+
+    assert "test" not in own
+    assert line == structural.COMMENTS_LEFT_OUT[said]
+
+
+@pytest.mark.parametrize(
+    "file",
+    [partial(docx, ["Nobody said a thing of this."]), partial(_commented_deck, "")],
+    ids=["none", "alone"],
+)
+def test_a_file_says_nothing_of_comments_it_has_none_of_or_has_alone(
+    parser: DoclingParser, file: Callable[[], bytes]
+) -> None:
+    """A file without a word in it is still an empty one, whatever was said about it."""
+    assert "comments" not in parser.parse(file()).text
+
+
+def test_what_a_file_does_not_show_is_read_like_the_rest(parser: DoclingParser) -> None:
+    """A PDF's hidden text is kept (§32.85). A hidden slide and a hidden paragraph were dropped,
+    and whoever has the file can see both."""
+    from docx import Document
+
+    deck = _deck(("Shown", ""), ("Kept for questions", "Only if they ask."))
+    deck.slides[1]._element.set("show", "0")
+    report = Document()
+    report.add_paragraph("Shown.")
+    report.add_paragraph().add_run("The model answer.").font.hidden = True
+
+    assert [block.text for block in parser.parse(_saved(deck)).pages[1].blocks] == [
+        "Kept for questions",
+        "Speaker notes: Only if they ask.",
+    ]
+    assert [block.text for block in parser.parse(_saved(report)).blocks] == [
+        "Shown.",
+        "The model answer.",
+    ]
 
 
 def _illustrated_report(picture: bytes) -> bytes:

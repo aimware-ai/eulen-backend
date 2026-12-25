@@ -48,6 +48,7 @@ from eulen.workspace.models import (
     ReferenceManagerVendor,
 )
 from eulen.workspace.reference_manager import connections, zotero
+from eulen.workspace.reference_manager import service as reference_service
 from eulen.workspace.reference_manager.entries import ImportedEntry
 from eulen.workspace.runtime import WorkspaceRuntime
 from tests.eulen.workspace.conftest import RecordingArq, ctx, jobs_for
@@ -211,6 +212,32 @@ async def test_a_sync_that_stops_at_the_cap_is_recorded_as_truncated(
     assert connection.last_sync_outcome == connections.SyncOutcome.TRUNCATED
     assert connection.last_sync_imported == 1
     assert connection.status == connections.ConnectionStatus.CONNECTED
+
+
+async def test_a_sync_that_could_not_be_saved_says_so_once_no_attempt_is_left(
+    api_app: FastAPI,
+    workspace: WorkspaceRuntime,
+    owner: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Zotero answered and the write failed, every time. Nothing was recorded, so the page went
+    on showing the sync before it, or none."""
+
+    async def refused(*_args: object, **_kwargs: object) -> object:
+        raise ConnectionError
+
+    monkeypatch.setattr(reference_service, "import_entries", refused)
+    await _connect(workspace, owner, "zotero")
+    jobs = _jobs(api_app, workspace, zotero_client_id="z-id", zotero_client_secret="z-s")
+
+    recorded = []
+    for attempt in (1, jobs.max_tries):
+        with pytest.raises(ConnectionError):
+            await workspace_jobs.import_zotero(ctx(jobs, attempt=attempt), str(owner))
+        connection = await _connection_for(workspace, owner)
+        recorded.append((connection.status, connection.last_sync_outcome))
+
+    assert recorded == [("connected", None), ("connected", "save_failed")]
 
 
 async def test_zotero_without_application_credentials_is_not_configured(

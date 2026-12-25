@@ -842,9 +842,12 @@ async def stranded(session: AsyncSession, *, reserved_before: datetime) -> list[
     return list(found.scalars().all())
 
 
-async def in_flight(session: AsyncSession, user_id: uuid.UUID, *, since: datetime) -> int:
-    """How many of this student's actions are still held, counting only those taken after
-    `since` — a hold left behind by a dead process stops counting at its lease (§18.5).
+async def in_flight(
+    session: AsyncSession, user_id: uuid.UUID, *, uploads: bool, since: datetime
+) -> int:
+    """How many of this student's uploads, or of their other actions, are still held, counting
+    only those taken after `since` — a hold left behind by a dead process stops counting at its
+    lease (§18.5).
 
     A `pending` row counts: its admission has already passed this check and is about to
     hold, so excluding it would let two admissions in flight both see room for one more.
@@ -854,6 +857,9 @@ async def in_flight(session: AsyncSession, user_id: uuid.UUID, *, since: datetim
         .select_from(CreditLedgerEntry)
         .where(
             CreditLedgerEntry.user_id == user_id,
+            CreditLedgerEntry.action == Action.ATTACHMENT_PROCESSING
+            if uploads
+            else CreditLedgerEntry.action != Action.ATTACHMENT_PROCESSING,
             CreditLedgerEntry.status.in_((LedgerStatus.PENDING, LedgerStatus.RESERVED)),
             CreditLedgerEntry.created_at >= since,
         )

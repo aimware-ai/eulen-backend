@@ -40,7 +40,6 @@ def _context(
         language="en",
         university_id=None,
         major_id=None,
-        rung_ceiling=runtime.knowledge.rung_ceiling,
         descent_seconds=runtime.knowledge.descent_seconds,
         embed=embed if embedded is not None else None,
     )

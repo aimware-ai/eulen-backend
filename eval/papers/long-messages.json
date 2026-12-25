@@ -1,0 +1,804 @@
+{
+  "what": "Whether a paper search finds what a long message asks about (§10.7.3, §32.148). `before` searches for the topic the router named and then the message's first words, eight in all; `after`, for the message's words the router used too (`external.query.build`).",
+  "how": "The English questions of eval/papers/free-stack-v2 in three disciplines whose papers Europe PMC holds, each set in one of `frames`, with the router's recorded words for the question alone. Asked of Europe PMC's titles and abstracts (every word, then any), first ten works. `long_messages` counts the works graded 2 or 3 for the question in that campaign; `pasted_titles` says whether the paper itself is among the ten, for the long English titles of eval/gold/v2 that the index holds.",
+  "limits": "The frames were written for this check and the router never read them; one index, not those a turn asks; the page a student sees was not graded.",
+  "measured_at": "2026-12-25",
+  "disciplines": [
+    "medicine_health",
+    "natural_sciences",
+    "agriculture_environment"
+  ],
+  "summary": {
+    "long_messages": {
+      "questions": 69,
+      "alone": 0.7,
+      "before": 0.13,
+      "after": 0.67,
+      "better": 22,
+      "worse": 2
+    },
+    "pasted_titles": {
+      "papers": 43,
+      "before": 43,
+      "after": 42
+    }
+  },
+  "frames": [
+    "Hi! I'm a third-year student and I have a literature review due next week for my supervisor. I read two chapters but they confused me and my classmates gave me different answers. {q}? Please keep it clear and show me recent studies I can cite in my report.",
+    "{q}? I'm asking because our lecturer mentioned it quickly at the end of the last lecture and said it would be on the final exam, and the slides only have one line about it with no sources.",
+    "My group is preparing a ten minute presentation for the seminar on Thursday and every member has to cover one part with solid evidence. My part is this: {q}. I would like sources from good journals, not websites.",
+    "I'm working on my graduation project proposal and the committee rejected the first draft because the background section was weak and had old references. I need to understand this properly before I rewrite it: {q}",
+    "I was reading an article on my phone yesterday about something related and now I can't find it again. {q}? If there are systematic reviews or large trials on this, start with those, then tell me where researchers still disagree."
+  ],
+  "long_messages": [
+    {
+      "id": "en-02",
+      "frame": 0,
+      "topic_named": false,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "en-03",
+      "frame": 1,
+      "topic_named": false,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "en-04",
+      "frame": 2,
+      "topic_named": false,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "en-05",
+      "frame": 3,
+      "topic_named": true,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "en-11",
+      "frame": 4,
+      "topic_named": false,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "en-12",
+      "frame": 0,
+      "topic_named": false,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "en-13",
+      "frame": 1,
+      "topic_named": false,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "en-14",
+      "frame": 2,
+      "topic_named": false,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "en-15",
+      "frame": 3,
+      "topic_named": false,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "en-46",
+      "frame": 4,
+      "topic_named": true,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "en-47",
+      "frame": 0,
+      "topic_named": false,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "en-48",
+      "frame": 1,
+      "topic_named": false,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "en-49",
+      "frame": 2,
+      "topic_named": false,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "en-50",
+      "frame": 3,
+      "topic_named": true,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "ho-en-001",
+      "frame": 4,
+      "topic_named": false,
+      "alone": 3,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "ho-en-002",
+      "frame": 0,
+      "topic_named": false,
+      "alone": 2,
+      "before": 0,
+      "after": 2
+    },
+    {
+      "id": "ho-en-003",
+      "frame": 1,
+      "topic_named": true,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "ho-en-004",
+      "frame": 2,
+      "topic_named": true,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "ho-en-005",
+      "frame": 3,
+      "topic_named": false,
+      "alone": 3,
+      "before": 0,
+      "after": 3
+    },
+    {
+      "id": "ho-en-007",
+      "frame": 4,
+      "topic_named": true,
+      "alone": 2,
+      "before": 0,
+      "after": 2
+    },
+    {
+      "id": "ho-en-008",
+      "frame": 0,
+      "topic_named": false,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "ho-en-009",
+      "frame": 1,
+      "topic_named": true,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "ho-en-021",
+      "frame": 2,
+      "topic_named": false,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "ho-en-022",
+      "frame": 3,
+      "topic_named": false,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "ho-en-025",
+      "frame": 4,
+      "topic_named": false,
+      "alone": 1,
+      "before": 0,
+      "after": 1
+    },
+    {
+      "id": "ho-en-026",
+      "frame": 0,
+      "topic_named": false,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "ho-en-027",
+      "frame": 1,
+      "topic_named": true,
+      "alone": 2,
+      "before": 1,
+      "after": 2
+    },
+    {
+      "id": "ho-en-028",
+      "frame": 2,
+      "topic_named": false,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "ho-en-029",
+      "frame": 3,
+      "topic_named": true,
+      "alone": 2,
+      "before": 0,
+      "after": 2
+    },
+    {
+      "id": "ho-en-030",
+      "frame": 4,
+      "topic_named": false,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "ho-en-091",
+      "frame": 0,
+      "topic_named": true,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "ho-en-092",
+      "frame": 1,
+      "topic_named": false,
+      "alone": 2,
+      "before": 0,
+      "after": 2
+    },
+    {
+      "id": "ho-en-093",
+      "frame": 2,
+      "topic_named": false,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "ho-en-094",
+      "frame": 3,
+      "topic_named": true,
+      "alone": 4,
+      "before": 1,
+      "after": 4
+    },
+    {
+      "id": "ho-en-095",
+      "frame": 4,
+      "topic_named": true,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "ho-en-096",
+      "frame": 0,
+      "topic_named": true,
+      "alone": 1,
+      "before": 0,
+      "after": 1
+    },
+    {
+      "id": "ho-en-097",
+      "frame": 1,
+      "topic_named": false,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "ho-en-098",
+      "frame": 2,
+      "topic_named": false,
+      "alone": 3,
+      "before": 0,
+      "after": 3
+    },
+    {
+      "id": "ho-en-099",
+      "frame": 3,
+      "topic_named": false,
+      "alone": 1,
+      "before": 0,
+      "after": 1
+    },
+    {
+      "id": "ho-en-100",
+      "frame": 4,
+      "topic_named": false,
+      "alone": 1,
+      "before": 0,
+      "after": 1
+    },
+    {
+      "id": "cf-en-001",
+      "frame": 0,
+      "topic_named": false,
+      "alone": 4,
+      "before": 0,
+      "after": 4
+    },
+    {
+      "id": "cf-en-002",
+      "frame": 1,
+      "topic_named": true,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "cf-en-003",
+      "frame": 2,
+      "topic_named": true,
+      "alone": 1,
+      "before": 1,
+      "after": 1
+    },
+    {
+      "id": "cf-en-004",
+      "frame": 3,
+      "topic_named": false,
+      "alone": 1,
+      "before": 0,
+      "after": 1
+    },
+    {
+      "id": "cf-en-005",
+      "frame": 4,
+      "topic_named": true,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "cf-en-006",
+      "frame": 0,
+      "topic_named": true,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "cf-en-007",
+      "frame": 1,
+      "topic_named": false,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "cf-en-008",
+      "frame": 2,
+      "topic_named": false,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "cf-en-009",
+      "frame": 3,
+      "topic_named": false,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "cf-en-010",
+      "frame": 4,
+      "topic_named": false,
+      "alone": 1,
+      "before": 0,
+      "after": 1
+    },
+    {
+      "id": "cf-en-021",
+      "frame": 0,
+      "topic_named": true,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "cf-en-022",
+      "frame": 1,
+      "topic_named": false,
+      "alone": 2,
+      "before": 0,
+      "after": 2
+    },
+    {
+      "id": "cf-en-024",
+      "frame": 2,
+      "topic_named": false,
+      "alone": 4,
+      "before": 0,
+      "after": 4
+    },
+    {
+      "id": "cf-en-025",
+      "frame": 3,
+      "topic_named": true,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "cf-en-026",
+      "frame": 4,
+      "topic_named": false,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "cf-en-027",
+      "frame": 0,
+      "topic_named": false,
+      "alone": 1,
+      "before": 0,
+      "after": 1
+    },
+    {
+      "id": "cf-en-028",
+      "frame": 1,
+      "topic_named": false,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "cf-en-029",
+      "frame": 2,
+      "topic_named": false,
+      "alone": 1,
+      "before": 0,
+      "after": 1
+    },
+    {
+      "id": "cf-en-030",
+      "frame": 3,
+      "topic_named": false,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "cf-en-091",
+      "frame": 4,
+      "topic_named": true,
+      "alone": 1,
+      "before": 1,
+      "after": 1
+    },
+    {
+      "id": "cf-en-092",
+      "frame": 0,
+      "topic_named": false,
+      "alone": 1,
+      "before": 0,
+      "after": 1
+    },
+    {
+      "id": "cf-en-093",
+      "frame": 1,
+      "topic_named": false,
+      "alone": 1,
+      "before": 3,
+      "after": 1
+    },
+    {
+      "id": "cf-en-094",
+      "frame": 2,
+      "topic_named": false,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "cf-en-095",
+      "frame": 3,
+      "topic_named": true,
+      "alone": 0,
+      "before": 1,
+      "after": 0
+    },
+    {
+      "id": "cf-en-096",
+      "frame": 4,
+      "topic_named": false,
+      "alone": 1,
+      "before": 0,
+      "after": 1
+    },
+    {
+      "id": "cf-en-097",
+      "frame": 0,
+      "topic_named": false,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    },
+    {
+      "id": "cf-en-098",
+      "frame": 1,
+      "topic_named": false,
+      "alone": 1,
+      "before": 1,
+      "after": 1
+    },
+    {
+      "id": "cf-en-099",
+      "frame": 2,
+      "topic_named": false,
+      "alone": 1,
+      "before": 0,
+      "after": 2
+    },
+    {
+      "id": "cf-en-100",
+      "frame": 3,
+      "topic_named": false,
+      "alone": 0,
+      "before": 0,
+      "after": 0
+    }
+  ],
+  "pasted_titles": [
+    {
+      "id": "en-003",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-013",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-015",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-019",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-021",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-023",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-027",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-031",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-032",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-033",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-034",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-035",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-036",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-037",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-040",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-043",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-045",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-047",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-055",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-056",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-057",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-059",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-062",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-066",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-067",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-069",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-072",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-073",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-074",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-075",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-082",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-083",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-084",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-085",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-086",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-089",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-092",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-093",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-094",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-098",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-100",
+      "before": true,
+      "after": false
+    },
+    {
+      "id": "en-101",
+      "before": true,
+      "after": true
+    },
+    {
+      "id": "en-106",
+      "before": true,
+      "after": true
+    }
+  ]
+}

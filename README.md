@@ -585,20 +585,21 @@ stubs. Each run creates a throwaway database, migrates it from nothing, and
 drops it at the end, so `alembic upgrade` against an empty database is a tested
 path on every run. A missing service skips locally; **in CI none may**: the workflow runs
 Postgres and Redis as services, fails the build if the object-storage secrets are absent,
-and installs PDF's system libraries before the suite. The only tests that skip in CI are
-the opt-in live-provider ones (`tests/eulen/inference/test_live_provider.py`), because
-§29.3 exercises the provider against recorded fixtures and a live call costs money on every
-run. Coverage is measured over `config`, `eulen` and `tools` with branch coverage, and
-**95% is the floor** (`pyproject.toml`), compared at two decimals — lines and branches
-together, so 94.99% fails rather than rounding up to a pass. The XML report is uploaded as an
-artifact even when the suite fails, so a red build still says where it stands.
+and installs PDF's system libraries before the suite. **Every merge to `main` runs the whole
+suite but one module**: `tests/eulen/inference/test_live_provider.py` calls the paid provider,
+so it runs when somebody starts the `Live provider` workflow and never by itself (§32.148).
+A pull request also leaves out the modules that need the storage secrets. Coverage is measured
+over `config`, `eulen` and `tools` with branch coverage, and **95% is the floor**
+(`pyproject.toml`), compared at two decimals — lines and branches together, so 94.99% fails
+rather than rounding up to a pass. The XML report is uploaded as an artifact even when the suite
+fails, so a red build still says where it stands.
 
-**The suite runs four worker processes with work stealing** (`pytest-xdist`), and coverage is
-collected across all four by `pytest-cov`: `--cov-config` names this repository's own
+**The suite runs in worker processes with work stealing** (`pytest-xdist`), and coverage is
+collected across them by `pytest-cov`: `--cov-config` names this repository's own
 `[tool.coverage.run]`, so `branch = true` and the greenlet-aware `concurrency` apply inside
-every worker and the combined data file is what the floor reads. Four is what the gate's 8-vCPU
-runner has been measured at, with the two service containers sharing it; a machine with fewer
-cores drops `-n 4` and gets the serial suite. On Windows — which has no `SIGALRM` for
+every worker and the combined data file is what the floor reads. The gate runs two, one for each
+vCPU of its runner; on four cores, four finish 3.7 times sooner than one process does. A machine
+with fewer cores drops `-n 4` and gets the serial suite. On Windows — which has no `SIGALRM` for
 `pytest-timeout` to raise into — a test that outlives its ceiling is reported as a crashed
 worker as well as a failing test; every test in this suite stays under it, and the serial run
 names such a breach directly.

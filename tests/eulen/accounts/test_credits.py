@@ -448,35 +448,69 @@ async def test_an_action_larger_than_the_window_is_not_reported_as_exhaustion(
     assert "reset_at" not in (error.details or {})
 
 
+@pytest.mark.parametrize(
+    ("action", "setting"),
+    [
+        (Action.LIBRARY_INDEXING, "metering_max_concurrent_actions"),
+        (Action.ATTACHMENT_PROCESSING, "metering_max_concurrent_uploads"),
+    ],
+)
 async def test_the_concurrency_limit_refuses_the_next_action_until_one_closes(
-    metering: CreditService, database: Database, student: uuid.UUID, api_settings: AppSettings
+    metering: CreditService,
+    database: Database,
+    student: uuid.UUID,
+    api_settings: AppSettings,
+    action: Action,
+    setting: str,
 ) -> None:
-    """§18.5: at most `metering_max_concurrent_actions` holds are open at once, so an
+    """§18.5: only so many holds are open at once, uploads by a limit of their own, so an
     overrun can take a balance only so far below zero."""
     subscription = plan(student)
     now = datetime.now(UTC)
-    limit = api_settings.metering_max_concurrent_actions
     held = []
-    for _ in range(limit):
-        admission = await metering.reserve(
-            subscription, action=Action.ATTACHMENT_PROCESSING, now=now, hold=Decimal(1)
-        )
+    for _ in range(getattr(api_settings, setting)):
+        admission = await metering.reserve(subscription, action=action, now=now, hold=Decimal(1))
         assert admission.reservation is not None
         held.append(admission.reservation)
-    refused = await metering.reserve(
-        subscription, action=Action.ATTACHMENT_PROCESSING, now=now, hold=Decimal(1)
-    )
+    refused = await metering.reserve(subscription, action=action, now=now, hold=Decimal(1))
     # The closing of one action is its own committed transaction, as it is in production:
     # the admission counts what is in flight in the database, not in a caller's transaction.
     async with database.session() as session:
         await metering.release(session, subscription, reservation=held[0], at=now)
-    allowed = await metering.reserve(
-        subscription, action=Action.ATTACHMENT_PROCESSING, now=now, hold=Decimal(1)
-    )
+    allowed = await metering.reserve(subscription, action=action, now=now, hold=Decimal(1))
 
     assert refused.refusal is Refusal.TOO_MANY_ACTIONS
     assert refusal_error(refused).status_code == 429
     assert allowed.reservation is not None
+
+
+async def test_files_being_read_and_other_actions_never_keep_each_other_waiting(
+    metering: CreditService, student: uuid.UUID, api_settings: AppSettings
+) -> None:
+    """A message is sent while the files it carries are read, and a file is added while an answer
+    is written (founder, 2026-12-25): neither limit counts what the other is for."""
+    subscription = plan(student)
+    now = datetime.now(UTC)
+    uploads = [
+        await metering.reserve(
+            subscription, action=Action.ATTACHMENT_PROCESSING, now=now, hold=Decimal(1)
+        )
+        for _ in range(api_settings.metering_max_concurrent_uploads - 1)
+    ]
+    others = [
+        await metering.reserve(
+            subscription, action=Action.LIBRARY_INDEXING, now=now, hold=Decimal(1)
+        )
+        for _ in range(api_settings.metering_max_concurrent_actions - 1)
+    ]
+    message = await metering.reserve(subscription, action=Action.REASONING_MESSAGE, now=now)
+    upload = await metering.reserve(
+        subscription, action=Action.ATTACHMENT_PROCESSING, now=now, hold=Decimal(1)
+    )
+
+    assert all(admission.reservation is not None for admission in (*uploads, *others))
+    assert message.reservation is not None
+    assert upload.reservation is not None
 
 
 async def test_an_admission_reports_both_budgets(

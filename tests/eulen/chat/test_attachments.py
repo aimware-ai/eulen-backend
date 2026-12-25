@@ -29,6 +29,7 @@ from config import Environment, load_settings
 from eulen.accounts.errors import ErrorCode
 from eulen.accounts.metering import Action, CreditLedgerEntry, LedgerStatus
 from eulen.blocks import JobQueue
+from eulen.chat.attachment_context import MAXIMUM_ATTACHMENTS_PER_MESSAGE
 from eulen.chat.attachment_router import INGEST_ATTACHMENT_JOB
 from eulen.chat.attachments import Attachment, IngestStatus
 from eulen.data.engine import Database
@@ -286,6 +287,27 @@ async def test_an_upload_reserves_the_attachment_weight(
     assert len(entries) == 1
     assert entries[0].status is LedgerStatus.RESERVED
     assert entries[0].held_credits > 0
+
+
+async def test_a_message_worth_of_files_can_be_sent_at_once(
+    api: httpx2.AsyncClient, student: uuid.UUID
+) -> None:
+    """Ten files is what the composer is told it may attach, so all ten are taken together
+    (founder, 2026-12-25); one past them waits for a file to be read (§18.5)."""
+    opened = [
+        await api.post(
+            "/v1/attachments",
+            json=_body(filename=f"part-{part}.pdf", sha256=sha256_digest(bytes([part]))),
+            headers=bearer(TOKEN),
+        )
+        for part in range(MAXIMUM_ATTACHMENTS_PER_MESSAGE + 1)
+    ]
+
+    assert [response.status_code for response in opened] == [
+        *[status.HTTP_201_CREATED] * MAXIMUM_ATTACHMENTS_PER_MESSAGE,
+        status.HTTP_429_TOO_MANY_REQUESTS,
+    ]
+    assert opened[-1].json()["error"]["code"] == ErrorCode.TOO_MANY_ACTIONS.value
 
 
 async def test_a_refused_type_reserves_nothing(

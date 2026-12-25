@@ -425,14 +425,20 @@ async def test_in_flight_counts_open_holds_inside_the_lease(
 ) -> None:
     open_one = await _hold(database, student, "1")
     closed = await _hold(database, student, "1")
+    uploads = [
+        await _hold(database, student, "1", action=Action.ATTACHMENT_PROCESSING) for _ in range(2)
+    ]
     async with database.session() as session:
         await ledger.release(session, reservation=closed, at=NOW)
     async with database.session() as session:
         counted = await ledger.in_flight(
-            session, student, since=datetime.now(UTC) - timedelta(hours=1)
+            session, student, uploads=False, since=datetime.now(UTC) - timedelta(hours=1)
+        )
+        files = await ledger.in_flight(
+            session, student, uploads=True, since=datetime.now(UTC) - timedelta(hours=1)
         )
         after_lease = await ledger.in_flight(
-            session, student, since=datetime.now(UTC) + timedelta(hours=1)
+            session, student, uploads=False, since=datetime.now(UTC) + timedelta(hours=1)
         )
         stranded = await ledger.stranded(
             session, reserved_before=datetime.now(UTC) + timedelta(hours=1)
@@ -442,6 +448,7 @@ async def test_in_flight_counts_open_holds_inside_the_lease(
         )
 
     assert counted == 1
+    assert files == len(uploads)
     assert after_lease == 0
-    assert stranded == [open_one.id]
+    assert set(stranded) == {open_one.id, *(upload.id for upload in uploads)}
     assert fresh == []

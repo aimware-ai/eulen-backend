@@ -1,0 +1,63 @@
+# The tests that call the paid inference provider: §32.10's reproduction against the real route
+# (`tests/eulen/inference/test_live_provider.py`), about a cent a run.
+#
+# Run by hand and by nothing else (founder, 2026-12-25, §32.148): before a launch, and after a
+# change to the inference client, its library or the served model. `ci.yml` runs every other test,
+# and nothing a push or a pull request starts holds a key that bills.
+#
+# **A run that cannot reach the route fails.** A skipped reproduction reads as a passed one, so a
+# run without the three variables stops at its first step, by name, and the module itself fails
+# rather than skips under `CI`.
+
+name: Live provider
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: live-provider
+  cancel-in-progress: false
+
+# Least privilege: the token reads the repository and nothing else.
+permissions:
+  contents: read
+
+env:
+  UV_VERSION: "0.11.21"
+
+jobs:
+  live-provider:
+    name: Live provider
+    runs-on: ubuntu-24.04
+    environment: ci # the secret scope — see ci.yml's header
+    timeout-minutes: 30
+    steps:
+      - name: Inference provider
+        env:
+          BASE_URL: ${{ secrets.INFERENCE_BASE_URL }}
+          API_KEY: ${{ secrets.INFERENCE_API_KEY }}
+          MODEL: ${{ secrets.INFERENCE_MODEL }}
+        run: |
+          if [ -z "$BASE_URL" ] || [ -z "$API_KEY" ] || [ -z "$MODEL" ]; then
+            echo "::error::Set INFERENCE_BASE_URL, INFERENCE_API_KEY and INFERENCE_MODEL."
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen --all-groups
+
+      - name: pytest
+        env:
+          INFERENCE_BASE_URL: ${{ secrets.INFERENCE_BASE_URL }}
+          INFERENCE_API_KEY: ${{ secrets.INFERENCE_API_KEY }}
+          INFERENCE_MODEL: ${{ secrets.INFERENCE_MODEL }}
+        run: uv run --frozen pytest -r s tests/eulen/inference/test_live_provider.py

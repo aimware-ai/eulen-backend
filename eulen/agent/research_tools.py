@@ -364,7 +364,6 @@ class SearchContext:
     language: str
     university_id: uuid.UUID | None
     major_id: uuid.UUID | None
-    rung_ceiling: int
     descent_seconds: float
     embed: EmbedFn | None = None
     shared: bool = False
