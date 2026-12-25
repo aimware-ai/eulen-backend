@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import io
 import logging
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -201,6 +202,14 @@ def test_what_follows_the_last_marker_decides_whether_the_file_is_cut(
             sanitise_pdf(updated + tail)
     else:
         assert _pages(sanitise_pdf(updated + tail)) == ORIGINAL_PAGES + ADDED_PAGES
+
+
+def test_a_number_that_never_ends_after_the_last_marker_is_read_at_once(updated: bytes) -> None:
+    started = time.thread_time()
+
+    sanitise_pdf(updated + b"x" + b"1" * 50_000)
+
+    assert time.thread_time() - started < 2
 
 
 def test_bytes_after_the_last_marker_are_counted_in_the_log(

@@ -603,6 +603,13 @@ class TestBareMarkers:
         assert citations.strip_all(quoted) == 'It says "a fabricated span", then stops.'
         assert "(Smith)" in citations.strip_all('"A fabricated span" [1](Smith), then stops.')
 
+    def test_a_marker_that_never_ends_is_read_at_once(self) -> None:
+        answer = 'It says "a quote" [1' + " " * 20_000
+        started = time.thread_time()
+
+        assert citations.strip_all(answer) == answer
+        assert time.thread_time() - started < 1
+
     def test_strip_all_removes_bare_markers_too(self) -> None:
         """Its contract is every marker; a bare one surviving it would be a number the
         student sees on an answer released uncited."""

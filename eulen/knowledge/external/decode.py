@@ -41,9 +41,9 @@ PRESCAN_BYTES: Final = 4_096
 a page that puts a long `<title>` or a stylesheet link before its declaration is still
 found, and the cost is a regular expression over four kilobytes."""
 
-_HEADER_CHARSET: Final = re.compile(r"charset\s*=\s*[\"']?\s*([\w.:\-]+)", re.IGNORECASE)
+_HEADER_CHARSET: Final = re.compile(r"charset\s*=\s*+[\"']?\s*([\w.:\-]+)", re.IGNORECASE)
 _META_CHARSET: Final = re.compile(
-    rb"<meta\b[^>]*?\bcharset\s*=\s*[\"']?\s*([\w.:\-]+)", re.IGNORECASE
+    rb"<meta\b[^>]*?\bcharset\s*=\s*+[\"']?\s*([\w.:\-]+)", re.IGNORECASE
 )
 
 _BYTE_ORDER_MARKS: Final[tuple[tuple[bytes, str], ...]] = (

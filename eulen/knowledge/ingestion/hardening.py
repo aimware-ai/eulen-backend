@@ -105,7 +105,7 @@ _PDF_WHITESPACE: Final = b"\x00\t\n\x0c\r "
 """The six white-space bytes of ISO 32000-1 §7.2.2 — the only bytes a conforming file may carry
 after its last `%%EOF` without having started something else."""
 
-_OBJECT_HEADER: Final = re.compile(rb"\d+[\x00\t\n\x0c\r ]+\d+[\x00\t\n\x0c\r ]+obj")
+_OBJECT_HEADER: Final = re.compile(rb"(?<!\d)\d+[\x00\t\n\x0c\r ]+\d+[\x00\t\n\x0c\r ]+obj")
 """`12 0 obj` — how a PDF object begins, and so how an incremental update's body does."""
 
 _OBJECT_HEADER_BEGUN: Final = re.compile(

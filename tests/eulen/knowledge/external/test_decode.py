@@ -9,6 +9,7 @@ found it — the same Arabic article in each encoding, declared in each place a 
 from __future__ import annotations
 
 import bz2
+import time
 
 import pytest
 
@@ -125,6 +126,13 @@ def test_an_unknown_label_is_ignored_and_nothing_ever_raises() -> None:
     )
     assert isinstance(decode_body(bytes(range(256))), str)
     assert decode_body(b"") == ""
+
+
+def test_a_header_of_blanks_is_read_at_once() -> None:
+    started = time.thread_time()
+
+    assert header_charset("text/html; charset=" + "\t" * 30_000) is None
+    assert time.thread_time() - started < 1
 
 
 @pytest.mark.parametrize("label", ["bz2", "zlib", "hex", "base64", "uu", "quopri", "undefined"])

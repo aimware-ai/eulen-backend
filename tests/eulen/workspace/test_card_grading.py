@@ -10,6 +10,7 @@ Eulen's.
 
 from __future__ import annotations
 
+import time
 import uuid
 
 import pytest
@@ -66,6 +67,13 @@ def test_punctuation_that_is_part_of_a_typed_answer_counts(right: str, wrong: st
 
     assert verdict(card, Submitted(answer=f" {right} ")).correct is True
     assert verdict(card, Submitted(answer=wrong)).correct is False
+
+
+def test_an_answer_of_nothing_but_punctuation_is_graded_at_once() -> None:
+    started = time.thread_time()
+
+    assert graded(_card(CardKind.SHORT_ANSWER), "." * 50_000 + "a") is False
+    assert time.thread_time() - started < 1
 
 
 def test_arabic_punctuation_is_trimmed_too() -> None:

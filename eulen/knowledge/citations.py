@@ -208,7 +208,7 @@ _QUOTED: Final = re.compile(
     rf"{_GAP}"
     rf"(?:{_RUN}|{_SOURCE}"
     rf"|\[\s*(?P<claim>\d{{1,3}}(?=[a-c]?\s*\])"
-    rf"|{_NUMBER}(?=\s*(?:[^\w\s.:%/\]]|\.?\s*{_PAGE_PREFIXES}\s*\d|(?:and|و|to|through)\s*\d)))"
+    rf"|{_NUMBER}(?=\s*+(?:[^\w\s.:%/\]]|\.?\s*{_PAGE_PREFIXES}\s*\d|(?:and|و|to|through)\s*\d)))"
     rf"{_REST})",
     re.IGNORECASE,
 )
@@ -230,7 +230,7 @@ What is left out counts or measures something: `[2 marks]`, `[95% CI …]`, `[1.
 student's own words quoted back, or a term in scare quotes, is not a claim about a source."""
 
 _MARKER: Final = (
-    rf"\[\s*{_NUMBER}\s*"
+    rf"\[\s*{_NUMBER}\s*+"
     rf"(?:\]|(?:{_COMMA}?\s*{_PAGE_PREFIXES}\s*\d|{_COMMA}\s*(?:§|[^\W\d_]{{2}})){_REST})"
 )
 _SIDE_BY_SIDE: Final = (

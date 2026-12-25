@@ -712,14 +712,14 @@ def _spaced(text: str) -> str:
     return " ".join(text.split())
 
 
-_ENDING: Final = re.compile(r"(?:(?<=[^\W\d]{2})!|[ .,;:?،؛؟])[ .,;:!?،؛؟]*$")
-"""The punctuation a typed answer ends with. A `!` straight after a number or a single letter is
-not: `n!` and `5!` are answers of their own."""
+_ENDING: Final = " .,;:!?،؛؟"
+_TWO_LETTERS: Final = re.compile(r"[^\W\d]{2}")
 
 
 def _normalise(text: str) -> str:
     """A typed answer as it is compared: casefolded, whitespace-collapsed, and without the
-    punctuation it ends with, unless that is the whole of it.
+    punctuation it ends with, unless that is the whole of it. A `!` straight after a number or a
+    single letter is no punctuation: `n!` and `5!` are answers of their own.
 
     Deliberately a lenient *exact* match rather than a semantic one. A student answering
     "The cell." for "the cell" is right, and a student answering "the cell divides" is not
@@ -727,7 +727,11 @@ def _normalise(text: str) -> str:
     the endpoint's own words say so.
     """
     typed = _spaced(text).casefold()
-    return _ENDING.sub("", typed) or typed
+    said = typed.rstrip(_ENDING)
+    if not _TWO_LETTERS.fullmatch(said[-2:]):
+        ending = typed[len(said) :]
+        said += ending[: len(ending) - len(ending.lstrip("!"))]
+    return said or typed
 
 
 def graded(card: Card, answer: str) -> bool:
