@@ -245,24 +245,26 @@ async def test_a_failure_cancels_the_other_calls_instead_of_leaving_them_running
     world: World,
 ) -> None:
     """With `asyncio.gather`, a failed take left its siblings calling the provider after the
-    session had been released — spend recorded nowhere. A task group cancels them.
+    session had been released — spend recorded nowhere. A task group cancels them, and what each
+    may have cost by then is on the ledger as Eulen's.
 
-    **Ordered by events, not by sleeps.** The failing call fails once the first answer is stored,
-    and the others wait for that failure and would finish shortly after it if nothing cancelled
-    them. A fixed 50 ms head start for the first answer lost that race on a loaded runner (main's
-    gate, run 41137840112): its storage was still in flight when the failure landed, so the task
-    group cancelled it too and nothing was stored."""
+    **Ordered by events, not by sleeps.** The failing call fails once the first answer is stored
+    and every other call has left, and the others wait for that failure and would finish shortly
+    after it if nothing cancelled them. A fixed 50 ms head start for the first answer lost that
+    race on a loaded runner (main's gate, run 41137840112): its storage was still in flight when
+    the failure landed, so the task group cancelled it too and nothing was stored. A call still
+    waiting to leave costs nothing, so how many had left decided the count (run 51765313631)."""
     count = world.settings.council_panelist_count
     started: list[uuid.UUID] = []
     failing = asyncio.Event()
 
-    async def after_the_first_answer_is_stored() -> None:
+    async def once_one_is_stored_and_the_rest_have_left() -> None:
         for _ in range(500):
-            if await _takes(world, started[0]):
+            if len(world.client.calls(TAKE)) == count and await _takes(world, started[0]):
                 failing.set()
                 return
             await asyncio.sleep(0.01)
-        raise AssertionError("the first take was never stored")
+        raise AssertionError("the first take was never stored, or another never left")
 
     async def finishing_after_the_failure() -> None:
         await failing.wait()
@@ -271,7 +273,7 @@ async def test_a_failure_cancels_the_other_calls_instead_of_leaving_them_running
     world.client.say(
         TAKE,
         Say("take 0"),
-        Fail(before=after_the_first_answer_is_stored),
+        Fail(before=once_one_is_stored_and_the_rest_have_left),
         *(Say(f"take {i}", before=finishing_after_the_failure) for i in range(2, count)),
     )
     session_id = await _start(world)
@@ -280,7 +282,7 @@ async def test_a_failure_cancels_the_other_calls_instead_of_leaving_them_running
     with pytest.raises(ProviderError):
         await council.execute(session_id, _collaborators(world), final_attempt=False)
 
-    # Only the call that finished before the failure is stored and on the ledger. Which
+    # Only the call that finished before the failure is stored and the student's to pay. Which
     # panelist index that is is not fixed: the script is answered in the order the provider is
     # called, and `_take` awaits `guard.check()` — a database round trip — before it calls, so
     # the first-created task is not reliably the first to arrive. That the stored answer is the
@@ -289,12 +291,18 @@ async def test_a_failure_cancels_the_other_calls_instead_of_leaving_them_running
     assert [(t.stage, t.content) for t in await _takes(world, session_id)] == [
         (CouncilStage.TAKE, "take 0")
     ]
-    assert len(await _lines(world, row)) == 2  # the selection, then the one stored take
+    lines = await _lines(world, row)
+    theirs = [line.purpose for line in lines if line.attribution is Attribution.STUDENT]
+    assert sorted(theirs) == [TAKE, SELECTION]
+    cut_off = [line for line in lines if line.attribution is Attribution.PLATFORM]
+    assert [(line.purpose, line.cause, line.estimated) for line in cut_off] == [
+        (TAKE, AbsorbedCause.FAILED_ACTION, True)
+    ] * (count - 2)
     assert row.status is CouncilStatus.RUNNING and row.lease_token is None
     # Give the cancelled calls the time they would have needed (0.2 s after the failure):
     # nothing more appears.
     await asyncio.sleep(0.6)
-    assert len(await _lines(world, row)) == 2  # the selection, then the one stored take
+    assert len(await _lines(world, row)) == len(lines)
 
 
 async def test_a_retried_session_makes_only_the_calls_it_still_owes(world: World) -> None:
