@@ -198,6 +198,12 @@ def test_an_english_question_searches_its_own_terms() -> None:
     )
 
 
+def test_a_question_with_no_words_of_its_own_is_searched_for_in_the_routers() -> None:
+    plan = query.build("Can you explain more?", translated=ENGLISH_TERMS)
+
+    assert plan.members_for("en", question_language="en") == plan.translated
+
+
 def test_a_relaxed_rung_keeps_only_the_leading_members() -> None:
     plan = query.build("thylakoid membrane proton gradient atp synthase chloroplast")
     relaxed = next(rung for rung in plan.ladder() if rung.name == "relaxed")

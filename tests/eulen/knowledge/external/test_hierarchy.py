@@ -435,6 +435,16 @@ async def test_a_message_with_nothing_to_look_for_asks_nobody() -> None:
     assert outcome.not_checked_reason is NotCheckedReason.NO_PROVIDER_SELECTED
 
 
+async def test_an_index_is_not_asked_in_a_language_the_message_has_no_words_in() -> None:
+    openalex = StubProvider("openalex")
+    asked = request(query="شو يعني؟", language="ar", translated_terms=("osmosis",))
+
+    outcome = await academic(openalex, database=object()).search(asked)
+
+    assert openalex.asked_in == ["en"]
+    assert outcome.state is CapabilityState.EMPTY
+
+
 async def test_an_entirely_paced_out_fan_out_is_rate_limited() -> None:
     """§32.73's gate refusing every planned provider is "Eulen chose not to look".
 

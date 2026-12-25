@@ -46,7 +46,7 @@ from dataclasses import dataclass
 from itertools import pairwise
 from typing import Final
 
-from eulen.knowledge.text import ARABIC_SUBTAG
+from eulen.knowledge.text import is_arabic
 
 MAX_TERMS: Final = 8
 """Content terms a plan carries.
@@ -108,19 +108,21 @@ which word it is, and an index that does not fold them would treat a vowelised s
 different term from the plain one.
 """
 
-_NUMERIC: Final = re.compile(r"^[\d\u0660-\u0669\u06f0-\u06f9]+$")
-"""A token that is only digits, in either the ASCII or the Arabic-Indic range.
+_NUMERIC: Final = re.compile(r"^[\d.]+$")
+"""A token that is only a number, in ASCII or Arabic-Indic digits.
 
 Excluded from `terms` because `type 1` and `type 2` are distinguished by the digit but a
 standalone `1` retrieves nothing; kept *inside* phrases for exactly that reason.
 """
 
-_PUNCTUATION: Final = re.compile(r"[^\w\s']|(?<!\w)'|'(?!\w)", re.UNICODE)
-"""Everything that is not a word character, whitespace or an apostrophe inside a word.
+_PUNCTUATION: Final = re.compile(r"[^\w\s'.]|(?<!\w)'|'(?!\w)|(?<!\d)\.|\.(?!\d)", re.UNICODE)
+"""Everything that is not a word character, whitespace, an apostrophe inside a word or the point
+inside a number.
 
 **That apostrophe is part of the word**, as in `Parkinson's` and `Qur'an`. Read as punctuation it
-leaves a lone letter behind, and `s disease` is a phrase no abstract holds. No provider reads it
-as syntax, and each index treats it in a question as it did in the texts it holds.
+leaves a lone letter behind, and `s disease` is a phrase no abstract holds. **So is that point:**
+Europe PMC holds 44,531 works on `PM2.5`, and 1,091 on `PM2 5`. No provider reads either as
+syntax, and each index treats them in a question as it did in the texts it holds.
 
 Deliberately *not* written as an allow-list of Arabic ranges. An earlier version kept
 `U+0600-U+06FF` to preserve Arabic letters, and that range also contains the Arabic comma,
@@ -134,27 +136,32 @@ invites.
 """
 
 _STOPS: Final = re.compile(
-    r"(?!(?<=\b[A-Z])(?<!\n[A-Z])\. [a-z])[,;:.!?)\]،؛؟…](?=\s|$)"
+    r"(?!(?<=\b[A-Z])(?<!\n[A-E])\. [a-z])[,;:.!?)\]،؛؟…](?=\s|$)"
     r"|\s[(\[](?![^\Wa-z]\w{0,2}[)\]])|\s[–—-](?!\s?\d{1,3}\b)|\n"
 )
 """Where one clause ends and the next begins, which no phrase crosses. A mark inside a word or a
-number (`7.4`, `CRISPR-Cas9`, `Fe(III)`) is not one, nor is an initial's full stop (`E. coli`), nor
-what sets off a letter or a number that belongs to the word before it (`type (2)`, `COVID - 19`)."""
+number (`7.4`, `CRISPR-Cas9`, `Fe(III)`) is not one, nor is an initial's full stop (`E. coli`, but
+not the `A.` that begins a line of options), nor what sets off a letter or a number that belongs to
+the word before it (`type (2)`, `COVID - 19`)."""
 
-_WANTING: Final = "want|need|know|understand|would|really|just|also|do|don.?t|can.?t|cannot"
+_WANTING: Final = (
+    r"(?:(?:would|really|just|also)\s+)*"
+    r"(?:want|need|know|understand|like|do\s+not|don.?t|can.?t|cannot)"
+)
 
 _ASKING: Final = re.compile(
     rf"""
-    ^(?:hi|hey|hello)\b
+    ^(?:(?-i:[Hh]i)(?!-)|hey|hello)\b
     | \b(?:thanks|thank\s+you|مرحبا|شكرا|السلام\s+عليكم|لو\s+سمحت\w*)\b
-    | \b(?:(?:can|could|will|would|should|do|did)\s+(?:i|we|you) | (?:i|we)(?=\s+(?:{_WANTING})\b)
-        | help\s+(?:me|with) | need\s+help)
-      (?:\s+(?:{_WANTING}|me|to|with|not|like|please|help))*\b
+    | \b(?:(?:can|could|will|would|should|do|did)\s+(?:i|you)
+        | (?:i|we)(?:['’]d)?(?=\s+{_WANTING}\b) | help\s+(?:me|with) | need\s+help)
+      (?:\s+(?:{_WANTING}|me|you|to|help))*\b
     """,
     re.IGNORECASE | re.MULTILINE | re.VERBOSE,
 )
 """Someone speaking to whoever answers, in words that are a subject anywhere else: `could you help
-me understand`, but not `need for achievement`, `help-seeking` or `Attention Is All You Need`."""
+me understand`, but not `need for achievement`, `help-seeking`, `Attention Is All You Need` or
+`what does photosystem I do`."""
 
 _POSSESSIVE: Final = re.compile(r"'s\b", re.IGNORECASE)
 
@@ -246,9 +253,10 @@ Measured: the Arabic question that opens this module's docstring retrieves on `�
 harder to satisfy.
 """
 
-_NAME_BEGINS: Final[frozenset[str]] = _words("common general effect")
-"""Scaffolding that is part of a name where the subject begins with it, as in `common law` and
-`effect size`. After a word of the subject it asks: `asthma common triggers`."""
+_NAME_BEGINS: Final[frozenset[str]] = _words("common general effect explained")
+"""Scaffolding that is part of a name where the subject begins with it, as in `common law`,
+`effect size` and `explained variance`. After a word of the subject it asks: `asthma common
+triggers`."""
 
 _NAME_ENDS: Final[frozenset[str]] = _words("effect key list state عامة عامه معلومات")
 """Scaffolding that is part of a name where the subject ends with it, as in `the greenhouse
@@ -383,13 +391,6 @@ def phrases(text: str) -> tuple[str, ...]:
     return _distinct(_pairs(text), MAX_PHRASES)
 
 
-def _crosses_languages(language: str, question_language: str) -> bool:
-    """Whether asking in `language` is asking in a different language from the question's."""
-    asking_in_arabic = language.casefold().split("-")[0] == ARABIC_SUBTAG
-    asked_in_arabic = question_language.casefold().split("-")[0] == ARABIC_SUBTAG
-    return asking_in_arabic != asked_in_arabic
-
-
 @dataclass(frozen=True, slots=True)
 class Rung:
     """One step of the relaxation ladder, as a selection over the analysis.
@@ -417,7 +418,7 @@ class QueryPlan:
     terms: tuple[str, ...]
     phrases: tuple[str, ...]
     translated: tuple[str, ...]
-    """Terms in another language, where the caller supplied them (`_translated`).
+    """The router's English terms, where the caller supplied them (`_translated`).
 
     Kept apart from `terms` rather than merged, because a provider whose corpus is English-only
     should be asked in English terms while a provider with an Arabic corpus should be asked in
@@ -466,14 +467,18 @@ class QueryPlan:
     def members_for(self, language: str, *, question_language: str) -> tuple[str, ...]:
         """Every phrase and term to search for when asking a provider that works in `language`.
 
+        The student's own, and in English the router's for an Arabic question or for one with none
+        of its own (`can you explain more?`). Empty where there is nothing to ask in `language`.
+
         **A translated term set has no phrases but its names** (`_translated`). The phrases were
         derived from the adjacency of the student's own words, and a term list a model produced has
         no adjacency to derive from; pairing two translated terms into a phrase would invent a
         collocation nobody wrote.
         """
-        if _crosses_languages(language, question_language) and self.translated:
-            return self.translated
-        return self.phrases + self.terms
+        own = self.phrases + self.terms
+        if is_arabic(language) or not self.translated:
+            return own
+        return self.translated if is_arabic(question_language) or not own else own
 
 
 def _translated(terms: tuple[str, ...]) -> tuple[str, ...]:

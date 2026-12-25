@@ -54,9 +54,19 @@ def test_an_apostrophe_never_leaves_a_lone_letter_behind(
         "do you know what osmosis is?",
         "What do I need to know about osmosis?",
         "I would like to know what osmosis is",
+        "I'd like to know what osmosis is",
+        "We\u2019d like to understand osmosis",
+        "I also want you to explain osmosis",
+        "i just need osmosis explained",
+        "I do not understand osmosis",
+        "I cannot understand osmosis",
+        "Would you explain osmosis?",
+        "Will you explain osmosis?",
+        "can you help? whats osmosis",
         "i want to understand osmosis",
         "I really don\u2019t understand osmosis",
         "we cant understand osmosis",
+        "what if i cant do osmosis",
         "need help with osmosis",
         "help me with osmosis",
         "Help with osmosis please",
@@ -85,6 +95,13 @@ def test_nothing_is_searched_for_but_what_is_asked_about(message: str) -> None:
         ("How is an HI titer read?", ("HI titer", "titer read", "HI", "titer", "read")),
         ("What is HER-2?", ("HER 2", "HER")),
         ("What is type I collagen?", ("type I", "I collagen", "type", "collagen")),
+        ("Can I take ibuprofen?", ("take ibuprofen", "take", "ibuprofen")),
+        ("Should I take ibuprofen?", ("take ibuprofen", "take", "ibuprofen")),
+        ("Did I solve the integral?", ("solve", "integral")),
+        ("What does photosystem I do?", ("photosystem I", "photosystem")),
+        ("Does weed need water?", ("weed need", "need water", "weed", "need", "water")),
+        ("Hi-C", ("Hi C", "Hi")),
+        ("HI titer", ("HI titer", "HI", "titer")),
         ("I-131", ("I 131",)),
         ("محمد علي", ("محمد علي", "محمد", "علي")),
         ("فان دير فالس", ("فان دير", "دير فالس", "فان", "دير", "فالس")),
@@ -98,7 +115,9 @@ def test_a_subject_that_only_looks_like_asking_is_searched_for(
     assert plan.phrases + plan.terms == searched
 
 
-@pytest.mark.parametrize("name", ["common law", "general relativity", "effect size"])
+@pytest.mark.parametrize(
+    "name", ["common law", "general relativity", "effect size", "explained variance"]
+)
 def test_a_word_of_asking_that_begins_a_name_is_part_of_it(name: str) -> None:
     word, rest = name.split()
 
@@ -139,12 +158,14 @@ def test_a_word_of_asking_that_ends_a_name_is_part_of_it(
         *((f"mitosis{mark} meiosis", ()) for mark in ",;:.!?)]،؛؟…"),
         *((f"mitosis {mark}meiosis", ()) for mark in "([–—-"),
         ("mitosis\nmeiosis", ()),
-        ("Which is longest?\nA. prophase\nB. metaphase", ()),
+        ("Which is longest?\nA. prophase\nE. metaphase", ()),
         ("prophase (b) metaphase", ()),
-        ("Fe(III) in PM2.5", ("Fe III", "PM2 5")),
+        ("Fe(III) in PM2.5", ("Fe III",)),
+        ("Industry 4.0. Web 2.0", ("Industry 4.0", "Web 2.0")),
         ("CRISPR-Cas9", ("CRISPR Cas9",)),
         ("How does E. coli resist?", ("E coli", "coli resist")),
         ("E. coli", ("E coli",)),
+        ("bacteria\nS. aureus", ("S aureus",)),
         ("see part b. mitosis", ("see part", "part b")),
         ("type (2) diabetes", ("type 2",)),
         ("فيتامين (د) والكالسيوم", ("فيتامين د",)),
@@ -155,6 +176,11 @@ def test_no_phrase_crosses_from_one_clause_to_the_next(
     question: str, found: tuple[str, ...]
 ) -> None:
     assert phrases(question) == found
+
+
+def test_only_the_point_inside_a_number_is_part_of_it() -> None:
+    assert build("Is PM2.5 at 7.4 in fig.3?").terms == ("PM2.5", "fig")
+    assert fold("type 2.") == fold("type 2")
 
 
 def test_a_term_of_another_language_keeps_the_name_a_letter_or_number_belongs_to() -> None:
