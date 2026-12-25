@@ -13,6 +13,7 @@ from datetime import date
 import pytest
 
 from eulen.accounts import catalogue
+from eulen.accounts.catalogue import CatalogueUniversity
 from eulen.accounts.handbook import DateKind, Handbook, Topic
 from eulen.inference import campus
 from eulen.inference.tokens import count_text
@@ -20,6 +21,11 @@ from tools import campus_eval
 from tools.paths import REPOSITORY_ROOT
 
 TODAY = date(2026, 12, 22)
+
+
+@pytest.fixture(scope="module")
+def bundled() -> tuple[CatalogueUniversity, ...]:
+    return catalogue.load(catalogue.BUNDLED).universities
 
 
 def _fact(topic: str, says: str, quote: str, applies_to: str = "all") -> dict[str, str]:
@@ -228,6 +234,9 @@ def test_a_university_is_named_by_name_or_abbreviation(message: str, names: bool
         ("what BAU level test do I need", {"BAU"}),
         ("explain the absence rules at BAU", {"BAU"}),
         ("I broke a bone, can I postpone my final at HU?", {"HU"}),
+        ("HU clinic vaccine appointment", {"HU"}),
+        ("Dose BAU have dorms?", {"BAU"}),
+        ("What are the fees at JU for air traffic management?", {"JU"}),
         ("Does JUST need TOEFL for the master's?", {"JUST"}),
         ("Is JUST a public university?", {"JUST"}),
         ("My first choice would be JUST, what are the fees?", {"JUST"}),
@@ -244,24 +253,38 @@ def test_a_university_is_named_by_name_or_abbreviation(message: str, names: bool
         ("BAU emissions scenario, explain it for my economics exam", set()),
         ("summarize the battle of Mutah for my midterm", set()),
         ("Quiz me on the Philadelphia chromosome for the final exam", set()),
+        (
+            "Explain this for my final exam: "
+            + "Sunlight makes most of what a body needs. " * 20
+            + "Adults take 2000 IU of vitamin D daily. "
+            + "The passage goes on about the seasons. " * 20,
+            set(),
+        ),
     ],
 )
 def test_an_abbreviation_is_a_university_unless_the_message_uses_it_for_something_else(
-    message: str, named: set[str]
+    message: str, named: set[str], bundled: tuple[CatalogueUniversity, ...]
 ) -> None:
     """A unit, a machine, a battle and two English words share theirs with a bundled university."""
-    known = catalogue.load(catalogue.BUNDLED).universities
     assert {
         one.aliases[0]
-        for one in known
+        for one in bundled
         if campus.names_it(message, (one.name_en, one.name_ar, *one.aliases))
     } == named
 
 
-def test_no_bundled_university_can_be_told_past_the_bound() -> None:
+def test_a_short_follow_up_names_a_university_for_the_question_before_it() -> None:
+    follow_up = "and at BAU for climate science?"
+    assert campus.names_it(follow_up, ("BAU",), "What are the tuition fees?")
+    assert not campus.names_it(follow_up, ("BAU",), "explain carbon scenarios")
+
+
+def test_no_bundled_university_can_be_told_past_the_bound(
+    bundled: tuple[CatalogueUniversity, ...],
+) -> None:
     """Every topic at once, of every university: the block stays small (§8.3.2)."""
     ask = campus.Asked(frozenset(Topic), frozenset(DateKind), graduate=False, text="")
-    for one in catalogue.load(catalogue.BUNDLED).universities:
+    for one in bundled:
         assert one.handbook is not None
         told = campus.told(one.handbook, one.name_en or "", ask, TODAY)
         assert told is not None

@@ -56,7 +56,7 @@ from datetime import datetime
 from typing import Any, Final
 from urllib.parse import unquote
 
-from sqlalchemy import ColumnElement, or_, select
+from sqlalchemy import ColumnElement, Select, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -266,6 +266,28 @@ def adjustment(record: SourceRecord | None, *, now_year: int) -> float:
     return score
 
 
+def _naming(keys: Sequence[str]) -> Select[tuple[SourceRecord]]:
+    """The records these `scheme:value` keys name, the one that answers for a key first.
+
+    Two rows can carry one identifier, because one provider names a paper by its DOI and another
+    by its PMID alone. The answer is the retracted one (§32.40), or else the one that knows the
+    DOI. Each is read as it is now: one this session has read before may have been written to
+    while it waited for another.
+    """
+    dois = [key[4:] for key in keys if key.startswith("doi:")]
+    conditions: list[ColumnElement[bool]] = [SourceRecord.doi.in_(dois)] if dois else []
+    for key in keys:
+        scheme, _, value = key.partition(":")
+        if scheme != "doi":
+            conditions.append(SourceRecord.external_ids.contains({scheme: value}))
+    return (
+        select(SourceRecord)
+        .where(or_(*conditions))
+        .order_by(SourceRecord.retracted.desc(), SourceRecord.doi)
+        .execution_options(populate_existing=True)
+    )
+
+
 class CredibilityStore:
     """Reads and writes `source_records` (§10.7, §32.40).
 
@@ -277,43 +299,21 @@ class CredibilityStore:
     """
 
     async def load(self, session: AsyncSession, keys: Sequence[str]) -> dict[str, SourceRecord]:
-        """Every stored record for these `scheme:value` keys, in one query.
+        """Every stored record for these `scheme:value` keys (`_naming`), in one query.
 
         One query rather than one per candidate: a rung returns tens of results and a lookup
         per result would put tens of round trips inside a turn's descent budget. The DOI and
         external-identifier arms are `OR`ed rather than run separately for the same reason.
-
-        Two rows can carry one identifier, because one provider names a paper by its DOI and
-        another by its PMID alone. The answer is the retracted one (§32.40), or else the one that
-        knows the DOI.
         """
-        dois = [key[4:] for key in keys if key.startswith("doi:")]
-        others = [key for key in keys if not key.startswith("doi:")]
-        if not dois and not others:
+        if not keys:
             return {}
-
-        conditions: list[ColumnElement[bool]] = []
-        if dois:
-            conditions.append(SourceRecord.doi.in_(tuple(dois)))
-        for key in others:
-            scheme, _, value = key.partition(":")
-            if scheme and value:
-                conditions.append(SourceRecord.external_ids.contains({scheme: value}))
-        rows = (
-            await session.execute(
-                select(SourceRecord)
-                .where(or_(*conditions))
-                .order_by(SourceRecord.retracted, SourceRecord.doi.is_not(None))
-            )
-        ).scalars()
-
         found: dict[str, SourceRecord] = {}
-        for record in rows:
+        for record in (await session.execute(_naming(keys))).scalars():
             if record.doi:
-                found[f"doi:{record.doi}"] = record
+                found.setdefault(f"doi:{record.doi}", record)
             for scheme, value in (record.external_ids or {}).items():
                 if isinstance(value, str) and value:
-                    found[f"{scheme}:{value}"] = record
+                    found.setdefault(f"{scheme}:{value}", record)
         return found
 
     async def record(
@@ -321,16 +321,18 @@ class CredibilityStore:
     ) -> dict[str, SourceRecord]:
         """Write what the providers said about several works, and answer as `load` does for them.
 
-        In DOI order, as the sweeps write, so that two writers sharing papers wait for each other
-        in turn and never both at once. The DOI is the row's own, because a PMID finds the row
-        its paper's DOI was filed under.
+        In the sweeps' order, by DOI and then by row, so that two writers sharing papers wait for
+        each other in turn and never both at once. Both are the row's own, because a PMID finds
+        the row its paper's DOI was filed under.
         """
         keys = [key for signals in reported for key in signals.keys]
         filed = await self.load(session, keys)
 
         def place(signals: CredibilitySignals) -> str:
             row = filed.get(signals.key or "")
-            return f"doi:{row.doi}" if row is not None and row.doi else signals.key or ""
+            if row is None:
+                return signals.key or ""
+            return f"doi:{row.doi}" if row.doi else f"id:{row.id}"
 
         for signals in sorted(reported, key=place):
             await self.upsert(session, signals, now=now)
@@ -359,12 +361,14 @@ class CredibilityStore:
         DOI index until the first commits, loses exactly that insert, and merges into the row
         that won — so its provider's signals are kept rather than the caller's whole
         transaction being failed by a paper somebody else catalogued first. Under Postgres's
-        READ COMMITTED the re-read is a new snapshot, so the winner's row is visible to it.
+        READ COMMITTED the re-read is a new snapshot, so the winner's row is visible to it. A row
+        already there is read under its lock, so that both turns' signals are kept there too.
         """
         key = signals.key
         if key is None:
             return None
-        existing = (await self.load(session, (key,))).get(key)
+        held = _naming((key,)).limit(1).with_for_update()
+        existing = await session.scalar(held)
 
         if existing is None:
             record = SourceRecord(
@@ -381,7 +385,7 @@ class CredibilityStore:
                 async with session.begin_nested():
                     session.add(record)
             except IntegrityError:
-                existing = (await self.load(session, (key,))).get(key)
+                existing = await session.scalar(held)
                 if existing is None:
                     # Not the race: whatever was violated is not a row this key can find.
                     raise

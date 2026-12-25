@@ -384,7 +384,7 @@ def bibtex_name(written: str) -> Author:
     """
     name = written.replace("\N{ARABIC COMMA}", ",").strip()
     parts: dict[str, list[str]] = {}
-    whole = _BODY.search(name) or SUFFIX.search(name)
+    whole = _BODY.search(name) or SUFFIX.search(name.replace("~", " "))
     if not whole and ("," in name or any(letter.isupper() for letter in name)):
         # It raises for a name with too many commas, or one that ends in a backslash.
         with suppress(InvalidName, StopIteration):

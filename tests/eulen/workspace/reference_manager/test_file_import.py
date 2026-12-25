@@ -538,6 +538,7 @@ def test_the_venue_is_read_from_the_field_each_entry_type_keeps_it_in(
         ("King, Jr., Martin Luther", [Author(given="Martin Luther", family="King Jr.")]),
         ("King, Martin Luther, Jr.", [_whole("King, Martin Luther, Jr.")]),
         ("Martin Luther King Jr.", [_whole("Martin Luther King Jr.")]),
+        ("Martin Luther King~Jr.", [_whole("Martin Luther King Jr.")]),
         ("Garcia Lopez, JR.", [Author(given="JR.", family="Garcia Lopez")]),
         ("Randolph E. Bank", [Author(given="Randolph E.", family="Bank")]),
         (r"{\'E}douard M{\"u}ller", [Author(given="Édouard", family="Müller")]),

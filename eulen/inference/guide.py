@@ -206,7 +206,7 @@ _GUIDE: Final[tuple[_Line, ...]] = (
             rf"|\A(?=.*\b{_EMAILS}).*\bunsubscribe",
             r"(?:اطفي|ايقاف|اوقف|وقف|الغي) (?:ال)?(?:اشعارات|ايميلات"
             r"|رسا(?:ي|ئ)ل (?:ال)?بريد|تذكير\w*)"
-            rf"|\A(?=.*{_EMAILS_AR}).*\b(?:الغي|الغاء|اوقف|ايقاف) (?:ال)?اشتراك\w*",
+            rf"|\A(?=.*{_EMAILS_AR}).*(?:الغي|الغاء|اوقف|ايقاف) (?:ال)?اشتراك\w*",
         ),
         "Each kind of notification is turned on or off, in Eulen and by email, at "
         "{notifications}, and so is a daily study reminder at a time they choose. Emails the "

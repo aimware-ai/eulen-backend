@@ -52,7 +52,8 @@ def _ask(
     if not campus.may_ask(message, previous):
         return None
     named = any(
-        campus.names_it(message, (one.name_en, one.name_ar, *one.aliases)) for one in universities
+        campus.names_it(message, (one.name_en, one.name_ar, *one.aliases), previous)
+        for one in universities
     )
     return campus.asked(message, previous, named=named)
 

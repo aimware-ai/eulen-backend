@@ -142,14 +142,14 @@ def fuse(
         for candidate in ordered:
             key = candidate.canonical_id
             held = best.get(key)
-            best[key] = candidate if held is None else _merge(held, candidate)
+            best[key] = candidate if held is None else merge(held, candidate)
 
     fused = [replace(candidate, score=scores[key]) for key, candidate in best.items()]
     fused.sort(key=lambda candidate: (-candidate.score, candidate.canonical_id))
     return tuple(fused)
 
 
-def _merge(left: ExternalCandidate, right: ExternalCandidate) -> ExternalCandidate:
+def merge(left: ExternalCandidate, right: ExternalCandidate) -> ExternalCandidate:
     """The better of two records for the same work.
 
     Signals merge per field with `None` meaning "this provider did not say", so a provider that
@@ -229,4 +229,4 @@ def _earlier(left: int | None, right: int | None) -> int | None:
     return min(left, right)
 
 
-__all__ = ["RRF_K", "fuse"]
+__all__ = ["RRF_K", "fuse", "merge"]

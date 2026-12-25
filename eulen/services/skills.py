@@ -504,12 +504,14 @@ of them, then the article (ال) — so `بأسلوب` (in the style of) still c
 
 def _intent_pattern(phrase: str) -> re.Pattern[str]:
     """`phrase` as a whole-word pattern over `normalise`d text, each Arabic word allowed the
-    prefixes Arabic attaches to it. "IEEE" with three digits after it is a standard (IEEE 754)."""
+    prefixes Arabic attaches to it. "IEEE" with three digits after it is a standard (IEEE 754),
+    unless they count words."""
     words = (
         (_ARABIC_PROCLITICS if _is_arabic(word) else "") + re.escape(word)
         for word in normalise(phrase).split(" ")
     )
-    standard = r"|[\s-](?:std\.? )?\d{3}(?!\d)" if normalise(phrase) == "ieee" else ""
+    number = r"[\s-](?:std\.? )?\d{3}(?!\d|[\s-]?(?:word|كلم))"
+    standard = f"|{number}" if normalise(phrase) == "ieee" else ""
     return re.compile(rf"(?<!\w){r'\s+'.join(words)}(?!\w{standard})")
 
 

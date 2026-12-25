@@ -822,33 +822,44 @@ _THE_WORD: Final = re.compile(
 )
 """The two as words, in capitals for weight: "I JUST want to know", "in JUST one week"."""
 
-_ANOTHER_FIELD: Final = _words(
-    r"vitamins?|insulin|heparin|vaccines?|dos(?:e|es|ing|age)|mc?g|ct|bones?|tissues?|liver|kidney"
-    r"|hvac|coils?|air|airflow|ntu|absorption|emissions?|climate|carbon|mitigation|scenarios?"
-    r"|hedge|assets?|battle|marriage|chromosome",
-    r"فيتامين|انسولين|جرعه|حقنه|كبد|عظم|مناخ|انبعاثات|امتصاص",
-)
-"""Words of the fields where an abbreviation is something else: a unit (IU, HU, HTU), a machine
-(AHU), a forecast (BAU), money under management (AUM), a battle (Mutah)."""
+_ELSEWHERE: Final[Mapping[str, re.Pattern[str]]] = {
+    "iu": _words(
+        r"vitamins?|insulin|heparin|vaccines?|dos(?:es|ing|age)|mc?g|liver",
+        r"فيتامين|انسولين|جرعه|حقنه",
+    ),
+    "hu": _words(r"ct|bones?|tissues?|liver|kidney|hydroxyurea|dos(?:es|ing|age)", r"كبد|عظم"),
+    "htu": _words(r"ntu|absorption", r"امتصاص"),
+    "ahu": _words(r"hvac|coils?|air|airflow", r"تكييف"),
+    "bau": _words(r"emissions?|climate|carbon|mitigation|scenarios?", r"مناخ|انبعاثات"),
+    "aum": _words(r"hedge|assets?", r"صناديق"),
+    "mutah": _words(r"battle|marriage", r"معركه"),
+    "philadelphia": _words(r"chromosome", r"كروموسوم"),
+}
+"""The abbreviations a field of study uses for something else, each with that field's words: a unit
+(IU, HU, HTU), a machine (AHU), a forecast (BAU), money under management (AUM), a battle (Mutah).
+"dose" is not one of them, because many write "does" that way."""
 
 
-def names_it(message: str, known_by: Iterable[str]) -> bool:
+def names_it(message: str, known_by: Iterable[str], previous: str | None = None) -> bool:
     """Whether `message` names the university known by `known_by`.
 
     A full name in any spelling `normalise` folds; an abbreviation in capitals, or in small
-    letters where it is three or more and not a word of its own. Beside a word of another field
-    an abbreviation names one only where the message asks about a university without it.
+    letters where it is three or more and not a word of its own. Beside a word of the field that
+    uses it for something else (`_ELSEWHERE`), an abbreviation names one only where the message
+    asks about a university without it, or continues a question that does (`previous`).
     """
     text = f" {_folded(message)} "
     for name in known_by:
         if name.isascii() and " " not in name:
-            ordinary = name.casefold() in _ORDINARY
-            small = len(name) >= 3 and not ordinary
-            said = _THE_WORD.sub(" ", message) if ordinary else message
-            if (
-                re.search(rf"\b{re.escape(name.upper())}\b", said)
-                or (small and f" {name.casefold()} " in text)
-            ) and (_ANOTHER_FIELD.search(_asking(message)) is None or asked(message) is not None):
+            small = name.casefold()
+            said = _THE_WORD.sub(" ", message) if small in _ORDINARY else message
+            written = re.search(rf"\b{re.escape(name.upper())}\b", said) or (
+                len(name) >= 3 and small not in _ORDINARY and f" {small} " in text
+            )
+            field = _ELSEWHERE.get(small)
+            if written and (
+                field is None or field.search(text) is None or asked(message, previous) is not None
+            ):
                 return True
         elif re.search(rf" [وفبلك]?{re.escape(_folded(name))} ", text):
             return True

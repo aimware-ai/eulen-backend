@@ -460,7 +460,7 @@
   {"code":"27558","name_en":"Smart Grid Communications","name_ar":"اتصالات الشبكة الذكية","credit_hours":3.0,"prerequisites":["27451"]},
   {"code":"27570","name_en":"Fog Computing for IoT","name_ar":"الحوسبة الضبابية في انترنت الأشياء","credit_hours":3.0,"prerequisites":["27451"]},
   {"code":"27571","name_en":"Smart Cities","name_ar":"المدن الذكية","credit_hours":3.0,"prerequisites":["27451"]},
-  {"code":"27580","name_en":"Special Topics in IOT","name_ar":"موضوعات خاصة في إنترنت الأشياء","credit_hours":3.0},
+  {"code":"27580","name_en":"Special Topics in IoT","name_ar":"موضوعات خاصة في إنترنت الأشياء","credit_hours":3.0},
   {"code":"27582","name_en":"Special Topics in Communications Engineering","name_ar":"موضوعات خاصة في هندسة الاتصالات","credit_hours":3.0},
   {"code":"27583","name_en":"Blockchain in the Internet of Things","name_ar":"البلوكشين في إنترنت الأشياء","credit_hours":3.0,"prerequisites":["11325","27331"]},
   {"code":"27584","name_en":"Internet of Robotics","name_ar":"إنترنت الروبوتات","credit_hours":3.0,"prerequisites":["27351"]},

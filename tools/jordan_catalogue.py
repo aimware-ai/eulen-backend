@@ -22,6 +22,8 @@ sets. So is everything Eulen has no use for: admissions, fees, housing, secondar
 - *Campuses.* A university that lists a major once per campus offers it once, with the courses of
   every campus's plan.
 - *Courses.* A course is its code at its university. Its most used spelling is its name.
+- *Text.* What reading a PDF or listing a name did to it is undone: a page's foot in the middle of
+  a sentence, the next column in a name, a zero for a full stop, `Ii` for `II`.
 """
 
 from __future__ import annotations
@@ -48,12 +50,42 @@ OUTPUT: Final = catalogue.BUNDLED / COUNTRY.lower()
 MAX_PLAUSIBLE_CREDITS: Final = 30
 """A course worth more is a misread cell of its plan, and its hours are left out."""
 
-_ARABIC: Final = re.compile(r"[\u0600-\u06ff]")
+_ARABIC: Final = re.compile(r"[\u0621-\u064a]")
 _GARBLED: Final = re.compile(r"[\ufb50-\ufdff\ufe70-\ufeff\ufffd]")
 """Presentation forms: what a PDF's Arabic becomes when its text layer is read in glyph order."""
 
 _LOST_APOSTROPHE: Final = re.compile(r"(?<=[a-z])\?(?=(?:s|t|re|ve|ll)\b)")
 """A typographic apostrophe its page's encoding turned into a question mark (`Fubini?s`)."""
+
+_LOST_CAPITALS: Final = re.compile(
+    r"\b(?:Ii|Iii|Iv|Vi|Ac|Ai|Bms|Cad|Dc|Dvm|Eda|Ee|Ems|Ev|Gis|Ic|Iot|Md|Mems|Plc|Rf|Tefl|Tv|Uav"
+    r"|Vlsi)(?=s?\b)|\AIt\b"
+)
+"""A numeral or an abbreviation its listing wrote as a word (`Graduation Project Ii`)."""
+
+_NEXT_COLUMN: Final = re.compile(
+    r"\A(?:وجاهي|مدمج|عن بعد|المعتمدة|السابق الساعات|اسم المادة الساعات) "
+    r"| (?:وجاهي(?: .*)?|مدمج|---|أن يتقدم في بداية الفصل.*)\Z"
+)
+"""What stands beside a name in its study plan, read into it: how the course is taught, the heading
+of its hours, a note."""
+
+_ZERO_FOR_A_STOP: Final = re.compile(
+    r"(?<=[\u0621-\u064a)])(?<!\bمن)(?<!\bبين) ?[0\u0660](?=\s|\Z|[\u0621-\u064a])"
+)
+"""A full stop typed as a zero, which Arabic writes as a dot. After `from` and `between` it is a
+number."""
+
+_FOOT_OF_PAGE: Final = re.compile(
+    r"(?:\b\d{1,3} )?(?:QF-AQAC-[\d.]+ Study Plan-? ?[Bb]achelor\S*"
+    r"|The University of Jordan \u202b[^\u202c]*\u202c)(?: Type of learning .*)?"
+    r"|\b(?:Relationship to Program Student Outcomes|Date Printed:).*"
+)
+"""What a page prints under its text, read into a text that reaches or crosses it."""
+
+_NEXT_ENTRY: Final = re.compile(r" (?:Credit|Course|(?<=\. )\d{1,2})\Z")
+"""What follows a description in its study plan, read as its last word: the next one's heading, or
+the page's number."""
 
 _READING: Final = re.compile(
     r"\s*(?:\b[Ff]rom\s+(?:[A-Z\d]|ref|text|lab|manual|handout)"
@@ -75,9 +107,11 @@ def _text(value: object) -> str | None:
     """One published string, single-spaced, or `None` for a blank or a garbled one."""
     if not isinstance(value, str) or _GARBLED.search(value):
         return None
-    text = _LOST_APOSTROPHE.sub("'", unicodedata.normalize("NFC", value).replace("ـ", ""))
+    # The stroke that stretches an Arabic word, and what one font's becomes when it is read.
+    text = re.sub("[\u0640\u0467]", "", unicodedata.normalize("NFC", value))
+    text = _LOST_APOSTROPHE.sub("'", text)
     cleaned = " ".join(text.replace("[[Active learning]]", "").split())
-    return cleaned or None
+    return " ".join(_FOOT_OF_PAGE.sub("", cleaned).split()) or None
 
 
 def _names(entry: Mapping[str, Any], suffix: str = "name") -> tuple[str | None, str | None]:
@@ -85,11 +119,15 @@ def _names(entry: Mapping[str, Any], suffix: str = "name") -> tuple[str | None, 
     sometimes repeats one language's name in the other's field."""
     english, arabic = _text(entry.get(f"{suffix}_en")), _text(entry.get(f"{suffix}_ar"))
     if english is not None:
-        english = re.sub(r"\s*\(draft\)$", "", english, flags=re.IGNORECASE)
+        english = re.sub(r"\s*\(draft\)$", "", english.lstrip(": "), flags=re.IGNORECASE)
+        english = _LOST_CAPITALS.sub(lambda word: word.group().upper(), english)
+        english = english.replace("IOT", "IoT")
         if _ARABIC.search(english):
             english = None
-    if arabic is not None and not _ARABIC.search(arabic):
-        arabic = None
+    if arabic is not None:
+        arabic = _ZERO_FOR_A_STOP.sub(". ", _NEXT_COLUMN.sub("", arabic)).rstrip(" .")
+        if not _ARABIC.search(arabic):
+            arabic = None
     return english, arabic
 
 
@@ -189,8 +227,8 @@ def _outline(course: Mapping[str, Any]) -> dict[str, Any] | None:
     arabic = None if description.get("ar_is_site_summary") else _text(description.get("ar"))
     grading = materials["grading"] or {}
     outline: dict[str, Any] = {
-        "description_en": _bounded(_text(description.get("en_official"))),
-        "description_ar": _bounded(arabic),
+        "description_en": _description(_text(description.get("en_official"))),
+        "description_ar": _description(arabic),
         "topics": _lines(
             syllabus.get("topics")
             or materials["outline_topics_ar"]
@@ -221,9 +259,12 @@ def _outline(course: Mapping[str, Any]) -> dict[str, Any] | None:
     return {**outline, "source_url": source} if source is not None else outline
 
 
-def _bounded(text: str | None, limit: int = 2_000) -> str | None:
-    """`text`, cut at the last sentence that fits."""
-    if text is None or len(text) <= limit:
+def _description(text: str | None, limit: int = 2_000) -> str | None:
+    """What a course is about, cut at the last sentence that fits."""
+    if text is None:
+        return None
+    text = _NEXT_ENTRY.sub("", _ZERO_FOR_A_STOP.sub(". ", text)).replace("  ", " ").strip()
+    if len(text) <= limit:
         return text
     cut = text[:limit]
     return cut[: max(cut.rfind(". "), cut.rfind("، "), limit // 2) + 1].strip()

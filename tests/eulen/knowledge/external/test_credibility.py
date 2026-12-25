@@ -363,13 +363,41 @@ async def test_two_turns_meeting_one_new_paper_keep_both_providers_signals(
     assert "doi:10.1/after" in after
 
 
-async def test_a_turn_writes_in_the_order_of_the_dois_its_papers_are_filed_under() -> None:
+async def test_a_turn_adds_to_what_another_wrote_while_it_waited(database: Database) -> None:
+    """The second turn had read the paper before the first wrote to it, so it erased the first's
+    identifier and grounded an answer in a paper the first had found retracted."""
+    store, doi = CredibilityStore(), "10.1/shared"
+    async with database.session() as setup:
+        await store.upsert(setup, CredibilitySignals(doi=doi), now=NOW)
+
+    async def second_turn() -> SourceRecord:
+        async with database.session() as session:
+            reported = CredibilitySignals(doi=doi, external_ids={"pmid": "31"})
+            return (await store.record(session, [reported], now=NOW))[f"doi:{doi}"]
+
+    async with database.session() as first:
+        reported = CredibilitySignals(doi=doi, external_ids={"openalex": "W1"}, retracted=True)
+        await store.upsert(first, reported, now=NOW)
+        waiting = asyncio.create_task(second_turn())
+        await until_waiting_on_a_lock(database)
+    found = await waiting
+
+    assert found.external_ids == {"openalex": "W1", "pmid": "31"}
+    assert excluded(found)
+
+
+async def test_a_turn_writes_in_the_order_of_the_rows_its_papers_are_filed_under() -> None:
     """A PMID finds the row of its paper's DOI, so the PMIDs' own order is not the rows'."""
     written: list[str | None] = []
 
     class Filed(CredibilityStore):
         async def load(self, session: AsyncSession, keys: Sequence[str]) -> dict[str, SourceRecord]:
-            return {"pmid:1": record(doi="10.9/z"), "pmid:2": record(doi="10.1/a")}
+            return {
+                "pmid:1": record(doi="10.9/z"),
+                "pmid:2": record(doi="10.1/a"),
+                "pmid:3": record(doi=None, id=uuid.UUID(int=2)),
+                "pmid:4": record(doi=None, id=uuid.UUID(int=1)),
+            }
 
         async def upsert(
             self, session: AsyncSession, signals: CredibilitySignals, *, now: datetime
@@ -380,10 +408,12 @@ async def test_a_turn_writes_in_the_order_of_the_dois_its_papers_are_filed_under
         CredibilitySignals(external_ids={"pmid": "1"}),
         CredibilitySignals(doi="10.5/new"),
         CredibilitySignals(external_ids={"pmid": "2"}),
+        CredibilitySignals(external_ids={"pmid": "3"}),
+        CredibilitySignals(external_ids={"pmid": "4"}),
     ]
     await Filed().record(AsyncMock(spec=AsyncSession), reported, now=NOW)
 
-    assert written == ["pmid:2", "doi:10.5/new", "pmid:1"]
+    assert written == ["pmid:2", "doi:10.5/new", "pmid:1", "pmid:4", "pmid:3"]
 
 
 async def test_the_retraction_sweep_writes_in_doi_order() -> None:

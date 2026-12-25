@@ -85,9 +85,9 @@ PRODUCT_NAME: Final = "Eulen"
 """Latin in both languages, and isolated wherever it appears so it keeps its own direction
 inside Arabic text (`AuthEmail.md` §2)."""
 
-LEFT_TO_RIGHT_ISOLATE: Final = "⁦"
-FIRST_STRONG_ISOLATE: Final = "⁨"
-POP_DIRECTIONAL_ISOLATE: Final = "⁩"
+LEFT_TO_RIGHT_ISOLATE: Final = "\u2066"
+FIRST_STRONG_ISOLATE: Final = "\u2068"
+POP_DIRECTIONAL_ISOLATE: Final = "\u2069"
 """Unicode's isolates, the plain-text counterpart of `<bdi>` (`AuthEmail.md` §2): left to right
 for a value that is always Latin, first-strong for one whose direction is its own."""
 

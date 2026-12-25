@@ -578,6 +578,33 @@ def test_a_paper_is_known_by_its_doi_where_a_record_holds_one() -> None:
     assert all(is_preprint(found.work) for found in once)
 
 
+def test_two_copies_of_a_paper_are_one_with_what_each_knows() -> None:
+    """The copy found by its DOI is the one its registrant called a preprint (§22.4)."""
+    doi = "10.5281/zenodo.1"
+    first = ExternalCandidate(
+        canonical_id="pmid:31",
+        title="A paper",
+        text=ABSTRACT,
+        language="en",
+        kind=DocumentKind.PAPER,
+        signals=CredibilitySignals(external_ids={"pmid": "31"}),
+        score=0.5,
+    )
+    second = replace(
+        first,
+        canonical_id=f"doi:{doi}",
+        signals=CredibilitySignals(doi=doi),
+        registrant_preprint=True,
+        score=0.25,
+    )
+    row = SourceRecord(doi=doi)
+
+    [once] = candidate_ranking._each_once([first, second], {"pmid:31": row, f"doi:{doi}": row})
+
+    assert once.registrant_preprint is True
+    assert once.score == 0.5
+
+
 def test_a_non_finite_score_counts_as_no_relevance() -> None:
     def scored(score: float) -> Passage:
         return Passage(

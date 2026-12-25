@@ -66,6 +66,7 @@ def test_a_question_about_using_eulen_is_told_the_place(message: str, place: str
         ("How do I unsubscribe from the mailing list?", False, True),
         ("كيف ألغي الاشتراك من هاي الإيميلات", False, True),
         ("الغي الاشتراك من رسائلكم", False, True),
+        ("هل في طريقة لإلغاء الاشتراك من النشرة البريدية؟", False, True),
         ("I keep getting emails. How do I unsubscribe?", True, True),
         ("How do I unsubscribe from Pro? I never got the confirmation emails.", True, True),
         ("How do I unsubscribe from the plan, my reminders stopped", True, True),

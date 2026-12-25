@@ -76,6 +76,7 @@ from typing import Final
 
 from eulen.data.engine import Database
 from eulen.knowledge.external.credibility import CredibilityStore, adjustment, excluded
+from eulen.knowledge.external.fusion import merge
 from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.external.materialise import ExternalCandidate, materialise_all
 from eulen.knowledge.external.models import SourceRecord, document_identity
@@ -296,7 +297,8 @@ def _each_once(
 
     The paper index knows some papers by their PMID alone. Filed under that, one that another
     provider names by its DOI would be two sources in one answer, and a preprint, which its DOI
-    tells, would not be called one. A passage read from inside a paper keeps its own identity.
+    or its registrant tells, would not be called one. A passage read from inside a paper keeps
+    its own identity.
     """
     found: dict[str, ExternalCandidate] = {}
     for candidate in candidates:
@@ -305,7 +307,10 @@ def _each_once(
             named = replace(candidate, signals=replace(candidate.signals, doi=record.doi))
             whole = candidate.canonical_id == candidate.work
             candidate = replace(named, canonical_id=named.work) if whole else named
-        found.setdefault(candidate.canonical_id, candidate)
+        held = found.get(candidate.canonical_id)
+        if held is not None:
+            candidate = replace(merge(held, candidate), score=held.score)
+        found[candidate.canonical_id] = candidate
     return list(found.values())
 
 

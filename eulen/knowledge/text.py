@@ -67,7 +67,9 @@ from sqlalchemy.dialects.postgresql import TSQUERY as TSVECTOR_QUERY
 ARABIC_SUBTAG: Final = "ar"
 """The BCP-47 primary subtag the Arabic configuration is selected by."""
 
-_ARABIC_SCRIPT: Final = re.compile(r"[؀-ۿݐ-ݿࢠ-ࣿﭐ-﷿ﹰ-﻿]")
+_ARABIC_SCRIPT: Final = re.compile(
+    r"[\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff\ufb50-\ufdff\ufe70-\ufeff]"
+)
 """Arabic script, including the presentation-form blocks.
 
 Used only where a language subtag is absent — a document ingested before anything declared
@@ -79,7 +81,7 @@ upstream language flags are demonstrably noisy.
 
 _WHITESPACE: Final = re.compile(r"\s+")
 
-_INVISIBLE: Final = re.compile("[­؜​‎‏‪-‮⁦-⁩﻿]")
+_INVISIBLE: Final = re.compile(r"[\u00ad\u061c\u200b\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
 """Characters that render as nothing: the soft hyphen, the bidirectional marks and controls
 (ALM, LRM, RLM, the embeddings and overrides, the isolates), the zero-width space and the byte
 order mark. A source can carry them between words a reader sees as adjacent. A gold abstract
