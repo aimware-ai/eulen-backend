@@ -661,44 +661,84 @@ async def test_a_consumers_own_cancellation_is_not_reported_as_a_provider_timeou
         await task
 
 
-class _TruncatedBody(httpx2.AsyncByteStream):
-    """A response body that ends the way a dropped connection does."""
+class _BrokenBody(httpx2.AsyncByteStream):
+    """A response body whose connection fails: while its next event is read, or on closing."""
+
+    def __init__(
+        self, chunks: Sequence[dict[str, Any]], *, reading: Exception | None, closing: bool
+    ) -> None:
+        self._payload = _unterminated(chunks)
+        self._reading = reading
+        self._closing = closing
 
     async def __aiter__(self) -> AsyncIterator[bytes]:
-        yield (
-            b'data: {"id":"gen-truncated","model":"'
-            + MODEL.encode()
-            + b'","choices":[{"index":0,"delta":{"content":"par"}}]}\n\n'
-        )
-        raise httpx2.RemoteProtocolError(
-            "peer closed connection without sending complete message body (incomplete chunked read)"
-        )
+        yield self._payload
+        if self._reading is not None:
+            raise self._reading
 
     async def aclose(self) -> None:
-        return None
+        if self._closing:
+            raise ConnectionResetError("reset while closing")
 
 
-def _truncated(request: httpx2.Request) -> httpx2.Response:
-    return httpx2.Response(
-        200, headers={"content-type": "text/event-stream"}, stream=_TruncatedBody()
+_BREAKS = pytest.mark.parametrize(
+    ("reading", "closing"),
+    [
+        (httpx2.RemoteProtocolError("peer closed connection (incomplete chunked read)"), False),
+        (httpx2.ReadError("reset"), True),
+        (None, True),
+    ],
+    ids=["reading", "reading and closing", "closing"],
+)
+"""The SDK wraps the first two in its own error, and lets the last through as it came."""
+
+
+def _broken_client(
+    chunks: Sequence[dict[str, Any]], reading: Exception | None, closing: bool
+) -> InferenceClient:
+    body = _BrokenBody(chunks, reading=reading, closing=closing)
+    return build_client(
+        lambda _: httpx2.Response(200, headers={"content-type": "text/event-stream"}, stream=body)
     )
 
 
-async def test_a_stream_the_provider_cuts_short_is_a_provider_failure() -> None:
-    """A body that ends early is a failure the SDK's wrappers do not cover (§20.5).
+@_BREAKS
+async def test_a_stream_the_provider_cuts_short_is_a_provider_failure(
+    reading: Exception | None, closing: bool
+) -> None:
+    """Untranslated it reached the turn's caller raw — the measured corpus lost a unit to
+    exactly this — and a raw transport error is not something §20.5's breaker or a retry can
+    act on."""
+    client = _broken_client([chunk_payload(delta={"content": "par"})], reading, closing)
 
-    It wraps a failure to *make* the request; a connection that dies while the body is
-    being read raises from the byte stream instead. Untranslated it reached the turn's
-    caller raw — the measured corpus lost a unit to exactly this — and a raw transport
-    error is not something §20.5's breaker or a retry can act on.
-    """
-    client = build_client(_truncated)
-
-    with pytest.raises(ProviderError) as raised:
+    with pytest.raises(ProviderConnectionLostError):
         async for _ in client.stream(chat()):
             pass
 
-    assert not isinstance(raised.value, ProviderRejectedRequestError)
+
+@_BREAKS
+async def test_a_finished_answer_survives_a_connection_that_breaks_after_it(
+    reading: Exception | None, closing: bool
+) -> None:
+    """Its usage is reported, so nothing is missing: the student keeps the answer they were
+    shown, charged at its exact counts."""
+    client = _broken_client(
+        [
+            chunk_payload(delta={"content": "answer"}, finish_reason="stop"),
+            chunk_payload(usage=usage_payload(prompt_tokens=900, completion_tokens=100)),
+        ],
+        reading,
+        closing,
+    )
+
+    events = [event async for event in client.stream(chat())]
+
+    finished = events[-1]
+    assert isinstance(finished, Finished)
+    assert finished.message.content == "answer"
+    assert finished.finish_reason == "stop"
+    [reported] = [event for event in events if isinstance(event, UsageReported)]
+    assert (reported.usage.input_tokens, reported.usage.output_tokens) == (900, 100)
 
 
 async def test_a_completion_without_usage_is_a_contract_violation() -> None:
@@ -1071,7 +1111,7 @@ def test_a_rate_limit_is_transient_rather_than_a_rejected_request() -> None:
 
 
 def test_a_connection_that_dies_mid_response_is_transient_rather_than_raw() -> None:
-    """`httpx2` errors reach `translate` because the SDK does not wrap every one of them.
+    """A transport error reaches `translate` as it came when it is closing the stream that fails.
 
     A `RemoteProtocolError` is a transient provider failure like a refused connection, so
     it must not be mistaken for a rejected request — one is retried or queued, the other
@@ -1163,7 +1203,7 @@ def _connection_failure(cause: Exception) -> openai.APIConnectionError:
         (_connection_failure(httpx2.ConnectError("refused")), "reached", False),
         (_connection_failure(httpx2.ConnectTimeout("no route")), "reached", False),
         (_connection_failure(httpx2.ReadTimeout("silent")), "did not answer", False),
-        (_connection_failure(httpx2.ReadError("reset")), "ended", False),
+        (_connection_failure(httpx2.ReadError("reset")), "connection failed", False),
         (_status(403), "INFERENCE_API_KEY", True),
         (_status(404), "status 404", True),
         (_status(502), "status 502", False),
