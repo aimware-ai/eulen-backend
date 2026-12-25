@@ -1,7 +1,7 @@
 {"universities":[{
  "name_en":"Ajloun National University",
  "name_ar":"جامعة عجلون الوطنية الخاصة",
- "aliases":["ANU"],
+ "aliases":["ANU","Ajloun University","جامعة عجلون"],
  "country":"JO",
  "grading":{"scale":"percentage","out_of":100,"pass_mark":50,"minimum_average":60,"source_url":"https://www.anu.edu.jo/wp-content/uploads/2025/03/Instructions-for-granting-a-bachelors-degree.pdf"},
  "logo":"anu",

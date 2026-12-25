@@ -1,7 +1,7 @@
 {"universities":[{
  "name_en":"German Jordanian University",
  "name_ar":"الجامعة الألمانية الأردنية",
- "aliases":["GJU"],
+ "aliases":["GJU","German Jordan University","الجامعة الألمانية","الجامعة الأردنية الألمانية"],
  "country":"JO",
  "grading":{"scale":"percentage","out_of":100,"pass_mark":50,"minimum_average":60,"source_url":"https://www.gju.edu.jo/sites/default/files/Legal%20Consultant%20Department/publications/lnhyy_ktb_lnzm_wltlymt_22-4-2026.pdf"},
  "logo":"gju",

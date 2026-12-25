@@ -1,7 +1,7 @@
 {"universities":[{
  "name_en":"Applied Science Private University",
  "name_ar":"جامعة العلوم التطبيقية الخاصة",
- "aliases":["ASU"],
+ "aliases":["ASU","Applied Science University","Applied Sciences University","جامعة العلوم التطبيقية"],
  "country":"JO",
  "grading":{"scale":"percentage","out_of":100,"pass_mark":50,"minimum_average":60,"source_url":"https://asuedujo-my.sharepoint.com/:b:/g/personal/asu_website_asu_edu_jo/IQChgqZEKqA7S7EKbHdb1SLyAfRPIk0_OCaVwF8L1E7d3-Y?e=25q6uN"},
  "logo":"asu",

@@ -1,7 +1,7 @@
 {"universities":[{
  "name_en":"Al-Hussein Bin Talal University",
  "name_ar":"جامعة الحسين بن طلال",
- "aliases":["AHU"],
+ "aliases":["AHU","Hussein Bin Talal University"],
  "country":"JO",
  "grading":{"scale":"percentage","out_of":100,"pass_mark":50,"minimum_average":60,"source_url":"https://www.ahu.edu.jo/Site_Pages/Site_Template/JM_Sys_Site/Pages/Files/Posters/file/الدرجات%20العلمية%20والشهادات.doc"},
  "logo":"ahu",

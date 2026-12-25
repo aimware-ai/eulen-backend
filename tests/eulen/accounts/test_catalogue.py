@@ -498,6 +498,7 @@ async def _member(session: AsyncSession, role: Role | None, *, major: str | None
         (Role.STUDENT, "Physics", "what do I need for PHY 101?", ("General Physics I",)),
         (Role.STUDENT, "Physics", "what do I need for phy101?", ("General Physics I",)),
         (Role.STUDENT, "Physics", "وين وصلنا في فيزياء عامة ١", ("General Physics I",)),
+        (Role.STUDENT, "Physics", "عندي امتحان بفيزياء عامة ١ بكرا", ("General Physics I",)),
         # A course of another programme of the same university is not one of theirs.
         (Role.STUDENT, "Physics", "tell me about LAW 101", ()),
         (Role.STUDENT, "Physics", "what is energy?", ()),

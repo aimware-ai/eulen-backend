@@ -1,7 +1,7 @@
 {"universities":[{
  "name_en":"American University of Madaba",
  "name_ar":"الجامعة الأمريكية في مادبا",
- "aliases":["AUM"],
+ "aliases":["AUM","American University in Madaba","الجامعة الأميركية في مادبا","الجامعة الأمريكية بمادبا"],
  "country":"JO",
  "grading":{"scale":"percentage","out_of":100,"pass_mark":50,"minimum_average":60,"source_url":"https://aum.edu.jo/awarding-the-bachelors-degree?subject_id=259"},
  "logo":"aum",

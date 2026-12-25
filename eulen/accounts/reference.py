@@ -32,6 +32,7 @@ import logging
 import re
 import unicodedata
 import uuid
+from collections.abc import Iterable
 from typing import Final, TypeVar
 
 from sqlalchemy import or_, select, text
@@ -98,6 +99,47 @@ def normalise(value: str) -> str:
     text = text.translate(_ARABIC_FOLDING)
     text = _NON_ALPHANUMERIC.sub(" ", text)
     return _WHITESPACE.sub(" ", text).strip().casefold()
+
+
+JOINED: Final = r"(?:[وف]?(?:لل|[بكلع]?ه?ال|[بكل])?)"
+"""What Arabic writes onto the front of a word, as a pattern over `normalise`d text: "and", then
+"at", "like" or "to", then "the" (وللامتحان is "and for the exam"). Everyday Jordanian joins "on
+the" and "this" as well (عالجامعة, هالفصل)."""
+
+
+def names_in(text: str, names: Iterable[str]) -> set[str]:
+    """Those of `names` that `text` holds as whole words, all of them `normalise`d.
+
+    **Each word is read once, and the longest name first.** "Jordan University" is not named by
+    "Jordan University of Science and Technology".
+
+    **A name counts behind the letters joined to it** (`JOINED`): "بجامعة اليرموك" is "at Yarmouk
+    University". A single Arabic word with a letter in front is as likely another word, so it counts
+    there only where its own article does: "بالطب" is medicine, but "بتاريخ" dates an exam rather
+    than naming history, and "كفن" is a shroud.
+    """
+    # Few of the names are in the text at all, and only those need their pattern built.
+    held = sorted(
+        (name for name in names if name.removeprefix("ال") in text), key=len, reverse=True
+    )
+    if not held:
+        return set()
+    each = "|".join(f"({_written(name)})" for name in held)
+    return {
+        name
+        for found in re.finditer(rf"(?<!\S)(?:{each})(?!\S)", text)
+        for name, part in zip(held, found.groups(), strict=True)
+        if part is not None
+    }
+
+
+def _written(name: str) -> str:
+    bare = name.removeprefix("ال")
+    if " " in name or name.isascii():
+        return JOINED + bare
+    if name == bare:
+        return name
+    return rf"[وف]?(?:[بكع]?ه?ال|لل|ل(?=ل)){bare}"
 
 
 class ReferenceNameTooLongError(ValueError):

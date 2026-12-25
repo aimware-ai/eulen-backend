@@ -1,7 +1,7 @@
 {"universities":[{
  "name_en":"Princess Sumaya University for Technology",
  "name_ar":"جامعة الأميرة سمية للتكنولوجيا",
- "aliases":["PSUT"],
+ "aliases":["PSUT","Princess Sumaya University","Sumaya University","جامعة الأميرة سمية","جامعة سمية"],
  "country":"JO",
  "grading":{"scale":"percentage","out_of":100,"pass_mark":50,"minimum_average":60,"source_url":"https://psut.edu.jo/uploads/2025/05/3-2023.pdf"},
  "logo":"psut",

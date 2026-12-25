@@ -1,7 +1,7 @@
 {"universities":[{
  "name_en":"Al-Zaytoonah University of Jordan",
  "name_ar":"جامعة الزيتونة الأردنية",
- "aliases":["ZUJ"],
+ "aliases":["ZUJ","Zaytoonah University","Alzaytoonah University","Zaytouna University","Zaytoona University","Zaitoonah University","Zaitouna University","Zaytoonah Private University","جامعة الزيتونة"],
  "country":"JO",
  "grading":{"scale":"percentage","out_of":100,"pass_mark":50,"minimum_average":60,"source_url":"https://www.zuj.edu.jo/Instructions.pdf"},
  "logo":"zuj",

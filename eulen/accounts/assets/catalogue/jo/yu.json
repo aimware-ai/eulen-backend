@@ -1,7 +1,7 @@
 {"universities":[{
  "name_en":"Yarmouk University",
  "name_ar":"جامعة اليرموك",
- "aliases":["YU"],
+ "aliases":["YU","Yarmuk University"],
  "country":"JO",
  "grading":{"scale":"percentage","out_of":100,"pass_mark":50,"minimum_average":60,"source_url":"https://admreg.yu.edu.jo/images/regdocpdf/pdfdoc/Bachelor-Instructions.pdf"},
  "logo":"yu",

@@ -60,7 +60,7 @@ from eulen.accounts import exams
 from eulen.accounts.catalogue import CourseContext, Grading, Outline
 from eulen.accounts.countries import BY_CODE
 from eulen.accounts.models import Language, Role, User
-from eulen.accounts.reference import normalise
+from eulen.accounts.reference import JOINED, normalise
 from eulen.accounts.service import load_reference_names
 
 STANCES: Final[Mapping[Role, str]] = {
@@ -132,14 +132,14 @@ _WORK_AR: Final = (
 
 _WORDS: Final[Mapping[Purpose, re.Pattern[str]]] = {
     # Matched against `normalise`d text: case folded, Arabic letters folded (أ to ا, ى to ي, ة to
-    # ه), punctuation gone. An Arabic word may carry its article and one-letter prefixes.
+    # ه), punctuation gone.
     Purpose.EXAM: re.compile(
         r"\b(?:exams?|examinations?|midterms?|mid term|finals|final paper|quiz(?:zes)?"
         r"|past papers?|mock(?: paper| test)?|test paper|question bank)\b"
         r"|\b(?:test|drill|examine) (?:me|us)\b"
         r"|\bpracti[cs]e (?:\w+ )?(?:questions?|problems?|exercises?|tests?)\b"
         r"|\b(?:ask|give) (?:me|us) (?:\w+ ){0,3}(?:questions|problems|exercises)\b"
-        r"|\b(?:[وفبلك]{0,2}(?:ال)?)(?:امتحان\w*|اختبار\w*|كويز\w*|فاينل|ميد|ميدترم"
+        rf"|\b{JOINED}(?:امتحان\w*|اختبار\w*|كويز\w*|فاينل|ميد|ميدترم"
         r"|اسئله سنوات|بنك اسئله|نموذج اسئله)\b"
         r"|\b(?:اختبرني|اختبرنا|امتحني|امتحنا|دربني)\b"
         r"|\b(?:اسالني|اعطني|اعطيني|عطيني|هات|بدي) (?:\w+ ){0,2}(?:اسئله|مسائل|تمارين)\b"
@@ -155,7 +155,7 @@ _WORDS: Final[Mapping[Purpose, re.Pattern[str]]] = {
         r"(?:right|correctly|wrong)\b"
         r"|\b(?:where|what) (?:did|have) (?:i|we) (?:go|gone|do|done|get|got) (?:\w+ )?wrong\b"
         r"|\bmy mistakes?\b"
-        r"|\b(?:[وفبلك]{0,2}(?:ال)?)(?:علام(?:ه|ات|تي|تك)|درجات?|درجه|معدل\w*|تصحيح\w*|صحح\w*"
+        rf"|\b{JOINED}(?:علام(?:ه|ات|تي|تك)|درجات?|درجه|معدل\w*|تصحيح\w*|صحح\w*"
         r"|اصحح\w*|سلم التصحيح|روبرك)\b"
         rf"|\b(?:راجع|شوف|افحص|دقق|شيك|تاكد|تحقق)(?: لي)?(?: من| علي)? {_WORK_AR}\b"
         rf"|\b{_WORK_AR}(?: \w+)? (?:صح|صحيح|صحيحه|خطا|خاطئ|خاطئه|غلط)\b"
@@ -166,7 +166,7 @@ _WORDS: Final[Mapping[Purpose, re.Pattern[str]]] = {
 _PLANNING: Final = re.compile(
     r"\b(?:revis(?:e|ing|ion)|study(?:ing)? (?:plan|schedule|timetable)|what (?:should|do) i study"
     r"|plan my|schedule my|prioriti[sz]e|catch up|falling behind|days? left|time left)\b"
-    r"|\b(?:[وفبلك]{0,2}(?:ال)?)(?:مراجعه|اراجع|خطه (?:دراسه|دراسيه|مراجعه)|جدول (?:دراسه|دراسي)"
+    rf"|\b{JOINED}(?:مراجعه|اراجع|خطه (?:دراسه|دراسيه|مراجعه)|جدول (?:دراسه|دراسي)"
     r"|(?:شو|ماذا|ايش) ادرس|ارتب (?:وقتي|دراستي)|كم (?:يوم|باقي|بقي))\b"
 )
 """A message about how to spend the time there is, in `normalise`d text as `_WORDS` is: what to

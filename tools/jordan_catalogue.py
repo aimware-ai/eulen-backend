@@ -121,7 +121,7 @@ def _names(entry: Mapping[str, Any], suffix: str = "name") -> tuple[str | None, 
     if english is not None:
         english = re.sub(r"\s*\(draft\)$", "", english.lstrip(": "), flags=re.IGNORECASE)
         english = _LOST_CAPITALS.sub(lambda word: word.group().upper(), english)
-        english = english.replace("IOT", "IoT")
+        english = re.sub(r"\bIOT(?=s?\b)", "IoT", english)
         if _ARABIC.search(english):
             english = None
     if arabic is not None:
@@ -452,14 +452,13 @@ def build(datasets: Path, logos: Path | None = None) -> dict[str, dict[str, Any]
 
 
 def _read_by_hand(path: Path) -> dict[str, Any]:
-    """What a file already holds that no dataset does: its handbook, and the marking rules checked
-    against the regulations with it. A rebuild keeps both."""
+    """What a file already holds that no dataset does: its handbook, the marking rules checked
+    against the regulations with it, and the other names people write. A rebuild keeps them."""
     if not path.is_file():
         return {}
     held = _load(path)["universities"][0]
-    if "handbook" not in held:
-        return {}
-    return {field: held[field] for field in ("grading", "handbook") if field in held}
+    kept = ("aliases", "grading", "handbook") if "handbook" in held else ("aliases",)
+    return {field: held[field] for field in kept if field in held}
 
 
 def _written(entry: Mapping[str, Any]) -> str:

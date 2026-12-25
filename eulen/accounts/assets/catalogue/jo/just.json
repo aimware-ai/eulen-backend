@@ -1,7 +1,7 @@
 {"universities":[{
  "name_en":"Jordan University of Science and Technology",
  "name_ar":"جامعة العلوم والتكنولوجيا الأردنية",
- "aliases":["JUST"],
+ "aliases":["JUST","Jordan University of Science","Jordan University of Sciences","Jordan University for Science","Jordan University Science","جامعة العلوم والتكنولوجيا","التكنو","جامعة العلوم و التكنولوجيا","الجامعة الأردنية للعلوم"],
  "country":"JO",
  "grading":{"scale":"points","out_of":4.2,"minimum_average":2,"points":"أ+ = ٤.٢، أ = ٤، أ- = ٣.٧٥، ب+ = ٣.٥، ب = ٣.٢٥، ب- = ٣، ج+ = ٢.٧٥، ج = ٢.٥، ج- = ٢.٢٥، د+ = ٢، د = ١.٧٥، د- = ١.٥، ه = ٠.٥. والتقدير حسب المعدل: متميز من ٤، ممتاز من ٣.٥، جيد جدا من ٣، جيد من ٢.٥، مقبول من ٢، تحت المراقبة من ٠.","source_url":"https://www.just.edu.jo/aboutjust/RegulationsTemp/45%20نظام%20منح%20الدرجات%20العلمية%20والدرجات%20الفخرية%20والشهادات/2.pdf"},
  "logo":"just",

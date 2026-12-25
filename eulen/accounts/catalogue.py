@@ -68,7 +68,14 @@ from eulen.accounts.models import (
     University,
     User,
 )
-from eulen.accounts.reference import MAX_NAME_LENGTH, Entity, display_name, fold, normalise
+from eulen.accounts.reference import (
+    MAX_NAME_LENGTH,
+    Entity,
+    display_name,
+    fold,
+    names_in,
+    normalise,
+)
 from eulen.data.engine import Database
 from eulen.observability import configure_observability
 
@@ -759,13 +766,15 @@ async def mentioned(
         return ()
     codes = _codes_in(message)
     if user.role is Role.STUDENT and user.major_id is not None:
-        said = f" {_folded(message)} "
         planned = await courses_of_programme(session, user.university_id, user.major_id)
+        said = names_in(
+            _folded(message), [name for entry in planned for name in _spoken(entry.course)]
+        )
         found = [
             entry.course
             for entry in planned
             if (entry.course.code is not None and entry.course.code in codes)
-            or any(f" {name} " in said for name in _spoken(entry.course))
+            or not said.isdisjoint(_spoken(entry.course))
         ]
     elif user.role is Role.LECTURER and codes:
         rows = await session.execute(

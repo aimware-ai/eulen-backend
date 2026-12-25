@@ -13,7 +13,6 @@ from datetime import date
 import pytest
 
 from eulen.accounts import catalogue
-from eulen.accounts.catalogue import CatalogueUniversity
 from eulen.accounts.handbook import DateKind, Handbook, Topic
 from eulen.inference import campus
 from eulen.inference.tokens import count_text
@@ -24,8 +23,14 @@ TODAY = date(2026, 12, 22)
 
 
 @pytest.fixture(scope="module")
-def bundled() -> tuple[CatalogueUniversity, ...]:
+def bundled() -> tuple[catalogue.CatalogueUniversity, ...]:
     return catalogue.load(catalogue.BUNDLED).universities
+
+
+@pytest.fixture(scope="module")
+def known(bundled: tuple[catalogue.CatalogueUniversity, ...]) -> dict[str, tuple[str, ...]]:
+    """Every bundled university by its abbreviation, with all it is called."""
+    return {one.aliases[0]: (one.name_en, one.name_ar, *one.aliases) for one in bundled}
 
 
 def _fact(topic: str, says: str, quote: str, applies_to: str = "all") -> dict[str, str]:
@@ -122,6 +127,11 @@ def test_a_rule_reaches_the_model_with_its_page_and_never_its_quote(message: str
         "Explain withdrawal symptoms of opioids",
         "شو أعراض انسحاب المخدرات؟",
         "اشرح قانون نيوتن الثاني",
+        # Words that begin or end as an exam's do: comedies, social media, the final battle.
+        "متى كتب شكسبير مسرحيات تراجيدية وكوميدية؟",
+        "متى بدأت السوشال ميديا؟",
+        "متى كانت المعركة النهائية؟",
+        "هل في دراسات عن نتائج التعليم عن بعد؟",
         "hello",
     ],
 )
@@ -177,6 +187,24 @@ def test_a_date_is_told_against_today(today: date, expected: str) -> None:
     assert expected in told
 
 
+@pytest.mark.parametrize(
+    ("message", "kind"),
+    [
+        ("when are the finals?", DateKind.EXAMS),
+        ("متى الامتحان النهائي؟", DateKind.EXAMS),
+        ("ضل أسبوع عالنهائي كيف أرتب وقتي", DateKind.EXAMS),
+        ("when will the results be out?", DateKind.RESULTS),
+        ("متى بتطلع النتائج؟", DateKind.RESULTS),
+        ("when does this term end?", DateKind.TEACHING),
+        ("متى بخلص هالفصل؟", DateKind.TEACHING),
+    ],
+)
+def test_the_calendar_is_asked_about_in_either_language(message: str, kind: DateKind) -> None:
+    ask = campus.asked(message)
+    assert ask is not None
+    assert kind in ask.dates
+
+
 def test_a_masters_student_is_not_told_the_bachelors_rule() -> None:
     bachelor, masters = _told("what's the pass mark"), _told("what's the pass mark in the master's")
     assert bachelor is not None and masters is not None
@@ -198,6 +226,10 @@ def test_a_short_follow_up_continues_the_question_before_it() -> None:
     ask = campus.asked("and for the second semester?", before)
     assert ask is not None
     assert DateKind.WITHDRAWAL in ask.dates
+    # "And for registration" asks for itself.
+    ask = campus.asked("وللتسجيل متى آخر موعد؟", before)
+    assert ask is not None
+    assert ask.topics == {Topic.REGISTRATION}
 
 
 @pytest.mark.parametrize(
@@ -213,10 +245,13 @@ def test_a_short_follow_up_continues_the_question_before_it() -> None:
     ],
 )
 def test_a_university_is_named_by_name_or_abbreviation(message: str, names: bool) -> None:
-    known = ("Jordan University of Science and Technology", "جامعة العلوم والتكنولوجيا الأردنية")
-    assert campus.names_it(message, (*known, "JUST")) is names
+    full = ("Jordan University of Science and Technology", "جامعة العلوم والتكنولوجيا الأردنية")
+    assert campus.named_in(message, None, {1: (*full, "JUST")}) == [1] * names
     # As the catalogue stores an abbreviation.
-    assert campus.names_it(message, (*known, "just")) is names
+    assert campus.named_in(message, None, {1: (*full, "just")}) == [1] * names
+
+
+_REPORT = "The patient was seen twice a day and slept well. " * 15
 
 
 @pytest.mark.parametrize(
@@ -237,10 +272,16 @@ def test_a_university_is_named_by_name_or_abbreviation(message: str, names: bool
         ("HU clinic vaccine appointment", {"HU"}),
         ("Dose BAU have dorms?", {"BAU"}),
         ("What are the fees at JU for air traffic management?", {"JU"}),
+        ("BAU fees for climate change?", {"BAU"}),
+        ("رسوم HU لتخصص الأشعة، صور CT", {"HU"}),
+        (f"When is the final exam at HU? {_REPORT} A lesion in the liver. {_REPORT}", {"HU"}),
         ("Does JUST need TOEFL for the master's?", {"JUST"}),
         ("Is JUST a public university?", {"JUST"}),
         ("My first choice would be JUST, what are the fees?", {"JUST"}),
         ("JUST to BAU transfer, how many credits count?", {"JUST", "BAU"}),
+        ("At JUST the pass mark is 50 or 60?", {"JUST"}),
+        ("شو رسوم الJU للهندسة؟", {"JU"}),
+        ("When are the ju jitsu classes at the gym?", set()),
         ("JUST tell me the pass mark", set()),
         ("I'm JUST worried about my absences", set()),
         ("I failed by JUST one mark, can I appeal my grade?", set()),
@@ -248,6 +289,13 @@ def test_a_university_is_named_by_name_or_abbreviation(message: str, names: bool
         ("How many IU of vitamin D should an infant get daily? It is on my final exam", set()),
         ("كم IU فيتامين د بحتاج الطفل؟ عندي امتحان نهائي", set()),
         ("Explain insulin dosing in IU in the absence of a pump", set()),
+        ("The clinic gave my son 400 IU of vitamin D, how often does he take it?", set()),
+        ("How do I calculate the pressure drop across the AHU coil?", set()),
+        ("How many air changes does this AHU give a clinic of 200 m3?", set()),
+        ("What does a Philadelphia chromosome test look for, and when is it repeated?", set()),
+        ("When did the battle of Mutah happen and how long did it last?", set()),
+        ("What fees do hedge funds charge on AUM?", set()),
+        ("What is the average HU of a kidney stone?", set()),
         ("What HU range is bone on CT? It comes in the midterm", set()),
         ("AHU exam tomorrow, explain chilled water coils", set()),
         ("BAU emissions scenario, explain it for my economics exam", set()),
@@ -263,24 +311,73 @@ def test_a_university_is_named_by_name_or_abbreviation(message: str, names: bool
     ],
 )
 def test_an_abbreviation_is_a_university_unless_the_message_uses_it_for_something_else(
-    message: str, named: set[str], bundled: tuple[CatalogueUniversity, ...]
+    message: str, named: set[str], known: dict[str, tuple[str, ...]]
 ) -> None:
     """A unit, a machine, a battle and two English words share theirs with a bundled university."""
-    assert {
-        one.aliases[0]
-        for one in bundled
-        if campus.names_it(message, (one.name_en, one.name_ar, *one.aliases))
-    } == named
+    assert set(campus.named_in(message, None, known)) == named
 
 
-def test_a_short_follow_up_names_a_university_for_the_question_before_it() -> None:
-    follow_up = "and at BAU for climate science?"
-    assert campus.names_it(follow_up, ("BAU",), "What are the tuition fees?")
-    assert not campus.names_it(follow_up, ("BAU",), "explain carbon scenarios")
+def test_a_university_is_named_by_every_name_the_catalogue_gives_it(
+    known: dict[str, tuple[str, ...]],
+) -> None:
+    for one, names in known.items():
+        for name in names:
+            assert campus.named_in(f"What are the fees at {name}?", None, known) == [one]
+
+
+@pytest.mark.parametrize(
+    ("message", "named"),
+    [
+        ("بدي أحول من الجامعة الهاشمية للجامعة الأردنية", ["HU", "JU"]),
+        ("رسوم جامعة الهاشمية", ["HU"]),
+        ("بدي أحول عالجامعة الأردنية", ["JU"]),
+        ("شو علامة النجاح بالتكنو؟", ["JUST"]),
+        # A telephone, and the old university of Tunis.
+        ("مودل ما بفتح معي على تكنو سبارك", []),
+        ("من هو ابن عاشور شيخ جامعة الزيتونة؟", []),
+        ("شروط القبول بجامعة الزرقاء وبجامعة جرش", ["JPU", "ZU"]),
+        ("University of Jordan or Al-Zaytoonah University of Jordan?", ["JU", "ZUJ"]),
+        ("fees at Jordan University of Science & Technology", ["JUST"]),
+        ("Yarmouk University of Jordan fees", ["YU"]),
+        ("In Jordan, university students pay by the hour", []),
+        ("Is the University of Jordanstown public?", []),
+        # Among what was pasted, not in what is asked.
+        (f"Summarise this: {_REPORT} The University of Jordan approved it. {_REPORT}", []),
+    ],
+)
+def test_a_full_name_is_read_whole_and_as_arabic_joins_it(
+    message: str, named: list[str], known: dict[str, tuple[str, ...]]
+) -> None:
+    assert campus.named_in(message, None, known) == named
+
+
+@pytest.mark.parametrize(
+    ("previous", "message", "named"),
+    [
+        ("What are the tuition fees?", "and at BAU for climate science?", ["BAU"]),
+        ("Is JU any good?", "and at BAU for climate science?", ["BAU"]),
+        ("explain carbon scenarios", "and at BAU for climate science?", []),
+        # The university the follow-up names, not the one before it.
+        ("What are the fees at JU for radiology?", "and the fees at HU for CT and MRI?", ["HU"]),
+        ("رسوم JU", "طيب رسوم HU لتخصص العظم؟", ["HU"]),
+        ("What are the fees at JU?", "and for a master's?", ["JU"]),
+        ("What are the fees at JU?", "and at my university?", []),
+        ("HU fees for the CT and MRI programme", "How many absences are allowed there?", ["HU"]),
+        ("When is my final exam?", "how many IU of vitamin D per day?", []),
+        ("كم غياب مسموح؟", "كم IU فيتامين د باليوم؟", []),
+        ("متى الفاينل؟", "ما معنى وحدة IU في الانسولين", []),
+        # Too long to be the end of another question.
+        ("What are the fees at JU?", f"Summarise this for me: {_REPORT}", []),
+    ],
+)
+def test_a_short_follow_up_is_about_a_university_for_the_question_before_it(
+    previous: str, message: str, named: list[str], known: dict[str, tuple[str, ...]]
+) -> None:
+    assert campus.named_in(message, previous, known) == named
 
 
 def test_no_bundled_university_can_be_told_past_the_bound(
-    bundled: tuple[CatalogueUniversity, ...],
+    bundled: tuple[catalogue.CatalogueUniversity, ...],
 ) -> None:
     """Every topic at once, of every university: the block stays small (§8.3.2)."""
     ask = campus.Asked(frozenset(Topic), frozenset(DateKind), graduate=False, text="")

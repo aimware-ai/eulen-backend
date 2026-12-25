@@ -55,7 +55,7 @@ from eulen.accounts.handbook import (
     PageKind,
     Topic,
 )
-from eulen.accounts.reference import normalise
+from eulen.accounts.reference import JOINED, names_in, normalise
 
 FACT_CHARACTERS: Final = 1_800
 MAX_FACTS: Final = 8
@@ -70,12 +70,9 @@ def _folded(text: str) -> str:
     return normalise(text).translate(_HAMZA)
 
 
-_PRE: Final = r"(?:[وفبلك]{0,2}(?:ال)?)"
-"""An Arabic word's one-letter prefixes and article, as `audience._WORDS` allows them."""
-
-
 def _words(english: str, arabic: str) -> re.Pattern[str]:
-    return re.compile(rf"\b(?:{english})\b|\b{_PRE}(?:{arabic})\b")
+    arabic = arabic.translate(_HAMZA)
+    return re.compile(rf"\b(?:{english})\b|\b{JOINED}(?:{arabic})\b")
 
 
 # Matched against `_folded` text: case folded, punctuation gone, أ إ آ to ا, ى ئ to ي,
@@ -266,9 +263,11 @@ _WHEN_PRACTICAL: Final[Mapping[Topic, re.Pattern[str]]] = {
     Topic.MARKS: _words(
         r"(?:final|my) grades?|transcript|round(?:ed)? up|pass(?:ed)? with"
         r"|fail(?:ed)? (?:the|a|this) course|zeros?|half the grade|out of how much"
-        r"|round it|marks from|a fail",
+        r"|round it|marks from|a fail|(?:exam|midterm|semester) results"
+        r"|results (?:(?:come|are|be|get) )?(?:out|announced|released|posted)",
         r"كشف علامات|علامت\w*|علاماتي|تنجبر|بتنجبر|جبر علام\w*|ناجح|راسب|من كم|تنحسب"
-        r"|بتنحسب|انجح|نتاءج",
+        r"|بتنحسب|انجح|نتائج (?:ال)?(?:امتحان\w*|فاينل\w*|ميد|نهائي|فصل|مواد)"
+        r"|(?:متي|ب?ت?(?:طلع|نزل)\w*) (?:ال)?نتائج",
     ),
     Topic.ATTENDANCE: _words(
         r"(?:skip|miss)(?:ped|ing|ed)? (?:\w+ ){0,3}(?:class(?:es)?|lectures?)"
@@ -357,7 +356,7 @@ _WHEN_PRACTICAL: Final[Mapping[Topic, re.Pattern[str]]] = {
     ),
     Topic.HEALTH: _words(
         r"clinic|student insurance|health insurance|doctor on campus|nurse",
-        r"عياده|تامين (?:ال)?(?:صحي|طلاب\w*)|طبيب|ممرض\w*|طواريء",
+        r"عياده|تامين (?:ال)?(?:صحي|طلاب\w*)|طبيب|ممرض\w*|طوارئء?",
     ),
     Topic.SUPPORT: _words(
         r"dyslexi\w+|adhd|extra time|anxiety|counsell?or|therapist|wheelchair"
@@ -391,7 +390,7 @@ _WHEN_PRACTICAL: Final[Mapping[Topic, re.Pattern[str]]] = {
         r"|(?:registration|registrar s?|dean s?|finance) office|who do i email"
         r"|who handles|office hours|dr \w+ s (?:office|email)|get hold of",
         r"رقم (?:ال)?(?:قسم|كليه|عماده|تسجيل|ماليه|دائره)|مكتب (?:ال)?(?:عميد|تسجيل)"
-        r"|مين بحل|لمين|مع مين احكي|رءيس (?:ال)?قسم|رييس (?:ال)?قسم|بوصل ل\w+",
+        r"|مين بحل|لمين|مع مين احكي|رئيس (?:ال)?قسم|بوصل ل\w+",
     ),
 }
 """Campus words that need only a practical question of the person's own (`_PRACTICAL`): "where can
@@ -461,7 +460,7 @@ _PLANNING: Final = _words(
 )
 _EXAM_PERIOD: Final = _words(
     r"finals|final exams?|midterms?|mid terms?|exam (?:period|season)",
-    r"فاينل\w*|نهائي\w*|ميد\w*|امتحانات",
+    r"فاينل\w*|نهائي(?:ات)?|ميد(?:ترم\w*|ات)?|امتحانات|اختبارات (?:ال)?نهائيه",
 )
 _GRADUATE: Final = _words(
     r"masters?(?: s)?|msc|mba|ph ?d|doctora(?:l|te)|postgraduate"
@@ -527,15 +526,17 @@ FOLLOW_UP_CHARACTERS: Final = 80
 """As `audience.FOLLOW_UP_CHARACTERS`: "and for the second one?" continues the last question."""
 
 
-_ENDS: Final = 500
+_END: Final = 500
 """How much of each end of a long message is read. What someone asks is at the start or the end; a
 document pasted between says nothing about their university, however many of its words it uses."""
 
 
+def _ends(message: str) -> str:
+    return message if len(message) <= 2 * _END else f"{message[:_END]} {message[-_END:]}"
+
+
 def _asking(message: str) -> str:
-    if len(message) > 2 * _ENDS:
-        message = f"{message[:_ENDS]} {message[-_ENDS:]}"
-    return _folded(message)
+    return _folded(_ends(message))
 
 
 def may_ask(message: str, previous: str | None = None) -> bool:
@@ -816,8 +817,8 @@ _ORDINARY: Final = frozenset({"just", "wise"})
 
 _THE_WORD: Final = re.compile(
     r"\b(?:i|we|you|he|she|it|they)(?:['’]\w+)? (?:just|wise)\b"
-    r"|(?<!\bis )\b(?:just|wise) (?:an?|the|one|tell me|give me|want to|need to|asking|wondering"
-    r"|checking)\b",
+    r"|(?<!\bis )(?<!\bat )\b(?:just|wise) (?:an?|the|one|tell me|give me|want to|need to|asking"
+    r"|wondering|checking)\b",
     re.IGNORECASE,
 )
 """The two as words, in capitals for weight: "I JUST want to know", "in JUST one week"."""
@@ -834,36 +835,56 @@ _ELSEWHERE: Final[Mapping[str, re.Pattern[str]]] = {
     "aum": _words(r"hedge|assets?", r"صناديق"),
     "mutah": _words(r"battle|marriage", r"معركه"),
     "philadelphia": _words(r"chromosome", r"كروموسوم"),
+    "جامعه الزيتونه": _words(r"tunis(?:ia)?", r"تونس\w*|عاشور|قرويين|ازهر|مالكي"),
 }
-"""The abbreviations a field of study uses for something else, each with that field's words: a unit
-(IU, HU, HTU), a machine (AHU), a forecast (BAU), money under management (AUM), a battle (Mutah).
-"dose" is not one of them, because many write "does" that way."""
+"""The names that mean something else in a field of study, each with that field's words: a unit
+(IU, HU, HTU), a machine (AHU), a forecast (BAU), money under management (AUM), a battle (Mutah),
+the old university of Tunis. "dose" is not one of them, because many write "does" that way."""
+
+_AS_A_MEASURE: Final = r"(?:\d|\b(?:the|an?|this|of|in|on|many|average|كم|وحده))"
+"""What stands before one of them used so: "5000 IU", "the AHU", "average HU"."""
 
 
-def names_it(message: str, known_by: Iterable[str], previous: str | None = None) -> bool:
-    """Whether `message` names the university known by `known_by`.
+_STOPS: Final = re.compile(r"[,.;:!?،؛؟()\n]+")
+"""What no name crosses: "in Jordan, university students pay by the hour"."""
 
-    A full name in any spelling `normalise` folds; an abbreviation in capitals, or in small
-    letters where it is three or more and not a word of its own. Beside a word of the field that
-    uses it for something else (`_ELSEWHERE`), an abbreviation names one only where the message
-    asks about a university without it, or continues a question that does (`previous`).
+
+def named_in[University](
+    message: str, previous: str | None, known: Mapping[University, Iterable[str]]
+) -> list[University]:
+    """The universities `message` is about by name, of those `known` with all they are called.
+
+    An abbreviation counts in capitals, or in small letters where it is three or more and not a
+    word of its own. Beside a word of the field that uses a name for something else (`_ELSEWHERE`),
+    it counts only where the message also speaks of a campus and does not write it as a measure.
+    Exams are no sign of one there: the field has its own. A message that only continues the
+    question before it (`previous`) speaks of a campus where that did, and is about the
+    universities that named where it names none, nor their own.
     """
-    text = f" {_folded(message)} "
-    for name in known_by:
-        if name.isascii() and " " not in name:
-            small = name.casefold()
-            said = _THE_WORD.sub(" ", message) if small in _ORDINARY else message
-            written = re.search(rf"\b{re.escape(name.upper())}\b", said) or (
-                len(name) >= 3 and small not in _ORDINARY and f" {small} " in text
-            )
-            field = _ELSEWHERE.get(small)
-            if written and (
-                field is None or field.search(text) is None or asked(message, previous) is not None
-            ):
-                return True
-        elif re.search(rf" [وفبلك]?{re.escape(_folded(name))} ", text):
+    before: list[University] = []
+    cued = False
+    if previous is not None and len(message) <= FOLLOW_UP_CHARACTERS:
+        before = named_in(previous, None, known)
+        cued = asked(previous, named=bool(before)) is not None
+    ends = _ends(message)
+    text = _folded(_STOPS.sub(" _ ", ends))
+    typed = set(re.findall(r"[A-Za-z0-9]+", _THE_WORD.sub(" ", ends)))
+
+    def meant(name: str) -> bool:
+        needs_capitals = name.isascii() and (len(name) < 3 or name in _ORDINARY)
+        if needs_capitals and name.upper() not in typed:
+            return False
+        field = _ELSEWHERE.get(name)
+        if field is None or field.search(text) is None:
             return True
-    return False
+        of_a_campus = cued or bool(_subjects(text, cued=True) - {Topic.EXAMS})
+        return of_a_campus and re.search(rf"{_AS_A_MEASURE} {name}\b", text) is None
+
+    called = {_folded(name): one for one, names in known.items() for name in names}
+    named = {called[name] for name in names_in(text, called) if meant(name)}
+    if not named and _OWN.search(text) is None:
+        return before
+    return [one for one in known if one in named]
 
 
-__all__: Sequence[str] = ["Asked", "asked", "chosen", "coming", "may_ask", "names_it", "told"]
+__all__: Sequence[str] = ["Asked", "asked", "chosen", "coming", "may_ask", "named_in", "told"]

@@ -1,7 +1,7 @@
 {"universities":[{
  "name_en":"Al-Balqa Applied University",
  "name_ar":"جامعة البلقاء التطبيقية",
- "aliases":["BAU"],
+ "aliases":["BAU","Balqa University","Balqa Applied University","جامعة البلقاء","جامعة البلقا"],
  "country":"JO",
  "grading":{"scale":"points","out_of":4,"minimum_average":2,"points":"أ = ٤، أ- = ٣.٧٥، ب+ = ٣.٥، ب = ٣.٢٥، ب- = ٣، ج+ = ٢.٧٥، ج = ٢.٥، ج- = ٢، د+ = ١.٧٥، د = ١.٢٥، د- = ١، ه = ٠.٥. والتقدير حسب المعدل: ممتاز من ٣.٦٥، جيد جداً من ٣، جيد من ٢.٥، مقبول من ٢، ضعيف من ٠.","source_url":"https://www.bau.edu.jo/media/Publish2025-2026/index.html"},
  "logo":"bau",

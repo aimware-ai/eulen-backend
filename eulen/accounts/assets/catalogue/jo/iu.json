@@ -1,7 +1,7 @@
 {"universities":[{
  "name_en":"Isra University",
  "name_ar":"جامعة الإسراء",
- "aliases":["IU"],
+ "aliases":["IU","Israa University","Isra Private University","جامعة الإسرا"],
  "country":"JO",
  "grading":{"scale":"percentage","out_of":100,"pass_mark":50,"minimum_average":60,"source_url":"https://www.iu.edu.jo/files/iu/تعليمات%20منح%20درجة%20البكالوريوس%20في%20جامعة%20الإسراء%20لسنة%202024-الاصدار%20الثاني.pdf"},
  "logo":"iu",

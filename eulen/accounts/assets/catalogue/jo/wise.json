@@ -1,7 +1,7 @@
 {"universities":[{
  "name_en":"The World Islamic Sciences and Education University",
  "name_ar":"جامعة العلوم الإسلامية العالمية",
- "aliases":["WISE"],
+ "aliases":["WISE","World Islamic Sciences","World Islamic Science","جامعة العلوم الإسلامية"],
  "country":"JO",
  "grading":{"scale":"percentage","out_of":100,"pass_mark":50,"minimum_average":60,"source_url":"https://www.wise.edu.jo/wp-content/uploads/2026/02/تعليمات-منح-درجة-البكالوريوس-في-جامعة-العلوم-الاسلامية-العالمية-31.12.2025.pdf"},
  "logo":"wise",

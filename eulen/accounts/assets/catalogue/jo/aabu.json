@@ -1,7 +1,7 @@
 {"universities":[{
  "name_en":"Al al-Bayt University",
  "name_ar":"جامعة آل البيت",
- "aliases":["AABU"],
+ "aliases":["AABU","Al-Bayt University","Albayt University"],
  "country":"JO",
  "grading":{"scale":"points","out_of":4,"minimum_average":2,"points":"أ+ = ٤، أ = ٣.٧٥، أ- = ٣.٥، ب+ = ٣.٢٥، ب = ٣، ب- = ٢.٧٥، ج+ = ٢.٥، ج = ٢.٢٥، ج- = ٢، د+ = ١.٧٥، د = ١.٥، ه = ٠.٧٥. والتقدير حسب المعدل: ممتاز من ٣.٥، جيد جداً من ٣، جيد من ٢.٥، مقبول من ٢، ضعيف من ٠.","source_url":"https://student.aabu.edu.jo/nreg/dleel2026.pdf"},
  "logo":"aabu",

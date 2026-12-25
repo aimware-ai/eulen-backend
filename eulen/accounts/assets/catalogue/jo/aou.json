@@ -1,7 +1,7 @@
 {"universities":[{
  "name_en":"Arab Open University - Jordan",
  "name_ar":"الجامعة العربية المفتوحة",
- "aliases":["AOU"],
+ "aliases":["AOU","Arab Open University"],
  "country":"JO",
  "grading":{"scale":"points","out_of":4,"minimum_average":2,"points":"أ = ٤، ب+ = ٣.٥، ب = ٣، ج+ = ٢.٥، ج = ٢، د = ١.٥، ه = ٠. والتقدير حسب المعدل: ممتاز من ٣.٦٧، جيد جداً من ٣، جيد من ٢.٣٣، مقبول من ٢.","source_url":"https://www.arabou.edu.kw/university/Documents/Regulations/student/ar/1.1-%20لائحة%20متطلبات%20الحصول%20على%20درجة%20البكالوريوس.pdf"},
  "logo":"aou",

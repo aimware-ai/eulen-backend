@@ -1,7 +1,7 @@
 {"universities":[{
  "name_en":"The University of Jordan",
  "name_ar":"الجامعة الأردنية",
- "aliases":["JU"],
+ "aliases":["JU","University of Jordan","Jordan University","جامعة الأردن"],
  "country":"JO",
  "grading":{"scale":"points","out_of":4,"minimum_average":2,"points":"أ = ٤، أ- = ٣.٧٥، ب+ = ٣.٥، ب = ٣، ب- = ٢.٧٥، ج+ = ٢.٥، ج = ٢، ج- = ١.٧٥، د+ = ١.٥، د = ١، د- = ٠.٧٥، ه = ٠. والتقدير حسب المعدل: ممتاز من ٣.٦٥، جيد جداً من ٣، جيد من ٢.٥، مقبول من ٢، ضعيف من ٠.","source_url":"https://registration.ju.edu.jo/Documents/daleel.pdf"},
  "logo":"ju",

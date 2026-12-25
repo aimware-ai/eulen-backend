@@ -1,7 +1,7 @@
 {"universities":[{
  "name_en":"University of Petra",
  "name_ar":"جامعة البترا",
- "aliases":["UOP"],
+ "aliases":["UOP","Petra University","جامعة البتراء"],
  "country":"JO",
  "grading":{"scale":"points","out_of":4,"minimum_average":2,"points":"A = ٤، A- = ٣.٦٧، B+ = ٣.٣٣، B = ٣، B- = ٢.٦٧، C+ = ٢.٣٣، C = ٢، C- = ١.٦٧، D+ = ١.٣٣، D = ١، D- = ٠.٦٧، F = ٠، FA = ٠. والتقدير حسب المعدل: ممتاز مع مرتبة الشرف من ٣.٨٩، ممتاز من ٣.٦٧، جيد جداً من ٣، جيد من ٢.٣٣، مقبول من ٢، ضعيف دون ٢.","source_url":"https://www.uop.edu.jo/Ar/MoreAbout/Documents/دليل%20القوانين%20والأنظمة%20والتعليمات%20لجامعة%20البترا%2020260513.pdf"},
  "logo":"uop",

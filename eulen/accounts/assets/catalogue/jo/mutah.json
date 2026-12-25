@@ -1,7 +1,7 @@
 {"universities":[{
  "name_en":"Mutah University",
  "name_ar":"جامعة مؤتة",
- "aliases":["MUTAH"],
+ "aliases":["MUTAH","Mu'tah University","Muta University"],
  "country":"JO",
  "grading":{"scale":"percentage","out_of":100,"pass_mark":50,"minimum_average":60,"source_url":"https://www.mutah.edu.jo/Instructions/instructions3.pdf"},
  "logo":"mutah",

@@ -1163,6 +1163,14 @@ def test_a_name_counts_behind_the_letters_arabic_joins_to_a_word(text: str, name
     assert service.naming(text, {name: named}) == {named}
 
 
+def test_a_name_inside_a_longer_one_is_not_named() -> None:
+    """A brother at another university whose name holds the student's own says nothing of theirs."""
+    names = {"jordan university": uuid.uuid4(), "jordan university of science": uuid.uuid4()}
+    fact = "Has a brother at Jordan University of Science and Technology"
+
+    assert service.naming(fact, names) == {names["jordan university of science"]}
+
+
 @pytest.mark.parametrize(
     ("text", "name"),
     [

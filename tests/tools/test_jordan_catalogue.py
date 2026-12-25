@@ -217,6 +217,7 @@ def test_a_description_is_kept_without_the_page_it_was_read_from(
         ("name_en", "Prosthodontics Iv(lab)", "Prosthodontics IV(lab)"),
         ("name_en", "It Project Management", "IT Project Management"),
         ("name_en", "Security Of Iots", "Security Of IoTs"),
+        ("name_en", "PLANT BIOTECHNOLOGY", "PLANT BIOTECHNOLOGY"),
         ("name_en", ": Computer-aided Design", "Computer-aided Design"),
         ("name_en", ".NET Programming", ".NET Programming"),
         ("name_en", "Art and Its History", "Art and Its History"),
@@ -267,8 +268,8 @@ def test_a_file_is_written_a_course_to_a_line_and_reads_back(datasets: Path) -> 
 
 
 def test_a_rebuild_keeps_what_was_read_by_hand(datasets: Path, tmp_path: Path) -> None:
-    """No dataset holds a handbook, nor the marking rules checked against the regulations with it,
-    so writing the files again must not lose either."""
+    """No dataset holds a handbook, the marking rules checked against the regulations with it, or
+    the names people write, so writing the files again must not lose them."""
     entry = jordan_catalogue.build(datasets)["northfield"]
     written = tmp_path / "written"
     written.mkdir()
@@ -276,9 +277,13 @@ def test_a_rebuild_keeps_what_was_read_by_hand(datasets: Path, tmp_path: Path) -
     assert jordan_catalogue._read_by_hand(path) == {}
 
     path.write_text(jordan_catalogue._written(entry), encoding="utf-8")
-    assert jordan_catalogue._read_by_hand(path) == {}
+    assert jordan_catalogue._read_by_hand(path) == {"aliases": ["NORTHFIELD"]}
 
-    read = {"grading": {"scale": "points", "out_of": 4}, "handbook": _book()}
+    read = {
+        "aliases": ["NORTHFIELD", "Northfield Uni"],
+        "grading": {"scale": "points", "out_of": 4},
+        "handbook": _book(),
+    }
     path.write_text(jordan_catalogue._written({**entry, **read}), encoding="utf-8")
     assert jordan_catalogue._read_by_hand(path) == read
     assert catalogue.validate(catalogue.load(written)) == []

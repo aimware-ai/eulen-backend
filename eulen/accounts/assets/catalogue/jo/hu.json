@@ -1,7 +1,7 @@
 {"universities":[{
  "name_en":"The Hashemite University",
  "name_ar":"الجامعة الهاشمية",
- "aliases":["HU"],
+ "aliases":["HU","Hashemite University"],
  "country":"JO",
  "grading":{"scale":"points","out_of":4,"minimum_average":2,"points":"أ+ = ٤، أ = ٣.٧٥، أ- = ٣.٥، ب+ = ٣.٢٥، ب = ٣، ب- = ٢.٧٥، ج+ = ٢.٥، ج = ٢.٢٥، ج- = ٢، د+ = ١.٧٥، د = ١.٥، ه = ٠. والتقدير حسب المعدل: ممتاز من ٣.٥، جيد جداً من ٣، جيد من ٢.٥، مقبول من ٢، ضعيف من ٠.","source_url":"https://hu.edu.jo/regulations/PDFDisplay2.aspx?t=0&p_website=93000000&p_type=85001&P_flag=1&p_group_no=2&p_item=3&SEQ=209"},
  "logo":"hu",

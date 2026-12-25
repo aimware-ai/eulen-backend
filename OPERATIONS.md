@@ -2867,6 +2867,14 @@ uv run python -m eulen.accounts.catalogue import catalogue.json           # impo
 `major_ar`, optional `major_aliases`, `faculty_en` and `faculty_ar`, and a `plan` of the courses in
 it, by code or by name, with `year` (1–7), `semester` (1–3) and `elective` where known.
 
+**A university's `aliases`** are its abbreviation and the other names people write ("جامعة جرش" for
+"جامعة جرش الاهلية الخاصة"), with its former names and the usual spellings. Each one names it in a
+message, in a remembered fact and in the list at setup, so a word that usually means something else is
+not one: "اليرموك" is also a river. The longest name is read first, so one that holds another
+university's belongs in the list: without "German Jordan University", that is read as "Jordan
+University". They are edited by hand in the bundled file, and rebuilding the files from the datasets
+keeps them.
+
 **The handbook** (`handbook`, optional, §8.3.2) is what the university publishes about studying
 there, for the model to answer from: `site`; `sources`, each with an `id`, `title`, `url`, the day it
 was `opened_on` and when it was `issued`; `facts`, each with a `topic`, what it `says` in one or two

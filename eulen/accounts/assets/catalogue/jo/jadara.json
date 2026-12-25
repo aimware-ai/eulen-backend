@@ -1,7 +1,7 @@
 {"universities":[{
  "name_en":"Jadara University",
  "name_ar":"جامعة جدارا",
- "aliases":["JADARA"],
+ "aliases":["JADARA","جامعة جدارة"],
  "country":"JO",
  "grading":{"scale":"points","out_of":4.2,"minimum_average":2,"points":"أ+ = ٤.٢، أ = ٤، أ- = ٣.٧٥، ب+ = ٣.٥، ب = ٣.٢٥، ب- = ٣، ج+ = ٢.٧٥، ج = ٢.٥، ج- = ٢.٢٥، د+ = ٢، د = ١.٧٥، د- = ١.٥، ه = ٠.٥. والتقدير حسب المعدل: متميز من ٤، ممتاز من ٣.٥، جيد جدا من ٣، جيد من ٢.٥، مقبول من ٢، تحت المراقبة من ٠.","source_url":"https://www.jadara.edu.jo/pdf/Instructions/أنظمة%20الجامعة/نظام%20العلامات%20بالاحرف.pdf"},
  "logo":"jadara",

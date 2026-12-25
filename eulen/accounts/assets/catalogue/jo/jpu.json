@@ -1,7 +1,7 @@
 {"universities":[{
  "name_en":"Jerash University",
  "name_ar":"جامعة جرش الاهلية الخاصة",
- "aliases":["JPU"],
+ "aliases":["JPU","Jerash Private University","Jarash University","جامعة جرش"],
  "country":"JO",
  "grading":{"scale":"percentage","out_of":100,"pass_mark":50,"minimum_average":60,"source_url":"http://onlineregistration.jpu.edu.jo/ershad/files/stum.pdf"},
  "logo":"jpu",

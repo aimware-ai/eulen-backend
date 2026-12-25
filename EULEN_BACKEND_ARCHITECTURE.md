@@ -740,7 +740,7 @@ It is assembled deterministically from: `users.role`, university, country, major
 | | |
 |---|---|
 | Size | nothing on an ordinary message; about 400 tokens at the median and 900 at the 95th percentile where it is there |
-| Whose | the university the message names (up to two), or the person's own |
+| Whose | the university the message names (up to two), by any name the catalogue gives it, or the person's own |
 | Where | after the passages, before the guidance and the question (§8.2.1) |
 | Not where | a shared thread, where it would say where one member studies (§16.5.1); Council, Deep Research, tasks and drafts, which are not asked these questions |
 | When nothing held answers | the official pages, and the instruction to say so rather than give the usual rule |
