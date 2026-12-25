@@ -450,6 +450,27 @@ def test_a_file_says_nothing_of_comments_it_has_none_of_or_has_alone(
     assert "comments" not in parser.parse(file()).text
 
 
+def test_what_a_file_does_not_show_is_read_like_the_rest(parser: DoclingParser) -> None:
+    """A PDF's hidden text is kept (§32.85). A hidden slide and a hidden paragraph were dropped,
+    and whoever has the file can see both."""
+    from docx import Document
+
+    deck = _deck(("Shown", ""), ("Kept for questions", "Only if they ask."))
+    deck.slides[1]._element.set("show", "0")
+    report = Document()
+    report.add_paragraph("Shown.")
+    report.add_paragraph().add_run("The model answer.").font.hidden = True
+
+    assert [block.text for block in parser.parse(_saved(deck)).pages[1].blocks] == [
+        "Kept for questions",
+        "Speaker notes: Only if they ask.",
+    ]
+    assert [block.text for block in parser.parse(_saved(report)).blocks] == [
+        "Shown.",
+        "The model answer.",
+    ]
+
+
 def _illustrated_report(picture: bytes) -> bytes:
     from docx import Document
 

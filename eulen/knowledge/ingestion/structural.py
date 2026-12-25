@@ -453,13 +453,14 @@ def _items(document: Any) -> Iterator[tuple[Any, str, BlockKind]]:
     one. Furniture is **labelled** rather than dropped, because the discard is a chunking
     decision, and a parser that dropped it would also drop the evidence that it did.
 
-    A slide's notes are read after what is on the slide. A comment is not read (§32.148): it is
-    what somebody said of the file, and it carries their name. Docling keeps both in one layer,
-    where only the notes have a page.
+    Hidden text is kept, as a PDF's is (§32.85): a slide its author does not show, a paragraph
+    Word does not. A slide's notes are read after what is on the slide. A comment is not read
+    (§32.148): it is what somebody said of the file, and it carries their name. Docling keeps
+    both in one layer, where only the notes have a page.
     """
     from docling_core.types.doc.common.content_layer import ContentLayer
 
-    layers = {ContentLayer.BODY, ContentLayer.FURNITURE, ContentLayer.NOTES}
+    layers = set(ContentLayer) - {ContentLayer.BACKGROUND}
     written: set[str] = set()
     margins = {
         (_unnumbered(item.text), provenance.page_no)
