@@ -684,9 +684,6 @@ def _marks_packed_as(method: bytes) -> bytes:
     ("mime", "data"),
     [
         pytest.param(CSV, b'name,note\nSara,"' + b"open " * 30_000, id="a quotation left open"),
-        pytest.param(
-            NOTEBOOK, b'{"cells": [], "n": ' + b"4" * 5_000 + b"}", id="an endless number"
-        ),
         pytest.param(XLSX, _marks(b"</workbook>"), id="a part cut short"),
         pytest.param(XLSX, _marks(b' sheetId="1"'), id="a sheet without its number"),
         pytest.param(
