@@ -1,10 +1,11 @@
-"""The dependency audit and the licence gate, as `ci.yml` wires them.
+"""The dependency audit, the licence gate and the update bot.
 
-Both are gates whose failure mode is silence: an audit that gained an exception for something that
-ships, or that skipped a package it could not check, still exits 0 and reads as coverage. What is
-asserted here is the shape that keeps a pass meaning something — the deployed set carries no
-exception, the exceptions that exist are dated, nothing the scanner cannot read is skipped — and
-that `build` cannot run without it.
+All three fail in silence: an audit that gained an exception for something that ships, or that
+skipped a package it could not check, still exits 0 and reads as coverage, and so does a weekly run
+of the bot that proposes nothing. What is asserted here is the shape that keeps a pass meaning
+something — the deployed set carries no exception, the exceptions that exist are dated, nothing the
+scanner cannot read is skipped, the bot is told of every version this project rules out — and that
+`build` cannot run without the audit.
 """
 
 from __future__ import annotations
@@ -177,6 +178,26 @@ def test_the_two_resolved_advisories_stay_so() -> None:
     assert "diskcache" in project["tool"]["uv"]["exclude-dependencies"]
     assert "diskcache" not in versions
     assert tuple(int(part) for part in versions["ragas"].split(".")[:3]) >= (0, 4, 4)
+
+
+def test_the_update_bot_is_told_of_every_version_this_project_rules_out() -> None:
+    """It tries to lift a cap it is not told of, and one package can cost the week's whole batch
+    in a run that is green: `sentry-sdk` 3 did from 2026-12-12, capped on 2026-11-23 in
+    `pyproject.toml` alone."""
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    settings = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
+    python = next(bot for bot in settings["updates"] if bot["package-ecosystem"] == "uv")
+    ignored = {entry["dependency-name"]: entry["versions"] for entry in python["ignore"]}
+
+    capped = {
+        cap[1]: [f">={cap[2]}"]
+        for group in [project["project"]["dependencies"], *project["dependency-groups"].values()]
+        for requirement in group
+        if (cap := re.match(r"([\w-]+)[^;]*<([\d.]+)", requirement))
+    }
+
+    assert capped
+    assert {name: ignored.get(name) for name in capped} == capped
 
 
 def test_build_cannot_run_without_the_audit() -> None:
