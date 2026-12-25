@@ -1,6 +1,21 @@
 """The structural parser: Docling behind `DocumentParser`, and the coordinate translation
 that makes its output citable (§7.7, §10.3.4, §10.4, §32.12, §32.38).
 
+## Model Experience
+
+**Model-visible text:** two labels of its own, each in the language of the words beside it:
+`SPEAKER_NOTES` before the notes of a slide, and `COMMENTS_LEFT_OUT` as the last line of a Word
+file or a deck that has comments. Everything else is the file's.
+
+**Token effect:** 4 tokens (7 in Arabic) for each slide that has notes, beside the notes
+themselves, and 13 (17) once for the comments. Both are packed by `ingestion/chunking.py` within
+its own bounds.
+
+**KV cache effect:** none directly. A passage enters region B after the stable prefix (§32.29),
+and an inlined attachment is rendered identically on every turn of its thread.
+
+---
+
 **Docling is the presumptive primary and it is not the only one that can be here.** §32.12
 chose it on evidence — `opendataloader-pdf`'s own published benchmark rates it higher
 overall (0.882 vs 0.831) and dramatically on tables (0.887 vs 0.489), and that challenger's
@@ -37,7 +52,7 @@ import sys
 import zipfile
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib.util import find_spec
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -50,6 +65,7 @@ from eulen.knowledge.ingestion.parsers import (
     ParsedDocument,
     ParsedPage,
 )
+from eulen.knowledge.text import query_language
 
 if TYPE_CHECKING:  # pragma: no cover - import-time typing only
     from docling.document_converter import DocumentConverter
@@ -87,6 +103,20 @@ The bare engine name rather than a version string: the column answers "which eng
 version belongs in the deployment's own record. A re-parse under a new version writes the
 same value, which is correct — it is still Docling that read it.
 """
+
+SPEAKER_NOTES: Final = {"en": "Speaker notes: ", "ar": "ملاحظات المتحدث: "}
+"""What a slide's notes begin with. They are not on the slide, so whoever looks a quotation of them
+up there is told where it is."""
+
+COMMENTS_LEFT_OUT: Final = {
+    "en": "This file also has comments. Eulen does not read them.",
+    "ar": "في هذا الملف تعليقات أيضًا، ولا يقرؤها Eulen.",
+}
+"""The last line of a file with comments, so that a question about them is not answered as if there
+were none (§32.148)."""
+
+_WHOLE_SLIDE: Final = Rect(top=0.0, left=0.0, width=1.0, height=1.0)
+"""Where a slide's notes are: they are about all of it."""
 
 _HEADING_LABELS: Final = frozenset({"section_header", "title"})
 _TABLE_LABELS: Final = frozenset({"table", "document_index"})
@@ -212,10 +242,10 @@ class DoclingParser:
         from docling.datamodel.base_models import ConversionStatus, InputFormat
         from docling_core.types.io import DocumentStream
 
+        readable = _without_pictures(data)
         try:
             result = self._converter_for_process().convert(
-                DocumentStream(name="upload", stream=io.BytesIO(_without_pictures(data))),
-                raises_on_error=False,
+                DocumentStream(name="upload", stream=io.BytesIO(readable)), raises_on_error=False
             )
         except Exception as error:  # Docling raises a wide family from its backends.
             raise DocumentParseError(ENGINE_NAME, type(error).__name__) from error
@@ -228,13 +258,17 @@ class DoclingParser:
         notes: list[str] = []
         if result.input.format is InputFormat.PDF:
             recovered, notes = _recover(data, result.document, skip=frozenset(unread))
-        return _translate(
+        document = _translate(
             result.document,
             engine=ENGINE_NAME,
             warnings=tuple(dict.fromkeys([*(_warning(e) for e in result.errors), *notes])),
             unread_pages=unread,
             recovered=recovered,
         )
+        if document.text and _has_comments(readable):
+            line = ParsedBlock(text=_worded(COMMENTS_LEFT_OUT, document.text))
+            document = replace(document, blocks=(*document.blocks, line))
+        return document
 
 
 _BEFORE_XML: Final = b"\xef\xbb\xbf\xff\xfe\0 \t\r\n"
@@ -265,6 +299,28 @@ def _without_pictures(data: bytes) -> bytes:
             is_xml = body.lstrip(_BEFORE_XML).startswith(b"<")
             kept.writestr(part.filename, body if is_xml else dot.getvalue())
     return lighter.getvalue()
+
+
+_COMMENT: Final = re.compile(rb"<(?:\w+:)?(?:comment|cm)[\s>]")
+"""One comment, as Word and both of PowerPoint's forms write it."""
+
+
+def _has_comments(data: bytes) -> bool:
+    """Whether anyone commented on a Word file or a deck.
+
+    Asked of the file: Docling does not read the comments PowerPoint writes today.
+    """
+    if not data.startswith(b"PK"):
+        return False
+    with zipfile.ZipFile(io.BytesIO(data)) as parts:
+        return any(
+            "comments" in name and _COMMENT.search(parts.read(name)) for name in parts.namelist()
+        )
+
+
+def _worded(words: Mapping[str, str], beside: str) -> str:
+    """`words` in the language of the text they stand beside."""
+    return words[query_language(beside, fallback="en")]
 
 
 def _warning(error: Any) -> str:
@@ -396,10 +452,14 @@ def _items(document: Any) -> Iterator[tuple[Any, str, BlockKind]]:
     of an exam, the source under a chart. A Word file's own header has no page and is on every
     one. Furniture is **labelled** rather than dropped, because the discard is a chunking
     decision, and a parser that dropped it would also drop the evidence that it did.
+
+    A slide's notes are read after what is on the slide. A comment is not read (§32.148): it is
+    what somebody said of the file, and it carries their name. Docling keeps both in one layer,
+    where only the notes have a page.
     """
     from docling_core.types.doc.common.content_layer import ContentLayer
 
-    layers = {ContentLayer.BODY, ContentLayer.FURNITURE}
+    layers = {ContentLayer.BODY, ContentLayer.FURNITURE, ContentLayer.NOTES}
     written: set[str] = set()
     margins = {
         (_unnumbered(item.text), provenance.page_no)
@@ -423,6 +483,9 @@ def _items(document: Any) -> Iterator[tuple[Any, str, BlockKind]]:
     for item, _level in document.iterate_items(with_groups=True, included_content_layers=layers):
         if item.self_ref in written:
             continue
+        noted = item.content_layer is ContentLayer.NOTES
+        if noted and not getattr(item, "prov", None):
+            continue
         label, placed = _label(item), item
         if label in _TABLE_LABELS:
             text = _table_text(item)
@@ -445,6 +508,8 @@ def _items(document: Any) -> Iterator[tuple[Any, str, BlockKind]]:
                 text = _numbered(parent, text)
         else:
             text = _numbered(item, _raw(item).strip())
+        if text and noted:
+            text = _worded(SPEAKER_NOTES, text) + text
         if text:
             furniture = item.content_layer is ContentLayer.FURNITURE and running(placed, text)
             yield placed, text, BlockKind.FURNITURE if furniture else _kind(label)
@@ -482,6 +547,8 @@ def _blocks(document: Any) -> Iterator[tuple[int | None, ParsedBlock]]:
     bake-off scores — so items are taken in the order `iterate_items` yields them rather than
     re-sorted by position, which would discard the model's judgement about a two-column page.
     """
+    from docling_core.types.doc.common.content_layer import ContentLayer
+
     pages: dict[int, Page | None] = {}
     for item, text, kind in _items(document):
         for provenance, part in _parts(item, text):
@@ -490,6 +557,8 @@ def _blocks(document: Any) -> Iterator[tuple[int | None, ParsedBlock]]:
                 pages[number] = _page_geometry(document.pages.get(number))
             geometry = pages.get(number)
             rect = _rect(provenance, geometry) if geometry is not None else None
+            if item.content_layer is ContentLayer.NOTES:
+                rect = _WHOLE_SLIDE
             if rect is None:
                 # No page, a page whose geometry Docling did not report, or a rectangle with no
                 # area. The text is real and stays; what it loses is the rectangle, and a page

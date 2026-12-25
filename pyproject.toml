@@ -1083,6 +1083,8 @@ paths = [
     # Markdown, source or notebook upload is packed from, so it decides the units those files
     # reach the model in — the reason `chunking.py` is listed, one step earlier in the path.
     "eulen/knowledge/ingestion/source.py",
+    # The labels it puts in a file's text: a slide's notes, and the comments it leaves out.
+    "eulen/knowledge/ingestion/structural.py",
     # The attachment path's one entry. `attachment_context.py` authors no strings of its own —
     # the delimiters and placeholders are `inference/wire.py`'s — but it decides which of a
     # thread's files reach the model at all and how much of each: every attachment's text was

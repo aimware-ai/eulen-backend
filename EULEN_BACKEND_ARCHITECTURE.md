@@ -532,8 +532,8 @@ Three independently sufficient reasons: a Deep Research run takes minutes (§12)
 |---|---|---|
 | **PDF — born-digital** | Direct structural parse | No OCR spend (§10.3.2) |
 | **PDF — scanned** | Confidence gate → OCR/VLM | The book library's own path, applied interactively (§32.28) |
-| **DOCX** | Direct structural parse | |
-| **PPTX** | Direct structural parse | Lecture slides — needs real text and diagram extraction, not a title-slide OCR |
+| **DOCX** | Direct structural parse | Comments are not read; a file that has them ends with a line that says so (§32.148) |
+| **PPTX** | Direct structural parse | Lecture slides — needs real text and diagram extraction, not a title-slide OCR. A slide's speaker notes are read with it, labelled as notes; comments as for DOCX (§32.148) |
 | **XLSX / CSV** | Typed structured parse | Values only: a formula is never evaluated |
 | **Common image formats** | OCR/VLM | JPEG, PNG, WebP, HEIC. HEIC is decoded by `pi-heif` (decode-only, `ingest` group). Like every row it is offered only where this process has been *seen decoding it* — see the decode canaries below (§32.44) |
 | **Handwritten-note images** | **Handwriting OCR** | Not the same capability as typeset OCR — see below |
