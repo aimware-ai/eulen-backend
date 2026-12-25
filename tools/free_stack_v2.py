@@ -526,10 +526,7 @@ async def _gathered(
 
 def _question(row: split.Query, decision: Decision) -> query.QueryPlan:
     """The planned question for one query, in the language the router decided to ask it in."""
-    return query.build(
-        "\n".join(part for part in (decision.hint, row.text) if part),
-        translated=decision.translated,
-    )
+    return query.build(row.text, topic=decision.hint, translated=decision.translated)
 
 
 async def ask_after(

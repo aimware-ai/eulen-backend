@@ -178,6 +178,52 @@ def test_no_phrase_crosses_from_one_clause_to_the_next(
     assert phrases(question) == found
 
 
+LONG_MESSAGE = (
+    "I'm working on my graduation project proposal and the committee rejected the first draft "
+    "because the background section was weak. Does sleep deprivation impair memory consolidation "
+    "in medical students?"
+)
+
+
+def test_a_message_too_long_for_a_plan_is_searched_for_by_the_words_the_router_used_too() -> None:
+    """Its first eight words are about the proposal, and no paper holds them (§32.148)."""
+    plan = build(LONG_MESSAGE, translated=("sleep deprivation", "memory consolidation", "insomnia"))
+
+    assert plan.phrases == ("sleep deprivation", "memory consolidation")
+    assert plan.terms == ("sleep", "deprivation", "memory", "consolidation")
+
+
+def test_the_topic_the_router_named_says_which_words_of_a_long_message_matter() -> None:
+    message = (
+        "السلام عليكم، أنا طالبة في السنة الثالثة وعندي بحث تخرج مع الدكتور والموعد قريب جدا، "
+        "كيف يؤثر الحرمان من النوم في الذاكرة عند طلبة الطب؟"
+    )
+
+    assert build(message, topic="الحرمان من النوم في الذاكرة").terms == (
+        "الحرمان",
+        "النوم",
+        "الذاكرة",
+    )
+
+
+def test_a_message_that_fits_is_searched_for_by_every_word_of_it() -> None:
+    plan = build(
+        "Does sleep deprivation impair memory consolidation in medical students?",
+        topic="sleep deprivation",
+        translated=("sleep deprivation", "memory consolidation"),
+    )
+
+    assert {"impair", "medical", "students"} <= set(plan.terms)
+
+
+@pytest.mark.parametrize("named", [(), ("insomnia",), ("students",)])
+def test_a_long_message_the_router_says_little_of_is_searched_for_as_it_stands(
+    named: tuple[str, ...],
+) -> None:
+    """One word they share is not a subject."""
+    assert build(LONG_MESSAGE, translated=named).terms == build(LONG_MESSAGE).terms
+
+
 def test_only_the_point_inside_a_number_is_part_of_it() -> None:
     assert build("Is PM2.5 at 7.4 in fig.3?").terms == ("PM2.5", "fig")
     assert fold("type 2.") == fold("type 2")
