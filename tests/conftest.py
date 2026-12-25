@@ -487,15 +487,18 @@ class StubIdentityProvider:
         subject: str | None = None,
         email: str = "student@example.edu.jo",
         email_verified: bool = True,
+        issued_at: datetime | None = None,
         picture_url: str | None = None,
         name: str | None = None,
     ) -> VerifiedIdentity:
-        """Register a token and return the identity it will resolve to."""
+        """Register a token, issued now unless said otherwise, and return the identity it will
+        resolve to."""
         identity = VerifiedIdentity(
             provider=provider,
             subject=subject if subject is not None else token,
             email=email,
             email_verified=email_verified,
+            issued_at=issued_at if issued_at is not None else datetime.now(UTC),
             picture_url=picture_url,
             name=name,
         )

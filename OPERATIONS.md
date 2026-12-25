@@ -2785,6 +2785,10 @@ nullable, two event kinds and two checks. Nothing is backfilled. The previous ve
 it, reads the two kinds as `unknown`, and still redeems an added seat. `alembic downgrade` drops the
 columns and checks and keeps every event, seat and key.
 
+**0105 (when an address was asserted)** adds `users.email_asserted_at`, nullable, and backfills
+nothing: until an account's next change of address any token may set it, as before. The previous
+version ignores the column. `alembic downgrade` drops it and keeps every address.
+
 **An institution's history survives a rollback past a new event kind, from this release on.**
 Postgres cannot drop an enum value, so a kind a later release adds to `institution_event_kind` stays
 after its code is rolled back. This release reads such a row as `kind: "unknown"`, with the stored

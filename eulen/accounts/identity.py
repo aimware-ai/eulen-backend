@@ -1,9 +1,9 @@
 """The `IdentityProvider` interface, and its OIDC implementation (§5.2, §32.4).
 
 **Authentication sits behind an interface that takes a bearer token and returns
-`(provider, subject, email, email_verified)`, verifying the token's signature, expiry,
-audience and issuer against a JWKS endpoint.** That is a standard OIDC mechanism, not a
-vendor mechanism, and it is the reason Supabase Auth is a launch choice rather than a
+`(provider, subject, email, email_verified, issued_at)`, verifying the token's signature,
+expiry, audience and issuer against a JWKS endpoint.** That is a standard OIDC mechanism, not
+a vendor mechanism, and it is the reason Supabase Auth is a launch choice rather than a
 lock-in: migrating to a different OIDC provider — or to a self-hosted one — is one
 implementation of this protocol plus a `user_identities` backfill (§32.67).
 
@@ -32,6 +32,7 @@ import time
 import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Final, Protocol, runtime_checkable
 
 import httpx2
@@ -195,7 +196,7 @@ def provider_name(user_metadata: Mapping[str, object] | None) -> str | None:
 
 @dataclass(frozen=True, slots=True)
 class VerifiedIdentity:
-    """What §5.2's interface returns: the five facts, the two §16.6 adds, and nothing else.
+    """What §5.2's interface returns: the six facts, the two §16.6 adds, and nothing else.
 
     Deliberately not the decoded token. A claim set is a provider-shaped object, and
     letting one past this boundary is how a provider's schema reaches the domain model —
@@ -206,6 +207,10 @@ class VerifiedIdentity:
     subject: str
     email: str
     email_verified: bool
+    issued_at: datetime
+    """When the provider issued the token. It goes on naming the address as it was then, so this is
+    what tells an older address from a newer one (`dependencies._reconcile`)."""
+
     signed_up_in: Language | None = None
     """The interface language the student signed up in with an email (`sign_up_language`), or
     `None` — always `None` for an OAuth sign-up, whose token carries only its provider's locale.
@@ -381,7 +386,7 @@ class OidcIdentityProvider:
                     "verify_exp": True,
                     "verify_aud": True,
                     "verify_iss": True,
-                    "require": ["exp", "iss", "aud", "sub"],
+                    "require": ["exp", "iat", "iss", "aud", "sub"],
                 },
             )
         except jwt.InvalidTokenError as error:
@@ -407,6 +412,7 @@ class OidcIdentityProvider:
             # missing claim resolving to "verified" would open it for every provider
             # that does not publish the claim at all.
             email_verified=claims.get("email_verified") is True,
+            issued_at=datetime.fromtimestamp(int(claims["iat"]), UTC),
             signed_up_in=(
                 sign_up_language(metadata) if signed_up_with_email(app_metadata) else None
             ),

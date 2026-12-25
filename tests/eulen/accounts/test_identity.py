@@ -77,6 +77,7 @@ def _token(
     subject: str = "provider-subject-1",
     email: str = "student@example.edu.jo",
     email_verified: bool | None = True,
+    issued_at: int | None = None,
     expires_in: int = 900,
     omit: tuple[str, ...] = (),
     user_metadata: object = None,
@@ -88,7 +89,7 @@ def _token(
         "sub": subject,
         "email": email,
         "exp": int(time.time()) + expires_in,
-        "iat": int(time.time()),
+        "iat": issued_at if issued_at is not None else int(time.time()),
     }
     if email_verified is not None:
         claims["email_verified"] = email_verified
@@ -157,20 +158,22 @@ def test_the_oidc_provider_satisfies_the_interface() -> None:
 # ------------------------------------------------------------------- verification ---
 
 
-async def test_a_valid_token_returns_the_five_facts() -> None:
-    """§5.2's contract: bearer token in, `(provider, subject, email, email_verified,
+async def test_a_valid_token_returns_the_six_facts() -> None:
+    """§5.2's contract: bearer token in, `(provider, subject, email, email_verified, issued_at,
     signed_up_in)`
     out — and nothing else, so no provider-shaped claim set escapes this boundary."""
     key = _keypair()
     provider = _provider(_jwks((KEY_ID, key)))
+    issued_at = int(time.time()) - 60
 
-    identity = await provider.verify(_token(key))
+    identity = await provider.verify(_token(key, issued_at=issued_at))
 
     assert identity == VerifiedIdentity(
         provider=LAUNCH_PROVIDER,
         subject="provider-subject-1",
         email="student@example.edu.jo",
         email_verified=True,
+        issued_at=datetime.fromtimestamp(issued_at, UTC),
     )
 
 
@@ -182,6 +185,7 @@ async def test_a_valid_token_returns_the_five_facts() -> None:
         ("expired", lambda key: _token(key, expires_in=-1)),
         ("no subject", lambda key: _token(key, subject="")),
         ("no expiry", lambda key: _token(key, omit=("exp",))),
+        ("no issue time", lambda key: _token(key, omit=("iat",))),
         ("no issuer claim", lambda key: _token(key, omit=("iss",))),
         ("no audience claim", lambda key: _token(key, omit=("aud",))),
         ("not a token at all", lambda _key: "not.a.token"),
@@ -192,7 +196,7 @@ async def test_a_token_is_rejected_for(
 ) -> None:
     """Every rejection reason, and every one of them raising the same exception type.
 
-    The `require` list is what makes the three "no ... claim" cases fail: a token
+    The `require` list is what makes the cases with a claim left out fail: a token
     *missing* `exp` passes an expiry check that has nothing to check, which is how
     "verified" quietly comes to mean "parsed".
     """

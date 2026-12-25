@@ -417,6 +417,7 @@ async def _provision(
                 subject=identity.subject,
                 email=identity.email,
                 email_verified=identity.email_verified,
+                email_asserted_at=identity.issued_at,
                 fingerprint=fingerprint,
                 now=now,
                 # An OAuth sign-up carries no language of its own (`identity.signed_up_with_email`),
@@ -455,6 +456,15 @@ async def _refuse(
         await record_blocked_signup(session, fingerprint=fingerprint, signal=signal, now=now)
 
 
+def _brings_newer_address(identity: VerifiedIdentity, user: User) -> bool:
+    """Whether the token names another address than `user` has, and was issued after that one's."""
+    return (
+        bool(identity.email)
+        and identity.email != user.email
+        and (user.email_asserted_at is None or identity.issued_at > user.email_asserted_at)
+    )
+
+
 async def _reconcile(runtime: AccountsRuntime, user: User, identity: VerifiedIdentity) -> User:
     """Carry forward what the provider now asserts about the address.
 
@@ -462,28 +472,28 @@ async def _reconcile(runtime: AccountsRuntime, user: User, identity: VerifiedIde
     the provider is the authority on whether an address was proved, and a token that
     happens to omit the claim must not close a gate the student already passed. **The
     address itself is kept current**, so `users.email` does not silently rot into what
-    it was at signup. A token names the address as it was when issued, so for the hour a
-    token lives another device can still put a changed one back.
+    it was at signup, and only by a token issued after the one it came from: another
+    device's older token still names the address as it was, and must not put it back.
 
     `institutional_email_detected` is deliberately *not* recomputed. §5.1 makes it a
     two-stage check at signup — a registration-time fact — and recomputing it here would
     make a field that unlocks nothing change under a student for no observable reason.
     """
     verified_now = identity.email_verified and user.email_verified_at is None
-    address_changed = bool(identity.email) and identity.email != user.email
-    if not (verified_now or address_changed):
+    if not (verified_now or _brings_newer_address(identity, user)):
         return user
 
     async with runtime.database.session() as session:
-        # Read again under its lock, and only these two columns written: this copy may be older
-        # than a deletion or a settings change that has since committed.
+        # Read again under its lock, and only these columns written: this copy may be older than
+        # a deletion, a settings change or a newer address that has since committed.
         held = await session.get(User, user.id, with_for_update={"key_share": True})
         if held is None:  # pragma: no cover — accounts are never removed, only marked deleted
             return user
         if identity.email_verified and held.email_verified_at is None:
             held.email_verified_at = datetime.now(UTC)
-        if address_changed:
+        if _brings_newer_address(identity, held):
             held.email = identity.email
+            held.email_asserted_at = identity.issued_at
         await session.flush()
         session.expunge(held)
         return held

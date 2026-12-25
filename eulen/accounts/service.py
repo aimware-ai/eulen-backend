@@ -237,10 +237,14 @@ async def create_account(
     email_verified: bool,
     fingerprint: RequestFingerprint,
     now: datetime,
+    email_asserted_at: datetime | None = None,
     signed_up_in: Language | None = None,
     name: str | None = None,
 ) -> User:
     """Create the account, its identity, its device signal and its Track A event.
+
+    `email_asserted_at` is when the provider issued the token `email` comes from, so a token
+    issued before it can never put an earlier address back (`dependencies._reconcile`).
 
     `signed_up_in` is the interface language the student signed up in: the verified token's
     `user_metadata.locale` for an email sign-up (`identity.sign_up_language`), and the first
@@ -263,6 +267,7 @@ async def create_account(
 
     user = User(
         email=email,
+        email_asserted_at=email_asserted_at,
         email_verified_at=now if email_verified else None,
         institutional_email_detected=classification.institutional,
     )
