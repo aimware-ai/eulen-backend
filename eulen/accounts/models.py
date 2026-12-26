@@ -339,7 +339,8 @@ class Exam(Base, UserScopedMixin):
 
     Their own word, never the university's timetable. The day and the time are wall-clock, in
     `timezone`, because that is what an exam is announced in; an instant would move with the
-    zone's rules. In the account's export, and deleted with the account.
+    zone's rules. In the account's export. Deleting the account hides them with everything else,
+    and they are erased when its owner asks (§4.6).
     """
 
     __tablename__ = "exams"
