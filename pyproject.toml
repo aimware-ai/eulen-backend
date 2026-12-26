@@ -1510,6 +1510,7 @@ ignore_imports = [
     # Operator entry points (`python -m ...`) configure the process's own logging, as the
     # ingestion and re-embedding commands above do, so every field they report is printed.
     "eulen.accounts.catalogue -> eulen.observability",
+    "eulen.analytics.account_erasure -> eulen.observability",
     "eulen.workspace.erase -> eulen.observability",
     "eulen.workspace.reference_manager.rotate -> eulen.observability",
     "eulen.data -> eulen.observability.health",
@@ -1757,6 +1758,8 @@ ignore_imports = [
     "eulen.agent.** -> eulen.inference.admission",
     # §8.3.1: every surface that writes for a person is told who they are by the one module.
     "eulen.agent.** -> eulen.inference.audience",
+    # §4.6: the id the answering provider knows an erased account by.
+    "eulen.analytics.account_erasure -> eulen.inference.client",
     "eulen.chat.** -> eulen.inference.audience",
     "eulen.workspace.** -> eulen.inference.audience",
     "eulen.chat.** -> eulen.inference.campus",

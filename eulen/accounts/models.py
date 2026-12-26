@@ -692,7 +692,9 @@ class User(Base):
     Soft, mirroring how message deletion works: the account and its content are hidden
     immediately from the student's own view and from Eulen's future responses, and the
     underlying data stays on the indefinite-retention posture the rest of the product
-    already sets. There is no purge job anywhere in this backend.
+    already sets. There is no purge job anywhere in this backend: what a deleted account left is
+    erased only by an operator, when the person asks (`analytics.account_erasure`), and this row
+    is then emptied and kept.
     """
 
 

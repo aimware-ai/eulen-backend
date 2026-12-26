@@ -1135,6 +1135,42 @@ Each item is its own transaction, and the objects it released are deleted once t
 before the next item, so an interrupted run leaves no row naming a deleted object and no object of an
 item it had finished. A student's bookmark of an erased document goes with it.
 
+### Erasing a deleted account, when its owner asks
+
+The Privacy Policy gives a person who has deleted their account the right to have what it left erased,
+within **15 working days** of the request reaching `privacy@eulen.ai`. A justified delay can extend
+that once, by the same period, and the person is told why.
+
+1. **Check who is asking.** The request comes from the account's own address, or proves the same some
+   other way. If the account is not deleted yet, ask them to delete it: that ends their plan and gives
+   the members of their study groups their copies. The tool refuses otherwise.
+2. **Find the account's id** (`users.id`, by its email and `deleted_at`).
+3. **Count first**, with the production environment. Give the request's number as the reason, never
+   the person's name: the reason is kept.
+
+   ```
+   python -m eulen.analytics.account_erasure --operator you@aimware --reason "Request E-7" --account <uuid>
+   ```
+
+   **Save what it prints until step 6 is done.** `references` holds the address, the sign-in id, the
+   payment customer id and the answering id: what the other companies know the account by. They cannot
+   be read back after the erasure. It prints personal data, so do not paste it into a ticket.
+4. **Delete the sign-in service's user record first**, and wait an hour, the life of a session token.
+   A token that still works would open a new, empty account.
+5. **Erase**: the same command with `--erase`. Exit code `0` means everything went.
+   - `rows_remaining`: work that was running wrote more. Run it again.
+   - `objects_failed`: the store refused those files. Run it again; it remembers them.
+   - `objects_kept_for_others`: files another account also uploaded. They stay for that account.
+   - `stripe_events` counts payment events with the person's details taken out, not events deleted.
+6. **Ask everyone in `ask_elsewhere`** to erase what they hold, with the references from step 3.
+7. **Answer the person**: what was erased, and what stays and why (payment records, what other people
+   hold of shared conversations). If a company could not confirm, say which one and how to reach it:
+   the policy promises that.
+
+Running it again on an erased account is safe and erases nothing more. `account_erasures` keeps who ran
+each one, why, and how many rows went. **A database restored from a backup brings the account back**:
+after a restore, run the erasures completed since that backup again.
+
 ### An upload failed, or never finished
 
 An attachment or Library item carries `ingest_status` and, when `failed`, an `error_reason` that
@@ -2824,6 +2860,10 @@ every change they make is refused with `consent_required` (§5.7). The previous 
 table and asks nobody. Scheduled tasks, queued messages, recaps and reminders of every existing
 account wait until it accepts. `alembic downgrade` drops the only record of who agreed to what; export it
 first, or roll forward.
+
+**0108 (accounts erased)** adds `account_erasures`. The previous version ignores it. `alembic
+downgrade` drops the record of requests answered, and the list of stored files still to delete; export
+it first, or roll forward.
 
 **An institution's history survives a rollback past a new event kind, from this release on.**
 Postgres cannot drop an enum value, so a kind a later release adds to `institution_event_kind` stays

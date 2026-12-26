@@ -329,6 +329,10 @@ OUT_OF_SCOPE: Final[dict[str, str]] = {
         "and its `reference` names a job — operational machinery rather than a fact about the "
         "account. What the job *did* is in the tables its work wrote."
     ),
+    "account_erasures": (
+        "The operator's record that an erased account was erased (§4.6). There is nothing left to "
+        "export once it exists."
+    ),
     "disposable_domains": "Reference data: a domain list, with no account in it.",
     "announcements": (
         "Platform content: the notices operators publish to every account, with no account in "
