@@ -192,11 +192,11 @@ async def _present(database: Database, table: str, row: dict[str, Any]) -> bool:
 
 
 async def _erase(
-    database: Database, account: uuid.UUID, storage: RecordingStorage, *, dry_run: bool = False
+    database: Database, account: uuid.UUID, objects: RecordingStorage, *, dry_run: bool = False
 ) -> Erasure:
     return await erase_account(
         database,
-        cast(ObjectStorage, storage),
+        cast(ObjectStorage, objects),
         operator=OPERATOR,
         reason=REASON,
         account=account,
