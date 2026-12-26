@@ -450,7 +450,7 @@ class UploadIngestor:
             pages=pages,
             fallback_language=fallback_language,
         ):
-            await self._discard(subject, key, tuple(page_key for _, page_key, _, _ in pages))
+            await self._discard(subject, key)
             return UploadOutcome(ready=False)
         stages["write"] = time.monotonic() - stage
         await self._extract_references(subject, extraction)
@@ -643,16 +643,15 @@ class UploadIngestor:
                     )
         return True
 
-    async def _discard(self, subject: UploadSubject, key: str, pages: Sequence[str]) -> None:
+    async def _discard(self, subject: UploadSubject, key: str) -> None:
         """Leave nothing of an upload that was erased while it was being read: neither the pages
-        kept as they were recognised, nor the objects this run stored that no other row names."""
+        kept as they were recognised, nor the file, unless another row names it. Its page renders
+        were written just now, so they are the sweep's (`lifecycle.wanted_until`)."""
         async with self.database.session() as session:
             await lifecycle.purge(session, subject.id)
-            unnamed = await lifecycle.unnamed_page_objects(session, pages)
-            if not await still_named(session, key):
-                unnamed = (*unnamed, key)
-        for orphan in unnamed:
-            await self.storage.delete(orphan)
+            shared = await still_named(session, key)
+        if not shared:
+            await self.storage.delete(key)
 
     async def _embed(
         self,

@@ -52,7 +52,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from eulen.accounts import catalogue, errors
+from eulen.accounts import catalogue, consent, errors
 from eulen.accounts.catalogue import CourseContext
 from eulen.accounts.credits import refusal_error
 from eulen.accounts.entitlements import entitlements_for
@@ -609,6 +609,9 @@ async def _advance(
     stalled-turn sweep starts it once the window has room (`sweep`). Nothing is held while it
     waits: the window is kept, not lifted.
 
+    **So is not having accepted the texts in force** (§5.7): the sweep starts what waited once the
+    author accepts them.
+
     **So is having as many actions running as an author may** (§18.5): one of them ends, and the
     sweep starts what waited for it. Only `submitted`, the message being sent by this very call,
     is refused for it, because its author is there to be told.
@@ -634,7 +637,9 @@ async def _advance(
             waiting.add(request.author_user_id)
             await session.flush()
             continue
-        if refused.code is errors.ErrorCode.TOO_MANY_ACTIONS and request.id != submitted:
+        if refused.code is errors.ErrorCode.CONSENT_REQUIRED or (
+            refused.code is errors.ErrorCode.TOO_MANY_ACTIONS and request.id != submitted
+        ):
             waiting.add(request.author_user_id)
             continue
         refusals[request.id] = refused
@@ -654,6 +659,9 @@ async def _start(
     author = await session.get(User, request.author_user_id)
     if author is None or author.deleted_at is not None:
         return errors.not_found()
+    unagreed = (await consent.standing(session, author.id)).reason
+    if unagreed is not None:
+        return errors.consent_required(unagreed, consent.VERSION)
     subscription = await resolve_subscription(session, author.id)
     # One level for the hold and the row that records the turn: the author's dial, held to the
     # plan they are on now (§9.5), so a stored level above it is never what a turn is sized at.

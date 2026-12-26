@@ -22,8 +22,8 @@ field simply has it asked.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, time
-from typing import Annotated
+from datetime import date, datetime, time
+from typing import Annotated, Literal
 
 from pydantic import (
     AfterValidator,
@@ -34,6 +34,7 @@ from pydantic import (
     StringConstraints,
 )
 
+from eulen.accounts.consent import ConsentReason
 from eulen.accounts.models import Language, PictureSource, PresenceMode, ProfileField, Role
 from eulen.accounts.reference import MAX_NAME_LENGTH
 
@@ -123,6 +124,50 @@ class PictureCapabilities(BaseModel):
     sizes: tuple[int, ...]
     """The square sizes, in pixels, `GET /v1/pictures/{id}` serves: the smallest one at least as
     large as the avatar's drawn size in device pixels is the one to ask for."""
+
+
+class ConsentResponse(BaseModel):
+    """Whether the account has to accept the Terms and the Privacy Policy, and what it accepted
+    (§5.7)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    required: bool
+    """Whether to ask. While true, a request that would change something is refused with
+    `consent_required`; reading, exporting, cancelling and deleting are not."""
+
+    reason: ConsentReason | None
+    """`not_given` where the account accepted no version, `outdated` where it accepted an older
+    one, and null where nothing is required."""
+
+    version: date
+    """The version in force: the one to show, and to send back with `POST /v1/me/consent`."""
+
+    accepted_version: date | None
+    accepted_at: datetime | None
+
+
+class ConsentRequest(BaseModel):
+    """`POST /v1/me/consent`: what the person agreed to, as they were shown it (§5.7).
+
+    Each statement must be sent and be true. One the person did not make is not consent."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    version: date
+    """The version they were shown."""
+
+    language: Language
+    """The language they were shown it in."""
+
+    terms: Literal[True]
+    privacy_policy: Literal[True]
+    processing_abroad: Literal[True]
+    """They agree to their data being processed outside the Kingdom, and to it being passed to those
+    who help provide Eulen. The Privacy Policy asks for the two together."""
+
+    adult: Literal[True]
+    """They are 18 or over."""
 
 
 class MeResponse(BaseModel):
@@ -246,6 +291,9 @@ class MeResponse(BaseModel):
     refused, on every page load of every account. It discloses nothing new — the caller
     learns only a fact about their own account, which those routes would tell them anyway.
     """
+
+    consent: ConsentResponse
+    """Whether the account still has to accept the Terms and the Privacy Policy (§5.7)."""
 
     created_at: datetime
 

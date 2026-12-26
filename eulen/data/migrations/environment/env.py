@@ -47,6 +47,7 @@ from eulen.accounts.metering import (
 )
 from eulen.accounts.models import (
     CatalogueImport,
+    Consent,
     Course,
     Exam,
     Major,
@@ -74,7 +75,7 @@ from eulen.agent.models import (
     StudyGroupReport,
     TaskRun,
 )
-from eulen.analytics.models import AccountExport
+from eulen.analytics.models import AccountErasure, AccountExport
 from eulen.billing.models import (
     OveragePurchase,
     SeatFallbackCharge,
@@ -139,6 +140,7 @@ from eulen.workspace.models import (
 )
 
 MAPPED_MODELS = (
+    AccountErasure,
     AccountExport,
     Announcement,
     AnnouncementDismissal,
@@ -152,6 +154,7 @@ MAPPED_MODELS = (
     CardSet,
     CardSetAttempt,
     CatalogueImport,
+    Consent,
     CorpusChunk,
     CorpusChunkEmbedding,
     CorpusDocument,

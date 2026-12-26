@@ -36,19 +36,26 @@ import logging
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Final
+from typing import Annotated, Final, Literal
 
 import stripe
 from arq import ArqRedis
-from fastapi import APIRouter, Request, Response, status
+from fastapi import APIRouter, Query, Request, Response, status
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts import content_language, errors
+from eulen.accounts import content_language, errors, payment_events
 from eulen.accounts.buckets import overage_purchases_blocked
 from eulen.accounts.copy import SEAT_FALLBACK_CONSENT, SEAT_FALLBACK_CONSENT_VERSION
-from eulen.accounts.dependencies import IdempotencyKey, Principal, PrincipalDep, runtime_of
+from eulen.accounts.dependencies import (
+    IdempotencyKey,
+    Principal,
+    PrincipalBeforeConsentDep,
+    PrincipalDep,
+    consent_reason,
+    runtime_of,
+)
 from eulen.accounts.events.outbox import EventType, Outbox
 from eulen.accounts.institutions import HeldSeat, cover, held_seat, institution_of, redeem
 from eulen.accounts.ledger import lock_account
@@ -293,7 +300,14 @@ async def start_checkout(
 
 
 @router.post("/v1/billing/portal", summary="Manage billing")
-async def open_portal(request: Request, principal: PrincipalDep) -> PortalResponse:
+async def open_portal(
+    request: Request,
+    principal: PrincipalBeforeConsentDep,
+    action: Annotated[
+        Literal["cancel"] | None,
+        Query(description="Open on the cancellation of a plan that renews"),
+    ] = None,
+) -> PortalResponse:
     """Open the Stripe billing portal (§19.2, §19.6).
 
     Reachable by **every** student who has a Stripe customer, including one on an
@@ -302,16 +316,33 @@ async def open_portal(request: Request, principal: PrincipalDep) -> PortalRespon
     institution. The billing settings surface is therefore identical for institutional
     and individual students." There is no institutional branch in this handler, and that
     absence is the requirement.
+
+    Open before consent (§5.7): it is where a plan is cancelled. An account that has not agreed is
+    taken to the cancellation alone while it has a plan that renews, because the whole portal also
+    raises plans. Without one it gets the whole portal, the only way to its invoices.
+
+    A plan that is owed for (`past_due`) opens on the whole portal too, where its invoice is paid.
+    Stripe offers no cancellation there until it is, and only its cancellation page ends such a plan
+    unpaid (`docs.stripe.com/customer-management`, *Limitations*). `action=cancel` opens that page,
+    for anybody whose plan renews.
     """
     runtime = billing_runtime(request)
     if not runtime.gateway.can_open_portal:
         raise errors.billing_unavailable()
 
-    customer_id = principal.entitlements.subscription.stripe_customer_id
+    subscription = principal.entitlements.subscription
+    customer_id = subscription.stripe_customer_id
     if customer_id is None:
         raise errors.no_billing_account()
 
-    url = await runtime.gateway.portal_session(customer_id)
+    renews = personal_plan_in_force(subscription) and not subscription.ends_at_period_end
+    leaving = await consent_reason(request, principal.user_id) is not None
+    owes = subscription.status is SubscriptionStatus.PAST_DUE
+    cancels = renews and (action == "cancel" or (leaving and not owes))
+    url = await runtime.gateway.portal_session(
+        customer_id,
+        cancelling=subscription.stripe_subscription_id if cancels else None,
+    )
     if url is None:
         raise errors.billing_unavailable()
     return PortalResponse(portal_url=url)
@@ -692,7 +723,9 @@ async def consent_to_seat_fallback(
     summary="Stop your own card keeping your seat's plan",
     status_code=status.HTTP_204_NO_CONTENT,
 )
-async def withdraw_from_seat_fallback(request: Request, principal: PrincipalDep) -> Response:
+async def withdraw_from_seat_fallback(
+    request: Request, principal: PrincipalBeforeConsentDep
+) -> Response:
     """Withdraw the consent. Always allowed — switched on or off, on a seat or not — because
     a student must always be able to say no. The saved card stays; cards are managed in the
     billing portal.
@@ -755,6 +788,7 @@ async def receive_webhook(request: Request) -> Response:
         return Response(status_code=status.HTTP_400_BAD_REQUEST)
 
     accounts = runtime_of(request)
+    envelope = json.loads(payload)
     stored = True
     try:
         async with accounts.database.session() as session:
@@ -765,8 +799,13 @@ async def receive_webhook(request: Request) -> Response:
                     # The raw verified bytes, parsed once. Not `dict(event)`: the SDK
                     # wraps nested objects in its own types, which do not serialise to
                     # JSONB cleanly and would store the SDK's shape rather than Stripe's.
-                    # §19.2 asks for the envelope as sent, and this is it.
-                    payload=json.loads(payload),
+                    # §19.2 asks for the envelope as sent, and this is it, but for an account
+                    # already erased: its payments are kept and its details are not (§4.6).
+                    payload=(
+                        payment_events.without_person(envelope)
+                        if await payment_events.about_an_erased_account(session, envelope)
+                        else envelope
+                    ),
                 )
             )
     except IntegrityError:

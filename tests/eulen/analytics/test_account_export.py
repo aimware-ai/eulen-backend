@@ -99,6 +99,8 @@ EXPECTED_TABLES = {
     # The account itself: who it is, how it signs in, and what it is on.
     "users",
     "user_identities",
+    # §5.7: what it agreed to, and when.
+    "consents",
     # §16.6: the pictures it holds, and in the manifest each stored size of them, and what
     # operators did to them.
     "profile_pictures",
