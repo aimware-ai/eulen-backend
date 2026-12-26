@@ -562,10 +562,11 @@ async def require_principal_before_consent(
     """`require_principal`, admitting an account that has not agreed to the texts in force (§5.7).
 
     For the few changes a person who has not agreed, or does not, must still be able to make:
-    agreeing, choosing the language to read in, taking their work out, stopping a task, and ending
-    what they pay for. A route that allows only part of what it does then asks `require_consent`
-    for the rest. And for the two `POST`s that change nothing and show existing work: a diagram's
-    pictures and a source's citation. The deletion has `require_departing_principal`. Every other
+    agreeing, choosing the language to read in, taking their work out, stopping a task or other work
+    already asked for, and ending what they pay for. A route that allows only part of what it does
+    then asks `require_consent` for the rest. And for the two `POST`s that change nothing and show
+    existing work: a diagram's pictures and a source's citation. The deletion has
+    `require_departing_principal`. Every other
     refusal is `require_principal`'s own.
     """
     return await _resolve_principal(request, credentials)

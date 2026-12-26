@@ -269,9 +269,10 @@ async def _deep_research_response(
 
 @router.post("/deep-research/{run_id}/cancel", summary="Cancel a Deep Research run")
 async def cancel_deep_research(
-    request: Request, principal: ConsumingPrincipalDep, run_id: uuid.UUID
+    request: Request, principal: PrincipalBeforeConsentDep, run_id: uuid.UUID
 ) -> DeepResearchResponse:
-    """First-class cancellation (§12.3), decided under the run's row lock.
+    """First-class cancellation (§12.3), decided under the run's row lock. Open before consent
+    (§5.7): it only stops work.
 
     The request is recorded, and the worker that holds the run sees it before its next provider
     call, stops there, settles the hold against the work actually performed and delivers
@@ -629,9 +630,10 @@ async def _council_response(
 
 @router.post("/council/sessions/{session_id}/cancel", summary="Cancel a Council deliberation")
 async def cancel_council(
-    request: Request, principal: ConsumingPrincipalDep, session_id: uuid.UUID
+    request: Request, principal: PrincipalBeforeConsentDep, session_id: uuid.UUID
 ) -> CouncilResponse:
-    """Cancel a deliberation, by the contract `cancel_deep_research` documents: the request is
+    """Cancel a deliberation, by the contract `cancel_deep_research` documents, open before consent
+    as it is: the request is
     recorded under the row lock, the worker that holds the session stops before its next call
     and settles what it did, and a session no worker holds is closed here — and announced, on
     its stream and its thread's, as the worker would have."""

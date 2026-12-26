@@ -1069,10 +1069,13 @@ Set in the Stripe Dashboard, under Settings, Billing, Customer portal. They hold
 - **Cancel subscriptions: on, at the end of the period.** An account that has not accepted the texts
   in force is sent straight to its plan's cancellation, with the rest of the portal hidden. With this
   off, Stripe refuses that page and `POST /v1/billing/portal` answers `billing_unavailable`.
+- **Invoice history and updating payment methods: on.** Somebody whose payment failed settles it there,
+  an account that has not accepted the texts included.
 - **Change quantities: off.** A plan is one per person.
 - **Switch plans: on while the app has no other way to change a plan (§19.2).** The cost: an account
-  in that state whose plan is already set to end gets the whole portal, for its invoices, and could
-  renew the plan and raise it there. Only turning this off, for everyone, prevents it.
+  in that state whose plan is already set to end, or is owed for, gets the whole portal, for its
+  invoices, and could raise the plan there once it is renewed or paid. Only turning this off, for
+  everyone, prevents it.
 
 ### Removing a reported picture, and suspending an account's pictures
 

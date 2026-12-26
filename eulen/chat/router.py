@@ -49,6 +49,7 @@ from eulen.accounts.dependencies import (
     ConsumingPrincipalDep,
     IdempotencyKey,
     Principal,
+    PrincipalBeforeConsentDep,
     PrincipalDep,
 )
 from eulen.accounts.entitlements import entitlements_for
@@ -1008,10 +1009,10 @@ async def edit_turn_request(
     status_code=status.HTTP_204_NO_CONTENT,
 )
 async def withdraw_turn_request(
-    request: Request, principal: PrincipalDep, request_id: uuid.UUID
+    request: Request, principal: PrincipalBeforeConsentDep, request_id: uuid.UUID
 ) -> Response:
     """Withdraw a queued message before it starts, never charged (§7.9) — its author, the
-    thread's creator, or the group's owner."""
+    thread's creator, or the group's owner. Open before consent (§5.7): it only stops work."""
     await conductor.withdraw(
         runtime_of(request),
         request_id=request_id,

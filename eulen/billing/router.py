@@ -36,11 +36,11 @@ import logging
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Final
+from typing import Annotated, Final, Literal
 
 import stripe
 from arq import ArqRedis
-from fastapi import APIRouter, Request, Response, status
+from fastapi import APIRouter, Query, Request, Response, status
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -300,7 +300,14 @@ async def start_checkout(
 
 
 @router.post("/v1/billing/portal", summary="Manage billing")
-async def open_portal(request: Request, principal: PrincipalBeforeConsentDep) -> PortalResponse:
+async def open_portal(
+    request: Request,
+    principal: PrincipalBeforeConsentDep,
+    action: Annotated[
+        Literal["cancel"] | None,
+        Query(description="Open on the cancellation of a plan that renews"),
+    ] = None,
+) -> PortalResponse:
     """Open the Stripe billing portal (§19.2, §19.6).
 
     Reachable by **every** student who has a Stripe customer, including one on an
@@ -313,6 +320,11 @@ async def open_portal(request: Request, principal: PrincipalBeforeConsentDep) ->
     Open before consent (§5.7): it is where a plan is cancelled. An account that has not agreed is
     taken to the cancellation alone while it has a plan that renews, because the whole portal also
     raises plans. Without one it gets the whole portal, the only way to its invoices.
+
+    A plan that is owed for (`past_due`) opens on the whole portal too, where its invoice is paid.
+    Stripe offers no cancellation there until it is, and only its cancellation page ends such a plan
+    unpaid (`docs.stripe.com/customer-management`, *Limitations*). `action=cancel` opens that page,
+    for anybody whose plan renews.
     """
     runtime = billing_runtime(request)
     if not runtime.gateway.can_open_portal:
@@ -325,9 +337,11 @@ async def open_portal(request: Request, principal: PrincipalBeforeConsentDep) ->
 
     renews = personal_plan_in_force(subscription) and not subscription.ends_at_period_end
     leaving = await consent_reason(request, principal.user_id) is not None
+    owes = subscription.status is SubscriptionStatus.PAST_DUE
+    cancels = renews and (action == "cancel" or (leaving and not owes))
     url = await runtime.gateway.portal_session(
         customer_id,
-        cancelling=subscription.stripe_subscription_id if renews and leaving else None,
+        cancelling=subscription.stripe_subscription_id if cancels else None,
     )
     if url is None:
         raise errors.billing_unavailable()

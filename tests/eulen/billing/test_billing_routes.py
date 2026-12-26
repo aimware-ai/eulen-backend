@@ -646,6 +646,34 @@ async def test_before_consent_the_portal_is_a_plans_cancellation_while_there_is_
     assert gateway.cancelling == [None, "sub_theirs", None]
 
 
+async def test_a_plan_owed_for_can_be_paid_or_cancelled_before_consent(
+    api: httpx2.AsyncClient,
+    gateway: RecordingGateway,
+    database: Database,
+    student: uuid.UUID,
+) -> None:
+    """Stripe takes the payment in the whole portal, and cancels such a plan unpaid only on its
+    cancellation page. So the portal opens whole, and `action=cancel` opens that page."""
+    async with database.session() as session:
+        await transition(
+            session,
+            student,
+            tier=Tier.PLUS,
+            status=SubscriptionStatus.PAST_DUE,
+            reason=TransitionReason.PAYMENT_FAILED,
+            at=datetime.now(UTC),
+            stripe_customer_id="cus_portal",
+            stripe_subscription_id="sub_theirs",
+            ends_at_period_end=False,
+        )
+    await owes_consent(database, student)
+
+    await api.post("/v1/billing/portal", headers=bearer(TOKEN))
+    await api.post("/v1/billing/portal?action=cancel", headers=bearer(TOKEN))
+
+    assert gateway.cancelling == [None, "sub_theirs"]
+
+
 async def test_an_institutional_seat_reaches_the_same_portal(
     api: httpx2.AsyncClient,
     gateway: RecordingGateway,

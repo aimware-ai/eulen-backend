@@ -279,6 +279,10 @@ def test_only_the_ways_to_agree_or_to_leave_admit_an_account_before_consent() ->
         # Stopping a task. The route asks for consent itself where it is to resume one.
         ("PATCH", "/v1/tasks/{task_id}"),
         ("DELETE", "/v1/tasks/{task_id}"),
+        # Stopping work already asked for.
+        ("DELETE", "/v1/turn-requests/{request_id}"),
+        ("POST", "/v1/deep-research/{run_id}/cancel"),
+        ("POST", "/v1/council/sessions/{session_id}/cancel"),
         # These two change nothing: they show work the account already has.
         ("POST", "/v1/diagrams/preview"),
         ("POST", "/v1/references/citations"),
