@@ -24,7 +24,7 @@ from eulen.accounts.metering import (
 from eulen.accounts.models import Language, User
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.accounts.subscriptions import resolve as resolve_subscription
-from eulen.data.redis import Claims
+from eulen.data.redis import Claims, KeyRole, namespaced_key
 from eulen.inference.client import InferenceError
 from eulen.knowledge import corpus
 from eulen.knowledge.models import DocumentKind
@@ -1152,6 +1152,7 @@ async def test_a_section_that_fails_stores_nothing_and_releases_the_whole_hold(
 
 async def test_a_lease_that_lapses_frees_the_key_for_the_next_attempt(
     api: httpx2.AsyncClient,
+    api_app: FastAPI,
     generator: str,
     workspace: WorkspaceRuntime,
     answering: Provider,
@@ -1161,32 +1162,34 @@ async def test_a_lease_that_lapses_frees_the_key_for_the_next_attempt(
     operator. Held, the key answers `too_many_actions` and spends nothing; once the lease has
     lapsed the same key runs; and the dead holder's own release is refused rather than freeing a
     claim that is no longer its own.
+
+    The lease is long and is ended in Redis, so that no request has to beat it.
     """
     source_id = await _cells(api, generator)
     user_id = (await api.get("/v1/me", headers=bearer(generator))).json()["id"]
     answering.say("agent_task", answer(_flashcard_answer()))
     request = {"source": "document", "source_id": source_id, "kind": "flashcards", "count": 1}
     headers = {**bearer(generator), "Idempotency-Key": "lapse-1"}
+    claim = ("card-generation", str(user_id), "lapse-1")
+    key = namespaced_key(KeyRole.CACHE, *claim)
+    redis = api_app.state.redis.client
 
-    holding = workspace.claims.hold(
-        "card-generation", str(user_id), "lapse-1", ttl=timedelta(milliseconds=100)
-    )
-    assert await holding.__aenter__() is True
-    try:
-        blocked = await api.post("/v1/card-sets/generate", json=request, headers=headers)
-        assert blocked.status_code == status.HTTP_429_TOO_MANY_REQUESTS
-        assert answering.bodies("agent_task") == []
-    finally:
-        # The holder never released, as a killed worker never would: letting the lease run out is
-        # what the next request depends on. Its own release then refuses, because the claim is no
-        # longer its own — which is the ownership check this pins.
-        await asyncio.sleep(0.2)
-        await holding.__aexit__(None, None, None)
+    dead = workspace.claims.hold(*claim, ttl=timedelta(minutes=10))
+    assert await dead.__aenter__() is True
+    blocked = await api.post("/v1/card-sets/generate", json=request, headers=headers)
+    assert blocked.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+    assert answering.bodies("agent_task") == []
 
+    assert await redis.pexpire(key, 0), "the claim was still held until now"
     retried = await api.post("/v1/card-sets/generate", json=request, headers=headers)
 
     assert retried.status_code == status.HTTP_201_CREATED, retried.text
     assert len(answering.bodies("agent_task")) == 1
+
+    async with workspace.claims.hold(*claim, ttl=timedelta(minutes=10)) as held:
+        assert held
+        await dead.__aexit__(None, None, None)
+        assert await redis.exists(key), "a dead holder's release must free nobody else's claim"
 
 
 async def test_a_retry_returns_the_set_even_where_the_kind_was_derived_differently(

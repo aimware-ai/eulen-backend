@@ -102,14 +102,12 @@ async def test_a_burst_does_not_extend_its_own_window(redis: RedisConnection, sc
 async def test_the_window_resets_once_it_elapses(redis: RedisConnection, scope: str) -> None:
     """The other half: a fixed window that never reset would be a permanent ban."""
     limiter = RateLimiter(redis)
-    # A window comfortably longer than a broker round trip: at `300ms` the *second* check could
-    # land after the window had already expired on this broker, which makes the case measure the
-    # network. The property is that a window resets, and its length is incidental to that.
-    window = timedelta(seconds=2)
+    # Ended in Redis rather than waited out, so that the second check never has to beat it.
+    window = timedelta(minutes=10)
     assert (await limiter.check(scope, limit=1, window=window)).allowed is True
     assert (await limiter.check(scope, limit=1, window=window)).allowed is False
 
-    await asyncio.sleep(2.5)
+    assert await redis.client.pexpire(namespaced_key(KeyRole.CACHE, SEGMENT, scope), 0)
 
     assert (await limiter.check(scope, limit=1, window=window)).allowed is True
 
