@@ -1166,11 +1166,12 @@ a plan (14.2), Eulen stopping (15.3) or new Terms (17.1).
    - `refused`: the provider would not take these accounts' addresses, and nothing went. Another run
      tries them again, after everybody else.
    - `uncertain`: an earlier attempt's answer was lost, so nobody knows whether it went. Look in the
-     provider's log and write to them by hand if it did not.
+     provider's log, and write to them by hand if it did not. Either way, record them (step 7).
 6. **Check the provider's log for bounces and suppressions**, a few hours later. Accepted is not
    delivered: an address that bounced, or that the provider suppresses, counts as told here. Reach
    those people another way.
-7. **Record whoever you wrote to by hand**, or they stay in `left`. Give the proof as the evidence;
+7. **Record whoever you wrote to by hand**, and whoever the provider's log shows was sent it, or they
+   stay in `left`. Give the proof as the evidence;
    without `--record` it only says who would be recorded:
 
    ```
