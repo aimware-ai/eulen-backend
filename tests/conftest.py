@@ -37,7 +37,7 @@ import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
@@ -51,7 +51,7 @@ from arq import ArqRedis
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from redis.asyncio import ConnectionPool
-from sqlalchemy import Connection, select, text
+from sqlalchemy import Connection, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from config import ENVIRONMENT_VARIABLE, Environment, load_settings
@@ -59,7 +59,7 @@ from config.base import AppSettings
 from eulen.accounts import catalogue, consent
 from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
 from eulen.accounts.identity import IdentityVerificationError, VerifiedIdentity
-from eulen.accounts.models import Course, Major, Programme, Role, University, User
+from eulen.accounts.models import Consent, Course, Major, Programme, Role, University, User
 from eulen.accounts.pricing.catalog import CATALOG_PATH, PriceCatalog, parse
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.reference import normalise
@@ -522,6 +522,16 @@ class StubIdentityProvider:
 def bearer(token: str) -> dict[str, str]:
     """The `Authorization` header for `token`."""
     return {"Authorization": f"Bearer {token}"}
+
+
+async def owes_consent(database: Database, user_id: uuid.UUID) -> None:
+    """Leave the account as one that accepted a version since replaced (§5.7)."""
+    async with database.session() as session:
+        await session.execute(
+            update(Consent)
+            .where(Consent.user_id == user_id)
+            .values(version=consent.VERSION - timedelta(days=1))
+        )
 
 
 async def catalogue_course(

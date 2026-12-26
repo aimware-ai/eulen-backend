@@ -32,7 +32,10 @@ from eulen.accounts.dependencies import (
     ConsumingPrincipalDep,
     IdempotencyKey,
     Principal,
+    PrincipalBeforeConsentDep,
     PrincipalDep,
+    require_consent,
+    require_credit_consumption,
 )
 from eulen.accounts.entitlements import entitlements_for
 from eulen.accounts.models import PresenceMode, ProfilePicture, User
@@ -845,7 +848,7 @@ async def update_task(
 @router.patch("/tasks/{task_id}", summary="Pause, resume, or cancel a task")
 async def patch_task(
     request: Request,
-    principal: ConsumingPrincipalDep,
+    principal: PrincipalBeforeConsentDep,
     task_id: uuid.UUID,
     action: str = Query(pattern="^(pause|resume|cancel)$"),
 ) -> TaskResponse:
@@ -853,7 +856,12 @@ async def patch_task(
 
     Read under `FOR UPDATE`, as an edit reads it (`update_task`), so a pause, a resume, a cancel
     and an edit of the same task are one after the other: a resume never computes its next
-    occurrence from a rule an edit is replacing and books it after that edit commits."""
+    occurrence from a rule an edit is replacing and books it after that edit commits.
+
+    Stopping one is open before consent (§5.7). Resuming one asks for what starting one does."""
+    if action == "resume":
+        await require_consent(request, principal.user_id)
+        await require_credit_consumption(principal)
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
         task = await session.get(ScheduledTask, task_id, with_for_update=True)
@@ -873,10 +881,10 @@ async def patch_task(
 
 @router.delete("/tasks/{task_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Cancel a task")
 async def delete_task(
-    request: Request, principal: ConsumingPrincipalDep, task_id: uuid.UUID
+    request: Request, principal: PrincipalBeforeConsentDep, task_id: uuid.UUID
 ) -> None:
     """Cancel the caller's own task (§14.1), under the row lock an edit, a pause and a resume
-    take (`update_task`, `patch_task`)."""
+    take (`update_task`, `patch_task`). Open before consent (§5.7)."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
         task = await session.get(ScheduledTask, task_id, with_for_update=True)

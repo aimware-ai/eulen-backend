@@ -9,6 +9,11 @@ that existed before the record did, and for one that accepted a version since re
 required, `accounts.dependencies` refuses every request that would change something, and leaves
 open what a person who does not agree needs: reading, exporting, cancelling, deleting.
 
+**Nothing works for the account by itself meanwhile either.** The Privacy Policy rests what Eulen
+does with a person's data on this consent, so a scheduled task, a queued message, a weekly recap and
+a study reminder each ask here first. What can wait is held and goes on once the account accepts;
+what repeats is skipped.
+
 **Only ever added to.** A row is what somebody agreed to at one moment. A second acceptance of the
 same version leaves the first standing.
 """
@@ -21,7 +26,7 @@ from datetime import UTC, date, datetime
 from enum import StrEnum
 from typing import Final
 
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, SQLColumnExpression, exists, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -77,6 +82,11 @@ async def standing(session: AsyncSession, user_id: uuid.UUID) -> Standing:
     return Standing(accepted_version=newest.version, accepted_at=newest.accepted_at)
 
 
+def accepted(user_id: SQLColumnExpression[uuid.UUID]) -> ColumnElement[bool]:
+    """`Standing.reason is None`, as a condition of a query over many accounts."""
+    return exists().where(Consent.user_id == user_id, Consent.version >= VERSION)
+
+
 async def accept(session: AsyncSession, user_id: uuid.UUID, *, language: Language) -> Standing:
     """Record that the account accepted the version in force, shown to it in `language`."""
     await session.execute(
@@ -97,4 +107,4 @@ async def accept(session: AsyncSession, user_id: uuid.UUID, *, language: Languag
     return await standing(session, user_id)
 
 
-__all__ = ["VERSION", "ConsentReason", "Standing", "accept", "standing"]
+__all__ = ["VERSION", "ConsentReason", "Standing", "accept", "accepted", "standing"]

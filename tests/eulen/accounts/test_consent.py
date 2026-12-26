@@ -185,6 +185,29 @@ async def test_a_person_who_does_not_agree_can_read_choose_a_language_and_leave(
     assert (await api.delete("/v1/me", headers=bearer("new"))).status_code == 204
 
 
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"study_reminder_time": "18:00:00"},
+        {"web_search_enabled": False},
+        {"preferred_language": "ar", "auto_resume": True},
+    ],
+)
+async def test_only_the_language_and_the_time_zone_are_set_before_consent(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, patch: dict[str, Any]
+) -> None:
+    identity.issue("new", agreed=False)
+    allowed = {"preferred_language": "en", "timezone": "Asia/Amman"}
+    set_first = await api.patch("/v1/me/preferences", headers=bearer("new"), json=allowed)
+    assert set_first.json()["timezone"] == "Asia/Amman"
+
+    refused = await api.patch("/v1/me/preferences", headers=bearer("new"), json=patch)
+
+    assert refused.status_code == 403
+    assert refused.json()["error"]["code"] == "consent_required"
+    assert (await api.get("/v1/me", headers=bearer("new"))).json()["preferred_language"] == "en"
+
+
 async def test_a_person_who_does_not_agree_still_sees_diagrams_and_citations(
     api: httpx2.AsyncClient, identity: StubIdentityProvider
 ) -> None:

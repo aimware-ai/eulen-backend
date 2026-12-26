@@ -562,10 +562,11 @@ async def require_principal_before_consent(
     """`require_principal`, admitting an account that has not agreed to the texts in force (§5.7).
 
     For the few changes a person who has not agreed, or does not, must still be able to make:
-    agreeing, choosing the language to read in, taking their work out, and ending what they pay
-    for. And for the two `POST`s that change nothing and show existing work: a diagram's pictures
-    and a source's citation. The deletion has `require_departing_principal`. Every other refusal is
-    `require_principal`'s own.
+    agreeing, choosing the language to read in, taking their work out, stopping a task, and ending
+    what they pay for. A route that allows only part of what it does then asks `require_consent`
+    for the rest. And for the two `POST`s that change nothing and show existing work: a diagram's
+    pictures and a source's citation. The deletion has `require_departing_principal`. Every other
+    refusal is `require_principal`'s own.
     """
     return await _resolve_principal(request, credentials)
 
@@ -659,6 +660,20 @@ async def _resolve_principal(
             dormant=is_dormant(subscription),
         ),
     )
+
+
+async def consent_reason(request: Request, user_id: uuid.UUID) -> consent.ConsentReason | None:
+    """Why the account has to be asked for consent, or `None` where it has given it (§5.7)."""
+    async with runtime_of(request).database.session() as session:
+        return (await consent.standing(session, user_id)).reason
+
+
+async def require_consent(request: Request, user_id: uuid.UUID) -> None:
+    """Refuse what this route does only for an account that has agreed, on a route that lets the
+    others in for something else (`require_principal_before_consent`)."""
+    reason = await consent_reason(request, user_id)
+    if reason is not None:
+        raise errors.consent_required(reason, consent.VERSION)
 
 
 PrincipalDep = Annotated[Principal, Depends(require_principal)]

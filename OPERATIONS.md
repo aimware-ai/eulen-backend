@@ -1058,8 +1058,21 @@ them. What an operator may need to know:
 The two texts share one version, the date they print. `accounts.consent.VERSION` and the site's
 `LEGAL_VERSION` hold it. On the day new texts come into force, release the site with them first and
 this backend, with the new date, straight after. Every account is then asked to accept
-(`consent.reason` is `outdated`) and can change nothing until it has. Consents to earlier versions
-stay in `consents`.
+(`consent.reason` is `outdated`) and can change nothing until it has. Its scheduled tasks, queued
+messages, weekly recaps and study reminders wait for the same answer (§5.7), so expect fewer of them
+until people have come back. Consents to earlier versions stay in `consents`.
+
+### The billing portal's settings
+
+Set in the Stripe Dashboard, under Settings, Billing, Customer portal. They hold for every account.
+
+- **Cancel subscriptions: on, at the end of the period.** An account that has not accepted the texts
+  in force is sent straight to its plan's cancellation, with the rest of the portal hidden. With this
+  off, Stripe refuses that page and `POST /v1/billing/portal` answers `billing_unavailable`.
+- **Change quantities: off.** A plan is one per person.
+- **Switch plans: on while the app has no other way to change a plan (§19.2).** The cost: an account
+  in that state whose plan is already set to end gets the whole portal, for its invoices, and could
+  renew the plan and raise it there. Only turning this off, for everyone, prevents it.
 
 ### Removing a reported picture, and suspending an account's pictures
 
@@ -2805,7 +2818,8 @@ built. `alembic downgrade` drops both.
 **0107 (what each account agreed to)** adds `consents` and gives no account a row, so every account is
 asked the next time it is used. **Deploy the frontend that asks first**: until a person can agree,
 every change they make is refused with `consent_required` (§5.7). The previous version ignores the
-table and asks nobody. `alembic downgrade` drops the only record of who agreed to what; export it
+table and asks nobody. Scheduled tasks, queued messages, recaps and reminders of every existing
+account wait until it accepts. `alembic downgrade` drops the only record of who agreed to what; export it
 first, or roll forward.
 
 **An institution's history survives a rollback past a new event kind, from this release on.**

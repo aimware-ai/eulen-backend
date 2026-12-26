@@ -53,6 +53,7 @@ from eulen.accounts.dependencies import (
     Principal,
     PrincipalBeforeConsentDep,
     PrincipalDep,
+    consent_reason,
     runtime_of,
 )
 from eulen.accounts.events.outbox import EventType, Outbox
@@ -309,17 +310,25 @@ async def open_portal(request: Request, principal: PrincipalBeforeConsentDep) ->
     and individual students." There is no institutional branch in this handler, and that
     absence is the requirement.
 
-    Open before consent (§5.7): it is where a plan is cancelled.
+    Open before consent (§5.7): it is where a plan is cancelled. An account that has not agreed is
+    taken to the cancellation alone while it has a plan that renews, because the whole portal also
+    raises plans. Without one it gets the whole portal, the only way to its invoices.
     """
     runtime = billing_runtime(request)
     if not runtime.gateway.can_open_portal:
         raise errors.billing_unavailable()
 
-    customer_id = principal.entitlements.subscription.stripe_customer_id
+    subscription = principal.entitlements.subscription
+    customer_id = subscription.stripe_customer_id
     if customer_id is None:
         raise errors.no_billing_account()
 
-    url = await runtime.gateway.portal_session(customer_id)
+    renews = personal_plan_in_force(subscription) and not subscription.ends_at_period_end
+    leaving = await consent_reason(request, principal.user_id) is not None
+    url = await runtime.gateway.portal_session(
+        customer_id,
+        cancelling=subscription.stripe_subscription_id if renews and leaving else None,
+    )
     if url is None:
         raise errors.billing_unavailable()
     return PortalResponse(portal_url=url)

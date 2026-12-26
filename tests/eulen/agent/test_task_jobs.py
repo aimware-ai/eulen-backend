@@ -31,7 +31,7 @@ import pytest
 from fastapi import FastAPI, status
 from sqlalchemy import select, update
 
-from eulen.accounts import errors
+from eulen.accounts import consent, errors
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.catalogue import CourseContext
 from eulen.accounts.credits import Admission, CreditService, Refusal
@@ -96,6 +96,7 @@ from tests.conftest import (
     become,
     catalog_pricing,
     catalogue_course,
+    owes_consent,
     unreachable_broker,
 )
 from tests.eulen.agent.conftest import (
@@ -3723,3 +3724,86 @@ async def test_a_self_pause_withdraws_what_an_edit_booked_while_the_check_ran(
 
     assert (await _task_row(agent, task_id)).status is TaskStatus.PAUSED
     assert [run.id for run in await _runs(agent, task_id)] == [run_id]
+
+
+# ----------------------------------------------------------------------------- consent ---
+
+
+async def test_a_recurring_task_skips_while_consent_is_owed(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """§5.7: the texts changed after the task was made. Nothing is fetched or asked of a model,
+    and the next occurrence is booked, so accepting them is enough to go on."""
+    user_id = await _student(api, identity, subscribe)
+    task_id, _ = await _task(api)
+    await owes_consent(agent.database, user_id)
+    page = _Firecrawl(None)
+
+    assert await _run_next(agent, task_id, _collaborators(agent, page)) == "skipped_dormant"
+
+    first, second = await _runs(agent, task_id)
+    assert (first.status, first.failure_code) == (
+        TaskRunStatus.SKIPPED,
+        TaskRunFailure.CONSENT_REQUIRED,
+    )
+    assert second.status is TaskRunStatus.RUNNING
+    assert (await _task_row(agent, task_id)).status is TaskStatus.ACTIVE
+    assert provider.requests == []
+
+
+async def test_a_deadlines_preparation_is_held_until_consent_is_given(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+) -> None:
+    user_id = await _student(api, identity, subscribe)
+    task_id, _ = await _task(
+        api,
+        kind=TaskKind.DEADLINE_PREP.value,
+        instruction="my statistics final",
+        schedule_kind=ScheduleKind.DEADLINE.value,
+        rrule=None,
+        monitoring_target_url=None,
+        deadline_at=(datetime.now(UTC) + timedelta(days=10)).isoformat(),
+        prepare_before="one_day",
+    )
+    await owes_consent(agent.database, user_id)
+
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "frozen_dormant"
+    [held] = await _runs(agent, task_id)
+    assert (held.status, held.started_at) == (TaskRunStatus.RUNNING, None)
+    assert provider.requests == []
+
+    async with agent.database.session() as session:
+        await consent.accept(session, user_id, language=Language.EN)
+    provider.say(AGENT_TASK, answer("Tonight: five practice questions on hypothesis tests."))
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+
+
+async def test_a_task_can_be_stopped_but_not_changed_before_consent(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    user_id = await _student(api, identity, subscribe)
+    paused, _ = await _task(api)
+    deleted, _ = await _task(api)
+    await owes_consent(agent.database, user_id)
+    headers = bearer(TOKEN)
+
+    stopped = await api.patch(f"/v1/tasks/{paused}?action=pause", headers=headers)
+    assert stopped.json()["status"] == TaskStatus.PAUSED.value
+    assert (await api.delete(f"/v1/tasks/{deleted}", headers=headers)).status_code == 204
+    for refused in (
+        await api.patch(f"/v1/tasks/{paused}?action=resume", headers=headers),
+        await api.put(f"/v1/tasks/{paused}", headers=headers, json={}),
+    ):
+        assert refused.json()["error"]["code"] == "consent_required"
+    assert (await _task_row(agent, paused)).status is TaskStatus.PAUSED

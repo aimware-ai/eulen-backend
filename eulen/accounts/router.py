@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
+from typing import Final
 from zoneinfo import available_timezones
 
 from fastapi import APIRouter, HTTPException, Request, Response, status
@@ -36,6 +37,7 @@ from eulen.accounts.dependencies import (
     PrincipalBeforeConsentDep,
     PrincipalDep,
     enforce_workload_limit,
+    require_consent,
     runtime_of,
 )
 from eulen.accounts.entitlements import permits_reasoning
@@ -279,6 +281,9 @@ async def update_profile(
     return ProfileResponse(me=me, signals=signals)
 
 
+SETTABLE_BEFORE_CONSENT: Final = frozenset({"preferred_language", "timezone"})
+
+
 @router.patch("/me/preferences", summary="Update preferences")
 async def update_preferences(
     request: Request,
@@ -317,7 +322,12 @@ async def update_preferences(
     presentation preference the client applies; neither changes anything a plan includes, so no
     plan has a reason to refuse it. **Nor is `auto_resume`**: it decides when a plan's own
     allowance is used, never how much of it there is.
+
+    **Before consent, only the language and the time zone** (§5.7): the first is what the texts are
+    read in, and the app sends the second by itself.
     """
+    if not patch.model_fields_set <= SETTABLE_BEFORE_CONSENT:
+        await require_consent(request, principal.user_id)
     levels = reasoning_levels(runtime_of(request).settings)
     capabilities = principal.entitlements.capabilities
     if patch.reasoning_default is not None:

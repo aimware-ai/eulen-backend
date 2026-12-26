@@ -66,8 +66,10 @@ class SilentGateway(RecordingGateway):
         await super().checkout_session(**arguments)
         return None
 
-    async def portal_session(self, customer_id: str) -> str | None:
-        await super().portal_session(customer_id)
+    async def portal_session(
+        self, customer_id: str, *, cancelling: str | None = None
+    ) -> str | None:
+        await super().portal_session(customer_id, cancelling=cancelling)
         return None
 
 
