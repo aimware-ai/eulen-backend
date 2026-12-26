@@ -110,12 +110,12 @@ MEANING: Final[dict[Act, LocalisedText]] = {
     ),
     Act.REOPENED: LocalisedText(
         en=(
-            "We looked at it again, and you can use your account as before. If you had a paid "
-            "plan, check it in Settings: closing an account stops its plan from renewing."
+            "A person looked at it again, and you can use your account as before. If you had a "
+            "paid plan, check it in Settings: closing an account stops its plan from renewing."
         ),
         ar=(
-            "راجعنا الأمر، ويمكنك استخدام حسابك كما كان. إن كانت لديك خطة مدفوعة فتحقق منها في "
-            "الإعدادات، لأن إغلاق الحساب يوقف تجدد خطته."
+            "راجع شخص الأمر من جديد، ويمكنك استخدام حسابك كما كان. إن كانت لديك خطة مدفوعة "
+            "فتحقق منها في الإعدادات، لأن إغلاق الحساب يوقف تجدد خطته."
         ),
     ),
 }

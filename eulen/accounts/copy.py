@@ -253,22 +253,22 @@ does not accuse: the student on the other end of a shared campus NAT did nothing
 
 ACCOUNT_SUSPENDED: Final = LocalisedText(
     en=(
-        "This account is suspended. The reason is in the email we sent you. "
-        "To have it looked at again, write to support@eulen.ai."
+        "This account is suspended. The email you were sent says why. "
+        "To have it looked at again, contact support."
     ),
     ar=(
-        "هذا الحساب موقوف. السبب في الرسالة التي أرسلناها إلى بريدك الإلكتروني. "
-        "لإعادة النظر في الأمر، اكتب إلى support@eulen.ai."
+        "هذا الحساب موقوف. ستجد السبب في رسالة وصلت إلى بريدك الإلكتروني. "
+        "لإعادة النظر في الأمر، تواصل مع الدعم."
     ),
 )
 ACCOUNT_CLOSED: Final = LocalisedText(
     en=(
-        "This account is closed. The reason is in the email we sent you. "
-        "To have it looked at again, write to support@eulen.ai."
+        "This account is closed. The email you were sent says why. "
+        "To have it looked at again, contact support."
     ),
     ar=(
-        "هذا الحساب مغلق. السبب في الرسالة التي أرسلناها إلى بريدك الإلكتروني. "
-        "لإعادة النظر في الأمر، اكتب إلى support@eulen.ai."
+        "هذا الحساب مغلق. ستجد السبب في رسالة وصلت إلى بريدك الإلكتروني. "
+        "لإعادة النظر في الأمر، تواصل مع الدعم."
     ),
 )
 """An operator has shut the account out (§5.8). Where the reason is and who looks again, as the
