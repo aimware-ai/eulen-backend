@@ -19,7 +19,7 @@ from eulen.accounts.models import Language, User
 from eulen.data.engine import Database
 from eulen.retention import notices
 from eulen.retention.models import AccountNotice, AccountNoticeDelivery
-from eulen.retention.notices import Kind, Notice, NoticeRefusedError, Report, announce
+from eulen.retention.notices import Kind, Notice, NoticeRefusedError, Report, announce, told_by_hand
 
 FAR = datetime.now(UTC).date() + timedelta(days=60)
 
@@ -124,7 +124,7 @@ async def test_each_account_in_use_is_told_once_in_its_own_language(
     english = next(message for message in outbox.sent if message.to == "en@example.com")
     assert "أصبح القسم ٩ أوضح." in arabic.text
     assert "Section 9 {now} says more." in english.text
-    assert "close your account before then" in english.text
+    assert "delete your account before then" in english.text
     assert all(row.sent_at is not None for row in await _deliveries(database))
 
 
@@ -261,6 +261,73 @@ async def test_a_refusal_after_a_lost_answer_is_uncertain(
     assert (report.sent, report.left, report.complete) == (2, 1, False)
     (kept,) = [row for row in await _deliveries(database) if row.sent_at is None]
     assert kept.attempted_at is not None
+
+
+async def test_somebody_told_by_hand_is_recorded_and_the_notice_can_finish(
+    database: Database, people: dict[str, uuid.UUID]
+) -> None:
+    outbox = Outbox()
+    outbox.bad = {"en@example.com"}
+    await _send(database, outbox)
+
+    async def by_hand(account: uuid.UUID, *, dry_run: bool) -> notices.ByHand:
+        return await told_by_hand(
+            database,
+            _notice(),
+            [account],
+            operator="ops@eulen",
+            evidence="ticket T-9",
+            dry_run=dry_run,
+        )
+
+    shown = await by_hand(people["en"], dry_run=True)
+    assert (shown.recorded, shown.left) == ((people["en"],), 1)
+    done = await by_hand(people["en"], dry_run=False)
+    assert (done.recorded, done.unknown, done.left) == ((people["en"],), (), 0)
+    again = await by_hand(people["en"], dry_run=False)
+    assert (again.recorded, again.unknown) == ((), (people["en"],))
+
+    (row,) = [row for row in await _deliveries(database) if row.by_hand_operator is not None]
+    assert (row.user_id, row.by_hand_operator, row.by_hand_evidence) == (
+        people["en"],
+        "ops@eulen",
+        "ticket T-9",
+    )
+    outbox.sent.clear()
+    assert (await _send(database, outbox)).complete
+    assert outbox.sent == []
+
+
+async def test_only_an_account_already_tried_can_be_recorded_as_told_by_hand(
+    database: Database, people: dict[str, uuid.UUID]
+) -> None:
+    async def by_hand(account: uuid.UUID) -> notices.ByHand:
+        return await told_by_hand(
+            database,
+            _notice(),
+            [account],
+            operator="ops@eulen",
+            evidence="ticket T-9",
+            dry_run=False,
+        )
+
+    with pytest.raises(NoticeRefusedError, match="not been sent"):
+        await by_hand(people["en"])
+    await _send(database, Outbox())
+    async with database.session() as session:
+        late = User(email="late@example.com")
+        session.add(late)
+        await session.flush()
+        joined = late.id
+
+    for account in (joined, people["closed"], uuid.uuid4()):
+        assert (await by_hand(account)).unknown == (account,)
+
+
+@pytest.mark.parametrize("extra", [["--told", str(uuid.uuid4()), "--send"], ["--record"]])
+def test_recording_by_hand_is_kept_apart_from_sending(extra: list[str]) -> None:
+    with pytest.raises(SystemExit):
+        notices._arguments(["--operator", "a", "--evidence", "b", "--notice", "n.json", *extra])
 
 
 async def test_refusals_in_a_row_stop_the_run(

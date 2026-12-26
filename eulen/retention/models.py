@@ -161,6 +161,11 @@ class AccountNoticeDelivery(Base, UserScopedMixin):
     refused_at: Mapped[datetime | None] = mapped_column(default=None)
     """When the provider last refused it. The next attempt comes after everyone else's."""
 
+    by_hand_operator: Mapped[str | None] = mapped_column(Text(), default=None)
+    by_hand_evidence: Mapped[str | None] = mapped_column(Text(), default=None)
+    """Who recorded that a person was told by hand, and the proof. `sent_at` is then the time of the
+    record. Null where the command sent it."""
+
 
 __all__ = [
     "AccountNotice",

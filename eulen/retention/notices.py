@@ -2,6 +2,7 @@
 
     python -m eulen.retention.notices --operator NAME --evidence TEXT --notice FILE
     python -m eulen.retention.notices --operator NAME --evidence TEXT --notice FILE --send
+    python -m eulen.retention.notices ... --notice FILE --told ACCOUNT [--told ACCOUNT] [--record]
 
 The Terms (7.1, 14.2, 15.3, 17.1) promise an email at least 30 days before such a change. This
 sends it, to each person in their own language.
@@ -35,6 +36,10 @@ provider refuses after an attempt whose answer was lost: the first may have gone
 plan goes on. A run goes round again until nobody is left, so an account created meanwhile is told
 too. One created after it ends is not: run it again (`OPERATIONS.md` §5).
 
+**Somebody written to by hand is recorded with `--told`**, with the proof as the evidence. Only an
+account this notice was tried for and is still waiting: whoever was never tried is emailed by a run.
+Without `--record` it says what it would record.
+
 **Told means that the mail provider accepted the email**, not that it arrived. Bounces and
 suppressed addresses are in the provider's log and nowhere here.
 """
@@ -60,6 +65,7 @@ from babel.dates import format_date
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 from sqlalchemy import Select, func, select
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import get_settings
 from eulen.accounts.account_email import AccountMailer, Delivery
@@ -128,11 +134,11 @@ CLOSING: Final[dict[Kind, LocalisedText]] = {
     Kind.TERMS: LocalisedText(
         en=(
             "This takes effect on {date}. If you don't accept it, you can cancel your plan and "
-            "close your account before then. If you go on using Eulen after that, the new version "
+            "delete your account before then. If you go on using Eulen after that, the new version "
             "applies to you."
         ),
         ar=(
-            "يسري ذلك من {date}. وإذا كنت لا تقبله، فيمكنك إلغاء خطتك وإغلاق حسابك قبل هذا "
+            "يسري ذلك من {date}. وإذا كنت لا تقبله، فيمكنك إلغاء خطتك وحذف حسابك قبل هذا "
             "التاريخ. وإذا واصلت استخدام Eulen بعده، فستسري عليك النسخة الجديدة."
         ),
     ),
@@ -373,6 +379,68 @@ async def _attempt(mailer: AccountMailer, message: DesignedMessage) -> tuple[Del
     return outcome, lost and outcome is not Delivery.SENT
 
 
+@dataclass(frozen=True, slots=True)
+class ByHand:
+    """What recording people told by hand did, or would do."""
+
+    recorded: tuple[uuid.UUID, ...]
+    unknown: tuple[uuid.UUID, ...]
+    """Not recorded: already told, never tried, or not an account that is told."""
+
+    left: int
+    """Accounts still to be told."""
+
+    dry_run: bool
+
+
+async def told_by_hand(
+    database: Database,
+    notice: Notice,
+    accounts: Sequence[uuid.UUID],
+    *,
+    operator: str,
+    evidence: str,
+    dry_run: bool = True,
+) -> ByHand:
+    """Record that a person wrote to these accounts, which no run could tell. No date is checked:
+    the evidence says when they were told."""
+    if not operator.strip() or not evidence.strip():
+        raise NoticeRefusedError("a record names its operator and the proof they were told")
+    recorded = await _recorded(database, notice)
+    if recorded is None:
+        raise NoticeRefusedError(f"{notice.key!r} has not been sent to anybody yet")
+    now = datetime.now(UTC)
+    async with database.session() as session:
+        found = await session.scalars(
+            select(AccountNoticeDelivery)
+            .where(
+                AccountNoticeDelivery.user_id.in_(_waiting(recorded.id).with_only_columns(User.id)),
+                AccountNoticeDelivery.notice_id == recorded.id,
+                AccountNoticeDelivery.user_id.in_(accounts),
+            )
+            .with_for_update()
+        )
+        waiting = {row.user_id: row for row in found}
+        if not dry_run:
+            for row in waiting.values():
+                row.sent_at = now
+                row.by_hand_operator = operator.strip()
+                row.by_hand_evidence = evidence.strip()
+            await session.flush()
+        left = await _left(session, recorded.id)
+    return ByHand(
+        recorded=tuple(account for account in accounts if account in waiting),
+        unknown=tuple(account for account in accounts if account not in waiting),
+        left=left,
+        dry_run=dry_run,
+    )
+
+
+async def _left(session: AsyncSession, notice_id: uuid.UUID) -> int:
+    remaining = select(func.count()).select_from(_waiting(notice_id).subquery())
+    return await session.scalar(remaining) or 0
+
+
 async def announce(
     database: Database,
     mailer: AccountMailer,
@@ -484,8 +552,7 @@ async def announce(
                 report.stopped = f"the mail provider refused {REFUSED_IN_A_ROW} emails in a row"
                 break
     async with database.session() as session:
-        remaining = select(func.count()).select_from(_waiting(notice_id).subquery())
-        report.left = await session.scalar(remaining) or 0
+        report.left = await _left(session, notice_id)
     return report
 
 
@@ -505,7 +572,24 @@ def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
         action="store_true",
         help="send it; without this, count and show, and send nothing",
     )
-    return parser.parse_args(argv)
+    parser.add_argument(
+        "--told",
+        action="append",
+        type=uuid.UUID,
+        metavar="ACCOUNT",
+        help="an account told by hand; repeat it for each. Sends nothing",
+    )
+    parser.add_argument(
+        "--record",
+        action="store_true",
+        help="record those named by --told; without this, say who would be, and change nothing",
+    )
+    arguments = parser.parse_args(argv)
+    if arguments.told and arguments.send:
+        parser.error("--told records people told by hand and sends nothing; leave out --send")
+    if arguments.record and not arguments.told:
+        parser.error("--record needs --told")
+    return arguments
 
 
 def read(path: Path) -> Notice:
@@ -532,6 +616,34 @@ async def run(arguments: argparse.Namespace, notice: Notice) -> Report:
             )
     finally:
         await database.dispose()
+
+
+async def record(arguments: argparse.Namespace, notice: Notice) -> ByHand:
+    database = Database(get_settings())
+    try:
+        return await told_by_hand(
+            database,
+            notice,
+            arguments.told,
+            operator=arguments.operator,
+            evidence=arguments.evidence,
+            dry_run=not arguments.record,
+        )
+    finally:
+        await database.dispose()
+
+
+def printed_by_hand(notice: Notice, result: ByHand) -> str:
+    return json.dumps(
+        {
+            "notice": notice.key,
+            "dry_run": result.dry_run,
+            "told_by_hand": [str(account) for account in result.recorded],
+            "not_recorded": [str(account) for account in result.unknown],
+            "left": result.left,
+        },
+        indent=2,
+    )
 
 
 def printed(notice: Notice, report: Report) -> str:
@@ -565,6 +677,20 @@ def main(argv: Sequence[str] | None = None) -> None:
     arguments = _arguments(argv)
     try:
         notice = read(arguments.notice)
+        if arguments.told:
+            result = asyncio.run(record(arguments, notice))
+            logger.info(
+                "Accounts told by hand",
+                extra={
+                    "operator": arguments.operator,
+                    "account_notice": notice.key,
+                    "dry_run": result.dry_run,
+                    "notices_recorded": len(result.recorded),
+                    "notices_left": result.left,
+                },
+            )
+            sys.stdout.write(printed_by_hand(notice, result) + "\n")
+            sys.exit(1 if result.unknown else 0)
         report = asyncio.run(run(arguments, notice))
     except NoticeRefusedError as error:
         raise SystemExit(str(error)) from error
@@ -587,6 +713,7 @@ def main(argv: Sequence[str] | None = None) -> None:
 
 
 __all__ = [
+    "ByHand",
     "Kind",
     "Notice",
     "NoticeRefusedError",
@@ -594,6 +721,7 @@ __all__ = [
     "announce",
     "email",
     "read",
+    "told_by_hand",
 ]
 
 

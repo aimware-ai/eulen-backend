@@ -1170,7 +1170,15 @@ a plan (14.2), Eulen stopping (15.3) or new Terms (17.1).
 6. **Check the provider's log for bounces and suppressions**, a few hours later. Accepted is not
    delivered: an address that bounced, or that the provider suppresses, counts as told here. Reach
    those people another way.
-7. **Run it again for whoever has joined since**, a few days apart and for the last time just before
+7. **Record whoever you wrote to by hand**, or they stay in `left`. Give the proof as the evidence;
+   without `--record` it only says who would be recorded:
+
+   ```
+   python -m eulen.retention.notices --operator you@aimware --evidence "sent by hand on 3 March, ticket T-1301" --notice terms.json --told <account> --told <account> --record
+   ```
+
+   `not_recorded` (and exit `1`) names accounts already told, never tried, or no longer told.
+8. **Run it again for whoever has joined since**, a few days apart and for the last time just before
    the 30-day cutoff. After it the command refuses.
 
 **Open, for the founders: people who join in the last 30 days.** The command does not tell them, and
