@@ -790,9 +790,9 @@ class AccountAction(Base):
     emailed_at: Mapped[datetime | None] = mapped_column(default=None)
     """When the email about it was accepted for delivery, or null while it has not been."""
 
-    email_unsettled: Mapped[bool] = mapped_column(nullable=False)
-    """Whether an email may have gone that nobody knows of. True from before each attempt until the
-    provider has answered it."""
+    emails_unanswered: Mapped[int] = mapped_column(nullable=False)
+    """How many attempts to email it the provider has not answered, any of which may have gone.
+    Counted before each attempt, and uncounted once it is answered."""
 
 
 class Consent(Base, UserScopedMixin):

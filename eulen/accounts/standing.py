@@ -21,7 +21,7 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Final
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.account_email import AccountMailer, Delivery
@@ -240,11 +240,11 @@ async def act(
                 raise ActConflictError(
                     "the person was given another reason; send that one, or reopen it first"
                 )
-            if standing.email_unsettled:
+            if standing.emails_unanswered:
                 raise ActConflictError(
                     "another reason is on record, and nobody knows whether its email went: the "
-                    "mail provider's answer was lost. Send that reason again to settle it, or "
-                    "reopen the account first"
+                    "mail provider's answer was lost, or has not come yet. Send that reason again "
+                    "to settle it, or reopen the account first"
                 )
         if moves or corrects:
             if moves:
@@ -258,9 +258,8 @@ async def act(
                 operator=operator.strip(),
                 evidence=evidence.strip(),
                 at=at,
-                email_unsettled=True,
+                emails_unanswered=1,
             )
-            unsettled = False
             session.add(row)
             await session.flush()
             # What Stripe was asked under the earlier standing says nothing of this one: a plan
@@ -275,9 +274,12 @@ async def act(
                 # Already open and never otherwise, or already told.
                 return Outcome(changed=False, emailed=standing is not None)
             row = standing
-            unsettled = row.email_unsettled
-            row.email_unsettled = True
-            await session.flush()
+            await session.execute(
+                update(AccountAction)
+                .where(AccountAction.id == row.id)
+                .values(emails_unanswered=AccountAction.emails_unanswered + 1)
+                .execution_options(synchronize_session=False)
+            )
         address, language = user.email, user.preferred_language
         session.expunge(row)
     changed = moves or corrects
@@ -294,12 +296,15 @@ async def act(
         message(row, address=address, language=language), timeout=SEND_TIMEOUT_SECONDS
     )
     sent = outcome is Delivery.SENT
-    if sent or (outcome in NOT_SENT and not unsettled):
+    if sent or outcome in NOT_SENT:
+        # Only this attempt is settled. Another may have been made meanwhile, by the same act sent
+        # twice, and what became of that one stands.
+        settled = update(AccountAction).where(AccountAction.id == row.id)
+        settled = settled.values(emails_unanswered=AccountAction.emails_unanswered - 1)
+        if sent:
+            settled = settled.values(emailed_at=func.coalesce(AccountAction.emailed_at, at))
         async with database.session() as session:
-            stored = await session.get(AccountAction, row.id)
-            if stored is not None:
-                stored.email_unsettled = False
-                stored.emailed_at = at if sent else None
+            await session.execute(settled)
     return Outcome(changed=changed, emailed=sent)
 
 

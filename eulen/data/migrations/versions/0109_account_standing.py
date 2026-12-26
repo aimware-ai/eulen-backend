@@ -45,7 +45,7 @@ def upgrade() -> None:
         sa.Column("evidence", sa.Text(), nullable=False),
         sa.Column("at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("emailed_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("email_unsettled", sa.Boolean(), nullable=False),
+        sa.Column("emails_unanswered", sa.Integer(), nullable=False),
         sa.Column(
             "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
         ),

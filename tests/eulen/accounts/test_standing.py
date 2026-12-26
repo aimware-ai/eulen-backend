@@ -229,6 +229,36 @@ async def test_a_reason_the_person_cannot_have_been_given_can_be_corrected(
     assert [row["emailed_at"] is not None for row in history] == [True, False]
 
 
+@pytest.mark.parametrize("other", [Delivery.SENT, Delivery.UNAVAILABLE])
+async def test_a_refused_attempt_forgets_nothing_of_another_made_meanwhile(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    outbox: Outbox,
+    monkeypatch: pytest.MonkeyPatch,
+    other: Delivery,
+) -> None:
+    account = await _account(api, identity)
+    outbox.answer = Delivery.REFUSED
+    await _act(api, account, "suspend", SHUT_OUT)
+    attempts = 0
+
+    async def send(message: DesignedMessage, *, timeout: float) -> Delivery:
+        nonlocal attempts
+        attempts += 1
+        if attempts > 1:
+            return other
+        await _act(api, account, "suspend", SHUT_OUT)
+        return Delivery.REFUSED
+
+    monkeypatch.setattr(outbox, "send_designed", send)
+    await _act(api, account, "suspend", SHUT_OUT)
+    assert attempts == 2
+
+    corrected = {**SHUT_OUT, "reason": {**REASON, "en": "The corrected reason."}}
+    assert (await _act(api, account, "suspend", corrected)).status_code == 409
+    assert attempts == 2
+
+
 async def test_opening_an_account_forgets_that_its_plan_was_asked_to_end(
     api: httpx2.AsyncClient, identity: StubIdentityProvider, outbox: Outbox, database: Database
 ) -> None:
