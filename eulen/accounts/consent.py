@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import Consent, Language
 
-VERSION: Final = date(2026, 12, 25)
+VERSION: Final = date(2026, 12, 26)
 """The version of the Terms and the Privacy Policy in force; the two share one.
 
 It is the date the site prints on both (`LEGAL_VERSION` in `eulen-frontend`), and it moves on the
