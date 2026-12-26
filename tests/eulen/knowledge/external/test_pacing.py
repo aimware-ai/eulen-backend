@@ -489,7 +489,7 @@ async def test_a_bare_rate_limit_earns_the_row_s_own_short_cooldown(
     """A vendor whose `429` was measured not to mean "too fast" (Semantic Scholar's) is not silenced
     for a minute by one; a stated wait and a rejected key keep their full weight."""
     await fresh(redis)
-    gate = pacer(redis, rate=100.0, burst=5, penalty=60.0, rate_limit_penalty=0.3)
+    gate = pacer(redis, rate=100.0, burst=5, penalty=60.0, rate_limit_penalty=20.0)
 
     with pytest.raises(ProviderRateLimitedError):
         async with gate.reserve(VENDOR, timeout_seconds=1.0):
@@ -498,8 +498,8 @@ async def test_a_bare_rate_limit_earns_the_row_s_own_short_cooldown(
     refused = await take(gate)
     assert refused.refusal is PacingRefusal.COOLDOWN
     assert refused.retry_in_ms is not None
-    assert refused.retry_in_ms <= 300
-    await asyncio.sleep(0.4)
+    assert refused.retry_in_ms <= 20_000
+    await store(redis, {"cooldown_until": 1})  # over, without the call above having to beat it
     assert (await take(gate)).allowed
 
     await fresh(redis)

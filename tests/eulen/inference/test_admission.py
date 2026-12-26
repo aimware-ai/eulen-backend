@@ -98,6 +98,11 @@ async def _until(condition: Callable[[], Awaitable[bool]], *, timeout: float = 2
     raise AssertionError("the admission layer did not reach the expected state in time")
 
 
+def _in_ms(wait: timedelta) -> int:
+    """The moment `wait` from now, as the lease set scores it."""
+    return int((datetime.now(UTC) + wait).timestamp() * 1000)
+
+
 async def _queued(admission: AdmissionController, count: int) -> None:
     """Wait until exactly `count` requests are registered as waiting."""
     await _until(lambda: _waiting_is(admission, count))
@@ -620,48 +625,58 @@ async def test_a_retained_probe_keeps_its_slot_but_stops_being_the_probe(
 
 async def test_a_held_lease_is_renewed_past_its_lifetime(redis: RedisConnection) -> None:
     """The overcommit the simulation found (REPORT §4.3): a lease outlived by its stream
-    handed the slot on while the provider still counted it."""
+    handed the slot on while the provider still counted it.
+
+    The lease is brought nearer its end in Redis, and each time a renewal puts it back."""
     admission = AdmissionController(
         redis,
         capacity=1,
         aging=AGING,
-        lease=timedelta(milliseconds=600),
-        renew_every=timedelta(milliseconds=150),
+        lease=LEASE,
+        renew_every=timedelta(milliseconds=50),
         namespace=f"test-{uuid.uuid4().hex}",
     )
+    leases = admission._key("leases")
     admitted: list[bool] = []
 
     async def second() -> None:
         async with admission.admit(QueuePriority.HIGHEST):
             admitted.append(True)
 
-    async with admission.admit(QueuePriority.HIGHEST):
+    async with admission.admit(QueuePriority.HIGHEST) as held:
         waiting = asyncio.create_task(second())
-        await asyncio.sleep(2.0)
+        await _queued(admission, 1)
+        for _ in range(3):
+            sooner = _in_ms(LEASE / 2)
+            await redis.client.zadd(leases, {held.token: sooner})
+
+            async def renewed(sooner: int = sooner) -> bool:
+                return (await redis.client.zscore(leases, held.token) or 0) > sooner
+
+            await _until(renewed)
         assert admitted == [], "a slot under a live call must not be handed on"
         assert await admission.in_flight() == 1
     await waiting
     assert admitted == [True]
 
 
-async def test_a_dead_holders_slot_comes_back_within_the_lease(redis: RedisConnection) -> None:
-    admission = AdmissionController(
-        redis,
-        capacity=1,
-        aging=AGING,
-        lease=timedelta(milliseconds=600),
-        renew_every=timedelta(milliseconds=150),
-        namespace=f"test-{uuid.uuid4().hex}",
-    )
+async def test_a_dead_holders_slot_comes_back_when_its_lease_ends(redis: RedisConnection) -> None:
+    admission = controller(redis)
     # A lease nobody renews: what a replica that died mid-call leaves behind.
     leases = admission._key("leases")
-    expiry = int(datetime.now(UTC).timestamp() * 1000) + 600
-    await redis.client.zadd(leases, {"dead-replica": expiry})
+    await redis.client.zadd(leases, {"dead-replica": _in_ms(LEASE)})
 
-    started = asyncio.get_running_loop().time()
-    async with admission.admit(QueuePriority.HIGHEST) as lease:
-        assert lease.queued is True
-    assert asyncio.get_running_loop().time() - started < 3.0
+    async def attempt() -> Lease:
+        async with admission.admit(QueuePriority.HIGHEST) as lease:
+            return lease
+
+    task = asyncio.create_task(attempt())
+    await _queued(admission, 1)
+    assert not task.done(), "the slot is the dead holder's until its lease ends"
+
+    await redis.client.zadd(leases, {"dead-replica": _in_ms(timedelta(seconds=-1))})
+    async with asyncio.timeout(20):
+        assert (await task).queued is True
 
 
 def test_a_lease_must_be_renewed_more_often_than_it_lapses(redis: RedisConnection) -> None:

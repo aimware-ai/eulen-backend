@@ -51,9 +51,6 @@ from tests.eulen.agent.conftest import signed_in_fresh
 Subscribe = Callable[..., Awaitable[Subscription]]
 
 AWAY_AFTER = timedelta(milliseconds=600)
-# Well past AWAY_AFTER: a test that waits for "away" and then renews must not lose its lease to a
-# slow runner in between (a 900 ms lease went offline under a full gate's load).
-LEASE = timedelta(milliseconds=2_400)
 GRACE = timedelta(milliseconds=300)
 
 
@@ -71,12 +68,12 @@ def _redis(app: FastAPI) -> RedisConnection:
 
 @pytest.fixture
 async def quick(api_app: FastAPI) -> AsyncIterator[PresenceService]:
-    """A presence service with timings a test can wait out, and deadlines of its own."""
+    """A presence service with timings a test can wait out, and deadlines of its own. The lease is
+    the deployment's: a slow runner lost a short one before the test had renewed it."""
     service = PresenceService(
         _agent(api_app).database,
         _redis(api_app),
         away_after=AWAY_AFTER,
-        lease=LEASE,
         grace=GRACE,
         due_key=namespaced_key(KeyRole.PRESENCE, "test-due", uuid.uuid4().hex),
     )
@@ -349,12 +346,19 @@ async def test_a_session_that_vanishes_goes_offline_when_its_lease_runs_out(
 ) -> None:
     owner, member, _ = await _pair(api, identity, subscribe, "v-owner", "v-member")
     await quick.join(owner, "crashed", PresenceMode.BUSY)
+    client = _redis(api_app).client
+    lease = namespaced_key(KeyRole.PRESENCE, "lease", str(owner))
 
-    await asyncio.sleep((LEASE / 2).total_seconds())
-    assert await quick.sweep() == 0 or (await quick.shown([owner]))[owner].state is (
-        PresenceState.BUSY
-    )
-    await _settled(quick, LEASE)
+    assert await quick.sweep() == 0
+    assert (await quick.shown([owner]))[owner].state is PresenceState.BUSY
+    ends = await client.zscore(lease, "crashed")
+    assert ends is not None
+    assert await client.zscore(quick._due, str(owner)) == ends, "swept when the lease ends"
+
+    # The lease ends now, in Redis, rather than being waited out.
+    await client.zadd(lease, {"crashed": 1})
+    await client.zadd(quick._due, {str(owner): 1})
+    await _settled(quick, timedelta())
 
     assert await _states(api_app, member, owner) == ["busy", "offline"]
 
