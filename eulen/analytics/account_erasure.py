@@ -334,8 +334,11 @@ class Erasure:
     """Files another account also holds, which stay for it."""
 
     objects_waiting: int
-    """Page images written in the last fortnight, which someone may be reading in. The daily sweep
-    deletes them once that has passed (`knowledge.lifecycle.may_be_wanted`)."""
+    """Page images written in the last fortnight, which someone else may be reading in
+    (`knowledge.lifecycle.wanted_until`). The next run tries them again."""
+
+    objects_waiting_until: datetime | None
+    """When the last of them can go."""
 
     objects_failed: tuple[str, ...]
     """Files the store would not delete. The next run tries them again."""
@@ -353,7 +356,9 @@ class Erasure:
 
     @property
     def complete(self) -> bool:
-        return not (self.objects_failed or self.keys_failed or self.remaining)
+        return not (
+            self.objects_failed or self.objects_waiting or self.keys_failed or self.remaining
+        )
 
 
 def _where(clause: str, account: uuid.UUID) -> TextClause:
@@ -592,6 +597,13 @@ async def erase_account(
     if not operator.strip() or not reason.strip():
         raise ValueError("an erasure records who ran it and why; both are required")
     async with database.session() as session:
+        if not dry_run:
+            # The uploads before the account, as a reader takes them: it locks its upload and then,
+            # by the foreign key of what it writes, the account (`UploadIngestor._write`).
+            for uploads in ("attachments WHERE owner_user_id", "library_items WHERE user_id"):
+                await session.execute(
+                    _where(f"SELECT id FROM {uploads} = :account ORDER BY id FOR UPDATE", account)
+                )
         user = await session.get(User, account, with_for_update=not dry_run)
         if user is None:
             raise AccountNotErasableError("there is no such account")
@@ -607,6 +619,7 @@ async def erase_account(
                 objects=len(objects),
                 objects_kept=0,
                 objects_waiting=0,
+                objects_waiting_until=None,
                 objects_failed=(),
                 keys=len(keys),
                 keys_failed=0,
@@ -633,8 +646,9 @@ async def erase_account(
         record_id = record.id
 
     forgotten, unforgotten = await _forget_keys(redis, sorted(keys))
-    deleted = kept = waiting = 0
+    deleted = kept = 0
     failed: list[str] = []
+    waiting: dict[str, datetime] = {}
     for key in sorted(objects):
         async with database.session() as session:
             shared = await _still_named(session, key)
@@ -642,8 +656,9 @@ async def erase_account(
             kept += 1
             continue
         try:
-            if await lifecycle.may_be_wanted(storage, key):
-                waiting += 1
+            until = await lifecycle.wanted_until(storage, key)
+            if until is not None:
+                waiting[key] = until
                 continue
             await storage.delete(key)
         except Exception:
@@ -658,7 +673,8 @@ async def erase_account(
             rows=rows,
             objects=deleted,
             objects_kept=kept,
-            objects_waiting=waiting,
+            objects_waiting=len(waiting),
+            objects_waiting_until=max(waiting.values(), default=None),
             objects_failed=tuple(failed),
             keys=forgotten,
             keys_failed=len(unforgotten),
@@ -669,7 +685,7 @@ async def erase_account(
             update(AccountErasure)
             .where(AccountErasure.id == record_id)
             .values(
-                pending_objects=failed,
+                pending_objects=sorted([*failed, *waiting]),
                 pending_keys=unforgotten,
                 completed_at=datetime.now(UTC) if result.complete else None,
             )
@@ -725,6 +741,11 @@ def report(result: Erasure) -> str:
             "objects": result.objects,
             "objects_kept_for_others": result.objects_kept,
             "objects_waiting": result.objects_waiting,
+            "objects_waiting_until": (
+                result.objects_waiting_until.isoformat(timespec="minutes")
+                if result.objects_waiting_until is not None
+                else None
+            ),
             "objects_failed": list(result.objects_failed),
             "keys": result.keys,
             "keys_failed": result.keys_failed,
@@ -759,6 +780,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             "dry_run": result.dry_run,
             "rows_erased": sum(result.rows.values()),
             "objects_failed": len(result.objects_failed),
+            "objects_waiting": result.objects_waiting,
             "keys_failed": result.keys_failed,
             "rows_remaining": result.remaining,
         },

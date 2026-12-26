@@ -618,7 +618,8 @@ async def test_pages_of_an_upload_erased_while_it_is_read_are_left_to_the_sweep(
     database: Database, student: uuid.UUID, metering: CreditService
 ) -> None:
     """Someone else reading the same file may have stored the same pages a moment ago, and named
-    them nowhere yet. The file itself is named from the moment it is sent, so it goes at once."""
+    them nowhere yet. The file itself is named from the moment it is sent, so it goes at once. The
+    copy it was sent as is the bucket's to remove, within a day."""
     document = imageless_pdf(2)
     identifier, key = await _attachment(database, student, document)
 
@@ -637,6 +638,9 @@ async def test_pages_of_an_upload_erased_while_it_is_read_are_left_to_the_sweep(
     )
 
     assert result.status is not IngestStatus.READY
+    stored = content_addressed_key(StoragePrefix.ATTACHMENT, sha256_digest(document))
+    assert stored in storage.written
+    assert stored not in storage.objects
     kept = {name for name in storage.objects if name != key}
     assert kept == {name for name in storage.written if name.startswith("page/")}
     assert kept

@@ -68,7 +68,7 @@ class Erasure:
 
     objects_waiting: tuple[str, ...]
     """Page renders written in the last fortnight. Someone may be reading in the same page, so the
-    daily sweep deletes them once that has passed (`lifecycle.may_be_wanted`)."""
+    daily sweep deletes them once that has passed (`lifecycle.wanted_until`)."""
 
     objects_failed: tuple[str, ...]
     """Objects nothing names any more whose delete the store refused. Their rows are gone; the
@@ -154,7 +154,7 @@ async def erase(
         # then fails; before the next item, because no row leads back to these if the run stops.
         for orphan in orphaned:
             try:
-                if await lifecycle.may_be_wanted(storage, orphan):
+                if await lifecycle.wanted_until(storage, orphan) is not None:
                     waiting.append(orphan)
                     continue
                 await storage.delete(orphan)

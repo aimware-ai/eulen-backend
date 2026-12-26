@@ -1178,7 +1178,9 @@ that once, by the same period, and the person is told why.
    - `objects_failed`, `keys_failed`: the store, or Redis, refused those deletes. Run it again; it
      remembers them.
    - `objects_waiting`: page images written in the last 14 days, which someone else may be reading
-     in. The daily sweep deletes them once that has passed: nothing to do.
+     in. The erasure remembers them. **Run it again just after `objects_waiting_until`**, at most 14
+     days on, which is inside the 15 working days if the first run is made in the first week. Do not
+     answer the person as finished before a run says `complete: true`.
    - `objects_kept_for_others`: files another account also uploaded. They stay for that account.
    - `stripe_events` counts payment events with the person's details taken out, not events deleted.
 6. **Ask everyone in `ask_elsewhere`** to erase what they hold, with the references from step 3.
@@ -1186,7 +1188,9 @@ that once, by the same period, and the person is told why.
    hold of shared conversations). If a company could not confirm, say which one and how to reach it:
    the policy promises that.
 
-Running it again on an erased account is safe, and takes whatever has arrived since. A payment event
+Running it again is always safe: after a failure or an interruption, and on an erased account, where
+it takes whatever has arrived since. A file that was still being read during the erasure leaves its
+page images, which the erasure cannot name, to the daily sweep, after the same 14 days. A payment event
 that comes later, such as a refund or a dispute, is stored without the person's details as it is
 received. `account_erasures` keeps who ran
 each one, why, and how many rows went. **A database restored from a backup brings the account back**:

@@ -646,7 +646,7 @@ class UploadIngestor:
     async def _discard(self, subject: UploadSubject, key: str) -> None:
         """Leave nothing of an upload that was erased while it was being read: neither the pages
         kept as they were recognised, nor the file, unless another row names it. Its page renders
-        were written just now, so they are the sweep's (`lifecycle.may_be_wanted`)."""
+        were written just now, so they are the sweep's (`lifecycle.wanted_until`)."""
         async with self.database.session() as session:
             await lifecycle.purge(session, subject.id)
             shared = await still_named(session, key)

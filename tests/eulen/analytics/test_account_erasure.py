@@ -6,6 +6,7 @@ later is covered here the day it is mapped. One is erased; the other must not lo
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -595,7 +596,7 @@ async def test_redis_keys_that_could_not_go_are_taken_by_the_next_run(
     assert await redis.client.exists(summary) == 0
 
 
-async def test_a_page_written_lately_is_left_to_the_sweep(
+async def test_a_page_written_lately_waits_for_a_later_run(
     database: Database, redis: RedisConnection
 ) -> None:
     """Someone reading the same file stores the same page before any row names it."""
@@ -608,7 +609,43 @@ async def test_a_page_written_lately_is_left_to_the_sweep(
 
     assert page not in storage.deleted
     assert person["attachments"]["storage_key"] in storage.deleted
-    assert (result.objects_waiting, result.complete) == (1, True)
+    assert (result.objects_waiting, result.complete) == (1, False)
+    assert result.objects_waiting_until == storage.pages_written + timedelta(days=14)
+
+    storage.pages_written -= timedelta(days=1, minutes=1)
+    later = await _erase(database, redis, person["users"]["id"], storage)
+
+    assert page in storage.deleted
+    assert (later.objects_waiting, later.objects_waiting_until, later.complete) == (0, None, True)
+
+
+async def test_an_upload_being_written_and_an_erasure_do_not_lock_each_other(
+    database: Database, redis: RedisConnection
+) -> None:
+    """The reader holds its upload and then needs the account, which its rows point at. The erasure
+    waits for the upload without holding the account."""
+    person = await _person(database)
+    account = person["users"]["id"]
+    async with database.session() as reader:
+        await reader.execute(
+            sa.text("SELECT id FROM attachments WHERE owner_user_id = :account FOR NO KEY UPDATE"),
+            {"account": account},
+        )
+        erasing = asyncio.create_task(_erase(database, redis, account, RecordingStorage()))
+        async with asyncio.timeout(10), database.session() as looking:
+            while not await looking.scalar(
+                sa.text(
+                    "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'"
+                    " AND datname = current_database()"
+                )
+            ):
+                await looking.rollback()
+                await asyncio.sleep(0.05)
+        await reader.execute(
+            sa.text("SELECT id FROM users WHERE id = :account FOR KEY SHARE"), {"account": account}
+        )
+
+    assert (await erasing).complete
 
 
 async def test_only_a_deleted_account_can_be_erased(
