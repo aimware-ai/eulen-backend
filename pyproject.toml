@@ -1511,6 +1511,7 @@ ignore_imports = [
     # ingestion and re-embedding commands above do, so every field they report is printed.
     "eulen.accounts.catalogue -> eulen.observability",
     "eulen.analytics.account_erasure -> eulen.observability",
+    "eulen.retention.notices -> eulen.observability",
     "eulen.workspace.erase -> eulen.observability",
     "eulen.workspace.reference_manager.rotate -> eulen.observability",
     "eulen.data -> eulen.observability.health",
@@ -1569,6 +1570,8 @@ ignore_imports = [
     # §32.115's mail port: the account emails' message and delivery vocabulary, declared by the
     # kernel and implemented by the tier's mailer, which the composition root hands back (D3(a)).
     "eulen.services.** -> eulen.accounts.account_email",
+    # The notice of a change is an account email that an operator sends (`retention.notices`).
+    "eulen.retention.notices -> eulen.accounts.account_email",
     "eulen.billing.** -> eulen.accounts.buckets",
     "eulen.knowledge.** -> eulen.accounts.buckets",
     "eulen.memory.** -> eulen.accounts.buckets",
@@ -1629,6 +1632,7 @@ ignore_imports = [
     # sends and the inline app icon, declared by the kernel for its account emails and used by
     # the tier's notification emails and mailer, so the two families render as one design.
     "eulen.services.** -> eulen.accounts.email_layout",
+    "eulen.retention.notices -> eulen.accounts.email_layout",
     "eulen.agent.** -> eulen.accounts.entitlements",
     "eulen.analytics.** -> eulen.accounts.entitlements",
     "eulen.chat.** -> eulen.accounts.entitlements",
@@ -1837,6 +1841,8 @@ allowed_importers = [
     "eulen.worker",
 ]
 ignore_imports = [
+    # An operator's command builds its own mailer, having no composition root to hand it one.
+    "eulen.retention.notices -> eulen.services.mail",
     # B4: the one `Retry-After` parser, needed by `knowledge` (fetch and OCR), `workspace`
     # (the reference managers) and `retention` (notification email), and owned by none of them.
     "eulen.** -> eulen.services.backoff",

@@ -12,8 +12,8 @@ and a re-upgrade resumes exactly.
 
 The rows behind the first four — `notifications`, `notification_preferences`, `daily_activity`
 and `recaps` (§4.2) — live on the platform tier (`eulen.services.models`, B4), because other blocks
-read them; this package owns `announcements` and `announcement_dismissals` (`retention.models`),
-which nothing else reads.
+read them; this package owns `announcements`, `announcement_dismissals`, `account_notices` and
+`account_notice_deliveries` (`retention.models`), which nothing else reads.
 
 **Three properties this package exists to hold, each of which would be easy to break:**
 

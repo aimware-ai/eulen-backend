@@ -170,6 +170,7 @@ EXPECTED_TABLES = {
     "notifications",
     "notification_preferences",
     "announcement_dismissals",
+    "account_notice_deliveries",
     "daily_activity",
     "recaps",
     # What it did with other people.
