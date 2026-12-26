@@ -1124,7 +1124,8 @@ cannot be put right or waiting would harm someone, harm Eulen or break the law.
    `/close` takes the same body. Use it when the account should not come back. **The person reads
    `reason` word for word**, in their own language, and never sees `evidence`. Name no other person in
    it. A closed account's plan stops renewing within a quarter of an hour, and reopening does not
-   start it again. A suspended account's plan goes on, and the person can still cancel it.
+   start it again. A suspended account's plan goes on, and the person can
+   still pay for it or cancel it in the billing portal.
 3. **Check `emailed`** in the answer. If it is `false`, the account is shut out but the person has not
    been told. Send the same request again: it only retries the email. **To correct the reason**,
    send it with the new one: it is accepted while no email can have gone. Otherwise it is `409`, and
