@@ -686,6 +686,24 @@ class User(Base):
     picture still has none until they choose one. Who suspended it, when and on what evidence is
     in `picture_moderations`. Cleared when the account is deleted."""
 
+    suspended_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When an operator suspended the account, or null (§5.8, `accounts.standing`)."""
+
+    closed_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When an operator closed the account, or null (§5.8). Never set together with
+    `suspended_at`. Not `deleted_at`, which is the person's own act and cannot be undone."""
+
+    @property
+    def is_shut_out(self) -> bool:
+        """Whether an operator has stopped this account from being used."""
+        return self.suspended_at is not None or self.closed_at is not None
+
+    @property
+    def has_left(self) -> bool:
+        """Whether the account's own plan must not renew: the person deleted the account, or an
+        operator closed it (`billing.departures`)."""
+        return self.deleted_at is not None or self.closed_at is not None
+
     deleted_at: Mapped[datetime | None] = mapped_column(default=None)
     """§4.6's account soft delete.
 
@@ -739,6 +757,38 @@ class UserIdentity(Base, UserScopedMixin):
     re-attached is the same row's second linking, and §4.2 names this column because
     that is a question about the account rather than about the record.
     """
+
+
+class AccountAction(Base):
+    """`account_actions`: an operator suspending, closing or reopening an account (§5.8).
+
+    Only added to, except `emailed_at`. In the account's export, and erased with it.
+    """
+
+    __tablename__ = "account_actions"
+    __table_args__ = (
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_account_actions_user_id_users"),
+        Index("ix_account_actions_user_id_at", "user_id", "at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+
+    action: Mapped[str] = mapped_column(Text(), nullable=False)
+    """One of `accounts.standing.Act`. Text, so one a later release adds is readable after a
+    rollback."""
+
+    reason_en: Mapped[str | None] = mapped_column(Text(), default=None)
+    reason_ar: Mapped[str | None] = mapped_column(Text(), default=None)
+    """What the person was told, in each language. Null for a reopening."""
+
+    operator: Mapped[str] = mapped_column(Text(), nullable=False)
+    evidence: Mapped[str] = mapped_column(Text(), nullable=False)
+    """What the operator relied on, which the person is not shown."""
+
+    at: Mapped[datetime] = mapped_column(nullable=False)
+    emailed_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the email about it was accepted for delivery, or null while it has not been."""
 
 
 class Consent(Base, UserScopedMixin):

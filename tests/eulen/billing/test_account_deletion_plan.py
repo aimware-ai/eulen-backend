@@ -470,3 +470,31 @@ async def test_a_malformed_account_id_is_reported_once(
     ]
     assert len(reports) == 1
     assert stripe_ends.requests == []
+
+
+async def test_a_closed_accounts_plan_ends_and_a_suspended_ones_does_not(
+    billing_app: FastAPI,
+    api: httpx2.AsyncClient,
+    database: Database,
+    student: uuid.UUID,
+    stripe_ends: StripeEnds,
+) -> None:
+    """§5.8. A closure is meant to last and a suspension to end, so only a closed account's plan
+    stops renewing, once."""
+    await on_plan(billing_app, api, database, student)
+    async with database.session() as session:
+        user = await session.get(User, student)
+        assert user is not None
+        user.suspended_at = datetime.now(UTC)
+    assert await sweep(billing_app, database) == 0
+    assert stripe_ends.requests == []
+
+    async with database.session() as session:
+        user = await session.get(User, student)
+        assert user is not None
+        user.suspended_at, user.closed_at = None, datetime.now(UTC)
+    assert await sweep(billing_app, database) == 1
+    assert await sweep(billing_app, database) == 0
+
+    assert [named for named, _ in stripe_ends.requests] == ["sub_test_1"]
+    assert await marker(database, student) == "sub_test_1"

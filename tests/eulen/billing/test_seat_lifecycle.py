@@ -750,6 +750,24 @@ async def test_a_deleted_account_is_never_charged_a_fallback_by_a_consent_it_lef
     assert await charges(database, holder.seat_id) == []
 
 
+@pytest.mark.parametrize("field", ["suspended_at", "closed_at"])
+async def test_an_account_shut_out_is_never_charged_a_fallback(
+    database: Database, gateway: ScriptedGateway, redis: RedisConnection, field: str
+) -> None:
+    """§5.8: nobody starts paying for an account they may not use."""
+    holder = await seated(database)
+    await consented(database, holder)
+    async with database.session() as session:
+        user = await session.get(User, holder.user_id)
+        assert user is not None
+        setattr(user, field, datetime.now(UTC))
+
+    report = await lifecycle(database, gateway, redis, enabled=True).sweep(after(holder))
+
+    assert (report.paused, report.charged) == (1, 0)
+    assert gateway.charges == []
+
+
 async def test_the_switch_off_charges_nobody_who_consented(
     database: Database, gateway: ScriptedGateway, redis: RedisConnection
 ) -> None:

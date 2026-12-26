@@ -1543,6 +1543,7 @@ ignore_imports = [
     "eulen.analytics.** -> eulen.security.ratelimit",
     "eulen.knowledge.** -> eulen.security.ratelimit",
     "eulen.workspace.** -> eulen.security.secretbox",
+    "eulen.accounts.standing_admin -> eulen.security.signed_requests",
     "eulen.agent.** -> eulen.security.signed_requests",
     "eulen.analytics.** -> eulen.security.signed_requests",
     "eulen.billing.** -> eulen.security.signed_requests",

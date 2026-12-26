@@ -551,6 +551,32 @@ async def test_a_dormant_owner_gets_a_skipped_run_and_the_schedule_keeps_ticking
     assert provider.requests == []
 
 
+async def test_an_account_shut_out_runs_nothing_and_keeps_its_task(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """§5.8: the occurrence is skipped and the task stays, because a review may open the account
+    again."""
+    user_id = await _student(api, identity, subscribe)
+    task_id, _ = await _task(api)
+    async with agent.database.session() as session:
+        owner = await session.get(User, user_id)
+        assert owner is not None
+        owner.suspended_at = datetime.now(UTC)
+
+    outcome = await _run_next(agent, task_id, _collaborators(agent, _Firecrawl(None)))
+
+    assert outcome == "skipped_dormant"
+    first, _ = await _runs(agent, task_id)
+    assert first.status is TaskRunStatus.SKIPPED
+    assert first.failure_code == TaskRunFailure.ACCOUNT_SHUT_OUT
+    assert (await _task_row(agent, task_id)).status is TaskStatus.ACTIVE
+    assert provider.requests == []
+
+
 async def test_a_dormant_finite_task_is_frozen_rather_than_consumed(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,

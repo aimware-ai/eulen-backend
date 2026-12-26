@@ -1899,10 +1899,12 @@ async def presence_stream(
         changes, or a mode chosen elsewhere, reaches a stream that outlives its request."""
         async with runtime.database.session() as session:
             found = await session.execute(
-                select(User.presence_mode, User.deleted_at).where(User.id == viewer)
+                select(
+                    User.presence_mode, User.deleted_at, User.suspended_at, User.closed_at
+                ).where(User.id == viewer)
             )
             row = found.one_or_none()
-            if row is None or row.deleted_at is not None:
+            if row is None or (row.deleted_at or row.suspended_at or row.closed_at) is not None:
                 return None
             subscription = await resolve_subscription(session, viewer)
         return (

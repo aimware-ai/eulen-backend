@@ -42,9 +42,11 @@ from eulen.accounts.dependencies import (
     require_departing_principal,
     require_principal,
     require_principal_before_consent,
+    require_settling_principal,
 )
 from eulen.accounts.errors import ErrorCode
 from eulen.accounts.models import User
+from eulen.accounts.standing_admin import require_signed_request as require_signed_standing_act
 from eulen.agent.admin import require_signed_request as require_signed_picture_act
 from eulen.analytics.router import require_operator, require_track_a
 from eulen.billing.admin import require_signed_request
@@ -71,6 +73,7 @@ INTERNAL_AUTHENTICATORS: frozenset[Callable[..., Any]] = frozenset(
         require_signed_request,
         require_signed_announcement,
         require_signed_picture_act,
+        require_signed_standing_act,
         require_track_a,
         require_operator,
     }
@@ -239,6 +242,7 @@ def test_every_non_public_route_declares_the_principal_dependency(
     assert calls & {
         require_principal,
         require_principal_before_consent,
+        require_settling_principal,
         require_credit_consumption,
         require_departing_principal,
     }, f"{mounted.path} does not resolve a principal, and is not in PUBLIC_PATHS"
@@ -259,13 +263,31 @@ def test_only_the_account_deletion_admits_a_deleted_account() -> None:
     assert admitting == {("DELETE", "/v1/me")}
 
 
+def test_only_the_ways_to_stop_paying_and_to_leave_admit_an_account_shut_out() -> None:
+    """§5.8. An operator's suspension or closure stops everything else."""
+    admitting = {
+        (method, route.path)
+        for route in MOUNTED
+        if _dependency_calls(route.route)
+        & {require_settling_principal, require_departing_principal}
+        for method in route.methods
+    }
+
+    assert admitting == {
+        ("DELETE", "/v1/me"),
+        ("POST", "/v1/billing/portal"),
+        ("DELETE", "/v1/billing/seat-fallback"),
+    }
+
+
 def test_only_the_ways_to_agree_or_to_leave_admit_an_account_before_consent() -> None:
     """§5.7. Everything else that changes something waits for the texts to be accepted, so the
     set of routes that do not is asserted, exactly."""
     admitting = {
         (method, route.path)
         for route in MOUNTED
-        if require_principal_before_consent in _dependency_calls(route.route)
+        if _dependency_calls(route.route)
+        & {require_principal_before_consent, require_settling_principal}
         for method in route.methods
     }
 
@@ -299,9 +321,10 @@ async def test_every_change_waits_for_consent(
     api: httpx2.AsyncClient, identity: StubIdentityProvider, mounted: MountedRoute
 ) -> None:
     """The dynamic half: each route that changes something refuses an account that has agreed to
-    nothing, before it reads the request, unless it declares one of the two that do not."""
+    nothing, before it reads the request, unless it declares one of the three that do not."""
     admitted = _dependency_calls(mounted.route) & {
         require_principal_before_consent,
+        require_settling_principal,
         require_departing_principal,
     }
     identity.issue("new", agreed=False)

@@ -1105,6 +1105,36 @@ Each act is idempotent: repeated, it answers `"changed": false` and records noth
 cannot tell whether a request landed, send it again. An unknown or deleted account is `404`. The
 record and the suspension are in the student's account export, and are deleted with the account.
 
+### Suspending or closing an account for a breach
+
+The Terms (15.2) allow it for a serious or repeated breach, for money owed, or where the law asks for
+it. They also promise the person a reason, and a reasonable time to put it right first, unless it
+cannot be put right or waiting would harm someone, harm Eulen or break the law.
+
+1. **Write to the person first**, from `support@eulen.ai`, unless one of those exceptions holds: what
+   is wrong, what would put it right, and by when. Keep that message: it is the evidence.
+2. **Shut the account out**, signed as the picture routes above are:
+
+   ```
+   POST /internal/v1/admin/accounts/<user id>/standing/suspend
+   {"operator": "you@aimware", "evidence": "ticket T-1207",
+    "reason": {"en": "…", "ar": "…"}}
+   ```
+
+   `/close` takes the same body. Use it when the account should not come back. **The person reads
+   `reason` word for word**, in their own language, and never sees `evidence`. Name no other person in
+   it. A closed account's plan stops renewing within a quarter of an hour, and reopening does not
+   start it again. A suspended account's plan goes on, and the person can still cancel it.
+3. **Check `emailed`** in the answer. If it is `false`, the account is shut out but the person has not
+   been told. Send the same request again: it only retries the email.
+4. **When they write back**, a person looks again (15.5), if possible not the one who decided. To undo
+   it, `POST …/standing/reopen` with `operator` and `evidence`. The person is told by email.
+
+`GET …/standing` shows how the account stands and every act on it. An unknown or deleted account is
+`404`; suspending a closed one is `409`. **An account of someone under 18 is closed** (Privacy Policy),
+and erased on request like any other. Shutting an account out erases nothing, and does not stop the
+same person signing up with another address.
+
 ### A legitimate deletion request (takedown, unlawful content, a verified request)
 
 User content is retained indefinitely (§4.17) and a student's own delete only hides an item (§4.6,
@@ -2889,6 +2919,11 @@ first, or roll forward.
 **0108 (accounts erased)** adds `account_erasures`. The previous version ignores it. `alembic
 downgrade` drops the record of requests answered, and the list of stored files still to delete; export
 it first, or roll forward.
+
+**0109 (suspended and closed accounts)** adds two empty columns to `users` and the table
+`account_actions`. **The previous version lets every suspended or closed account back in**, so after a
+rollback expect them to sign in until you roll forward. `alembic downgrade` drops who was shut out and
+why; export it first.
 
 **An institution's history survives a rollback past a new event kind, from this release on.**
 Postgres cannot drop an enum value, so a kind a later release adds to `institution_event_kind` stays
