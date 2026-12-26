@@ -762,7 +762,7 @@ class UserIdentity(Base, UserScopedMixin):
 class AccountAction(Base):
     """`account_actions`: an operator suspending, closing or reopening an account (§5.8).
 
-    Only added to, except `emailed_at`. In the account's export, and erased with it.
+    Only added to, except for what became of its email. In the account's export, and erased with it.
     """
 
     __tablename__ = "account_actions"
@@ -789,6 +789,10 @@ class AccountAction(Base):
     at: Mapped[datetime] = mapped_column(nullable=False)
     emailed_at: Mapped[datetime | None] = mapped_column(default=None)
     """When the email about it was accepted for delivery, or null while it has not been."""
+
+    email_unsettled: Mapped[bool] = mapped_column(nullable=False)
+    """Whether an email may have gone that nobody knows of. True from before each attempt until the
+    provider has answered it."""
 
 
 class Consent(Base, UserScopedMixin):

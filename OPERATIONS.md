@@ -1126,8 +1126,11 @@ cannot be put right or waiting would harm someone, harm Eulen or break the law.
    it. A closed account's plan stops renewing within a quarter of an hour, and reopening does not
    start it again. A suspended account's plan goes on, and the person can still cancel it.
 3. **Check `emailed`** in the answer. If it is `false`, the account is shut out but the person has not
-   been told. Send the same request again: it only retries the email. With another reason it is `409`:
-   to change what the person was told, reopen the account and shut it out again.
+   been told. Send the same request again: it only retries the email. **To correct the reason**,
+   send it with the new one: it is accepted while no email can have gone. Otherwise it is `409`, and
+   says whether the person was given the first reason or nobody knows. If nobody knows, send the first
+   one again until `emailed` is `true`. To change a reason the person has, reopen the account and shut
+   it out again.
 4. **When they write back**, a person looks again (15.5), if possible not the one who decided. To undo
    it, `POST …/standing/reopen` with `operator` and `evidence`. The person is told by email.
 

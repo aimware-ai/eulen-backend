@@ -189,6 +189,45 @@ async def test_repeating_an_act_with_another_reason_is_refused(
     assert [row["reason_en"] for row in again.json()["account"]["history"]] == [REASON["en"]]
 
 
+@pytest.mark.parametrize(
+    ("answers", "accepted"),
+    [
+        ([Delivery.REFUSED], True),
+        ([Delivery.RATE_LIMITED], True),
+        ([Delivery.UNAVAILABLE], False),
+        # The second is refused because the first, whose answer was lost, went.
+        ([Delivery.UNAVAILABLE, Delivery.REFUSED], False),
+    ],
+)
+async def test_a_reason_the_person_cannot_have_been_given_can_be_corrected(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    outbox: Outbox,
+    answers: list[Delivery],
+    accepted: bool,
+) -> None:
+    account = await _account(api, identity)
+    for answer in answers:
+        outbox.answer = answer
+        await _act(api, account, "suspend", SHUT_OUT)
+    outbox.answer = Delivery.SENT
+    corrected = {**SHUT_OUT, "reason": {**REASON, "en": "The corrected reason."}}
+
+    answered = await _act(api, account, "suspend", corrected)
+
+    if not accepted:
+        assert answered.status_code == 409
+        assert "nobody knows" in answered.json()["detail"]
+        assert len(outbox.sent) == len(answers)
+        return
+    assert (answered.json()["changed"], answered.json()["emailed"]) == (True, True)
+    assert "The corrected reason." in outbox.sent[-1].text
+    assert outbox.sent[-1].idempotency_key != outbox.sent[0].idempotency_key
+    history = answered.json()["account"]["history"]
+    assert [row["reason_en"] for row in history] == ["The corrected reason.", REASON["en"]]
+    assert [row["emailed_at"] is not None for row in history] == [True, False]
+
+
 async def test_opening_an_account_forgets_that_its_plan_was_asked_to_end(
     api: httpx2.AsyncClient, identity: StubIdentityProvider, outbox: Outbox, database: Database
 ) -> None:

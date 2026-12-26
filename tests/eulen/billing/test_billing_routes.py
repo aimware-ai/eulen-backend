@@ -704,6 +704,34 @@ async def test_to_an_account_shut_out_the_portal_is_its_plans_cancellation(
     assert gateway.cancelling == ["sub_theirs"]
 
 
+async def test_an_account_shut_out_for_money_owed_can_pay_it_or_cancel(
+    api: httpx2.AsyncClient,
+    gateway: RecordingGateway,
+    database: Database,
+    student: uuid.UUID,
+) -> None:
+    async with database.session() as session:
+        await transition(
+            session,
+            student,
+            tier=Tier.PLUS,
+            status=SubscriptionStatus.PAST_DUE,
+            reason=TransitionReason.PAYMENT_FAILED,
+            at=datetime.now(UTC),
+            stripe_customer_id="cus_portal",
+            stripe_subscription_id="sub_theirs",
+            ends_at_period_end=False,
+        )
+        user = await session.get(User, student)
+        assert user is not None
+        user.suspended_at = datetime.now(UTC)
+
+    await api.post("/v1/billing/portal", headers=bearer(TOKEN))
+    await api.post("/v1/billing/portal?action=cancel", headers=bearer(TOKEN))
+
+    assert gateway.cancelling == [None, "sub_theirs"]
+
+
 async def test_an_institutional_seat_reaches_the_same_portal(
     api: httpx2.AsyncClient,
     gateway: RecordingGateway,

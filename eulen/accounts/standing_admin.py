@@ -7,7 +7,8 @@ the reason the person will read, in both languages.
 
 **Every act can be sent again.** One that finds the account standing that way already changes and
 records nothing (`changed`), and sends the email if it has not gone (`emailed`). With a different
-reason it is a `409`: the reason on record is the one the person was given.
+reason it is a `409`, unless the first one's email certainly did not go: then the corrected reason
+is recorded as a new act and emailed.
 """
 
 from __future__ import annotations

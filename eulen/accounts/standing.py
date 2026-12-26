@@ -38,6 +38,9 @@ SUPPORT: Final = "support@eulen.ai"
 
 SEND_TIMEOUT_SECONDS: Final = 10.0
 
+NOT_SENT: Final = frozenset({Delivery.RATE_LIMITED, Delivery.REFUSED, Delivery.NOT_CONFIGURED})
+"""The answers after which no email can have gone. A lost answer (`UNAVAILABLE`) is not one."""
+
 
 class Act(StrEnum):
     """What an operator did. Stored as text (`AccountAction.action`)."""
@@ -61,7 +64,7 @@ class Outcome:
     """What an act did, and how the account stands after it."""
 
     changed: bool
-    """False when the account already stood that way. Nothing is recorded then."""
+    """Whether an act was recorded. False when the account already stood that way."""
 
     emailed: bool
     """Whether the person has been told. If not, sending the same act again tries the email."""
@@ -104,11 +107,11 @@ MEANING: Final[dict[Act, LocalisedText]] = {
         en=(
             "You can't use this account any more. If you had a paid plan, it won't renew. What "
             "you paid for the current period isn't refunded, except where the law gives you a "
-            "right to it."
+            "right to it. You can still delete the account."
         ),
         ar=(
             "لم يعد بإمكانك استخدام هذا الحساب. إن كانت لديك خطة مدفوعة فلن تتجدد. ولا يُردّ ما "
-            "دفعته عن الفترة الحالية، إلا إذا منحك القانون الحق في ذلك."
+            "دفعته عن الفترة الحالية، إلا إذا منحك القانون الحق في ذلك. وما زال بإمكانك حذف الحساب."
         ),
     ),
     Act.REOPENED: LocalisedText(
@@ -180,6 +183,14 @@ def _stands(user: User) -> Act:
     return Act.SUSPENDED if user.suspended_at is not None else Act.REOPENED
 
 
+def _another_reason(standing: AccountAction | None, reason: LocalisedText | None) -> bool:
+    return (
+        standing is not None
+        and reason is not None
+        and (standing.reason_en, standing.reason_ar) != (reason.en, reason.ar)
+    )
+
+
 async def act(
     database: Database,
     mailer: AccountMailer,
@@ -196,7 +207,8 @@ async def act(
     `reason` is what the person reads, and is required to shut an account out. The email goes once
     the act has committed. One that could not be sent leaves the act standing with
     `emailed = False`, and the same act sent again only tries the email. Sent again with another
-    reason it is refused: the person would never be told that one.
+    reason, it is recorded and emailed as a new act where the person cannot have been given the
+    first one. Where they were, or may have been, it is refused: they would hold two reasons.
     """
     if not operator.strip() or not evidence.strip():
         raise ValueError("an operator act names the operator and the evidence they relied on")
@@ -214,10 +226,30 @@ async def act(
         stands = _stands(user)
         if stands is Act.CLOSED and action is Act.SUSPENDED:
             raise ActConflictError("the account is closed; reopen it first")
-        changed = stands is not action
-        if changed:
-            user.suspended_at = at if action is Act.SUSPENDED else None
-            user.closed_at = at if action is Act.CLOSED else None
+        latest = await session.scalars(
+            select(AccountAction)
+            .where(AccountAction.user_id == user_id)
+            .order_by(AccountAction.at.desc())
+            .limit(1)
+        )
+        standing = latest.first()
+        moves = stands is not action
+        corrects = not moves and _another_reason(standing, reason)
+        if standing is not None and corrects:
+            if standing.emailed_at is not None:
+                raise ActConflictError(
+                    "the person was given another reason; send that one, or reopen it first"
+                )
+            if standing.email_unsettled:
+                raise ActConflictError(
+                    "another reason is on record, and nobody knows whether its email went: the "
+                    "mail provider's answer was lost. Send that reason again to settle it, or "
+                    "reopen the account first"
+                )
+        if moves or corrects:
+            if moves:
+                user.suspended_at = at if action is Act.SUSPENDED else None
+                user.closed_at = at if action is Act.CLOSED else None
             row = AccountAction(
                 user_id=user_id,
                 action=action.value,
@@ -226,7 +258,9 @@ async def act(
                 operator=operator.strip(),
                 evidence=evidence.strip(),
                 at=at,
+                email_unsettled=True,
             )
+            unsettled = False
             session.add(row)
             await session.flush()
             # What Stripe was asked under the earlier standing says nothing of this one: a plan
@@ -237,28 +271,16 @@ async def act(
                 .values(departure_end_requested_for=None)
             )
         else:
-            latest = await session.scalars(
-                select(AccountAction)
-                .where(AccountAction.user_id == user_id)
-                .order_by(AccountAction.at.desc())
-                .limit(1)
-            )
-            standing = latest.first()
-            if (
-                standing is not None
-                and reason is not None
-                and (standing.reason_en, standing.reason_ar) != (reason.en, reason.ar)
-            ):
-                raise ActConflictError(
-                    "the account already stands so, for another reason; send the reason on record, "
-                    "or reopen it first"
-                )
             if standing is None or standing.emailed_at is not None:
                 # Already open and never otherwise, or already told.
                 return Outcome(changed=False, emailed=standing is not None)
             row = standing
+            unsettled = row.email_unsettled
+            row.email_unsettled = True
+            await session.flush()
         address, language = user.email, user.preferred_language
         session.expunge(row)
+    changed = moves or corrects
     if changed:
         logger.info(
             "An operator changed whether an account may be used",
@@ -268,17 +290,16 @@ async def act(
                 "operator": operator.strip(),
             },
         )
-    sent = (
-        await mailer.send_designed(
-            message(row, address=address, language=language), timeout=SEND_TIMEOUT_SECONDS
-        )
-        is Delivery.SENT
+    outcome = await mailer.send_designed(
+        message(row, address=address, language=language), timeout=SEND_TIMEOUT_SECONDS
     )
-    if sent:
+    sent = outcome is Delivery.SENT
+    if sent or (outcome in NOT_SENT and not unsettled):
         async with database.session() as session:
             stored = await session.get(AccountAction, row.id)
             if stored is not None:
-                stored.emailed_at = at
+                stored.email_unsettled = False
+                stored.emailed_at = at if sent else None
     return Outcome(changed=changed, emailed=sent)
 
 
