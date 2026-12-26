@@ -18,6 +18,7 @@ from eulen.accounts.copy import ACCOUNT_CLOSED, ACCOUNT_SUSPENDED
 from eulen.accounts.email_layout import DesignedMessage
 from eulen.accounts.models import AccountAction
 from eulen.accounts.send_email_hook import STATE_ATTRIBUTE
+from eulen.accounts.standing import MEANING, Act
 from eulen.accounts.subscriptions import (
     SubscriptionStatus,
     Tier,
@@ -266,6 +267,12 @@ async def test_a_suspended_account_can_be_closed_but_not_the_reverse(
 
     assert refused.status_code == 409
     assert (await _me(api)).json()["error"]["code"] == "account_closed"
+
+
+@pytest.mark.parametrize("action", [Act.SUSPENDED, Act.CLOSED])
+def test_whoever_is_shut_out_is_told_they_can_still_delete_the_account(action: Act) -> None:
+    assert "delete the account" in MEANING[action].en
+    assert "حذف الحساب" in MEANING[action].ar
 
 
 async def test_reopening_an_account_nobody_shut_out_does_nothing(
