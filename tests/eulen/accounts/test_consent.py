@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -182,6 +183,28 @@ async def test_a_person_who_does_not_agree_can_read_choose_a_language_and_leave(
     refused = await api.post("/v1/threads", headers=bearer("new"), json={})
     assert refused.json()["error"]["message"] == CONSENT_REQUIRED.ar
     assert (await api.delete("/v1/me", headers=bearer("new"))).status_code == 204
+
+
+async def test_a_person_who_does_not_agree_still_sees_diagrams_and_citations(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider
+) -> None:
+    """The two `POST`s that show existing work rather than change it."""
+    identity.issue("new", agreed=False)
+    chart = {"type": "bar", "labels": ["a"], "series": [{"name": "n", "values": [1]}]}
+
+    drawn = await api.post(
+        "/v1/diagrams/preview",
+        headers=bearer("new"),
+        json={"format": "chart", "spec": json.dumps(chart)},
+    )
+    cited = await api.post(
+        "/v1/references/citations",
+        headers=bearer("new"),
+        json={"item_ids": [str(uuid.uuid4())], "style": "apa", "language": "en"},
+    )
+
+    assert drawn.status_code == 200, drawn.text
+    assert cited.json() == {"citations": []}
 
 
 async def test_a_deleted_account_is_told_it_is_deleted_not_asked_to_agree(

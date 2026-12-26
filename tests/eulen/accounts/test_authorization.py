@@ -276,6 +276,9 @@ def test_only_the_ways_to_agree_or_to_leave_admit_an_account_before_consent() ->
         ("POST", "/v1/exports/{export_id}/regenerate"),
         ("POST", "/v1/billing/portal"),
         ("DELETE", "/v1/billing/seat-fallback"),
+        # These two change nothing: they show work the account already has.
+        ("POST", "/v1/diagrams/preview"),
+        ("POST", "/v1/references/citations"),
     }
 
 

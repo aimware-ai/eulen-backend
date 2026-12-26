@@ -163,7 +163,8 @@ class ConsentRequest(BaseModel):
     terms: Literal[True]
     privacy_policy: Literal[True]
     processing_abroad: Literal[True]
-    """They agree to their data being processed outside the Kingdom."""
+    """They agree to their data being processed outside the Kingdom, and to it being passed to those
+    who help provide Eulen. The Privacy Policy asks for the two together."""
 
     adult: Literal[True]
     """They are 18 or over."""

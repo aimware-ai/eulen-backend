@@ -768,7 +768,8 @@ class Consent(Base, UserScopedMixin):
     terms: Mapped[bool] = mapped_column(nullable=False)
     privacy_policy: Mapped[bool] = mapped_column(nullable=False)
     processing_abroad: Mapped[bool] = mapped_column(nullable=False)
-    """Agreed to their data being processed outside the Kingdom."""
+    """Agreed to their data being processed outside the Kingdom, and to it being passed to those who
+    help provide Eulen: one consent in the Privacy Policy, so one column."""
 
     adult: Mapped[bool] = mapped_column(nullable=False)
     """Said they are 18 or over."""

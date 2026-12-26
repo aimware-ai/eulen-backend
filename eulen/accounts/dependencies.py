@@ -563,7 +563,8 @@ async def require_principal_before_consent(
 
     For the few changes a person who has not agreed, or does not, must still be able to make:
     agreeing, choosing the language to read in, taking their work out, and ending what they pay
-    for. The deletion has `require_departing_principal`. Every other refusal is
+    for. And for the two `POST`s that change nothing and show existing work: a diagram's pictures
+    and a source's citation. The deletion has `require_departing_principal`. Every other refusal is
     `require_principal`'s own.
     """
     return await _resolve_principal(request, credentials)

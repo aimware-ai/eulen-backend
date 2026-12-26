@@ -420,12 +420,12 @@ An ordinary profile update, with three backend consequences:
 
 ### 5.7 Consent
 
-**An account agrees to the Terms and the Privacy Policy before it can be used to do anything.** **[DECIDED — founders, 2026-12-25; §32.149]** The person accepts both texts, agrees to their data being processed outside the Kingdom, and confirms being 18 or over. `consents` records the version, the language it was shown in and the server's time, and is only ever added to.
+**An account agrees to the Terms and the Privacy Policy before it can be used to do anything.** **[DECIDED — founders, 2026-12-25; §32.149]** The person accepts both texts, agrees to their data being processed outside the Kingdom and passed to those who help provide Eulen (`processing_abroad` records both, which the Privacy Policy asks for together), and confirms being 18 or over. `consents` records the version, the language it was shown in and the server's time, and is only ever added to.
 
 - **One place for every sign-up.** An account exists from its first authenticated request, whether the person used an email address, another provider's account, or came to activate an institution's key, so the step stands after sign-up and not in it.
 - **`GET /v1/me` says whether to ask** (`consent.required`), why (`not_given`, `outdated`) and which version is in force. An account from before the record existed is `not_given`; one that accepted a version since replaced is `outdated`.
 - **`POST /v1/me/consent`** records it. All four statements must be made, and the version must be the one in force (`consent_version_outdated`). The first record of a version stands.
-- **Until then, every request that would change something is refused** with `consent_required`, by `require_principal`, before anything else about the route is asked. Every `GET` is answered. `require_principal_before_consent` marks the changes that stay open, and `test_authorization.py` lists them: agreeing, choosing the language, exporting work, opening the billing portal and ending a seat's fallback. `DELETE /v1/me` stays open as well. Signing out never reaches this backend.
+- **Until then, every request that would change something is refused** with `consent_required`, by `require_principal`, before anything else about the route is asked. Every `GET` is answered. `require_principal_before_consent` marks the changes that stay open, and `test_authorization.py` lists them: agreeing, choosing the language, exporting work, opening the billing portal and ending a seat's fallback, and the two `POST`s that only show existing work, a diagram's pictures and a source's citation. `DELETE /v1/me` stays open as well. Signing out never reaches this backend.
 - **The version in force is `accounts.consent.VERSION`**, the date the site prints on both texts. The two change together.
 
 ---
