@@ -1701,6 +1701,8 @@ ignore_imports = [
     # §16.6: the kernel stores and reads pictures; `agent` decides who may see whose and fetches a
     # provider's picture through the SSRF guard, and the account export lists their objects.
     "eulen.agent.** -> eulen.accounts.pictures",
+    "eulen.analytics.account_erasure -> eulen.accounts.payment_events",
+    "eulen.billing.router -> eulen.accounts.payment_events",
     "eulen.analytics.** -> eulen.accounts.pictures",
     "eulen.agent.** -> eulen.accounts.pricing.bounds",
     "eulen.chat.** -> eulen.accounts.pricing.bounds",
@@ -1912,6 +1914,7 @@ ignore_imports = [
     "eulen.chat.** -> eulen.knowledge.ingestion.upload",
     "eulen.workspace.** -> eulen.knowledge.ingestion.upload",
     "eulen.workspace.** -> eulen.knowledge.lifecycle",
+    "eulen.analytics.account_erasure -> eulen.knowledge.lifecycle",
     "eulen.analytics.** -> eulen.knowledge.models",
     "eulen.chat.** -> eulen.knowledge.lexical",
     "eulen.chat.** -> eulen.knowledge.models",
@@ -1994,7 +1997,9 @@ ignore_imports = [
     "eulen.workspace.** -> eulen.chat.attachment_context",
     "eulen.agent.** -> eulen.chat.conductor",
     "eulen.agent.** -> eulen.chat.models",
+    "eulen.analytics.account_erasure -> eulen.chat.compaction",
     "eulen.analytics.** -> eulen.chat.models",
+    "eulen.analytics.account_erasure -> eulen.chat.streaming",
     "eulen.retention.** -> eulen.chat.models",
     "eulen.workspace.** -> eulen.chat.models",
     "eulen.agent.** -> eulen.chat.schemas",

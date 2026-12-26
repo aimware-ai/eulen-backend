@@ -1128,6 +1128,8 @@ deliberately: the decision is a person's.
    - `items_not_found` — an id that matched nothing (already erased, or mistyped). Nothing was done.
    - `objects_kept` — the file is also attached to a chat message. The Library copies are gone; the
      message and its attachment are retained under §7.4, and removing them is a separate decision.
+   - `objects_waiting` — how many page images were written in the last 14 days. Someone else may be
+     reading in the same file, so the daily sweep deletes them once that has passed. Nothing to do.
    - `objects_failed` — the rows are gone but the store refused the delete. Delete those keys from
      the bucket by hand, then re-run; a re-run reports the erased items as not found and is safe.
 
@@ -1156,10 +1158,27 @@ that once, by the same period, and the person is told why.
    payment customer id and the answering id: what the other companies know the account by. They cannot
    be read back after the erasure. It prints personal data, so do not paste it into a ticket.
 4. **Delete the sign-in service's user record first**, and wait an hour, the life of a session token.
-   A token that still works would open a new, empty account.
+   A token that still works would open a new, empty account. **Then delete its audit log**, which
+   version 2.197.0 keeps in its own table for good and does not clear with the record: each row holds
+   the email, the name and the IP address, and deleting the record adds one more. In the sign-in
+   service's database, as its own role, with the sign-in id and the address from step 3:
+
+   ```sql
+   DELETE FROM auth.audit_log_entries
+   WHERE payload->>'actor_id' = '<sign-in id>'
+      OR payload->'traits'->>'user_id' = '<sign-in id>'
+      OR lower(payload->>'actor_username') = lower('<email>')
+      OR lower(payload->'traits'->>'user_email') = lower('<email>');
+   ```
+
+   The service writes the same details to its container log, which goes when the platform's log
+   retention ends (`ask_elsewhere`).
 5. **Erase**: the same command with `--erase`. Exit code `0` means everything went.
-   - `rows_remaining`: work that was running wrote more. Run it again.
-   - `objects_failed`: the store refused those files. Run it again; it remembers them.
+   - `rows_remaining`: work that was running wrote more, or a payment event arrived. Run it again.
+   - `objects_failed`, `keys_failed`: the store, or Redis, refused those deletes. Run it again; it
+     remembers them.
+   - `objects_waiting`: page images written in the last 14 days, which someone else may be reading
+     in. The daily sweep deletes them once that has passed: nothing to do.
    - `objects_kept_for_others`: files another account also uploaded. They stay for that account.
    - `stripe_events` counts payment events with the person's details taken out, not events deleted.
 6. **Ask everyone in `ask_elsewhere`** to erase what they hold, with the references from step 3.
@@ -1167,7 +1186,9 @@ that once, by the same period, and the person is told why.
    hold of shared conversations). If a company could not confirm, say which one and how to reach it:
    the policy promises that.
 
-Running it again on an erased account is safe and erases nothing more. `account_erasures` keeps who ran
+Running it again on an erased account is safe, and takes whatever has arrived since. A payment event
+that comes later, such as a refund or a dispute, is stored without the person's details as it is
+received. `account_erasures` keeps who ran
 each one, why, and how many rows went. **A database restored from a backup brings the account back**:
 after a restore, run the erasures completed since that backup again.
 

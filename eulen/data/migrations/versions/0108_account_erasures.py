@@ -5,14 +5,15 @@ Revises: 0107
 Created: 2026-12-26
 
 **An account can be erased on request (§4.6, §32.150).** One row per run of the operator's
-tool: who, why, how many rows went from each table, and the stored objects still to delete.
+tool: who, why, how many rows went from each table, and the stored objects and Redis keys still
+to delete.
 
 **Expand-only (§30.4).** A new table nothing older reads.
 
 **Renderable offline.** One `CREATE TABLE` and one index.
 
 **Rollback.** The downgrade drops the table, and with it the proof that requests were answered and
-the list of any stored object still to delete. Export it first, or roll forward instead.
+the list of anything still to delete. Export it first, or roll forward instead.
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ def upgrade() -> None:
         sa.Column("reason", sa.Text(), nullable=False),
         sa.Column("rows", postgresql.JSONB(), nullable=False),
         sa.Column("pending_objects", postgresql.ARRAY(sa.Text()), nullable=False),
+        sa.Column("pending_keys", postgresql.ARRAY(sa.Text()), nullable=False),
         sa.Column("completed_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column(
             "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False

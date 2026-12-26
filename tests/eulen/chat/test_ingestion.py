@@ -29,7 +29,7 @@ from decimal import Decimal
 from typing import Any
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.pool import QueuePool
 
 from eulen.accounts.buckets import BucketEngine
@@ -612,6 +612,34 @@ async def test_a_scan_is_held_for_its_pages_and_charged_exactly_what_was_read(
     assert entry.status is LedgerStatus.SETTLED
     assert entry.charged_credits == 2 * page
     assert len([written for written in storage.written if written.startswith("page/")]) == 2
+
+
+async def test_pages_of_an_upload_erased_while_it_is_read_are_left_to_the_sweep(
+    database: Database, student: uuid.UUID, metering: CreditService
+) -> None:
+    """Someone else reading the same file may have stored the same pages a moment ago, and named
+    them nowhere yet. The file itself is named from the moment it is sent, so it goes at once."""
+    document = imageless_pdf(2)
+    identifier, key = await _attachment(database, student, document)
+
+    class ErasedMeanwhile(FakeStorage):
+        async def put(self, prefix: Any, data: bytes, *, content_type: str) -> str:
+            async with database.session() as session:
+                await session.execute(delete(Attachment).where(Attachment.id == identifier))
+            return await super().put(prefix, data, content_type=content_type)
+
+    storage = ErasedMeanwhile({key: document})
+    ingestor = _ingestor(database, storage, metering, pipeline=_billed_pipeline())
+    subscription, reservation = await _hold(database, metering, student, ingestor)
+
+    result = await ingestor.run(
+        identifier, language="en", subscription=subscription, reservation=reservation
+    )
+
+    assert result.status is not IngestStatus.READY
+    kept = {name for name in storage.objects if name != key}
+    assert kept == {name for name in storage.written if name.startswith("page/")}
+    assert kept
 
 
 async def test_a_file_read_twice_is_paid_for_once(

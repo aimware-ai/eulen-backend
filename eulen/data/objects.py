@@ -299,6 +299,16 @@ class ObjectStorage:
             raise
         return True
 
+    async def written_at(self, key: str) -> datetime | None:
+        """When the object under `key` was last written, or `None` where there is none."""
+        try:
+            found = await asyncio.to_thread(self.client.head_object, Bucket=self.bucket, Key=key)
+        except ClientError as error:
+            if error.response["ResponseMetadata"]["HTTPStatusCode"] == 404:
+                return None
+            raise
+        return found["LastModified"]
+
     async def put(
         self,
         prefix: StoragePrefix,

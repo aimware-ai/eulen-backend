@@ -58,6 +58,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.data.engine import Database
 from eulen.data.objects import DELETE_BATCH, ObjectStorage, StoragePrefix
 from eulen.knowledge import corpus
+from eulen.knowledge.ingestion.checkpoint import ORPHAN_DAYS
 from eulen.knowledge.models import (
     CorpusChunk,
     CorpusChunkEmbedding,
@@ -180,13 +181,12 @@ async def unnamed_page_objects(session: AsyncSession, keys: Sequence[str]) -> tu
     scanned from the same pages share one object (`objects.py`), so removing one document's
     addresses must never remove a render the other still draws its highlights over. Every
     remover asks the question here rather than deriving it again: `forget_pages` (an erased
-    document's addresses going), an upload erased while it was being read (`ingestion.upload`),
-    and the sweep below.
+    document's addresses going) and the sweep below.
 
-    Asked **after** the rows that named them are gone, so what it finds is another row's claim —
-    the only claim that matters. The caller deletes the returned keys from the bucket once its
-    transaction has committed: a bucket delete cannot be rolled back with a database that then
-    fails.
+    Asked **after** the rows that named them are gone, so what it finds is another row's claim. A
+    render someone is still reading in has no row yet, and `may_be_wanted` answers for that. The
+    caller deletes the returned keys from the bucket once its transaction has committed: a bucket
+    delete cannot be rolled back with a database that then fails.
     """
     if not keys:
         return ()
@@ -200,6 +200,19 @@ async def unnamed_page_objects(session: AsyncSession, keys: Sequence[str]) -> tu
         ).scalars()
     )
     return tuple(sorted(set(keys) - named))
+
+
+async def may_be_wanted(storage: ObjectStorage, key: str) -> bool:
+    """Whether `key`, which no row names, is a page render someone may be about to name.
+
+    A page is stored before the row that names it, hours before in a long file, and two people
+    reading the same file store the same object. So an erasure leaves a render written lately to
+    `sweep_orphaned_page_images`, which deletes it once its `ORPHAN_DAYS` have passed.
+    """
+    if not key.startswith(StoragePrefix.PAGE_IMAGE):
+        return False
+    written = await storage.written_at(key)
+    return written is not None and written >= datetime.now(UTC) - timedelta(days=ORPHAN_DAYS)
 
 
 async def forget_pages(session: AsyncSession, document_id: uuid.UUID) -> tuple[str, ...]:
@@ -433,6 +446,7 @@ async def sweep(
 __all__ = [
     "Superseded",
     "forget_pages",
+    "may_be_wanted",
     "purge",
     "supersede",
     "sweep",

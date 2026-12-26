@@ -131,6 +131,9 @@ class AccountErasure(Base):
     """Stored objects still to delete. Their rows are gone, so this is the only way back to them:
     the next run takes them over."""
 
+    pending_keys: Mapped[list[str]] = mapped_column(ARRAY(Text()), nullable=False)
+    """Redis keys still to delete, for the same reason."""
+
     completed_at: Mapped[datetime | None] = mapped_column(default=None)
     """When everything was gone. Null means the erasure must be run again."""
 

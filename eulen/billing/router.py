@@ -45,7 +45,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts import content_language, errors
+from eulen.accounts import content_language, errors, payment_events
 from eulen.accounts.buckets import overage_purchases_blocked
 from eulen.accounts.copy import SEAT_FALLBACK_CONSENT, SEAT_FALLBACK_CONSENT_VERSION
 from eulen.accounts.dependencies import (
@@ -788,6 +788,7 @@ async def receive_webhook(request: Request) -> Response:
         return Response(status_code=status.HTTP_400_BAD_REQUEST)
 
     accounts = runtime_of(request)
+    envelope = json.loads(payload)
     stored = True
     try:
         async with accounts.database.session() as session:
@@ -798,8 +799,13 @@ async def receive_webhook(request: Request) -> Response:
                     # The raw verified bytes, parsed once. Not `dict(event)`: the SDK
                     # wraps nested objects in its own types, which do not serialise to
                     # JSONB cleanly and would store the SDK's shape rather than Stripe's.
-                    # §19.2 asks for the envelope as sent, and this is it.
-                    payload=json.loads(payload),
+                    # §19.2 asks for the envelope as sent, and this is it, but for an account
+                    # already erased: its payments are kept and its details are not (§4.6).
+                    payload=(
+                        payment_events.without_person(envelope)
+                        if await payment_events.about_an_erased_account(session, envelope)
+                        else envelope
+                    ),
                 )
             )
     except IntegrityError:

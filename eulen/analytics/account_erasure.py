@@ -25,9 +25,13 @@ what is left under its id is its own.
 new one is not (`tests/eulen/analytics/test_account_erasure.py`).
 
 **It can be stopped and run again.** The rows go in one transaction, together with the list of
-stored objects they named; the objects go after it commits, because a bucket cannot be rolled back.
-A run that stopped between the two is finished by the next one, which reads that list. Running it on
-an erased account erases nothing more.
+stored objects and Redis keys they led to; those go after it commits, because neither can be rolled
+back. A run that stopped between the two is finished by the next one, which reads that list. Run on
+an account already erased, it takes what has arrived since, such as a payment event.
+
+**What Redis holds is deleted by name** (`_keys`): the summary of each conversation, the live
+streams and the presence. What is left there holds no content and goes by itself: usage balances
+within ten days, and the routing of a question, under a hash, within minutes.
 """
 
 from __future__ import annotations
@@ -60,14 +64,20 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import TextClause
+from sqlalchemy.sql.selectable import TextualSelect
 
 from config import get_settings
+from eulen.accounts import payment_events
 from eulen.accounts.models import ProfilePicture, User, UserIdentity
 from eulen.accounts.pictures import object_keys as picture_keys
 from eulen.analytics.models import AccountErasure
+from eulen.chat.compaction import CACHE_SEGMENT as COMPACTION
+from eulen.chat.streaming import GenerationStream, NotificationStream, ThreadActivity
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage, StoragePrefix, named_key
+from eulen.data.redis import BROKER_UNAVAILABLE, KeyRole, RedisConnection, namespaced_key
 from eulen.inference.client import provider_user_id
+from eulen.knowledge import lifecycle
 from eulen.observability import configure_observability
 
 logger = logging.getLogger(__name__)
@@ -259,7 +269,11 @@ NOT_ACCOUNT_DATA: Final[frozenset[str]] = frozenset(
 that belong to no one (`knowledge.corpus.retire_chunk_lexemes`)."""
 
 ELSEWHERE: Final[tuple[tuple[str, str], ...]] = (
-    ("Sign-in service", "Delete its user record: the email, the password and linked sign-ins."),
+    (
+        "Sign-in service",
+        "Delete its user record: the email, the password and linked sign-ins. Then delete its audit"
+        " log rows, which outlive the record and hold the email, the name and the IP address.",
+    ),
     ("Stripe", "Delete the customer's personal data. Invoices stay for the period the law sets."),
     ("Resend", "Delete the emails sent to the address."),
     ("Tinybird", "Delete the rows that carry the account's id from every data source."),
@@ -281,23 +295,11 @@ ELSEWHERE: Final[tuple[tuple[str, str], ...]] = (
 """Who else must be asked, since none of it can be erased from here (`OPERATIONS.md`). For the
 operator only: nothing a person reads names a company."""
 
-_REDACTED_FIELDS: Final = frozenset(
-    {
-        "address",
-        "billing_details",
-        "customer_address",
-        "customer_details",
-        "customer_email",
-        "customer_name",
-        "customer_phone",
-        "customer_shipping",
-        "email",
-        "phone",
-        "receipt_email",
-        "shipping",
-    }
-)
-"""What a Stripe event says about the person. Its amounts, dates and ids are the record."""
+_PRESENCE: Final = ("lease", "active", "mode", "shown", "participating", "inbox")
+"""The keys `agent.presence` holds for one person, which this block cannot import."""
+
+KEY_BATCH: Final = 1000
+"""How many Redis keys one command deletes."""
 
 _USERS_KEPT: Final = frozenset({"id", "created_at", "deleted_at"})
 
@@ -331,21 +333,35 @@ class Erasure:
     objects_kept: int
     """Files another account also holds, which stay for it."""
 
+    objects_waiting: int
+    """Page images written in the last fortnight, which someone may be reading in. The daily sweep
+    deletes them once that has passed (`knowledge.lifecycle.may_be_wanted`)."""
+
     objects_failed: tuple[str, ...]
     """Files the store would not delete. The next run tries them again."""
 
+    keys: int
+    """Redis keys deleted, or in a dry run looked for: most expired long before."""
+
+    keys_failed: int
+    """Redis keys that could not be deleted. The next run tries them again."""
+
     remaining: int
-    """Rows written after the erasure, by work that was still running. Run it again."""
+    """Rows and payment events that arrived during the erasure. Run it again."""
 
     dry_run: bool
 
     @property
     def complete(self) -> bool:
-        return not self.objects_failed and not self.remaining
+        return not (self.objects_failed or self.keys_failed or self.remaining)
 
 
 def _where(clause: str, account: uuid.UUID) -> TextClause:
     return text(clause).bindparams(bindparam("account", account, type_=Uuid()))
+
+
+def _ids(subquery: str, account: uuid.UUID) -> TextualSelect:
+    return _where(f"SELECT id FROM {subquery} AS owned", account).columns(id=Uuid())
 
 
 async def _count(session: AsyncSession, account: uuid.UUID) -> dict[str, int]:
@@ -356,6 +372,8 @@ async def _count(session: AsyncSession, account: uuid.UUID) -> dict[str, int]:
         )
         if rows:
             found[step.table] = rows
+    if payments := await _payments(session, account):
+        found["stripe_events"] = len(payments)
     return found
 
 
@@ -434,41 +452,65 @@ async def _still_named(session: AsyncSession, key: str) -> bool:
     return False
 
 
-def _without_person(value: Any) -> Any:
-    """`value` with every field that describes the customer emptied."""
-    if isinstance(value, list):
-        return [_without_person(entry) for entry in value]
-    if not isinstance(value, dict):
-        return value
-    customer = value.get("object") == "customer"
-    return {
-        key: None
-        if key in _REDACTED_FIELDS or (customer and key in ("name", "description"))
-        else _without_person(entry)
-        for key, entry in value.items()
+async def _keys(session: AsyncSession, account: uuid.UUID) -> set[str]:
+    """Every Redis key that may hold the account's content, and those an earlier run left."""
+    threads = await session.scalars(_ids(_THREADS, account))
+    streams = await session.scalars(
+        _ids(f"({_GENERATIONS} UNION {_COUNCILS} UNION {_RESEARCH})", account)
+    )
+    keys = {
+        NotificationStream.key(str(account)),
+        *(namespaced_key(KeyRole.PRESENCE, part, str(account)) for part in _PRESENCE),
+        *(GenerationStream.key(str(stream)) for stream in streams),
     }
+    for thread in threads:
+        keys.add(namespaced_key(KeyRole.CACHE, COMPACTION, str(thread)))
+        keys.add(ThreadActivity.key(str(thread)))
+    for pending in await session.scalars(
+        select(AccountErasure.pending_keys).where(AccountErasure.subject_user_id == account)
+    ):
+        keys.update(pending)
+    return keys
 
 
-async def _redact_payments(session: AsyncSession, references: References) -> int:
-    """Take the person out of the payment events kept for the law. Returns how many changed."""
+async def _forget_keys(redis: RedisConnection, keys: Sequence[str]) -> tuple[int, list[str]]:
+    """Delete `keys`. Returns how many there were, and those that could not be deleted."""
+    gone = 0
+    for start in range(0, len(keys), KEY_BATCH):
+        try:
+            gone += await redis.client.delete(*keys[start : start + KEY_BATCH])
+        except BROKER_UNAVAILABLE:
+            logger.error("An erased account's Redis keys could not be deleted", exc_info=True)
+            return gone, list(keys[start:])
+    return gone, []
+
+
+async def _payments(session: AsyncSession, account: uuid.UUID) -> dict[str, Any]:
+    """The payment events that still describe the person, each as it should be kept."""
     events = table("stripe_events", column("stripe_event_id"), column("payload", JSONB()))
-    changed = 0
-    for reference in (references.account, *references.customer):
+    kept: dict[str, Any] = {}
+    for reference in await payment_events.references(session, account):
         found = await session.execute(
             select(events.c.stripe_event_id, events.c.payload).where(
                 events.c.payload.cast(Text()).contains(reference, autoescape=True)
             )
         )
         for event_id, payload in found.all():
-            redacted = _without_person(payload)
+            redacted = payment_events.without_person(payload)
             if redacted != payload:
-                await session.execute(
-                    update(events)
-                    .where(events.c.stripe_event_id == event_id)
-                    .values(payload=redacted)
-                )
-                changed += 1
-    return changed
+                kept[event_id] = redacted
+    return kept
+
+
+async def _redact_payments(session: AsyncSession, account: uuid.UUID) -> int:
+    """Take the person out of the payment events kept for the law. Returns how many changed."""
+    events = table("stripe_events", column("stripe_event_id"), column("payload", JSONB()))
+    payments = await _payments(session, account)
+    for event_id, payload in payments.items():
+        await session.execute(
+            update(events).where(events.c.stripe_event_id == event_id).values(payload=payload)
+        )
+    return len(payments)
 
 
 def _empty_user(user: User) -> None:
@@ -484,7 +526,7 @@ def _empty_user(user: User) -> None:
             setattr(user, field.name, field.server_default.arg if field.server_default else None)
 
 
-async def _erase_rows(session: AsyncSession, user: User, references: References) -> dict[str, int]:
+async def _erase_rows(session: AsyncSession, user: User) -> dict[str, int]:
     # Another member's Council in one of these conversations is that member's: only its place
     # goes. Their research moves to their own copy, and one with no copy ends with the
     # conversation (`_RESEARCH`).
@@ -530,7 +572,7 @@ async def _erase_rows(session: AsyncSession, user: User, references: References)
             user.id,
         )
     )
-    redacted = await _redact_payments(session, references)
+    redacted = await _redact_payments(session, user.id)
     if redacted:
         rows["stripe_events"] = redacted
     return rows
@@ -539,6 +581,7 @@ async def _erase_rows(session: AsyncSession, user: User, references: References)
 async def erase_account(
     database: Database,
     storage: ObjectStorage,
+    redis: RedisConnection,
     *,
     operator: str,
     reason: str,
@@ -555,44 +598,53 @@ async def erase_account(
         if user.deleted_at is None:
             raise AccountNotErasableError("the account has not been deleted; delete it first")
         references = await _references(session, user)
-        keys = await _objects(session, account)
+        objects = await _objects(session, account)
+        keys = await _keys(session, account)
         if dry_run:
             return Erasure(
                 references=references,
                 rows=await _count(session, account),
-                objects=len(keys),
+                objects=len(objects),
                 objects_kept=0,
+                objects_waiting=0,
                 objects_failed=(),
+                keys=len(keys),
+                keys_failed=0,
                 remaining=0,
                 dry_run=True,
             )
-        rows = await _erase_rows(session, user, references)
+        rows = await _erase_rows(session, user)
         _empty_user(user)
         await session.execute(
             update(AccountErasure)
             .where(AccountErasure.subject_user_id == account)
-            .values(pending_objects=[])
+            .values(pending_objects=[], pending_keys=[])
         )
         record = AccountErasure(
             subject_user_id=account,
             operator=operator,
             reason=reason,
             rows=rows,
-            pending_objects=sorted(keys),
+            pending_objects=sorted(objects),
+            pending_keys=sorted(keys),
         )
         session.add(record)
         await session.flush()
         record_id = record.id
 
-    deleted = kept = 0
+    forgotten, unforgotten = await _forget_keys(redis, sorted(keys))
+    deleted = kept = waiting = 0
     failed: list[str] = []
-    for key in sorted(keys):
+    for key in sorted(objects):
         async with database.session() as session:
             shared = await _still_named(session, key)
         if shared:
             kept += 1
             continue
         try:
+            if await lifecycle.may_be_wanted(storage, key):
+                waiting += 1
+                continue
             await storage.delete(key)
         except Exception:
             logger.error("An erased account's stored object could not be deleted", exc_info=True)
@@ -601,24 +653,28 @@ async def erase_account(
             deleted += 1
 
     async with database.session() as session:
-        remaining = sum((await _count(session, account)).values())
+        result = Erasure(
+            references=references,
+            rows=rows,
+            objects=deleted,
+            objects_kept=kept,
+            objects_waiting=waiting,
+            objects_failed=tuple(failed),
+            keys=forgotten,
+            keys_failed=len(unforgotten),
+            remaining=sum((await _count(session, account)).values()),
+            dry_run=False,
+        )
         await session.execute(
             update(AccountErasure)
             .where(AccountErasure.id == record_id)
             .values(
                 pending_objects=failed,
-                completed_at=datetime.now(UTC) if not failed and not remaining else None,
+                pending_keys=unforgotten,
+                completed_at=datetime.now(UTC) if result.complete else None,
             )
         )
-    return Erasure(
-        references=references,
-        rows=rows,
-        objects=deleted,
-        objects_kept=kept,
-        objects_failed=tuple(failed),
-        remaining=remaining,
-        dry_run=False,
-    )
+    return result
 
 
 def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -640,17 +696,22 @@ async def run(arguments: argparse.Namespace) -> Erasure:
     storage = ObjectStorage(settings)
     if not storage.is_configured():
         raise SystemExit("Object storage is not configured; erasing would leave the files behind.")
+    redis = RedisConnection(settings)
+    if not redis.is_configured:
+        raise SystemExit("Redis is not configured; erasing would leave what it holds behind.")
     database = Database(settings)
     try:
         return await erase_account(
             database,
             storage,
+            redis,
             operator=arguments.operator,
             reason=arguments.reason,
             account=arguments.account,
             dry_run=not arguments.erase,
         )
     finally:
+        await redis.close()
         await database.dispose()
 
 
@@ -663,7 +724,10 @@ def report(result: Erasure) -> str:
             "rows": result.rows,
             "objects": result.objects,
             "objects_kept_for_others": result.objects_kept,
+            "objects_waiting": result.objects_waiting,
             "objects_failed": list(result.objects_failed),
+            "keys": result.keys,
+            "keys_failed": result.keys_failed,
             "rows_remaining": result.remaining,
             "references": {
                 "account": result.references.account,
@@ -695,6 +759,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             "dry_run": result.dry_run,
             "rows_erased": sum(result.rows.values()),
             "objects_failed": len(result.objects_failed),
+            "keys_failed": result.keys_failed,
             "rows_remaining": result.remaining,
         },
     )
