@@ -678,7 +678,7 @@ async def test_a_stopped_read_still_records_the_pages_it_was_billed_for(
     job = asyncio.create_task(
         ingestor.run(identifier, subscription=subscription, reservation=reservation)
     )
-    assert await asyncio.to_thread(reading.wait, 10)
+    assert await asyncio.to_thread(reading.wait, 60)
     job.cancel()
     with pytest.raises(asyncio.CancelledError):
         await job

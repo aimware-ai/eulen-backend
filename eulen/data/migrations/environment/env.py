@@ -47,6 +47,7 @@ from eulen.accounts.metering import (
 )
 from eulen.accounts.models import (
     CatalogueImport,
+    Consent,
     Course,
     Exam,
     Major,
@@ -152,6 +153,7 @@ MAPPED_MODELS = (
     CardSet,
     CardSetAttempt,
     CatalogueImport,
+    Consent,
     CorpusChunk,
     CorpusChunkEmbedding,
     CorpusDocument,

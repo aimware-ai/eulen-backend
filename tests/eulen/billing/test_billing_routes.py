@@ -77,6 +77,7 @@ from eulen.security.ratelimit import SEGMENT as RATE_LIMIT_SEGMENT
 from tests.conftest import (
     StubIdentityProvider,
     bearer,
+    owes_consent,
     unreachable_limiter,
     until_waiting_on_a_lock,
 )
@@ -117,6 +118,7 @@ class RecordingGateway(StripeGateway):
         super().__init__(**arguments)
         self.checkouts: list[dict[str, Any]] = []
         self.portals: list[str] = []
+        self.cancelling: list[str | None] = []
         self.stripe_prices: dict[str, Any] = dict(stripe_prices or {})
         self._client = cast(
             stripe.StripeClient,
@@ -149,8 +151,11 @@ class RecordingGateway(StripeGateway):
         )
         return CHECKOUT_URL
 
-    async def portal_session(self, customer_id: str) -> str | None:
+    async def portal_session(
+        self, customer_id: str, *, cancelling: str | None = None
+    ) -> str | None:
         self.portals.append(customer_id)
+        self.cancelling.append(cancelling)
         return PORTAL_URL
 
 
@@ -606,6 +611,67 @@ async def test_the_portal_opens_for_a_student_who_has_a_customer(
     assert response.status_code == 200
     assert response.json()["portal_url"] == PORTAL_URL
     assert gateway.portals == ["cus_portal"]
+
+
+async def test_before_consent_the_portal_is_a_plans_cancellation_while_there_is_one(
+    api: httpx2.AsyncClient,
+    gateway: RecordingGateway,
+    database: Database,
+    student: uuid.UUID,
+) -> None:
+    """§5.7: the whole portal raises plans too. It stays the way to invoices once the plan is
+    already ending."""
+
+    async def plan(*, ends: bool) -> None:
+        async with database.session() as session:
+            await transition(
+                session,
+                student,
+                tier=Tier.PLUS,
+                status=SubscriptionStatus.ACTIVE,
+                reason=TransitionReason.CHECKOUT,
+                at=datetime.now(UTC),
+                stripe_customer_id="cus_portal",
+                stripe_subscription_id="sub_theirs",
+                ends_at_period_end=ends,
+            )
+
+    await plan(ends=False)
+    await api.post("/v1/billing/portal", headers=bearer(TOKEN))
+    await owes_consent(database, student)
+    await api.post("/v1/billing/portal", headers=bearer(TOKEN))
+    await plan(ends=True)
+    await api.post("/v1/billing/portal", headers=bearer(TOKEN))
+
+    assert gateway.cancelling == [None, "sub_theirs", None]
+
+
+async def test_a_plan_owed_for_can_be_paid_or_cancelled_before_consent(
+    api: httpx2.AsyncClient,
+    gateway: RecordingGateway,
+    database: Database,
+    student: uuid.UUID,
+) -> None:
+    """Stripe takes the payment in the whole portal, and cancels such a plan unpaid only on its
+    cancellation page. So the portal opens whole, and `action=cancel` opens that page."""
+    async with database.session() as session:
+        await transition(
+            session,
+            student,
+            tier=Tier.PLUS,
+            status=SubscriptionStatus.PAST_DUE,
+            reason=TransitionReason.PAYMENT_FAILED,
+            at=datetime.now(UTC),
+            stripe_customer_id="cus_portal",
+            stripe_subscription_id="sub_theirs",
+            ends_at_period_end=False,
+        )
+    await owes_consent(database, student)
+
+    await api.post("/v1/billing/portal", headers=bearer(TOKEN))
+    await api.post("/v1/billing/portal?action=cancel", headers=bearer(TOKEN))
+
+    assert gateway.cancelling == [None, "sub_theirs"]
 
 
 async def test_an_institutional_seat_reaches_the_same_portal(

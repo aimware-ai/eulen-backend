@@ -1580,6 +1580,9 @@ ignore_imports = [
     "eulen.agent.** -> eulen.accounts.catalogue",
     "eulen.chat.** -> eulen.accounts.catalogue",
     "eulen.retention.** -> eulen.accounts.catalogue",
+    "eulen.agent.tasks -> eulen.accounts.consent",
+    "eulen.chat.conductor -> eulen.accounts.consent",
+    "eulen.retention.jobs -> eulen.accounts.consent",
     # What the model is told of the person and of their course (§8.3.1, `inference.audience`).
     "eulen.inference.audience -> eulen.accounts.catalogue",
     "eulen.inference.audience -> eulen.accounts.countries",

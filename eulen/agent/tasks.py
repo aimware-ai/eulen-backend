@@ -79,7 +79,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.base import AppSettings
-from eulen.accounts import catalogue, errors
+from eulen.accounts import catalogue, consent, errors
 from eulen.accounts.catalogue import CourseContext, Outline
 from eulen.accounts.credits import Admission, CreditService, Refusal, VendorUse
 from eulen.accounts.entitlements import entitlements_for, permits
@@ -1316,6 +1316,34 @@ CONTEXT_TASKS: Final = "agent_tasks"
 `eulen/chat/jobs.py`'s pattern followed exactly)."""
 
 
+@dataclass(frozen=True, slots=True)
+class _Barred:
+    """Why an account's tasks may not run now: its code, and the sentence for a developer."""
+
+    code: TaskRunFailure
+    reason: str
+
+
+async def _barred(session: AsyncSession, user: User, subscription: Subscription) -> _Barred | None:
+    """What stops this account's tasks for as long as it lasts, asked at every occurrence.
+
+    Nothing about the task changes: an occurrence that repeats is skipped, and a finite one is
+    held, so both go on by themselves once the account agrees to the texts in force (§5.7) or is
+    on a plan with tasks again (§14.5).
+    """
+    if (await consent.standing(session, user.id)).reason is not None:
+        return _Barred(
+            TaskRunFailure.CONSENT_REQUIRED,
+            "This account has not accepted the texts in force.",
+        )
+    if not permits(entitlements_for(subscription), Action.AGENT_TASK):
+        return _Barred(
+            TaskRunFailure.NOT_ENTITLED,
+            "This account's tier does not currently include agent tasks.",
+        )
+    return None
+
+
 async def run_scheduled_task(
     ctx: dict[str, object],
     due_work_id: str,
@@ -1385,7 +1413,7 @@ async def run_scheduled_task(
             run.failure_code = TaskRunFailure.ACCOUNT_DELETED
             return "skipped_deleted"
         subscription = await resolve_subscription(session, task.user_id)
-        entitled = permits(entitlements_for(subscription), Action.AGENT_TASK)
+        barred = await _barred(session, user, subscription)
         auto_resume = user.auto_resume
         task_id = task.id
         kind = task.kind
@@ -1433,7 +1461,7 @@ async def run_scheduled_task(
         )
         outcome = recorded
     else:
-        if not entitled:
+        if barred is not None:
             if finite:
                 # **A finite or one-shot schedule is frozen, not consumed** (founder,
                 # 2026-10-13; §14.5: "a dormant task's `next_run_at` is preserved"). The
@@ -1462,8 +1490,8 @@ async def run_scheduled_task(
                 status=TaskRunStatus.SKIPPED,
                 outcome=_RunOutcome(
                     surfaced=False,
-                    failure_reason="This account's tier does not currently include agent tasks.",
-                    failure_code=TaskRunFailure.NOT_ENTITLED,
+                    failure_reason=barred.reason,
+                    failure_code=barred.code,
                 ),
             )
             return "skipped_dormant"

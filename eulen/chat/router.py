@@ -49,6 +49,7 @@ from eulen.accounts.dependencies import (
     ConsumingPrincipalDep,
     IdempotencyKey,
     Principal,
+    PrincipalBeforeConsentDep,
     PrincipalDep,
 )
 from eulen.accounts.entitlements import entitlements_for
@@ -1008,10 +1009,10 @@ async def edit_turn_request(
     status_code=status.HTTP_204_NO_CONTENT,
 )
 async def withdraw_turn_request(
-    request: Request, principal: PrincipalDep, request_id: uuid.UUID
+    request: Request, principal: PrincipalBeforeConsentDep, request_id: uuid.UUID
 ) -> Response:
     """Withdraw a queued message before it starts, never charged (§7.9) — its author, the
-    thread's creator, or the group's owner."""
+    thread's creator, or the group's owner. Open before consent (§5.7): it only stops work."""
     await conductor.withdraw(
         runtime_of(request),
         request_id=request_id,
@@ -1140,7 +1141,7 @@ async def reattach(
 
 @router.post("/generations/{generation_id}/cancel", summary="Stop a generation")
 async def cancel(
-    request: Request, principal: PrincipalDep, generation_id: uuid.UUID
+    request: Request, principal: PrincipalBeforeConsentDep, generation_id: uuid.UUID
 ) -> GenerationResponse:
     """§7.9's Stop: the answer ends where it is, keeps what it produced, and the student is
     charged for the work performed and nothing more (§18.5).
@@ -1149,6 +1150,7 @@ async def cancel(
     it. Idempotent, and it never resurrects a finished generation: a Stop that arrives after
     the answer did has nothing to do. The response is the generation as it stands — still
     `streaming` for the moment it takes the worker to stop; the stream then says `stopped`.
+    Open before consent (§5.7): it only stops work.
     """
     runtime = runtime_of(request)
     generation = await conductor.stop(
