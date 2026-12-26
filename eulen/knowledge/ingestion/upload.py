@@ -57,6 +57,7 @@ from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.ledger import Reservation, reservation_for
+from eulen.accounts.standing import admitted
 from eulen.accounts.storage import still_named
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
@@ -772,6 +773,14 @@ class UploadJob:
             return "failed" if wrote else "ready"
 
         subscription, reservation = held
+        async with self.database.session() as session:
+            may_use = await admitted(session, subscription.user_id)
+        if not may_use:
+            # Not started, so not read: nothing works for an account an operator has shut out
+            # (§5.8) or its owner has deleted. One already `ready` is charged for as it would be.
+            outcome = await self.ingestor.abandon(subject_id, IngestErrorReason.INTERRUPTED)
+            await self._close(subscription, reservation, succeeded=outcome.ready)
+            return "ready" if outcome.ready else "failed"
         try:
             outcome = await self.ingestor.run(
                 subject_id,

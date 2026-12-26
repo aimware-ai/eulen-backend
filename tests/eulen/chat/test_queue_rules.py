@@ -332,6 +332,21 @@ async def test_a_queued_message_waits_until_its_author_accepts_the_texts_in_forc
     assert started is not None and started.request_id == waiting.id
 
 
+@pytest.mark.parametrize("field", ["suspended_at", "closed_at"])
+async def test_a_queued_message_of_an_account_shut_out_is_dropped(queue: Queue, field: str) -> None:
+    """§5.8. Kept, it would be answered, and in a group shown to the others, once the account was
+    opened again."""
+    waiting, another = queue.waiting(), queue.waiting(OTHER)
+    setattr(queue.rows[AUTHOR], field, NOW)
+
+    started, refused = await queue.advance()
+
+    assert started is not None and started.request_id == another.id
+    assert refused[waiting.id].code is errors.ErrorCode.NOT_FOUND
+    assert waiting.status is not TurnRequestStatus.PENDING
+    assert queue.held == [OTHER]
+
+
 async def test_a_message_sent_with_too_many_actions_running_is_refused_at_once(
     queue: Queue,
 ) -> None:

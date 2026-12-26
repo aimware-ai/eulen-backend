@@ -6,7 +6,8 @@ absent. Every act names the operator and their evidence, and shutting an account
 the reason the person will read, in both languages.
 
 **Every act can be sent again.** One that finds the account standing that way already changes and
-records nothing (`changed`), and sends the email if it has not gone (`emailed`).
+records nothing (`changed`), and sends the email if it has not gone (`emailed`). With a different
+reason it is a `409`: the reason on record is the one the person was given.
 """
 
 from __future__ import annotations
@@ -139,7 +140,7 @@ async def _act(
         )
     except standing.UnknownAccountError as error:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND) from error
-    except standing.AccountClosedError as error:
+    except standing.ActConflictError as error:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error)) from error
     return OutcomeResponse(
         changed=outcome.changed,

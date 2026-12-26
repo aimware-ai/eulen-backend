@@ -674,6 +674,36 @@ async def test_a_plan_owed_for_can_be_paid_or_cancelled_before_consent(
     assert gateway.cancelling == [None, "sub_theirs"]
 
 
+@pytest.mark.parametrize("field", ["suspended_at", "closed_at"])
+async def test_to_an_account_shut_out_the_portal_is_its_plans_cancellation(
+    api: httpx2.AsyncClient,
+    gateway: RecordingGateway,
+    database: Database,
+    student: uuid.UUID,
+    field: str,
+) -> None:
+    """§5.8: it can stop paying, and cannot move to a dearer plan."""
+    async with database.session() as session:
+        await transition(
+            session,
+            student,
+            tier=Tier.PLUS,
+            status=SubscriptionStatus.ACTIVE,
+            reason=TransitionReason.CHECKOUT,
+            at=datetime.now(UTC),
+            stripe_customer_id="cus_portal",
+            stripe_subscription_id="sub_theirs",
+            ends_at_period_end=False,
+        )
+        user = await session.get(User, student)
+        assert user is not None
+        setattr(user, field, datetime.now(UTC))
+
+    await api.post("/v1/billing/portal", headers=bearer(TOKEN))
+
+    assert gateway.cancelling == ["sub_theirs"]
+
+
 async def test_an_institutional_seat_reaches_the_same_portal(
     api: httpx2.AsyncClient,
     gateway: RecordingGateway,

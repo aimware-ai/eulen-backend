@@ -28,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import catalogue, content_language, errors
 from eulen.accounts import pictures as account_pictures
+from eulen.accounts import standing as account_standing
 from eulen.accounts.dependencies import (
     ConsumingPrincipalDep,
     IdempotencyKey,
@@ -138,6 +139,7 @@ from eulen.chat.streaming import (
     research_progress,
     resume_cursor,
     stopped,
+    while_admitted,
 )
 from eulen.data.base import shown, unknown_label
 from eulen.data.engine import Database
@@ -309,6 +311,16 @@ async def cancel_deep_research(
     return await _deep_research_response(runtime.database, run_id, principal.user_id)
 
 
+def _admitted(runtime: AgentRuntime, user_id: uuid.UUID) -> Callable[[], Awaitable[bool]]:
+    """Whether `user_id` may still use the account, asked again while a stream is open (§5.8)."""
+
+    async def ask() -> bool:
+        async with runtime.database.session() as session:
+            return await account_standing.admitted(session, user_id)
+
+    return ask
+
+
 async def _follow_run(
     runtime: AgentRuntime,
     run_id: uuid.UUID,
@@ -378,7 +390,12 @@ async def follow_deep_research(
         return None
 
     return StreamingResponse(
-        ended_when_unreadable(_follow_run(runtime, run_id, resume_cursor(last_event_id), ending)),
+        ended_when_unreadable(
+            while_admitted(
+                _follow_run(runtime, run_id, resume_cursor(last_event_id), ending),
+                _admitted(runtime, principal.user_id),
+            )
+        ),
         media_type=SSE_MEDIA_TYPE,
         headers=SSE_HEADERS,
     )
@@ -692,7 +709,10 @@ async def follow_council(
 
     return StreamingResponse(
         ended_when_unreadable(
-            _follow_run(runtime, session_id, resume_cursor(last_event_id), ending)
+            while_admitted(
+                _follow_run(runtime, session_id, resume_cursor(last_event_id), ending),
+                _admitted(runtime, principal.user_id),
+            )
         ),
         media_type=SSE_MEDIA_TYPE,
         headers=SSE_HEADERS,

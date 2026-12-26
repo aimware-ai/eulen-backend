@@ -647,7 +647,7 @@ to a job that exhausted its retries comes back on the next restart.
 |---|---|---|---|
 | `refresh_disposable_domains` | 24h (configurable) | Immediately | §5.1's abuse signal list |
 | `sweep_stripe_events` | Configured | Immediately | §19.2's webhook sweeper |
-| `sweep_institutional_seats` | 15m | Immediately | §32.101: raises the seven-day `billing` notice before a seat ends, ends every seat whose `paid_through` has passed — §19.6's monthly fallback on the student's own card where they consented and the switch is on, otherwise §19.5's pause (`seat_lapsed`) — and sets a fallback that a late renewal made redundant to end at its period end. Logs `notified paused charged refused retrying fallbacks_ended` |
+| `sweep_institutional_seats` | 15m | Immediately | §32.101: raises the seven-day `billing` notice before a seat ends, ends every seat whose `paid_through` has passed — §19.6's monthly fallback on the student's own card where they consented, were told by that notice, and the switch is on, otherwise §19.5's pause (`seat_lapsed`) — and sets a fallback that a late renewal made redundant to end at its period end. Logs `notified paused charged refused retrying fallbacks_ended` |
 | `sweep_departed_plans` | 15m | Immediately | BLK-4: asks Stripe to end, at its period end, the card plan of every deleted account that is still on one Stripe has not confirmed will end. The account-deletion hook asks at the time; this catches a Stripe outage at that moment, a checkout completed after the deletion, a plan set to renew again, and accounts deleted before it existed. Every request is `cancel_at_period_end`, so it is one cancellation however often it is asked. Logs `Deleted accounts' plans set to end` with `ended_count`; a deployment with no Stripe key logs an `error` per plan it cannot end, and so does a plan Stripe refuses to end while it still runs (`Stripe refused to end a subscription that still runs`): end that one in Stripe by hand |
 | `refresh_retractions` | Configured | Immediately | §32.40's retraction exclusion: reads the last seven days of Crossref's retraction feed, then re-checks the flags checked longest ago. It reads the whole feed, about ten minutes, on a new deployment and every seven days; a second row, reference `refresh_retractions:whole`, says when that is next due, and deleting it makes the next run read everything again |
 | `deliver_outbound_events` | 30s | Immediately | §23.3's Track A outbox drain |
@@ -1126,7 +1126,8 @@ cannot be put right or waiting would harm someone, harm Eulen or break the law.
    it. A closed account's plan stops renewing within a quarter of an hour, and reopening does not
    start it again. A suspended account's plan goes on, and the person can still cancel it.
 3. **Check `emailed`** in the answer. If it is `false`, the account is shut out but the person has not
-   been told. Send the same request again: it only retries the email.
+   been told. Send the same request again: it only retries the email. With another reason it is `409`:
+   to change what the person was told, reopen the account and shut it out again.
 4. **When they write back**, a person looks again (15.5), if possible not the one who decided. To undo
    it, `POST …/standing/reopen` with `operator` and `evidence`. The person is told by email.
 

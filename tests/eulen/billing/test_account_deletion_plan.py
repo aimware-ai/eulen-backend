@@ -472,6 +472,41 @@ async def test_a_malformed_account_id_is_reported_once(
     assert stripe_ends.requests == []
 
 
+async def test_an_account_closed_again_after_its_plan_was_set_to_renew_is_asked_about_again(
+    billing_app: FastAPI,
+    api: httpx2.AsyncClient,
+    database: Database,
+    student: uuid.UUID,
+    stripe_ends: StripeEnds,
+) -> None:
+    """§5.8. Closed, opened after a review, and set to renew by its owner: the first closure's
+    answer from Stripe no longer holds, so the second asks again."""
+    await on_plan(billing_app, api, database, student)
+
+    async def closed(at: datetime | None) -> None:
+        async with database.session() as session:
+            user = await session.get(User, student)
+            assert user is not None
+            user.closed_at = at
+
+    await closed(datetime.now(UTC))
+    assert await sweep(billing_app, database) == 1
+    await closed(None)
+    await deliver(
+        billing_app,
+        api,
+        database,
+        "customer.subscription.updated",
+        subscription(student, "sub_test_1", cancel_at_period_end=False),
+    )
+    assert await marker(database, student) is None
+    assert len(stripe_ends.requests) == 1  # open again: nobody ends its plan
+
+    await closed(datetime.now(UTC))
+    assert await sweep(billing_app, database) == 1
+    assert len(stripe_ends.requests) == 2
+
+
 async def test_a_closed_accounts_plan_ends_and_a_suspended_ones_does_not(
     billing_app: FastAPI,
     api: httpx2.AsyncClient,

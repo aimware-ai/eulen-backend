@@ -30,13 +30,15 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from eulen.accounts.events.outbox import EventType, OutboundEvent
 from eulen.accounts.institutions import (
     HeldSeat,
     InstitutionSeat,
+    SeatTerm,
     cover,
+    mark_notice_raised,
     provision,
     redeem,
     renew,
@@ -285,6 +287,26 @@ async def consented(
             ),
             at=datetime.now(UTC),
         )
+
+
+async def told(database: Database, holder: Seated) -> None:
+    """The holder was given the seven-day notice of this term's end, which a charge requires."""
+    term = SeatTerm(
+        user_id=holder.user_id,
+        seat_id=holder.seat_id,
+        institution_name=INSTITUTION,
+        tier=Tier.PLUS,
+        paid_through=holder.paid_through,
+        noticed=False,
+    )
+    async with database.session() as session:
+        await mark_notice_raised(session, term)
+
+
+async def stand(database: Database, holder: Seated, **standing: datetime | None) -> None:
+    """Shut the holder's account out, or open it again (§5.8)."""
+    async with database.session() as session:
+        await session.execute(update(User).where(User.id == holder.user_id).values(**standing))
 
 
 async def plan(
@@ -587,6 +609,7 @@ async def test_a_consenting_holder_is_carried_on_by_their_own_card(
     which subscription Stripe created."""
     holder = await seated(database)
     await consented(database, holder)
+    await told(database, holder)
 
     report = await lifecycle(database, gateway, redis, enabled=True).sweep(after(holder))
 
@@ -616,6 +639,7 @@ async def test_the_charge_names_its_student_its_row_and_its_idempotency_key(
     goes with it, so a retry can only return the first attempt's outcome."""
     holder = await seated(database)
     await consented(database, holder)
+    await told(database, holder)
 
     await lifecycle(database, gateway, redis, enabled=True).sweep(after(holder))
 
@@ -641,6 +665,7 @@ async def test_a_declined_card_pauses_the_seat_at_once(
     seat takes §19.5's pause, and the next sweep asks Stripe nothing more."""
     holder = await seated(database)
     await consented(database, holder)
+    await told(database, holder)
     gateway.outcome = FallbackAttempt(
         outcome=FallbackOutcome.REFUSED, failure="CardError:card_declined"
     )
@@ -666,6 +691,7 @@ async def test_an_unanswered_charge_is_retried_under_the_same_key(
     which Stripe answers with the first attempt's result instead of charging again."""
     holder = await seated(database)
     await consented(database, holder)
+    await told(database, holder)
     gateway.outcome = FallbackAttempt(
         outcome=FallbackOutcome.UNAVAILABLE, failure="APIConnectionError"
     )
@@ -691,6 +717,7 @@ async def test_an_unanswered_charge_is_abandoned_when_the_window_closes(
     key it may already have forgotten."""
     holder = await seated(database)
     await consented(database, holder)
+    await told(database, holder)
     gateway.outcome = FallbackAttempt(
         outcome=FallbackOutcome.UNAVAILABLE, failure="APIConnectionError"
     )
@@ -717,8 +744,10 @@ async def test_without_a_charge_the_student_agreed_to_the_seat_pauses(
     holder = await seated(database)
     if reason == "another price":
         await consented(database, holder, amount=Decimal("12.00"))
+        await told(database, holder)
     elif reason == "no card":
         await consented(database, holder)
+        await told(database, holder)
         gateway.card = None
 
     report = await lifecycle(database, gateway, redis, enabled=True).sweep(after(holder))
@@ -737,6 +766,7 @@ async def test_a_deleted_account_is_never_charged_a_fallback_by_a_consent_it_lef
     seat pauses and Stripe is never asked for a charge."""
     holder = await seated(database)
     await consented(database, holder)
+    await told(database, holder)
     async with database.session() as session:
         user = await session.get(User, holder.user_id)
         assert user is not None
@@ -750,6 +780,42 @@ async def test_a_deleted_account_is_never_charged_a_fallback_by_a_consent_it_lef
     assert await charges(database, holder.seat_id) == []
 
 
+async def test_an_account_shut_out_is_not_told_and_not_recorded_as_told(
+    database: Database, gateway: ScriptedGateway, redis: RedisConnection
+) -> None:
+    """§5.8: it is sent nothing, so nothing may say it was. Opened again before the seat ends, it
+    is told."""
+    holder = await seated(database, days=3)
+    await consented(database, holder)
+    await stand(database, holder, suspended_at=datetime.now(UTC))
+    sweep = lifecycle(database, gateway, redis, enabled=True)
+
+    assert (await sweep.sweep(datetime.now(UTC))).notified == 0
+    assert await notices(database, holder.user_id) == []
+
+    await stand(database, holder, suspended_at=None)
+    assert (await sweep.sweep(datetime.now(UTC))).notified == 1
+    assert len(await notices(database, holder.user_id)) == 1
+
+
+async def test_no_charge_follows_a_notice_that_was_never_given(
+    database: Database, gateway: ScriptedGateway, redis: RedisConnection
+) -> None:
+    """Shut out for the whole of the last week and opened again after the seat ended: the seat
+    pauses, and the card is left alone."""
+    holder = await seated(database, days=3)
+    await consented(database, holder)
+    await stand(database, holder, suspended_at=datetime.now(UTC))
+    sweep = lifecycle(database, gateway, redis, enabled=True)
+    await sweep.sweep(datetime.now(UTC))
+    await stand(database, holder, suspended_at=None)
+
+    report = await sweep.sweep(after(holder))
+
+    assert (report.paused, report.charged) == (1, 0)
+    assert gateway.charges == []
+
+
 @pytest.mark.parametrize("field", ["suspended_at", "closed_at"])
 async def test_an_account_shut_out_is_never_charged_a_fallback(
     database: Database, gateway: ScriptedGateway, redis: RedisConnection, field: str
@@ -757,10 +823,8 @@ async def test_an_account_shut_out_is_never_charged_a_fallback(
     """§5.8: nobody starts paying for an account they may not use."""
     holder = await seated(database)
     await consented(database, holder)
-    async with database.session() as session:
-        user = await session.get(User, holder.user_id)
-        assert user is not None
-        setattr(user, field, datetime.now(UTC))
+    await told(database, holder)
+    await stand(database, holder, **{field: datetime.now(UTC)})
 
     report = await lifecycle(database, gateway, redis, enabled=True).sweep(after(holder))
 
@@ -776,6 +840,7 @@ async def test_the_switch_off_charges_nobody_who_consented(
     pause, and no money moves on Eulen's initiative."""
     holder = await seated(database)
     await consented(database, holder)
+    await told(database, holder)
 
     report = await lifecycle(database, gateway, redis, enabled=False).sweep(after(holder))
 
@@ -791,6 +856,7 @@ async def test_an_unreadable_card_keeps_the_seat_until_the_window_closes(
     because nothing was ever attempted."""
     holder = await seated(database)
     await consented(database, holder)
+    await told(database, holder)
     gateway.card_unreadable = True
     sweep = lifecycle(database, gateway, redis, enabled=True)
 
@@ -817,6 +883,7 @@ async def test_a_late_renewal_ends_the_fallback_at_its_period_end_once(
     the request is made once — the next sweep finds it already asked."""
     holder = await seated(database)
     await consented(database, holder)
+    await told(database, holder)
     sweep = lifecycle(database, gateway, redis, enabled=True)
     await sweep.sweep(after(holder))
 
@@ -848,6 +915,7 @@ async def test_a_fallback_the_student_has_left_is_still_ended_at_stripe(
     ended there regardless; Stripe answers a subscription already gone as nothing to end."""
     holder = await seated(database)
     await consented(database, holder)
+    await told(database, holder)
     sweep = lifecycle(database, gateway, redis, enabled=True)
     await sweep.sweep(after(holder))
     async with database.session() as session:
@@ -922,6 +990,7 @@ async def test_a_renewal_shorter_than_the_fallbacks_month_leaves_it_running(
     plan until a renewal outlasts it."""
     holder = await seated(database)
     await consented(database, holder)
+    await told(database, holder)
     sweep = lifecycle(database, gateway, redis, enabled=True)
     await sweep.sweep(after(holder))
     period_end = gateway.outcome.period_end
@@ -951,6 +1020,7 @@ async def test_a_plan_bought_while_the_charge_was_in_flight_stays_and_the_fallba
     fallback is ended at its period end in the same sweep, so it does not bill beside it."""
     holder = await seated(database)
     await consented(database, holder)
+    await told(database, holder)
 
     async def buys_own_plan() -> None:
         async with database.session() as session:
@@ -982,6 +1052,7 @@ async def test_withdrawn_consent_ends_a_running_fallback_at_its_period_end(
     whose student no longer consents is ended at its period end."""
     holder = await seated(database)
     await consented(database, holder)
+    await told(database, holder)
     sweep = lifecycle(database, gateway, redis, enabled=True)
     await sweep.sweep(after(holder))
     async with database.session() as session:
@@ -1003,6 +1074,7 @@ async def test_stripes_own_error_retires_the_key_and_the_retry_searches_first(
     charge is made under the new key."""
     holder = await seated(database)
     await consented(database, holder)
+    await told(database, holder)
     sweep = lifecycle(database, gateway, redis, enabled=True)
     charged = gateway.outcome
     gateway.outcome = FallbackAttempt(
@@ -1030,6 +1102,7 @@ async def test_a_subscription_a_5xx_hid_is_adopted_rather_than_made_twice(
     finds the subscription it made, and the student is moved onto it with no second charge."""
     holder = await seated(database)
     await consented(database, holder)
+    await told(database, holder)
     sweep = lifecycle(database, gateway, redis, enabled=True)
     charged = gateway.outcome
     gateway.outcome = FallbackAttempt(
@@ -1057,6 +1130,7 @@ async def test_a_price_stripe_bills_otherwise_charges_nobody_and_the_seat_pauses
     so the seat pauses at once rather than waiting out the retry window."""
     holder = await seated(database)
     await consented(database, holder)
+    await told(database, holder)
     gateway.configure(PLUS_MONTH, Decimal("12.00"))
 
     report = await lifecycle(database, gateway, redis, enabled=True).sweep(after(holder))
@@ -1093,6 +1167,7 @@ async def test_a_charge_written_against_a_replaced_price_id_is_not_made_again(
     for what that attempt made; finding nothing, nothing new is charged and the seat pauses."""
     holder = await seated(database)
     await consented(database, holder)
+    await told(database, holder)
     sweep = lifecycle(database, gateway, redis, enabled=True)
     charged = gateway.outcome
     gateway.outcome = FallbackAttempt(outcome=FallbackOutcome.UNAVAILABLE, failure="timeout")
@@ -1116,6 +1191,7 @@ async def test_what_the_old_price_id_made_is_adopted_after_a_reprice(
     is moved onto the subscription it made, with no second charge."""
     holder = await seated(database)
     await consented(database, holder)
+    await told(database, holder)
     sweep = lifecycle(database, gateway, redis, enabled=True)
     charged = gateway.outcome
     gateway.outcome = FallbackAttempt(outcome=FallbackOutcome.UNAVAILABLE, failure="timeout")

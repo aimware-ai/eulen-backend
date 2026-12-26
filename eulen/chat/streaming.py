@@ -32,7 +32,7 @@ import logging
 import re
 import time
 import uuid
-from collections.abc import AsyncGenerator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
@@ -836,6 +836,27 @@ A stream Redis cannot read is not the client's to mend, and an operator's fix ma
 again, so the client is not told to stop: it is told to come back slowly. Without this a
 client that had heard anything on the connection reconnects within a second, for ever, and
 each reconnection costs a refused read."""
+
+
+async def while_admitted(
+    frames: AsyncGenerator[str], admitted: Callable[[], Awaitable[bool]]
+) -> AsyncGenerator[str]:
+    """`frames`, ended once the reader's account may no longer be used (§5.8).
+
+    A stream outlives the request that was let in, and an operator can shut the account out
+    meanwhile. So that is asked again before a frame is sent, at most once in
+    `KEEP_ALIVE_SECONDS`; a quiet stream sends one that often.
+    """
+    checked = time.monotonic()
+    try:
+        async for frame in frames:
+            if time.monotonic() - checked >= KEEP_ALIVE_SECONDS:
+                if not await admitted():
+                    return
+                checked = time.monotonic()
+            yield frame
+    finally:
+        await frames.aclose()
 
 
 async def ended_when_unreadable(frames: AsyncGenerator[str]) -> AsyncGenerator[str]:

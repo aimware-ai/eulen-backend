@@ -22,6 +22,7 @@ from fastapi import FastAPI, status
 from sqlalchemy import select
 
 from eulen.accounts.metering import CreditLedgerEntry, LedgerStatus
+from eulen.accounts.models import User
 from eulen.chat.models import Message, MessageCitation, MessageRole, Thread
 from eulen.data.objects import StoragePrefix, sha256_digest
 from eulen.knowledge import corpus
@@ -146,6 +147,34 @@ class TestAnUpload:
         assert (
             await workspace_jobs.ingest_library_item(ctx(jobs), item_id, reservation_id) == "ready"
         )
+
+    async def test_of_an_account_shut_out_is_not_read_and_not_charged(
+        self,
+        api_app: FastAPI,
+        api: httpx2.AsyncClient,
+        student: uuid.UUID,
+        stored: WorkspaceRuntime,
+        queue: RecordingQueue,
+    ) -> None:
+        """§5.8: a file still in the queue when an operator shuts the account out."""
+        data = NOTES + f"\n<!-- {uuid.uuid4()} -->\n".encode()
+        await api.post("/v1/library/items/upload", json=_upload(data), headers=bearer(TOKEN))
+        [(_, (item_id, reservation_id))] = queue.jobs
+        await stored.storage.put_named(
+            StoragePrefix.TEMPORARY, item_id, data, content_type=MARKDOWN
+        )
+        async with stored.database.session() as session:
+            user = await session.get(User, student)
+            assert user is not None
+            user.suspended_at = datetime.now(UTC)
+
+        status_ = await workspace_jobs.ingest_library_item(
+            ctx(jobs_for(api_app, stored)), item_id, reservation_id
+        )
+
+        assert status_ == "failed"
+        assert (await _item(stored, item_id)).error_reason == "interrupted"
+        assert await _charged(stored) == ["released"]
 
     async def test_bytes_that_are_not_what_was_declared_fail_and_refund(
         self,

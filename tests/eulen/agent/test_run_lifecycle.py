@@ -808,6 +808,23 @@ async def test_a_run_cancelled_while_its_worker_was_dead_is_closed_by_the_next_o
     assert (await _run(world, run_id)).status is DeepResearchStatus.CANCELLED
 
 
+async def test_a_queued_run_of_an_account_shut_out_is_closed_unstarted(world: World) -> None:
+    """§5.8: nothing works for it, nothing is spent on it, and its hold goes back."""
+    run_id = await _start(world)
+    held = (await _entry(world, await _run(world, run_id))).held_credits
+    before = world.buckets.credits_of(world.user.id)
+    async with world.database.session() as session:
+        user = await session.get(User, world.user.id)
+        assert user is not None
+        user.closed_at = datetime.now(UTC)
+
+    assert (await deep_research.execute(run_id, _collaborators(world))).status == "cancelled"
+
+    assert world.client.requests == []
+    assert (await _run(world, run_id)).status is DeepResearchStatus.CANCELLED
+    assert world.buckets.credits_of(world.user.id) == before + held
+
+
 # ------------------------------------------------------------- stopping, honestly ---
 
 

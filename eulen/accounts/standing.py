@@ -21,12 +21,14 @@ from datetime import datetime
 from enum import StrEnum
 from typing import Final
 
-from sqlalchemy import select
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.account_email import AccountMailer, Delivery
 from eulen.accounts.copy import LocalisedText
 from eulen.accounts.email_layout import APP_ICON, DesignedMessage, Email, Isolated, Sentence, render
 from eulen.accounts.models import AccountAction, Language, User
+from eulen.accounts.subscriptions import Subscription
 from eulen.data.engine import Database
 
 logger = logging.getLogger(__name__)
@@ -49,8 +51,9 @@ class UnknownAccountError(LookupError):
     """No account has this id, or the person has deleted it."""
 
 
-class AccountClosedError(ValueError):
-    """A closed account cannot be suspended: it is already shut out, and for longer."""
+class ActConflictError(ValueError):
+    """The act does not fit how the account stands: a closed account cannot be suspended, and one
+    already shut out keeps the reason the person was given."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,6 +164,16 @@ def message(act: AccountAction, *, address: str, language: Language) -> Designed
 # ------------------------------------------------------------------------------- the acts ---
 
 
+async def admitted(session: AsyncSession, user_id: uuid.UUID) -> bool:
+    """Whether the account may be used now: neither shut out by an operator nor deleted.
+
+    A request is told so as it authenticates. This is for what outlives one: an open stream, and
+    queued work that has not started.
+    """
+    user = await session.get(User, user_id)
+    return user is not None and user.deleted_at is None and not user.is_shut_out
+
+
 def _stands(user: User) -> Act:
     if user.closed_at is not None:
         return Act.CLOSED
@@ -182,7 +195,8 @@ async def act(
 
     `reason` is what the person reads, and is required to shut an account out. The email goes once
     the act has committed. One that could not be sent leaves the act standing with
-    `emailed = False`, and the same act sent again only tries the email.
+    `emailed = False`, and the same act sent again only tries the email. Sent again with another
+    reason it is refused: the person would never be told that one.
     """
     if not operator.strip() or not evidence.strip():
         raise ValueError("an operator act names the operator and the evidence they relied on")
@@ -199,7 +213,7 @@ async def act(
             raise UnknownAccountError(str(user_id))
         stands = _stands(user)
         if stands is Act.CLOSED and action is Act.SUSPENDED:
-            raise AccountClosedError("the account is closed; reopen it first")
+            raise ActConflictError("the account is closed; reopen it first")
         changed = stands is not action
         if changed:
             user.suspended_at = at if action is Act.SUSPENDED else None
@@ -215,6 +229,13 @@ async def act(
             )
             session.add(row)
             await session.flush()
+            # What Stripe was asked under the earlier standing says nothing of this one: a plan
+            # can have been set to renew since, so a closure asks again (`billing.departures`).
+            await session.execute(
+                update(Subscription)
+                .where(Subscription.user_id == user_id)
+                .values(departure_end_requested_for=None)
+            )
         else:
             latest = await session.scalars(
                 select(AccountAction)
@@ -223,6 +244,15 @@ async def act(
                 .limit(1)
             )
             standing = latest.first()
+            if (
+                standing is not None
+                and reason is not None
+                and (standing.reason_en, standing.reason_ar) != (reason.en, reason.ar)
+            ):
+                raise ActConflictError(
+                    "the account already stands so, for another reason; send the reason on record, "
+                    "or reopen it first"
+                )
             if standing is None or standing.emailed_at is not None:
                 # Already open and never otherwise, or already told.
                 return Outcome(changed=False, emailed=standing is not None)
@@ -272,12 +302,13 @@ async def history(database: Database, user_id: uuid.UUID) -> History:
 
 __all__ = [
     "SUPPORT",
-    "AccountClosedError",
     "Act",
+    "ActConflictError",
     "History",
     "Outcome",
     "UnknownAccountError",
     "act",
+    "admitted",
     "history",
     "message",
 ]

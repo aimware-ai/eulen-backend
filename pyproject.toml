@@ -1585,6 +1585,11 @@ ignore_imports = [
     "eulen.agent.tasks -> eulen.accounts.consent",
     "eulen.chat.conductor -> eulen.accounts.consent",
     "eulen.retention.jobs -> eulen.accounts.consent",
+    # What outlives a request asks again whether its account may be used (§5.8).
+    "eulen.agent.router -> eulen.accounts.standing",
+    "eulen.chat.router -> eulen.accounts.standing",
+    "eulen.knowledge.ingestion.upload -> eulen.accounts.standing",
+    "eulen.workspace.jobs -> eulen.accounts.standing",
     # What the model is told of the person and of their course (§8.3.1, `inference.audience`).
     "eulen.inference.audience -> eulen.accounts.catalogue",
     "eulen.inference.audience -> eulen.accounts.countries",

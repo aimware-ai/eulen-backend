@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx2
@@ -17,6 +18,13 @@ from eulen.accounts.copy import ACCOUNT_CLOSED, ACCOUNT_SUSPENDED
 from eulen.accounts.email_layout import DesignedMessage
 from eulen.accounts.models import AccountAction
 from eulen.accounts.send_email_hook import STATE_ATTRIBUTE
+from eulen.accounts.subscriptions import (
+    SubscriptionStatus,
+    Tier,
+    TransitionReason,
+    resolve,
+    transition,
+)
 from eulen.data.engine import Database
 from tests.conftest import StubIdentityProvider, admin_signature, bearer
 
@@ -162,6 +170,48 @@ async def test_an_email_that_did_not_go_is_sent_by_repeating_the_act(
     async with database.session() as session:
         rows = await session.scalars(select(AccountAction).where(AccountAction.user_id == account))
         assert len(rows.all()) == 1
+
+
+async def test_repeating_an_act_with_another_reason_is_refused(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, outbox: Outbox
+) -> None:
+    """The person was given the first one. A second, kept nowhere, would look accepted."""
+    account = await _account(api, identity)
+    await _act(api, account, "suspend", SHUT_OUT)
+    another = {**SHUT_OUT, "reason": {**REASON, "en": "A different reason."}}
+
+    refused = await _act(api, account, "suspend", another)
+
+    assert refused.status_code == 409
+    assert len(outbox.sent) == 1
+    again = await _act(api, account, "suspend", SHUT_OUT)
+    assert again.status_code == 200
+    assert [row["reason_en"] for row in again.json()["account"]["history"]] == [REASON["en"]]
+
+
+async def test_opening_an_account_forgets_that_its_plan_was_asked_to_end(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, outbox: Outbox, database: Database
+) -> None:
+    """The plan can be set to renew while it is open, whether or not Stripe's word of it arrives,
+    and a second closure must ask Stripe again (`billing.departures`)."""
+    account = await _account(api, identity)
+    await _act(api, account, "close", SHUT_OUT)
+    async with database.session() as session:
+        plan = await transition(
+            session,
+            account,
+            tier=Tier.PLUS,
+            status=SubscriptionStatus.ACTIVE,
+            reason=TransitionReason.CHECKOUT,
+            at=datetime.now(UTC),
+            stripe_subscription_id="sub_theirs",
+        )
+        plan.departure_end_requested_for = "sub_theirs"
+
+    await _act(api, account, "reopen", BY)
+
+    async with database.session() as session:
+        assert (await resolve(session, account)).departure_end_requested_for is None
 
 
 async def test_a_suspended_account_can_be_closed_but_not_the_reverse(

@@ -605,9 +605,10 @@ async def _generate_one(
 ) -> bool:
     """One student's recap, or `False` where none was generated.
 
-    `False` covers every honest reason not to produce one — the account has not accepted the
-    texts in force (§5.7), the tier no longer has recaps, the week held nothing, the phrasing call
-    failed, a recap already exists — and none of them is an error. §17.3's default is silence.
+    `False` covers every honest reason not to produce one — an operator has shut the account
+    out (§5.8), it has not accepted the texts in force (§5.7), the tier no longer has recaps,
+    the week held nothing, the phrasing call failed, a recap already exists — and none of them
+    is an error. §17.3's default is silence.
 
     **The recap and its notification are one transaction** (§32.56): a worker lost between
     the two would otherwise leave a recap nobody is told about, and the next pass would skip
@@ -615,7 +616,7 @@ async def _generate_one(
     """
     async with jobs.database.session() as session:
         user = await session.get(User, user_id)
-        if user is None or user.deleted_at is not None:
+        if user is None or user.deleted_at is not None or user.is_shut_out:
             return False
         if (await consent.standing(session, user_id)).reason is not None:
             return False
@@ -716,7 +717,8 @@ class _Reminder:
 
 async def reminders_due(session: AsyncSession, now: datetime) -> tuple[_Reminder, ...]:
     """Everyone whose reminder time came within the last `REMINDER_GRACE`, on their own clock, and
-    who has accepted the texts in force (§5.7) and has not studied on that day.
+    who may use the account (§5.8), has accepted the texts in force (§5.7) and has not studied on
+    that day.
 
     Zone by zone, because the zone rules are the ones the streak's days are computed with
     (`streak.resolve_zone`), not a second set the database holds. A time the clocks skipped that day
@@ -724,6 +726,8 @@ async def reminders_due(session: AsyncSession, now: datetime) -> tuple[_Reminder
     asked = (
         User.study_reminder_time.is_not(None),
         User.deleted_at.is_(None),
+        User.suspended_at.is_(None),
+        User.closed_at.is_(None),
         consent.accepted(User.id),
     )
     zones = await session.scalars(select(distinct(User.timezone)).where(*asked))
