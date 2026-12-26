@@ -44,11 +44,12 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts import catalogue, errors
+from eulen.accounts import catalogue, errors, standing
 from eulen.accounts.dependencies import (
     ConsumingPrincipalDep,
     IdempotencyKey,
     Principal,
+    PrincipalBeforeConsentDep,
     PrincipalDep,
 )
 from eulen.accounts.entitlements import entitlements_for
@@ -596,9 +597,19 @@ async def restore_thread(
 # ------------------------------------------------------------------------ messages ---
 
 
-def _stream(frames: AsyncGenerator[str]) -> StreamingResponse:
+def _stream(
+    runtime: ChatRuntime, user_id: uuid.UUID, frames: AsyncGenerator[str]
+) -> StreamingResponse:
+    """The response that sends `frames` to `user_id`, for as long as they may use the account."""
+
+    async def admitted() -> bool:
+        async with runtime.database.session() as session:
+            return await standing.admitted(session, user_id)
+
     return StreamingResponse(
-        streaming.ended_when_unreadable(frames), media_type=SSE_MEDIA_TYPE, headers=SSE_HEADERS
+        streaming.ended_when_unreadable(streaming.while_admitted(frames, admitted)),
+        media_type=SSE_MEDIA_TYPE,
+        headers=SSE_HEADERS,
     )
 
 
@@ -669,7 +680,9 @@ async def _submitted(
     )
     if submitted.refused is not None:
         raise submitted.refused
-    return _stream(conductor.follow_submission(runtime, submitted.request_id))
+    return _stream(
+        runtime, principal.user_id, conductor.follow_submission(runtime, submitted.request_id)
+    )
 
 
 @router.post("/threads/{thread_id}/messages", summary="Send a turn (SSE)")
@@ -1008,10 +1021,10 @@ async def edit_turn_request(
     status_code=status.HTTP_204_NO_CONTENT,
 )
 async def withdraw_turn_request(
-    request: Request, principal: PrincipalDep, request_id: uuid.UUID
+    request: Request, principal: PrincipalBeforeConsentDep, request_id: uuid.UUID
 ) -> Response:
     """Withdraw a queued message before it starts, never charged (§7.9) — its author, the
-    thread's creator, or the group's owner."""
+    thread's creator, or the group's owner. Open before consent (§5.7): it only stops work."""
     await conductor.withdraw(
         runtime_of(request),
         request_id=request_id,
@@ -1066,9 +1079,11 @@ async def thread_activity(
             await events.aclose()
 
     if own:
-        return _stream(frames())
+        return _stream(runtime, principal.user_id, frames())
     return _stream(
-        _while_readable(runtime, frames(), thread_id=thread_id, user_id=principal.user_id, every=0)
+        runtime,
+        principal.user_id,
+        _while_readable(runtime, frames(), thread_id=thread_id, user_id=principal.user_id, every=0),
     )
 
 
@@ -1125,22 +1140,24 @@ async def reattach(
         budget=generation.user_id == principal.user_id,
     )
     if principal.user_id in (generation.user_id, thread.user_id):
-        return _stream(frames)
+        return _stream(runtime, principal.user_id, frames)
     # Now and then rather than before every fragment: an answer arrives in hundreds of them.
     return _stream(
+        runtime,
+        principal.user_id,
         _while_readable(
             runtime,
             frames,
             thread_id=thread.id,
             user_id=principal.user_id,
             every=KEEP_ALIVE_SECONDS,
-        )
+        ),
     )
 
 
 @router.post("/generations/{generation_id}/cancel", summary="Stop a generation")
 async def cancel(
-    request: Request, principal: PrincipalDep, generation_id: uuid.UUID
+    request: Request, principal: PrincipalBeforeConsentDep, generation_id: uuid.UUID
 ) -> GenerationResponse:
     """§7.9's Stop: the answer ends where it is, keeps what it produced, and the student is
     charged for the work performed and nothing more (§18.5).
@@ -1149,6 +1166,7 @@ async def cancel(
     it. Idempotent, and it never resurrects a finished generation: a Stop that arrives after
     the answer did has nothing to do. The response is the generation as it stands — still
     `streaming` for the moment it takes the worker to stop; the stream then says `stopped`.
+    Open before consent (§5.7): it only stops work.
     """
     runtime = runtime_of(request)
     generation = await conductor.stop(
@@ -1209,4 +1227,4 @@ async def events(
         finally:
             await events.aclose()
 
-    return _stream(frames())
+    return _stream(runtime, principal.user_id, frames())

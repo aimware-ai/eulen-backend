@@ -52,7 +52,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.exc import IntegrityError
 
 from config.base import AppSettings
-from eulen.accounts import errors, pictures
+from eulen.accounts import consent, errors, pictures
 from eulen.accounts.copy import language_from_accept
 from eulen.accounts.credits import CreditService, refusal_error
 from eulen.accounts.entitlements import TierEntitlements, entitlements_for, is_dormant
@@ -103,6 +103,10 @@ PUBLIC_PATHS: Final[frozenset[str]] = frozenset(
         "/internal/v1/admin/accounts/{user_id}/picture/remove",
         "/internal/v1/admin/accounts/{user_id}/picture/suspend",
         "/internal/v1/admin/accounts/{user_id}/picture/restore",
+        "/internal/v1/admin/accounts/{user_id}/standing",
+        "/internal/v1/admin/accounts/{user_id}/standing/suspend",
+        "/internal/v1/admin/accounts/{user_id}/standing/close",
+        "/internal/v1/admin/accounts/{user_id}/standing/reopen",
         "/internal/v1/events",
         "/internal/v1/exports/accounts",
         "/internal/v1/exports/accounts/{export_id}",
@@ -133,7 +137,8 @@ verified before the body is parsed. With no signing secret configured it is refu
 The `/internal/v1/admin` paths are the machine-only administrative surface §19.6's
 sales-assisted provisioning reaches this backend through, the one operators publish and
 withdraw announcements through (D28, `eulen.retention.admin`), and the one they moderate
-profile pictures through (§16.6, `eulen.agent.admin`). They take no bearer token
+profile pictures (§16.6, `eulen.agent.admin`) and accounts (§5.8,
+`eulen.accounts.standing_admin`) through. They take no bearer token
 because their caller is an operator's tooling rather than a student, they sit outside
 `/v1` and outside the published schema, and they are refused outright when no
 `ADMIN_API_SECRET` is configured — absent means unavailable, never open (§32.44).
@@ -173,6 +178,9 @@ Adding an entry here is a security decision. It is deliberately a constant in th
 authorization module rather than a list in a test, so it appears in the diff of whoever
 opens the hole.
 """
+
+READING_METHODS: Final[frozenset[str]] = frozenset({"GET", "HEAD"})
+"""The methods that change nothing, which an account may use before it has agreed to anything."""
 
 RATE_LIMIT_WINDOW: Final = timedelta(minutes=1)
 """The window §6.4's per-user limit is counted over."""
@@ -543,8 +551,40 @@ async def require_principal(
     Required by every route outside `PUBLIC_PATHS`. Deny-by-default means exactly that:
     a route that does not depend on this does not get a principal, and a route that does
     cannot be reached without one.
+
+    A request that would change something is also refused until the account has accepted the
+    Terms and the Privacy Policy in force (§5.7).
     """
-    return await _resolve_principal(request, credentials, admit_deleted=False)
+    return await _resolve_principal(
+        request, credentials, needs_consent=request.method not in READING_METHODS
+    )
+
+
+async def require_principal_before_consent(
+    request: Request,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+) -> Principal:
+    """`require_principal`, admitting an account that has not agreed to the texts in force (§5.7).
+
+    For the few changes a person who has not agreed, or does not, must still be able to make:
+    agreeing, choosing the language to read in, taking their work out, and stopping a task or other
+    work already asked for. A route that allows only part of what it does then asks
+    `require_consent` for the rest. And for the two `POST`s that change nothing and show existing
+    work: a diagram's pictures and a source's citation. Ending what they pay for has
+    `require_settling_principal`, and the deletion `require_departing_principal`. Every other
+    refusal is `require_principal`'s own.
+    """
+    return await _resolve_principal(request, credentials)
+
+
+async def require_settling_principal(
+    request: Request,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+) -> Principal:
+    """`require_principal`, admitting an account an operator has shut out (§5.8), and asking for no
+    consent. For the routes that end what a person pays for: nobody is kept paying for an account
+    they may not use."""
+    return await _resolve_principal(request, credentials, admit_shut_out=True)
 
 
 async def require_departing_principal(
@@ -559,15 +599,19 @@ async def require_departing_principal(
     account would tell a student whose account is gone that deleting it failed, with no request
     left that could ever succeed. Every other refusal — the token, the rate limit, the signup
     ladder — is `require_principal`'s own, and every other route still refuses a deleted account.
+    It needs no consent either: leaving is one of the two answers to being asked for it (§5.7). And
+    an account an operator has shut out may still be deleted by the person it belongs to (§5.8).
     """
-    return await _resolve_principal(request, credentials, admit_deleted=True)
+    return await _resolve_principal(request, credentials, admit_deleted=True, admit_shut_out=True)
 
 
 async def _resolve_principal(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None,
     *,
-    admit_deleted: bool,
+    admit_deleted: bool = False,
+    admit_shut_out: bool = False,
+    needs_consent: bool = False,
 ) -> Principal:
     runtime = runtime_of(request)
     if credentials is None or not credentials.credentials:
@@ -611,6 +655,8 @@ async def _resolve_principal(
 
     if user.deleted_at is not None and not admit_deleted:
         raise errors.account_deleted()
+    if user.is_shut_out and not admit_shut_out:
+        raise errors.account_closed() if user.closed_at is not None else errors.account_suspended()
 
     # §5.3's third element. One indexed read, on a table most accounts have no row in —
     # a free student who has never opened the billing page resolves to a transient Idle
@@ -618,6 +664,10 @@ async def _resolve_principal(
     # why doing it per request is what keeps a plan change effective immediately rather
     # than on the next sign-in.
     async with runtime.database.session() as session:
+        if needs_consent:
+            reason = (await consent.standing(session, user.id)).reason
+            if reason is not None:
+                raise errors.consent_required(reason, consent.VERSION)
         subscription = await resolve_subscription(session, user.id)
         session.expunge_all()
 
@@ -632,8 +682,28 @@ async def _resolve_principal(
     )
 
 
+async def consent_reason(request: Request, user_id: uuid.UUID) -> consent.ConsentReason | None:
+    """Why the account has to be asked for consent, or `None` where it has given it (§5.7)."""
+    async with runtime_of(request).database.session() as session:
+        return (await consent.standing(session, user_id)).reason
+
+
+async def require_consent(request: Request, user_id: uuid.UUID) -> None:
+    """Refuse what this route does only for an account that has agreed, on a route that lets the
+    others in for something else (`require_principal_before_consent`)."""
+    reason = await consent_reason(request, user_id)
+    if reason is not None:
+        raise errors.consent_required(reason, consent.VERSION)
+
+
 PrincipalDep = Annotated[Principal, Depends(require_principal)]
 """The annotation every authenticated route parameter uses."""
+
+PrincipalBeforeConsentDep = Annotated[Principal, Depends(require_principal_before_consent)]
+"""The annotation of the routes an account may use before it has agreed to the texts (§5.7)."""
+
+SettlingPrincipalDep = Annotated[Principal, Depends(require_settling_principal)]
+"""The annotation of the routes that end what a person pays for (§5.7, §5.8)."""
 
 DepartingPrincipalDep = Annotated[Principal, Depends(require_departing_principal)]
 """The annotation `DELETE /v1/me`'s principal uses, and no other route's."""

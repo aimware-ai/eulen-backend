@@ -24,7 +24,12 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import update
 
 from eulen.accounts import errors
-from eulen.accounts.dependencies import Principal, PrincipalDep, enforce_workload_limit
+from eulen.accounts.dependencies import (
+    Principal,
+    PrincipalBeforeConsentDep,
+    PrincipalDep,
+    enforce_workload_limit,
+)
 from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.workspace import exports
 from eulen.workspace.exports import ExportErrorReason
@@ -154,7 +159,7 @@ async def _dispatch(request: Request, export_id: uuid.UUID) -> bool:
 
 @router.post("/exports", status_code=status.HTTP_202_ACCEPTED, summary="Render an export")
 async def create_export(
-    request: Request, principal: PrincipalDep, body: ExportRequest
+    request: Request, principal: PrincipalBeforeConsentDep, body: ExportRequest
 ) -> ExportResponse:
     """Accept an export §16.4 offers, of a subject that is the student's own.
 
@@ -238,7 +243,7 @@ async def read_export(
     summary="Render an expired or failed export again",
 )
 async def regenerate_export(
-    request: Request, principal: PrincipalDep, export_id: uuid.UUID
+    request: Request, principal: PrincipalBeforeConsentDep, export_id: uuid.UUID
 ) -> ExportResponse:
     """Render the same export again, under the same id.
 

@@ -22,9 +22,10 @@ from decimal import Decimal
 import httpx2
 import pytest
 from fastapi import FastAPI, status
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from eulen.accounts.metering import Action, CreditLedgerEntry, LedgerStatus
+from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Subscription, Tier, TransitionReason
 from eulen.agent.jobs import RUN_COUNCIL, RUN_DEEP_RESEARCH
 from eulen.agent.models import (
@@ -1083,6 +1084,39 @@ async def test_a_follower_of_a_working_run_with_no_buffer_is_kept_alive_until_it
 
     assert response.text.startswith(":")  # at least one keep-alive comment came first
     assert [frame[0] for frame in _frames(response.text)] == [streaming.EventKind.ERROR.value]
+
+
+async def _shut_out_soon(agent: AgentRuntime) -> None:
+    await asyncio.sleep(0.5)
+    async with agent.database.session() as session:
+        await session.execute(update(User).values(suspended_at=datetime.now(UTC)))
+
+
+@pytest.mark.parametrize("kind", ["deep-research", "council/sessions"])
+async def test_a_follower_shut_out_meanwhile_is_sent_nothing_more(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+) -> None:
+    """§5.8: the run is still working, and its stream ends without an ending."""
+    await _escape(api, identity, subscribe)
+    if kind == "deep-research":
+        thread_id = await open_thread(api, TOKEN)
+        followed = uuid.UUID((await _start(api, thread_id, confirmed=True)).json()["id"])
+    else:
+        followed = await _council(api)
+    monkeypatch.setattr(streaming, "KEEP_ALIVE_SECONDS", 0.1)
+    shutting = asyncio.create_task(_shut_out_soon(agent))
+
+    async with asyncio.timeout(10):
+        response = await api.get(f"/v1/{kind}/{followed}/stream", headers=bearer(TOKEN))
+    await shutting
+
+    assert response.text.startswith(":")
+    assert _frames(response.text) == []
 
 
 @pytest.mark.parametrize(

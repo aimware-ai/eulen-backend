@@ -46,6 +46,10 @@ async def test_a_reference_file_is_read_on_another_thread(monkeypatch: pytest.Mo
         async def delete(self, _key: str) -> None:
             return None
 
+    async def may_import(_jobs: workspace_jobs.WorkspaceJobs, _owner: uuid.UUID) -> bool:
+        return True
+
+    monkeypatch.setattr(workspace_jobs, "_may_import", may_import)
     monkeypatch.setattr(file_import, "parse", parse)
     jobs = workspace_jobs.WorkspaceJobs(
         database=cast(Any, None),

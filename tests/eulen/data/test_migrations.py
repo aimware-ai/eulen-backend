@@ -462,6 +462,15 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         "daily_activity",
         "recaps",
         "account_exports",
+        # 0107: what each account agreed to (§5.7).
+        "consents",
+        # 0108: each erasure of a deleted account (§4.6).
+        "account_erasures",
+        # 0109: suspending, closing and reopening an account (§5.8).
+        "account_actions",
+        # 0110: the notices emailed before a change, and who was sent each (§17.6).
+        "account_notices",
+        "account_notice_deliveries",
         # §33.1 item 5's confirmed `visual+text` page-ranking signal, added after the
         # confirmatory run on an independent corpus settled the retrieval question
         # (`eval/pixel/confirmatory-v1/PREREGISTRATION.md`).

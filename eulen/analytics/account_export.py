@@ -99,7 +99,15 @@ from eulen.accounts.metering import (
     OverageBalance,
     WebSearchQuota,
 )
-from eulen.accounts.models import Exam, PictureModeration, ProfilePicture, User, UserIdentity
+from eulen.accounts.models import (
+    AccountAction,
+    Consent,
+    Exam,
+    PictureModeration,
+    ProfilePicture,
+    User,
+    UserIdentity,
+)
 from eulen.accounts.subscriptions import EntitlementSnapshot, Subscription
 from eulen.analytics.models import AccountExport, AccountExportStatus
 from eulen.chat.attachments import Attachment, MessageAttachment
@@ -322,11 +330,20 @@ OUT_OF_SCOPE: Final[dict[str, str]] = {
         "and its `reference` names a job — operational machinery rather than a fact about the "
         "account. What the job *did* is in the tables its work wrote."
     ),
+    "account_erasures": (
+        "The operator's record that an erased account was erased (§4.6). There is nothing left to "
+        "export once it exists."
+    ),
     "disposable_domains": "Reference data: a domain list, with no account in it.",
     "announcements": (
         "Platform content: the notices operators publish to every account, with no account in "
         "them. Which of them this account closed, and when, is its record, in "
         "`announcement_dismissals`."
+    ),
+    "account_notices": (
+        "Platform content: the notices of a change emailed to every account, with no account in "
+        "them. Which of them this account was sent, and when, is its record, in "
+        "`account_notice_deliveries`."
     ),
     "universities": "Reference data: the institution lookup, with no account in it.",
     "majors": "Reference data: the field-of-study lookup, with no account in it.",
@@ -520,6 +537,11 @@ def extracts(
     ordered = (
         ("users", select(User).where(User.id == subject_user_id)),
         ("user_identities", select(UserIdentity).where(UserIdentity.user_id == subject_user_id)),
+        # What the account agreed to, in which version and language, and when (§5.7).
+        (
+            "consents",
+            select(Consent).where(Consent.user_id == subject_user_id).order_by(Consent.version),
+        ),
         # §16.6: the pictures the account holds — its upload, its provider's — whose objects the
         # manifest lists under `profile_pictures`.
         (
@@ -531,6 +553,13 @@ def extracts(
         (
             "picture_moderations",
             select(PictureModeration).where(PictureModeration.user_id == subject_user_id),
+        ),
+        # §5.8: each time an operator suspended, closed or reopened it, and why.
+        (
+            "account_actions",
+            select(AccountAction)
+            .where(AccountAction.user_id == subject_user_id)
+            .order_by(AccountAction.at),
         ),
         # The exam dates the account saved (§32.130).
         ("exams", select(Exam).where(Exam.user_id == subject_user_id).order_by(Exam.on_date)),
@@ -681,6 +710,8 @@ def extracts(
             select(NotificationPreference).where(NotificationPreference.user_id == subject_user_id),
         ),
         contributed.take("announcement_dismissals"),
+        # §17.6: each notice of a change it was emailed, and when.
+        contributed.take("account_notice_deliveries"),
         ("daily_activity", select(DailyActivity).where(DailyActivity.user_id == subject_user_id)),
         ("recaps", select(Recap).where(Recap.user_id == subject_user_id)),
         contributed.take("study_groups"),
