@@ -340,6 +340,11 @@ OUT_OF_SCOPE: Final[dict[str, str]] = {
         "them. Which of them this account closed, and when, is its record, in "
         "`announcement_dismissals`."
     ),
+    "account_notices": (
+        "Platform content: the notices of a change emailed to every account, with no account in "
+        "them. Which of them this account was sent, and when, is its record, in "
+        "`account_notice_deliveries`."
+    ),
     "universities": "Reference data: the institution lookup, with no account in it.",
     "majors": "Reference data: the field-of-study lookup, with no account in it.",
     "programmes": "Reference data: which university offers which major, with no account in it.",
@@ -705,6 +710,8 @@ def extracts(
             select(NotificationPreference).where(NotificationPreference.user_id == subject_user_id),
         ),
         contributed.take("announcement_dismissals"),
+        # §17.6: each notice of a change it was emailed, and when.
+        contributed.take("account_notice_deliveries"),
         ("daily_activity", select(DailyActivity).where(DailyActivity.user_id == subject_user_id)),
         ("recaps", select(Recap).where(Recap.user_id == subject_user_id)),
         contributed.take("study_groups"),

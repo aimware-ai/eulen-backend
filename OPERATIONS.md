@@ -1140,6 +1140,40 @@ cannot be put right or waiting would harm someone, harm Eulen or break the law.
 and erased on request like any other. Shutting an account out erases nothing, and does not stop the
 same person signing up with another address.
 
+### Telling every account about a change
+
+The Terms promise an email at least 30 days before a new price (7.1), a material change to Eulen or to
+a plan (14.2), Eulen stopping (15.3) or new Terms (17.1).
+
+1. **Write the notice** as a JSON file and have it reviewed. `python -m eulen.retention.notices --help`
+   and the module's first lines show its shape. The words say *what* changes. The command adds when it
+   applies and what a person can do about it. Choose `effective_on` a few days beyond the 30, so a run
+   that stops can still be finished.
+2. **Dry run**, in the `api` service's environment. It counts the accounts by language and prints the
+   email in both. Nothing is written or sent:
+
+   ```
+   python -m eulen.retention.notices --operator you@aimware --evidence "decision 12" --notice terms.json
+   ```
+
+3. **Check the mail provider's daily and monthly allowance** covers the count.
+4. **Send**: the same command with `--send`. It sends one email at a time.
+5. **Read the answer.** `complete: true` and exit `0` mean everyone was told. Otherwise:
+   - `stopped`: the provider was down, out of allowance or refusing. Fix that and run the same command
+     again. It continues, and emails nobody twice. **Do it within a day**, so that an attempt whose
+     answer was lost can still be repeated safely.
+   - `refused`: the provider would not take these accounts' addresses. Another run tries them again.
+   - `uncertain`: attempted over a day ago, and nobody knows whether it arrived. Look in the provider's
+     log and write to them by hand if it did not.
+
+**A mistake cannot be recalled.** Send a correction as a new notice with a new `key`.
+
+**A new price also has to be applied, and nothing here does that.** The backend never changes what an
+existing subscriber pays: they stay on the price they signed up at. And it recognizes one price id for
+each plan and interval (`STRIPE_PRICE_*`), so replacing an id while people are still on the old one
+makes their subscription events fail as a price this deployment does not know. Moving subscribers at
+their next renewal has to be built before the first price change.
+
 ### A legitimate deletion request (takedown, unlawful content, a verified request)
 
 User content is retained indefinitely (§4.17) and a student's own delete only hides an item (§4.6,
@@ -2929,6 +2963,10 @@ it first, or roll forward.
 `account_actions`. **The previous version lets every suspended or closed account back in**, so after a
 rollback expect them to sign in until you roll forward. `alembic downgrade` drops who was shut out and
 why; export it first.
+
+**0110 (notices of a change)** adds `account_notices` and `account_notice_deliveries`. The previous
+version ignores them. Do not downgrade past it while a notice is part-way: the record of who was told
+goes with the tables, and the notice would start again from the beginning.
 
 **An institution's history survives a rollback past a new event kind, from this release on.**
 Postgres cannot drop an enum value, so a kind a later release adds to `institution_event_kind` stays

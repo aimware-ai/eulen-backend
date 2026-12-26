@@ -222,6 +222,8 @@ Tables are grouped by the functional area that owns them. One package owns each 
 | `user_identities` | Maps an external identity onto a Eulen account; one account may hold several | `user_id`, `provider`, `provider_subject`, `linked_at` — unique on `(provider, provider_subject)` |
 | `consents` | What an account agreed to, one row per version of the texts, only ever added (§5.7) | `user_id`, `version date` (unique together), `language`, `terms`, `privacy_policy`, `processing_abroad`, `adult` (a check holds all four true), `accepted_at` |
 | `account_actions` | Each time an operator suspended, closed or reopened an account (§5.8) | `user_id`, `action`, `reason_en`, `reason_ar` (what the person was told), `operator`, `evidence`, `at`, `emailed_at`, `emails_unanswered` (attempts whose answer never came, any of which may have gone) |
+| `account_notices` | A notice of a change emailed to every account (§17.6) | `key` (unique), `kind`, `effective_on`, `subject_en`, `subject_ar`, `body_en`, `body_ar`, `operator`, `evidence` |
+| `account_notice_deliveries` | Which account was sent which notice (§17.6) | `notice_id`, `user_id` (together the key), `attempted_at` (before the attempt), `sent_at` (null until accepted) |
 | `account_erasures` | Each run of the operator's erasure of a deleted account (§4.6) | `subject_user_id` (no foreign key: about an account, not its data), `operator`, `reason`, `rows` (how many went from each table), `pending_objects` (stored files still to delete), `completed_at` |
 | `universities`, `majors` | Normalised reference entities. The curated rows are the academic catalogue's, written only by its import (§32.127); the uncurated ones are free text typed before the catalogue existed, folded onto the curated row that claims their name when it arrives | `id`, `canonical_name_en null`, `canonical_name_ar null` (one of the two is always held; a name is never translated), `country`, `aliases text[]`, `curated bool`; a university also `logo null` `grading jsonb null` (how it marks, from its own regulations) and `handbook jsonb null` (what it publishes about studying there, each claim with its source, §8.3.2) |
 | `programmes` | One major as one university teaches it — what a profile may pick (§5.4, §32.127) | `university_id`, `major_id` (unique together), `faculty_en null`, `faculty_ar null` |
@@ -2325,6 +2327,16 @@ Delivery at MVP (web-only) is **in-app via the SSE events stream (§7.5), plus e
 
 Empty Chat, Library, Dashboard and memory panel each have situational copy rather than a bare "no items" message, and the empty Dashboard explains what a task would do with a direct path to create one. These are client concerns; the backend's only obligation is to **distinguish "no data" from "not entitled" from "error"** in every list endpoint, so the client can render the right one of the three. **[DECIDED — `EULEN_UX_BLUEPRINT.md` §9.8; DERIVED]**
 
+### 17.6 Notices of a change
+
+**Every account is emailed at least 30 days before a price, the Terms or Eulen itself changes.** **[DECIDED — founders, 2026-12-25; §32.152]** The Terms promise it (7.1, 14.2, 15.3, 17.1).
+
+- **An operator sends it** with `python -m eulen.retention.notices`, from a reviewed file. Without `--send` it counts and shows, and sends nothing. The words are written in both languages; each person gets their own. The closing sentence comes from the kind of change, so no notice can leave out when it applies or what a person who does not accept it can do.
+- **Never late.** It refuses a change less than 30 whole days away, and checks again before each email.
+- **Never twice.** `account_notice_deliveries` records each attempt before it is made. A run can stop and be continued. An email whose answer was lost is repeated only while the mail provider still recognizes it as the same one; after that it is reported for a person to settle.
+- **It is not a notification.** It has no category, cannot be turned off, and reaches a suspended account. A deleted or closed one gets nothing.
+- **It moves nobody to a new price.** Nothing in this backend does (`OPERATIONS.md` §5, *Telling every account about a change*).
+
 ---
 
 ## 18. Entitlements, Metering & the Credit System
@@ -3398,6 +3410,7 @@ Every architectural decision this document makes or carries, in one place. **Bas
 | 112 | Consent | The Terms, the Privacy Policy, processing outside the Kingdom and being 18 or over, accepted once per version after any sign-up and recorded; until then an account reads, exports, cancels and deletes, and changes nothing | DECIDED founders 2026-12-25 / §5.7, §32.149 |
 | 113 | Erasure of an account | Run by an operator when the owner of a deleted account asks: everything goes but what the law requires, what other people hold, and an emptied `users` row; every table is classified, and a test holds it | DECIDED founders 2026-12-25 / §4.6, §32.150 |
 | 114 | Suspending and closing an account | By an operator, with a reason in both languages, an email and a reversal after review; refused at authentication with its own code; the person can still cancel and delete; a closure stops the plan renewing | DECIDED founders 2026-12-25 / §5.8, §32.151 |
+| 115 | Notice of a change | Every account emailed at least 30 days before a price, the Terms or the service changes, by an operator's command: dry run by default, continued after a stop, never twice | DECIDED founders 2026-12-25 / §17.6, §32.152 |
 
 ---
 
@@ -5026,6 +5039,16 @@ And Deep Research wrote its report from passages alone, without its plan or its 
 **Ruled out.** (a) Ending the plan at a suspension: it is meant to be short, and undoing it would mean charging a card without being asked. (b) Reusing `account_restricted`, the sign-up check's refusal, whose copy is about something else.
 **Migration.** 0109: `users.suspended_at`, `users.closed_at`, `account_actions`.
 **Governs.** §4.2, §5.8, §14.5, §17.4, §19.6, `eulen/accounts/standing.py`, `standing_admin.py`, `dependencies.py`, `eulen/billing/departures.py`, `seats.py`, `eulen/chat/streaming.py`, `conductor.py`, `eulen/agent/deep_research.py`, `council.py`, `eulen/retention/jobs.py`, `eulen/workspace/jobs.py`, `eulen/knowledge/ingestion/upload.py`, `OPERATIONS.md` §5.
+
+### 32.152 A change is announced by email, 30 days before
+**Decision** (founders, 2026-12-25, with the Terms; `eulen-frontend`, `54-site-legal-texts.md` L2). The mechanisms are engineering's.
+**A command, not a route.** Telling everybody takes minutes to hours, and is done a few times a year by someone reading what it says as it goes.
+**The attempt is recorded before it is made.** Recording it only afterwards would email somebody twice whenever a run died between the two.
+**A day-old attempt with no answer is left to a person.** Repeating it might send a second email and dropping it might tell nobody. Only a person can look and decide.
+**The closing sentence is fixed per kind.** It restates the Terms, so it cannot be left to whoever writes the notice.
+**Ruled out.** (a) The mail provider's own broadcasts: they need every address copied into a list outside Eulen, and carry an unsubscribe a required notice must not have. (b) A notification category: people can turn those off.
+**Migration.** 0110: `account_notices`, `account_notice_deliveries`.
+**Governs.** §4.2, §17.6, `eulen/retention/notices.py`, `OPERATIONS.md` §5.
 
 ---
 

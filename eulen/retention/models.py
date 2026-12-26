@@ -1,4 +1,5 @@
-"""Announcements, and which account closed which (`components/Announcement.md`, D28).
+"""Announcements, and which account closed which (`components/Announcement.md`, D28); and the
+notices emailed to every account before a change, with who was sent each (`notices.py`).
 
 **An announcement is a short notice an operator publishes to every account** — a tip, or a change
 worth knowing — that stays in the student's view until they close it. Its words are authored in
@@ -26,9 +27,10 @@ platform content rather than any account's record (`account_export.OUT_OF_SCOPE`
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
-from sqlalchemy import CheckConstraint, ForeignKeyConstraint, PrimaryKeyConstraint
+from sqlalchemy import CheckConstraint, ForeignKeyConstraint, PrimaryKeyConstraint, Text
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
 
 from eulen.data.base import Base, UserScopedMixin
@@ -100,4 +102,65 @@ class AnnouncementDismissal(Base, UserScopedMixin):
     announcement_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
 
 
-__all__ = ["Announcement", "AnnouncementDismissal"]
+class AccountNotice(Base):
+    """One email to every account that something is about to change (`retention.notices`).
+
+    A platform table: it names no account. Its words never change once it is recorded, which is what
+    lets a later run continue it.
+    """
+
+    __tablename__ = "account_notices"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    key: Mapped[str] = mapped_column(nullable=False, unique=True)
+    """The operator's name for it, which makes two runs the same notice."""
+
+    kind: Mapped[str] = mapped_column(nullable=False)
+    """One of `notices.Kind`."""
+
+    effective_on: Mapped[date] = mapped_column(nullable=False)
+    subject_en: Mapped[str] = mapped_column(nullable=False)
+    subject_ar: Mapped[str] = mapped_column(nullable=False)
+    body_en: Mapped[list[str]] = mapped_column(ARRAY(Text()), nullable=False)
+    body_ar: Mapped[list[str]] = mapped_column(ARRAY(Text()), nullable=False)
+    """Its paragraphs, without the closing sentence its kind adds."""
+
+    operator: Mapped[str] = mapped_column(nullable=False)
+    evidence: Mapped[str] = mapped_column(nullable=False)
+
+
+class AccountNoticeDelivery(Base, UserScopedMixin):
+    """One account being sent one notice: the proof it was told, and why it is not told twice.
+
+    In the account's export, and erased with it.
+    """
+
+    __tablename__ = "account_notice_deliveries"
+    __table_args__ = (
+        PrimaryKeyConstraint("notice_id", "user_id", name="pk_account_notice_deliveries"),
+        ForeignKeyConstraint(
+            ["user_id"], ["users.id"], name="fk_account_notice_deliveries_user_id_users"
+        ),
+        ForeignKeyConstraint(
+            ["notice_id"],
+            ["account_notices.id"],
+            name="fk_account_notice_deliveries_notice_id_account_notices",
+        ),
+    )
+
+    notice_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+
+    attempted_at: Mapped[datetime] = mapped_column(nullable=False)
+    """When it was first attempted, written before the attempt."""
+
+    sent_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the email was accepted for delivery, or null while that is not known."""
+
+
+__all__ = [
+    "AccountNotice",
+    "AccountNoticeDelivery",
+    "Announcement",
+    "AnnouncementDismissal",
+]
