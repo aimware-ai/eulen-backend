@@ -1158,13 +1158,24 @@ a plan (14.2), Eulen stopping (15.3) or new Terms (17.1).
 
 3. **Check the mail provider's daily and monthly allowance** covers the count.
 4. **Send**: the same command with `--send`. It sends one email at a time.
-5. **Read the answer.** `complete: true` and exit `0` mean everyone was told. Otherwise:
+5. **Read the answer.** `complete: true` and exit `0` mean that the mail provider accepted an email
+   for every account there was when the run ended. `left` counts those still to be told. Otherwise:
    - `stopped`: the provider was down, out of allowance or refusing. Fix that and run the same command
      again. It continues, and emails nobody twice. **Do it within a day**, so that an attempt whose
      answer was lost can still be repeated safely.
-   - `refused`: the provider would not take these accounts' addresses. Another run tries them again.
-   - `uncertain`: attempted over a day ago, and nobody knows whether it arrived. Look in the provider's
-     log and write to them by hand if it did not.
+   - `refused`: the provider would not take these accounts' addresses, and nothing went. Another run
+     tries them again, after everybody else.
+   - `uncertain`: an earlier attempt's answer was lost, so nobody knows whether it went. Look in the
+     provider's log and write to them by hand if it did not.
+6. **Check the provider's log for bounces and suppressions**, a few hours later. Accepted is not
+   delivered: an address that bounced, or that the provider suppresses, counts as told here. Reach
+   those people another way.
+7. **Run it again for whoever has joined since**, a few days apart and for the last time just before
+   the 30-day cutoff. After it the command refuses.
+
+**Open, for the founders: people who join in the last 30 days.** The command does not tell them, and
+nothing else does. What they are owed is not decided (being shown the change as they sign up, or
+keeping the old price or Terms until they have had 30 days). Decide it before the first notice.
 
 **A mistake cannot be recalled.** Send a correction as a new notice with a new `key`.
 

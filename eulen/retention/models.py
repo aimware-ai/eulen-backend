@@ -151,11 +151,15 @@ class AccountNoticeDelivery(Base, UserScopedMixin):
 
     notice_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
 
-    attempted_at: Mapped[datetime] = mapped_column(nullable=False)
-    """When it was first attempted, written before the attempt."""
+    attempted_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the email that may have gone was first attempted, written before the attempt. Null where
+    the provider certainly sent nothing."""
 
     sent_at: Mapped[datetime | None] = mapped_column(default=None)
     """When the email was accepted for delivery, or null while that is not known."""
+
+    refused_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the provider last refused it. The next attempt comes after everyone else's."""
 
 
 __all__ = [

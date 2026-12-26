@@ -26,12 +26,17 @@ what a person who does not accept it can do. The body says what changes.
 email is attempted and marked when it is accepted. A second run of the same `key` continues where
 the first stopped; the same `key` with other words is refused. An attempt whose answer was lost is
 repeated under the same idempotency key, which the mail provider honors for a day. After that nobody
-can say whether it arrived, so it is reported (`uncertain`) and left to a person.
+can say whether it arrived, so it is reported (`uncertain`) and left to a person. So is an email the
+provider refuses after an attempt whose answer was lost: the first may have gone.
 
 **Never late.** An email that would leave less than 30 days is not sent, on any run.
 
 **Who gets it**: every account not deleted and not closed, a suspended one included, because its
-plan goes on. An account created while the notice is going out gets it too.
+plan goes on. A run goes round again until nobody is left, so an account created meanwhile is told
+too. One created after it ends is not: run it again (`OPERATIONS.md` §5).
+
+**Told means that the mail provider accepted the email**, not that it arrived. Bounces and
+suppressed addresses are in the provider's log and nowhere here.
 """
 
 from __future__ import annotations
@@ -53,7 +58,7 @@ from zoneinfo import ZoneInfo
 import httpx2
 from babel.dates import format_date
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.dialects.postgresql import insert
 
 from config import get_settings
@@ -233,17 +238,21 @@ class Report:
     already_sent: int
     sent: int = 0
     refused: list[uuid.UUID] = field(default_factory=list)
-    """The mail provider would not take these. Nothing went; the next run tries them again."""
+    """The mail provider would not take these. Nothing went; the next run tries them again, last."""
 
     uncertain: list[uuid.UUID] = field(default_factory=list)
-    """Attempted over a day ago with the answer lost. Never sent again: write to them by hand."""
+    """An earlier attempt's answer was lost, and it can no longer be found out by repeating it."""
+
+    left: int = 0
+    """Accounts still to be told when this run ended, the refused and uncertain ones included."""
 
     stopped: str | None = None
     """Why the run ended before everybody was tried."""
 
     @property
     def complete(self) -> bool:
-        return self.stopped is None and not self.refused and not self.uncertain
+        """Whether, when this run ended, nobody was left to tell."""
+        return self.left == 0
 
 
 def _values(notice: Notice) -> dict[str, Any]:
@@ -273,7 +282,7 @@ async def _recorded(database: Database, notice: Notice) -> AccountNotice | None:
         return row
 
 
-def _waiting(notice_id: uuid.UUID | None) -> Any:
+def _waiting(notice_id: uuid.UUID | None) -> Select[tuple[User]]:
     """Who is still to be told."""
     waiting = select(User).where(User.deleted_at.is_(None), User.closed_at.is_(None))
     if notice_id is None:
@@ -284,10 +293,33 @@ def _waiting(notice_id: uuid.UUID | None) -> Any:
     return waiting.where(User.id.not_in(told))
 
 
+async def _next(
+    database: Database, notice_id: uuid.UUID, tried: set[uuid.UUID]
+) -> Sequence[uuid.UUID]:
+    """The next to tell, without those this run has tried: first whoever was never refused, then
+    whoever was refused longest ago. Refusals in a row end a run, so tried first they would keep
+    every run from reaching anybody new."""
+    batch = (
+        _waiting(notice_id)
+        .outerjoin(
+            AccountNoticeDelivery,
+            (AccountNoticeDelivery.user_id == User.id)
+            & (AccountNoticeDelivery.notice_id == notice_id),
+        )
+        .where(User.id.not_in(tried))
+        .order_by(AccountNoticeDelivery.refused_at.asc().nulls_first(), User.id)
+        .limit(BATCH)
+        .with_only_columns(User.id)
+    )
+    async with database.session() as session:
+        return (await session.scalars(batch)).all()
+
+
 async def _claim(
     database: Database, notice_id: uuid.UUID, user_id: uuid.UUID, now: datetime
 ) -> tuple[bool, datetime]:
-    """Record the attempt before it is made. Whether it is the first, and when that was."""
+    """Record the attempt before it is made. Whether an email may have gone already, and when the
+    one that may go was first attempted."""
     async with database.session() as session:
         first = await session.scalar(
             insert(AccountNoticeDelivery)
@@ -296,23 +328,35 @@ async def _claim(
             .returning(AccountNoticeDelivery.attempted_at)
         )
         if first is not None:
-            return True, first
+            return False, now
         earlier = await session.get_one(AccountNoticeDelivery, (notice_id, user_id))
-        return False, earlier.attempted_at
+        if earlier.attempted_at is None:
+            earlier.attempted_at = now
+            return False, now
+        return True, earlier.attempted_at
 
 
 async def _settle(
-    database: Database, notice_id: uuid.UUID, user_id: uuid.UUID, sent_at: datetime | None
+    database: Database,
+    notice_id: uuid.UUID,
+    user_id: uuid.UUID,
+    outcome: Delivery,
+    *,
+    may_have_gone: bool,
 ) -> None:
-    """Mark the attempt accepted, or forget it where the provider certainly sent nothing."""
+    """Record how the attempt ended."""
+    now = datetime.now(UTC)
     async with database.session() as session:
         attempt = await session.get(AccountNoticeDelivery, (notice_id, user_id))
-        if attempt is None:
+        if attempt is None:  # The account was erased meanwhile.
             return
-        if sent_at is None:
-            await session.delete(attempt)
-        else:
-            attempt.sent_at = sent_at
+        if outcome is Delivery.SENT:
+            attempt.sent_at = now
+            return
+        if outcome is Delivery.REFUSED:
+            attempt.refused_at = now
+        if not may_have_gone:
+            attempt.attempted_at = None
 
 
 async def _attempt(mailer: AccountMailer, message: DesignedMessage) -> tuple[Delivery, bool]:
@@ -381,25 +425,23 @@ async def announce(
                 AccountNoticeDelivery.sent_at.is_not(None),
             )
         )
-    report = Report(dry_run=dry_run, recipients=recipients, already_sent=told or 0)
+    report = Report(
+        dry_run=dry_run,
+        recipients=recipients,
+        already_sent=told or 0,
+        left=sum(recipients.values()),
+    )
     if dry_run or notice_id is None:
         return report
 
-    after: uuid.UUID | None = None
+    tried: set[uuid.UUID] = set()
+    """Whom this run could not tell. The next lists are asked without them."""
     refused_in_a_row = 0
-    while report.stopped is None:
-        batch = _waiting(notice_id).order_by(User.id).limit(BATCH)
-        if after is not None:
-            batch = batch.where(User.id > after)
-        async with database.session() as session:
-            people = (await session.scalars(batch.with_only_columns(User.id))).all()
-        if not people:
-            break
+    while report.stopped is None and (people := await _next(database, notice_id, tried)):
         for person in people:
-            after = person
             now = datetime.now(UTC)
             if not notice.in_time(now):
-                report.stopped = "fewer than 30 days are left before the change"
+                report.stopped = f"fewer than {NOTICE_PERIOD.days} days are left before the change"
                 break
             # Read again here: an address, a language or the account itself may have changed since
             # the batch was listed.
@@ -407,9 +449,10 @@ async def announce(
                 user = await session.scalar(_waiting(notice_id).where(User.id == person))
             if user is None:
                 continue
-            first, attempted_at = await _claim(database, notice_id, person, now)
+            attempted_before, attempted_at = await _claim(database, notice_id, person, now)
             if now - attempted_at > SAFE_TO_REPEAT:
                 report.uncertain.append(person)
+                tried.add(person)
                 continue
             rendered = emails[user.preferred_language]
             outcome, lost = await _attempt(
@@ -423,21 +466,26 @@ async def announce(
                     idempotency_key=f"eulen-account-notice/{notice_id}/{person}",
                 ),
             )
+            may_have_gone = attempted_before or lost
+            await _settle(database, notice_id, person, outcome, may_have_gone=may_have_gone)
             if outcome is Delivery.SENT:
-                await _settle(database, notice_id, person, datetime.now(UTC))
                 report.sent += 1
                 refused_in_a_row = 0
                 continue
-            if first and not lost:
-                await _settle(database, notice_id, person, None)
+            tried.add(person)
             if outcome is not Delivery.REFUSED:
                 report.stopped = f"the mail provider did not accept email ({outcome.value})"
                 break
-            report.refused.append(person)
+            # A reused key with a changed address or language is refused as well, although the
+            # first email went, so only a refusal nothing came before is one.
+            (report.uncertain if may_have_gone else report.refused).append(person)
             refused_in_a_row += 1
             if refused_in_a_row == REFUSED_IN_A_ROW:
                 report.stopped = f"the mail provider refused {REFUSED_IN_A_ROW} emails in a row"
                 break
+    async with database.session() as session:
+        remaining = select(func.count()).select_from(_waiting(notice_id).subquery())
+        report.left = await session.scalar(remaining) or 0
     return report
 
 
@@ -498,6 +546,7 @@ def printed(notice: Notice, report: Report) -> str:
         "sent": report.sent,
         "refused": [str(account) for account in report.refused],
         "uncertain": [str(account) for account in report.uncertain],
+        "left": report.left,
         "stopped": report.stopped,
     }
     if report.dry_run:
@@ -528,12 +577,13 @@ def main(argv: Sequence[str] | None = None) -> None:
             "notices_sent": report.sent,
             "notices_refused": len(report.refused),
             "notices_uncertain": len(report.uncertain),
+            "notices_left": report.left,
             "stopped": report.stopped,
         },
     )
     # The preview is in two scripts, whatever the console's own encoding is.
     sys.stdout.buffer.write((printed(notice, report) + "\n").encode("utf-8"))
-    sys.exit(0 if report.complete else 1)
+    sys.exit(0 if report.dry_run or report.complete else 1)
 
 
 __all__ = [

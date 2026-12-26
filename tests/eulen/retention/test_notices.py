@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Awaitable, Callable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -42,10 +43,18 @@ class Outbox:
         self.answers: list[Delivery] = []
         self.always = Delivery.SENT
         self.sent: list[DesignedMessage] = []
+        self.bad: set[str] = set()
+        """Addresses the provider never takes."""
+        self.meanwhile: Callable[[], Awaitable[None]] | None = None
+        """What happens while an email is being sent."""
 
     async def send_designed(self, message: DesignedMessage, *, timeout: float) -> Delivery:
         del timeout
         self.sent.append(message)
+        if self.meanwhile is not None:
+            await self.meanwhile()
+        if message.to in self.bad:
+            return Delivery.REFUSED
         return self.answers.pop(0) if self.answers else self.always
 
     @property
@@ -183,10 +192,75 @@ async def test_a_refused_address_is_reported_and_the_others_are_told(
     outbox.answers = [Delivery.REFUSED]
 
     report = await _send(database, outbox)
-    assert (report.sent, len(report.refused), report.complete) == (2, 1, False)
+    assert (report.sent, len(report.refused), report.left) == (2, 1, 1)
+    assert not report.complete
 
     again = await _send(database, outbox)
-    assert (again.sent, again.complete) == (1, True)
+    assert (again.sent, again.left, again.complete) == (1, 0, True)
+
+
+async def test_whoever_joins_while_it_runs_is_told_too(
+    database: Database, people: dict[str, uuid.UUID]
+) -> None:
+    """Wherever their id falls: here before everybody already told."""
+    outbox = Outbox()
+
+    async def join() -> None:
+        if len(outbox.sent) == 3:
+            async with database.session() as session:
+                session.add(User(id=uuid.UUID(int=1), email="new@example.com"))
+
+    outbox.meanwhile = join
+
+    report = await _send(database, outbox)
+
+    assert (report.sent, report.left, report.complete) == (4, 0, True)
+    assert outbox.addresses[-1] == "new@example.com"
+
+
+async def test_refused_addresses_do_not_keep_a_later_run_from_the_others(
+    database: Database, people: dict[str, uuid.UUID], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Five in a row end a run. Tried first again, they would end every run after it."""
+    monkeypatch.setattr(notices, "REFUSED_IN_A_ROW", 2)
+    outbox = Outbox()
+    outbox.bad = {"bad-1@example.com", "bad-2@example.com"}
+    async with database.session() as session:
+        session.add_all(
+            User(id=uuid.UUID(int=number), email=f"bad-{number}@example.com") for number in (1, 2)
+        )
+
+    first = await _send(database, outbox)
+    second = await _send(database, outbox)
+
+    assert (first.sent, first.left) == (0, 5)
+    assert first.stopped is not None
+    assert (second.sent, second.left) == (3, 2)
+    assert set(outbox.addresses[2:5]) == TOLD
+
+
+@pytest.mark.parametrize("answers", [[Delivery.UNAVAILABLE, Delivery.REFUSED], None])
+async def test_a_refusal_after_a_lost_answer_is_uncertain(
+    database: Database, people: dict[str, uuid.UUID], answers: list[Delivery] | None
+) -> None:
+    """The lost one may have gone. In one run, or in the next, where the person's new address under
+    the same key is refused because the first email went."""
+    outbox = Outbox()
+    if answers is None:
+        outbox.always = Delivery.UNAVAILABLE
+        await _send(database, outbox)
+        outbox.always = Delivery.SENT
+        outbox.answers = [Delivery.REFUSED]
+    else:
+        outbox.answers = answers
+
+    report = await _send(database, outbox)
+
+    assert report.refused == []
+    assert len(report.uncertain) == 1
+    assert (report.sent, report.left, report.complete) == (2, 1, False)
+    (kept,) = [row for row in await _deliveries(database) if row.sent_at is None]
+    assert kept.attempted_at is not None
 
 
 async def test_refusals_in_a_row_stop_the_run(
@@ -200,7 +274,7 @@ async def test_refusals_in_a_row_stop_the_run(
 
     assert len(outbox.sent) == 2
     assert report.stopped is not None
-    assert await _deliveries(database) == []
+    assert [row.attempted_at for row in await _deliveries(database)] == [None, None]
 
 
 async def test_a_rate_limit_is_waited_out(database: Database, people: dict[str, uuid.UUID]) -> None:
@@ -286,10 +360,11 @@ def test_a_file_that_cannot_be_read_says_so(tmp_path: Path) -> None:
 
 
 def test_the_dry_run_prints_the_email_in_both_languages() -> None:
-    report = Report(dry_run=True, recipients={"en": 1}, already_sent=0)
+    report = Report(dry_run=True, recipients={"en": 1}, already_sent=0, left=1)
 
     shown = json.loads(notices.printed(_notice(), report))
 
     assert set(shown["emails"]) == {"en", "ar"}
     assert shown["to_tell"] == {"en": 1}
+    assert shown["complete"] is False
     assert date.fromisoformat(shown["effective_on"]) == FAR
