@@ -1501,13 +1501,17 @@ class SeatTerm:
     institution_name: str
     tier: Tier
     paid_through: datetime
+    noticed: bool
+    """Whether the holder was told this term ends (`mark_notice_raised`)."""
 
 
 type Cursor = tuple[datetime, uuid.UUID]
 """Where a page of seats resumes: the last `(paid_through, seat_id)` the previous page held."""
 
 
-def _on_a_seat(after: Cursor | None) -> Select[tuple[uuid.UUID, uuid.UUID, str, Tier, datetime]]:
+def _on_a_seat(
+    after: Cursor | None,
+) -> Select[tuple[uuid.UUID, uuid.UUID, str, Tier, datetime, bool]]:
     """Every account whose plan is a seat, with that seat's institution and term, in
     `(paid_through, seat id)` order and after `after`.
 
@@ -1524,6 +1528,7 @@ def _on_a_seat(after: Cursor | None) -> Select[tuple[uuid.UUID, uuid.UUID, str, 
             Institution.name,
             Institution.tier,
             InstitutionSeat.paid_through,
+            InstitutionSeat.notice_raised_for.is_not_distinct_from(InstitutionSeat.paid_through),
         )
         .join(InstitutionSeat, InstitutionSeat.id == Subscription.institution_seat_id)
         .join(Institution, Institution.id == InstitutionSeat.institution_id)

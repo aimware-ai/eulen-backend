@@ -44,7 +44,7 @@ from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts import catalogue, errors
+from eulen.accounts import catalogue, errors, standing
 from eulen.accounts.dependencies import (
     ConsumingPrincipalDep,
     IdempotencyKey,
@@ -597,9 +597,19 @@ async def restore_thread(
 # ------------------------------------------------------------------------ messages ---
 
 
-def _stream(frames: AsyncGenerator[str]) -> StreamingResponse:
+def _stream(
+    runtime: ChatRuntime, user_id: uuid.UUID, frames: AsyncGenerator[str]
+) -> StreamingResponse:
+    """The response that sends `frames` to `user_id`, for as long as they may use the account."""
+
+    async def admitted() -> bool:
+        async with runtime.database.session() as session:
+            return await standing.admitted(session, user_id)
+
     return StreamingResponse(
-        streaming.ended_when_unreadable(frames), media_type=SSE_MEDIA_TYPE, headers=SSE_HEADERS
+        streaming.ended_when_unreadable(streaming.while_admitted(frames, admitted)),
+        media_type=SSE_MEDIA_TYPE,
+        headers=SSE_HEADERS,
     )
 
 
@@ -670,7 +680,9 @@ async def _submitted(
     )
     if submitted.refused is not None:
         raise submitted.refused
-    return _stream(conductor.follow_submission(runtime, submitted.request_id))
+    return _stream(
+        runtime, principal.user_id, conductor.follow_submission(runtime, submitted.request_id)
+    )
 
 
 @router.post("/threads/{thread_id}/messages", summary="Send a turn (SSE)")
@@ -1067,9 +1079,11 @@ async def thread_activity(
             await events.aclose()
 
     if own:
-        return _stream(frames())
+        return _stream(runtime, principal.user_id, frames())
     return _stream(
-        _while_readable(runtime, frames(), thread_id=thread_id, user_id=principal.user_id, every=0)
+        runtime,
+        principal.user_id,
+        _while_readable(runtime, frames(), thread_id=thread_id, user_id=principal.user_id, every=0),
     )
 
 
@@ -1126,16 +1140,18 @@ async def reattach(
         budget=generation.user_id == principal.user_id,
     )
     if principal.user_id in (generation.user_id, thread.user_id):
-        return _stream(frames)
+        return _stream(runtime, principal.user_id, frames)
     # Now and then rather than before every fragment: an answer arrives in hundreds of them.
     return _stream(
+        runtime,
+        principal.user_id,
         _while_readable(
             runtime,
             frames,
             thread_id=thread.id,
             user_id=principal.user_id,
             every=KEEP_ALIVE_SECONDS,
-        )
+        ),
     )
 
 
@@ -1211,4 +1227,4 @@ async def events(
         finally:
             await events.aclose()
 
-    return _stream(frames())
+    return _stream(runtime, principal.user_id, frames())

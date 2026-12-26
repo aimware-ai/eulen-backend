@@ -647,7 +647,7 @@ to a job that exhausted its retries comes back on the next restart.
 |---|---|---|---|
 | `refresh_disposable_domains` | 24h (configurable) | Immediately | §5.1's abuse signal list |
 | `sweep_stripe_events` | Configured | Immediately | §19.2's webhook sweeper |
-| `sweep_institutional_seats` | 15m | Immediately | §32.101: raises the seven-day `billing` notice before a seat ends, ends every seat whose `paid_through` has passed — §19.6's monthly fallback on the student's own card where they consented and the switch is on, otherwise §19.5's pause (`seat_lapsed`) — and sets a fallback that a late renewal made redundant to end at its period end. Logs `notified paused charged refused retrying fallbacks_ended` |
+| `sweep_institutional_seats` | 15m | Immediately | §32.101: raises the seven-day `billing` notice before a seat ends, ends every seat whose `paid_through` has passed — §19.6's monthly fallback on the student's own card where they consented, were told by that notice, and the switch is on, otherwise §19.5's pause (`seat_lapsed`) — and sets a fallback that a late renewal made redundant to end at its period end. Logs `notified paused charged refused retrying fallbacks_ended` |
 | `sweep_departed_plans` | 15m | Immediately | BLK-4: asks Stripe to end, at its period end, the card plan of every deleted account that is still on one Stripe has not confirmed will end. The account-deletion hook asks at the time; this catches a Stripe outage at that moment, a checkout completed after the deletion, a plan set to renew again, and accounts deleted before it existed. Every request is `cancel_at_period_end`, so it is one cancellation however often it is asked. Logs `Deleted accounts' plans set to end` with `ended_count`; a deployment with no Stripe key logs an `error` per plan it cannot end, and so does a plan Stripe refuses to end while it still runs (`Stripe refused to end a subscription that still runs`): end that one in Stripe by hand |
 | `refresh_retractions` | Configured | Immediately | §32.40's retraction exclusion: reads the last seven days of Crossref's retraction feed, then re-checks the flags checked longest ago. It reads the whole feed, about ten minutes, on a new deployment and every seven days; a second row, reference `refresh_retractions:whole`, says when that is next due, and deleting it makes the next run read everything again |
 | `deliver_outbound_events` | 30s | Immediately | §23.3's Track A outbox drain |
@@ -1104,6 +1104,41 @@ POST /internal/v1/admin/accounts/{user_id}/picture/restore      # {"operator", "
 Each act is idempotent: repeated, it answers `"changed": false` and records nothing, so if you
 cannot tell whether a request landed, send it again. An unknown or deleted account is `404`. The
 record and the suspension are in the student's account export, and are deleted with the account.
+
+### Suspending or closing an account for a breach
+
+The Terms (15.2) allow it for a serious or repeated breach, for money owed, or where the law asks for
+it. They also promise the person a reason, and a reasonable time to put it right first, unless it
+cannot be put right or waiting would harm someone, harm Eulen or break the law.
+
+1. **Write to the person first**, from `support@eulen.ai`, unless one of those exceptions holds: what
+   is wrong, what would put it right, and by when. Keep that message: it is the evidence.
+2. **Shut the account out**, signed as the picture routes above are:
+
+   ```
+   POST /internal/v1/admin/accounts/<user id>/standing/suspend
+   {"operator": "you@aimware", "evidence": "ticket T-1207",
+    "reason": {"en": "…", "ar": "…"}}
+   ```
+
+   `/close` takes the same body. Use it when the account should not come back. **The person reads
+   `reason` word for word**, in their own language, and never sees `evidence`. Name no other person in
+   it. A closed account's plan stops renewing within a quarter of an hour, and reopening does not
+   start it again. A suspended account's plan goes on, and the person can
+   still pay for it or cancel it in the billing portal.
+3. **Check `emailed`** in the answer. If it is `false`, the account is shut out but the person has not
+   been told. Send the same request again: it only retries the email. **To correct the reason**,
+   send it with the new one: it is accepted while no email can have gone. Otherwise it is `409`, and
+   says whether the person was given the first reason or nobody knows. If nobody knows, send the first
+   one again until `emailed` is `true`. To change a reason the person has, reopen the account and shut
+   it out again.
+4. **When they write back**, a person looks again (15.5), if possible not the one who decided. To undo
+   it, `POST …/standing/reopen` with `operator` and `evidence`. The person is told by email.
+
+`GET …/standing` shows how the account stands and every act on it. An unknown or deleted account is
+`404`; suspending a closed one is `409`. **An account of someone under 18 is closed** (Privacy Policy),
+and erased on request like any other. Shutting an account out erases nothing, and does not stop the
+same person signing up with another address.
 
 ### A legitimate deletion request (takedown, unlawful content, a verified request)
 
@@ -2889,6 +2924,11 @@ first, or roll forward.
 **0108 (accounts erased)** adds `account_erasures`. The previous version ignores it. `alembic
 downgrade` drops the record of requests answered, and the list of stored files still to delete; export
 it first, or roll forward.
+
+**0109 (suspended and closed accounts)** adds two empty columns to `users` and the table
+`account_actions`. **The previous version lets every suspended or closed account back in**, so after a
+rollback expect them to sign in until you roll forward. `alembic downgrade` drops who was shut out and
+why; export it first.
 
 **An institution's history survives a rollback past a new event kind, from this release on.**
 Postgres cannot drop an enum value, so a kind a later release adds to `institution_event_kind` stays

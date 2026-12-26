@@ -625,9 +625,10 @@ class Notifier:
     ) -> Notification | None:
         """Record one notification and deliver it. Returns `None` where it was suppressed.
 
-        Suppressed means one of four honest things: the account is gone, the account is
+        Suppressed means one of four honest things: the account is gone; the account is
         soft-deleted — §4.6 hides it from Eulen's future responses, and an email to a
-        deleted account is exactly such a response — the student switched this category off
+        deleted account is exactly such a response — or shut out by an operator (§5.8), who writes
+        to it separately; the student switched this category off
         on every channel, or this `occurrence` was already notified. None of them is a
         failure and none of them logs as one.
         """
@@ -658,7 +659,7 @@ class Notifier:
         for the first and then finds it.
         """
         user = await session.get(User, user_id)
-        if user is None or user.deleted_at is not None:
+        if user is None or user.deleted_at is not None or user.is_shut_out:
             return None
         in_app = await _enabled(session, user_id, category, NotificationChannel.IN_APP)
         email = await _enabled(session, user_id, category, NotificationChannel.EMAIL)
@@ -691,7 +692,7 @@ class Notifier:
         async with self._database.session() as session:
             user = await session.get(User, row.user_id)
             stored = await session.get(Notification, row.id)
-            if user is None or user.deleted_at is not None or stored is None:
+            if user is None or user.deleted_at is not None or user.is_shut_out or stored is None:
                 return
             streams = row.in_app and await _enabled(
                 session, row.user_id, row.category, NotificationChannel.IN_APP

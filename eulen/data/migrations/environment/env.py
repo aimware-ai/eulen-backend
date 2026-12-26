@@ -46,6 +46,7 @@ from eulen.accounts.metering import (
     WebSearchQuota,
 )
 from eulen.accounts.models import (
+    AccountAction,
     CatalogueImport,
     Consent,
     Course,
@@ -140,6 +141,7 @@ from eulen.workspace.models import (
 )
 
 MAPPED_MODELS = (
+    AccountAction,
     AccountErasure,
     AccountExport,
     Announcement,

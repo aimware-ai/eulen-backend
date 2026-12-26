@@ -914,10 +914,10 @@ async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed
     Under the row lock, in one transaction: a finished run is left alone (§24.3's at-least-once
     delivery); a run another executor is working is left to it; a run whose hold was closed by
     someone else is failed rather than run unpaid; a run whose student cancelled while nobody
-    was executing it is closed as cancelled; and anything else is given to this executor, with
-    the state it needs read back — the hold from the ledger (only the ledger records whether
-    purchased credits paid for it, and a refund has to return them there), what the run has
-    already spent, and its checkpoint.
+    was executing it, or was shut out by an operator (§5.8), is closed as cancelled; and
+    anything else is given to this executor, with the state it needs read back — the
+    hold from the ledger (only the ledger records whether purchased credits paid for it, and a
+    refund has to return them there), what the run has already spent, and its checkpoint.
     """
     settings = collaborators.settings
     now = datetime.now(UTC)
@@ -973,7 +973,7 @@ async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed
                     payload=report,
                 )
             ended = ("failed", run.thread_id, run.user_id, notice)
-        elif run.cancel_requested_at is not None:
+        elif run.cancel_requested_at is not None or user.is_shut_out:
             await _close_cancelled(collaborators.credits, session, run, subscription, at=now)
             ended = ("cancelled", run.thread_id, run.user_id, None)
         else:

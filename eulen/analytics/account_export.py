@@ -100,6 +100,7 @@ from eulen.accounts.metering import (
     WebSearchQuota,
 )
 from eulen.accounts.models import (
+    AccountAction,
     Consent,
     Exam,
     PictureModeration,
@@ -547,6 +548,13 @@ def extracts(
         (
             "picture_moderations",
             select(PictureModeration).where(PictureModeration.user_id == subject_user_id),
+        ),
+        # §5.8: each time an operator suspended, closed or reopened it, and why.
+        (
+            "account_actions",
+            select(AccountAction)
+            .where(AccountAction.user_id == subject_user_id)
+            .order_by(AccountAction.at),
         ),
         # The exam dates the account saved (§32.130).
         ("exams", select(Exam).where(Exam.user_id == subject_user_id).order_by(Exam.on_date)),

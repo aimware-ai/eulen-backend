@@ -33,8 +33,10 @@ from pydantic import BaseModel, ConfigDict, JsonValue
 
 from eulen.accounts import content_language
 from eulen.accounts.copy import (
+    ACCOUNT_CLOSED,
     ACCOUNT_DELETED,
     ACCOUNT_RESTRICTED,
+    ACCOUNT_SUSPENDED,
     ACTIVATION_KEY_INVALID,
     ALREADY_MEMBER,
     ALREADY_SUBSCRIBED,
@@ -112,6 +114,11 @@ class ErrorCode(StrEnum):
 
     ACCOUNT_RESTRICTED = "account_restricted"
     """§6.3's second rung: the soft block."""
+
+    ACCOUNT_SUSPENDED = "account_suspended"
+    ACCOUNT_CLOSED = "account_closed"
+    """§5.8: an operator has shut the account out. Only cancelling a plan and deleting the account
+    still work."""
 
     ACCOUNT_DELETED = "account_deleted"
     """§4.6: the account was soft-deleted and is hidden from its own view."""
@@ -599,6 +606,24 @@ def account_restricted() -> ApiError:
         ErrorCode.ACCOUNT_RESTRICTED,
         status.HTTP_403_FORBIDDEN,
         copy=ACCOUNT_RESTRICTED,
+    )
+
+
+def account_suspended() -> ApiError:
+    """§5.8: an operator has suspended the account."""
+    return ApiError(
+        ErrorCode.ACCOUNT_SUSPENDED,
+        status.HTTP_403_FORBIDDEN,
+        copy=ACCOUNT_SUSPENDED,
+    )
+
+
+def account_closed() -> ApiError:
+    """§5.8: an operator has closed the account."""
+    return ApiError(
+        ErrorCode.ACCOUNT_CLOSED,
+        status.HTTP_403_FORBIDDEN,
+        copy=ACCOUNT_CLOSED,
     )
 
 

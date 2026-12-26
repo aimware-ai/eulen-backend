@@ -1328,9 +1328,11 @@ async def _barred(session: AsyncSession, user: User, subscription: Subscription)
     """What stops this account's tasks for as long as it lasts, asked at every occurrence.
 
     Nothing about the task changes: an occurrence that repeats is skipped, and a finite one is
-    held, so both go on by themselves once the account agrees to the texts in force (§5.7) or is
-    on a plan with tasks again (§14.5).
+    held, so both go on by themselves once an operator lets the account back in (§5.8), it agrees
+    to the texts in force (§5.7), or it is on a plan with tasks again (§14.5).
     """
+    if user.is_shut_out:
+        return _Barred(TaskRunFailure.ACCOUNT_SHUT_OUT, "An operator has shut this account out.")
     if (await consent.standing(session, user.id)).reason is not None:
         return _Barred(
             TaskRunFailure.CONSENT_REQUIRED,

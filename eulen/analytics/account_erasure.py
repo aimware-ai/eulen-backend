@@ -219,6 +219,7 @@ STEPS: Final[tuple[Step, ...]] = (
     # The account itself. `users` is emptied rather than deleted (`_empty_user`).
     Step("profile_pictures", "user_id = :account"),
     Step("picture_moderations", "user_id = :account"),
+    Step("account_actions", "user_id = :account"),
     Step("device_signals", "observed_user_id = :account"),
     Step("consents", "user_id = :account"),
     Step("user_identities", "user_id = :account"),

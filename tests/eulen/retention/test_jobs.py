@@ -908,6 +908,17 @@ async def test_nobody_who_has_not_accepted_the_texts_in_force_is_reminded(
     ]
 
 
+@pytest.mark.parametrize("field", ["suspended_at", "closed_at"])
+async def test_nobody_shut_out_is_reminded(session: AsyncSession, field: str) -> None:
+    now = datetime(2026, 9, 7, 15, 1, tzinfo=UTC)
+    user = await account(session)
+    user.study_reminder_time = time(18, 0)
+    setattr(user, field, now)
+    await session.flush()
+
+    assert await retention_jobs.reminders_due(session, now) == ()
+
+
 async def test_a_reminder_goes_out_once_a_day_and_the_sweep_schedules_the_next(
     database: Database, session: AsyncSession
 ) -> None:
@@ -1012,6 +1023,25 @@ async def test_no_recap_is_phrased_before_consent(
 ) -> None:
     """§5.7: what their week held is read for nobody who has not accepted the texts in force."""
     user = await account(session, agreed=False)
+    week_start, _ = recaps.week_bounds(datetime.now(UTC).date())
+    await studied(session, user, week_start, days=4)
+    await session.commit()
+    phrasing = PhrasingInference()
+
+    result = await retention_jobs.generate_weekly_recaps(
+        context(jobs(database, RecordingNotifier(), phrasing))
+    )
+
+    assert (result, phrasing.requests) == ("0", [])
+
+
+@pytest.mark.parametrize("field", ["suspended_at", "closed_at"])
+async def test_no_recap_is_phrased_for_an_account_shut_out(
+    database: Database, session: AsyncSession, field: str
+) -> None:
+    """§5.8: it could not be read, and is not paid for."""
+    user = await account(session)
+    setattr(user, field, datetime.now(UTC))
     week_start, _ = recaps.week_bounds(datetime.now(UTC).date())
     await studied(session, user, week_start, days=4)
     await session.commit()

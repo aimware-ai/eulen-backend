@@ -51,8 +51,8 @@ from eulen.accounts.copy import SEAT_FALLBACK_CONSENT, SEAT_FALLBACK_CONSENT_VER
 from eulen.accounts.dependencies import (
     IdempotencyKey,
     Principal,
-    PrincipalBeforeConsentDep,
     PrincipalDep,
+    SettlingPrincipalDep,
     consent_reason,
     runtime_of,
 )
@@ -302,7 +302,7 @@ async def start_checkout(
 @router.post("/v1/billing/portal", summary="Manage billing")
 async def open_portal(
     request: Request,
-    principal: PrincipalBeforeConsentDep,
+    principal: SettlingPrincipalDep,
     action: Annotated[
         Literal["cancel"] | None,
         Query(description="Open on the cancellation of a plan that renews"),
@@ -317,9 +317,10 @@ async def open_portal(
     and individual students." There is no institutional branch in this handler, and that
     absence is the requirement.
 
-    Open before consent (§5.7): it is where a plan is cancelled. An account that has not agreed is
-    taken to the cancellation alone while it has a plan that renews, because the whole portal also
-    raises plans. Without one it gets the whole portal, the only way to its invoices.
+    Open before consent (§5.7) and to a suspended or closed account (§5.8): it is where a plan is
+    cancelled. Either is taken to the cancellation alone while it has a plan that renews, because
+    the whole portal also raises plans. Without one it gets the whole portal, the only way to
+    its invoices.
 
     A plan that is owed for (`past_due`) opens on the whole portal too, where its invoice is paid.
     Stripe offers no cancellation there until it is, and only its cancellation page ends such a plan
@@ -336,7 +337,9 @@ async def open_portal(
         raise errors.no_billing_account()
 
     renews = personal_plan_in_force(subscription) and not subscription.ends_at_period_end
-    leaving = await consent_reason(request, principal.user_id) is not None
+    leaving = (
+        principal.user.is_shut_out or await consent_reason(request, principal.user_id) is not None
+    )
     owes = subscription.status is SubscriptionStatus.PAST_DUE
     cancels = renews and (action == "cancel" or (leaving and not owes))
     url = await runtime.gateway.portal_session(
@@ -724,7 +727,7 @@ async def consent_to_seat_fallback(
     status_code=status.HTTP_204_NO_CONTENT,
 )
 async def withdraw_from_seat_fallback(
-    request: Request, principal: PrincipalBeforeConsentDep
+    request: Request, principal: SettlingPrincipalDep
 ) -> Response:
     """Withdraw the consent. Always allowed — switched on or off, on a seat or not — because
     a student must always be able to say no. The saved card stays; cards are managed in the

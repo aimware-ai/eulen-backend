@@ -468,6 +468,11 @@ class AccountEmailHook:
         self._redis = redis
 
     @property
+    def mailer(self) -> AccountMailer:
+        """The platform's mailer, for the other emails the kernel sends (§5.8)."""
+        return self._mailer
+
+    @property
     def can_verify(self) -> bool:
         return bool(self._keys)
 

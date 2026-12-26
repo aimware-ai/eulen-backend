@@ -251,6 +251,30 @@ ACCOUNT_RESTRICTED: Final = LocalisedText(
 """§6.3's second rung, the soft block. States what happened and what to do about it, and
 does not accuse: the student on the other end of a shared campus NAT did nothing."""
 
+ACCOUNT_SUSPENDED: Final = LocalisedText(
+    en=(
+        "This account is suspended. The email you were sent says why. "
+        "To have it looked at again, contact support."
+    ),
+    ar=(
+        "هذا الحساب موقوف. ستجد السبب في رسالة وصلت إلى بريدك الإلكتروني. "
+        "لإعادة النظر في الأمر، تواصل مع الدعم."
+    ),
+)
+ACCOUNT_CLOSED: Final = LocalisedText(
+    en=(
+        "This account is closed. The email you were sent says why. "
+        "To have it looked at again, contact support."
+    ),
+    ar=(
+        "هذا الحساب مغلق. ستجد السبب في رسالة وصلت إلى بريدك الإلكتروني. "
+        "لإعادة النظر في الأمر، تواصل مع الدعم."
+    ),
+)
+"""An operator has shut the account out (§5.8). Where the reason is and who looks again, as the
+Terms promise (15.2, 15.5). The reason itself stays in the email: this shows on whatever screen is
+open."""
+
 ACCOUNT_DELETED: Final = LocalisedText(
     en="This account was deleted.",
     ar="تم حذف هذا الحساب.",

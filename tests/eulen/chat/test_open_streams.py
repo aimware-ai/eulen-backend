@@ -17,7 +17,7 @@ import pytest
 from fastapi import Request
 from fastapi.responses import StreamingResponse
 
-from eulen.accounts import errors
+from eulen.accounts import errors, standing
 from eulen.accounts.dependencies import Principal
 from eulen.chat import conductor, router, service, streaming
 from eulen.chat.models import Generation, Thread
@@ -36,6 +36,7 @@ class Watched:
         self.stored: list[Event] = []
         """The thread's activity, oldest first."""
         self.readable = True
+        self.admitted = True
         self.changes: list[Event] = []
         """What lands while the snapshot is being read."""
 
@@ -71,6 +72,11 @@ def watched(monkeypatch: pytest.MonkeyPatch) -> Watched:
         return None
 
     thread = Watched()
+
+    async def admitted(_session: None, _user_id: uuid.UUID) -> bool:
+        return thread.admitted
+
+    monkeypatch.setattr(standing, "admitted", admitted)
     monkeypatch.setattr(router, "runtime_of", lambda _request: thread)
     monkeypatch.setattr(service, "readable", thread.read)
     monkeypatch.setattr(conductor, "turns_of", thread.turns)
@@ -113,6 +119,22 @@ async def test_a_threads_activity_ends_with_its_readers_access(watched: Watched)
     assert "event: turns" in await anext(frames)
     assert "id: 1-0" in await anext(frames)
     watched.readable = False
+    with pytest.raises(StopAsyncIteration):
+        await anext(frames)
+
+
+async def test_a_stream_ends_once_its_reader_is_shut_out(
+    watched: Watched, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§5.8. Nothing they may read has changed; the account may no longer be used."""
+    response = await router.thread_activity(REQUEST, _reader(MEMBER), watched.thread.id)
+    watched.stored = [_event(EventKind.FOLLOW_UPS, "1-0"), _event(EventKind.TURNS, "2-0")]
+    frames = _frames(response)
+
+    assert "event: turns" in await anext(frames)
+    watched.admitted = False
+    assert "id: 1-0" in await anext(frames)  # asked at most once in the interval
+    monkeypatch.setattr(streaming, "KEEP_ALIVE_SECONDS", 0)
     with pytest.raises(StopAsyncIteration):
         await anext(frames)
 

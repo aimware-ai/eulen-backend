@@ -657,7 +657,9 @@ async def _start(
     only its author's full window stands in the way and they asked for it, when it can
     (`_Waiting`)."""
     author = await session.get(User, request.author_user_id)
-    if author is None or author.deleted_at is not None:
+    if author is None or author.deleted_at is not None or author.is_shut_out:
+        # Dropped rather than held: what was written before an operator shut the account out must
+        # not be answered, or shown to a group, once it is opened again (§5.8).
         return errors.not_found()
     unagreed = (await consent.standing(session, author.id)).reason
     if unagreed is not None:

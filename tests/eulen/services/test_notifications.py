@@ -281,13 +281,14 @@ async def test_a_sent_email_is_recorded_on_the_row(database: object, session: As
     assert stored.emailed_at is not None
 
 
-async def test_a_soft_deleted_account_is_told_nothing(
-    database: object, session: AsyncSession
+@pytest.mark.parametrize("field", ["deleted_at", "suspended_at", "closed_at"])
+async def test_an_account_nobody_can_open_is_told_nothing(
+    database: object, session: AsyncSession, field: str
 ) -> None:
-    """§4.6 hides the account from Eulen's future responses, and an email to a deleted
-    account is exactly such a response."""
+    """§4.6 hides a deleted account from Eulen's future responses, and an email to it is exactly
+    such a response. One an operator shut out is written to about that, and nothing else (§5.8)."""
     user = await account(session)
-    user.deleted_at = datetime.now(UTC)
+    setattr(user, field, datetime.now(UTC))
     await session.commit()
     mailer = RecordingMailer()
 

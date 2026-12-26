@@ -707,7 +707,7 @@ async def _claim(session_id: uuid.UUID, c: RunCollaborators) -> _Claimed | Outco
             row.finished_at = now
             runs.surrender(row)
             ended = ("failed", row.thread_id, row.user_id)
-        elif row.cancel_requested_at is not None:
+        elif row.cancel_requested_at is not None or user.is_shut_out:
             await _close_cancelled(c.credits, session, row, subscription, at=now)
             ended = ("cancelled", row.thread_id, row.user_id)
         else:

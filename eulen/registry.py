@@ -30,6 +30,7 @@ from eulen.accounts.jobs import ensure_accounts_schedules, sweep_holds, watch_id
 from eulen.accounts.router import router as session_router
 from eulen.accounts.send_email_hook import ACCOUNT_EMAIL_EXTENSION
 from eulen.accounts.send_email_hook import router as account_email_router
+from eulen.accounts.standing_admin import router as account_standing_router
 from eulen.agent.manifest import MANIFEST as AGENT
 from eulen.analytics.manifest import MANIFEST as ANALYTICS
 from eulen.billing.manifest import MANIFEST as BILLING
@@ -60,7 +61,8 @@ KERNEL: Final = BlockManifest(
     # The identity provider's send-email hook (§32.115): its caller is the identity provider,
     # authenticated by a Standard Webhooks signature rather than a bearer token, so it is a machine
     # route outside `/v1` and the schema, like billing's Stripe webhook.
-    internal_routes=(account_email_router,),
+    # The operators' suspend, close and reopen (§5.8) come with it, on the signed admin surface.
+    internal_routes=(account_email_router, account_standing_router),
     jobs=(
         QueuedJob(refresh_disposable_domains, JobQueue.SCHEDULED),
         QueuedJob(sweep_holds, JobQueue.SCHEDULED),

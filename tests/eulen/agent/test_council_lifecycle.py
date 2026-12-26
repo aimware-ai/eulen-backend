@@ -699,6 +699,23 @@ async def test_a_session_cancelled_while_no_worker_held_it_is_closed_by_the_next
     assert world.stream.kinds(str(session_id)) == [EventKind.STOPPED.value]
 
 
+async def test_a_queued_session_of_an_account_shut_out_is_closed_unstarted(world: World) -> None:
+    """§5.8: nothing works for it, nothing is spent on it, and its hold goes back."""
+    session_id = await _start(world)
+    held = (await _entry(world, await _row(world, session_id))).held_credits
+    before = world.buckets.credits_of(world.user.id)
+    async with world.database.session() as session:
+        user = await session.get(User, world.user.id)
+        assert user is not None
+        user.suspended_at = datetime.now(UTC)
+
+    assert (await council.execute(session_id, _collaborators(world))).status == "cancelled"
+
+    assert (await _row(world, session_id)).status is CouncilStatus.CANCELLED
+    assert world.client.requests == []
+    assert world.buckets.credits_of(world.user.id) == before + held
+
+
 async def test_a_cancel_that_lands_during_the_synthesis_wins_over_the_delivery(
     world: World,
 ) -> None:
