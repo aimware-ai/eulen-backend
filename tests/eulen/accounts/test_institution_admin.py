@@ -815,6 +815,7 @@ async def _paused_at_term_end(
                 institution_name="",
                 tier=Tier.PLUS,
                 paid_through=seat.paid_through,
+                noticed=False,
             ),
             now=swept_at,
         )

@@ -647,7 +647,7 @@ to a job that exhausted its retries comes back on the next restart.
 |---|---|---|---|
 | `refresh_disposable_domains` | 24h (configurable) | Immediately | §5.1's abuse signal list |
 | `sweep_stripe_events` | Configured | Immediately | §19.2's webhook sweeper |
-| `sweep_institutional_seats` | 15m | Immediately | §32.101: raises the seven-day `billing` notice before a seat ends, ends every seat whose `paid_through` has passed — §19.6's monthly fallback on the student's own card where they consented and the switch is on, otherwise §19.5's pause (`seat_lapsed`) — and sets a fallback that a late renewal made redundant to end at its period end. Logs `notified paused charged refused retrying fallbacks_ended` |
+| `sweep_institutional_seats` | 15m | Immediately | §32.101: raises the seven-day `billing` notice before a seat ends, ends every seat whose `paid_through` has passed — §19.6's monthly fallback on the student's own card where they consented, were told by that notice, and the switch is on, otherwise §19.5's pause (`seat_lapsed`) — and sets a fallback that a late renewal made redundant to end at its period end. Logs `notified paused charged refused retrying fallbacks_ended` |
 | `sweep_departed_plans` | 15m | Immediately | BLK-4: asks Stripe to end, at its period end, the card plan of every deleted account that is still on one Stripe has not confirmed will end. The account-deletion hook asks at the time; this catches a Stripe outage at that moment, a checkout completed after the deletion, a plan set to renew again, and accounts deleted before it existed. Every request is `cancel_at_period_end`, so it is one cancellation however often it is asked. Logs `Deleted accounts' plans set to end` with `ended_count`; a deployment with no Stripe key logs an `error` per plan it cannot end, and so does a plan Stripe refuses to end while it still runs (`Stripe refused to end a subscription that still runs`): end that one in Stripe by hand |
 | `refresh_retractions` | Configured | Immediately | §32.40's retraction exclusion: reads the last seven days of Crossref's retraction feed, then re-checks the flags checked longest ago. It reads the whole feed, about ten minutes, on a new deployment and every seven days; a second row, reference `refresh_retractions:whole`, says when that is next due, and deleting it makes the next run read everything again |
 | `deliver_outbound_events` | 30s | Immediately | §23.3's Track A outbox drain |
@@ -1053,6 +1053,30 @@ them. What an operator may need to know:
   client holds `GET /v1/presence/stream` open, and that the API processes' sweep is running (a
   `Presence sweep failed` warning means Redis is unreachable).
 
+### Publishing a new version of the Terms or the Privacy Policy
+
+The two texts share one version, the date they print. `accounts.consent.VERSION` and the site's
+`LEGAL_VERSION` hold it. On the day new texts come into force, release the site with them first and
+this backend, with the new date, straight after. Every account is then asked to accept
+(`consent.reason` is `outdated`) and can change nothing until it has. Its scheduled tasks, queued
+messages, weekly recaps and study reminders wait for the same answer (§5.7), so expect fewer of them
+until people have come back. Consents to earlier versions stay in `consents`.
+
+### The billing portal's settings
+
+Set in the Stripe Dashboard, under Settings, Billing, Customer portal. They hold for every account.
+
+- **Cancel subscriptions: on, at the end of the period.** An account that has not accepted the texts
+  in force is sent straight to its plan's cancellation, with the rest of the portal hidden. With this
+  off, Stripe refuses that page and `POST /v1/billing/portal` answers `billing_unavailable`.
+- **Invoice history and updating payment methods: on.** Somebody whose payment failed settles it there,
+  an account that has not accepted the texts included.
+- **Change quantities: off.** A plan is one per person.
+- **Switch plans: on while the app has no other way to change a plan (§19.2).** The cost: an account
+  in that state whose plan is already set to end, or is owed for, gets the whole portal, for its
+  invoices, and could raise the plan there once it is renewed or paid. Only turning this off, for
+  everyone, prevents it.
+
 ### Removing a reported picture, and suspending an account's pictures
 
 A reported profile picture is taken down on the same signed administrative surface
@@ -1081,6 +1105,41 @@ Each act is idempotent: repeated, it answers `"changed": false` and records noth
 cannot tell whether a request landed, send it again. An unknown or deleted account is `404`. The
 record and the suspension are in the student's account export, and are deleted with the account.
 
+### Suspending or closing an account for a breach
+
+The Terms (15.2) allow it for a serious or repeated breach, for money owed, or where the law asks for
+it. They also promise the person a reason, and a reasonable time to put it right first, unless it
+cannot be put right or waiting would harm someone, harm Eulen or break the law.
+
+1. **Write to the person first**, from `support@eulen.ai`, unless one of those exceptions holds: what
+   is wrong, what would put it right, and by when. Keep that message: it is the evidence.
+2. **Shut the account out**, signed as the picture routes above are:
+
+   ```
+   POST /internal/v1/admin/accounts/<user id>/standing/suspend
+   {"operator": "you@aimware", "evidence": "ticket T-1207",
+    "reason": {"en": "…", "ar": "…"}}
+   ```
+
+   `/close` takes the same body. Use it when the account should not come back. **The person reads
+   `reason` word for word**, in their own language, and never sees `evidence`. Name no other person in
+   it. A closed account's plan stops renewing within a quarter of an hour, and reopening does not
+   start it again. A suspended account's plan goes on, and the person can
+   still pay for it or cancel it in the billing portal.
+3. **Check `emailed`** in the answer. If it is `false`, the account is shut out but the person has not
+   been told. Send the same request again: it only retries the email. **To correct the reason**,
+   send it with the new one: it is accepted while no email can have gone. Otherwise it is `409`, and
+   says whether the person was given the first reason or nobody knows. If nobody knows, send the first
+   one again until `emailed` is `true`. To change a reason the person has, reopen the account and shut
+   it out again.
+4. **When they write back**, a person looks again (15.5), if possible not the one who decided. To undo
+   it, `POST …/standing/reopen` with `operator` and `evidence`. The person is told by email.
+
+`GET …/standing` shows how the account stands and every act on it. An unknown or deleted account is
+`404`; suspending a closed one is `409`. **An account of someone under 18 is closed** (Privacy Policy),
+and erased on request like any other. Shutting an account out erases nothing, and does not stop the
+same person signing up with another address.
+
 ### A legitimate deletion request (takedown, unlawful content, a verified request)
 
 User content is retained indefinitely (§4.17) and a student's own delete only hides an item (§4.6,
@@ -1104,12 +1163,73 @@ deliberately: the decision is a person's.
    - `items_not_found` — an id that matched nothing (already erased, or mistyped). Nothing was done.
    - `objects_kept` — the file is also attached to a chat message. The Library copies are gone; the
      message and its attachment are retained under §7.4, and removing them is a separate decision.
+   - `objects_waiting` — how many page images were written in the last 14 days. Someone else may be
+     reading in the same file, so the daily sweep deletes them once that has passed. Nothing to do.
    - `objects_failed` — the rows are gone but the store refused the delete. Delete those keys from
      the bucket by hand, then re-run; a re-run reports the erased items as not found and is safe.
 
 Each item is its own transaction, and the objects it released are deleted once that commits and
 before the next item, so an interrupted run leaves no row naming a deleted object and no object of an
 item it had finished. A student's bookmark of an erased document goes with it.
+
+### Erasing a deleted account, when its owner asks
+
+The Privacy Policy gives a person who has deleted their account the right to have what it left erased,
+within **15 working days** of the request reaching `privacy@eulen.ai`. A justified delay can extend
+that once, by the same period, and the person is told why.
+
+1. **Check who is asking.** The request comes from the account's own address, or proves the same some
+   other way. If the account is not deleted yet, ask them to delete it: that ends their plan and gives
+   the members of their study groups their copies. The tool refuses otherwise.
+2. **Find the account's id** (`users.id`, by its email and `deleted_at`).
+3. **Count first**, with the production environment. Give the request's number as the reason, never
+   the person's name: the reason is kept.
+
+   ```
+   python -m eulen.analytics.account_erasure --operator you@aimware --reason "Request E-7" --account <uuid>
+   ```
+
+   **Save what it prints until step 6 is done.** `references` holds the address, the sign-in id, the
+   payment customer id and the answering id: what the other companies know the account by. They cannot
+   be read back after the erasure. It prints personal data, so do not paste it into a ticket.
+4. **Delete the sign-in service's user record first**, and wait an hour, the life of a session token.
+   A token that still works would open a new, empty account. **Then delete its audit log**, which
+   version 2.197.0 keeps in its own table for good and does not clear with the record: each row holds
+   the email, the name and the IP address, and deleting the record adds one more. In the sign-in
+   service's database, as its own role, with the sign-in id and the address from step 3:
+
+   ```sql
+   DELETE FROM auth.audit_log_entries
+   WHERE payload->>'actor_id' = '<sign-in id>'
+      OR payload->'traits'->>'user_id' = '<sign-in id>'
+      OR lower(payload->>'actor_username') = lower('<email>')
+      OR lower(payload->'traits'->>'user_email') = lower('<email>');
+   ```
+
+   The service writes the same details to its container log, which goes when the platform's log
+   retention ends (`ask_elsewhere`).
+5. **Erase**: the same command with `--erase`. Exit code `0` means everything went.
+   - `rows_remaining`: work that was running wrote more, or a payment event arrived. Run it again.
+   - `objects_failed`, `keys_failed`: the store, or Redis, refused those deletes. Run it again; it
+     remembers them.
+   - `objects_waiting`: page images written in the last 14 days, which someone else may be reading
+     in. The erasure remembers them. **Run it again just after `objects_waiting_until`**, at most 14
+     days on, which is inside the 15 working days if the first run is made in the first week. Do not
+     answer the person as finished before a run says `complete: true`.
+   - `objects_kept_for_others`: files another account also uploaded. They stay for that account.
+   - `stripe_events` counts payment events with the person's details taken out, not events deleted.
+6. **Ask everyone in `ask_elsewhere`** to erase what they hold, with the references from step 3.
+7. **Answer the person**: what was erased, and what stays and why (payment records, what other people
+   hold of shared conversations). If a company could not confirm, say which one and how to reach it:
+   the policy promises that.
+
+Running it again is always safe: after a failure or an interruption, and on an erased account, where
+it takes whatever has arrived since. A file that was still being read during the erasure leaves its
+page images, which the erasure cannot name, to the daily sweep, after the same 14 days. A payment event
+that comes later, such as a refund or a dispute, is stored without the person's details as it is
+received. `account_erasures` keeps who ran
+each one, why, and how many rows went. **A database restored from a backup brings the account back**:
+after a restore, run the erasures completed since that backup again.
 
 ### An upload failed, or never finished
 
@@ -2793,6 +2913,22 @@ version ignores the column. `alembic downgrade` drops it and keeps every address
 **0106 (citations indexed by passage)** adds an index on `message_citations.chunk_id` and one on
 `document_citations.chunk_id`, and changes no row. Each table takes no writes while its index is
 built. `alembic downgrade` drops both.
+
+**0107 (what each account agreed to)** adds `consents` and gives no account a row, so every account is
+asked the next time it is used. **Deploy the frontend that asks first**: until a person can agree,
+every change they make is refused with `consent_required` (§5.7). The previous version ignores the
+table and asks nobody. Scheduled tasks, queued messages, recaps and reminders of every existing
+account wait until it accepts. `alembic downgrade` drops the only record of who agreed to what; export it
+first, or roll forward.
+
+**0108 (accounts erased)** adds `account_erasures`. The previous version ignores it. `alembic
+downgrade` drops the record of requests answered, and the list of stored files still to delete; export
+it first, or roll forward.
+
+**0109 (suspended and closed accounts)** adds two empty columns to `users` and the table
+`account_actions`. **The previous version lets every suspended or closed account back in**, so after a
+rollback expect them to sign in until you roll forward. `alembic downgrade` drops who was shut out and
+why; export it first.
 
 **An institution's history survives a rollback past a new event kind, from this release on.**
 Postgres cannot drop an enum value, so a kind a later release adds to `institution_event_kind` stays

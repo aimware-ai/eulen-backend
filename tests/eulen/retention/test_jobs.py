@@ -26,6 +26,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import Environment, load_settings
+from eulen.accounts import consent
 from eulen.accounts.models import Language, User
 from eulen.accounts.reasoning import reasoning_levels
 from eulen.accounts.subscriptions import (
@@ -169,7 +170,11 @@ def context(built: retention_jobs.RetentionJobs) -> dict[str, Any]:
 
 
 async def account(
-    session: AsyncSession, *, tier: Tier = Tier.PLUS, timezone: str | None = AMMAN
+    session: AsyncSession,
+    *,
+    tier: Tier = Tier.PLUS,
+    timezone: str | None = AMMAN,
+    agreed: bool = True,
 ) -> User:
     user = User(
         email=f"{uuid.uuid4().hex[:8]}@example.edu.jo",
@@ -187,6 +192,8 @@ async def account(
         )
     )
     await session.flush()
+    if agreed:
+        await consent.accept(session, user.id, language=user.preferred_language)
     return user
 
 
@@ -884,6 +891,34 @@ async def test_nobody_is_reminded_on_a_day_they_studied_or_after_leaving(
     assert [entry.user_id for entry in due] == [studied_yesterday.id]
 
 
+async def test_nobody_who_has_not_accepted_the_texts_in_force_is_reminded(
+    session: AsyncSession,
+) -> None:
+    """§5.7. Accepting them is all it takes for the next reminder to come."""
+    now = datetime(2026, 9, 7, 15, 1, tzinfo=UTC)
+    user = await account(session, agreed=False)
+    user.study_reminder_time = time(18, 0)
+    await session.flush()
+
+    assert await retention_jobs.reminders_due(session, now) == ()
+
+    await consent.accept(session, user.id, language=user.preferred_language)
+    assert [entry.user_id for entry in await retention_jobs.reminders_due(session, now)] == [
+        user.id
+    ]
+
+
+@pytest.mark.parametrize("field", ["suspended_at", "closed_at"])
+async def test_nobody_shut_out_is_reminded(session: AsyncSession, field: str) -> None:
+    now = datetime(2026, 9, 7, 15, 1, tzinfo=UTC)
+    user = await account(session)
+    user.study_reminder_time = time(18, 0)
+    setattr(user, field, now)
+    await session.flush()
+
+    assert await retention_jobs.reminders_due(session, now) == ()
+
+
 async def test_a_reminder_goes_out_once_a_day_and_the_sweep_schedules_the_next(
     database: Database, session: AsyncSession
 ) -> None:
@@ -981,6 +1016,42 @@ class PhrasingInference:
             yield Work()
 
         return opened()
+
+
+async def test_no_recap_is_phrased_before_consent(
+    database: Database, session: AsyncSession
+) -> None:
+    """§5.7: what their week held is read for nobody who has not accepted the texts in force."""
+    user = await account(session, agreed=False)
+    week_start, _ = recaps.week_bounds(datetime.now(UTC).date())
+    await studied(session, user, week_start, days=4)
+    await session.commit()
+    phrasing = PhrasingInference()
+
+    result = await retention_jobs.generate_weekly_recaps(
+        context(jobs(database, RecordingNotifier(), phrasing))
+    )
+
+    assert (result, phrasing.requests) == ("0", [])
+
+
+@pytest.mark.parametrize("field", ["suspended_at", "closed_at"])
+async def test_no_recap_is_phrased_for_an_account_shut_out(
+    database: Database, session: AsyncSession, field: str
+) -> None:
+    """§5.8: it could not be read, and is not paid for."""
+    user = await account(session)
+    setattr(user, field, datetime.now(UTC))
+    week_start, _ = recaps.week_bounds(datetime.now(UTC).date())
+    await studied(session, user, week_start, days=4)
+    await session.commit()
+    phrasing = PhrasingInference()
+
+    result = await retention_jobs.generate_weekly_recaps(
+        context(jobs(database, RecordingNotifier(), phrasing))
+    )
+
+    assert (result, phrasing.requests) == ("0", [])
 
 
 async def test_a_week_with_something_in_it_produces_one_recap_and_one_notification(

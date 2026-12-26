@@ -41,9 +41,12 @@ from eulen.accounts.dependencies import (
     require_credit_consumption,
     require_departing_principal,
     require_principal,
+    require_principal_before_consent,
+    require_settling_principal,
 )
 from eulen.accounts.errors import ErrorCode
 from eulen.accounts.models import User
+from eulen.accounts.standing_admin import require_signed_request as require_signed_standing_act
 from eulen.agent.admin import require_signed_request as require_signed_picture_act
 from eulen.analytics.router import require_operator, require_track_a
 from eulen.billing.admin import require_signed_request
@@ -70,6 +73,7 @@ INTERNAL_AUTHENTICATORS: frozenset[Callable[..., Any]] = frozenset(
         require_signed_request,
         require_signed_announcement,
         require_signed_picture_act,
+        require_signed_standing_act,
         require_track_a,
         require_operator,
     }
@@ -235,9 +239,13 @@ def test_every_non_public_route_declares_the_principal_dependency(
     """
     calls = _dependency_calls(mounted.route)
 
-    assert calls & {require_principal, require_credit_consumption, require_departing_principal}, (
-        f"{mounted.path} does not resolve a principal, and is not in PUBLIC_PATHS"
-    )
+    assert calls & {
+        require_principal,
+        require_principal_before_consent,
+        require_settling_principal,
+        require_credit_consumption,
+        require_departing_principal,
+    }, f"{mounted.path} does not resolve a principal, and is not in PUBLIC_PATHS"
 
 
 def test_only_the_account_deletion_admits_a_deleted_account() -> None:
@@ -253,6 +261,82 @@ def test_only_the_account_deletion_admits_a_deleted_account() -> None:
     }
 
     assert admitting == {("DELETE", "/v1/me")}
+
+
+def test_only_the_ways_to_stop_paying_and_to_leave_admit_an_account_shut_out() -> None:
+    """§5.8. An operator's suspension or closure stops everything else."""
+    admitting = {
+        (method, route.path)
+        for route in MOUNTED
+        if _dependency_calls(route.route)
+        & {require_settling_principal, require_departing_principal}
+        for method in route.methods
+    }
+
+    assert admitting == {
+        ("DELETE", "/v1/me"),
+        ("POST", "/v1/billing/portal"),
+        ("DELETE", "/v1/billing/seat-fallback"),
+    }
+
+
+def test_only_the_ways_to_agree_or_to_leave_admit_an_account_before_consent() -> None:
+    """§5.7. Everything else that changes something waits for the texts to be accepted, so the
+    set of routes that do not is asserted, exactly."""
+    admitting = {
+        (method, route.path)
+        for route in MOUNTED
+        if _dependency_calls(route.route)
+        & {require_principal_before_consent, require_settling_principal}
+        for method in route.methods
+    }
+
+    assert admitting == {
+        ("POST", "/v1/me/consent"),
+        ("PATCH", "/v1/me/preferences"),
+        ("POST", "/v1/exports"),
+        ("POST", "/v1/exports/{export_id}/regenerate"),
+        ("POST", "/v1/billing/portal"),
+        ("DELETE", "/v1/billing/seat-fallback"),
+        # Stopping a task. The route asks for consent itself where it is to resume one.
+        ("PATCH", "/v1/tasks/{task_id}"),
+        ("DELETE", "/v1/tasks/{task_id}"),
+        # Stopping work already asked for.
+        ("DELETE", "/v1/turn-requests/{request_id}"),
+        ("POST", "/v1/generations/{generation_id}/cancel"),
+        ("POST", "/v1/deep-research/{run_id}/cancel"),
+        ("POST", "/v1/council/sessions/{session_id}/cancel"),
+        # These two change nothing: they show work the account already has.
+        ("POST", "/v1/diagrams/preview"),
+        ("POST", "/v1/references/citations"),
+    }
+
+
+@pytest.mark.parametrize(
+    "mounted",
+    [route for route in MOUNTED if not route.is_public and route.methods != {"GET"}],
+    ids=lambda route: f"{sorted(route.methods)[0]} {route.path}",
+)
+async def test_every_change_waits_for_consent(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, mounted: MountedRoute
+) -> None:
+    """The dynamic half: each route that changes something refuses an account that has agreed to
+    nothing, before it reads the request, unless it declares one of the three that do not."""
+    admitted = _dependency_calls(mounted.route) & {
+        require_principal_before_consent,
+        require_settling_principal,
+        require_departing_principal,
+    }
+    identity.issue("new", agreed=False)
+
+    for method in sorted(mounted.methods - {"HEAD", "OPTIONS"}):
+        response = await api.request(method, mounted.call_path(), headers=bearer("new"))
+        refused = (
+            response.status_code == 403
+            and response.json()["error"]["code"] == ErrorCode.CONSENT_REQUIRED.value
+        )
+
+        assert refused is not bool(admitted), f"{method} {mounted.path}: {response.status_code}"
 
 
 @pytest.mark.parametrize(

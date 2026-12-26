@@ -13,7 +13,12 @@ from fastapi import APIRouter, Header, Query, Request, Response, status
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from eulen.accounts import catalogue, errors
-from eulen.accounts.dependencies import ConsumingPrincipalDep, IdempotencyKey, PrincipalDep
+from eulen.accounts.dependencies import (
+    ConsumingPrincipalDep,
+    IdempotencyKey,
+    PrincipalBeforeConsentDep,
+    PrincipalDep,
+)
 from eulen.accounts.entitlements import WriterAccess
 from eulen.accounts.models import Language
 from eulen.inference.audience import audience_of
@@ -884,14 +889,16 @@ class CitationsResponse(BaseModel):
 
 @router.post("/references/citations", summary="Cite Library items in a style")
 async def write_citations(
-    request: Request, principal: PrincipalDep, body: CitationsRequest
+    request: Request, principal: PrincipalBeforeConsentDep, body: CitationsRequest
 ) -> CitationsResponse:
     """Each item as its entry in the list of references and as it is cited in a sentence.
 
     Formatted by rule from what the Library holds about each item, never written by a model, so
     nothing is charged. A numbered style numbers them in the order they were sent. An item that is
     not in this student's Library is left out of the answer: a document may cite one that was
-    since removed, and keeps what was written of it."""
+    since removed, and keeps what was written of it.
+
+    It only reads, so it needs no consent, like every other way to read one's work (§5.7)."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
         sources = await library.references(session, principal.user_id, body.item_ids)

@@ -641,11 +641,17 @@ class TaskRunFailure(StrEnum):
     INTERNAL_ERROR = "internal_error"
     """Eulen's own fault stopped this occurrence. Never advances the self-pause."""
 
+    ACCOUNT_SHUT_OUT = "account_shut_out"
+    """An operator has suspended or closed the account (§5.8), so the occurrence was skipped."""
+
     ACCOUNT_DELETED = "account_deleted"
     """The account was deleted; the task ended with it (§4.6)."""
 
     NOT_ENTITLED = "not_entitled"
     """The dormant skip: the owner's plan does not currently include agent tasks (§14.5)."""
+
+    CONSENT_REQUIRED = "consent_required"
+    """The account has not accepted the Terms and the Privacy Policy in force (§5.7)."""
 
     RESEARCH_NOT_STARTED = "research_not_started"
     """A parallel-research occurrence could not start its research run: the account's plan or

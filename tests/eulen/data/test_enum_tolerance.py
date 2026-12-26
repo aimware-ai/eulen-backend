@@ -48,6 +48,7 @@ STRICT: Final[dict[tuple[str, str], str]] = {
     ("card_sets", "kind"): FAILS_CLOSED,
     ("card_sets", "source_kind"): FAILS_CLOSED,
     ("cards", "kind"): FAILS_CLOSED,
+    ("consents", "language"): FAILS_CLOSED,
     ("corpus_documents", "kind"): FAILS_CLOSED,
     ("corpus_page_embeddings", "role"): FAILS_CLOSED,
     ("council_sessions", "status"): FAILS_CLOSED,

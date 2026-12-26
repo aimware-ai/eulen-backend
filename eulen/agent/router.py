@@ -28,11 +28,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import catalogue, content_language, errors
 from eulen.accounts import pictures as account_pictures
+from eulen.accounts import standing as account_standing
 from eulen.accounts.dependencies import (
     ConsumingPrincipalDep,
     IdempotencyKey,
     Principal,
+    PrincipalBeforeConsentDep,
     PrincipalDep,
+    require_consent,
+    require_credit_consumption,
 )
 from eulen.accounts.entitlements import entitlements_for
 from eulen.accounts.models import PresenceMode, ProfilePicture, User
@@ -135,6 +139,7 @@ from eulen.chat.streaming import (
     research_progress,
     resume_cursor,
     stopped,
+    while_admitted,
 )
 from eulen.data.base import shown, unknown_label
 from eulen.data.engine import Database
@@ -266,9 +271,10 @@ async def _deep_research_response(
 
 @router.post("/deep-research/{run_id}/cancel", summary="Cancel a Deep Research run")
 async def cancel_deep_research(
-    request: Request, principal: ConsumingPrincipalDep, run_id: uuid.UUID
+    request: Request, principal: PrincipalBeforeConsentDep, run_id: uuid.UUID
 ) -> DeepResearchResponse:
-    """First-class cancellation (§12.3), decided under the run's row lock.
+    """First-class cancellation (§12.3), decided under the run's row lock. Open before consent
+    (§5.7): it only stops work.
 
     The request is recorded, and the worker that holds the run sees it before its next provider
     call, stops there, settles the hold against the work actually performed and delivers
@@ -303,6 +309,16 @@ async def cancel_deep_research(
             message_id=None,
         )
     return await _deep_research_response(runtime.database, run_id, principal.user_id)
+
+
+def _admitted(runtime: AgentRuntime, user_id: uuid.UUID) -> Callable[[], Awaitable[bool]]:
+    """Whether `user_id` may still use the account, asked again while a stream is open (§5.8)."""
+
+    async def ask() -> bool:
+        async with runtime.database.session() as session:
+            return await account_standing.admitted(session, user_id)
+
+    return ask
 
 
 async def _follow_run(
@@ -374,7 +390,12 @@ async def follow_deep_research(
         return None
 
     return StreamingResponse(
-        ended_when_unreadable(_follow_run(runtime, run_id, resume_cursor(last_event_id), ending)),
+        ended_when_unreadable(
+            while_admitted(
+                _follow_run(runtime, run_id, resume_cursor(last_event_id), ending),
+                _admitted(runtime, principal.user_id),
+            )
+        ),
         media_type=SSE_MEDIA_TYPE,
         headers=SSE_HEADERS,
     )
@@ -626,9 +647,10 @@ async def _council_response(
 
 @router.post("/council/sessions/{session_id}/cancel", summary="Cancel a Council deliberation")
 async def cancel_council(
-    request: Request, principal: ConsumingPrincipalDep, session_id: uuid.UUID
+    request: Request, principal: PrincipalBeforeConsentDep, session_id: uuid.UUID
 ) -> CouncilResponse:
-    """Cancel a deliberation, by the contract `cancel_deep_research` documents: the request is
+    """Cancel a deliberation, by the contract `cancel_deep_research` documents, open before consent
+    as it is: the request is
     recorded under the row lock, the worker that holds the session stops before its next call
     and settles what it did, and a session no worker holds is closed here — and announced, on
     its stream and its thread's, as the worker would have."""
@@ -687,7 +709,10 @@ async def follow_council(
 
     return StreamingResponse(
         ended_when_unreadable(
-            _follow_run(runtime, session_id, resume_cursor(last_event_id), ending)
+            while_admitted(
+                _follow_run(runtime, session_id, resume_cursor(last_event_id), ending),
+                _admitted(runtime, principal.user_id),
+            )
         ),
         media_type=SSE_MEDIA_TYPE,
         headers=SSE_HEADERS,
@@ -845,7 +870,7 @@ async def update_task(
 @router.patch("/tasks/{task_id}", summary="Pause, resume, or cancel a task")
 async def patch_task(
     request: Request,
-    principal: ConsumingPrincipalDep,
+    principal: PrincipalBeforeConsentDep,
     task_id: uuid.UUID,
     action: str = Query(pattern="^(pause|resume|cancel)$"),
 ) -> TaskResponse:
@@ -853,7 +878,12 @@ async def patch_task(
 
     Read under `FOR UPDATE`, as an edit reads it (`update_task`), so a pause, a resume, a cancel
     and an edit of the same task are one after the other: a resume never computes its next
-    occurrence from a rule an edit is replacing and books it after that edit commits."""
+    occurrence from a rule an edit is replacing and books it after that edit commits.
+
+    Stopping one is open before consent (§5.7). Resuming one asks for what starting one does."""
+    if action == "resume":
+        await require_consent(request, principal.user_id)
+        await require_credit_consumption(principal)
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
         task = await session.get(ScheduledTask, task_id, with_for_update=True)
@@ -873,10 +903,10 @@ async def patch_task(
 
 @router.delete("/tasks/{task_id}", status_code=status.HTTP_204_NO_CONTENT, summary="Cancel a task")
 async def delete_task(
-    request: Request, principal: ConsumingPrincipalDep, task_id: uuid.UUID
+    request: Request, principal: PrincipalBeforeConsentDep, task_id: uuid.UUID
 ) -> None:
     """Cancel the caller's own task (§14.1), under the row lock an edit, a pause and a resume
-    take (`update_task`, `patch_task`)."""
+    take (`update_task`, `patch_task`). Open before consent (§5.7)."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
         task = await session.get(ScheduledTask, task_id, with_for_update=True)
@@ -1889,10 +1919,12 @@ async def presence_stream(
         changes, or a mode chosen elsewhere, reaches a stream that outlives its request."""
         async with runtime.database.session() as session:
             found = await session.execute(
-                select(User.presence_mode, User.deleted_at).where(User.id == viewer)
+                select(
+                    User.presence_mode, User.deleted_at, User.suspended_at, User.closed_at
+                ).where(User.id == viewer)
             )
             row = found.one_or_none()
-            if row is None or row.deleted_at is not None:
+            if row is None or (row.deleted_at or row.suspended_at or row.closed_at) is not None:
                 return None
             subscription = await resolve_subscription(session, viewer)
         return (

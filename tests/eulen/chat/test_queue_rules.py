@@ -22,7 +22,7 @@ from fastapi import FastAPI, status
 from pydantic import ValidationError
 from redis.exceptions import RedisError
 
-from eulen.accounts import errors
+from eulen.accounts import consent, errors
 from eulen.accounts.credits import Admission, Budget, Refusal, Usage
 from eulen.accounts.dependencies import require_credit_consumption
 from eulen.accounts.ledger import Purpose, Reservation
@@ -69,6 +69,8 @@ class Queue:
         self.refusals: dict[uuid.UUID, Refusal] = {}
         """Why an author's account refuses a message now, where it does."""
         self.readable = True
+        self.unagreed: set[uuid.UUID] = set()
+        """Authors who have not accepted the texts in force (§5.7)."""
 
         self.held: list[uuid.UUID] = []
         """Whose credits were asked for."""
@@ -252,6 +254,11 @@ def queue(monkeypatch: pytest.MonkeyPatch) -> Queue:
     async def published(_database: object, _activity: object, thread_id: uuid.UUID) -> None:
         thread.published.append(thread_id)
 
+    async def standing(_session: object, user_id: uuid.UUID) -> consent.Standing:
+        version = None if user_id in thread.unagreed else consent.VERSION
+        return consent.Standing(accepted_version=version, accepted_at=None)
+
+    monkeypatch.setattr(consent, "standing", standing)
     monkeypatch.setattr(conductor, "_running", running)
     monkeypatch.setattr(conductor, "_pending", pending)
     monkeypatch.setattr(conductor, "_pending_request", pending_request)
@@ -304,6 +311,40 @@ async def test_a_queued_message_waits_while_its_author_has_too_many_actions_runn
     assert started is not None and started.request_id == another.id
     assert refused == {}
     assert queue.in_state(TurnRequestStatus.PENDING) == [first, second]
+
+
+async def test_a_queued_message_waits_until_its_author_accepts_the_texts_in_force(
+    queue: Queue,
+) -> None:
+    """§5.7. It keeps its place, the rest of the group goes ahead, and nothing is spent on it."""
+    waiting, another = queue.waiting(), queue.waiting(OTHER)
+    queue.unagreed.add(AUTHOR)
+
+    started, refused = await queue.advance()
+
+    assert started is not None and started.request_id == another.id
+    assert refused == {}
+    assert (waiting.status, queue.held) == (TurnRequestStatus.PENDING, [OTHER])
+
+    another.status = TurnRequestStatus.DONE
+    queue.unagreed.clear()
+    started, _ = await queue.advance()
+    assert started is not None and started.request_id == waiting.id
+
+
+@pytest.mark.parametrize("field", ["suspended_at", "closed_at"])
+async def test_a_queued_message_of_an_account_shut_out_is_dropped(queue: Queue, field: str) -> None:
+    """§5.8. Kept, it would be answered, and in a group shown to the others, once the account was
+    opened again."""
+    waiting, another = queue.waiting(), queue.waiting(OTHER)
+    setattr(queue.rows[AUTHOR], field, NOW)
+
+    started, refused = await queue.advance()
+
+    assert started is not None and started.request_id == another.id
+    assert refused[waiting.id].code is errors.ErrorCode.NOT_FOUND
+    assert waiting.status is not TurnRequestStatus.PENDING
+    assert queue.held == [OTHER]
 
 
 async def test_a_message_sent_with_too_many_actions_running_is_refused_at_once(

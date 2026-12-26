@@ -1,4 +1,4 @@
-"""A deleted account's own plan ends with it (BLK-4).
+"""A deleted account's own plan ends with it (BLK-4), and so does a closed one's (§5.8).
 
 Deleting an account used to leave a card plan renewing: nothing told Stripe, and a deleted
 account cannot sign in to the billing portal to cancel it, so the student went on being charged
@@ -17,6 +17,10 @@ for a product they had left and had no way to stop. Now three paths end it, each
   set to renew again first clears the record, in its own transaction
   (`service.EventProcessor`), so that request — and the sweep, if Stripe cannot be reached —
   asks again.
+
+**An account an operator closed is treated the same**, by the sweep: its owner cannot use what the
+next renewal would pay for. A suspended account's plan is left alone, because a suspension is meant
+to end, and its owner can still cancel (`require_settling_principal`).
 
 **At the period end, not now, and nothing refunded.** The student keeps what they paid for,
 as a student who cancels does, and the plan ends at its period end as every cancellation in
@@ -40,7 +44,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import Final
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import User
@@ -78,13 +82,13 @@ async def end_plan(
     """Have Stripe end a deleted account's plan at its period end, and record that it will.
 
     Stripe is called outside any transaction. Whether the plan is now recorded as ending —
-    `False` where there is nothing to end (the account is not deleted, or no plan of its own is
+    `False` where there is nothing to end (the account is still in use, or no plan of its own is
     in force, or it is already recorded) and where Stripe refused or could not be reached, which
     the sweep asks again.
     """
     async with database.session() as session:
         user = await session.get(User, user_id)
-        if user is None or user.deleted_at is None:
+        if user is None or not user.has_left:
             return False
         subscription = await resolve(session, user_id)
         subscription_id = subscription.stripe_subscription_id
@@ -143,7 +147,7 @@ async def sweep(database: Database, gateway: StripeGateway, now: datetime, deadl
     pending = (
         select(Subscription.user_id)
         .join(User, User.id == Subscription.user_id)
-        .where(User.deleted_at.is_not(None))
+        .where(or_(User.deleted_at.is_not(None), User.closed_at.is_not(None)))
         .where(Subscription.stripe_subscription_id.is_not(None))
         .where(Subscription.status.in_(PAYING_STATUSES))
         .where(
