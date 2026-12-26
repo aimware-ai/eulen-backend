@@ -175,7 +175,7 @@ async def read_seats(request: Request, principal: PrincipalDep) -> SeatsResponse
 
         rows = (
             await session.execute(
-                select(InstitutionSeat, User.email)
+                select(InstitutionSeat, User.id, User.email)
                 .outerjoin(User, _HOLDER)
                 .where(InstitutionSeat.institution_id == institution.id)
                 # By id within one `created_at`: seats minted together share it.
@@ -187,11 +187,11 @@ async def read_seats(request: Request, principal: PrincipalDep) -> SeatsResponse
             SeatResponse(
                 seat_id=seat.id,
                 status=seat.status,
-                holder_user_id=seat.redeemed_by_user_id,
+                holder_user_id=holder,
                 holder_email=email,
                 redeemed_at=seat.redeemed_at,
             )
-            for seat, email in rows
+            for seat, holder, email in rows
         )
         return SeatsResponse(
             institution_id=institution.id,
@@ -200,7 +200,7 @@ async def read_seats(request: Request, principal: PrincipalDep) -> SeatsResponse
             status=institution.status,
             # Every seat of the institution is in `rows`, so this is the operator view's
             # `max(paid_through)` without a second query.
-            paid_through=max((seat.paid_through for seat, _ in rows), default=None),
+            paid_through=max((seat.paid_through for seat, *_ in rows), default=None),
             seats_purchased=institution.seat_count,
             seats_redeemed=sum(1 for seat in seats if seat.status is SeatStatus.REDEEMED),
             seats=seats,
