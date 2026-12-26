@@ -261,6 +261,19 @@ Plain and short. The account is hidden from the student's own view, so the hones
 to a request carrying its token is the fact, not an explanation of retention policy.
 """
 
+CONSENT_REQUIRED: Final = LocalisedText(
+    en="Please accept the Terms and the Privacy Policy to continue.",
+    ar="للمتابعة، يُرجى قبول الشروط وسياسة الخصوصية.",
+)
+"""§5.7: the account has not accepted the version in force. Its work is still there to read."""
+
+CONSENT_VERSION_OUTDATED: Final = LocalisedText(
+    en="The Terms and the Privacy Policy have changed. Please read the new version.",
+    ar="تغيّرت الشروط وسياسة الخصوصية. يُرجى قراءة النسخة الجديدة.",
+)
+"""§5.7: what was accepted is not the version in force, because the page was open across the
+change."""
+
 CONTEXT_CHANGED_UNIVERSITY: Final = LocalisedText(
     en="Got it — {university} now. I'll adjust.",
     ar="حسنًا — {university} الآن. سأعدّل إجاباتي وفق ذلك.",

@@ -28,11 +28,12 @@ from zoneinfo import available_timezones
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts import content_language, errors, pictures
+from eulen.accounts import consent, content_language, errors, pictures
 from eulen.accounts.copy import CONTEXT_CHANGED_SIGNAL
 from eulen.accounts.dependencies import (
     DepartingPrincipalDep,
     Principal,
+    PrincipalBeforeConsentDep,
     PrincipalDep,
     enforce_workload_limit,
     runtime_of,
@@ -42,6 +43,8 @@ from eulen.accounts.institutions import administered_by
 from eulen.accounts.models import Language, PictureSource, ProfilePicture, Role, User
 from eulen.accounts.reasoning import ReasoningLevels, reasoning_levels
 from eulen.accounts.schemas import (
+    ConsentRequest,
+    ConsentResponse,
     MeResponse,
     MyPictureResponse,
     OwnPictureResponse,
@@ -105,6 +108,16 @@ def _own(picture: ProfilePicture | None) -> OwnPictureResponse | None:
     return OwnPictureResponse(id=picture.id, source=picture.source)
 
 
+def _consent(standing: consent.Standing) -> ConsentResponse:
+    return ConsentResponse(
+        required=standing.reason is not None,
+        reason=standing.reason,
+        version=consent.VERSION,
+        accepted_version=standing.accepted_version,
+        accepted_at=standing.accepted_at,
+    )
+
+
 async def _me(
     database: Database, user: User, levels: ReasoningLevels
 ) -> tuple[MeResponse, frozenset[Language]]:
@@ -125,6 +138,7 @@ async def _me(
         )
         picture = (await pictures.shown(session, [user.id])).get(user.id)
         institution_admin = await administered_by(session, user.id) is not None
+        consent_standing = await consent.standing(session, user.id)
 
     languages = frozenset(name.language for name in (university, major) if name is not None)
     return MeResponse(
@@ -157,6 +171,7 @@ async def _me(
         timezone=user.timezone,
         study_reminder_time=user.study_reminder_time,
         institution_admin=institution_admin,
+        consent=_consent(consent_standing),
         created_at=user.created_at,
     ), languages
 
@@ -209,6 +224,23 @@ async def read_me(request: Request, response: Response, principal: PrincipalDep)
     return me
 
 
+@router.post("/me/consent", summary="Accept the Terms and the Privacy Policy")
+async def give_consent(
+    request: Request, principal: PrincipalBeforeConsentDep, body: ConsentRequest
+) -> ConsentResponse:
+    """§5.7: record what the person agreed to, in the version and language they were shown.
+
+    Refused with `consent_version_outdated` where that version is not the one in force. Repeating
+    it changes nothing: the first record of a version stands, and the answer is the same.
+    """
+    if body.version != consent.VERSION:
+        raise errors.consent_version_outdated(consent.VERSION)
+    async with runtime_of(request).database.session() as session:
+        await _own_account(session, principal)
+        standing = await consent.accept(session, principal.user_id, language=body.language)
+    return _consent(standing)
+
+
 @router.patch("/me/profile", summary="Update the profile")
 async def update_profile(
     request: Request, response: Response, principal: PrincipalDep, patch: ProfilePatch
@@ -249,7 +281,10 @@ async def update_profile(
 
 @router.patch("/me/preferences", summary="Update preferences")
 async def update_preferences(
-    request: Request, response: Response, principal: PrincipalDep, patch: PreferencesPatch
+    request: Request,
+    response: Response,
+    principal: PrincipalBeforeConsentDep,
+    patch: PreferencesPatch,
 ) -> MeResponse:
     """Set the language strings are resolved by (§22.1), §9.5's reasoning dial, Council's own
     dial (§13.4), §10.9's web-search toggle, whether the client plays interface sounds (D4), and

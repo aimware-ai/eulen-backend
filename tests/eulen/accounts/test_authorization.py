@@ -41,6 +41,7 @@ from eulen.accounts.dependencies import (
     require_credit_consumption,
     require_departing_principal,
     require_principal,
+    require_principal_before_consent,
 )
 from eulen.accounts.errors import ErrorCode
 from eulen.accounts.models import User
@@ -235,9 +236,12 @@ def test_every_non_public_route_declares_the_principal_dependency(
     """
     calls = _dependency_calls(mounted.route)
 
-    assert calls & {require_principal, require_credit_consumption, require_departing_principal}, (
-        f"{mounted.path} does not resolve a principal, and is not in PUBLIC_PATHS"
-    )
+    assert calls & {
+        require_principal,
+        require_principal_before_consent,
+        require_credit_consumption,
+        require_departing_principal,
+    }, f"{mounted.path} does not resolve a principal, and is not in PUBLIC_PATHS"
 
 
 def test_only_the_account_deletion_admits_a_deleted_account() -> None:
@@ -253,6 +257,52 @@ def test_only_the_account_deletion_admits_a_deleted_account() -> None:
     }
 
     assert admitting == {("DELETE", "/v1/me")}
+
+
+def test_only_the_ways_to_agree_or_to_leave_admit_an_account_before_consent() -> None:
+    """§5.7. Everything else that changes something waits for the texts to be accepted, so the
+    set of routes that do not is asserted, exactly."""
+    admitting = {
+        (method, route.path)
+        for route in MOUNTED
+        if require_principal_before_consent in _dependency_calls(route.route)
+        for method in route.methods
+    }
+
+    assert admitting == {
+        ("POST", "/v1/me/consent"),
+        ("PATCH", "/v1/me/preferences"),
+        ("POST", "/v1/exports"),
+        ("POST", "/v1/exports/{export_id}/regenerate"),
+        ("POST", "/v1/billing/portal"),
+        ("DELETE", "/v1/billing/seat-fallback"),
+    }
+
+
+@pytest.mark.parametrize(
+    "mounted",
+    [route for route in MOUNTED if not route.is_public and route.methods != {"GET"}],
+    ids=lambda route: f"{sorted(route.methods)[0]} {route.path}",
+)
+async def test_every_change_waits_for_consent(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, mounted: MountedRoute
+) -> None:
+    """The dynamic half: each route that changes something refuses an account that has agreed to
+    nothing, before it reads the request, unless it declares one of the two that do not."""
+    admitted = _dependency_calls(mounted.route) & {
+        require_principal_before_consent,
+        require_departing_principal,
+    }
+    identity.issue("new", agreed=False)
+
+    for method in sorted(mounted.methods - {"HEAD", "OPTIONS"}):
+        response = await api.request(method, mounted.call_path(), headers=bearer("new"))
+        refused = (
+            response.status_code == 403
+            and response.json()["error"]["code"] == ErrorCode.CONSENT_REQUIRED.value
+        )
+
+        assert refused is not bool(admitted), f"{method} {mounted.path}: {response.status_code}"
 
 
 @pytest.mark.parametrize(

@@ -739,6 +739,44 @@ class UserIdentity(Base, UserScopedMixin):
     """
 
 
+class Consent(Base, UserScopedMixin):
+    """What one account agreed to in one version of the texts (§5.7, `accounts.consent`).
+
+    Added and never updated. Each statement is its own column, so the row says by itself what was
+    agreed to, whatever a later version asks. In the account's export.
+    """
+
+    __tablename__ = "consents"
+    __table_args__ = (
+        UniqueConstraint("user_id", "version"),
+        CheckConstraint(
+            "terms AND privacy_policy AND processing_abroad AND adult", name="all_given"
+        ),
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_consents_user_id_users"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    version: Mapped[date] = mapped_column(nullable=False)
+    """The Terms' and the Privacy Policy's version, which is the date they print."""
+
+    language: Mapped[Language] = mapped_column(
+        native_enum(Language, "user_language"), nullable=False
+    )
+    """The language they were shown in, which the account's own preference may not be."""
+
+    terms: Mapped[bool] = mapped_column(nullable=False)
+    privacy_policy: Mapped[bool] = mapped_column(nullable=False)
+    processing_abroad: Mapped[bool] = mapped_column(nullable=False)
+    """Agreed to their data being processed outside the Kingdom."""
+
+    adult: Mapped[bool] = mapped_column(nullable=False)
+    """Said they are 18 or over."""
+
+    accepted_at: Mapped[datetime] = mapped_column(nullable=False)
+    """When, by the server's clock."""
+
+
 class ProfilePicture(Base, UserScopedMixin):
     """One profile picture an account holds, re-encoded into its fixed sizes (§16.6).
 

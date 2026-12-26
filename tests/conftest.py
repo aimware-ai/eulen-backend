@@ -40,6 +40,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import MappingProxyType
+from typing import Any
 from urllib.parse import parse_qs, urlsplit, urlunsplit
 
 import httpx2
@@ -55,13 +56,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 
 from config import ENVIRONMENT_VARIABLE, Environment, load_settings
 from config.base import AppSettings
-from eulen.accounts import catalogue
+from eulen.accounts import catalogue, consent
 from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
 from eulen.accounts.identity import IdentityVerificationError, VerifiedIdentity
 from eulen.accounts.models import Course, Major, Programme, Role, University, User
 from eulen.accounts.pricing.catalog import CATALOG_PATH, PriceCatalog, parse
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.reference import normalise
+from eulen.accounts.service import create_account
 from eulen.accounts.subscriptions import (
     BillingInterval,
     Subscription,
@@ -478,6 +480,8 @@ class StubIdentityProvider:
 
     def __init__(self) -> None:
         self.identities: dict[str, VerifiedIdentity] = {}
+        self.not_agreed: set[str] = set()
+        """Subjects whose account starts, as a real one does, before consent (§5.7)."""
 
     def issue(
         self,
@@ -490,9 +494,10 @@ class StubIdentityProvider:
         issued_at: datetime | None = None,
         picture_url: str | None = None,
         name: str | None = None,
+        agreed: bool = True,
     ) -> VerifiedIdentity:
         """Register a token, issued now unless said otherwise, and return the identity it will
-        resolve to."""
+        resolve to. `agreed=False` leaves its account as a sign-up does, asked for consent."""
         identity = VerifiedIdentity(
             provider=provider,
             subject=subject if subject is not None else token,
@@ -503,6 +508,8 @@ class StubIdentityProvider:
             name=name,
         )
         self.identities[token] = identity
+        if not agreed:
+            self.not_agreed.add(identity.subject)
         return identity
 
     async def verify(self, token: str) -> VerifiedIdentity:
@@ -755,7 +762,7 @@ def api_settings(postgres_url: str, redis_url: str) -> AppSettings:
 
 @pytest.fixture
 async def api_app(
-    api_settings: AppSettings, identity: StubIdentityProvider
+    api_settings: AppSettings, identity: StubIdentityProvider, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncIterator[FastAPI]:
     """The real application, on an empty schema, authenticating through the stub.
 
@@ -768,7 +775,18 @@ async def api_app(
     The stub's request counts are emptied with the schema. Nearly every test signs in as the
     same subject, so a fast worker otherwise spends one minute's limit across several tests, and
     the next is refused with a `429`.
+
+    An account agrees to the texts the moment it is made (`agreed`): the step every person takes
+    after signing up, recorded as the application records it, so each test does not repeat it.
     """
+
+    async def agreed(session: AsyncSession, *, subject: str, **signup: Any) -> User:
+        user = await create_account(session, subject=subject, **signup)
+        if subject not in identity.not_agreed:
+            await consent.accept(session, user.id, language=user.preferred_language)
+        return user
+
+    monkeypatch.setattr("eulen.accounts.dependencies.create_account", agreed)
     database = Database(api_settings)
     try:
         await truncate_all(database)

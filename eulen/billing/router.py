@@ -48,7 +48,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.accounts import content_language, errors
 from eulen.accounts.buckets import overage_purchases_blocked
 from eulen.accounts.copy import SEAT_FALLBACK_CONSENT, SEAT_FALLBACK_CONSENT_VERSION
-from eulen.accounts.dependencies import IdempotencyKey, Principal, PrincipalDep, runtime_of
+from eulen.accounts.dependencies import (
+    IdempotencyKey,
+    Principal,
+    PrincipalBeforeConsentDep,
+    PrincipalDep,
+    runtime_of,
+)
 from eulen.accounts.events.outbox import EventType, Outbox
 from eulen.accounts.institutions import HeldSeat, cover, held_seat, institution_of, redeem
 from eulen.accounts.ledger import lock_account
@@ -293,7 +299,7 @@ async def start_checkout(
 
 
 @router.post("/v1/billing/portal", summary="Manage billing")
-async def open_portal(request: Request, principal: PrincipalDep) -> PortalResponse:
+async def open_portal(request: Request, principal: PrincipalBeforeConsentDep) -> PortalResponse:
     """Open the Stripe billing portal (§19.2, §19.6).
 
     Reachable by **every** student who has a Stripe customer, including one on an
@@ -302,6 +308,8 @@ async def open_portal(request: Request, principal: PrincipalDep) -> PortalRespon
     institution. The billing settings surface is therefore identical for institutional
     and individual students." There is no institutional branch in this handler, and that
     absence is the requirement.
+
+    Open before consent (§5.7): it is where a plan is cancelled.
     """
     runtime = billing_runtime(request)
     if not runtime.gateway.can_open_portal:
@@ -692,7 +700,9 @@ async def consent_to_seat_fallback(
     summary="Stop your own card keeping your seat's plan",
     status_code=status.HTTP_204_NO_CONTENT,
 )
-async def withdraw_from_seat_fallback(request: Request, principal: PrincipalDep) -> Response:
+async def withdraw_from_seat_fallback(
+    request: Request, principal: PrincipalBeforeConsentDep
+) -> Response:
     """Withdraw the consent. Always allowed — switched on or off, on a seat or not — because
     a student must always be able to say no. The saved card stays; cards are managed in the
     billing portal.

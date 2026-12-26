@@ -52,7 +52,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.exc import IntegrityError
 
 from config.base import AppSettings
-from eulen.accounts import errors, pictures
+from eulen.accounts import consent, errors, pictures
 from eulen.accounts.copy import language_from_accept
 from eulen.accounts.credits import CreditService, refusal_error
 from eulen.accounts.entitlements import TierEntitlements, entitlements_for, is_dormant
@@ -173,6 +173,9 @@ Adding an entry here is a security decision. It is deliberately a constant in th
 authorization module rather than a list in a test, so it appears in the diff of whoever
 opens the hole.
 """
+
+READING_METHODS: Final[frozenset[str]] = frozenset({"GET", "HEAD"})
+"""The methods that change nothing, which an account may use before it has agreed to anything."""
 
 RATE_LIMIT_WINDOW: Final = timedelta(minutes=1)
 """The window §6.4's per-user limit is counted over."""
@@ -543,8 +546,27 @@ async def require_principal(
     Required by every route outside `PUBLIC_PATHS`. Deny-by-default means exactly that:
     a route that does not depend on this does not get a principal, and a route that does
     cannot be reached without one.
+
+    A request that would change something is also refused until the account has accepted the
+    Terms and the Privacy Policy in force (§5.7).
     """
-    return await _resolve_principal(request, credentials, admit_deleted=False)
+    return await _resolve_principal(
+        request, credentials, needs_consent=request.method not in READING_METHODS
+    )
+
+
+async def require_principal_before_consent(
+    request: Request,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
+) -> Principal:
+    """`require_principal`, admitting an account that has not agreed to the texts in force (§5.7).
+
+    For the few changes a person who has not agreed, or does not, must still be able to make:
+    agreeing, choosing the language to read in, taking their work out, and ending what they pay
+    for. The deletion has `require_departing_principal`. Every other refusal is
+    `require_principal`'s own.
+    """
+    return await _resolve_principal(request, credentials)
 
 
 async def require_departing_principal(
@@ -559,6 +581,7 @@ async def require_departing_principal(
     account would tell a student whose account is gone that deleting it failed, with no request
     left that could ever succeed. Every other refusal — the token, the rate limit, the signup
     ladder — is `require_principal`'s own, and every other route still refuses a deleted account.
+    It needs no consent either: leaving is one of the two answers to being asked for it (§5.7).
     """
     return await _resolve_principal(request, credentials, admit_deleted=True)
 
@@ -567,7 +590,8 @@ async def _resolve_principal(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None,
     *,
-    admit_deleted: bool,
+    admit_deleted: bool = False,
+    needs_consent: bool = False,
 ) -> Principal:
     runtime = runtime_of(request)
     if credentials is None or not credentials.credentials:
@@ -618,6 +642,10 @@ async def _resolve_principal(
     # why doing it per request is what keeps a plan change effective immediately rather
     # than on the next sign-in.
     async with runtime.database.session() as session:
+        if needs_consent:
+            reason = (await consent.standing(session, user.id)).reason
+            if reason is not None:
+                raise errors.consent_required(reason, consent.VERSION)
         subscription = await resolve_subscription(session, user.id)
         session.expunge_all()
 
@@ -634,6 +662,9 @@ async def _resolve_principal(
 
 PrincipalDep = Annotated[Principal, Depends(require_principal)]
 """The annotation every authenticated route parameter uses."""
+
+PrincipalBeforeConsentDep = Annotated[Principal, Depends(require_principal_before_consent)]
+"""The annotation of the routes an account may use before it has agreed to the texts (§5.7)."""
 
 DepartingPrincipalDep = Annotated[Principal, Depends(require_departing_principal)]
 """The annotation `DELETE /v1/me`'s principal uses, and no other route's."""

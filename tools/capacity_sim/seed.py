@@ -23,6 +23,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from config.base import AppSettings
+from eulen.accounts import consent
 from eulen.accounts.identity import LAUNCH_PROVIDER
 from eulen.accounts.service import create_account
 from eulen.accounts.subscriptions import (
@@ -96,6 +97,7 @@ async def seed(
                 fingerprint=fingerprint(index),
                 now=now,
             )
+            await consent.accept(session, user.id, language=user.preferred_language)
             if tier is not Tier.IDLE:
                 await transition(
                     session,

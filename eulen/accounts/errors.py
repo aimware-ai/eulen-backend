@@ -23,7 +23,7 @@ import logging
 import math
 import uuid
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import date, datetime
 from enum import StrEnum
 from typing import Final
 
@@ -45,6 +45,8 @@ from eulen.accounts.copy import (
     BILLING_UNAVAILABLE,
     CAPTCHA_REQUIRED,
     CONFIRMATION_REQUIRED,
+    CONSENT_REQUIRED,
+    CONSENT_VERSION_OUTDATED,
     CONTEXT_TOO_LARGE,
     COST_CEILING_REACHED,
     COST_CEILING_REACHED_WITH_OVERAGE,
@@ -113,6 +115,15 @@ class ErrorCode(StrEnum):
 
     ACCOUNT_DELETED = "account_deleted"
     """§4.6: the account was soft-deleted and is hidden from its own view."""
+
+    CONSENT_REQUIRED = "consent_required"
+    """§5.7: the account has not accepted the version of the Terms and the Privacy Policy in
+    force, and the request would change something. `details.reason` says whether it accepted none
+    or an older one, and `details.version` names the one to show. Accepting it is the remedy."""
+
+    CONSENT_VERSION_OUTDATED = "consent_version_outdated"
+    """§5.7: the version being accepted is not the one in force, `details.version`. The person has
+    to be shown that one first."""
 
     RATE_LIMITED = "rate_limited"
     """§6.4's infrastructure control. Carries no message — see `ApiError.message`."""
@@ -597,6 +608,26 @@ def account_deleted() -> ApiError:
         ErrorCode.ACCOUNT_DELETED,
         status.HTTP_403_FORBIDDEN,
         copy=ACCOUNT_DELETED,
+    )
+
+
+def consent_required(reason: str, version: date) -> ApiError:
+    """§5.7: a request that would change something, before the texts in force are accepted."""
+    return ApiError(
+        ErrorCode.CONSENT_REQUIRED,
+        status.HTTP_403_FORBIDDEN,
+        copy=CONSENT_REQUIRED,
+        details={"reason": reason, "version": version.isoformat()},
+    )
+
+
+def consent_version_outdated(version: date) -> ApiError:
+    """§5.7: an acceptance of a version other than `version`, the one in force."""
+    return ApiError(
+        ErrorCode.CONSENT_VERSION_OUTDATED,
+        status.HTTP_409_CONFLICT,
+        copy=CONSENT_VERSION_OUTDATED,
+        details={"version": version.isoformat()},
     )
 
 

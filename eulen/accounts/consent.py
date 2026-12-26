@@ -1,0 +1,100 @@
+"""What an account has agreed to, and what it still has to (§5.7).
+
+An account exists from its first authenticated request, whichever way the person signed up, so
+there is one place to ask and one record of the answer: the Terms, the Privacy Policy, processing
+outside the Kingdom, and being 18 or over, in the version and the language they were shown in.
+
+**Required until the version in force is accepted.** That is one rule for a new account, for one
+that existed before the record did, and for one that accepted a version since replaced. While it is
+required, `accounts.dependencies` refuses every request that would change something, and leaves
+open what a person who does not agree needs: reading, exporting, cancelling, deleting.
+
+**Only ever added to.** A row is what somebody agreed to at one moment. A second acceptance of the
+same version leaves the first standing.
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from enum import StrEnum
+from typing import Final
+
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from eulen.accounts.models import Consent, Language
+
+VERSION: Final = date(2026, 12, 25)
+"""The version of the Terms and the Privacy Policy in force; the two share one.
+
+It is the date the site prints on both (`LEGAL_VERSION` in `eulen-frontend`), and it moves on the
+day new texts come into force there. Moved alone, it would record a version nobody was shown."""
+
+
+class ConsentReason(StrEnum):
+    """Why an account has to be asked."""
+
+    NOT_GIVEN = "not_given"
+    """It has accepted no version."""
+
+    OUTDATED = "outdated"
+    """It accepted a version since replaced."""
+
+
+@dataclass(frozen=True, slots=True)
+class Standing:
+    """The newest version an account accepted, and when. Both are null where it accepted none."""
+
+    accepted_version: date | None
+    accepted_at: datetime | None
+
+    @property
+    def reason(self) -> ConsentReason | None:
+        """Why the account has to be asked, or `None` where it does not.
+
+        A version newer than the one in force counts: it is what a rolled-back release reads
+        about somebody who accepted while its successor ran."""
+        if self.accepted_version is None:
+            return ConsentReason.NOT_GIVEN
+        return ConsentReason.OUTDATED if self.accepted_version < VERSION else None
+
+
+async def standing(session: AsyncSession, user_id: uuid.UUID) -> Standing:
+    """What the account has accepted so far."""
+    newest = (
+        await session.execute(
+            select(Consent.version, Consent.accepted_at)
+            .where(Consent.user_id == user_id)
+            .order_by(Consent.version.desc())
+            .limit(1)
+        )
+    ).one_or_none()
+    if newest is None:
+        return Standing(accepted_version=None, accepted_at=None)
+    return Standing(accepted_version=newest.version, accepted_at=newest.accepted_at)
+
+
+async def accept(session: AsyncSession, user_id: uuid.UUID, *, language: Language) -> Standing:
+    """Record that the account accepted the version in force, shown to it in `language`."""
+    await session.execute(
+        insert(Consent)
+        .values(
+            id=uuid.uuid4(),
+            user_id=user_id,
+            version=VERSION,
+            language=language,
+            terms=True,
+            privacy_policy=True,
+            processing_abroad=True,
+            adult=True,
+            accepted_at=datetime.now(UTC),
+        )
+        .on_conflict_do_nothing(index_elements=[Consent.user_id, Consent.version])
+    )
+    return await standing(session, user_id)
+
+
+__all__ = ["VERSION", "ConsentReason", "Standing", "accept", "standing"]

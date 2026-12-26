@@ -99,7 +99,14 @@ from eulen.accounts.metering import (
     OverageBalance,
     WebSearchQuota,
 )
-from eulen.accounts.models import Exam, PictureModeration, ProfilePicture, User, UserIdentity
+from eulen.accounts.models import (
+    Consent,
+    Exam,
+    PictureModeration,
+    ProfilePicture,
+    User,
+    UserIdentity,
+)
 from eulen.accounts.subscriptions import EntitlementSnapshot, Subscription
 from eulen.analytics.models import AccountExport, AccountExportStatus
 from eulen.chat.attachments import Attachment, MessageAttachment
@@ -520,6 +527,11 @@ def extracts(
     ordered = (
         ("users", select(User).where(User.id == subject_user_id)),
         ("user_identities", select(UserIdentity).where(UserIdentity.user_id == subject_user_id)),
+        # What the account agreed to, in which version and language, and when (§5.7).
+        (
+            "consents",
+            select(Consent).where(Consent.user_id == subject_user_id).order_by(Consent.version),
+        ),
         # §16.6: the pictures the account holds — its upload, its provider's — whose objects the
         # manifest lists under `profile_pictures`.
         (

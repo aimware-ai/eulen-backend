@@ -1053,6 +1053,14 @@ them. What an operator may need to know:
   client holds `GET /v1/presence/stream` open, and that the API processes' sweep is running (a
   `Presence sweep failed` warning means Redis is unreachable).
 
+### Publishing a new version of the Terms or the Privacy Policy
+
+The two texts share one version, the date they print. `accounts.consent.VERSION` and the site's
+`LEGAL_VERSION` hold it. On the day new texts come into force, release the site with them first and
+this backend, with the new date, straight after. Every account is then asked to accept
+(`consent.reason` is `outdated`) and can change nothing until it has. Consents to earlier versions
+stay in `consents`.
+
 ### Removing a reported picture, and suspending an account's pictures
 
 A reported profile picture is taken down on the same signed administrative surface
@@ -2793,6 +2801,12 @@ version ignores the column. `alembic downgrade` drops it and keeps every address
 **0106 (citations indexed by passage)** adds an index on `message_citations.chunk_id` and one on
 `document_citations.chunk_id`, and changes no row. Each table takes no writes while its index is
 built. `alembic downgrade` drops both.
+
+**0107 (what each account agreed to)** adds `consents` and gives no account a row, so every account is
+asked the next time it is used. **Deploy the frontend that asks first**: until a person can agree,
+every change they make is refused with `consent_required` (§5.7). The previous version ignores the
+table and asks nobody. `alembic downgrade` drops the only record of who agreed to what; export it
+first, or roll forward.
 
 **An institution's history survives a rollback past a new event kind, from this release on.**
 Postgres cannot drop an enum value, so a kind a later release adds to `institution_event_kind` stays
