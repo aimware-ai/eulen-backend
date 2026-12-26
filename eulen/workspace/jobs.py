@@ -23,6 +23,7 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import DEFAULT_LANGUAGE, Language, User
+from eulen.accounts.standing import admitted
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage, StoragePrefix, sha256_digest
@@ -87,6 +88,8 @@ from eulen.workspace.writer_content import (
 logger = logging.getLogger(__name__)
 
 STATE_KEY: Final = "workspace_jobs"
+SHUT_OUT: Final = "shut_out"
+"""How an import ends that found its account shut out or deleted: nothing was read or recorded."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,6 +254,12 @@ async def _record_sync(
         )
 
 
+async def _may_import(jobs: WorkspaceJobs, owner_id: uuid.UUID) -> bool:
+    """Whether a queued import still runs: not once its account is shut out (§5.8) or deleted."""
+    async with jobs.database.session() as session:
+        return await admitted(session, owner_id)
+
+
 async def _tokens_unreadable(
     jobs: WorkspaceJobs, owner_id: uuid.UUID, vendor: ReferenceManagerVendor
 ) -> str:
@@ -334,6 +343,8 @@ async def import_zotero(
         return "not_configured"
     owner_id = uuid.UUID(user_id)
     vendor = ReferenceManagerVendor.ZOTERO
+    if not await _may_import(jobs, owner_id):
+        return SHUT_OUT
 
     try:
         async with jobs.database.session() as session:
@@ -502,6 +513,8 @@ async def import_mendeley(
     jobs = _jobs(ctx)
     owner_id = uuid.UUID(user_id)
     vendor = ReferenceManagerVendor.MENDELEY
+    if not await _may_import(jobs, owner_id):
+        return SHUT_OUT
 
     fetched: mendeley.Fetched | None = None
     try:
@@ -701,6 +714,8 @@ async def _import_reference_file(
     """One run of `import_reference_file`: how it ended, and the whole import's counts where this
     run was its last — `None` where a later run carries on."""
     owner_id = uuid.UUID(user_id)
+    if not await _may_import(jobs, owner_id):
+        return ReferenceFileImportReason.IMPORT_FAILED, None
 
     if not await jobs.storage.exists(storage_key):
         delay = upload_wait_delay(waited)

@@ -277,6 +277,7 @@ async def test_a_holder_who_deletes_their_account_is_shown_no_longer(
     for answer in (seats, usage, export):
         assert "staying@ju.edu.jo" in answer.text
         assert "leaving@ju.edu.jo" not in answer.text
+        assert str(leaving) not in answer.text
     assert seats.json()["seats_redeemed"] == 2
     (held,) = [seat for seat in seats.json()["seats"] if seat["seat_id"] == str(left.id)]
     assert (held["status"], held["holder_email"]) == ("redeemed", None)
@@ -815,6 +816,7 @@ async def _paused_at_term_end(
                 institution_name="",
                 tier=Tier.PLUS,
                 paid_through=seat.paid_through,
+                noticed=False,
             ),
             now=swept_at,
         )

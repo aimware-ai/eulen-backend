@@ -339,7 +339,8 @@ class Exam(Base, UserScopedMixin):
 
     Their own word, never the university's timetable. The day and the time are wall-clock, in
     `timezone`, because that is what an exam is announced in; an instant would move with the
-    zone's rules. In the account's export, and deleted with the account.
+    zone's rules. In the account's export. Deleting the account hides them with everything else,
+    and they are erased when its owner asks (§4.6).
     """
 
     __tablename__ = "exams"
@@ -686,13 +687,33 @@ class User(Base):
     picture still has none until they choose one. Who suspended it, when and on what evidence is
     in `picture_moderations`. Cleared when the account is deleted."""
 
+    suspended_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When an operator suspended the account, or null (§5.8, `accounts.standing`)."""
+
+    closed_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When an operator closed the account, or null (§5.8). Never set together with
+    `suspended_at`. Not `deleted_at`, which is the person's own act and cannot be undone."""
+
+    @property
+    def is_shut_out(self) -> bool:
+        """Whether an operator has stopped this account from being used."""
+        return self.suspended_at is not None or self.closed_at is not None
+
+    @property
+    def has_left(self) -> bool:
+        """Whether the account's own plan must not renew: the person deleted the account, or an
+        operator closed it (`billing.departures`)."""
+        return self.deleted_at is not None or self.closed_at is not None
+
     deleted_at: Mapped[datetime | None] = mapped_column(default=None)
     """§4.6's account soft delete.
 
     Soft, mirroring how message deletion works: the account and its content are hidden
     immediately from the student's own view and from Eulen's future responses, and the
     underlying data stays on the indefinite-retention posture the rest of the product
-    already sets. There is no purge job anywhere in this backend.
+    already sets. There is no purge job anywhere in this backend: what a deleted account left is
+    erased only by an operator, when the person asks (`analytics.account_erasure`), and this row
+    is then emptied and kept.
     """
 
 
@@ -737,6 +758,81 @@ class UserIdentity(Base, UserScopedMixin):
     re-attached is the same row's second linking, and §4.2 names this column because
     that is a question about the account rather than about the record.
     """
+
+
+class AccountAction(Base):
+    """`account_actions`: an operator suspending, closing or reopening an account (§5.8).
+
+    Only added to, except for what became of its email. In the account's export, and erased with it.
+    """
+
+    __tablename__ = "account_actions"
+    __table_args__ = (
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_account_actions_user_id_users"),
+        Index("ix_account_actions_user_id_at", "user_id", "at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    user_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+
+    action: Mapped[str] = mapped_column(Text(), nullable=False)
+    """One of `accounts.standing.Act`. Text, so one a later release adds is readable after a
+    rollback."""
+
+    reason_en: Mapped[str | None] = mapped_column(Text(), default=None)
+    reason_ar: Mapped[str | None] = mapped_column(Text(), default=None)
+    """What the person was told, in each language. Null for a reopening."""
+
+    operator: Mapped[str] = mapped_column(Text(), nullable=False)
+    evidence: Mapped[str] = mapped_column(Text(), nullable=False)
+    """What the operator relied on, which the person is not shown."""
+
+    at: Mapped[datetime] = mapped_column(nullable=False)
+    emailed_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the email about it was accepted for delivery, or null while it has not been."""
+
+    emails_unanswered: Mapped[int] = mapped_column(nullable=False)
+    """How many attempts to email it the provider has not answered, any of which may have gone.
+    Counted before each attempt, and uncounted once it is answered."""
+
+
+class Consent(Base, UserScopedMixin):
+    """What one account agreed to in one version of the texts (§5.7, `accounts.consent`).
+
+    Added and never updated. Each statement is its own column, so the row says by itself what was
+    agreed to, whatever a later version asks. In the account's export.
+    """
+
+    __tablename__ = "consents"
+    __table_args__ = (
+        UniqueConstraint("user_id", "version"),
+        CheckConstraint(
+            "terms AND privacy_policy AND processing_abroad AND adult", name="all_given"
+        ),
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_consents_user_id_users"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    version: Mapped[date] = mapped_column(nullable=False)
+    """The Terms' and the Privacy Policy's version, which is the date they print."""
+
+    language: Mapped[Language] = mapped_column(
+        native_enum(Language, "user_language"), nullable=False
+    )
+    """The language they were shown in, which the account's own preference may not be."""
+
+    terms: Mapped[bool] = mapped_column(nullable=False)
+    privacy_policy: Mapped[bool] = mapped_column(nullable=False)
+    processing_abroad: Mapped[bool] = mapped_column(nullable=False)
+    """Agreed to their data being processed outside the Kingdom, and to it being passed to those who
+    help provide Eulen: one consent in the Privacy Policy, so one column."""
+
+    adult: Mapped[bool] = mapped_column(nullable=False)
+    """Said they are 18 or over."""
+
+    accepted_at: Mapped[datetime] = mapped_column(nullable=False)
+    """When, by the server's clock."""
 
 
 class ProfilePicture(Base, UserScopedMixin):

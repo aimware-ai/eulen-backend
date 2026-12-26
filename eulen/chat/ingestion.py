@@ -99,9 +99,11 @@ class AttachmentStore:
             attachment = await session.get(Attachment, subject_id)
             return attachment.owner_user_id if attachment is not None else None
 
-    async def standing(self, session: AsyncSession, subject_id: uuid.UUID) -> Standing:
-        """An attachment is never removed or erased: the messages that carry it keep it (§7.4)."""
-        return Standing()
+    async def standing(self, session: AsyncSession, subject_id: uuid.UUID) -> Standing | None:
+        """An attachment is never removed, since the messages that carry it keep it (§7.4). It goes
+        only with its account (`analytics.account_erasure`), whose delete waits for this lock."""
+        attachment = await session.get(Attachment, subject_id, with_for_update={"key_share": True})
+        return None if attachment is None else Standing()
 
     async def mark_ready(self, subject_id: uuid.UUID, extraction: Extraction) -> None:
         async with self._database.session() as session:

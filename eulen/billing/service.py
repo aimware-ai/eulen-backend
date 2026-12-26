@@ -64,7 +64,6 @@ from eulen.accounts.institutions import (
 )
 from eulen.accounts.ledger import lock_account
 from eulen.accounts.metering import CREDIT_SCALE, BalanceMovement
-from eulen.accounts.models import User
 from eulen.accounts.movements import Movements
 from eulen.accounts.subscriptions import (
     PAYING_STATUSES,
@@ -1176,11 +1175,12 @@ class EventProcessor:
         subscription_id: str | None,
         status: SubscriptionStatus,
     ) -> None:
-        """Forget that Stripe confirmed it will end a deleted account's plan, where this event
-        shows the plan in force and no longer ending (BLK-4, `billing.departures`).
+        """Forget that Stripe confirmed it will end this plan, where the event shows it in force and
+        no longer ending (BLK-4, `billing.departures`).
 
-        Someone set it to renew again, or a cancellation was undone: either way the account,
-        which nobody can sign in to, would be charged at the next renewal. With the record
+        Someone set it to renew again, or a cancellation was undone. A deleted or closed account,
+        which nobody can sign in to, would be charged at the next renewal; one reopened since would
+        never have its plan ended if it were closed or deleted again. With the record
         cleared, the request this event's processing makes once it commits — and the departure
         sweep after it, until Stripe answers — ends the plan again. Stripe is not called here:
         this runs inside the event's transaction, holding the subscription row's lock.
@@ -1188,9 +1188,6 @@ class EventProcessor:
         if subscription_id is None or status not in PAYING_STATUSES:
             return
         if _ends_at_period_end(_object(payload)):
-            return
-        user = await session.get(User, user_id)
-        if user is None or user.deleted_at is None:
             return
         current = await resolve(session, user_id, for_update=True)
         if current.departure_end_requested_for == subscription_id:

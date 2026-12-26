@@ -19,7 +19,11 @@ from typing import Literal
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict
 
-from eulen.accounts.dependencies import PrincipalDep, enforce_workload_limit
+from eulen.accounts.dependencies import (
+    PrincipalBeforeConsentDep,
+    PrincipalDep,
+    enforce_workload_limit,
+)
 from eulen.services import diagrams
 from eulen.services.diagrams import DiagramFormat, DiagramInvalidReason
 from eulen.workspace.runtime import runtime_of
@@ -117,7 +121,7 @@ async def read_diagram_capabilities(
 
 @router.post("/diagrams/preview", summary="Judge a diagram, and draw it")
 async def preview_diagram(
-    request: Request, principal: PrincipalDep, body: DiagramPreviewRequest
+    request: Request, principal: PrincipalBeforeConsentDep, body: DiagramPreviewRequest
 ) -> DiagramPreview:
     """The validator every write and export uses, applied to one specification, then the drawing
     itself — the one way a client gets a diagram's pictures (§16.4.1).
@@ -133,6 +137,9 @@ async def preview_diagram(
     before — for anyone, since the same specification draws the same pictures — is answered from
     its memory and counts for nothing, and so is one that cannot be drawn just now. Over the
     limit is a bare `429`.
+
+    Nothing is kept or charged, and it is how an account's saved diagrams are shown, so it needs no
+    consent, like every other way to read one's work (§5.7).
     """
     runtime = runtime_of(request)
 

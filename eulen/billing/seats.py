@@ -348,20 +348,20 @@ class SeatLifecycle:
     async def _plan(self, user_id: uuid.UUID, tier: Tier) -> FallbackPlan | None:
         """The fallback charge this account would get, or `None` where it gets the pause.
 
-        `None` for each honest reason: the switch is off, the account was deleted (it is charged
-        nothing more, whatever consent it left behind), there is no live consent, it names
-        another tier or price, this deployment sells no monthly price for the tier, Stripe
-        bills that price as something other than the configured plan (`sellable_price`), or
-        there is no card on file. Raises `SeatTransientError` where Stripe could not be read —
-        "Stripe is down" is not "this student has no card". A price Stripe bills wrongly is
-        not transient: asking again returns the same price, so the student is told the plan
-        pauses rather than left without a notice while the sweep waits on a person.
+        `None` for each honest reason: the switch is off, the account was deleted or shut out by an
+        operator (it is charged nothing more, whatever consent it left behind), there is no live
+        consent, it names another tier or price, this deployment sells no monthly price for the
+        tier, Stripe bills that price as something other than the configured plan
+        (`sellable_price`), or there is no card on file. Raises `SeatTransientError` where Stripe
+        could not be read — "Stripe is down" is not "this student has no card". A price Stripe
+        bills wrongly is not transient: asking again returns the same price, so the student is
+        told the plan pauses rather than left without a notice while the sweep waits on a person.
         """
         if not self._fallback_enabled or not self._gateway.can_checkout:
             return None
         async with self._database.session() as session:
             user = await session.get(User, user_id)
-            if user is None or user.deleted_at is not None:
+            if user is None or user.deleted_at is not None or user.is_shut_out:
                 return None
             consent = await live_consent(session, user_id)
             customer_id = (await resolve(session, user_id)).stripe_customer_id
@@ -405,18 +405,21 @@ class SeatLifecycle:
                     # Which of the two notices is true cannot be said yet; the next sweep asks
                     # again rather than telling a student something that may be wrong.
                     continue
-                await self._notify(term, plan, now)
-                raised += 1
+                raised += await self._notify(term, plan, now)
             if len(terms) < SWEEP_BATCH:
                 break
             after = (terms[-1].paid_through, terms[-1].seat_id)
         return raised
 
-    async def _notify(self, term: SeatTerm, plan: FallbackPlan | None, now: datetime) -> None:
-        """Raise one seven-day notice and record that it was raised, in one transaction."""
+    async def _notify(self, term: SeatTerm, plan: FallbackPlan | None, now: datetime) -> bool:
+        """Raise one seven-day notice and record that it was raised, in one transaction. `False`
+        for an account an operator has shut out: it is sent nothing (§5.8), so nothing is recorded,
+        and if it is opened again before the seat ends the next sweep tells it."""
         row: Notification | None
         async with self._database.session() as session:
             user = await session.get(User, term.user_id)
+            if user is not None and user.is_shut_out:
+                return False
             payload: dict[str, object] = {
                 "seat_ends_on": _local_date(term.paid_through, user).isoformat(),
                 "institution": term.institution_name,
@@ -438,6 +441,7 @@ class SeatLifecycle:
                 session.expunge(row)
         if row is not None:
             await self._notifier.deliver(row, at=now)
+        return True
 
     # --------------------------------------------------------------------------- ends ---
 
@@ -474,7 +478,12 @@ class SeatLifecycle:
         Stripe that cannot be read or does not answer leaves the student on the seat and is
         asked again next sweep; at it, the seat pauses. Measured from the seat's end rather
         than from the first attempt, so the whole of a student's wait is bounded.
+
+        **No charge without its notice.** A holder never told that this term ends, because an
+        operator had shut the account out or Stripe could not be read all week, gets the pause.
         """
+        if not term.noticed:
+            return await self._pause(term, now)
         deadline = term.paid_through + RETRY_WINDOW
         try:
             plan = await self._plan(term.user_id, term.tier)

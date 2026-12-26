@@ -166,6 +166,41 @@ async def test_a_connected_zotero_account_imports_and_deduplicates(
     assert again == "imported=0 skipped=2"
 
 
+async def _shut_out(runtime: WorkspaceRuntime, owner: uuid.UUID) -> None:
+    async with runtime.database.session() as session:
+        user = await session.get(User, owner)
+        assert user is not None
+        user.suspended_at = datetime.now(UTC)
+
+
+@pytest.mark.parametrize("vendor", ["zotero", "mendeley"])
+async def test_a_queued_sync_of_an_account_shut_out_fetches_nothing(
+    api_app: FastAPI, workspace: WorkspaceRuntime, owner: uuid.UUID, vendor: str
+) -> None:
+    """§5.8. The connection stays as it was, with no failure on it, for when the account opens."""
+    asked: list[httpx2.Request] = []
+
+    def vendors(request: httpx2.Request) -> httpx2.Response:
+        asked.append(request)
+        return _vendors(request)
+
+    jobs = _jobs(
+        api_app,
+        workspace,
+        zotero_client_id="z-id",
+        zotero_client_secret="z-s",
+        http=httpx2.AsyncClient(transport=httpx2.MockTransport(vendors)),
+    )
+    await _connect(workspace, owner, vendor)
+    await _shut_out(workspace, owner)
+    sync = getattr(workspace_jobs, f"import_{vendor}")
+
+    assert await sync(ctx(jobs), str(owner)) == "shut_out"
+
+    assert asked == []
+    assert (await _connection_for(workspace, owner)).last_sync_at is None
+
+
 async def _connection_for(
     workspace: WorkspaceRuntime, owner: uuid.UUID
 ) -> ReferenceManagerConnection:
@@ -271,6 +306,20 @@ class TestAnEndNoteFile:
         )
 
         assert result.startswith("imported=")
+        assert not await stored.storage.exists(key)
+
+    async def test_of_an_account_shut_out_is_not_read_and_its_temporary_object_removed(
+        self, api_app: FastAPI, stored: WorkspaceRuntime, owner: uuid.UUID
+    ) -> None:
+        data = RIS_SAMPLE.encode() + f"\nN1  - {uuid.uuid4()}\n".encode()
+        key = await stored.storage.put(StoragePrefix.TEMPORARY, data, content_type="text/plain")
+        await _shut_out(stored, owner)
+
+        result = await workspace_jobs.import_reference_file(
+            ctx(jobs_for(api_app, stored)), str(owner), "library.ris", key
+        )
+
+        assert result == "import_failed"
         assert not await stored.storage.exists(key)
 
     async def test_an_unrecognised_file_imports_nothing(

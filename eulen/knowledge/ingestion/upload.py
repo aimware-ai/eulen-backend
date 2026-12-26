@@ -57,6 +57,7 @@ from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.ledger import Reservation, reservation_for
+from eulen.accounts.standing import admitted
 from eulen.accounts.storage import still_named
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
@@ -450,7 +451,7 @@ class UploadIngestor:
             pages=pages,
             fallback_language=fallback_language,
         ):
-            await self._discard(subject, key, tuple(page_key for _, page_key, _, _ in pages))
+            await self._discard(subject, key)
             return UploadOutcome(ready=False)
         stages["write"] = time.monotonic() - stage
         await self._extract_references(subject, extraction)
@@ -643,16 +644,15 @@ class UploadIngestor:
                     )
         return True
 
-    async def _discard(self, subject: UploadSubject, key: str, pages: Sequence[str]) -> None:
+    async def _discard(self, subject: UploadSubject, key: str) -> None:
         """Leave nothing of an upload that was erased while it was being read: neither the pages
-        kept as they were recognised, nor the objects this run stored that no other row names."""
+        kept as they were recognised, nor the file, unless another row names it. Its page renders
+        were written just now, so they are the sweep's (`lifecycle.wanted_until`)."""
         async with self.database.session() as session:
             await lifecycle.purge(session, subject.id)
-            unnamed = await lifecycle.unnamed_page_objects(session, pages)
-            if not await still_named(session, key):
-                unnamed = (*unnamed, key)
-        for orphan in unnamed:
-            await self.storage.delete(orphan)
+            shared = await still_named(session, key)
+        if not shared:
+            await self.storage.delete(key)
 
     async def _embed(
         self,
@@ -773,6 +773,14 @@ class UploadJob:
             return "failed" if wrote else "ready"
 
         subscription, reservation = held
+        async with self.database.session() as session:
+            may_use = await admitted(session, subscription.user_id)
+        if not may_use:
+            # Not started, so not read: nothing works for an account an operator has shut out
+            # (§5.8) or its owner has deleted. One already `ready` is charged for as it would be.
+            outcome = await self.ingestor.abandon(subject_id, IngestErrorReason.INTERRUPTED)
+            await self._close(subscription, reservation, succeeded=outcome.ready)
+            return "ready" if outcome.ready else "failed"
         try:
             outcome = await self.ingestor.run(
                 subject_id,

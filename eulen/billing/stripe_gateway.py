@@ -680,19 +680,37 @@ class StripeGateway:
             return None
         return session.url
 
-    async def portal_session(self, customer_id: str) -> str | None:
+    async def portal_session(
+        self, customer_id: str, *, cancelling: str | None = None
+    ) -> str | None:
         """Open a billing-portal session and return its URL (§19.2).
 
         The portal is where a student changes or cancels a plan and manages their card,
         including the standing personal card an institutional student may add (§19.6).
         Every change they make there arrives back as a webhook, which is what keeps
         Stripe the single source of truth rather than one of two.
+
+        `cancelling` names a subscription and opens that subscription's cancellation alone: Stripe
+        hides the rest of the portal, and sends the person back here once it is done.
         """
         if not self.can_open_portal:
             return None
+        parameters: dict[str, Any] = {
+            "customer": customer_id,
+            "return_url": self._portal_return_url,
+        }
+        if cancelling is not None:
+            parameters["flow_data"] = {
+                "type": "subscription_cancel",
+                "subscription_cancel": {"subscription": cancelling},
+                "after_completion": {
+                    "type": "redirect",
+                    "redirect": {"return_url": self._portal_return_url},
+                },
+            }
         try:
             session = await self._require().v1.billing_portal.sessions.create_async(
-                cast(Any, {"customer": customer_id, "return_url": self._portal_return_url})
+                cast(Any, parameters)
             )
         except stripe.StripeError as error:
             logger.warning(

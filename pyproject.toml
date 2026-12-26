@@ -1510,6 +1510,8 @@ ignore_imports = [
     # Operator entry points (`python -m ...`) configure the process's own logging, as the
     # ingestion and re-embedding commands above do, so every field they report is printed.
     "eulen.accounts.catalogue -> eulen.observability",
+    "eulen.analytics.account_erasure -> eulen.observability",
+    "eulen.retention.notices -> eulen.observability",
     "eulen.workspace.erase -> eulen.observability",
     "eulen.workspace.reference_manager.rotate -> eulen.observability",
     "eulen.data -> eulen.observability.health",
@@ -1542,6 +1544,7 @@ ignore_imports = [
     "eulen.analytics.** -> eulen.security.ratelimit",
     "eulen.knowledge.** -> eulen.security.ratelimit",
     "eulen.workspace.** -> eulen.security.secretbox",
+    "eulen.accounts.standing_admin -> eulen.security.signed_requests",
     "eulen.agent.** -> eulen.security.signed_requests",
     "eulen.analytics.** -> eulen.security.signed_requests",
     "eulen.billing.** -> eulen.security.signed_requests",
@@ -1567,6 +1570,8 @@ ignore_imports = [
     # §32.115's mail port: the account emails' message and delivery vocabulary, declared by the
     # kernel and implemented by the tier's mailer, which the composition root hands back (D3(a)).
     "eulen.services.** -> eulen.accounts.account_email",
+    # The notice of a change is an account email that an operator sends (`retention.notices`).
+    "eulen.retention.notices -> eulen.accounts.account_email",
     "eulen.billing.** -> eulen.accounts.buckets",
     "eulen.knowledge.** -> eulen.accounts.buckets",
     "eulen.memory.** -> eulen.accounts.buckets",
@@ -1580,6 +1585,14 @@ ignore_imports = [
     "eulen.agent.** -> eulen.accounts.catalogue",
     "eulen.chat.** -> eulen.accounts.catalogue",
     "eulen.retention.** -> eulen.accounts.catalogue",
+    "eulen.agent.tasks -> eulen.accounts.consent",
+    "eulen.chat.conductor -> eulen.accounts.consent",
+    "eulen.retention.jobs -> eulen.accounts.consent",
+    # What outlives a request asks again whether its account may be used (§5.8).
+    "eulen.agent.router -> eulen.accounts.standing",
+    "eulen.chat.router -> eulen.accounts.standing",
+    "eulen.knowledge.ingestion.upload -> eulen.accounts.standing",
+    "eulen.workspace.jobs -> eulen.accounts.standing",
     # What the model is told of the person and of their course (§8.3.1, `inference.audience`).
     "eulen.inference.audience -> eulen.accounts.catalogue",
     "eulen.inference.audience -> eulen.accounts.countries",
@@ -1619,6 +1632,7 @@ ignore_imports = [
     # sends and the inline app icon, declared by the kernel for its account emails and used by
     # the tier's notification emails and mailer, so the two families render as one design.
     "eulen.services.** -> eulen.accounts.email_layout",
+    "eulen.retention.notices -> eulen.accounts.email_layout",
     "eulen.agent.** -> eulen.accounts.entitlements",
     "eulen.analytics.** -> eulen.accounts.entitlements",
     "eulen.chat.** -> eulen.accounts.entitlements",
@@ -1697,6 +1711,8 @@ ignore_imports = [
     # §16.6: the kernel stores and reads pictures; `agent` decides who may see whose and fetches a
     # provider's picture through the SSRF guard, and the account export lists their objects.
     "eulen.agent.** -> eulen.accounts.pictures",
+    "eulen.analytics.account_erasure -> eulen.accounts.payment_events",
+    "eulen.billing.router -> eulen.accounts.payment_events",
     "eulen.analytics.** -> eulen.accounts.pictures",
     "eulen.agent.** -> eulen.accounts.pricing.bounds",
     "eulen.chat.** -> eulen.accounts.pricing.bounds",
@@ -1754,6 +1770,8 @@ ignore_imports = [
     "eulen.agent.** -> eulen.inference.admission",
     # §8.3.1: every surface that writes for a person is told who they are by the one module.
     "eulen.agent.** -> eulen.inference.audience",
+    # §4.6: the id the answering provider knows an erased account by.
+    "eulen.analytics.account_erasure -> eulen.inference.client",
     "eulen.chat.** -> eulen.inference.audience",
     "eulen.workspace.** -> eulen.inference.audience",
     "eulen.chat.** -> eulen.inference.campus",
@@ -1823,6 +1841,8 @@ allowed_importers = [
     "eulen.worker",
 ]
 ignore_imports = [
+    # An operator's command builds its own mailer, having no composition root to hand it one.
+    "eulen.retention.notices -> eulen.services.mail",
     # B4: the one `Retry-After` parser, needed by `knowledge` (fetch and OCR), `workspace`
     # (the reference managers) and `retention` (notification email), and owned by none of them.
     "eulen.** -> eulen.services.backoff",
@@ -1906,6 +1926,7 @@ ignore_imports = [
     "eulen.chat.** -> eulen.knowledge.ingestion.upload",
     "eulen.workspace.** -> eulen.knowledge.ingestion.upload",
     "eulen.workspace.** -> eulen.knowledge.lifecycle",
+    "eulen.analytics.account_erasure -> eulen.knowledge.lifecycle",
     "eulen.analytics.** -> eulen.knowledge.models",
     "eulen.chat.** -> eulen.knowledge.lexical",
     "eulen.chat.** -> eulen.knowledge.models",
@@ -1988,7 +2009,9 @@ ignore_imports = [
     "eulen.workspace.** -> eulen.chat.attachment_context",
     "eulen.agent.** -> eulen.chat.conductor",
     "eulen.agent.** -> eulen.chat.models",
+    "eulen.analytics.account_erasure -> eulen.chat.compaction",
     "eulen.analytics.** -> eulen.chat.models",
+    "eulen.analytics.account_erasure -> eulen.chat.streaming",
     "eulen.retention.** -> eulen.chat.models",
     "eulen.workspace.** -> eulen.chat.models",
     "eulen.agent.** -> eulen.chat.schemas",

@@ -38,6 +38,8 @@ from eulen.accounts.models import Language
 from eulen.accounts.reference import normalise
 
 SUPPORT: Final = "support@eulen.ai"
+PRIVACY: Final = "privacy@eulen.ai"
+"""Where the Privacy Policy has a person ask for their data: a copy, a correction or an erasure."""
 MAX_LINES: Final = 3
 MAX_CHARACTERS: Final = 400
 """A longer message is work, whatever words it holds: no one asks where a button is in a page."""
@@ -251,11 +253,14 @@ _GUIDE: Final[tuple[_Line, ...]] = (
     ),
     _Line(
         _words(
-            r"(?:download|export|get) (?:a copy of )?(?:all )?my (?:eulen |account )?data",
-            r"(?:احمل|تحميل|تنزيل|تصدير|اصدر) (?:كل )?بيانات(?:ي| حسابي)",
+            r"(?:download|export|get|delete|erase|remove|correct) (?:a copy of )?(?:all )?(?:of )?"
+            r"my (?:eulen |account |personal )?data",
+            r"(?:احمل|تحميل|تنزيل|تصدير|اصدر|احذف|حذف|امسح|مسح|محو|تصحيح) (?:كل |جميع )?"
+            r"بيانات(?:ي| حسابي)",
         ),
         "There is no button that downloads a whole account. A single answer, document or card set "
-        f"can be exported from where it is; for anything more they write to {SUPPORT}.",
+        "can be exported from where it is. For a copy of everything, or to have their data "
+        f"corrected or erased, they write to {PRIVACY}.",
     ),
     _Line(
         _words(

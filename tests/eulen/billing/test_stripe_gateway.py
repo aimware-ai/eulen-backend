@@ -949,6 +949,23 @@ async def test_the_portal_names_the_customer_and_the_return_url(
     }
 
 
+async def test_a_cancellation_opens_nothing_else_and_comes_back(redis: RedisConnection) -> None:
+    built, _, _, portal = configured(redis)
+
+    await built.portal_session("cus_known", cancelling="sub_theirs")
+
+    back = "https://app.eulen.ai/settings/billing"
+    assert portal.calls[0][0] == {
+        "customer": "cus_known",
+        "return_url": back,
+        "flow_data": {
+            "type": "subscription_cancel",
+            "subscription_cancel": {"subscription": "sub_theirs"},
+            "after_completion": {"type": "redirect", "redirect": {"return_url": back}},
+        },
+    }
+
+
 async def test_a_failed_portal_session_is_an_honest_none(redis: RedisConnection) -> None:
     built, _, _, _ = configured(redis, portal=StubSessions(error=unreachable()))
 

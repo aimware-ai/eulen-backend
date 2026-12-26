@@ -46,7 +46,9 @@ from eulen.accounts.metering import (
     WebSearchQuota,
 )
 from eulen.accounts.models import (
+    AccountAction,
     CatalogueImport,
+    Consent,
     Course,
     Exam,
     Major,
@@ -74,7 +76,7 @@ from eulen.agent.models import (
     StudyGroupReport,
     TaskRun,
 )
-from eulen.analytics.models import AccountExport
+from eulen.analytics.models import AccountErasure, AccountExport
 from eulen.billing.models import (
     OveragePurchase,
     SeatFallbackCharge,
@@ -109,7 +111,12 @@ from eulen.knowledge.models import (
     RetrievalEvent,
 )
 from eulen.memory.models import UserMemory
-from eulen.retention.models import Announcement, AnnouncementDismissal
+from eulen.retention.models import (
+    AccountNotice,
+    AccountNoticeDelivery,
+    Announcement,
+    AnnouncementDismissal,
+)
 from eulen.security.abuse import DeviceSignal
 from eulen.security.email_domains import DisposableDomain
 from eulen.services.models import (
@@ -139,6 +146,10 @@ from eulen.workspace.models import (
 )
 
 MAPPED_MODELS = (
+    AccountAction,
+    AccountNotice,
+    AccountNoticeDelivery,
+    AccountErasure,
     AccountExport,
     Announcement,
     AnnouncementDismissal,
@@ -152,6 +163,7 @@ MAPPED_MODELS = (
     CardSet,
     CardSetAttempt,
     CatalogueImport,
+    Consent,
     CorpusChunk,
     CorpusChunkEmbedding,
     CorpusDocument,
