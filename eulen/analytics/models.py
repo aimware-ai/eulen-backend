@@ -26,7 +26,8 @@ import uuid
 from datetime import datetime
 from enum import StrEnum
 
-from sqlalchemy import Boolean, Index, text
+from sqlalchemy import Boolean, Index, Text, text
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from eulen.data.base import Base, native_enum
@@ -107,4 +108,34 @@ class AccountExport(Base):
     completed_at: Mapped[datetime | None] = mapped_column(default=None)
 
 
-__all__ = ["AccountExport", "AccountExportStatus"]
+class AccountErasure(Base):
+    """One run of an account's erasure (§4.6): who ran it, why, and what went.
+
+    About an account rather than its data, like `AccountExport`, so its column is
+    `subject_user_id`. Written in the transaction that erases the rows, and kept: it is how Eulen
+    shows a request was answered. It holds counts and no content.
+    """
+
+    __tablename__ = "account_erasures"
+    __table_args__ = (Index("ix_account_erasures_subject_user_id", "subject_user_id"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    subject_user_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
+    operator: Mapped[str] = mapped_column(Text(), nullable=False)
+    reason: Mapped[str] = mapped_column(Text(), nullable=False)
+
+    rows: Mapped[dict[str, int]] = mapped_column(JSONB, nullable=False)
+    """How many rows went from each table."""
+
+    pending_objects: Mapped[list[str]] = mapped_column(ARRAY(Text()), nullable=False)
+    """Stored objects still to delete. Their rows are gone, so this is the only way back to them:
+    the next run takes them over."""
+
+    pending_keys: Mapped[list[str]] = mapped_column(ARRAY(Text()), nullable=False)
+    """Redis keys still to delete, for the same reason."""
+
+    completed_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When everything was gone. Null means the erasure must be run again."""
+
+
+__all__ = ["AccountErasure", "AccountExport", "AccountExportStatus"]

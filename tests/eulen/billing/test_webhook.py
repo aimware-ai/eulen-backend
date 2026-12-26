@@ -39,6 +39,7 @@ from eulen.accounts.subscriptions import (
     resolve,
     transition,
 )
+from eulen.analytics.models import AccountErasure
 from eulen.billing.factories import build_stripe_gateway
 from eulen.billing.jobs import (
     CONTEXT_BILLING,
@@ -46,7 +47,7 @@ from eulen.billing.jobs import (
     process_stripe_event,
     sweep_stripe_events,
 )
-from eulen.billing.models import StripeEvent
+from eulen.billing.models import OveragePurchase, StripeEvent
 from eulen.billing.runtime import STATE_ATTRIBUTE as BILLING_STATE
 from eulen.billing.runtime import BillingRuntime
 from eulen.billing.service import EventProcessor, OverageRate
@@ -339,6 +340,67 @@ async def test_processing_an_unknown_type_marks_it_done_without_acting(
         assert stored.last_error is None
         subscription = await resolve(session, student)
     assert subscription.tier is Tier.IDLE
+
+
+async def test_an_event_about_an_erased_account_is_stored_without_the_person(
+    billing_app: FastAPI, api: httpx2.AsyncClient, database: Database, student: uuid.UUID
+) -> None:
+    """A refund or a dispute can come months after the erasure, and names the payment by its
+    customer, by the purchase, or by the account's own id."""
+    customer, payment = f"cus_{uuid.uuid4().hex}", f"pi_{uuid.uuid4().hex}"
+    async with database.session() as session:
+        session.add(
+            Subscription(
+                user_id=student,
+                tier=Tier.PLUS,
+                status=SubscriptionStatus.ACTIVE,
+                stripe_customer_id=customer,
+            )
+        )
+        session.add(
+            OveragePurchase(
+                user_id=student,
+                stripe_checkout_session_id=f"cs_{uuid.uuid4().hex}",
+                stripe_payment_intent_id=payment,
+                credits_granted=Decimal(1),
+                granted_at=datetime.now(UTC),
+            )
+        )
+
+    async def stored(about: dict[str, Any]) -> dict[str, Any]:
+        details = {"email": "person@example.com", "name": "Lina"}
+        payload = envelope(
+            "charge.refunded",
+            {"object": "charge", "amount": 900, "billing_details": details, **about},
+        )
+        assert (await post(api, payload, stripe_signature(payload))).status_code == 200
+        async with database.session() as session:
+            event = await session.get(StripeEvent, json.loads(payload)["id"])
+            assert event is not None
+            return dict(event.payload["data"]["object"])
+
+    names = (
+        {"customer": customer},
+        {"payment_intent": payment},
+        {"metadata": {"eulen_user_id": str(student)}},
+    )
+    for about in names:
+        assert "billing_details" in await stored(about)
+
+    async with database.session() as session:
+        session.add(
+            AccountErasure(
+                subject_user_id=student,
+                operator="ops@aimware.test",
+                reason="Request E-7",
+                rows={},
+                pending_objects=[],
+                pending_keys=[],
+            )
+        )
+    for about in names:
+        assert await stored(about) == {"object": "charge", "amount": 900, **about}
+    assert "billing_details" in await stored({"customer": "cus_someone_else"})
 
 
 # ------------------------------------------------------------------- processing ---

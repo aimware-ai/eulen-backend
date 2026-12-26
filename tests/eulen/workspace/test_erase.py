@@ -13,7 +13,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import cast
 
 import pytest
@@ -26,7 +26,7 @@ from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage, StoragePrefix, content_addressed_key
 from eulen.knowledge import corpus
 from eulen.knowledge.ingestion.upload import staged_key
-from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind
+from eulen.knowledge.models import CorpusChunk, CorpusDocument, CorpusPageImage, DocumentKind
 from eulen.workspace import erase, library
 from eulen.workspace.models import LibraryIngestStatus, LibraryItem, LibraryItemKind
 
@@ -42,9 +42,13 @@ class RecordingStorage:
     def __init__(self, *, refusing: tuple[str, ...] = ()) -> None:
         self._refusing = set(refusing)
         self.deleted: list[str] = []
+        self.pages_written = datetime.now(UTC) - timedelta(days=30)
 
     def is_configured(self) -> bool:
         return True
+
+    async def written_at(self, _key: str) -> datetime:
+        return self.pages_written
 
     async def delete(self, key: str) -> None:
         if key in self._refusing:
@@ -141,6 +145,29 @@ async def test_an_item_is_erased_with_its_data_and_the_object_it_alone_named(
     assert audit.__dict__["operator"] == OPERATOR
     assert audit.__dict__["erasure_reason"] == REASON
     assert audit.__dict__["library_item_id"] == str(item_id)
+
+
+@pytest.mark.parametrize(("days", "goes"), [(13, False), (15, True)])
+async def test_a_page_image_written_lately_is_left_to_the_sweep(
+    database: Database, days: int, goes: bool
+) -> None:
+    """Someone else reading the same file has stored the same page, and named it nowhere yet."""
+    item_id = await _upload(database, await _student(database), _digest(f"scan-{days}"))
+    page = content_addressed_key(StoragePrefix.PAGE_IMAGE, _digest(f"page-{days}"))
+    async with database.session() as session:
+        session.add(
+            CorpusPageImage(document_id=item_id, page=1, storage_key=page, width=1, height=1)
+        )
+    storage = RecordingStorage()
+    storage.pages_written = datetime.now(UTC) - timedelta(days=days)
+
+    result = await erase.erase(
+        database, _bucket(storage), operator=OPERATOR, reason=REASON, item_ids=(item_id,)
+    )
+
+    assert result.complete
+    assert (page in storage.deleted) is goes
+    assert result.objects_waiting == (() if goes else (page,))
 
 
 async def test_a_removed_item_is_still_erasable(database: Database) -> None:

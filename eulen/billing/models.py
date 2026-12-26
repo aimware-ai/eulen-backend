@@ -79,7 +79,8 @@ class StripeEvent(Base):
     """Stripe's `type`, verbatim. Text and unvalidated — see the module docstring."""
 
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False)
-    """The verified envelope, whole.
+    """The verified envelope, whole; for an erased account, without the person
+    (`accounts.payment_events`).
 
     Stored as received so that reprocessing after a bug fix reprocesses what actually
     happened, rather than what a parser at the time understood of it.

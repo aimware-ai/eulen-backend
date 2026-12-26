@@ -25,7 +25,8 @@ moved — a fixed, voice-reviewed string, never a model call (§32.25).
 **Deletion is soft** (§4.6), mirroring message deletion: hidden immediately from the
 student's own view and from Eulen's future responses, with the underlying data staying on
 the indefinite-retention posture the rest of the product already sets. There is no purge
-job anywhere in this backend, and this is not the place one arrives.
+job anywhere in this backend, and this is not the place one arrives: erasing what a deleted account
+left is an operator's act, on the person's request (`eulen.analytics.account_erasure`).
 """
 
 from __future__ import annotations
