@@ -256,11 +256,17 @@ async def wait_http(
 async def wait_postgres(container: str, user: str) -> None:
     """Poll `pg_isready` in `container` once a second until it accepts, for up to a minute.
 
+    Over TCP, because the image initialises a new database through a temporary server that listens
+    on the socket alone and is then stopped: a caller that asked there could connect in between.
+
     Does not raise when the minute runs out: what the caller starts next fails against the database
     with that service's own error, which says more than a timeout here would.
     """
     for _ in range(60):
-        if "accepting" in await adocker("exec", container, "pg_isready", "-U", user, check=False):
+        answer = await adocker(
+            "exec", container, "pg_isready", "-h", "127.0.0.1", "-U", user, check=False
+        )
+        if "accepting" in answer:
             return
         await asyncio.sleep(1.0)
 

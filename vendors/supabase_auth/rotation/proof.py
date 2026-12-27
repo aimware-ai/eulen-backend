@@ -65,11 +65,11 @@ from tools.identity_bakeoff.candidates.supabase import (
 )
 from tools.identity_bakeoff.dockerx import (
     Container,
-    adocker,
     create_network,
     pull,
     remove_network,
     wait_http,
+    wait_postgres,
 )
 from tools.identity_bakeoff.flows import Browser, Mailpit, MockControl
 from tools.identity_bakeoff.mock_providers import ALL_HOSTS
@@ -144,12 +144,7 @@ class ProofAuth(SupabaseAuth):
             memory="2g",
         )
         self.containers.append(self._db)
-        for _ in range(180):
-            if "accepting" in await adocker(
-                "exec", self._db.name, "pg_isready", "-U", "postgres", check=False
-            ):
-                break
-            await asyncio.sleep(1.0)
+        await wait_postgres(self._db.name, "postgres")
         await self._psql(_ROLES_SQL)
         await self._psql(_HOOK_SQL)
         started = time.monotonic()
