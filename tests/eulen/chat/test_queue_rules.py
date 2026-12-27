@@ -251,6 +251,9 @@ def queue(monkeypatch: pytest.MonkeyPatch) -> Queue:
     async def no_files(*_: object) -> list[uuid.UUID]:
         return []
 
+    async def exchange(*_: object) -> tuple[uuid.UUID, uuid.UUID]:
+        return AUTHOR, OTHER
+
     async def published(_database: object, _activity: object, thread_id: uuid.UUID) -> None:
         thread.published.append(thread_id)
 
@@ -263,6 +266,7 @@ def queue(monkeypatch: pytest.MonkeyPatch) -> Queue:
     monkeypatch.setattr(conductor, "_pending", pending)
     monkeypatch.setattr(conductor, "_pending_request", pending_request)
     monkeypatch.setattr(conductor, "_attachments_of", no_files)
+    monkeypatch.setattr(conductor, "_exchange_of", exchange)
     monkeypatch.setattr(conductor, "resolve_subscription", subscription)
     monkeypatch.setattr(
         conductor, "entitlements_for", lambda _plan: SimpleNamespace(study_group_membership=True)
@@ -407,19 +411,22 @@ async def test_the_sweep_announces_a_waiting_message_only_when_something_changed
 # ----------------------------------------------------------------- who is told what ---
 
 
-def test_only_its_author_is_told_what_a_refused_message_had_left_to_spend(queue: Queue) -> None:
+async def test_only_its_author_is_told_what_a_refused_message_had_left_to_spend(
+    queue: Queue,
+) -> None:
     refused = queue.waiting(
         status=TurnRequestStatus.REFUSED,
         refusal={"code": "window_exhausted", "details": {"remaining_5h": "0.4"}},
     )
 
-    def told(reader: uuid.UUID | None) -> tuple[str, dict[str, Any] | None]:
-        refusal = conductor.describe(refused, None, reader=reader).refusal
+    async def told(reader: uuid.UUID | None) -> tuple[str, dict[str, Any] | None]:
+        described = await conductor.describe(cast(Any, queue), refused, None, reader=reader)
+        refusal = described.refusal
         assert refusal is not None
         return refusal.code, refusal.details
 
-    assert told(AUTHOR) == ("window_exhausted", {"remaining_5h": "0.4"})
-    assert told(OTHER) == told(None) == ("window_exhausted", None)
+    assert await told(AUTHOR) == ("window_exhausted", {"remaining_5h": "0.4"})
+    assert await told(OTHER) == await told(None) == ("window_exhausted", None)
 
 
 async def test_an_author_takes_back_a_waiting_message_whatever_became_of_their_access(

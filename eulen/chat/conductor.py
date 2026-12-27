@@ -323,15 +323,41 @@ async def _pending(session: AsyncSession, thread_id: uuid.UUID) -> list[TurnRequ
     return list(found.scalars().all())
 
 
-def describe(
-    request: TurnRequest, position: int | None, *, reader: uuid.UUID | None = None
+async def _exchange_of(
+    session: AsyncSession, generation_id: uuid.UUID
+) -> tuple[uuid.UUID | None, uuid.UUID | None]:
+    """The student's message a started turn answers and the answer's own, by id."""
+    found = (
+        await session.execute(
+            select(Message.parent_message_id, Message.id)
+            .join(Generation, Generation.message_id == Message.id)
+            .where(Generation.id == generation_id)
+        )
+    ).first()
+    return (found[0], found[1]) if found is not None else (None, None)
+
+
+async def describe(
+    session: AsyncSession,
+    request: TurnRequest,
+    position: int | None,
+    *,
+    reader: uuid.UUID | None = None,
 ) -> TurnRequestResponse:
     """One submission, as every participant who can read its thread sees it.
 
     Why it was refused is told to all of them as its code. The details, which can say how much
     its author has left to spend, are shown only where `reader` is that author.
+
+    The messages of its turn are read only once it has started, so describing a queue asks
+    nothing more of the database.
     """
     refusal = request.refusal
+    question, answer = (
+        await _exchange_of(session, request.generation_id)
+        if request.generation_id is not None
+        else (None, None)
+    )
     return TurnRequestResponse(
         id=request.id,
         thread_id=request.thread_id,
@@ -342,6 +368,8 @@ def describe(
         content=request.content,
         position=position,
         generation_id=request.generation_id,
+        question_message_id=question,
+        answer_message_id=answer,
         skills=tuple(request.skills),
         refusal=Refusal(
             code=refusal["code"],
@@ -359,8 +387,13 @@ async def turns_of(session: AsyncSession, thread_id: uuid.UUID) -> TurnsSnapshot
     running = await _running(session, thread_id)
     pending = await _pending(session, thread_id)
     return TurnsSnapshot(
-        running=describe(running, None) if running is not None else None,
-        queue=tuple(describe(request, index) for index, request in enumerate(pending, start=1)),
+        running=await describe(session, running, None) if running is not None else None,
+        queue=tuple(
+            [
+                await describe(session, request, index)
+                for index, request in enumerate(pending, start=1)
+            ]
+        ),
     )
 
 
@@ -1703,9 +1736,30 @@ async def follow_generation(
     yield _terminal(generation).sse()
 
 
+async def _described_to_author(session: AsyncSession, request: TurnRequest) -> TurnRequestResponse:
+    """A submission as its author's own stream tells it.
+
+    An author follows their own turn even after leaving the group, or losing the plan, that let
+    them read its thread. The thread's messages are then no longer theirs to be named.
+    """
+    author = request.author_user_id
+    described = await describe(session, request, await position_of(session, request), reader=author)
+    if described.answer_message_id is None:
+        return described
+    plan = entitlements_for(await resolve_subscription(session, author))
+    try:
+        await service.readable(
+            session, request.thread_id, author, entitled=plan.study_group_membership
+        )
+    except errors.ApiError:
+        return described.model_copy(update={"question_message_id": None, "answer_message_id": None})
+    return described
+
+
 async def follow_submission(runtime: ChatRuntime, request_id: uuid.UUID) -> AsyncGenerator[str]:
     """A submission's own stream, for its author (§7.9): `accepted`, then — while it waits
-    — its place in the queue, then its turn's events to their end.
+    — its place in the queue and, when its turn starts, `accepted` again, now naming the turn's
+    generation and messages; then its turn's events to their end.
 
     Waits on the thread's activity rather than polling: the latest activity id is read
     before the submission's state, so a change landing in between is never missed.
@@ -1714,8 +1768,7 @@ async def follow_submission(runtime: ChatRuntime, request_id: uuid.UUID) -> Asyn
         request = await session.get(TurnRequest, request_id)
         if request is None:
             return
-        position = await position_of(session, request)
-        described = describe(request, position, reader=request.author_user_id)
+        described = await _described_to_author(session, request)
         thread_id = request.thread_id
     latest = await runtime.activity.latest(str(thread_id))
     yield streaming.accepted(described.model_dump(mode="json")).sse()
@@ -1749,6 +1802,10 @@ async def follow_submission(runtime: ChatRuntime, request_id: uuid.UUID) -> Asyn
         ).sse()
         return
     assert current.generation_id is not None
+    if described.generation_id is None:
+        async with runtime.database.session() as session:
+            described = await _described_to_author(session, current)
+        yield streaming.accepted(described.model_dump(mode="json")).sse()
     async for frame in follow_generation(
         runtime, current.generation_id, after=None, reasoning=True, budget=True
     ):

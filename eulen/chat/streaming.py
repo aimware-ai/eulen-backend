@@ -268,7 +268,11 @@ class EventKind(StrEnum):
 
     Always the first event of a submission's stream, whether the turn starts at once or
     waits: a client learns the request's id — which is what withdrawing or editing a queued
-    message needs — before anything else happens."""
+    message needs — before anything else happens.
+
+    Sent once more, before any of the turn's own events, where the first found the submission
+    still waiting and its turn has now started: the request as it then stands, so a client learns
+    `generation_id`, `question_message_id` and `answer_message_id` without asking."""
 
     WAITING = "waiting"
     """The submission is queued behind the thread's running turn (§7.9), at `position`.
