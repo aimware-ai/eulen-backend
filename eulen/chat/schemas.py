@@ -668,6 +668,22 @@ class TurnRequestResponse(BaseModel):
     generation_id: uuid.UUID | None
     """The generation this submission started, once it has — what to follow."""
 
+    question_message_id: uuid.UUID | None = None
+    """The student's message this turn answers: the one it wrote when it started, whatever its
+    `kind`. A send's is at the end of its branch. An edit's stands beside the message it rewords.
+    A regeneration's stands beside the message it asks again and repeats its words, so it is a new
+    message and never the one named in the request.
+
+    Null, like `answer_message_id`, until the turn starts, so for good where it never does. Both
+    are set together with `generation_id` and never change after, however the turn ends. Either
+    message may be hidden from the thread: deleted since, or an answer that ended without a word.
+    Both are also null on the submission's own stream once its author can no longer read the
+    thread (§16.5.1)."""
+
+    answer_message_id: uuid.UUID | None = None
+    """The answer's message, directly beneath `question_message_id`. It exists, empty, from the
+    moment the turn starts; `done` and `stopped` name the same one."""
+
     skills: tuple[str, ...] = ()
     """The skills attached to this submission, by identifier (§15.6)."""
 

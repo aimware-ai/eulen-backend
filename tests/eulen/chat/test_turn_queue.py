@@ -49,13 +49,21 @@ from eulen.chat.models import (
     TurnRequestStatus,
 )
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
-from eulen.chat.streaming import EventKind
+from eulen.chat.streaming import EventKind, ThreadActivity
 from eulen.data.scheduling import DueWork
 from eulen.inference import context as assembly
 from eulen.registry import MANIFESTS
 from eulen.services import skills as skill_library
 from tests.conftest import StubIdentityProvider, bearer
-from tests.eulen.chat.conftest import ANSWER, InlineQueue, answering, install, paused, recorded
+from tests.eulen.chat.conftest import (
+    ANSWER,
+    InlineQueue,
+    answering,
+    failing,
+    install,
+    paused,
+    recorded,
+)
 
 Subscribe = Callable[..., Awaitable[Subscription]]
 
@@ -526,6 +534,168 @@ async def test_a_submission_is_read_by_those_who_can_read_its_thread(
     assert own.json()["status"] == TurnRequestStatus.RUNNING.value
     assert own.json()["content"] == ALPHA
     assert other.status_code == status.HTTP_404_NOT_FOUND
+
+
+# ------------------------------------------------------------- a turn's messages ---
+
+
+Exchange = tuple[str | None, str | None]
+
+
+def _exchange(described: dict[str, Any]) -> Exchange:
+    return described["question_message_id"], described["answer_message_id"]
+
+
+def _accepted(response: httpx2.Response) -> list[dict[str, Any]]:
+    assert response.status_code == status.HTTP_200_OK, response.text
+    return [
+        payload["request"]
+        for kind, payload in _events(response.text)
+        if kind == EventKind.ACCEPTED.value
+    ]
+
+
+async def _shown(api: httpx2.AsyncClient, thread_id: str) -> list[dict[str, Any]]:
+    detail = (await api.get(f"/v1/threads/{thread_id}", headers=bearer(TOKEN))).json()
+    messages: list[dict[str, Any]] = detail["messages"]
+    return messages
+
+
+async def _described(api: httpx2.AsyncClient, request_id: str) -> dict[str, Any]:
+    read = await api.get(f"/v1/turn-requests/{request_id}", headers=bearer(TOKEN))
+    assert read.status_code == status.HTTP_200_OK, read.text
+    described: dict[str, Any] = read.json()
+    return described
+
+
+async def test_a_turn_names_the_messages_it_wrote_whatever_its_kind(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str
+) -> None:
+    """A send, an edit and a regeneration each write a student message of their own, and
+    that one is the turn's question: a regeneration's repeats the words of the message it asks
+    again, beside it, and is not it."""
+    install(api_app, answering())
+    thread_id = await _thread(api)
+    sent = await _send(api, thread_id, ALPHA)
+    first = await _shown(api, thread_id)
+    asked = first[0]["id"]
+    edited = await api.patch(
+        f"/v1/messages/{asked}", json={"content": BRAVO}, headers=bearer(TOKEN)
+    )
+    second = await _shown(api, thread_id)
+    again = await api.post(f"/v1/messages/{asked}/regenerate", headers=bearer(TOKEN))
+    third = await _shown(api, thread_id)
+
+    questions = []
+    for response, shown, words in (
+        (sent, first, ALPHA),
+        (edited, second, BRAVO),
+        (again, third, ALPHA),
+    ):
+        # Started at once, so its one `accepted` already names them.
+        [accepted] = _accepted(response)
+        question, answer = shown
+        assert _exchange(accepted) == (question["id"], answer["id"])
+        assert (question["content"], answer["content"]) == (words, ANSWER)
+        assert answer["parent_message_id"] == question["id"]
+        assert _events(response.text)[-1] == (EventKind.DONE.value, {"message_id": answer["id"]})
+        assert _exchange(await _described(api, accepted["id"])) == _exchange(accepted)
+        questions.append(question["id"])
+    assert len(set(questions)) == 3
+
+
+async def test_a_waiting_turn_names_its_messages_once_it_starts(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str
+) -> None:
+    """The same words sent twice are two turns with their own messages. The second names none
+    while it waits, wherever it is described; once it starts, its own stream names them before
+    any of its answer, and everyone watching the thread is told too."""
+    gate = asyncio.Event()
+    runtime = install(api_app, paused(gate, ["Mitosis is "]))
+    thread_id = await _thread(api)
+    first = _send(api, thread_id, ALPHA)
+    await _answering(runtime, ALPHA)
+    second = _send(api, thread_id, ALPHA)
+    [waiting] = await _waiting(runtime, 1)
+
+    before = (await api.get(f"/v1/threads/{thread_id}", headers=bearer(TOKEN))).json()
+    reworded = await api.patch(
+        f"/v1/turn-requests/{waiting.id}", json={"content": ALPHA}, headers=bearer(TOKEN)
+    )
+    read = await _described(api, str(waiting.id))
+    gate.set()
+    answered = await asyncio.gather(first, second)
+    await InlineQueue.settle()
+
+    messages = [message["id"] for message in await _shown(api, thread_id)]
+    of_first, of_second = (messages[0], messages[1]), (messages[2], messages[3])
+    assert [message["id"] for message in before["messages"]] == messages[:2]
+    assert _exchange(before["turns"]["running"]) == of_first
+    [queued] = before["turns"]["queue"]
+    for described in (queued, reworded.json(), read):
+        assert _exchange(described) == (None, None)
+
+    [only] = _accepted(answered[0])
+    assert _exchange(only) == of_first
+    at_first, started = _accepted(answered[1])
+    assert (at_first["id"], at_first["status"]) == (str(waiting.id), "pending")
+    assert _exchange(at_first) == (None, None)
+    assert started["id"] == str(waiting.id)
+    assert started["generation_id"] is not None and started["position"] is None
+    assert _exchange(started) == of_second
+    kinds = _kinds(answered[1])
+    assert kinds[:3] == ["accepted", "waiting", "accepted"]
+    assert kinds.index("delta") > 2
+
+    entries = await runtime.redis.client.xrange(ThreadActivity.key(thread_id))
+    snapshots = [json.loads(fields["event"])["data"] for _, fields in entries]
+    told = {
+        described["id"]: _exchange(described)
+        for snapshot in snapshots
+        if (described := snapshot["running"]) is not None
+    }
+    assert told == {only["id"]: of_first, str(waiting.id): of_second}
+    for request_id, exchange in told.items():
+        ended = await _described(api, request_id)
+        assert (ended["status"], _exchange(ended)) == (TurnRequestStatus.DONE.value, exchange)
+
+
+async def test_a_turn_that_failed_still_names_its_messages(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str
+) -> None:
+    """Its empty answer is hidden from the thread, and is still the one it wrote."""
+    install(api_app, failing())
+    thread_id = await _thread(api)
+
+    sent = await _send(api, thread_id, ALPHA)
+    await InlineQueue.settle()
+
+    assert _kinds(sent)[-1] == EventKind.ERROR.value
+    [accepted] = _accepted(sent)
+    question, answer = _exchange(await _described(api, accepted["id"]))
+    assert (question, answer) == _exchange(accepted)
+    assert [message["id"] for message in await _shown(api, thread_id)] == [question]
+    assert answer is not None
+
+
+async def test_a_turn_that_never_started_names_no_messages(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str
+) -> None:
+    gate = asyncio.Event()
+    runtime = install(api_app, paused(gate, ["Mitosis is "]))
+    thread_id = await _thread(api)
+    first = _send(api, thread_id, ALPHA)
+    await _answering(runtime, ALPHA)
+    second = _send(api, thread_id, BRAVO)
+    [waiting] = await _waiting(runtime, 1)
+
+    await api.delete(f"/v1/turn-requests/{waiting.id}", headers=bearer(TOKEN))
+    gate.set()
+    _, withdrawn = await asyncio.gather(first, second)
+
+    assert [_exchange(described) for described in _accepted(withdrawn)] == [(None, None)]
+    ended = await _described(api, str(waiting.id))
+    assert (ended["status"], _exchange(ended)) == ("withdrawn", (None, None))
 
 
 # ------------------------------------------------------------------------- Steer ---

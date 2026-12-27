@@ -73,7 +73,7 @@ from eulen.services import skills as skill_library
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.agent.conftest import Provider, RecordingQueue, answer, signed_in_fresh, tool_call
 from tests.eulen.agent.conftest import install as install_agent
-from tests.eulen.chat.conftest import ANSWER, answering, paused, recorded
+from tests.eulen.chat.conftest import ANSWER, answering, frames, paused, recorded
 from tests.eulen.chat.conftest import install as install_chat
 from tests.eulen.chat.test_turn_attachments import _file
 from tests.eulen.inference.conftest import (
@@ -1874,6 +1874,52 @@ async def test_a_removed_members_answer_still_arrives_in_their_copy(
     assert read["snapshot_at"] is not None
     assert (await _read(api, thread_id, MEMBER)).status_code == status.HTTP_404_NOT_FOUND
     assert await _copies(runtime, thread_id, circle.reader_id) == []
+
+
+async def test_a_removed_members_own_stream_names_no_message_of_the_thread(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+) -> None:
+    """A member follows their own turn after they are removed, by sending it again under its key;
+    the messages it wrote are in a thread they can no longer read, so it names neither. The
+    group, who can, are told both."""
+    install_chat(api_app, answering())
+    circle = await _circle(api, identity, subscribe)
+    thread_id = await _shared_thread(api, circle)
+
+    async def send() -> dict[str, Any]:
+        sent = await api.post(
+            f"/v1/threads/{thread_id}/messages",
+            json={"content": "Explain mitosis"},
+            headers=bearer(MEMBER) | {"Idempotency-Key": "asked-once"},
+        )
+        assert sent.status_code == status.HTTP_200_OK, sent.text
+        [first, *_] = frames(sent.text)
+        assert first[0] == "accepted"
+        request: dict[str, Any] = first[1]["request"]
+        return request
+
+    def exchange(described: dict[str, Any]) -> tuple[str | None, str | None]:
+        return described["question_message_id"], described["answer_message_id"]
+
+    before = await send()
+    ids = tuple(message["id"] for message in await _messages(api, thread_id, OWNER))
+    removed = await api.delete(
+        f"/v1/study-groups/{circle.group_id}/members/{circle.member_id}", headers=bearer(OWNER)
+    )
+    after = await send()
+    by_reader = await api.get(f"/v1/turn-requests/{before['id']}", headers=bearer(READER))
+    by_member = await api.get(f"/v1/turn-requests/{before['id']}", headers=bearer(MEMBER))
+
+    assert removed.status_code == status.HTTP_204_NO_CONTENT
+    assert exchange(before) == ids
+    assert after["id"] == before["id"]
+    assert exchange(after) == (None, None)
+    assert exchange(by_reader.json()) == ids
+    assert by_member.status_code == status.HTTP_404_NOT_FOUND
 
 
 async def test_a_departed_members_deep_research_lands_in_their_copy(

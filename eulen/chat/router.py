@@ -17,9 +17,10 @@ creator may do — rename, archive — still resolves through the creator-scoped
 **A turn is submitted here and run elsewhere** (§7.9). Sending, editing and
 regenerating record a submission with `chat/conductor.py`, which starts it at once or
 queues it behind the thread's running turn; the interactive worker runs it. The response
-is still the turn's own SSE stream — `accepted`, then `waiting` while queued, then the
-answer — because the route *follows* the turn rather than executing it, so a dropped
-connection or an API deploy no longer ends an answer mid-sentence.
+is still the turn's own SSE stream — `accepted`, then `waiting` while queued and `accepted`
+again once it starts, then the answer — because the route *follows* the turn rather than
+executing it, so a dropped connection or an API deploy no longer ends an answer
+mid-sentence.
 
 **Streaming responses do not hold a transaction.** Following reads short sessions and a
 per-process stream reader (`StreamHub`), so a long answer holds no database connection and
@@ -991,8 +992,8 @@ async def read_turn_request(
         await service.readable(
             session, found.thread_id, principal.user_id, entitled=_entitled(principal)
         )
-        return conductor.describe(
-            found, await conductor.position_of(session, found), reader=principal.user_id
+        return await conductor.describe(
+            session, found, await conductor.position_of(session, found), reader=principal.user_id
         )
 
 
@@ -1010,8 +1011,8 @@ async def edit_turn_request(
         runtime, request_id=request_id, user=principal.user, content=patch.content
     )
     async with runtime.database.session() as session:
-        return conductor.describe(
-            edited, await conductor.position_of(session, edited), reader=principal.user_id
+        return await conductor.describe(
+            session, edited, await conductor.position_of(session, edited), reader=principal.user_id
         )
 
 
