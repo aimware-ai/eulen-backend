@@ -20,7 +20,6 @@ come from.
 from __future__ import annotations
 
 import ast
-import json
 import re
 import tomllib
 from pathlib import Path
@@ -31,7 +30,6 @@ from vendors.supabase_auth import pins
 ROOT = Path(__file__).resolve().parents[3]
 VENDOR = ROOT / "vendors" / "supabase_auth"
 DOCKERFILE = (VENDOR / "image" / "Dockerfile").read_text(encoding="utf-8")
-MANIFEST = json.loads((VENDOR / "image" / "railway.json").read_text(encoding="utf-8"))
 
 # What the rotation's third-party imports are distributed as. `jwt` is the import name and `pyjwt`
 # is what installs it, which is the distinction that makes an import scan necessary rather than a
@@ -167,17 +165,3 @@ def test_the_image_does_not_name_the_directory_gotrue_watches() -> None:
 
     assert "AUTH_CONFIG_DIR" not in environment
     assert not re.search(r"/conf\b", environment)
-
-
-def test_the_service_manifest_builds_this_image() -> None:
-    """One replica, no sleeping, and the healthcheck GoTrue actually answers."""
-    assert MANIFEST["build"] == {
-        "builder": "DOCKERFILE",
-        "dockerfilePath": "vendors/supabase_auth/image/Dockerfile",
-        "watchPatterns": ["vendors/supabase_auth/**"],
-    }
-    assert MANIFEST["deploy"]["numReplicas"] == 1, "a volume attaches to one service"
-    assert MANIFEST["deploy"]["sleepApplication"] is False, (
-        "a sleeping identity service is a failed sign-in"
-    )
-    assert MANIFEST["deploy"]["healthcheckPath"] == "/health"

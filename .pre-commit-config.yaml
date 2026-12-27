@@ -46,7 +46,7 @@ repos:
     hooks:
       - id: end-of-file-fixer
         files: &backend_files >-
-          ^(config|eulen|tests|tools|\.github)/|^(pyproject\.toml|uv\.lock|Procfile|railway\.json|alembic\.ini|\.pre-commit-config\.yaml|\.gitignore|\.python-version)$
+          ^(config|eulen|tests|tools|\.github)/|^(pyproject\.toml|uv\.lock|Procfile|alembic\.ini|\.pre-commit-config\.yaml|\.gitignore|\.python-version)$
         # The vendored Mermaid bundle is pinned byte-for-byte by its Subresource Integrity
         # (`eulen/services/diagrams.py`); a whitespace fix to it breaks every diagram render.
         exclude: &vendored ^eulen/services/assets/mermaid\.min\.js$

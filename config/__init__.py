@@ -7,7 +7,7 @@ two rules as every declared variable (§32.66):
 
 - **Absent falls back to `local`**, so a fresh checkout runs (§30.3), **except in a hosted
   process**. Every deployed service sets it explicitly, and nothing in the repository can set it
-  for them: `railway.json` carries no variables. So where the platform's own marker is present
+  for them: variables live on the service. So where the platform's own marker is present
   (`HOSTED_MARKER`), an absent value is an error naming itself. A service whose variables were
   never set refuses to start, instead of running the local profile behind a public address —
   without `REQUIRED_IN_PRODUCTION`, and with the API's internal documentation served.
