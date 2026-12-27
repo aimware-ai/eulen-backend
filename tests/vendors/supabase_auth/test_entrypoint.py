@@ -53,10 +53,10 @@ PROVIDERS: Final = ("GOOGLE", "FACEBOOK", "APPLE", "AZURE", "X")
 SHIMS: Final = {
     "su-exec": 'shift\nprintf "su-exec %s\\n" "$*" >> "$AUTH_TEST_LOG"\n'
     'if [ "$1" = "auth" ]; then\n'
-    '  printf "auth-env admin=%s service=%s keys=%s apple=%s\\n" '
+    '  printf "auth-env admin=%s service=%s keys=%s apple=%s team=%s\\n" '
     '"${AUTH_DATABASE_ADMIN_URL:-<unset>}" "${DATABASE_URL:-<unset>}" '
     '"${GOTRUE_JWT_KEYS:-<unset>}" '
-    '"${GOTRUE_EXTERNAL_APPLE_SECRET:-<unset>}${AUTH_APPLE_TEAM_KEY:-}" '
+    '"${GOTRUE_EXTERNAL_APPLE_SECRET:-<unset>}" "${AUTH_APPLE_TEAM_KEY:-<unset>}" '
     '>> "$AUTH_TEST_LOG"\nfi\n"$@"\n',
     "psql": 'printf "psql %s\\n" "$*" >> "$AUTH_TEST_LOG"\nexit 0\n',
     "python3": 'printf "python3 %s\\n" "$*" >> "$AUTH_TEST_LOG"\nexit 0\n',
@@ -274,20 +274,67 @@ sys.exit(7)
 """
 
 
+def _run_the_real_engine(tmp_path: Path) -> None:
+    """Swap the `python3` stand-in for this interpreter, still logging each call that ended."""
+    (tmp_path / "bin" / "python3").write_text(
+        f'#!/bin/sh\n"{sys.executable}" "$@"\nstatus=$?\n'
+        'for last in "$@"; do :; done\n'
+        'printf "finished %s\\n" "$last" >> "$AUTH_TEST_LOG"\nexit "$status"\n',
+        encoding="utf-8",
+    )
+
+
+def _team_key(curve: ec.EllipticCurve) -> str:
+    return (
+        ec.generate_private_key(curve)
+        .private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+        .decode()
+    )
+
+
+@posix_shell
+@pytest.mark.parametrize("fault", ["damaged", "truncated", "one line", "another curve"])
+def test_a_team_key_apple_could_not_have_issued_is_refused_by_name(
+    tmp_path: Path, fault: str
+) -> None:
+    """Its first line is right in every case, and only reading the key tells. Left to the first
+    rotation, it is reported as a deployment with no signing key, after the database step."""
+    good = _team_key(ec.SECP256R1())
+    lines = good.splitlines()
+    value = {
+        "damaged": good.replace(lines[1], lines[1][::-1]),
+        "truncated": "\n".join([lines[0], lines[1], lines[-1]]),
+        "one line": good.replace("\n", "\\n"),
+        "another curve": _team_key(ec.SECP384R1()),
+    }[fault]
+    _shims(tmp_path)
+    _run_the_real_engine(tmp_path)
+
+    ran = _run_with(_environment(tmp_path, AUTH_APPLE_TEAM_KEY=value, PYTHONPATH=str(ROOT)))
+
+    assert ran.returncode == 64, ran.stderr
+    assert "AUTH_APPLE_TEAM_KEY" in ran.stderr
+    assert lines[1] not in ran.stderr and lines[1][::-1] not in ran.stderr
+    assert not [call for call in _calls(tmp_path) if call.startswith("psql ")]
+
+
 @posix_shell
 def test_apple_can_be_off_and_turned_on_and_off_again_on_one_volume(tmp_path: Path) -> None:
     """Three boots of one volume with the real engine: first pass, live pass, hourly pass, status.
 
     Off, the engine holds the signing keys and nothing of Apple's, and no pass of it fails or
-    alarms. On, it mints. Off again, what it minted and the key it minted from are gone.
+    alarms. On, it mints. Off again with its credentials still set, none of them is used, and what
+    it minted and the key it minted from are gone.
     """
     _shims(tmp_path)
+    _run_the_real_engine(tmp_path)
     service = tmp_path / "service.py"
     service.write_text(SERVICE, encoding="utf-8")
     for name, body in {
-        "python3": f'"{sys.executable}" "$@"\nstatus=$?\n'
-        'for last in "$@"; do :; done\n'
-        'printf "finished %s\\n" "$last" >> "$AUTH_TEST_LOG"\nexit "$status"\n',
         "auth": f'exec "{sys.executable}" "{service}" "$@"\n',
         "wget": f'exec "{sys.executable}" -c '
         '"import sys, urllib.request; urllib.request.urlopen(sys.argv[1])" "$4"\n',
@@ -296,15 +343,11 @@ def test_apple_can_be_off_and_turned_on_and_off_again_on_one_volume(tmp_path: Pa
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
         port = free.getsockname()[1]
-    team_key = ec.generate_private_key(ec.SECP256R1()).private_bytes(
-        serialization.Encoding.PEM,
-        serialization.PrivateFormat.PKCS8,
-        serialization.NoEncryption(),
-    )
+    team_key = _team_key(ec.SECP256R1())
     base = tmp_path / "auth"
     store = Store(base=base)
 
-    def boot(*, apple: bool) -> str:
+    def boot(*, apple: bool, credentials: bool) -> str:
         environment = _environment(
             tmp_path,
             PORT=str(port),
@@ -313,10 +356,10 @@ def test_apple_can_be_off_and_turned_on_and_off_again_on_one_volume(tmp_path: Pa
                 ROOT / "vendors" / "supabase_auth" / "config" / "rotation.json.example"
             ),
             AUTH_ROTATION_TIMEOUT_SECONDS="20",
-            AUTH_APPLE_TEAM_KEY=team_key.decode(),
+            AUTH_APPLE_TEAM_KEY=team_key,
             GOTRUE_EXTERNAL_APPLE_ENABLED="true" if apple else "false",
         )
-        if not apple:
+        if not credentials:
             for variable in _credentials("APPLE"):
                 del environment[variable]
         (tmp_path / "calls.log").write_text("", encoding="utf-8")
@@ -330,17 +373,26 @@ def test_apple_can_be_off_and_turned_on_and_off_again_on_one_volume(tmp_path: Pa
     team_key_file = base / "keys" / "apple_team_key.pem"
     apple_secret = "GOTRUE_EXTERNAL_APPLE_SECRET"
 
-    assert "apple-" not in boot(apple=False)
+    assert "apple-" not in boot(apple=False, credentials=False)
     assert set(store.read_config()) == {"GOTRUE_JWT_KEYS"}
     assert store.load_state()["apple"] is None
     assert not team_key_file.exists()
     signing = store.load_state()["keys"]
 
-    assert "apple-renewed" in boot(apple=True)
+    assert "apple-renewed" in boot(apple=True, credentials=True)
+    minted = store.read_config()[apple_secret]
     assert set(store.read_config()) == {"GOTRUE_JWT_KEYS", apple_secret}
     assert team_key_file.exists()
 
-    assert "apple-dropped" in boot(apple=False)
+    report = boot(apple=False, credentials=True)
+    assert "apple-dropped" in report
+    assert "apple-renewed" not in report
+    calls = _calls(tmp_path)
+    assert not [call for call in calls if "--apple-" in call]
+    assert "team=<unset>" in next(call for call in calls if call.startswith("auth-env "))
+    kept = [path for path in base.rglob("*") if path.is_file()]
+    for material in (minted, team_key.splitlines()[1]):
+        assert not [path for path in kept if material in path.read_text(encoding="utf-8")]
     assert set(store.read_config()) == {"GOTRUE_JWT_KEYS"}
     assert store.load_state()["apple"] is None
     assert not team_key_file.exists()
@@ -663,6 +715,7 @@ def test_the_settings_the_rotation_owns_do_not_reach_the_server(tmp_path: Path) 
     assert ran.returncode == 7
     assert "keys=<unset>" in auth_environment
     assert "apple=<unset>" in auth_environment
+    assert "team=<unset>" in auth_environment
 
 
 @posix_shell

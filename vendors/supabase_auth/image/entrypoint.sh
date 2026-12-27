@@ -250,6 +250,10 @@ if [ "$GOTRUE_EXTERNAL_APPLE_ENABLED" = "true" ]; then
         *"PRIVATE KEY"*) : ;;
         *) fatal "AUTH_APPLE_TEAM_KEY does not look like a PEM private key" ;;
     esac
+    # A body damaged on its way into the variable, its newlines lost included, has the same first
+    # line, and the rotation that found out would say there is no signing key.
+    run_rotation check-apple-key "$APPLE_TEAM_KEY_FILE" >&2 ||
+        fatal "AUTH_APPLE_TEAM_KEY is not a readable P-256 private key: paste the whole .p8, newlines included"
     set -- \
         --apple-team-id "$AUTH_APPLE_TEAM_ID" \
         --apple-key-id "$AUTH_APPLE_KEY_ID" \

@@ -21,6 +21,7 @@ from typing import Any
 import httpx2
 import jwt
 import pytest
+import sentry_sdk
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
@@ -759,13 +760,89 @@ async def test_turning_apple_off_drops_its_secret_and_turning_it_on_mints_one(
     dropped = await rotate.apply(off, probe=DocumentProbe(store), now=moment, timeout=1.0)
     assert [step.action for step in dropped.steps] == ["apple-dropped"]
     assert set(store.read_config()) == {rotate.JWT_KEYS_VARIABLE}
-    assert minted not in store.state.read_text(encoding="utf-8")
+    for copy in (store.state, store.previous):
+        assert minted not in copy.read_text(encoding="utf-8")
     settled = rotate.status(off, now=moment + 1)
     assert (settled.due, settled.apple) == ([], None)
 
     again = await rotate.apply(on, probe=DocumentProbe(store), now=moment + 2, timeout=1.0)
     assert [step.action for step in again.steps] == ["apple-renewed"]
     assert rotate.APPLE_SECRET_VARIABLE in store.read_config()
+
+
+async def test_a_rollback_restores_the_signing_keys_and_not_a_dropped_apple_secret(
+    policy: rotate.Policy, store: Store
+) -> None:
+    on = rotate.Deployment(store=store, policy=policy)
+    await rotate.apply(on, probe=DocumentProbe(store), now=NOW, timeout=1.0)
+    signing = store.read_config()[rotate.JWT_KEYS_VARIABLE]
+
+    # The drop and a publish in one pass, on a service that never serves the result.
+    refused = await rotate.apply(
+        rotate.Deployment(store=store, policy=without_apple(policy)),
+        probe=BlindProbe(),
+        now=NOW + policy.key_lifetime_seconds,
+        timeout=0.01,
+    )
+
+    assert refused.rolled_back
+    assert store.read_config() == {rotate.JWT_KEYS_VARIABLE: signing}
+    assert [key.state for key in state_keys(store)] == [keys.ACTIVE]
+    assert store.load_state()["apple"] is None
+
+
+# ---------------------------------------------------------------------------------------- alarms
+
+
+@pytest.mark.parametrize("fault", ["the volume refuses the write", "the team key is damaged"])
+def test_a_crash_reports_no_key_material(
+    policy: rotate.Policy, store: Store, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    """A crashed pass is an event of its own, and its frames hold both private keys."""
+    signing = keys.generate("signing", created_at=0)
+    assert signing.private_jwk is not None
+    store.save_state({"keys": [keys.as_state(signing)]})
+    team_key = Path(policy.apple_team_key_file)
+    if fault == "the team key is damaged":
+        lines = team_key.read_text(encoding="utf-8").splitlines()
+        team_key.write_text("\n".join([*lines[:2], lines[-1]]), encoding="utf-8")
+    else:
+        store.config.with_name(store.config.name + ".tmp").mkdir()
+    (store.base / "rotation.json").write_text(json.dumps(asdict(policy)), encoding="utf-8")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            *("rotate", "--base", str(store.base), "--sentry-dsn", "http://key@sentry.test/1"),
+            *("apply", "--offline"),
+        ],
+    )
+    sent: list[str] = []
+    configure = rotate._configure_alarms
+
+    def configured(dsn: str | None) -> bool:
+        wired = configure(dsn)
+        transport = sentry_sdk.get_client().transport
+        assert transport is not None
+        monkeypatch.setattr(
+            transport,
+            "capture_envelope",
+            lambda envelope: sent.append(envelope.serialize().decode()),
+        )
+        return wired
+
+    monkeypatch.setattr(rotate, "_configure_alarms", configured)
+    try:
+        with pytest.raises(Exception) as crash:  # whatever it is, `sys.excepthook` sends it
+            rotate.main()
+        sentry_sdk.capture_exception(crash.value)
+    finally:
+        sentry_sdk.get_client().close(timeout=0)
+        sentry_sdk.get_global_scope().set_client(None)
+
+    assert any('"exception"' in event for event in sent), "the crash itself is reported"
+    for material in (signing.private_jwk["d"], team_key.read_text(encoding="utf-8").split("\n")[1]):
+        assert not [event for event in sent if material in event]
 
 
 # ---------------------------------------------------------------------------------------- status

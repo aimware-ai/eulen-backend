@@ -398,11 +398,15 @@ async def apply(
                 f"because tokens signed under it are still in circulation",
             ),
         )
+    forget: tuple[str, ...] = ()
     if secret is not None and not deployment.policy.manages_apple:
         steps.append(
             Step("apple-dropped", f"the client secret for {secret.key_id}: Apple sign-in is off")
         )
+        # Forgotten in the state a rollback restores as well as in the one this pass writes.
         secret = None
+        state = {**state, "apple": None}
+        forget = (APPLE_SECRET_VARIABLE,)
     if plan_apple(secret, now=moment, policy=deployment.policy):
         team_key = _read_apple_team_key(deployment.policy)
         secret = apple.mint(
@@ -448,7 +452,7 @@ async def apply(
         return outcome
 
     before = deployment.store.read_config()
-    deployment.store.write_config(document)
+    deployment.store.write_config(document, forget=forget)
     deployment.store.save_state(
         _state(planned, secret, moment, withdrawn={*_withdrawn(state), *retire})
     )
@@ -769,13 +773,20 @@ def _configure_alarms(dsn: str | None) -> bool:
     status is non-zero, which is what makes an overdue rotation a failing check rather than a
     discovery at sign-in time.
 
-    No scrubbing is configured because nothing here carries a credential: an alarm names a key id,
-    a fingerprint and an expiry instant. The DSN is the only secret in this process and it is read
-    from a command-line flag the entrypoint supplies, never from the environment directly.
+    An alarm names a key id, a fingerprint and an expiry instant. A crash is reported too, by the
+    SDK's own excepthook, and the frames it passed through hold the private half of the signing key,
+    the admin secret and Apple's team key: `include_local_variables` is off because the SDK would
+    otherwise send them. What it still sends is the message, the source lines, this command line and
+    the log lines before it, and none of those may carry material.
     """
     if not dsn:
         return False
-    sentry_sdk.init(dsn=dsn, traces_sample_rate=0.0, send_default_pii=False)
+    sentry_sdk.init(
+        dsn=dsn,
+        traces_sample_rate=0.0,
+        send_default_pii=False,
+        include_local_variables=False,
+    )
     return True
 
 
@@ -792,6 +803,10 @@ def main() -> None:
     )
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("status")
+    key_parser = sub.add_parser(
+        "check-apple-key", help="exit 1 unless the file is a key Apple could have issued"
+    )
+    key_parser.add_argument("file", type=Path)
     apply_parser = sub.add_parser("apply")
     apply_parser.add_argument("--dry-run", action="store_true")
     # Who asked for this, for the audit trail. A flag rather than an environment variable, because
@@ -840,6 +855,8 @@ def main() -> None:
     )
     alarms_wired = _configure_alarms(args.sentry_dsn)
 
+    if args.command == "check-apple-key":
+        raise SystemExit(0 if apple.usable(args.file.read_bytes()) else 1)
     if args.command == "policy":
         composed = compose_policy(
             template=args.template,
