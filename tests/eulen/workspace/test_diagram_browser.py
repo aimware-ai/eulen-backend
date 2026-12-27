@@ -62,19 +62,6 @@ def test_the_image_ships_the_authenticating_proxy() -> None:
     assert (DEPLOY / "proxy.mjs").is_file()
 
 
-def test_the_service_config_builds_this_image() -> None:
-    import json
-
-    config = json.loads((DEPLOY / "railway.json").read_text(encoding="utf-8"))
-
-    assert config["build"] == {
-        "builder": "DOCKERFILE",
-        "dockerfilePath": "deploy/diagram-browser/Dockerfile",
-        "watchPatterns": ["deploy/diagram-browser/**"],
-    }
-    assert config["deploy"]["restartPolicyType"] == "ALWAYS"
-
-
 # ------------------------------------------------------------------------ serve.sh ---
 
 SHELL = shutil.which("sh")

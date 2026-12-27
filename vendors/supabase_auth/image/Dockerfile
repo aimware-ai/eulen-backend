@@ -76,7 +76,8 @@ COPY --chmod=0755 vendors/supabase_auth/image/entrypoint.sh /usr/local/bin/auth-
 
 # AUTH_BASE_DIR is the volume: `config/` is what GoTrue watches, `state/` is the rotation's records,
 # `keys/` is private material. AUTH_RUN_USER must be the user upstream drops to, because the
-# rotation writes the files GoTrue reads.
+# rotation writes the files GoTrue reads. The volume is attached to the service rather than declared
+# here: Railway refuses to build a Dockerfile with a `VOLUME` instruction.
 #
 # The watched directory is deliberately *not* set here. It is derived from AUTH_BASE_DIR by the
 # entrypoint because the rotation engine decides its name, and an `ENV AUTH_CONFIG_DIR` in this file
@@ -87,8 +88,6 @@ ENV PYTHONPATH=/app \
     AUTH_RUN_USER=supabase \
     AUTH_ROTATION_TEMPLATE=/etc/auth/rotation.json \
     AUTH_SQL_DIR=/etc/auth/sql
-
-VOLUME ["/var/lib/auth"]
 
 EXPOSE 9999
 
