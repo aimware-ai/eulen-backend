@@ -63,9 +63,9 @@ Once per environment.
 2. **A volume mounted at `/var/lib/auth`.** It holds the signing keys, the audit trail and the
    rotation's state. A volume attaches to one service, which is why the rotation runs inside this
    container rather than as a separate job.
-3. **The service**, from `image/railway.json`: that manifest names the Dockerfile, the watch
-   pattern and one replica, and deliberately disables sleeping — an identity service that sleeps is
-   a sign-in that fails.
+3. **The service**, with `auth`'s settings from `OPERATIONS.md` §1: the Dockerfile, the watch
+   pattern, one replica, and sleeping deliberately off — an identity service that sleeps is a
+   sign-in that fails.
 4. **The public URL.** Point a domain or use the platform's, then set `API_EXTERNAL_URL`,
    `GOTRUE_SITE_URL`, `GOTRUE_JWT_ISSUER` and the `REDIRECT_URI` of every provider that is on to match it. The
    provider consoles need the same values: `<origin>/callback` is where GoTrue receives an OAuth

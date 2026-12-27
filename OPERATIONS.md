@@ -31,15 +31,52 @@ A process draining more than one would put a batch of textbooks ahead of an uplo
 somebody is looking at.
 
 **Every Python service sets `EULEN_ENV=production`**, the workers, the scheduler and `ingest`
-as well as `api`: Railway reads variables per service, and `railway.json` carries none, so set it
-once as a shared variable. A hosted process runs only `production`: without it, or with `local`
+as well as `api`: Railway reads variables per service, and nothing in the repository carries them, so
+set it once as a shared variable. A hosted process runs only `production`: without it, or with `local`
 or `test`, it refuses to start rather than running a profile that requires none of the production
 secrets and serves the API's internal documentation. The deploy log names the variable
 (`config/__init__.py`, `HOSTED_MARKER`).
 
 **A proxy outside the private address space is named twice**: in `TRUSTED_PROXY_NETWORKS`, and in
-`--forwarded-allow-ips` of `api`'s start command (`railway.json`). Both default to the private
-networks the platform's own edge calls from, so today neither needs setting.
+`--forwarded-allow-ips` of `api`'s start command (`Procfile`, and `api`'s setting on Railway). Both
+default to the private networks the platform's own edge calls from, so today neither needs setting.
+
+### The settings of each Railway service
+
+**This table is the record.** Each service's settings live on the service, set through Railway's API
+or dashboard: set them from this table, compare a service against it, and change the two together.
+No `railway.json` or `railway.toml` may exist in the repository: Railway's builder reads one at the
+root for *every* service built from it, over that service's own settings
+(`docs.railway.com/infrastructure-as-code`, read 2026-12-27). `tests/eulen/test_railway_settings.py`
+holds that, and that the table names every `Procfile` entry and Dockerfiles that exist.
+
+| Service | Builder | Start command | Pre-deploy command | Health check | Restart policy | Watch patterns | Public domain |
+|---|---|---|---|---|---|---|---|
+| `api` | `NIXPACKS` | `Procfile` | `bash -c 'alembic upgrade head && python -m eulen.accounts.catalogue sync'` | `/health/ready`, 30 s | `ON_FAILURE`, 3 retries | none | yes |
+| `scheduler` | `NIXPACKS` | `Procfile` | none | none | `ALWAYS` | none | no |
+| `worker-interactive` | `NIXPACKS` | `Procfile` | none | none | `ALWAYS` | none | no |
+| `worker-post-turn` | `NIXPACKS` | `Procfile` | none | none | `ALWAYS` | none | no |
+| `worker-long-running` | `NIXPACKS` | `Procfile` | none | none | `ALWAYS` | none | no |
+| `worker-scheduled` | `NIXPACKS` | `Procfile` | none | none | `ALWAYS` | none | no |
+| `ingest` | `NIXPACKS` | `Procfile` | none | none | `NEVER` | none | no |
+| `diagram-browser` | `deploy/diagram-browser/Dockerfile` | the image's | none | none | `ALWAYS` | `deploy/diagram-browser/**` | no |
+| `auth` | `vendors/supabase_auth/image/Dockerfile` | the image's | none | `/health`, 30 s | `ON_FAILURE`, 10 retries | `vendors/supabase_auth/**` | yes |
+
+- **Every service** builds from the repository root (no root directory) and never sleeps.
+- **Start command `Procfile`** means that service's own line in `Procfile`, copied whole. **Never leave
+  it unset:** Nixpacks then starts the alphabetically first `Procfile` entry, which is `api`.
+- **Every `NIXPACKS` service sets `NIXPACKS_UV_VERSION`** to `UV_VERSION` in
+  `.github/workflows/ci.yml`, the uv the lock is tested with: Nixpacks' own default is too old to
+  parse `pyproject.toml`'s `[tool.uv]`.
+- **Replicas** are in *Railway replicas, derived* below; `diagram-browser` and `auth` run one each
+  (`auth` has a volume, and a volume attaches to one service).
+- **The scheduler and the workers restart always.** They end on their own only by failing: they wait
+  out a Redis outage, and the scheduler a database one, but a process that cannot start exits. A
+  bounded policy would leave a queue unread, or nothing dispatched, until somebody redeployed. The
+  price is that a misconfigured one restarts until it is corrected, naming the fault in its log.
+- **`ingest` never restarts.** It runs once and exits (`eulen/knowledge/ingest.py`), and exit 1 is a
+  finished run in which some documents failed: read its report, then run it again. Its deployment is
+  its run, so leave its automatic deploys off.
 
 ### Region
 
@@ -367,10 +404,8 @@ the architecture.
 
 **Setting it up** (once per environment):
 
-1. New service from this repository. *Settings → Config-as-code → Railway config file*:
-   `deploy/diagram-browser/railway.json` (it builds the Dockerfile, rebuilds only when
-   `deploy/diagram-browser/**` changes, and restarts always). **Do not generate a public
-   domain** — the service is private.
+1. New service from this repository, with `diagram-browser`'s row of *The settings of each Railway
+   service* above. **Do not generate a public domain** — the service is private.
 2. Variable `DIAGRAM_BROWSER_TOKEN`: 48 characters from `openssl rand -hex 24`, or Railway's
    secret generator restricted to letters and digits. `serve.sh` refuses to start with fewer
    than 32 characters, or with anything but `A–Z a–z 0–9 _ -`, because the token is the URL
@@ -1947,7 +1982,7 @@ The hook must be `https`: GoTrue accepts plain `http` only for a loopback host.
 
 An identity service whose hook points at an `api` that is not yet serving it fails every sign-up
 until it is, which is why `api` comes first. Both services
-build from this repository (`railway.json`, `vendors/supabase_auth/image/railway.json` — the latter
+build from this repository (§1, *The settings of each Railway service*; the identity service
 watches `vendors/supabase_auth/**`), so **set both services' variables before the change reaches the
 branch they deploy from**: a rebuilt identity service without the hook variables refuses to start
 (exit 64, the variable named), which keeps the previous deployment serving but is an alarm nobody

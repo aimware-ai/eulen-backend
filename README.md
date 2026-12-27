@@ -627,8 +627,9 @@ measuring must not look like one that measured and passed.
 
 ## Deploying
 
-Railway, with the Nixpacks builder (`railway.json`). `.python-version` pins
-3.13 and `uv.lock` is committed, so the build resolves exactly what CI tested.
+Railway, with the Nixpacks builder. Each service's settings are set on the
+service from the table in `OPERATIONS.md` §1. `.python-version` pins 3.13 and
+`uv.lock` is committed, so the build resolves exactly what CI tested.
 
 `Procfile` declares all four process roles of §30.1 — `api`, `worker`,
 `scheduler`, `ingest` — with one worker entry per queue class, since the classes
@@ -673,8 +674,8 @@ reads what ingestion already extracted. `tests/eulen/test_nixpacks.py` holds the
 install phase, the opt-in guard, and that the group contains the OCR SDK and the
 document parsers while the base set does not.
 
-Migrations run as a **release step, never at boot** (§30.4): `railway.json`
-sets `preDeployCommand` to `alembic upgrade head`, followed by
+Migrations run as a **release step, never at boot** (§30.4): `api`'s
+pre-deploy command is `alembic upgrade head`, followed by
 `python -m eulen.accounts.catalogue sync`, which loads the academic catalogue this
 release carries, once (`OPERATIONS.md` §8a). Every migration is
 backward-compatible with the previous application version — expand, migrate,
@@ -685,7 +686,7 @@ Variables the `api` service needs on the first deploy:
 
 | Variable | Value |
 |---|---|
-| `EULEN_ENV` | `production`, on **every** service — the workers and the scheduler as well as `api`. The profile is never inferred. A checkout without it runs `local`, but a hosted process (`RAILWAY_ENVIRONMENT_ID` set) runs only `production`: it refuses to start without it, and refuses `local` or `test` if named, because those profiles require none of the variables below and serve `/docs` and `/openapi.json`. `railway.json` cannot set it: Railway reads variables from the service, not the file |
+| `EULEN_ENV` | `production`, on **every** service — the workers and the scheduler as well as `api`. The profile is never inferred. A checkout without it runs `local`, but a hosted process (`RAILWAY_ENVIRONMENT_ID` set) runs only `production`: it refuses to start without it, and refuses `local` or `test` if named, because those profiles require none of the variables below and serve `/docs` and `/openapi.json`. Nothing in the repository can set it: Railway reads variables from the service |
 | `EULEN_INGEST_GROUP` | `1` on `api`, `worker-long-running` and `ingest`; unset on the other services. `nixpacks.toml`'s install phase reads it and adds the `ingest` dependency group (`uv sync --frozen --no-dev --group ingest`). An `api` without it refuses to start in production, because hosted OCR is an extension it cannot run without (`Unavailable.REFUSES`); the other three never parse a document and stay on the base set |
 | `SENTRY_DSN` | The project DSN. Scrubbing is configured unconditionally at initialisation (§21.7), so there is no follow-up step |
 | `SENTRY_RELEASE` | Optional; attaches an error to a specific deploy |
@@ -699,8 +700,8 @@ Variables the `api` service needs on the first deploy:
 | `RETRIEVAL_RERANKER_MODEL`, `RETRIEVAL_RERANKER_TIMEOUT_SECONDS`, `RETRIEVAL_RERANKER_MAX_RETRIES`, `RETRIEVAL_RERANK_CANDIDATES` | §10.5's rerank stage — **hosted on the model gateway** (`MODEL_GATEWAY_*`), every value optional with a documented default. Unset means the honest absent state (§32.44), never a broken deployment, because the four stages in front of it already rank. `cohere/rerank-5-fast` is selected and not enabled until re-evaluated. See `OPERATIONS.md` §"The rerank stage ships hosted" |
 | `INFERENCE_BASE_URL`, `INFERENCE_PROVIDER`, `INFERENCE_SERVICE_TIER`, `INFERENCE_MODEL`, `MODEL_GATEWAY_BASE_URL`, `MODEL_GATEWAY_PROVIDER`, `EMBEDDING_MODEL`, `VISUAL_EMBEDDING_MODEL` | Who serves the chat turn (DeepSeek), which gateway serves every other model (OpenRouter), and which retrieval models the turn runs — `INFERENCE_MODEL` is not narrowed to required, but a deployment without it cannot price a turn, so it is set everywhere. These are also what §18.5's holds were calibrated against: **the values that must be set are `eval/economics/calibration.env`**, the committed statement the `calibrate` job runs with and the record carries. A deployment configured otherwise still runs, and reports the difference at startup (`eulen.accounts.credits`) rather than being assumed correct. Changing any of them, or a calibration input the code defaults (`holds.COST_SETTINGS`), needs a re-measurement — the suite fails until one is committed |
 
-`railway.json` points the deploy health check at `/health/ready`. That became
-the better target once Phase 2 registered real Postgres, Redis and
+`api`'s deploy health check is `/health/ready`. That became the
+better target once Phase 2 registered real Postgres, Redis and
 object-storage probes: an instance that cannot reach its database should not
 take traffic. A configured-but-failing dependency returns `503`, so a degraded
 instance leaves rotation without anything having to parse JSON.

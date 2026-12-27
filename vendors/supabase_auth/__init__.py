@@ -67,8 +67,6 @@ construction.
   (`python3`, `psql`, `su-exec`, `tini`) and the rotation engine.
 - `image/entrypoint.sh` — validate, prepare the volume, apply the SQL, compose the policy, rotate,
   then run `auth --config-dir` under a supervisor that polls the rotation hourly.
-- `image/railway.json` — the Railway service: this Dockerfile, this watch pattern, one replica
-  (a volume attaches to one service), and a healthcheck on GoTrue's own `/health`.
 - `config/auth.env.example` — every variable the deployment sets, with production values and no
   secrets. `tests/vendors/supabase_auth/test_configuration_template.py` holds it to the
   configuration the bake-off proved.
