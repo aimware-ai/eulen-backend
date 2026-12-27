@@ -183,8 +183,8 @@ def test_the_excuses_are_still_excuses(tmp_path: Path) -> None:
     )
 
 
-def test_the_template_covers_every_provider_the_product_advertises() -> None:
-    """Five buttons in the product, five providers here, and X's is the modern OAuth 2.0 one.
+def test_the_template_covers_every_provider_and_turns_on_the_ones_the_product_offers() -> None:
+    """The entrypoint asks each of the five whether it is on, and X's is the modern OAuth 2.0 one.
 
     Apple's `SECRET` is the exception, and the only one: it is not a variable a deployment sets,
     because the rotation mints it (`rotation/apple.py`).
@@ -196,8 +196,9 @@ def test_the_template_covers_every_provider_the_product_advertises() -> None:
             if provider == "APPLE" and suffix == "SECRET":
                 continue
             assert f"GOTRUE_EXTERNAL_{provider}_{suffix}" in documented
-        if provider != "APPLE":
-            assert f"GOTRUE_EXTERNAL_{provider}_REDIRECT_URI" in documented
+        assert f"GOTRUE_EXTERNAL_{provider}_REDIRECT_URI" in documented
+    on = {name for name in PROVIDERS if documented[f"GOTRUE_EXTERNAL_{name}_ENABLED"] == "true"}
+    assert on == {"GOOGLE", "FACEBOOK"}, "the two buttons eulen-frontend shows"
 
 
 def _required_by_the_entrypoint() -> set[str]:

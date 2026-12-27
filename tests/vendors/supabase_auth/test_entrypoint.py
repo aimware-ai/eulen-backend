@@ -17,11 +17,15 @@ from __future__ import annotations
 import base64
 import os
 import shutil
+import socket
 import subprocess
+import sys
 from pathlib import Path
 from typing import Final
 
 import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 
 from vendors.supabase_auth.rotation.store import Store
 
@@ -51,7 +55,8 @@ SHIMS: Final = {
     'if [ "$1" = "auth" ]; then\n'
     '  printf "auth-env admin=%s service=%s keys=%s apple=%s\\n" '
     '"${AUTH_DATABASE_ADMIN_URL:-<unset>}" "${DATABASE_URL:-<unset>}" '
-    '"${GOTRUE_JWT_KEYS:-<unset>}" "${GOTRUE_EXTERNAL_APPLE_SECRET:-<unset>}" '
+    '"${GOTRUE_JWT_KEYS:-<unset>}" '
+    '"${GOTRUE_EXTERNAL_APPLE_SECRET:-<unset>}${AUTH_APPLE_TEAM_KEY:-}" '
     '>> "$AUTH_TEST_LOG"\nfi\n"$@"\n',
     "psql": 'printf "psql %s\\n" "$*" >> "$AUTH_TEST_LOG"\nexit 0\n',
     "python3": 'printf "python3 %s\\n" "$*" >> "$AUTH_TEST_LOG"\nexit 0\n',
@@ -106,12 +111,12 @@ def _environment(tmp_path: Path, **overrides: str) -> dict[str, str]:
         "GOTRUE_EXTERNAL_APPLE_SECRET": "an-inherited-apple-client-secret",
     }
     for provider in PROVIDERS:
-        for suffix in ("ENABLED", "CLIENT_ID", "SECRET"):
+        variables[f"GOTRUE_EXTERNAL_{provider}_ENABLED"] = "true"
+        for suffix in ("CLIENT_ID", "SECRET"):
             variables[f"GOTRUE_EXTERNAL_{provider}_{suffix}"] = (
                 f"{provider.lower()}-{suffix.lower()}"
             )
-        if provider != "APPLE":
-            variables[f"GOTRUE_EXTERNAL_{provider}_REDIRECT_URI"] = "https://auth.test/callback"
+        variables[f"GOTRUE_EXTERNAL_{provider}_REDIRECT_URI"] = "https://auth.test/callback"
     variables.update(overrides)
     return variables
 
@@ -149,7 +154,6 @@ def _calls(tmp_path: Path) -> list[str]:
     [
         "AUTH_DATABASE_SERVICE_URL",
         "GOTRUE_JWT_ISSUER",
-        "AUTH_APPLE_TEAM_ID",
         "GOTRUE_HOOK_SEND_EMAIL_URI",
         "GOTRUE_HOOK_SEND_EMAIL_SECRETS",
     ],
@@ -164,6 +168,183 @@ def test_it_refuses_to_start_without_a_required_variable(tmp_path: Path, variabl
     assert ran.returncode == 64
     assert variable in ran.stderr
     assert _calls(tmp_path) == [], "nothing may be started before the configuration is accepted"
+
+
+def _credentials(provider: str) -> list[str]:
+    """What a provider signs in with. Apple's secret is not here: the rotation mints it."""
+    shared = [f"GOTRUE_EXTERNAL_{provider}_{suffix}" for suffix in ("CLIENT_ID", "REDIRECT_URI")]
+    if provider == "APPLE":
+        return [*shared, "AUTH_APPLE_TEAM_ID", "AUTH_APPLE_KEY_ID", "AUTH_APPLE_TEAM_KEY"]
+    return [*shared, f"GOTRUE_EXTERNAL_{provider}_SECRET"]
+
+
+@posix_shell
+@pytest.mark.parametrize("provider", PROVIDERS)
+def test_a_provider_that_is_off_needs_none_of_its_credentials(
+    tmp_path: Path, provider: str
+) -> None:
+    _shims(tmp_path)
+    environment = _environment(tmp_path, **{f"GOTRUE_EXTERNAL_{provider}_ENABLED": "false"})
+    for variable in _credentials(provider):
+        del environment[variable]
+
+    ran = _run_with(environment)
+
+    assert ran.returncode == 7, ran.stderr
+
+
+@posix_shell
+@pytest.mark.parametrize(
+    "variable", [name for provider in PROVIDERS for name in _credentials(provider)]
+)
+def test_a_provider_that_is_on_is_refused_without_one_of_its_credentials(
+    tmp_path: Path, variable: str
+) -> None:
+    """Half-configured is a button that fails on a deployment that looks healthy."""
+    _shims(tmp_path)
+    environment = _environment(tmp_path)
+    del environment[variable]
+
+    ran = _run_with(environment)
+
+    assert ran.returncode == 64
+    assert variable in ran.stderr
+    assert _calls(tmp_path) == []
+
+
+@posix_shell
+@pytest.mark.parametrize("provider", PROVIDERS)
+@pytest.mark.parametrize("value", [None, "", "True", "1", "off", "<true or false>"])
+def test_every_provider_says_whether_it_is_on(
+    tmp_path: Path, provider: str, value: str | None
+) -> None:
+    """Unset would be off without anybody having decided it."""
+    _shims(tmp_path)
+    variable = f"GOTRUE_EXTERNAL_{provider}_ENABLED"
+    environment = _environment(tmp_path)
+    del environment[variable]
+    if value is not None:
+        environment[variable] = value
+
+    ran = _run_with(environment)
+
+    assert ran.returncode == 64
+    assert variable in ran.stderr
+    assert _calls(tmp_path) == []
+
+
+@posix_shell
+def test_apple_needs_no_client_secret_because_the_rotation_mints_it(tmp_path: Path) -> None:
+    _shims(tmp_path)
+    environment = _environment(tmp_path)
+    del environment["GOTRUE_EXTERNAL_APPLE_SECRET"]
+
+    ran = _run_with(environment)
+
+    assert ran.returncode == 7, ran.stderr
+
+
+# GoTrue as far as the engine can see it: it publishes the public half of the watched document's
+# key set. It leaves once the supervisor's first round, whose last call is `status`, has finished.
+SERVICE: Final = """
+import json, os, sys, threading, time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+log = Path(os.environ["AUTH_TEST_LOG"])
+document = Path(sys.argv[2]) / "50-managed.json"
+
+class Service(BaseHTTPRequestHandler):
+    def do_GET(self):
+        entries = json.loads(json.loads(document.read_text())["GOTRUE_JWT_KEYS"])
+        public = [{k: v for k, v in e.items() if k != "d"} for e in entries if e["kty"] != "oct"]
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps({"keys": public}).encode())
+
+    def log_message(self, *_):
+        pass
+
+server = HTTPServer(("127.0.0.1", int(os.environ["PORT"])), Service)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+deadline = time.monotonic() + 60
+while time.monotonic() < deadline and "finished status" not in log.read_text():
+    time.sleep(0.1)
+sys.exit(7)
+"""
+
+
+@posix_shell
+def test_apple_can_be_off_and_turned_on_and_off_again_on_one_volume(tmp_path: Path) -> None:
+    """Three boots of one volume with the real engine: first pass, live pass, hourly pass, status.
+
+    Off, the engine holds the signing keys and nothing of Apple's, and no pass of it fails or
+    alarms. On, it mints. Off again, what it minted and the key it minted from are gone.
+    """
+    _shims(tmp_path)
+    service = tmp_path / "service.py"
+    service.write_text(SERVICE, encoding="utf-8")
+    for name, body in {
+        "python3": f'"{sys.executable}" "$@"\nstatus=$?\n'
+        'for last in "$@"; do :; done\n'
+        'printf "finished %s\\n" "$last" >> "$AUTH_TEST_LOG"\nexit "$status"\n',
+        "auth": f'exec "{sys.executable}" "{service}" "$@"\n',
+        "wget": f'exec "{sys.executable}" -c '
+        '"import sys, urllib.request; urllib.request.urlopen(sys.argv[1])" "$4"\n',
+    }.items():
+        (tmp_path / "bin" / name).write_text(f"#!/bin/sh\n{body}", encoding="utf-8")
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    team_key = ec.generate_private_key(ec.SECP256R1()).private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    base = tmp_path / "auth"
+    store = Store(base=base)
+
+    def boot(*, apple: bool) -> str:
+        environment = _environment(
+            tmp_path,
+            PORT=str(port),
+            PYTHONPATH=str(ROOT),
+            AUTH_ROTATION_TEMPLATE=str(
+                ROOT / "vendors" / "supabase_auth" / "config" / "rotation.json.example"
+            ),
+            AUTH_ROTATION_TIMEOUT_SECONDS="20",
+            AUTH_APPLE_TEAM_KEY=team_key.decode(),
+            GOTRUE_EXTERNAL_APPLE_ENABLED="true" if apple else "false",
+        )
+        if not apple:
+            for variable in _credentials("APPLE"):
+                del environment[variable]
+        (tmp_path / "calls.log").write_text("", encoding="utf-8")
+        ran = _run_with(environment)
+        assert ran.returncode == 7, ran.stderr
+        assert "finished status" in _calls(tmp_path), "the hourly round ran to its end"
+        assert "ALARM" not in ran.stderr, ran.stderr
+        assert "## Alarms\n\n- none" in ran.stderr
+        return ran.stderr
+
+    team_key_file = base / "keys" / "apple_team_key.pem"
+    apple_secret = "GOTRUE_EXTERNAL_APPLE_SECRET"
+
+    assert "apple-" not in boot(apple=False)
+    assert set(store.read_config()) == {"GOTRUE_JWT_KEYS"}
+    assert store.load_state()["apple"] is None
+    assert not team_key_file.exists()
+    signing = store.load_state()["keys"]
+
+    assert "apple-renewed" in boot(apple=True)
+    assert set(store.read_config()) == {"GOTRUE_JWT_KEYS", apple_secret}
+    assert team_key_file.exists()
+
+    assert "apple-dropped" in boot(apple=False)
+    assert set(store.read_config()) == {"GOTRUE_JWT_KEYS"}
+    assert store.load_state()["apple"] is None
+    assert not team_key_file.exists()
+    assert store.load_state()["keys"] == signing, "the signing key is untouched throughout"
 
 
 @posix_shell
@@ -473,7 +654,7 @@ def test_the_settings_the_rotation_owns_do_not_reach_the_server(tmp_path: Path) 
     with the inherited keys and looks healthy while no rotation can ever reach it, which is exactly
     what the deployment's gate run saw. The Apple client secret is owned by the same document, so it
     goes for the same reason; and a signing key belongs on disk at 0600, which is where the document
-    puts it.
+    puts it. The Apple team key goes with them: the file at 0600 is its only place too.
     """
     ran = _run(tmp_path)
     calls = _calls(tmp_path)

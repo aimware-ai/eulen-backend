@@ -1888,16 +1888,17 @@ needs them as well as `api` (the watch reads `IDENTITY_JWKS_URL`):
 **What the entrypoint guarantees before it serves** (each is a test in `tests/vendors/supabase_auth/`
 and a gate in the deployed run, not a dashboard setting to remember): asymmetric signing keys only
 (Eulen refuses HS256); an `email_verified` claim from the Custom Access Token hook (without it §4.15
-leaves every account unable to spend a credit); the hook enabled; every provider fully configured or the
-container refuses to start; every account e-mail handed to the backend's send-email hook — the hook on,
+leaves every account unable to spend a credit); the hook enabled; every sign-in provider stated on or off, and one that is on fully configured, or the
+container refuses to start (the clients offer Google and Facebook, so those two are on; Apple,
+Microsoft and X are off and need no credentials); every account e-mail handed to the backend's send-email hook — the hook on,
 its URI and a Standard Webhooks secret present, any `GOTRUE_SMTP_*` transport refused (§32.115); Turnstile's secret required when the captcha is on; a password change from a session created more than 24 hours ago refused until the student enters the code `GET /reauthenticate` emails (`GOTRUE_SECURITY_UPDATE_PASSWORD_REQUIRE_REAUTHENTICATION=true`, founder decision 2026-12-07 — set it on the identity service before this change reaches its branch, or the rebuilt service refuses to start); per-client limits counted from `X-Real-IP` (`GOTRUE_RATE_LIMIT_HEADER`, which Railway's edge overwrites with the connecting address — measured 2026-12-04 — and without which GoTrue limits nothing per client), and a one-time code whose length, life and verify limit keep one client's chance of guessing it at or under one in a thousand (`config/auth.env.example`; ten digits, an hour, 60 guesses per five minutes after a burst of 30); the owner's database credentials gone from
-the environment before the service starts; `GOTRUE_JWT_KEYS` and the Apple client secret removed from
-the environment so that the rotation's document is their only source.
+the environment before the service starts; `GOTRUE_JWT_KEYS` and Apple's client secret and team key removed from
+the environment so that files on the volume are their only source.
 
 **Rotation is automatic and needs no restart.** GoTrue is started with `--config-dir <volume>/config`;
 the rotation engine writes the key set and Apple's client secret there, and GoTrue's reloader swaps its
-configuration in place. Signing keys move publish → promote → drop with an overlap of 4260 s; Apple's
-client secret is re-minted seven days before its thirty-day life ends and checked before it is written;
+configuration in place. Signing keys move publish → promote → drop with an overlap of 4260 s; with
+Apple sign-in on (it is off today), its client secret is re-minted seven days before its thirty-day life ends and checked before it is written;
 a rotation that the running service is not observed serving is rolled back automatically, unless it
 withdrew a key (`apply --retire`): that key is never put back, and restarting the service is what
 makes it stop trusting one it has not let go of. The container
@@ -1907,8 +1908,8 @@ control surface to the service that signs every token; what the scheduler does i
 `watch_identity_provider` (§3), the independent check on the one thing it can see.
 
 **Alarms.** The container writes an error line and, when `SENTRY_DSN` is set, a Sentry message for a
-failed rotation or a credential inside its alarm margin. **Set `SENTRY_DSN` on this service:** Apple's
-client secret is published nowhere, so its expiry is visible only from inside, and without a DSN the
+failed rotation or a credential inside its alarm margin. **Set `SENTRY_DSN` on this service:** a failed
+rotation is seen first from inside, and Apple's client secret, where Apple is on, is published nowhere, so its expiry is visible only from inside, and without a DSN the
 alarm is a line in the platform's log that nobody is paged by. `status` exits 2 on an alarm, so a
 monitoring script can use it too.
 
