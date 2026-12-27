@@ -5,13 +5,13 @@
   "jwks_url": "http://127.0.0.1:9999/.well-known/jwks.json",
   "_jwks_url": "The service's own JWKS, over the loopback inside this container, which is where GoTrue listens (PORT=9999). Deliberately not the public URL: a rotation must not fail because the edge is having a bad afternoon, and the rotation only ever needs to see what this same container is serving.",
 
-  "apple_team_id": "<Apple team id, e.g. ABCDE12345>",
-  "apple_key_id": "<the key id of the .p8, e.g. ABCDE12345>",
-  "apple_client_id": "<Apple Services ID, the same value as GOTRUE_EXTERNAL_APPLE_CLIENT_ID>",
-  "_apple_id": "These three are identifiers, not secrets, and they must match the key in $AUTH_KEYS_DIR and the client id the service authenticates as. The client secret the engine mints carries team id, key id and Services ID as its claims; Apple refuses a secret whose `sub` is not the Services ID the flow is for.",
+  "apple_team_id": "",
+  "apple_key_id": "",
+  "apple_client_id": "",
+  "_apple_id": "The Apple team id, the key id of the .p8 and the Services ID (GOTRUE_EXTERNAL_APPLE_CLIENT_ID), which the entrypoint fills in when GOTRUE_EXTERNAL_APPLE_ENABLED is true. All three empty means Apple sign-in is off: the engine then manages the signing keys alone. One or two of them empty is refused. They are identifiers, not secrets, and they must match the key in $AUTH_KEYS_DIR and the client id the service authenticates as. The client secret the engine mints carries team id, key id and Services ID as its claims; Apple refuses a secret whose `sub` is not the Services ID the flow is for.",
 
   "apple_team_key_file": "/var/lib/auth/keys/apple_team_key.pem",
-  "_apple_team_key_file": "Where the entrypoint writes AUTH_APPLE_TEAM_KEY, at 0600. Read-only to the engine: it signs with this key and never writes it.",
+  "_apple_team_key_file": "Where the entrypoint writes AUTH_APPLE_TEAM_KEY, at 0600, while Apple is on. Read-only to the engine: it signs with this key and never writes it.",
 
   "legacy_hmac_file": "/var/lib/auth/keys/jwt_secret",
   "_legacy_hmac_file": "Where the entrypoint writes GOTRUE_JWT_SECRET, at 0600. The engine appends it to the key set as an HS256 `oct` entry — not a signing key, never published — because without one GoTrue validates asymmetric tokens only and answers every admin-API call, which is signed with this secret, with `signing method HS256 is invalid`. Empty means the deployment has no use for the admin API.",

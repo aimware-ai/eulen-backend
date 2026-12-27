@@ -21,6 +21,7 @@ from typing import Any
 import httpx2
 import jwt
 import pytest
+import sentry_sdk
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
@@ -710,6 +711,140 @@ async def test_a_mint_that_does_not_verify_is_never_written(
     assert store.read_config()[rotate.APPLE_SECRET_VARIABLE] == installed
 
 
+def without_apple(policy: rotate.Policy) -> rotate.Policy:
+    """The policy a deployment that does not offer Apple sign-in composes, with no key to read."""
+    return replace(
+        policy,
+        apple_team_id="",
+        apple_key_id="",
+        apple_client_id="",
+        apple_team_key_file="/nowhere/apple_team_key.pem",
+    )
+
+
+async def test_with_apple_off_only_the_signing_keys_are_managed(
+    policy: rotate.Policy, store: Store
+) -> None:
+    off = without_apple(policy)
+    off.validate()
+    deployment = rotate.Deployment(store=store, policy=off)
+    assert rotate.status(deployment, now=NOW).due == ["bootstrapped"]
+
+    first = await rotate.apply(deployment, probe=DocumentProbe(store), now=NOW, timeout=1.0)
+    assert [step.action for step in first.steps] == ["bootstrapped"]
+    assert set(store.read_config()) == {rotate.JWT_KEYS_VARIABLE}
+
+    # Past every margin Apple's secret has, and at the keys' own deadline.
+    later = NOW + policy.key_lifetime_seconds
+    assert rotate.status(deployment, now=later).due == ["published"]
+    assert rotate.status(deployment, now=later).alarms == []
+    rotated = await rotate.apply(deployment, probe=DocumentProbe(store), now=later, timeout=1.0)
+    assert rotated.ok
+    assert [step.action for step in rotated.steps] == ["published"]
+    assert set(store.read_config()) == {rotate.JWT_KEYS_VARIABLE}
+
+
+async def test_turning_apple_off_drops_its_secret_and_turning_it_on_mints_one(
+    policy: rotate.Policy, store: Store
+) -> None:
+    on = rotate.Deployment(store=store, policy=policy)
+    off = rotate.Deployment(store=store, policy=without_apple(policy))
+    await rotate.apply(on, probe=DocumentProbe(store), now=NOW, timeout=1.0)
+    minted = store.read_config()[rotate.APPLE_SECRET_VARIABLE]
+
+    # Inside the secret's alarm margin: nobody is alarmed about a credential nothing uses.
+    moment = NOW + 29 * DAY
+    assert rotate.status(on, now=moment).alarms
+    assert rotate.status(off, now=moment).alarms == []
+    assert rotate.status(off, now=moment).due == ["apple-dropped"]
+    dropped = await rotate.apply(off, probe=DocumentProbe(store), now=moment, timeout=1.0)
+    assert [step.action for step in dropped.steps] == ["apple-dropped"]
+    assert set(store.read_config()) == {rotate.JWT_KEYS_VARIABLE}
+    for copy in (store.state, store.previous):
+        assert minted not in copy.read_text(encoding="utf-8")
+    settled = rotate.status(off, now=moment + 1)
+    assert (settled.due, settled.apple) == ([], None)
+
+    again = await rotate.apply(on, probe=DocumentProbe(store), now=moment + 2, timeout=1.0)
+    assert [step.action for step in again.steps] == ["apple-renewed"]
+    assert rotate.APPLE_SECRET_VARIABLE in store.read_config()
+
+
+async def test_a_rollback_restores_the_signing_keys_and_not_a_dropped_apple_secret(
+    policy: rotate.Policy, store: Store
+) -> None:
+    on = rotate.Deployment(store=store, policy=policy)
+    await rotate.apply(on, probe=DocumentProbe(store), now=NOW, timeout=1.0)
+    signing = store.read_config()[rotate.JWT_KEYS_VARIABLE]
+
+    # The drop and a publish in one pass, on a service that never serves the result.
+    refused = await rotate.apply(
+        rotate.Deployment(store=store, policy=without_apple(policy)),
+        probe=BlindProbe(),
+        now=NOW + policy.key_lifetime_seconds,
+        timeout=0.01,
+    )
+
+    assert refused.rolled_back
+    assert store.read_config() == {rotate.JWT_KEYS_VARIABLE: signing}
+    assert [key.state for key in state_keys(store)] == [keys.ACTIVE]
+    assert store.load_state()["apple"] is None
+
+
+# ---------------------------------------------------------------------------------------- alarms
+
+
+@pytest.mark.parametrize("fault", ["the volume refuses the write", "the team key is damaged"])
+def test_a_crash_reports_no_key_material(
+    policy: rotate.Policy, store: Store, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    """A crashed pass is an event of its own, and its frames hold both private keys."""
+    signing = keys.generate("signing", created_at=0)
+    assert signing.private_jwk is not None
+    store.save_state({"keys": [keys.as_state(signing)]})
+    team_key = Path(policy.apple_team_key_file)
+    if fault == "the team key is damaged":
+        lines = team_key.read_text(encoding="utf-8").splitlines()
+        team_key.write_text("\n".join([*lines[:2], lines[-1]]), encoding="utf-8")
+    else:
+        store.config.with_name(store.config.name + ".tmp").mkdir()
+    (store.base / "rotation.json").write_text(json.dumps(asdict(policy)), encoding="utf-8")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            *("rotate", "--base", str(store.base), "--sentry-dsn", "http://key@sentry.test/1"),
+            *("apply", "--offline"),
+        ],
+    )
+    sent: list[str] = []
+    configure = rotate._configure_alarms
+
+    def configured(dsn: str | None) -> bool:
+        wired = configure(dsn)
+        transport = sentry_sdk.get_client().transport
+        assert transport is not None
+        monkeypatch.setattr(
+            transport,
+            "capture_envelope",
+            lambda envelope: sent.append(envelope.serialize().decode()),
+        )
+        return wired
+
+    monkeypatch.setattr(rotate, "_configure_alarms", configured)
+    try:
+        with pytest.raises(Exception) as crash:  # whatever it is, `sys.excepthook` sends it
+            rotate.main()
+        sentry_sdk.capture_exception(crash.value)
+    finally:
+        sentry_sdk.get_client().close(timeout=0)
+        sentry_sdk.get_global_scope().set_client(None)
+
+    assert any('"exception"' in event for event in sent), "the crash itself is reported"
+    for material in (signing.private_jwk["d"], team_key.read_text(encoding="utf-8").split("\n")[1]):
+        assert not [event for event in sent if material in event]
+
+
 # ---------------------------------------------------------------------------------------- status
 
 
@@ -768,6 +903,9 @@ def test_a_policy_refuses_settings_it_cannot_honour(tmp_path: Path) -> None:
         rotate.Policy.load(incomplete)
     with pytest.raises(rotate.ConfigError, match="must not be empty"):
         rotate.Policy.load(write(jwks_url=""))
+    for name in ("apple_team_id", "apple_key_id", "apple_client_id"):
+        with pytest.raises(rotate.ConfigError, match=name):
+            rotate.Policy.load(write(**{name: ""}))
     with pytest.raises(rotate.ConfigError, match="exceed"):
         rotate.Policy.load(write(apple_lifetime_seconds=apple.MAX_LIFETIME_SECONDS + 1))
     with pytest.raises(rotate.ConfigError, match="not renewed"):
@@ -812,6 +950,17 @@ def test_composing_a_policy_keeps_the_shipped_intervals_and_takes_the_deployment
     )
     assert composed.apple_team_id == "TEAM123456"
     assert composed.apple_client_id == "eulen.web"
+    assert composed.manages_apple
+
+
+def test_a_policy_composed_without_an_apple_identity_has_apple_off(tmp_path: Path) -> None:
+    shipped = ROOT / "vendors" / "supabase_auth" / "config" / "rotation.json.example"
+
+    composed = rotate.compose_policy(
+        template=shipped, out=tmp_path / "rotation.json", overrides={"apple_team_id": ""}
+    )
+
+    assert not composed.manages_apple
 
 
 @pytest.mark.skipif(platform.system() == "Windows", reason="Windows has no POSIX file modes")
@@ -823,7 +972,7 @@ def test_the_composed_policy_is_private(tmp_path: Path, team_key: Path) -> None:
     rotate.compose_policy(
         template=shipped,
         out=out,
-        overrides={"apple_team_key_file": str(team_key), "apple_team_id": "TEAM123456"},
+        overrides={"apple_team_key_file": str(team_key)},
     )
 
     assert out.stat().st_mode & 0o077 == 0

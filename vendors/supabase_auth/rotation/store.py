@@ -24,7 +24,7 @@ import json
 import logging
 import os
 import sys
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -110,12 +110,17 @@ class Store:
             raise ValueError(f"{self.config} is not a JSON object")
         return {str(key): str(value) for key, value in loaded.items()}
 
-    def write_config(self, values: Mapping[str, str]) -> str:
-        """Replace the document, keeping the replaced one for rollback. Returns its digest."""
+    def write_config(self, values: Mapping[str, str], *, forget: Collection[str] = ()) -> str:
+        """Replace the document, keeping the replaced one for rollback. Returns its digest.
+
+        `forget` names what the kept copy must not carry either: a credential the deployment has
+        given up, which a rollback has no reason to bring back.
+        """
         self._prepare()
         if self.config.exists():
-            self._atomic(self.previous, self.config.read_bytes())
-        body = json.dumps(dict(sorted(values.items())), indent=1).encode("utf-8")
+            kept = {name: v for name, v in self.read_config().items() if name not in forget}
+            self._atomic(self.previous, _document_bytes(kept))
+        body = _document_bytes(values)
         self._atomic(self.config, body)
         return hashlib.sha256(body).hexdigest()
 
@@ -178,6 +183,10 @@ class Store:
         temporary.chmod(FILE_MODE)
         temporary.replace(target)
         fsync_directory(target.parent)
+
+
+def _document_bytes(values: Mapping[str, str]) -> bytes:
+    return json.dumps(dict(sorted(values.items())), indent=1).encode("utf-8")
 
 
 def fsync_directory(path: Path) -> None:

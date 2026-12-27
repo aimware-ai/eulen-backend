@@ -13,9 +13,10 @@
 #    be one — each is a failure here, named, rather than a GoTrue that boots into a state nobody
 #    can sign into. A deploy that copies the template and forgets to fill it in fails loudly.
 # 2. **Prepare the volume.** The directories are created `0700` and owned by the user GoTrue runs
-#    as, and the Apple team key is materialised from its variable at `0600`. A rotation writes the
-#    file GoTrue reads, so the two must agree on a user: a directory written by root is a directory
-#    the service cannot read, which is the failure the rotation engine's own proof hit first.
+#    as, and, with Apple on, its team key is materialised from its variable at `0600`. A rotation
+#    writes the file GoTrue reads, so the two must agree on a user: a directory written by root is
+#    a directory the service cannot read, which is the failure the rotation engine's own proof hit
+#    first.
 # 3. **Become ready.** The role bootstrap and the `email_verified` hook are applied (idempotently),
 #    an effective rotation policy is composed, and a rotation is applied. **This is fatal if it
 #    fails**, unlike every later rotation: with no signing key there is no identity service at all,
@@ -113,16 +114,13 @@ for _name in \
     GOTRUE_SITE_URL \
     GOTRUE_JWT_ISSUER \
     GOTRUE_JWT_AUD \
-    GOTRUE_HOOK_SEND_EMAIL_URI \
-    AUTH_APPLE_TEAM_ID \
-    AUTH_APPLE_KEY_ID; do
+    GOTRUE_HOOK_SEND_EMAIL_URI; do
     require "$_name"
 done
 
 for _name in \
     AUTH_DB_ADMIN_PASSWORD \
-    GOTRUE_JWT_SECRET \
-    AUTH_APPLE_TEAM_KEY; do
+    GOTRUE_JWT_SECRET; do
     require_secret "$_name" 16
 done
 
@@ -207,19 +205,25 @@ done
 # disagreeing is a service that cannot reach its own database.
 require_unquoted AUTH_DB_ADMIN_PASSWORD 16
 
-require GOTRUE_EXTERNAL_APPLE_CLIENT_ID
-
-# The five providers the product advertises. A provider left unconfigured is not a broken
-# deployment — `/settings` stops advertising it and the client stops offering the button — which is
-# exactly why a half-configured one is worse: five dead buttons and a deployment that looks healthy.
-# `GOTRUE_EXTERNAL_APPLE_SECRET` is deliberately absent from this list: the rotation mints it.
+# Every provider says whether it is on, in so many words: unset would be off without anybody having
+# decided it. One that is off needs nothing else. One that is on needs everything it signs in with,
+# because half-configured is a button that fails on a deployment that looks healthy. Apple's
+# credential is the team key trio: `GOTRUE_EXTERNAL_APPLE_SECRET` is minted from it by the rotation.
 for _provider in GOOGLE FACEBOOK APPLE AZURE X; do
-    for _suffix in ENABLED CLIENT_ID SECRET; do
-        require "GOTRUE_EXTERNAL_${_provider}_${_suffix}"
-    done
-done
-for _provider in GOOGLE FACEBOOK AZURE X; do
+    case "$(value_of "GOTRUE_EXTERNAL_${_provider}_ENABLED")" in
+        true) : ;;
+        false) continue ;;
+        *) fatal "GOTRUE_EXTERNAL_${_provider}_ENABLED must be exactly true or false" ;;
+    esac
+    require "GOTRUE_EXTERNAL_${_provider}_CLIENT_ID"
     require "GOTRUE_EXTERNAL_${_provider}_REDIRECT_URI"
+    if [ "$_provider" = "APPLE" ]; then
+        require AUTH_APPLE_TEAM_ID
+        require AUTH_APPLE_KEY_ID
+        require_secret AUTH_APPLE_TEAM_KEY 16
+    else
+        require "GOTRUE_EXTERNAL_${_provider}_SECRET"
+    fi
 done
 
 # The two settings that make the token fit Eulen's contract at all. Without the hook there is no
@@ -235,14 +239,30 @@ mkdir -p "$AUTH_BASE_DIR" "$AUTH_CONFIG_DIR" "$AUTH_BASE_DIR/state" "$AUTH_BASE_
 chown -R "$AUTH_RUN_USER" "$AUTH_BASE_DIR"
 chmod 0700 "$AUTH_BASE_DIR" "$AUTH_CONFIG_DIR" "$AUTH_BASE_DIR/state" "$AUTH_BASE_DIR/keys"
 
+# With Apple off the volume keeps no team key, one from when it was on included, and the policy
+# composed below names no Apple identity, which is what tells the engine to manage the keys alone.
 APPLE_TEAM_KEY_FILE="${AUTH_BASE_DIR}/keys/apple_team_key.pem"
-printf '%s\n' "$AUTH_APPLE_TEAM_KEY" > "$APPLE_TEAM_KEY_FILE"
-chmod 0600 "$APPLE_TEAM_KEY_FILE"
-chown "$AUTH_RUN_USER" "$APPLE_TEAM_KEY_FILE"
-case "$(head -n 1 "$APPLE_TEAM_KEY_FILE")" in
-    *"PRIVATE KEY"*) : ;;
-    *) fatal "AUTH_APPLE_TEAM_KEY does not look like a PEM private key" ;;
-esac
+if [ "$GOTRUE_EXTERNAL_APPLE_ENABLED" = "true" ]; then
+    printf '%s\n' "$AUTH_APPLE_TEAM_KEY" > "$APPLE_TEAM_KEY_FILE"
+    chmod 0600 "$APPLE_TEAM_KEY_FILE"
+    chown "$AUTH_RUN_USER" "$APPLE_TEAM_KEY_FILE"
+    case "$(head -n 1 "$APPLE_TEAM_KEY_FILE")" in
+        *"PRIVATE KEY"*) : ;;
+        *) fatal "AUTH_APPLE_TEAM_KEY does not look like a PEM private key" ;;
+    esac
+    # A body damaged on its way into the variable, its newlines lost included, has the same first
+    # line, and the rotation that found out would say there is no signing key.
+    run_rotation check-apple-key "$APPLE_TEAM_KEY_FILE" >&2 ||
+        fatal "AUTH_APPLE_TEAM_KEY is not a readable P-256 private key: paste the whole .p8, newlines included"
+    set -- \
+        --apple-team-id "$AUTH_APPLE_TEAM_ID" \
+        --apple-key-id "$AUTH_APPLE_KEY_ID" \
+        --apple-client-id "$GOTRUE_EXTERNAL_APPLE_CLIENT_ID" \
+        --apple-team-key-file "$APPLE_TEAM_KEY_FILE"
+else
+    rm -f "$APPLE_TEAM_KEY_FILE"
+    set --
+fi
 
 # `GOTRUE_JWT_SECRET` reaches GoTrue through its environment, as it always has; the rotation engine
 # needs the same bytes so that the key set it writes still admits HS256, which is the only thing that
@@ -259,12 +279,9 @@ chown "$AUTH_RUN_USER" "$LEGACY_HMAC_FILE"
 run_rotation policy \
     --template "$AUTH_ROTATION_TEMPLATE" \
     --out "${AUTH_BASE_DIR}/rotation.json" \
-    --apple-team-id "$AUTH_APPLE_TEAM_ID" \
-    --apple-key-id "$AUTH_APPLE_KEY_ID" \
-    --apple-client-id "$GOTRUE_EXTERNAL_APPLE_CLIENT_ID" \
-    --apple-team-key-file "$APPLE_TEAM_KEY_FILE" \
     --legacy-hmac-file "$LEGACY_HMAC_FILE" \
-    --jwks-url "http://127.0.0.1:${PORT}/.well-known/jwks.json" >&2
+    --jwks-url "http://127.0.0.1:${PORT}/.well-known/jwks.json" \
+    "$@" >&2
 
 # Postgres accepts connections some time after the container exists, and a migration run against a
 # server that is starting is a boot failure that looks like a schema problem.
@@ -320,9 +337,9 @@ unset AUTH_DATABASE_ADMIN_URL AUTH_DB_ADMIN_PASSWORD
 # the environment, a service watching the wrong directory keeps signing with the inherited keys and
 # looks healthy while no rotation can ever reach it, whereas with the variable gone it has no
 # asymmetric key at all and Eulen refuses every token at once. It is also the rule this script
-# already holds for the Apple team key — a private key belongs on disk at 0600, not in a process
-# environment that every child inherits and that a platform's dashboard displays.
-unset GOTRUE_JWT_KEYS GOTRUE_EXTERNAL_APPLE_SECRET
+# holds for the Apple team key, which goes with them — a private key belongs on disk at 0600, not in
+# a process environment that every child inherits and that a platform's dashboard displays.
+unset GOTRUE_JWT_KEYS GOTRUE_EXTERNAL_APPLE_SECRET AUTH_APPLE_TEAM_KEY
 
 # The service binds the port the platform routes to. `PORT` is what the platform injects and
 # `GOTRUE_API_PORT` is what GoTrue reads, and deriving the second from the first is what stops a

@@ -93,6 +93,12 @@ class Policy:
     apple_renew_before_seconds: int
     apple_alarm_before_seconds: int
 
+    @property
+    def manages_apple(self) -> bool:
+        """Whether this deployment offers Apple sign-in. `validate` holds the three identifiers to
+        all or none, so one of them answers for the three."""
+        return bool(self.apple_client_id)
+
     @classmethod
     def load(cls, path: Path) -> Policy:
         """Read the policy document, refusing unknown keys: a typo must be loud, not ignored.
@@ -131,9 +137,12 @@ class Policy:
         return policy
 
     def validate(self) -> None:
-        for name in ("jwks_url", "apple_team_id", "apple_key_id", "apple_client_id"):
-            if not getattr(self, name):
-                raise ConfigError(f"{name} must not be empty")
+        if not self.jwks_url:
+            raise ConfigError("jwks_url must not be empty")
+        identifiers = ("apple_team_id", "apple_key_id", "apple_client_id")
+        empty = [name for name in identifiers if not getattr(self, name)]
+        if empty and len(empty) < len(identifiers):
+            raise ConfigError(f"{empty} must not be empty: all three, or none with Apple off")
         for name in (
             "key_lifetime_seconds",
             "propagation_seconds",
@@ -270,8 +279,10 @@ def plan_apple(secret: apple.ClientSecret | None, *, now: int, policy: Policy) -
 
     There is none, it is near its end, or the deployment's key, team or client is no longer the one
     it was minted from: Apple refuses a secret signed by a key that was revoked, however long the
-    secret still had.
+    secret still had. Never, where the deployment does not offer Apple sign-in.
     """
+    if not policy.manages_apple:
+        return False
     if secret is None or secret.key_id != policy.apple_key_id:
         return True
     return apple.renew_due(
@@ -387,6 +398,15 @@ async def apply(
                 f"because tokens signed under it are still in circulation",
             ),
         )
+    forget: tuple[str, ...] = ()
+    if secret is not None and not deployment.policy.manages_apple:
+        steps.append(
+            Step("apple-dropped", f"the client secret for {secret.key_id}: Apple sign-in is off")
+        )
+        # Forgotten in the state a rollback restores as well as in the one this pass writes.
+        secret = None
+        state = {**state, "apple": None}
+        forget = (APPLE_SECRET_VARIABLE,)
     if plan_apple(secret, now=moment, policy=deployment.policy):
         team_key = _read_apple_team_key(deployment.policy)
         secret = apple.mint(
@@ -432,7 +452,7 @@ async def apply(
         return outcome
 
     before = deployment.store.read_config()
-    deployment.store.write_config(document)
+    deployment.store.write_config(document, forget=forget)
     deployment.store.save_state(
         _state(planned, secret, moment, withdrawn={*_withdrawn(state), *retire})
     )
@@ -514,6 +534,8 @@ def status(
     due.extend(step.action for step in steps)
     if plan_apple(secret, now=moment, policy=deployment.policy):
         due.append("apple-renewed")
+    if secret is not None and not deployment.policy.manages_apple:
+        due.append("apple-dropped")
     active = keys.active(current)
     age = moment - active.created_at
     if age > deployment.policy.key_lifetime_seconds + deployment.policy.propagation_seconds:
@@ -521,8 +543,12 @@ def status(
             f"the signing key {active.kid} is {age}s old and its lifetime is "
             f"{deployment.policy.key_lifetime_seconds}s: a rotation was due and did not happen"
         )
-    if secret is not None and apple.alarm(
-        secret, now=moment, alarm_before_seconds=deployment.policy.apple_alarm_before_seconds
+    if (
+        secret is not None
+        and deployment.policy.manages_apple
+        and apple.alarm(
+            secret, now=moment, alarm_before_seconds=deployment.policy.apple_alarm_before_seconds
+        )
     ):
         alarms.append(
             f"the Apple client secret expires in {secret.expires_at - moment}s and was not renewed"
@@ -747,13 +773,20 @@ def _configure_alarms(dsn: str | None) -> bool:
     status is non-zero, which is what makes an overdue rotation a failing check rather than a
     discovery at sign-in time.
 
-    No scrubbing is configured because nothing here carries a credential: an alarm names a key id,
-    a fingerprint and an expiry instant. The DSN is the only secret in this process and it is read
-    from a command-line flag the entrypoint supplies, never from the environment directly.
+    An alarm names a key id, a fingerprint and an expiry instant. A crash is reported too, by the
+    SDK's own excepthook, and the frames it passed through hold the private half of the signing key,
+    the admin secret and Apple's team key: `include_local_variables` is off because the SDK would
+    otherwise send them. What it still sends is the message, the source lines, this command line and
+    the log lines before it, and none of those may carry material.
     """
     if not dsn:
         return False
-    sentry_sdk.init(dsn=dsn, traces_sample_rate=0.0, send_default_pii=False)
+    sentry_sdk.init(
+        dsn=dsn,
+        traces_sample_rate=0.0,
+        send_default_pii=False,
+        include_local_variables=False,
+    )
     return True
 
 
@@ -770,6 +803,10 @@ def main() -> None:
     )
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("status")
+    key_parser = sub.add_parser(
+        "check-apple-key", help="exit 1 unless the file is a key Apple could have issued"
+    )
+    key_parser.add_argument("file", type=Path)
     apply_parser = sub.add_parser("apply")
     apply_parser.add_argument("--dry-run", action="store_true")
     # Who asked for this, for the audit trail. A flag rather than an environment variable, because
@@ -798,10 +835,11 @@ def main() -> None:
     policy_parser = sub.add_parser("policy", help="compose the effective policy from a template")
     policy_parser.add_argument("--template", type=Path, required=True)
     policy_parser.add_argument("--out", type=Path, required=True)
-    policy_parser.add_argument("--apple-team-id", required=True)
-    policy_parser.add_argument("--apple-key-id", required=True)
-    policy_parser.add_argument("--apple-client-id", required=True)
-    policy_parser.add_argument("--apple-team-key-file", required=True)
+    # The three identifiers and the key together, or none of them: without them Apple is off.
+    policy_parser.add_argument("--apple-team-id", default="")
+    policy_parser.add_argument("--apple-key-id", default="")
+    policy_parser.add_argument("--apple-client-id", default="")
+    policy_parser.add_argument("--apple-team-key-file", default="")
     policy_parser.add_argument(
         "--legacy-hmac-file",
         default="",
@@ -817,6 +855,8 @@ def main() -> None:
     )
     alarms_wired = _configure_alarms(args.sentry_dsn)
 
+    if args.command == "check-apple-key":
+        raise SystemExit(0 if apple.usable(args.file.read_bytes()) else 1)
     if args.command == "policy":
         composed = compose_policy(
             template=args.template,
@@ -830,7 +870,13 @@ def main() -> None:
                 "jwks_url": args.jwks_url,
             },
         )
-        logger.info("policy composed at %s for Apple team %s", args.out, composed.apple_team_id)
+        logger.info(
+            "policy composed at %s, %s",
+            args.out,
+            f"for Apple team {composed.apple_team_id}"
+            if composed.manages_apple
+            else "with Apple sign-in off",
+        )
         return
 
     base: Path = args.base.resolve()

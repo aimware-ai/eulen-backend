@@ -21,7 +21,9 @@ from dataclasses import dataclass
 from typing import Final
 
 import jwt
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 
 AUDIENCE: Final = "https://appleid.apple.com"
 """Apple's fixed `aud` for a client-secret JWT. Not configurable: it is not Eulen's to choose."""
@@ -48,6 +50,18 @@ def fingerprint(private_key_pem: bytes) -> str:
         serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
     )
     return hashlib.sha256(der).hexdigest()[:16]
+
+
+def usable(private_key_pem: bytes) -> bool:
+    """Whether this is a key Apple could have issued: PEM that reads, on the curve ES256 signs with.
+
+    A yes or no rather than the reason, which would be the reader's own error about private bytes.
+    """
+    try:
+        key = serialization.load_pem_private_key(private_key_pem, password=None)
+    except (TypeError, ValueError, UnsupportedAlgorithm):
+        return False
+    return isinstance(key, ec.EllipticCurvePrivateKey) and isinstance(key.curve, ec.SECP256R1)
 
 
 def mint(

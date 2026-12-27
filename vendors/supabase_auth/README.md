@@ -67,13 +67,15 @@ Once per environment.
    pattern, one replica, and sleeping deliberately off — an identity service that sleeps is a
    sign-in that fails.
 4. **The public URL.** Point a domain or use the platform's, then set `API_EXTERNAL_URL`,
-   `GOTRUE_SITE_URL`, `GOTRUE_JWT_ISSUER` and every provider's `REDIRECT_URI` to match it. The
+   `GOTRUE_SITE_URL`, `GOTRUE_JWT_ISSUER` and the `REDIRECT_URI` of every provider that is on to match it. The
    provider consoles need the same values: `<origin>/callback` is where GoTrue receives an OAuth
    redirect, and each provider's own console has to allow it.
 5. **The variables**, from `config/auth.env.example`. The deployment refuses to start on a missing
    or placeholder value, so a partially filled environment fails visibly rather than serving a
-   half-configured sign-in.
-6. **The Apple team key** as `AUTH_APPLE_TEAM_KEY`: the `.p8` contents, downloaded once from the
+   half-configured sign-in. Each of the five providers must state `GOTRUE_EXTERNAL_<P>_ENABLED` as
+   exactly `true` or `false`; the template has on the two the clients offer, Google and Facebook, and
+   one that is off needs nothing else.
+6. **Only with Apple on, the Apple team key** as `AUTH_APPLE_TEAM_KEY`: the `.p8` contents, downloaded once from the
    Apple Developer portal. Apple allows one download, so keep a copy where the deployment differs —
    a rotated value is what `AUTH_APPLE_TEAM_KEY` is for.
 7. **The backend's four settings** from the table above.
@@ -91,9 +93,9 @@ None of this is in source control, and none of it can be derived:
 | `GOTRUE_HOOK_SEND_EMAIL_SECRETS` | generated once (`OPERATIONS.md` §6 has the command), and set to the same value as the backend's `ACCOUNT_EMAIL_HOOK_SECRETS`. No mail credential lives here any more: the mail provider's key is the backend's `EMAIL_API_KEY`, and the entrypoint refuses any `GOTRUE_SMTP_*` but the frequency |
 | `GOTRUE_HOOK_SEND_EMAIL_URI` | the backend `api` service's public `https` origin plus `/webhooks/account-email` |
 | `GOTRUE_SECURITY_CAPTCHA_SECRET` | Cloudflare Turnstile. Required when `GOTRUE_SECURITY_CAPTCHA_ENABLED=true` — which is how the entrypoint keeps a captcha-free rollout possible |
-| `AUTH_APPLE_TEAM_KEY`, `AUTH_APPLE_TEAM_ID`, `AUTH_APPLE_KEY_ID` | the Apple Developer portal |
-| `GOTRUE_EXTERNAL_{GOOGLE,FACEBOOK,APPLE,AZURE,X}_{CLIENT_ID,SECRET}` | each provider's console |
-| `SENTRY_DSN` | where an alarm goes. Optional to boot, but without it the Apple secret's expiry alarm is an error line in the platform's log and nothing else — the backend's watch (§4) cannot see that credential |
+| `GOTRUE_EXTERNAL_{GOOGLE,FACEBOOK,APPLE,AZURE,X}_{CLIENT_ID,SECRET}` | each provider's console, for the ones that are on |
+| `AUTH_APPLE_TEAM_KEY`, `AUTH_APPLE_TEAM_ID`, `AUTH_APPLE_KEY_ID` | the Apple Developer portal, only with Apple on |
+| `SENTRY_DSN` | where an alarm goes. Optional to boot, but without it a failed rotation, or with Apple on its secret's expiry alarm, is an error line in the platform's log and nothing else — the backend's watch (§4) cannot see that credential |
 
 `GOTRUE_EXTERNAL_APPLE_SECRET` is **not** on that list. The rotation mints it from the team key and
 writes it into the watched directory before GoTrue starts, which is why an Apple client secret that
@@ -109,10 +111,11 @@ expires is nobody's calendar item.
    from the template, a secret shorter than 16 characters, either hook disabled, a hook secret not
    in Standard Webhooks form, a `GOTRUE_SMTP_*` transport left over from before the send-email hook,
    a password change that does not need the emailed code on a session over a day old
-   (`GOTRUE_SECURITY_UPDATE_PASSWORD_REQUIRE_REAUTHENTICATION` not `true`), a provider
-   half-configured — each exits 64 with the variable named.
+   (`GOTRUE_SECURITY_UPDATE_PASSWORD_REQUIRE_REAUTHENTICATION` not `true`), a provider that does not
+   say whether it is on, or is on and half-configured — each exits 64 with the variable named.
 2. **Prepares the volume.** `config/`, `state/`, `keys/` at `0700`, owned by the user GoTrue runs as,
-   and the Apple team key and the admin credential (`jwt_secret`) written `0600`. The watched
+   and the admin credential (`jwt_secret`) and, with Apple on, its team key written `0600`. With
+   Apple off a team key from an earlier boot is removed. The watched
    directory is always `<volume>/config`: it is derived, not configurable, because the rotation
    engine decides its name.
 3. **Composes the policy** from `config/rotation.json.example`'s intervals and this deployment's
@@ -159,6 +162,9 @@ than the change; retiring after the key stops signing is what protects the token
 **Apple's client secret** is re-minted 7 days before its 30-day life ends, against Apple's six-month
 maximum. It is checked — signature, `alg`, `iss`, `sub`, `aud`, expiry — *before* it is written,
 because Apple cannot be asked and a bad secret would stop sign-ins the moment GoTrue reloaded it.
+With `GOTRUE_EXTERNAL_APPLE_ENABLED=false` there is none: nothing is minted, due or alarmed on. Turning
+Apple on or off is a variable change on the same volume: the next boot mints a secret, or drops the
+one it finds.
 
 ### By hand
 
