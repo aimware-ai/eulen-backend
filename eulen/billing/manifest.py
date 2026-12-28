@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Final
 
+from eulen.billing.account_admin import router as account_admin_router
 from eulen.billing.admin import router as admin_router
 from eulen.billing.jobs import (
     ensure_billing_schedules,
@@ -23,7 +24,7 @@ from eulen.blocks import BlockManifest, JobQueue, QueuedJob
 MANIFEST: Final = BlockManifest(
     name="billing",
     routes=(billing_router,),
-    internal_routes=(admin_router,),
+    internal_routes=(admin_router, account_admin_router),
     jobs=(
         QueuedJob(process_stripe_event, JobQueue.POST_TURN),
         QueuedJob(sweep_stripe_events, JobQueue.SCHEDULED),

@@ -310,8 +310,8 @@ class InstitutionEventResponse(BaseModel):
     at: datetime
 
 
-class InstitutionResponse(BaseModel):
-    """An institution as an operator reads it: its standing, its seats, and its history."""
+class InstitutionSummaryResponse(BaseModel):
+    """An institution as the list of them shows it: its standing and its seats."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -332,6 +332,10 @@ class InstitutionResponse(BaseModel):
     admin_deleted: bool | None
     """Whether the designated admin's account is deleted (§4.6) — it still holds the role on
     the institution's row, but nobody can sign in to use it. Null while none is designated."""
+
+
+class InstitutionResponse(InstitutionSummaryResponse):
+    """An institution as an operator reads it: its standing, its seats, and its history."""
 
     events: tuple[InstitutionEventResponse, ...]
     """Oldest first. An institution's history grows by a provisioning, a renewal a year and
@@ -480,6 +484,55 @@ async def provision_institution(
             activation_keys=provisioned.keys,
         )
     return response
+
+
+@router.get("/institutions", summary="Every institution", dependencies=[SignedRequest])
+async def list_institutions(request: Request) -> list[InstitutionSummaryResponse]:
+    """Every institution, newest first, as the staff console lists them (§19.7).
+
+    Whole rather than paged: an institution exists because a deal was closed by hand, so there
+    are as many as there are contracts. One query, whatever their number — the seats are
+    counted and the admins read beside the institutions, not once for each. An institution's
+    history is on its own read.
+    """
+    seats = (
+        select(
+            InstitutionSeat.institution_id,
+            func.count()
+            .filter(InstitutionSeat.status == SeatStatus.REDEEMED)
+            .label("seats_redeemed"),
+            func.max(InstitutionSeat.paid_through).label("paid_through"),
+        )
+        .group_by(InstitutionSeat.institution_id)
+        .subquery()
+    )
+    async with runtime_of(request).database.session() as session:
+        rows = await session.execute(
+            select(
+                Institution,
+                seats.c.seats_redeemed,
+                seats.c.paid_through,
+                User.email,
+                User.deleted_at,
+            )
+            .outerjoin(seats, seats.c.institution_id == Institution.id)
+            .outerjoin(User, User.id == Institution.admin_user_id)
+            .order_by(Institution.created_at.desc(), Institution.id)
+        )
+        return [
+            InstitutionSummaryResponse(
+                institution_id=institution.id,
+                name=institution.name,
+                tier=institution.tier,
+                status=institution.status,
+                seats=institution.seat_count,
+                seats_redeemed=seats_redeemed or 0,
+                paid_through=paid_through,
+                admin_email=email,
+                admin_deleted=None if email is None else deleted_at is not None,
+            )
+            for institution, seats_redeemed, paid_through, email, deleted_at in rows.tuples()
+        ]
 
 
 @router.get(

@@ -1575,6 +1575,9 @@ ignore_imports = [
     "eulen.billing.** -> eulen.accounts.buckets",
     "eulen.knowledge.** -> eulen.accounts.buckets",
     "eulen.memory.** -> eulen.accounts.buckets",
+    # §19.7: staff read an account's usage, and who pays for its plan, as the account's own plan
+    # surface states them (`usage_snapshot`, `payer_of`).
+    "eulen.billing.account_admin -> eulen.accounts.capabilities",
     # §18.8's budget, returned on every generation response in the one shape `GET /v1/usage`
     # serves (`usage_snapshot`), so the stream and the route cannot answer it differently.
     "eulen.chat.** -> eulen.accounts.capabilities",
@@ -1675,6 +1678,9 @@ ignore_imports = [
     "eulen.workspace.** -> eulen.accounts.exams",
     "eulen.agent.** -> eulen.accounts.fuse",
     "eulen.knowledge.** -> eulen.accounts.fuse",
+    # §19.7: a plan staff give free is the kernel's to decide and record; billing's route asks
+    # Stripe first, which the kernel cannot.
+    "eulen.billing.account_admin -> eulen.accounts.grants",
     "eulen.analytics.** -> eulen.accounts.institutions",
     "eulen.billing.** -> eulen.accounts.institutions",
     "eulen.agent.** -> eulen.accounts.ledger",
