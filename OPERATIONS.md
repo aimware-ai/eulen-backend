@@ -83,18 +83,20 @@ holds that, and that the table names every `Procfile` entry and Dockerfiles that
 
 ### Region
 
-**Recorded 2026-12-03: the backend has no region yet, because it is not deployed.** The Railway
-workspace the team's account reaches (read with the Railway CLI and API) holds no Eulen project:
-no `api`, no workers, no identity service, no `production` or `staging` environment. The identity
-section below says the same of the identity service. Read the region from each service's settings
-when the project is provisioned, and replace this paragraph with it.
+**Recorded 2026-12-28, the day of the first production deployment: everything runs in EU West
+(Amsterdam, `europe-west4-drams3a`).** The Railway project `eulen-backend`, environment
+`production`, holds `api`, `auth` (its volume in the same region), `scheduler`, the four workers,
+`diagram-browser`, `Postgres`, `Redis` and `auth-postgres`. `ingest` is not created yet, and there is
+no `staging` environment. `https://api.eulen.ai/health/ready` reports Postgres, Redis, object storage
+and inference `ok`, and `https://auth.eulen.ai` serves one ES256 signing key. **`SENTRY_DSN` is not
+set, so error reporting is off in production.**
 
 **The web client runs in EU West (Amsterdam, `europe-west4-drams3a`)**, a founder decision
 recorded in `eulen-frontend`'s `FRONTEND_TECH_STACK.md` §8.3. Every signed-in request goes from
 the student's browser to this backend, and the client's files are only the first load, so a
-backend in another region adds its distance to every request. **Provision the backend in EU West
-as well** (decided 2026-12-03 by the lead, under the founder's instruction); only a proposal for a
-different region goes to the founders.
+backend in another region adds its distance to every request. **Every backend service is provisioned
+in EU West as well** (decided 2026-12-03 by the lead, under the founder's instruction); only a
+proposal for a different region goes to the founders.
 
 **Railway offers no region in the Middle East.** Its four deploy regions
 (`docs.railway.com/deployments/regions`, read 2026-12-03) are US West (California, `us-west2`),
@@ -179,8 +181,10 @@ rather than deciding it: each client's production origin is admitted by staging 
 production. It grants nothing beyond what the paragraph above describes — no credential crosses
 environments, since each has its own identity service.
 
-**Status, 2026-12-18: none of these is set anywhere**, because neither environment exists yet
-(Region, above). They are applied when each environment is provisioned.
+**Status, 2026-12-28:** `production` exists and `staging` does not (Region, above), so staging's
+values are applied when it is provisioned. Four of production's values were compared with this table
+and match it exactly: `CORS_ALLOWED_ORIGINS` and `CLIENT_ORIGIN` on `api`, and `GOTRUE_SITE_URL` and
+`GOTRUE_URI_ALLOW_LIST` on `auth`.
 
 **The preview hostname.** Railway names a pull request's environment `<repository>-pr-<number>`
 and gives each service with a Railway-provided domain `<service>-<environment>.up.railway.app`.
@@ -359,8 +363,8 @@ curl -si -X OPTIONS "<presigned PUT url>" -H "Origin: https://app.eulen.ai" \
 the JSON `tools/bucket_cors.py` gives for `local`, at the founder's instruction, rather than with an
 admin token, so no bucket-administration credential was created. It replaced a rule set by hand
 earlier that admitted `https://eulen.ai`, `https://staging.eulen.ai` and `http://localhost:5173`
-with a 3600-second cache; those origins belong to the production and staging buckets, which do not
-exist yet. It was verified from outside with URLs presigned by `ObjectStorage` using the backend's
+with a 3600-second cache; those origins belong to the production and staging buckets, which did not
+exist then. It was verified from outside with URLs presigned by `ObjectStorage` using the backend's
 own object-scoped token, over HTTPS against R2: preflights for `PUT` from `http://localhost:5173`
 and `http://127.0.0.1:4180` answered `204` with `Access-Control-Allow-Origin` naming the origin and
 `Access-Control-Allow-Methods: PUT, GET`. Preflights from `https://evil.example` and
@@ -370,9 +374,13 @@ returned `200` with `Access-Control-Allow-Origin`. The presigned `GET` returned 
 `Access-Control-Allow-Origin` for `http://localhost:5173` and none for `https://evil.example`. The
 test object under `tmp/` was deleted. `--check` could not be run against it: the only credential
 available is the object-scoped token, which R2 refuses `GetBucketCors` (`AccessDenied`, exit `2`).
-Still to do: no hosted bucket exists, because the Railway workspace holds no Eulen project (Region,
-above). Apply `--environment staging` or `--environment production` (or the dashboard JSON for that
-environment) to each hosted bucket when it is provisioned, and update this paragraph.
+
+**Status, 2026-12-28: the production bucket's rule is confirmed by its behaviour.** It was set from
+the Cloudflare dashboard and probed from outside with preflights for `PUT` and `GET`. From
+`https://app.eulen.ai` they answered `204`, with `Access-Control-Allow-Origin` naming the origin,
+`Access-Control-Allow-Methods: PUT, GET` and `content-type` allowed; from `https://evil.example`,
+`403`. `--check` itself was not run. Still to do: apply `--environment staging` (or its dashboard
+JSON) to the `staging` bucket when it is provisioned, and update this paragraph.
 
 **Observed on a store, not only stubbed.** `tests/tools/test_bucket_cors.py` proves the rule and the
 reconcile logic against `botocore`'s stubber. On 2026-12-06 the command was also run against
@@ -630,8 +638,10 @@ cache, and that an empty directory fails with `FileNotFoundError` rather than fa
 *Confirmed only by the first
 Railway build:* that `python` resolves in the build phase (Nixpacks documents its Python
 provider as putting its virtualenv on `PATH`), that huggingface.co is reachable from the builder,
-and the image size. After that build, check the worker's log for `The structural parser is warm`,
-and that a PDF ingests with `HF_HUB_OFFLINE=1`.
+and the image size. *Seen on that build (2026-12-28):* `worker-long-running` logged `The structural
+parser's models are loaded` and `The structural parser is warm`, the first with `models_prefetched`
+`true` and `models_from` `/app/docling-models`. The models came from the build, which settles the
+first two points. *Still to check:* the image size, and that a PDF ingests with `HF_HUB_OFFLINE=1`.
 
 `worker-long-running` also loads the models when it boots, on a background thread
 (`jobs.warm_up`) and into a child process that keeps them: the first upload does not wait for
@@ -830,7 +840,8 @@ retries; restart the `scheduler` and it is re-seeded.
 
 `snapshot_health` computes §25.3's set every fifteen minutes, logs the whole snapshot at
 `info`, and logs a breach at `error` — which Sentry's logging integration turns into an
-event. There is no second alerting system.
+event. There is no second alerting system, and production has no `SENTRY_DSN` yet (2026-12-28), so
+until it is set a breach is only a line in the log.
 
 | Metric | Threshold | What it means | First action |
 |---|---|---|---|
@@ -2027,9 +2038,9 @@ admin API**.
 **Status, stated exactly.** Proven in CI on the image this repository builds: the 25 contract checks
 against the built artifact, started by the shipped entrypoint (`identity-deployed.yml`, run
 37710952602); the rotation against a live GoTrue, 14 of 14 claims, 1,678 refreshes and zero failures
-across a full rotation (`rotation-proof.yml`, run 37710952571). **Not done: a Railway service has not
-been created**, so nothing below has been observed on Railway itself, and the operator's variables in
-the runbook's §2 table are all still to be supplied.
+across a full rotation (`rotation-proof.yml`, run 37710952571). **On Railway since 2026-12-28:** the
+service runs in `production` as `auth` and serves one ES256 signing key at `https://auth.eulen.ai`.
+Nothing else below is recorded as observed on Railway itself.
 
 **Who calls it, and for what.**
 
@@ -2122,7 +2133,9 @@ branch they deploy from**: a rebuilt identity service without the hook variables
 needs.
 
 *Acceptance gate — mandatory, founder decision D24 (2026-11-28).* Real email delivery is not
-enabled until all three pass, and they have **not been run yet**:
+enabled until all three pass. **None has passed yet** (2026-12-28): only the domain-record half of
+(c) is done. `eulen.ai` is verified at Resend, with click and open tracking both `false`. Rendering,
+real delivery, the byte comparison of links, the wrong secret and the log search have not been run:
 
 - **(a) Rendering** verified in Gmail, Outlook and Apple Mail (check 2 below).
 - **(b) Real delivery through Resend** verified (check 2 below: messages actually arrive from
@@ -2197,10 +2210,11 @@ not Railway's limits.
 - **Connections.** A process holds at most 13 (`engine.py`: 5 pooled plus 5 overflow, and 3 kept
   apart for the transactions a credit admission opens inside its caller's); sessions are
   short blocks, none spanning a provider stream (checked in `chat/turn.py`). PostgreSQL's default is
-  100 with 3 reserved — too few for the topology below — so **raise `max_connections` to 200
-  before launch** (`ALTER SYSTEM SET max_connections = 200;` then restart the Postgres service; each
+  100 with 3 reserved — too few for the topology below — so **`max_connections` must be at least
+  200** (`ALTER SYSTEM SET max_connections = 200;` then restart the Postgres service; each
   idle connection costs a few MB of the instance's memory): **197 usable, 185 once there is room for
-  a migration and an operator**.
+  a migration and an operator**. Production has 500, stored in `postgresql.auto.conf` (2026-12-28),
+  so the limit of 185 used below is conservative there.
 - **Throughput.** Eulen admits 400 concurrent model calls (`INFERENCE_MAX_CONCURRENCY`, founder
   2026-11-07, beneath DeepSeek's 2,500 per account). **What binds a worker is its event loop, not
   its job count**: the capacity simulation measured an interactive worker at 85–95% of a core while
@@ -2222,6 +2236,8 @@ not Railway's limits.
 | `worker-scheduled` | 1 | One or two, per §1 |
 | `scheduler` | 1 | A second is safe (§32.8) but adds 13 connections and a poll |
 | `ingest` | 0 | Run-and-release; running it adds 13 connections, **156** with the table above, inside the 185 the raised `max_connections` leaves |
+
+**In production today (2026-12-28) `worker-interactive` runs 2 replicas for now**, not the five above.
 
 Scale `api` or `worker-interactive` first, and only when CPU holds above about 70 % or a queue
 stays deep; re-sum the connections each time (13 a replica) and stay under 185. **Not yet measured
