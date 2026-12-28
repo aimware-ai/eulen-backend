@@ -559,14 +559,32 @@ class TestTheAuditLog:
         assert record.__dict__["target"] == ACCOUNT_ID
         assert record.__dict__["upstream_status"] == httpx2.codes.CONFLICT
 
-    def test_a_read_is_below_the_level_a_deployment_logs_at(
+    def test_a_read_is_a_line_too_naming_who_looked_at_whom(
         self, signed_in: TestClient, caplog: pytest.LogCaptureFixture
     ) -> None:
-        with caplog.at_level(logging.DEBUG, logger="eulen.console"):
+        """At the level a deployment writes at: which staff member read which account is
+        what the line is for."""
+        with caplog.at_level(logging.INFO, logger="eulen.console"):
             signed_in.get(f"/api/accounts/{ACCOUNT_ID}")
 
         (record,) = forwarding_records(caplog)
-        assert record.levelno == logging.DEBUG
+        assert record.levelno == logging.INFO
+        assert record.__dict__["staff"] == STAFF
+        assert record.__dict__["operation"] == "GET /accounts/{id}"
+        assert record.__dict__["target"] == ACCOUNT_ID
+        assert record.__dict__["upstream_status"] == httpx2.codes.OK
+
+    def test_a_lookups_line_names_no_account_and_not_the_address_searched_for(
+        self, signed_in: TestClient, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(logging.INFO, logger="eulen.console"):
+            signed_in.get("/api/accounts", params={"email": "student@example.com"})
+
+        (record,) = forwarding_records(caplog)
+        assert record.levelno == logging.INFO
+        assert record.__dict__["operation"] == "GET /accounts"
+        assert record.__dict__["target"] is None
+        assert "student" not in f"{record.getMessage()} {record.__dict__}"
 
     def test_the_written_line_keeps_the_staff_address_and_the_correlation_id(
         self, launch: Launch, google: Google, capsys: pytest.CaptureFixture[str]

@@ -13,6 +13,12 @@ out again; those bytes are both what is signed and what is sent, and the address
 read back from the request as the HTTP client will put it on the wire. A body's own
 `operator` is overwritten, so a record of who acted can only ever name the session.
 
+**Every operation forwarded is one line at `info`, a read as much as a change**: the staff
+member, the operation, the id it acted on and the API's status. Which staff member looked at
+which account is what the line is for, so a read is not logged lower than the level a
+deployment writes at. No line holds a body or a query: a lookup's line names no id and never
+the address searched for.
+
 **Nothing is retried, and no redirect is followed.** A changing request that failed may have
 been carried out, so sending it again is the staff member's decision, with the account in
 front of them. A redirect would move a signed request to an address nobody listed.
@@ -270,10 +276,8 @@ class Forwarder:
             )
             raise api_refused()
 
-        logger.log(
-            logging.INFO if changing else logging.DEBUG,
-            "An operation was forwarded",
-            extra={**outcome, "upstream_status": answer.status_code},
+        logger.info(
+            "An operation was forwarded", extra={**outcome, "upstream_status": answer.status_code}
         )
         return Response(
             content=answer.content,

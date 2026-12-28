@@ -534,12 +534,14 @@ Addresses are compared trimmed and without case. The list is read on every reque
 address is refused on its next request after the deploy, whatever session it holds, with no need
 to rotate anything. The address must be the one the person's Google account signs in with.
 
-**Who did what.** Every change the console forwards is one `info` line from
-`eulen.console.forwarding`, `An operation was forwarded`, with `staff`, `operation` (the method
-and path, such as `POST /accounts/{id}/standing/suspend`), `target` (the account's, institution's
-or announcement's id), `upstream_status` and the correlation id the dashboard's response carried
-in `X-Correlation-ID`. `api` records the same address as the `operator` of the change itself.
-Reads are logged at `debug`. No line holds a request or response body.
+**Who did what.** Every operation the console forwards, a read as much as a change, is one `info`
+line from `eulen.console.forwarding`, `An operation was forwarded`, with `staff`, `operation` (the
+method and path, such as `POST /accounts/{id}/standing/suspend`), `target` (the account's,
+institution's or announcement's id, empty for a list or a lookup), `upstream_status` and the
+correlation id the dashboard's response carried in `X-Correlation-ID`. So the log says which staff
+member looked at which account, as well as who changed what. `api` records the same address as
+the `operator` of a change itself. No line holds a request or response body, or the address an
+account lookup searched for.
 
 **When sign-in fails**, the dashboard is returned to with one of two codes, and `console`'s log
 has the reason:
