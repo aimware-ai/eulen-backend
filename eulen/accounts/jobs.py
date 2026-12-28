@@ -231,7 +231,10 @@ async def watch_identity_provider(ctx: dict[str, Any]) -> str:
 
 
 async def sweep_expired_grants(ctx: dict[str, Any]) -> int:
-    """End every granted plan whose date has passed, and reschedule (§19.7). How many it ended."""
+    """End every granted plan whose date has passed, and reschedule (§19.7). How many it ended.
+
+    Raises `grants.GrantSweepError` where an account's grant could not be ended: every other
+    account was still tried, and the failure reaches ARQ as every scheduled job's does."""
     database: Database = ctx[CONTEXT_DATABASE]
     now = datetime.now(UTC)
     async with database.session() as session:

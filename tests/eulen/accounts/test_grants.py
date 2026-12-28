@@ -9,11 +9,13 @@ person comes to hold; and an account has an open `plan_grants` row exactly while
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from sqlalchemy import func, select, text, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import grants
 from eulen.accounts.entitlements import MATRIX, effective_tier, entitlements_for, is_dormant
@@ -567,6 +569,53 @@ async def test_the_sweep_ends_a_grant_whose_date_has_passed_and_no_other(
     for untouched in (running, permanent):
         assert (await _plan(database, untouched)).status is SubscriptionStatus.GRANTED
     assert await _sweep(database) == 0
+
+
+async def test_one_grant_that_cannot_be_ended_does_not_keep_the_rest_from_ending(
+    database: Database,
+    student: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The sweep reads accounts in the order of their ids, so a failure that stopped it would
+    stop it at the same account on every run, and nobody after that account would ever lose an
+    expired grant. The account that fails is skipped, named in the log, and the job still fails,
+    as the seat sweep leaves one seat that fails behind (`billing.seats`)."""
+    async with database.session() as session:
+        others = [User(email=f"{uuid.uuid4().hex}@example.edu.jo") for _ in range(2)]
+        session.add_all(others)
+        await session.flush()
+        stuck, *rest = sorted([student, *(user.id for user in others)])
+    for user_id in (stuck, *rest):
+        await _grant(database, user_id, expires_at=datetime.now(UTC) + timedelta(days=1))
+        await _expire_now(database, user_id)
+    expire = grants._expire
+
+    async def all_but_the_first(session: AsyncSession, user_id: uuid.UUID, now: datetime) -> bool:
+        if user_id == stuck:
+            raise RuntimeError("this one cannot be ended")
+        return await expire(session, user_id, now)
+
+    monkeypatch.setattr(grants, "_expire", all_but_the_first)
+
+    with (
+        caplog.at_level(logging.ERROR, logger="eulen.accounts.grants"),
+        pytest.raises(grants.GrantSweepError) as raised,
+    ):
+        await _sweep(database)
+
+    assert (raised.value.ended, raised.value.failed) == (2, 1)
+    [record] = [entry for entry in caplog.records if entry.name == "eulen.accounts.grants"]
+    assert record.__dict__["user_id"] == str(stuck)
+    assert record.exc_info is not None
+    for user_id in rest:
+        assert (await _plan(database, user_id)).status is SubscriptionStatus.ACTIVE
+    assert (await _plan(database, stuck)).status is SubscriptionStatus.GRANTED
+    [row] = await _grants(database, stuck)
+    assert row.ended_at is None
+
+    monkeypatch.undo()
+    assert await _sweep(database) == 1
 
 
 async def test_the_sweep_schedules_its_next_run_and_is_seeded_at_startup(

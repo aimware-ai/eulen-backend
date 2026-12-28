@@ -84,6 +84,16 @@ class GrantRefusedError(Exception):
         self.refusal = refusal
 
 
+class GrantSweepError(Exception):
+    """The sweep ended `ended` expired grants and could not end `failed` others, each of them
+    logged with its account."""
+
+    def __init__(self, *, ended: int, failed: int) -> None:
+        super().__init__(f"{failed} expired grants could not be ended; {ended} were")
+        self.ended = ended
+        self.failed = failed
+
+
 async def refusal(
     session: AsyncSession, subscription: Subscription, *, now: datetime
 ) -> Refusal | None:
@@ -264,7 +274,14 @@ async def _expire(session: AsyncSession, user_id: uuid.UUID, now: datetime) -> b
 
 async def sweep(database: Database, now: datetime) -> int:
     """End every grant whose date has passed, each account in a transaction of its own. How
-    many it ended."""
+    many it ended.
+
+    **One account that fails does not stop the rest**, as one seat does not stop the seat sweep
+    (`billing.seats`). The accounts are read in the order of their ids, so a failure that ended
+    the run would end every later run at the same account, and nobody after it would lose an
+    expired grant. Its transaction rolls back, it is logged with its account, and once every
+    other account has been tried the run raises `GrantSweepError`: the job fails, and says so.
+    """
     due = (
         select(PlanGrant.user_id)
         .where(PlanGrant.ended_at.is_(None), PlanGrant.expires_at <= now)
@@ -272,24 +289,33 @@ async def sweep(database: Database, now: datetime) -> int:
         .limit(SWEEP_BATCH)
     )
     ended = 0
+    failed = 0
     after: uuid.UUID | None = None
     while True:
         statement = due if after is None else due.where(PlanGrant.user_id > after)
         async with database.session() as session:
             users = list((await session.scalars(statement)).all())
         for user_id in users:
-            async with database.session() as session:
-                if await _expire(session, user_id, now):
-                    ended += 1
+            try:
+                async with database.session() as session:
+                    if await _expire(session, user_id, now):
+                        ended += 1
+            except Exception:
+                failed += 1
+                logger.exception("Ending an expired grant failed", extra={"user_id": str(user_id)})
         if len(users) < SWEEP_BATCH:
-            return ended
+            break
         after = users[-1]
+    if failed:
+        raise GrantSweepError(ended=ended, failed=failed)
+    return ended
 
 
 __all__ = [
     "DELETED",
     "SWEEP_BATCH",
     "GrantRefusedError",
+    "GrantSweepError",
     "Refusal",
     "UnknownAccountError",
     "end_for_deletion",
