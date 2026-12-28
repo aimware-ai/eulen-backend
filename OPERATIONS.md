@@ -3183,7 +3183,12 @@ back past this release, revoke every open grant** (§5), and check that
 `SELECT count(*) FROM plan_grants WHERE ended_at IS NULL` answers 0. Give them again once you have
 rolled forward: `plan_grants` keeps who had what, until when and why. The previous version ignores
 both tables. It has no `sweep_expired_grants` job, so the one `due_work` row left behind is
-dispatched once and fails; this release seeds it again when it starts. `alembic downgrade` drops both
+dispatched once and fails; this release seeds it again when it starts. **Rolling forward can lose
+the same row.** A `worker-scheduled` of the previous version that is still running while this one
+is deployed fails the job it does not know, and the job is what schedules its next run. Railway
+deploys every service at once, so the order cannot be chosen there. Once this release runs
+everywhere, `SELECT 1 FROM due_work WHERE kind = 'sweep_expired_grants'` must return a row; if it
+does not, restart `scheduler`, which seeds the row when it starts. `alembic downgrade` drops both
 tables, and with them who was given a plan and whose renewal was stopped; export them first, or roll
 forward. The status stays in the database either way, because Postgres cannot drop an enum value.
 
