@@ -480,9 +480,11 @@ key, and running exactly one replica is not a requirement.
 docstring is its contract with the dashboard). It does three things: signs staff in with Google,
 checks every request against a list of staff addresses, and forwards a fixed table of operations
 to `api`'s signed operator surface, `/internal/v1/admin` (§5's institution, announcement, picture
-and standing procedures), signing each with `ADMIN_API_SECRET` and naming the signed-in address
-as its `operator`. The account export and the events feed are not in the table. Staff are not
-Eulen users: the console never touches a user account or the identity service.
+and standing procedures, and its account lookup, free plans and renewal stops), signing each with
+`ADMIN_API_SECRET` and naming the signed-in address as its `operator`. The table is `OPERATIONS`
+in `eulen/console/forwarding.py`, and `tests/eulen/console/test_api_seam.py` fails if a row names
+a route `api` does not mount. The account export and the events feed are not in the table. Staff
+are not Eulen users: the console never touches a user account or the identity service.
 
 **It holds no database, storage, payment or mail credential, and is given none.** It reads the
 seven variables below and how to log (`LOG_LEVEL`, `SENTRY_DSN`, `SENTRY_RELEASE`,
@@ -1254,10 +1256,11 @@ same person signing up with another address.
 
 ### Giving an account a plan free, and stopping a card plan's renewal
 
-The founders' rules of 2026-12-28 (architecture §19.7). Staff do both from the staff console, which
-calls the routes below with the signed-in staff member as `operator`. They are on the same signed
-administrative surface (`ADMIN_API_SECRET`) as the picture and standing routes above, and can be
-called by hand the same way:
+The founders' rules of 2026-12-28 (architecture §19.7). Staff do both from the staff console (§1,
+"The staff console"), which calls the routes below with the signed-in staff member as `operator`,
+whatever the request said. They are on the same signed administrative surface
+(`ADMIN_API_SECRET`) as the picture and standing routes above, and can be called by hand the same
+way:
 
 ```
 GET  /internal/v1/admin/accounts?email=<address>                # accounts with exactly this address
