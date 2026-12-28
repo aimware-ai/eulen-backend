@@ -1039,7 +1039,8 @@ async def covered_otherwise(
     now: datetime,
 ) -> bool:
     """Whether the account is covered by something §19.6's fallback must never replace: a plan
-    the student pays for other than the subscription `besides`, or a seat still paid for.
+    the student pays for other than the subscription `besides`, a seat still paid for, or a
+    plan staff gave free (§19.7).
 
     Asked by both authors of a fallback's outcome — the sweep, from Stripe's answer, and the
     webhook for the subscription it created — before either moves the plan. Moving it
@@ -1049,6 +1050,9 @@ async def covered_otherwise(
     sweep ends it at its period end.
     """
     if personal_plan_in_force(subscription) and subscription.stripe_subscription_id != besides:
+        return True
+    if subscription.status is SubscriptionStatus.GRANTED:
+        # Granted in the seconds the charge was in flight, after the seat's term had passed.
         return True
     return (
         subscription.status is SubscriptionStatus.INSTITUTIONAL

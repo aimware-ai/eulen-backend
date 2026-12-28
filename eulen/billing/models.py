@@ -40,7 +40,7 @@ from decimal import Decimal
 from enum import StrEnum
 from typing import Any
 
-from sqlalchemy import ForeignKeyConstraint, Index, Numeric, UniqueConstraint, text
+from sqlalchemy import ForeignKeyConstraint, Index, Numeric, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -347,3 +347,31 @@ class SeatFallbackCharge(Base):
     """When Stripe was told to end this subscription at its period end because it had become
     redundant — the seat was renewed past it, the student is covered by another plan or seat,
     or they withdrew their consent (founder, 2026-10-22: stop charges, never refund)."""
+
+
+class PlanRenewalStop(Base, UserScopedMixin):
+    """`plan_renewal_stops`: staff asked Stripe to stop a card plan renewing, and Stripe
+    answered (§19.7).
+
+    Only added to: one row per request Stripe answered — that the plan will end with its
+    period, or that it had already ended — and never one it refused or did not answer.
+    It records who asked and why. Whether the plan is set to end is Stripe's to say, and
+    `subscriptions.ends_at_period_end` is written from Stripe's own event, never from this row.
+    In the account's export, and erased with it.
+    """
+
+    __tablename__ = "plan_renewal_stops"
+    __table_args__ = (
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_plan_renewal_stops_user_id_users"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    stripe_subscription_id: Mapped[str] = mapped_column(nullable=False)
+    """The subscription that was set to end at its period end."""
+
+    stopped_by: Mapped[str] = mapped_column(Text(), nullable=False)
+    """The staff member who asked, as the signed request named them."""
+
+    reason: Mapped[str] = mapped_column(Text(), nullable=False)
+    """Why, in their words."""

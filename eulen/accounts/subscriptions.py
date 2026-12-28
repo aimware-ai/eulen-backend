@@ -39,10 +39,12 @@ from sqlalchemy import (
     Boolean,
     ForeignKeyConstraint,
     Index,
+    Text,
     UniqueConstraint,
     inspect,
     select,
     text,
+    update,
 )
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -119,19 +121,22 @@ def annual_discount(settings: AppSettings, tier: Tier) -> Decimal:
 
 
 class SubscriptionStatus(StrEnum):
-    """§4.2's four statuses.
+    """§4.2's five statuses.
 
     `paused` is §19.5's single answer to both a deliberate downgrade and a failed
     payment. `institutional` marks a seat covered by an institution's invoice rather
     than by the student's own card (§19.6) — the entitlement is identical to any other
     student's on that tier, and the status exists only so the billing surface knows who
-    is paying.
+    is paying. `granted` marks a plan staff gave the account free (§19.7): the same
+    entitlement again, with nobody paying, and an open `plan_grants` row beside it for as
+    long as the status holds.
     """
 
     ACTIVE = "active"
     PAST_DUE = "past_due"
     PAUSED = "paused"
     INSTITUTIONAL = "institutional"
+    GRANTED = "granted"
 
 
 PAYING_STATUSES: Final[frozenset[SubscriptionStatus]] = frozenset(
@@ -141,8 +146,8 @@ PAYING_STATUSES: Final[frozenset[SubscriptionStatus]] = frozenset(
 
 `active` is paid, and `past_due` is a card Stripe is still retrying — a payment in
 progress rather than one that failed, which §19.5 keeps entitled. Every other status belongs
-to a plan no card of the student's is being charged for: a paused plan has stopped, and §19.6
-bills an institutional seat to the institution.
+to a plan no card of the student's is being charged for: a paused plan has stopped, §19.6
+bills an institutional seat to the institution, and a granted plan is free (§19.7).
 
 Every caller asks this one question and must answer it identically — whether an invoice's
 outcome may move a plan (`billing.service`), and whether a personal plan is in force
@@ -202,6 +207,15 @@ class TransitionReason(StrEnum):
     SEAT_FALLBACK = "seat_fallback"
     """The seat ended and the student's own card took over at the seat's tier, monthly, on
     the consent they gave (§19.6's personal-card fallback, §32.101)."""
+
+    GRANTED = "granted"
+    """Staff gave the account the plan free (§19.7)."""
+
+    GRANT_REVOKED = "grant_revoked"
+    """A granted plan was ended before its time: by staff, or by the account's deletion."""
+
+    GRANT_EXPIRED = "grant_expired"
+    """A granted plan reached the date it was given until."""
 
 
 class Subscription(Base, UserScopedMixin):
@@ -370,6 +384,97 @@ class EntitlementSnapshot(Base, UserScopedMixin):
     """
 
 
+class GrantEndCause(StrEnum):
+    """How a granted plan ended (`plan_grants.end_cause`)."""
+
+    REVOKED = "revoked"
+    """Staff ended it, or the account was deleted (`ended_by` is then null)."""
+
+    EXPIRED = "expired"
+    """It reached `expires_at`."""
+
+    REPLACED = "replaced"
+    """Another plan took its place: a later grant (`ended_by` names who gave it), a plan the
+    person bought, or an institution's key."""
+
+
+class PlanGrant(Base, UserScopedMixin):
+    """`plan_grants`: a plan staff gave an account free, and how it ended (§19.7).
+
+    **An account has an open row (`ended_at` null) exactly while `subscriptions.status` is
+    `granted`.** `eulen.accounts.grants` opens one and ends one; `transition` below closes it
+    as replaced when the plan moves off `granted` any other way. A row is closed once and
+    never reopened or deleted. In the account's export, and erased with it.
+    """
+
+    __tablename__ = "plan_grants"
+    __table_args__ = (
+        ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_plan_grants_user_id_users"),
+        # One open grant per account: a second concurrent grant is refused by the database.
+        Index(
+            "uq_plan_grants_user_id",
+            "user_id",
+            unique=True,
+            postgresql_where=text("ended_at IS NULL"),
+        ),
+        # The expiry sweep's read (`grants.expired`): the open grants that have a date.
+        Index(
+            "ix_plan_grants_expires_at",
+            "expires_at",
+            postgresql_where=text("ended_at IS NULL AND expires_at IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+
+    tier: Mapped[Tier] = mapped_column(native_enum(Tier, "subscription_tier"), nullable=False)
+    """The plan given: Plus, Pro or Max."""
+
+    expires_at: Mapped[datetime | None] = mapped_column(default=None)
+    """When the grant ends by itself, or null for one that lasts until it is revoked."""
+
+    granted_by: Mapped[str] = mapped_column(Text(), nullable=False)
+    """The staff member who gave it, as the signed request named them."""
+
+    reason: Mapped[str] = mapped_column(Text(), nullable=False)
+    """Why, in their words."""
+
+    ended_at: Mapped[datetime | None] = mapped_column(default=None)
+
+    end_cause: Mapped[str | None] = mapped_column(Text(), default=None)
+    """One of `GrantEndCause`, or null while open. Text, so one a later release adds is readable
+    after a rollback."""
+
+    ended_by: Mapped[str | None] = mapped_column(Text(), default=None)
+    """The staff member who revoked it or gave the grant that replaced it. Null where nobody on
+    staff ended it: an expiry, a purchase, a key, the account's deletion."""
+
+    end_reason: Mapped[str | None] = mapped_column(Text(), default=None)
+    """That staff member's reason, or a fixed phrase saying what ended it."""
+
+
+async def close_grant(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    *,
+    cause: GrantEndCause,
+    at: datetime,
+    by: str | None,
+    reason: str | None,
+) -> bool:
+    """End the account's open grant, if it has one. Whether it had.
+
+    Only the record: the caller moves the plan in the same transaction (`grants`, `transition`).
+    """
+    closed = await session.execute(
+        update(PlanGrant)
+        .where(PlanGrant.user_id == user_id, PlanGrant.ended_at.is_(None))
+        .values(ended_at=at, end_cause=cause.value, ended_by=by, end_reason=reason)
+        .returning(PlanGrant.id)
+    )
+    return closed.first() is not None
+
+
 def personal_plan_in_force(subscription: Subscription) -> bool:
     """Whether a plan the student pays for with their own card is what the account is on.
 
@@ -529,7 +634,7 @@ async def record_identity(
     return Identity.MATCHED
 
 
-async def _stored_row(session: AsyncSession, user_id: uuid.UUID) -> tuple[Subscription, bool]:
+async def stored_row(session: AsyncSession, user_id: uuid.UUID) -> tuple[Subscription, bool]:
     """The account's row, locked, inserting the default one if it has none — and whether this
     call inserted it.
 
@@ -573,7 +678,7 @@ async def record_pending(
     pending subscription has to be named somewhere for its first entitled event to find it,
     and a row reading Idle and active is the plan `resolve` reports for no row at all.
     """
-    subscription, _ = await _stored_row(session, user_id)
+    subscription, _ = await stored_row(session, user_id)
     if customer_id is not None and subscription.stripe_customer_id is None:
         subscription.stripe_customer_id = customer_id
     subscription.pending_stripe_subscription_id = subscription_id
@@ -639,12 +744,28 @@ async def transition(
     plan.** A subscription event states it; anything else (an invoice, a pause, a seat) leaves
     it as it was — except that a plan no card is paying for has no period end to be set to,
     so it is cleared on every status outside `PAYING_STATUSES`.
+
+    **A plan that leaves `granted` closes its grant** (§19.7). `grants` ends a grant itself,
+    with its own cause, before it comes here; any other way off the status is a plan that took
+    the grant's place — a purchase, an institution's key — and the open `plan_grants` row is
+    closed as replaced in this transaction, so no path can leave one open behind a plan that is
+    no longer granted.
     """
-    subscription, is_new = await _stored_row(session, user_id)
+    subscription, is_new = await stored_row(session, user_id)
 
     previous_tier = subscription.tier
     previous_status = subscription.status
     unchanged = not is_new and previous_tier is tier and previous_status is status
+
+    if previous_status is SubscriptionStatus.GRANTED and status is not SubscriptionStatus.GRANTED:
+        await close_grant(
+            session,
+            user_id,
+            cause=GrantEndCause.REPLACED,
+            at=at,
+            by=None,
+            reason=f"Replaced by another plan ({reason.value}).",
+        )
 
     subscription.tier = tier
     subscription.status = status

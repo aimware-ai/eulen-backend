@@ -82,6 +82,10 @@ STRICT: Final[dict[tuple[str, str], str]] = {
         f"{FAILS_CLOSED}: delivery reads it to decide whether the student has the category on, "
         "which unsubscribe link to sign and which email to write (`Notifier.deliver`)"
     ),
+    ("plan_grants", "tier"): (
+        f"{FAILS_CLOSED}: a repeated grant changes nothing only where the open one is of the same "
+        "plan (`grants.grant`)"
+    ),
     ("profile_pictures", "source"): (
         f"{FAILS_CLOSED}: it decides which of an account's pictures is shown "
         "(`pictures._preferred`)"
