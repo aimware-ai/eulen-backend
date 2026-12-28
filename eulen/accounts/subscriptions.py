@@ -417,7 +417,7 @@ class PlanGrant(Base, UserScopedMixin):
             unique=True,
             postgresql_where=text("ended_at IS NULL"),
         ),
-        # The expiry sweep's read (`grants.expired`): the open grants that have a date.
+        # The expiry sweep's read (`grants.sweep`): the open grants that have a date.
         Index(
             "ix_plan_grants_expires_at",
             "expires_at",
