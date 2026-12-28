@@ -68,6 +68,14 @@ holds that, and that the table names every `Procfile` entry and Dockerfiles that
 - **Every `NIXPACKS` service sets `NIXPACKS_UV_VERSION`** to `UV_VERSION` in
   `.github/workflows/ci.yml`, the uv the lock is tested with: Nixpacks' own default is too old to
   parse `pyproject.toml`'s `[tool.uv]`.
+- **Every `NIXPACKS` service sets `UV_PROJECT_ENVIRONMENT=/opt/venv`**, the environment the image runs
+  Python from. On 2026-12-28 Railway's builds began installing into `/app/.venv` instead, with the
+  same Nixpacks and uv versions as sound builds that evening; why is not known. `api` and
+  `worker-long-running` failed to deploy and their previous deployments kept serving; the scheduler
+  and the other workers crash-looped on missing modules. Set it from PowerShell and read it back: Git
+  Bash on Windows rewrites the value to a Windows path.
+- **Railway's `SUCCESS` on a service without a health check does not prove its process started**: it
+  reported it for each of those crash-looping services. Read the service's log after every deploy.
 - **Replicas** are in *Railway replicas, derived* below; `diagram-browser` and `auth` run one each
   (`auth` has a volume, and a volume attaches to one service).
 - **`api`'s health check allows 120 s** because every replica must be healthy inside the one window,
