@@ -34,6 +34,7 @@ from fastapi import FastAPI
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from config import Environment, load_settings
+from eulen.accounts import grants
 from eulen.accounts.capabilities import DEFAULT_BILLING_INTERVAL, CapabilityMatrix
 from eulen.accounts.credits import Budget
 from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
@@ -445,6 +446,76 @@ async def test_a_seat_names_its_institution_and_its_paid_through_date(
         "institution_name": "University of Jordan",
         "has_billing_account": False,
     }
+
+
+async def test_a_granted_plan_is_the_plan_itself_with_nobody_paying(
+    api: httpx2.AsyncClient, database: Database, student: uuid.UUID
+) -> None:
+    """§19.7: a plan staff gave free is the paid plan in everything it permits and holds. What
+    differs is who pays: `granted`, paid by a grant, on no billing interval, never "set to
+    end", and dated to the grant's own end."""
+    until = datetime.now(UTC) + timedelta(days=30)
+    async with database.session() as session:
+        await grants.grant(
+            session,
+            student,
+            tier=Tier.PRO,
+            expires_at=until,
+            operator="staff@aimware.test",
+            reason="Ticket T-88",
+            stripe_customer_asked=None,
+            now=datetime.now(UTC),
+        )
+    granted = await _capabilities(api)
+    async with database.session() as session:
+        await transition(
+            session,
+            student,
+            tier=Tier.PRO,
+            status=SubscriptionStatus.ACTIVE,
+            reason=TransitionReason.CHECKOUT,
+            at=datetime.now(UTC),
+            billing_interval=BillingInterval.MONTH,
+            stripe_customer_id="cus_test_1",
+            stripe_subscription_id="sub_test_1",
+        )
+    paid = await _capabilities(api)
+
+    for same in ("tier", "held_tier", "dormant", "capabilities", "limits"):
+        assert granted[same] == paid[same], same
+    assert (granted["tier"], granted["dormant"]) == (Tier.PRO, False)
+    assert (granted["status"], paid["status"]) == ("granted", "active")
+    account = granted["account"]
+    assert datetime.fromisoformat(account.pop("current_period_end")) == until
+    assert account == {
+        "interval": None,
+        "ends_at_period_end": False,
+        "payer": "grant",
+        "institution_name": None,
+        "has_billing_account": False,
+    }
+
+
+async def test_a_permanent_grant_reports_no_end(
+    api: httpx2.AsyncClient, database: Database, student: uuid.UUID
+) -> None:
+    async with database.session() as session:
+        await grants.grant(
+            session,
+            student,
+            tier=Tier.MAX,
+            expires_at=None,
+            operator="staff@aimware.test",
+            reason="Ticket T-88",
+            stripe_customer_asked=None,
+            now=datetime.now(UTC),
+        )
+
+    body = await _capabilities(api)
+
+    assert (body["tier"], body["status"]) == (Tier.MAX, "granted")
+    assert body["account"]["payer"] == "grant"
+    assert body["account"]["current_period_end"] is None
 
 
 async def test_a_published_cost_is_what_a_turn_holds_and_usually_costs(
