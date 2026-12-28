@@ -1321,6 +1321,13 @@ GET  /internal/v1/admin/institutions                            # every institut
 Every act can be sent again: one that finds nothing to do answers `"changed": false` and records
 nothing. The grants and the renewal stops are in the account's export and go when it is erased.
 
+**If an account reads `paused` on a seat its institution has since renewed.** A grant that ends
+over a seat whose term has passed, in the same instant the institution's renewal is being recorded,
+can leave the holder paused on a seat that is paid for again: each read the other's work a moment
+too early. Nothing is charged and nothing is lost. Grant the account any plan and revoke the grant
+at once: ending a grant puts the account back on a seat that is paid for (step 4). The institution
+does not need to be renewed again, to a later date or at all.
+
 ### Telling every account about a change
 
 The Terms promise an email at least 30 days before a new price (7.1), a material change to Eulen or to
@@ -3189,8 +3196,11 @@ dispatched once and fails; this release seeds it again when it starts. **Rolling
 the same row.** A `worker-scheduled` of the previous version that is still running while this one
 is deployed fails the job it does not know, and the job is what schedules its next run. Railway
 deploys every service at once, so the order cannot be chosen there. Once this release runs
-everywhere, `SELECT 1 FROM due_work WHERE kind = 'sweep_expired_grants'` must return a row; if it
-does not, restart `scheduler`, which seeds the row when it starts. `alembic downgrade` drops both
+everywhere, `SELECT 1 FROM due_work WHERE kind = 'sweep_expired_grants'` must return a row. On a
+healthy system the row is missing for a moment every quarter of an hour, between the scheduler
+handing the job over, which deletes it, and the job starting, which writes the next one. So if
+it is not there, ask again after a minute; if it is still not there, restart `scheduler`, which
+seeds the row when it starts. `alembic downgrade` drops both
 tables, and with them who was given a plan and whose renewal was stopped; export them first, or roll
 forward. The status stays in the database either way, because Postgres cannot drop an enum value.
 
