@@ -52,7 +52,7 @@ holds that, and that the table names every `Procfile` entry and Dockerfiles that
 
 | Service | Builder | Start command | Pre-deploy command | Health check | Restart policy | Watch patterns | Public domain |
 |---|---|---|---|---|---|---|---|
-| `api` | `NIXPACKS` | `Procfile` | `bash -c 'alembic upgrade head && python -m eulen.accounts.catalogue sync'` | `/health/ready`, 30 s | `ON_FAILURE`, 3 retries | none | yes |
+| `api` | `NIXPACKS` | `Procfile` | `bash -c 'alembic upgrade head && python -m eulen.accounts.catalogue sync'` | `/health/ready`, 120 s | `ON_FAILURE`, 3 retries | none | yes |
 | `scheduler` | `NIXPACKS` | `Procfile` | none | none | `ALWAYS` | none | no |
 | `worker-interactive` | `NIXPACKS` | `Procfile` | none | none | `ALWAYS` | none | no |
 | `worker-post-turn` | `NIXPACKS` | `Procfile` | none | none | `ALWAYS` | none | no |
@@ -70,6 +70,10 @@ holds that, and that the table names every `Procfile` entry and Dockerfiles that
   parse `pyproject.toml`'s `[tool.uv]`.
 - **Replicas** are in *Railway replicas, derived* below; `diagram-browser` and `auth` run one each
   (`auth` has a volume, and a volume attaches to one service).
+- **`api`'s health check allows 120 s** because every replica must be healthy inside the one window,
+  and replicas do not start together. On 2026-12-28 a sound deploy failed at 30 s: the second
+  replica's process started 24 s after the first and was ready about 34 s after the first began. The
+  previous deployment kept serving.
 - **The scheduler and the workers restart always.** They end on their own only by failing: they wait
   out a Redis outage, and the scheduler a database one, but a process that cannot start exits. A
   bounded policy would leave a queue unread, or nothing dispatched, until somebody redeployed. The
