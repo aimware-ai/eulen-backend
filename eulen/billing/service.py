@@ -1090,6 +1090,20 @@ class EventProcessor:
             )
             return
 
+        if current.status is SubscriptionStatus.GRANTED and not starts:
+            # The account's plan is one staff gave free, and it is on no subscription (§19.7):
+            # granting cleared the id, so this event is about a subscription the account left
+            # before the grant. With no id on file its own would be adopted as the account's,
+            # and a renewal would then put the account on a card plan nobody bought, a failed
+            # charge or a cancellation would take the granted plan away. Only an event that
+            # starts a plan — one the person bought since — replaces a grant. Returned before
+            # the identifiers are recorded, as above.
+            logger.info(
+                "Subscription event for an account on a granted plan; ignoring",
+                extra={"user_id": str(user_id)},
+            )
+            return
+
         identity = await record_identity(
             session,
             user_id,
@@ -1285,6 +1299,15 @@ class EventProcessor:
             # exist — and pausing on it would take away a seat the student still holds.
             logger.info(
                 "A deletion names a subscription of an account on an institutional seat; ignoring",
+                extra={"user_id": str(user_id)},
+            )
+            return
+        if current.status is SubscriptionStatus.GRANTED:
+            # A granted plan is on no subscription (§19.7), so the one that ended is one the
+            # account left before the grant: with no id on file it would be adopted, and the
+            # granted plan paused for it.
+            logger.info(
+                "A deletion names a subscription of an account on a granted plan; ignoring",
                 extra={"user_id": str(user_id)},
             )
             return
