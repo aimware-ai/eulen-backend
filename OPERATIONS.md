@@ -12,7 +12,8 @@ procedure is this document's, and it is written against the code as it exists.
 ## 1. What runs, and where
 
 §30.1's four process roles from one codebase (§32.1), with the worker split into one
-entry per queue class — seven entries, declared in `Procfile` — and the diagram browser:
+entry per queue class — seven entries, declared in `Procfile` — and the diagram browser. The
+staff console is an eighth `Procfile` entry and a separate service, not one of the roles:
 
 | Process | Command | What it is | Replicas |
 |---|---|---|---|
@@ -24,6 +25,7 @@ entry per queue class — seven entries, declared in `Procfile` — and the diag
 | `worker-scheduled` | `python -m eulen.worker scheduled` | Everything the dispatcher hands over | 1–2 |
 | `ingest` | `python -m eulen.knowledge.ingest` | The batch book-library image, run-and-release — hours; not a queue worker | On demand |
 | `diagram-browser` | `deploy/diagram-browser/` (its own image) | Draws every diagram a client shows, and Mermaid diagrams and Arabic charts for exports (§16.4.1) — see below | 1, always on, private |
+| `console` | `uvicorn eulen.console.main:create_app --factory` | The staff console behind `admin.eulen.ai`: staff sign-in, and §5's operator procedures forwarded to `api` — see *The staff console* below | 1, always on, private |
 
 **One worker process consumes one queue** (§24.2). The queue is an argument to the entry
 point rather than an environment variable, because it is a fact about which command ran.
@@ -59,6 +61,7 @@ holds that, and that the table names every `Procfile` entry and Dockerfiles that
 | `worker-long-running` | `NIXPACKS` | `Procfile` | none | none | `ALWAYS` | none | no |
 | `worker-scheduled` | `NIXPACKS` | `Procfile` | none | none | `ALWAYS` | none | no |
 | `ingest` | `NIXPACKS` | `Procfile` | none | none | `NEVER` | none | no |
+| `console` | `NIXPACKS` | `Procfile` | none | `/health`, 30 s | `ON_FAILURE`, 3 retries | none | no |
 | `diagram-browser` | `deploy/diagram-browser/Dockerfile` | the image's | none | none | `ALWAYS` | `deploy/diagram-browser/**` | no |
 | `auth` | `vendors/supabase_auth/image/Dockerfile` | the image's | none | `/health`, 30 s | `ON_FAILURE`, 10 retries | `vendors/supabase_auth/**` | yes |
 
@@ -469,6 +472,79 @@ and in exports alike: replace `eulen/services/assets/mermaid.min.js` with the ne
 **Two scheduler replicas are safe by construction** (§32.8). The claim is a single
 `FOR UPDATE SKIP LOCKED` statement with a lease; there is no leader election and no lock
 key, and running exactly one replica is not a requirement.
+
+### The staff console
+
+`console` is the service behind the staff dashboard at `https://admin.eulen.ai` (founder,
+2026-12-28). It is a separate service built from this repository (`eulen/console`, whose
+docstring is its contract with the dashboard). It does three things: signs staff in with Google,
+checks every request against a list of staff addresses, and forwards a fixed table of operations
+to `api`'s signed operator surface, `/internal/v1/admin` (§5's institution, announcement, picture
+and standing procedures), signing each with `ADMIN_API_SECRET` and naming the signed-in address
+as its `operator`. The account export and the events feed are not in the table. Staff are not
+Eulen users: the console never touches a user account or the identity service.
+
+**It holds no database, storage, payment or mail credential, and is given none.** It reads the
+seven variables below and how to log (`LOG_LEVEL`, `SENTRY_DSN`, `SENTRY_RELEASE`,
+`SENTRY_TRACES_SAMPLE_RATE`), and nothing else: not `EULEN_ENV`, and none of the backend's shared
+variables, so do not attach them to it. All seven are required. With one missing, blank or
+malformed the process exits before it listens, and the deploy log names the variable and never
+its value.
+
+| Variable | Value | Where it comes from |
+|---|---|---|
+| `CONSOLE_PUBLIC_URL` | `https://admin.eulen.ai`: lower case, no path, no trailing slash | The dashboard's address. The sign-in redirect, the `Origin` every change must carry and the redirect after sign-in are built from it, never from a request |
+| `CONSOLE_GOOGLE_CLIENT_ID` | The OAuth client's ID | Google Cloud, below |
+| `CONSOLE_GOOGLE_CLIENT_SECRET` | The OAuth client's secret | Google Cloud, below |
+| `CONSOLE_STAFF_EMAILS` | A JSON array: `["staff@example.com","lead@example.com"]` | The founders. One role: every address on it may do everything the console offers. Never empty |
+| `CONSOLE_SESSION_SECRET` | At least 32 bytes: `openssl rand -base64 48` | Generated here, held by `console` alone |
+| `CONSOLE_API_URL` | `http://${{api.RAILWAY_PRIVATE_DOMAIN}}:${{api.PORT}}` | `api`'s private address, as an origin with no path. `${{api.PORT}}` resolves only if `PORT` is set as a variable on `api` (`docs.railway.com/networking/domains/working-with-domains`, read 2026-12-28) |
+| `ADMIN_API_SECRET` | `${{api.ADMIN_API_SECRET}}` | The same value `api` verifies with. A reference, so the two cannot drift |
+
+**It has no public domain.** The dashboard's own server answers at `admin.eulen.ai`: it serves the
+browser application and passes `/api/*`, path unchanged, to `console` over the private network.
+`/health` is for the platform's check and is not passed on. `console` believes the forwarding
+headers of the same private networks `api` does (`Procfile`), so behind that server its answers
+carry `Strict-Transport-Security` when the server sends `X-Forwarded-Proto: https`.
+
+**Creating the Google OAuth client** (once per environment):
+
+1. In Google Cloud's console, under *Google Auth Platform*, configure the consent screen with the
+   audience **Internal** if the staff are all in one Google Workspace organization: Google then
+   refuses every other account before the console sees it. With **External**, the allowlist alone
+   decides, which it does either way.
+2. Create a client of type **Web application**. Authorized redirect URI, exactly:
+   `https://admin.eulen.ai/api/auth/callback`. No authorized JavaScript origin is needed: the
+   browser never talks to Google's token endpoint.
+3. Set the client's ID and secret on `console` and redeploy. The scopes requested are `openid` and
+   `email`, and nothing else is ever read from the account.
+
+**Adding or removing a staff member** is an edit to `CONSOLE_STAFF_EMAILS` and a redeploy.
+Addresses are compared trimmed and without case. The list is read on every request, so a removed
+address is refused on its next request after the deploy, whatever session it holds, with no need
+to rotate anything. The address must be the one the person's Google account signs in with.
+
+**Who did what.** Every change the console forwards is one `info` line from
+`eulen.console.forwarding`, `An operation was forwarded`, with `staff`, `operation` (the method
+and path, such as `POST /accounts/{id}/standing/suspend`), `target` (the account's, institution's
+or announcement's id), `upstream_status` and the correlation id the dashboard's response carried
+in `X-Correlation-ID`. `api` records the same address as the `operator` of the change itself.
+Reads are logged at `debug`. No line holds a request or response body.
+
+**When sign-in fails**, the dashboard is returned to with one of two codes, and `console`'s log
+has the reason:
+
+| What staff see | Log line | Check |
+|---|---|---|
+| `?sign_in=not_allowed` | `A sign-in was refused: the Google account is not on the allowlist`, with `account` | The address in `account` against `CONSOLE_STAFF_EMAILS`: a different Google account, an alias, a typo in the list |
+| `?sign_in=failed`, `reason: state_mismatch` | `A sign-in failed` | The sign-in took over ten minutes, the browser blocks cookies, or the dashboard's server is not passing `/api/*` on the same origin |
+| `?sign_in=failed`, `reason: code_refused` | `A sign-in failed` | The client's secret, and that the redirect URI in Google Cloud is `CONSOLE_PUBLIC_URL` + `/api/auth/callback` exactly |
+| `?sign_in=failed`, `reason: google_unreachable` or `keys_unavailable` | `A sign-in failed` | Outbound access from `console` to `oauth2.googleapis.com` and `www.googleapis.com` |
+| `?sign_in=failed`, `reason: InvalidAudienceError` | `A sign-in failed` | `CONSOLE_GOOGLE_CLIENT_ID` is another client's |
+| Google's own error page, `redirect_uri_mismatch` | none: the browser never returned | The authorized redirect URI in Google Cloud |
+| Signed in, then every change answers `csrf_failed` | `A changing request was refused` | `CONSOLE_PUBLIC_URL` is not the address in the browser's bar, character for character |
+| Signed in, then every operation answers `api_refused` | `The Eulen API refused the console's signature`, at `error` | `ADMIN_API_SECRET` differs between `console` and `api`, or the two clocks are over five minutes apart |
+| Signed in, then every operation answers `api_unreachable` | `The Eulen API did not answer an operation` | `CONSOLE_API_URL`, and that `api` is up |
 
 ### Which file types a deployment offers — and how to know
 
@@ -1413,7 +1489,9 @@ presented — those rows say so.
 | `STRIPE_SECRET_KEY` | `api`, `worker-post-turn` | Roll in Stripe, redeploy, revoke | Checkout and portal refuse with `billing_unavailable`; **nothing is charged** |
 | `STRIPE_WEBHOOK_SECRET` | `api` | **Add** the new endpoint secret in Stripe first, redeploy, then remove the old | A mismatch rejects webhooks; the sweeper (`sweep_stripe_events`) is the backstop |
 | `TRACK_A_SHARED_SECRET` | `api`, `worker-scheduled` | **Coordinate with Track A** — it verifies signatures and authenticates §23.4 reads | Deliveries fail with `http_401`-shaped retries and drain once both sides agree; nothing is lost |
-| `ADMIN_API_SECRET` | `api` | Change and redeploy | §19.6's provisioning and §25.4's export are refused until operators have the new value |
+| `ADMIN_API_SECRET` | `api`, `console` | Change on `api` and redeploy `api` and `console` together: `console`'s is a reference to `api`'s (§1, "The staff console") | §19.6's provisioning and §25.4's export are refused until operators have the new value. Between the two redeploys the staff console answers every operation `api_refused` and changes nothing |
+| `CONSOLE_SESSION_SECRET` | `console` | Generate a new one (`openssl rand -base64 48`), set it, redeploy | **Signs every staff member out**, and ends any sign-in in progress: they sign in again. Nothing else is affected. Rotate it when a session cookie may have been taken; to end one person's access, remove their address instead |
+| `CONSOLE_GOOGLE_CLIENT_SECRET` | `console` | Add a second secret to the OAuth client in Google Cloud, set it on `console`, redeploy, then delete the old one | With a secret Google refuses, nobody can sign in (`reason: code_refused`); staff already signed in keep working until their session ends, at most twelve hours |
 | `OBJECT_STORAGE_*` | `api`, workers, `ingest` | Issue a new R2 token, redeploy, revoke | Uploads and presigned reads fail; existing objects are untouched |
 | `EMAIL_API_KEY` | `api`, workers | Create the new key in Resend, set it, redeploy `api` and the workers, then delete the old key | Notification email is skipped; **the durable row still exists** (§17.4). **Account emails fail closed**: while `api` holds a key Resend refuses, every sign-up confirmation and password reset fails and the student is asked to retry (§32.115) — so the old key is deleted only after the new one is live |
 | `ACCOUNT_EMAIL_HOOK_SECRETS` (`api`) and `GOTRUE_HOOK_SEND_EMAIL_SECRETS` (`auth`) | `api`; the identity service | **One value in two services, rotated so neither ever lacks the other's.** Generate the new secret: `python -c "import base64,secrets;print('v1,whsec_'+base64.b64encode(secrets.token_bytes(32)).decode())"`. 1) Set `api`'s to `<old>\|<new>` and redeploy `api`: it accepts either. 2) Set `auth`'s to `<new>` and redeploy `auth`: it signs with the new one. 3) Set `api`'s to `<new>` and redeploy `api`. Never the other order: an identity service signing with a secret `api` does not hold is a `401` on every account email | Between a wrong step and its correction every sign-up confirmation and password reset fails (GoTrue logs `Hook requires authorization token`); nothing is sent with a wrong signature and nothing is lost but the requests in the gap, which students retry |
