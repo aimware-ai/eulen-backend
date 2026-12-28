@@ -3131,7 +3131,7 @@ Organized by function. Version pinning is by lockfile (`uv.lock`), committed and
 `trafilatura` · `curl-cffi` · `firecrawl-py` · the selected web-search client (`tavily-python` / Brave) · `rerankers` · `httpx` (typed async client for every other outbound call)
 
 **Document processing (ingestion image)**
-`docling` · `pdfplumber` (diagnostic/ground-truth harness) · `pypdf` (object-level manipulation and upload hardening — **never its text extraction for retrieval**) · the OCR engine the §10.3.4 bake-off selects
+`docling` · `pdfplumber` (diagnostic/ground-truth harness) · `pypdf` (object-level manipulation and upload hardening — **never its text extraction for retrieval**; a runtime dependency, because it also orders the Arabic text layer of a fetched PDF, §32.82) · the OCR engine the §10.3.4 bake-off selects
 *Grobid runs as a separate service, not a Python dependency.*
 
 **Storage & media**
