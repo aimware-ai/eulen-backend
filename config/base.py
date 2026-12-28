@@ -64,12 +64,16 @@ class ServiceRole(StrEnum):
     `worker`, `scheduler` and `ingest` are named here and in the `Procfile` from the
     first deploy so the process split is legible; the code each runs arrives with the
     phase that implements it (§24 in Phase 2, §10.3 in Phase 9).
+
+    `console` is not one of the four: it is the staff console (`eulen/console`), a separate
+    service that shares this codebase's logging, so its lines carry a role of their own.
     """
 
     API = "api"
     WORKER = "worker"
     SCHEDULER = "scheduler"
     INGEST = "ingest"
+    CONSOLE = "console"
 
 
 class LogLevel(StrEnum):
@@ -205,13 +209,14 @@ explains the rest, including why a public range is never here and why empty is l
 """
 
 
-class AppSettings(BaseSettings):
-    """Declares every environment variable the backend reads.
+class ProcessSettings(BaseSettings):
+    """What every process this repository runs reads, whichever service it is: which process
+    it is, how it logs and where it reports errors.
 
-    Subclassed once per profile (`local`, `test`, `production`). Field names map to
-    environment variables by uppercasing: `database_url` is `DATABASE_URL`. There is no
-    environment prefix, deliberately -- a prefix would make the deployment surface
-    disagree with the names the architecture uses.
+    `eulen.observability` is configured from exactly this, and two surfaces are built on it:
+    `AppSettings` below, the backend's, and the staff console's (`config/console.py`), which
+    is a separate service and holds none of the backend's variables. Both inherit the rules
+    this module states — frozen, no value in an error, a blank never read as unset.
     """
 
     model_config = SettingsConfigDict(
@@ -262,6 +267,33 @@ class AppSettings(BaseSettings):
     sentry_release: str | None = None
     """Release identifier attached to every Sentry event, so an error is attributable
     to a specific deploy."""
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """Replace the environment source with the blank-rejecting one (§32.66).
+
+        The `.env` and secrets-file sources are dropped rather than left in place: a
+        second configuration source the blank rule does not cover would be a hole in
+        the rule. Secrets come from the environment, never source control (§21.1).
+        """
+        return (init_settings, _BlankRejectingEnvSource(settings_cls))
+
+
+class AppSettings(ProcessSettings):
+    """Declares every environment variable the backend reads.
+
+    Subclassed once per profile (`local`, `test`, `production`). Field names map to
+    environment variables by uppercasing: `database_url` is `DATABASE_URL`. There is no
+    environment prefix, deliberately -- a prefix would make the deployment surface
+    disagree with the names the architecture uses.
+    """
 
     # ------------------------------------------------------- database (§4.1) — P2 ---
 
@@ -2664,20 +2696,3 @@ class AppSettings(BaseSettings):
                     f"({network}); leave it empty to ignore the forwarding header instead"
                 )
         return self
-
-    @classmethod
-    def settings_customise_sources(
-        cls,
-        settings_cls: type[BaseSettings],
-        init_settings: PydanticBaseSettingsSource,
-        env_settings: PydanticBaseSettingsSource,
-        dotenv_settings: PydanticBaseSettingsSource,
-        file_secret_settings: PydanticBaseSettingsSource,
-    ) -> tuple[PydanticBaseSettingsSource, ...]:
-        """Replace the environment source with the blank-rejecting one (§32.66).
-
-        The `.env` and secrets-file sources are dropped rather than left in place: a
-        second configuration source the blank rule does not cover would be a hole in
-        the rule. Secrets come from the environment, never source control (§21.1).
-        """
-        return (init_settings, _BlankRejectingEnvSource(settings_cls))

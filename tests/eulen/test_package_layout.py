@@ -8,7 +8,8 @@ another, is exactly the drift these assertions exist to catch.
 The one package that is neither is the platform-services tier (`EULEN_MODULAR_MONOLITH.md`
 §3.4, D1): the code two or more blocks need and no block owns. It is listed on its own
 below rather than folded into either set, so a thirteenth package still cannot arrive
-without a decision.
+without a decision. The staff console arrived by one (`SEPARATE_SERVICES`): a separate
+service run from this tree, and no part of the API.
 """
 
 from __future__ import annotations
@@ -64,6 +65,16 @@ cross-cutting; unlike the eleven it is not a §1 area. What it may hold is decid
 admission rule, held by the `layers` contract and by `tests/eulen/test_services.py`.
 """
 
+SEPARATE_SERVICES = ("console",)
+"""The one package that is not part of the Eulen API at all: the staff console (founder,
+2026-12-28).
+
+A separate service run from this repository, with its own entry point, settings
+(`config/console.py`) and process (`Procfile`). It is none of the three kinds above: the
+`console` import contract holds it to the kernel's logging and transport controls, and it
+reaches the product only over the API's signed operator surface.
+"""
+
 EULEN = REPOSITORY_ROOT / "eulen"
 
 
@@ -95,8 +106,13 @@ def test_every_functional_area_states_what_it_owns(area: str) -> None:
 
 
 def test_no_package_exists_that_is_not_an_area_or_cross_cutting() -> None:
-    """A thirteenth package is an architecture change, and must not arrive by accident."""
-    assert _packages() == {*FUNCTIONAL_AREAS, *CROSS_CUTTING, *PLATFORM_SERVICES}
+    """Another package is an architecture change, and must not arrive by accident."""
+    assert _packages() == {
+        *FUNCTIONAL_AREAS,
+        *CROSS_CUTTING,
+        *PLATFORM_SERVICES,
+        *SEPARATE_SERVICES,
+    }
 
 
 def test_config_is_a_sibling_of_eulen_not_a_member() -> None:
@@ -105,10 +121,12 @@ def test_config_is_a_sibling_of_eulen_not_a_member() -> None:
     assert not (EULEN / "config").exists()
 
 
-def test_config_holds_only_the_four_profile_modules() -> None:
+def test_config_holds_only_the_profile_modules_and_the_consoles_settings() -> None:
+    """The backend's four, and the staff console's one: a separate service's settings are
+    still settings, and `config/` is the only place the environment is read."""
     modules = {path.stem for path in (REPOSITORY_ROOT / "config").glob("*.py")}
 
-    assert modules == {"__init__", "base", "local", "test", "production"}
+    assert modules == {"__init__", "base", "local", "test", "production", "console"}
 
 
 ALEMBIC_ENV = EULEN / "data" / "migrations" / "environment" / "env.py"
