@@ -179,8 +179,9 @@ production. It grants nothing beyond what the paragraph above describes — no c
 environments, since each has its own identity service.
 
 **Status, 2026-12-28:** `production` exists and `staging` does not (Region, above), so staging's
-values are applied when it is provisioned. No comparison of production's values with this table is
-recorded yet.
+values are applied when it is provisioned. Four of production's values were compared with this table
+and match it exactly: `CORS_ALLOWED_ORIGINS` and `CLIENT_ORIGIN` on `api`, and `GOTRUE_SITE_URL` and
+`GOTRUE_URI_ALLOW_LIST` on `auth`.
 
 **The preview hostname.** Railway names a pull request's environment `<repository>-pr-<number>`
 and gives each service with a Railway-provided domain `<service>-<environment>.up.railway.app`.
@@ -560,10 +561,9 @@ cache, and that an empty directory fails with `FileNotFoundError` rather than fa
 Railway build:* that `python` resolves in the build phase (Nixpacks documents its Python
 provider as putting its virtualenv on `PATH`), that huggingface.co is reachable from the builder,
 and the image size. *Seen on that build (2026-12-28):* `worker-long-running` logged `The structural
-parser's models are loaded` and `The structural parser is warm`, so the parser starts on Railway.
-Those lines alone do not say the models came from the build: `models_prefetched` on the first one
-does, and `true` there settles the first two points. *Still to check:* that field, the image size,
-and that a PDF ingests with `HF_HUB_OFFLINE=1`.
+parser's models are loaded` and `The structural parser is warm`, the first with `models_prefetched`
+`true` and `models_from` `/app/docling-models`. The models came from the build, which settles the
+first two points. *Still to check:* the image size, and that a PDF ingests with `HF_HUB_OFFLINE=1`.
 
 `worker-long-running` also loads the models when it boots, on a background thread
 (`jobs.warm_up`) and into a child process that keeps them: the first upload does not wait for
