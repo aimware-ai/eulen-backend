@@ -370,10 +370,13 @@ returned `200` with `Access-Control-Allow-Origin`. The presigned `GET` returned 
 `Access-Control-Allow-Origin` for `http://localhost:5173` and none for `https://evil.example`. The
 test object under `tmp/` was deleted. `--check` could not be run against it: the only credential
 available is the object-scoped token, which R2 refuses `GetBucketCors` (`AccessDenied`, exit `2`).
-Still to do, 2026-12-28: production now has object storage (Region, above), and no check of its
-bucket's rule is recorded yet. Run `--environment production --check`, apply the rule if it differs
-(or the dashboard JSON for that environment), and update this paragraph; do the same for `staging`
-when it is provisioned.
+
+**Status, 2026-12-28: the production bucket's rule is confirmed by its behaviour.** It was set from
+the Cloudflare dashboard and probed from outside with preflights for `PUT` and `GET`. From
+`https://app.eulen.ai` they answered `204`, with `Access-Control-Allow-Origin` naming the origin,
+`Access-Control-Allow-Methods: PUT, GET` and `content-type` allowed; from `https://evil.example`,
+`403`. `--check` itself was not run. Still to do: apply `--environment staging` (or its dashboard
+JSON) to the `staging` bucket when it is provisioned, and update this paragraph.
 
 **Observed on a store, not only stubbed.** `tests/tools/test_bucket_cors.py` proves the rule and the
 reconcile logic against `botocore`'s stubber. On 2026-12-06 the command was also run against
@@ -556,7 +559,10 @@ cache, and that an empty directory fails with `FileNotFoundError` rather than fa
 *Confirmed only by the first
 Railway build:* that `python` resolves in the build phase (Nixpacks documents its Python
 provider as putting its virtualenv on `PATH`), that huggingface.co is reachable from the builder,
-and the image size. After that build, check the worker's log for `The structural parser is warm`,
+and the image size. *Seen on that build (2026-12-28):* `worker-long-running` logged `The structural
+parser's models are loaded` and `The structural parser is warm`, so the parser starts on Railway.
+Those lines alone do not say the models came from the build: `models_prefetched` on the first one
+does, and `true` there settles the first two points. *Still to check:* that field, the image size,
 and that a PDF ingests with `HF_HUB_OFFLINE=1`.
 
 `worker-long-running` also loads the models when it boots, on a background thread
