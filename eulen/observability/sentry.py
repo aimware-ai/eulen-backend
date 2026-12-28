@@ -46,7 +46,7 @@ import sentry_sdk
 from sentry_sdk.scrubber import DEFAULT_DENYLIST, DEFAULT_PII_DENYLIST, EventScrubber
 from sentry_sdk.types import Event, Hint
 
-from config.base import AppSettings
+from config.base import ProcessSettings
 from eulen.observability.redaction import (
     REDACTED,
     Redactor,
@@ -131,7 +131,7 @@ def _scrub(node: object, redactor: Redactor, *, in_eulen_section: bool, depth: i
     return node
 
 
-def configure_sentry(settings: AppSettings, redactor: Redactor) -> bool:
+def configure_sentry(settings: ProcessSettings, redactor: Redactor) -> bool:
     """Initialise Sentry if a DSN is configured. Returns whether it was initialised."""
     if settings.sentry_dsn is None:
         logger.info(
