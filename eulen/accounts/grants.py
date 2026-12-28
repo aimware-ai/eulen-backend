@@ -13,9 +13,10 @@ Stripe.
 
 **It ends in one of three ways**, each recorded on its row: staff revoke it, its date passes
 (`sweep`), or another plan takes its place (`subscriptions.transition`). Ended by staff or by its
-date, the account returns to the seat it holds if that seat is still paid for, and otherwise to
-Idle. Nothing the account holds is touched: what it may use is worked out from the plan when it is
-used (§32.58).
+date, the account returns to the seat it holds if that seat is still paid for. Otherwise what it
+may use is Idle's: paused on its seat where the seat's term has passed, so the institution's
+renewal resumes it, and on Idle where it holds none (`_end`). Nothing the account holds is
+touched: what it may use is worked out from the plan when it is used (§32.58).
 
 **Nobody is emailed or notified** about a grant, a revocation or an expiry (founder, 2026-12-28).
 """
@@ -32,7 +33,7 @@ from typing import Final
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts.institutions import cover, held_seat
+from eulen.accounts.institutions import cover, held_seat, lapsed_seat
 from eulen.accounts.ledger import lock_account
 from eulen.accounts.subscriptions import (
     GrantEndCause,
@@ -213,27 +214,48 @@ async def _end(
 ) -> bool:
     """Close the account's open grant and move its plan. Whether it had one.
 
-    Back to the seat the account holds, where its institution still pays for it; otherwise to
-    Idle, at once.
+    Where the plan goes is decided by the seat its row names, if this account redeemed one:
+
+    - **Still paid for**: back onto it (`SEAT_RESUMED`).
+    - **Past its term**: paused on it, exactly as the seat sweep leaves a holder whose term ran
+      out (`institutions.pause_ended`): the institution's tier and interval, the seat's own
+      date, the seat still named. A renewal resumes the holders it finds paused on a seat
+      (`institutions.renew`) and a key is refused to an account whose seat is paid for again
+      (`billing.router`), so an account left on Idle with the seat still on its row would be
+      resumed by nothing and could redeem nothing. Not written through `pause_ended` itself:
+      that keeps the tier on the row, which here is the grant's, and records `SEAT_LAPSED`.
+    - **None**: to Idle.
+
+    What the account may use is Idle's in the last two alike (§32.58), and nothing it holds is
+    touched. The plan's history says the grant ended, whichever it was.
     """
     subscription = await resolve(session, user_id, for_update=True)
     if not await close_grant(session, user_id, cause=cause, at=at, by=by, reason=reason):
         return False
+    ended = (
+        TransitionReason.GRANT_EXPIRED
+        if cause is GrantEndCause.EXPIRED
+        else TransitionReason.GRANT_REVOKED
+    )
     held = await held_seat(session, subscription, now=at)
+    lapsed = None if held is not None else await lapsed_seat(session, subscription, now=at)
     if held is not None:
         await cover(session, user_id, held, reason=TransitionReason.SEAT_RESUMED, at=at)
-    else:
+    elif lapsed is not None:
         await transition(
             session,
             user_id,
-            tier=Tier.IDLE,
-            status=SubscriptionStatus.ACTIVE,
-            reason=(
-                TransitionReason.GRANT_EXPIRED
-                if cause is GrantEndCause.EXPIRED
-                else TransitionReason.GRANT_REVOKED
-            ),
+            tier=lapsed.institution.tier,
+            status=SubscriptionStatus.PAUSED,
+            reason=ended,
             at=at,
+            billing_interval=lapsed.institution.billing_interval,
+        )
+        subscription.current_period_end = lapsed.seat.paid_through
+        await session.flush()
+    else:
+        await transition(
+            session, user_id, tier=Tier.IDLE, status=SubscriptionStatus.ACTIVE, reason=ended, at=at
         )
         subscription.current_period_end = None
         await session.flush()

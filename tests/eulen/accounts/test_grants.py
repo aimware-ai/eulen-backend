@@ -25,9 +25,12 @@ from eulen.accounts.institutions import (
     HeldSeat,
     InstitutionSeat,
     cover,
+    lock_ended,
+    pause_ended,
     provision,
     redeem,
     renew,
+    seats_ended,
 )
 from eulen.accounts.jobs import (
     GRANT_SWEEP_INTERVAL,
@@ -173,12 +176,19 @@ async def _seat(database: Database, user_id: uuid.UUID, *, days: float = 30) -> 
 
 
 async def _seat_term_passed(database: Database, user_id: uuid.UUID) -> None:
-    """Move the account's seat past its term, as time passing would, before any sweep runs."""
+    """Move the account's seat past its term, as time passing would, before any sweep runs: the
+    seat's date and the plan's, which `cover` set to the same instant."""
+    passed = datetime.now(UTC) - timedelta(minutes=1)
     async with database.session() as session:
         await session.execute(
             update(InstitutionSeat)
             .where(InstitutionSeat.redeemed_by_user_id == user_id)
-            .values(paid_through=datetime.now(UTC) - timedelta(minutes=1))
+            .values(paid_through=passed)
+        )
+        await session.execute(
+            update(Subscription)
+            .where(Subscription.user_id == user_id)
+            .values(current_period_end=passed)
         )
 
 
@@ -697,6 +707,105 @@ async def test_an_expired_grant_returns_the_account_to_the_seat_it_still_holds(
     assert (await _grants(database, student))[-1].end_cause == GrantEndCause.EXPIRED.value
 
 
+async def _swept(database: Database) -> None:
+    """What the seat sweep does to a holder whose term ran out and who gave no card to fall back
+    on (`billing.seats`): the pause the kernel keeps for it."""
+    now = datetime.now(UTC)
+    async with database.session() as session:
+        [term] = await seats_ended(session, now=now, limit=10)
+        ended = await lock_ended(session, term, now=now)
+        assert ended is not None
+        await pause_ended(session, ended)
+
+
+def _standing(plan: Subscription) -> tuple[object, ...]:
+    """Everything on the plan's row that says where the account stands."""
+    return (
+        plan.tier,
+        plan.status,
+        plan.billing_interval,
+        plan.current_period_end,
+        plan.ends_at_period_end,
+        plan.institution_seat_id,
+        plan.stripe_subscription_id,
+    )
+
+
+@pytest.mark.parametrize("ends", [GrantEndCause.REVOKED, GrantEndCause.EXPIRED])
+async def test_a_grant_that_ends_over_a_lapsed_seat_leaves_the_holder_for_the_renewal_to_resume(
+    database: Database, student: uuid.UUID, ends: GrantEndCause
+) -> None:
+    """Staff bridge the gap between an institution's terms with a grant, and the grant ends
+    before the renewal lands. The holder is left exactly where the seat sweep had left them,
+    paused on the seat, so the renewal resumes them as it would have had nobody granted
+    anything. Left on Idle they would never be resumed, and a new key would be refused for
+    the seat they still hold."""
+    institution_id = await _seat(database, student)
+    await _seat_term_passed(database, student)
+    await _swept(database)
+    paused = await _plan(database, student)
+    assert (paused.tier, paused.status) == (Tier.PLUS, SubscriptionStatus.PAUSED)
+    assert paused.institution_seat_id is not None
+
+    await _grant(database, student, tier=Tier.MAX, expires_at=datetime.now(UTC) + timedelta(days=5))
+    if ends is GrantEndCause.REVOKED:
+        assert await _revoke(database, student) is True
+    else:
+        await _expire_now(database, student)
+        assert await _sweep(database) == 1
+
+    plan = await _plan(database, student)
+    assert _standing(plan) == _standing(paused)
+    assert effective_tier(plan) is Tier.IDLE
+    assert (await _reasons(database, student))[-1] is (
+        TransitionReason.GRANT_REVOKED
+        if ends is GrantEndCause.REVOKED
+        else TransitionReason.GRANT_EXPIRED
+    )
+    assert (await _grants(database, student))[-1].end_cause == ends.value
+
+    async with database.session() as session:
+        renewed = await renew(
+            session,
+            institution_id,
+            paid_through=datetime.now(UTC) + timedelta(days=200),
+            actor=OPERATOR,
+            evidence=EVIDENCE,
+            at=datetime.now(UTC),
+        )
+        assert renewed is not None
+    resumed = await _plan(database, student)
+    assert (resumed.tier, resumed.status) == (Tier.PLUS, SubscriptionStatus.INSTITUTIONAL)
+    assert resumed.institution_seat_id == paused.institution_seat_id
+    assert (await _reasons(database, student))[-1] is TransitionReason.SEAT_RESUMED
+
+
+async def test_a_grant_given_before_the_seat_sweep_ran_ends_as_the_sweep_would_have_left_it(
+    database: Database, student: uuid.UUID
+) -> None:
+    """The term had passed and the sweep had not yet paused the holder when staff granted the
+    plan. The grant's end does what the sweep never got to: paused, at the seat's tier, the
+    seat still named."""
+    await _seat(database, student)
+    await _seat_term_passed(database, student)
+    seat_id = (await _plan(database, student)).institution_seat_id
+    await _grant(database, student, tier=Tier.MAX)
+
+    assert await _revoke(database, student) is True
+
+    plan = await _plan(database, student)
+    assert (plan.tier, plan.status, plan.billing_interval) == (
+        Tier.PLUS,
+        SubscriptionStatus.PAUSED,
+        BillingInterval.YEAR,
+    )
+    assert plan.institution_seat_id == seat_id
+    async with database.session() as session:
+        seat = await session.get(InstitutionSeat, seat_id)
+        assert seat is not None
+        assert plan.current_period_end == seat.paid_through
+
+
 # ------------------------------------------------- another plan takes its place ---
 
 
@@ -800,3 +909,33 @@ async def test_deleting_an_account_ends_its_grant(database: Database, student: u
         None,
         grants.DELETED,
     )
+
+
+async def test_deleting_an_account_granted_over_a_lapsed_seat_leaves_it_paused_on_the_seat(
+    database: Database, student: uuid.UUID
+) -> None:
+    """Where a deleted account whose seat ran out stands with no grant at all: paused on the
+    seat, which deletion does not take from it, and with no grant left open."""
+    await _seat(database, student)
+    await _seat_term_passed(database, student)
+    seat_id = (await _plan(database, student)).institution_seat_id
+    await _grant(database, student, tier=Tier.MAX)
+
+    async with database.session() as session:
+        user = await session.get(User, student)
+        assert user is not None
+        await soft_delete(session, user, datetime.now(UTC))
+
+    plan = await _plan(database, student)
+    assert (plan.tier, plan.status, plan.institution_seat_id) == (
+        Tier.PLUS,
+        SubscriptionStatus.PAUSED,
+        seat_id,
+    )
+    [row] = await _grants(database, student)
+    assert (row.end_cause, row.ended_by, row.end_reason) == (
+        GrantEndCause.REVOKED.value,
+        None,
+        grants.DELETED,
+    )
+    assert (await _reasons(database, student))[-1] is TransitionReason.GRANT_REVOKED

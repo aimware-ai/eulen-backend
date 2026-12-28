@@ -461,7 +461,8 @@ async def _nothing_live_at_stripe(gateway: StripeGateway, customer_id: str) -> N
 )
 async def revoke_grant(request: Request, user_id: uuid.UUID, body: ActRequest) -> PlanActResponse:
     """End the account's grant now (§19.7): it returns to the seat it holds, if its institution
-    still pays for one, and otherwise to Idle. Nothing it holds is touched."""
+    still pays for one, and otherwise has Idle's access, paused on a seat whose term has passed
+    or on Idle (`grants`). Nothing it holds is touched."""
     accounts = runtime_of(request)
     try:
         async with accounts.database.session() as session:

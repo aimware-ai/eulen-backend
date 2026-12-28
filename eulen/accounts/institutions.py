@@ -1020,15 +1020,38 @@ async def held_seat(
     second key is refused while one is held, a personal plan that ends falls back to it, and
     a renewal's resumed holders are the ones it would still cover.
     """
+    seat = await _redeemed_seat(session, subscription)
+    if seat is None or seat.paid_through <= now:
+        return None
+    return HeldSeat(seat=seat, institution=await institution_of(session, seat))
+
+
+async def lapsed_seat(
+    session: AsyncSession, subscription: Subscription, *, now: datetime
+) -> HeldSeat | None:
+    """The seat this account redeemed, if its term has passed, or `None`: `held_seat`'s other
+    half.
+
+    A renewal resumes the holders it finds paused on such a seat (`renew`), so a plan that ends
+    over one (§19.7) leaves the account paused on it, as the seat sweep does (`pause_ended`).
+    """
+    seat = await _redeemed_seat(session, subscription)
+    if seat is None or seat.paid_through > now:
+        return None
+    return HeldSeat(seat=seat, institution=await institution_of(session, seat))
+
+
+async def _redeemed_seat(
+    session: AsyncSession, subscription: Subscription
+) -> InstitutionSeat | None:
+    """The seat the plan's row names, where this same account redeemed it."""
     seat_id = subscription.institution_seat_id
     if seat_id is None:
         return None
     seat = await session.get(InstitutionSeat, seat_id)
     if seat is None or seat.redeemed_by_user_id != subscription.user_id:
         return None
-    if seat.paid_through <= now:
-        return None
-    return HeldSeat(seat=seat, institution=await institution_of(session, seat))
+    return seat
 
 
 async def covered_otherwise(
