@@ -38,6 +38,10 @@ only, never domain code.
 One codebase, four process roles (§30.1): `api`, `worker`, `scheduler`, and the separate
 batch `ingest` image. `SERVICE_ROLE` says which one a process is; the `Procfile` declares
 all four from the first deploy.
+
+`console` is none of the above and no part of the backend: the staff console, a separate
+service run from this tree, which reaches the product only over the API's signed operator
+surface and imports nothing here but `observability` and `security` (`eulen/console`).
 """
 
 from __future__ import annotations

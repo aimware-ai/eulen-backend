@@ -1285,6 +1285,35 @@ type = "forbidden"
 source_modules = ["config"]
 forbidden_modules = ["eulen"]
 
+# The staff console (`eulen/console`) is a separate service that holds no database, storage,
+# payment or mail credential. It takes the kernel's logging (`observability`) and transport
+# controls (`security`) and nothing else in the tree, directly or through either of them: not
+# the API's entry points, its registry, a block, or the kernel packages that open a connection.
+[[tool.importlinter.contracts]]
+id = "console"
+name = "The staff console imports none of the Eulen API"
+type = "forbidden"
+source_modules = ["eulen.console"]
+forbidden_modules = [
+    "eulen.main",
+    "eulen.scheduler",
+    "eulen.worker",
+    "eulen.registry",
+    "eulen.agent",
+    "eulen.workspace",
+    "eulen.retention",
+    "eulen.billing",
+    "eulen.analytics",
+    "eulen.chat",
+    "eulen.memory",
+    "eulen.knowledge",
+    "eulen.services",
+    "eulen.blocks",
+    "eulen.inference",
+    "eulen.accounts",
+    "eulen.data",
+]
+
 [[tool.importlinter.contracts]]
 id = "layers"
 name = "Every package imports only downward"
@@ -1293,8 +1322,10 @@ containers = ["eulen"]
 exhaustive = true
 layers = [
     # The process roles (§30.1). Nothing imports an entry point; `main` and `scheduler` take
-    # the worker's queue registry, which is why `worker` sits beneath them.
-    "main | scheduler",
+    # the worker's queue registry, which is why `worker` sits beneath them. `console` is the
+    # staff console's entry point, a separate service: the `console` contract below holds it to
+    # the kernel's logging and transport controls, whatever this layer would let it reach.
+    "main | scheduler | console",
     "worker",
     # Every block's manifest by explicit import (§5.2), read by all three process roles.
     "registry",
@@ -1499,6 +1530,7 @@ type = "protected"
 protected_modules = ["eulen.observability"]
 allowed_importers = [
     "eulen.observability",
+    "eulen.console",
     "eulen.main",
     "eulen.registry",
     "eulen.scheduler",
@@ -1529,6 +1561,7 @@ type = "protected"
 protected_modules = ["eulen.security"]
 allowed_importers = [
     "eulen.security",
+    "eulen.console",
     "eulen.main",
     "eulen.registry",
     "eulen.scheduler",
