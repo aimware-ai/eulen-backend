@@ -699,6 +699,7 @@ to a job that exhausted its retries comes back on the next restart.
 | `sweep_agent_runs` | 1m | Immediately | §12.3, §24.4: dispatches again, under a new deterministic job name, a Deep Research run or Council session that is not finished, has no live lease, is older than `AGENT_RUN_REDISPATCH_SECONDS` (120 s) and has no job of its latest dispatch still queued, running or waiting to retry. Covers a run nobody dispatched (a scheduled research task's, or a broker that was down at that moment) and one the queue gave up on. A scheduled task's occurrence with neither a `due_work` row nor a job in the queue gets a new row (§14.2), one that had begun only once no worker can still be on it (`METERING_CONCURRENCY_LEASE_SECONDS`, 2 h). It never ends a run: the executor the new job starts does that. Logs `redispatched=N`, occurrences included |
 | `reconcile_cost_ledger` | 24h | Next 02:00 UTC | §25.2: the previous UTC day's `ledger_lines` against Tinybird's daily totals. A difference logs at `error` naming each field; an unreadable stream logs at `warning` as **unreconciled**, never as agreed |
 | `watch_identity_provider` | 15m | Immediately | §5.2: fetches the identity provider's JWKS and raises (so ARQ records it and Sentry reports it) when the document is unreachable or unparseable, has no key the verifier accepts, has a key with no `kid` or a duplicated one, holds more than three keys, or carries any private member. Does nothing and says so when `IDENTITY_JWKS_URL` is unset. It does **not** run the provider's rotation — see the identity section |
+| `sweep_expired_grants` | 15m | Immediately | §19.7: ends every plan staff gave free whose end date has passed, each account in its own transaction. The account returns to the seat it holds where its institution still pays for one (`seat_resumed`), otherwise to Idle (`grant_expired`); nothing it holds is touched and nobody is told. It needs only the database, so it runs whether or not Stripe is configured |
 
 **Every one schedules its own successor before it does any work.** The dispatcher deletes
 a row once it has been enqueued, so a job that scheduled at the end would lose its schedule
@@ -1174,6 +1175,57 @@ cannot be put right or waiting would harm someone, harm Eulen or break the law.
 `404`; suspending a closed one is `409`. **An account of someone under 18 is closed** (Privacy Policy),
 and erased on request like any other. Shutting an account out erases nothing, and does not stop the
 same person signing up with another address.
+
+### Giving an account a plan free, and stopping a card plan's renewal
+
+The founders' rules of 2026-12-28 (architecture §19.7). Staff do both from the staff console, which
+calls the routes below with the signed-in staff member as `operator`. They are on the same signed
+administrative surface (`ADMIN_API_SECRET`) as the picture and standing routes above, and can be
+called by hand the same way:
+
+```
+GET  /internal/v1/admin/accounts?email=<address>                # accounts with exactly this address
+GET  /internal/v1/admin/accounts/{user_id}                      # the account, its plan, usage and history
+POST /internal/v1/admin/accounts/{user_id}/plan/grant           # {"tier", "expires_at", "operator", "evidence"}
+POST /internal/v1/admin/accounts/{user_id}/plan/grant/revoke    # {"operator", "evidence"}
+POST /internal/v1/admin/accounts/{user_id}/plan/renewal/stop    # {"operator", "evidence"}
+GET  /internal/v1/admin/institutions                            # every institution, newest first
+```
+
+1. **Find the account.** The lookup matches the whole address, whatever its case, and lists every
+   account that has it, deleted ones included (`deleted_at`). Read the account before acting:
+   `plan.payer` says who pays for the plan now (`card`, `institution`, `grant` or `none`).
+2. **Grant** `plus`, `pro` or `max`. `expires_at` is always stated: an instant with an offset, or
+   `null` for a grant that lasts until someone revokes it. `evidence` is the reason on record. The
+   account has exactly the paid plan's features and limits at once, and nothing is charged. Nobody
+   is emailed, so tell the person yourself.
+3. **A grant is refused while anybody pays for the account's plan**, and the answer's `detail` says
+   which (`code`) and what to do (`message`):
+
+   | `code` | Status | What it means |
+   |---|---|---|
+   | `card_plan_in_force` | 409 | The person pays by card: paid, being retried, or already set to end. Stop the renewal (step 5) and grant once the plan has ended, or have them cancel it |
+   | `seat_in_force` | 409 | The account is on a seat its institution still pays for. Grant once the seat's term has ended |
+   | `stripe_subscription_live` | 409 | Stripe still runs a subscription for the account's customer that Eulen does not show as its plan; the message names it. Look at it in Stripe: cancel it if it should not exist, and grant again |
+   | `stripe_unavailable` | 503 | Stripe could not be asked, or this deployment has no Stripe key and the account has a Stripe customer. Nothing was granted. Send it again |
+   | `account_not_found` | 404 | No such account, or the person deleted it. A deleted account can be read and never changed |
+
+   An account that never had a Stripe customer is granted without Stripe being asked.
+4. **Change or end a grant.** A new grant replaces the open one, which is recorded as replaced by
+   you. **Revoke** ends it at once: the account returns to the seat it holds, where its institution
+   still pays for one, and otherwise to Idle. Nothing the account holds is deleted. A grant with an
+   end date ends by itself within a quarter of an hour of it. A grant also ends when the person buys
+   a plan or redeems an institution's key, which replaces it, and when they delete the account.
+5. **Stop a card plan's renewal.** Stripe ends the plan when its paid period does: the person keeps
+   what they paid for and nothing is refunded. `changed: true` means Stripe answered and the request
+   is recorded under `renewal_stops`. `plan.ends_at_period_end` turns true a moment later, when
+   Stripe's own event arrives. `503 stripe_unavailable` means Stripe did not confirm: nothing was
+   recorded and the plan still renews, so send it again. `409 no_card_plan` means there is no card
+   plan to stop. **A plan an institution pays for is not ended from an account**: its term is
+   changed on the institution (above). To refund, use Stripe.
+
+Every act can be sent again: one that finds nothing to do answers `"changed": false` and records
+nothing. The grants and the renewal stops are in the account's export and go when it is erased.
 
 ### Telling every account about a change
 
@@ -3024,6 +3076,18 @@ why; export it first.
 version ignores them. Do not downgrade past it while a notice is part-way: the record of who was told
 goes with the tables, and the notice would start again from the beginning.
 
+**0111 (plans given by staff)** adds the plan status `granted`, three plan-history reasons, the
+tables `plan_grants` and `plan_renewal_stops`, and an index on `lower(users.email)`. **The previous
+version cannot read `granted`**: `subscriptions.status` is a strict column (below), so every request
+of an account on a granted plan fails until the newer image is restored. **Before rolling the image
+back past this release, revoke every open grant** (§5), and check that
+`SELECT count(*) FROM plan_grants WHERE ended_at IS NULL` answers 0. Give them again once you have
+rolled forward: `plan_grants` keeps who had what, until when and why. The previous version ignores
+both tables. It has no `sweep_expired_grants` job, so the one `due_work` row left behind is
+dispatched once and fails; this release seeds it again when it starts. `alembic downgrade` drops both
+tables, and with them who was given a plan and whose renewal was stopped; export them first, or roll
+forward. The status stays in the database either way, because Postgres cannot drop an enum value.
+
 **An institution's history survives a rollback past a new event kind, from this release on.**
 Postgres cannot drop an enum value, so a kind a later release adds to `institution_event_kind` stays
 after its code is rolled back. This release reads such a row as `kind: "unknown"`, with the stored
@@ -3044,8 +3108,10 @@ with this: the Postgres types and labels are unchanged.
   `retrieval_events.state`, `.not_checked_reason`; `generations.purpose`, `.failure_cause`;
   `card_set_attempts.scope`; `study_group_reports.resolution`.
   A response that shows one carries `unknown` with the stored label in an `unknown_…` field beside
-  it: the operator's institution history (`unknown_from_status`, `unknown_to_status`) and picture
-  moderation history (`unknown_action`), and the student's card attempts (`unknown_scope`) and
+  it: the operator's institution history (`unknown_from_status`, `unknown_to_status`), picture
+  moderation history (`unknown_action`) and view of an account's plan history
+  (`unknown_from_tier`, `unknown_to_tier`, `unknown_from_status`, `unknown_to_status`,
+  `unknown_reason`), and the student's card attempts (`unknown_scope`) and
   group reports (`unknown_resolution`). The account export (§25.4)
   carries the label as stored, and the capability-state metric counts it under its label. SQL that
   only filters or sums on these columns never reads a value back and is unaffected.
