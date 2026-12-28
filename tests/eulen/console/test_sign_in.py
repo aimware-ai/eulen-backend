@@ -253,7 +253,7 @@ class TestCompletingASignIn:
             pytest.param({"iss": None}, id="no issuer"),
             pytest.param({"exp": int(time.time()) - 60}, id="expired"),
             pytest.param({"exp": None}, id="no expiry"),
-            pytest.param({"iat": int(time.time()) + 60}, id="issued a minute from now"),
+            pytest.param({"iat": lambda: int(time.time()) + 60}, id="issued a minute from now"),
             pytest.param({"iat": None}, id="no time of issue"),
             pytest.param({"sub": None}, id="no subject"),
             pytest.param({"email_verified": False}, id="address not verified"),
@@ -265,7 +265,12 @@ class TestCompletingASignIn:
     def test_an_id_token_that_does_not_hold_fails(
         self, console: TestClient, google: Google, claims: dict[str, Any]
     ) -> None:
-        google.claims = claims
+        # A claim given as a function is read now. The parameters are built when the module is
+        # collected, which in a long run is minutes before this test: "a minute from now",
+        # measured from then, is in the past by the time the token is checked.
+        google.claims = {
+            name: value() if callable(value) else value for name, value in claims.items()
+        }
 
         response = sign_in(console, google)
 
