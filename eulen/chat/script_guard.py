@@ -80,7 +80,8 @@ sentence the Chinese did not, and not opening the way a comment or a refusal doe
 begins by saying the words before the passage again has them taken off. The model writes its
 Chinese against the text before it, so what replaces it is set apart by a space, unless that
 text ends in a space, a mark the next word is written against, or an article or particle
-Arabic joins to its word (`_joined`). Anything else,
+Arabic joins to its word, or the replacement begins with what is written against a word
+(`_joined`). Anything else,
 a comment, a refusal, a reworded sentence, the markers repeated, a word left out, is not a
 repair, and the passage stands as written. The check reads the shape of a reply and not its
 meaning: a wrong word of the right length passes it. How often the served model's rewrite
@@ -167,11 +168,14 @@ _PROCLITIC: Final = re.compile(
 a bracket or a mark, with or without its vowel marks and the stroke that lengthens it (`بـ`):
 the word that follows is joined to it, with no space."""
 
-_WRITTEN_AGAINST: Final = re.compile(r"(?:[(\[{«“\u2018/-]|(?:^|[\s(\[{«“]|(?:^|\s)\|)[*_`\"'$]+)$")
+_WRITTEN_AGAINST: Final = re.compile(
+    r"(?:[(\[{«“\u2018/-]|(?:^|[\s(\[{«“\u2018]|(?:^|\s)\|)[*_`\"'$]+)$"
+)
 """Text that ends in a mark the next word is written against: an opening bracket or quote, a
-hyphen or a stroke, or a mark of emphasis, a quote or a formula's sign that opens, having
-before it a space, an opening bracket or quote, the stroke that opens a table's cell, or
-nothing. The same mark after a word closes, and the next word stands apart from it."""
+hyphen or a stroke, or a mark of emphasis or of code, a quote or a formula's sign that opens,
+having before it a space, an opening bracket or quote, a table's stroke that itself follows
+a space or starts the text, or nothing. The same mark after a word closes, and the next word
+stands apart from it."""
 
 _CLOSES: Final = re.compile(r"[.,;:!?،؛؟)\]}»”…%]|['\u2019](?:s|t|d|m|re|ve|ll)\b")
 """What is written against the text before it: a closing mark, or an English ending that
@@ -552,12 +556,14 @@ def _after_particle(again: str, particle: str, heads: Sequence[str]) -> str | No
     particle, longest first.
 
     A reply that says one of them again says the particle again with it, and both are taken
-    off. Any other reply that begins with the particle's letters, or with the part of them
-    that is a particle itself (`ال` after `وال`, and after `ل`, which with the article is
-    written `لل`), may be saying them again or be a word that begins so (`ب` then `بحوالي`,
-    `ب` then `بناء`): that cannot be told, and taking one for the other doubles a particle
-    or loses it, so it is `None`. After the article, a word that begins with `ل` is a word
-    (`اللغة`).
+    off. Any other reply that begins with the particle's letters or with their end (`ال` or
+    `بال` after `وبال`) may be saying them again or be a word that begins so (`ب` then
+    `بحوالي`, `ب` then `بناء`): that cannot be told, and taking one for the other doubles a
+    particle or loses it, so it is `None`. One that begins with their start and not their end
+    (`و` after `وال`) is a word. Two cases follow from how the article is written: after it,
+    a reply that begins with `ل` alone is a word (`اللغة`) and is kept; and after a particle
+    that ends in `ل` and is not the article, a reply that begins with the article is `None`,
+    since the two together are written `لل`.
     """
     letters = re.sub("[ـ\u064b-\u0652]", "", particle)
     said = next((head for head in heads if again.startswith(head)), None)
