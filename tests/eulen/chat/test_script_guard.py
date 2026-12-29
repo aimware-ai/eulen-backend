@@ -510,7 +510,8 @@ async def test_a_word_written_against_an_opening_mark_or_a_particle_stays_agains
 async def test_a_reply_that_may_or_may_not_say_a_particle_again_is_not_a_repair() -> None:
     """After `ب`, a reply that begins with `ب` either says the particle again (`بحوالي`) or is
     a word that begins so (`بناء`). Taking one for the other doubles the particle or loses
-    it, so neither is kept. A reply that says a word before the particle again is clear."""
+    it, so neither is kept. A reply that says the text before the particle and the whole
+    particle again is clear."""
     for text, reply in (
         ("تقدر الكتلة ب約 5 كجم.", "بحوالي 5 كجم."),
         ("نهتم ب建设 المدارس.", "بناء المدارس."),

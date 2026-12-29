@@ -555,8 +555,9 @@ def _after_particle(again: str, particle: str, heads: Sequence[str]) -> str | No
     the text before the passage ends in. `heads` are the ends of that text before the
     particle, longest first.
 
-    A reply that says one of them again has it taken off, and the particle with it where the
-    whole particle follows. What is then left, where it begins with the particle's letters or
+    A reply that says one of them again has it taken off. Where the whole particle follows
+    it, the particle is taken off too, and the rest is what follows the particle, whatever
+    it begins with. Otherwise what is left, where it begins with the particle's letters or
     with their end (`ال` or `بال` after `وبال`), may be saying them again or be a word that
     begins so (`ب` then `بحوالي`, `ب` then `بناء`): that cannot be told, and taking one for
     the other doubles a particle or loses it, so it is `None`. What begins with their start
