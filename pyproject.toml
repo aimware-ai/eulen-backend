@@ -706,7 +706,20 @@ constraint-dependencies = [
 # judge (`tools/evaluation/tier2.py`) builds its metrics with no cache, so nothing Eulen runs
 # reaches it. Excluded rather than accepted, so the advisory has nothing to apply to — and a
 # release that ever imported it eagerly would fail `tests/tools/test_evaluation.py` at once.
-exclude-dependencies = ["diskcache"]
+#
+# **`orjson` is never installed either** (GHSA-x24x-6cph-g679, GHSA-8w9h-qcf8-jg86,
+# GHSA-gxwc-9pfr-x84p, GHSA-xx49-6mph-j9xm: two heap overflows in `dumps()`, a key substituted
+# after a hash collision and a use-after-free in `loads()`, in every release through 3.13.0, the
+# latest; no fixed release exists). It was reachable from the `dev` group alone, asked for by
+# `langsmith` and `langgraph-sdk` under `ragas` and `langchain-community`. `langsmith` uses it
+# behind a fallback to `json` (`langsmith/_internal/_orjson.py`); `langgraph-sdk` imports it with
+# no fallback, and nothing Eulen runs imports `langgraph-sdk`: `ragas`, `langchain-core` and
+# `langsmith` never import `langgraph`, and `langchain-community` does so only inside its agent
+# toolkits' functions. Excluded rather than accepted for the same reason as `diskcache`, and held
+# the same way: `tests/tools/test_evaluation.py` imports §10.13's judge in an environment built
+# from this lock, so a release that needed either would fail it at once. Remove `orjson` from
+# this list when a fixed release exists (EULEN_BACKEND_ARCHITECTURE.md §32.119).
+exclude-dependencies = ["diskcache", "orjson"]
 # **No `exclude-newer` dependency cooldown, deliberately** (decided 2026-10-28). A cooldown is
 # an established supply-chain control, and uv supports it as a relative value since 0.9.17
 # (CI pins 0.11.21; verified). But it gates every resolution, security fixes included: re-locking

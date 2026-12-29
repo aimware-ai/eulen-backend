@@ -136,74 +136,26 @@ def test_both_audits_read_every_package_and_use_the_pinned_scanner() -> None:
         assert "--no-deps --disable-pip" in command, name
 
 
-ORJSON_ADVISORIES = ["PYSEC-2026-4403", "PYSEC-2026-4404", "PYSEC-2026-4405", "PYSEC-2026-4406"]
-
-
-def test_the_exceptions_are_the_four_orjson_advisories_and_each_is_dated() -> None:
-    """Accepted by the founders on 2026-12-11 (§32.119): `orjson` has no fixed release and is
-    reachable only from the development group. Each ignore needs its reason beside it, and the
-    four need a review date and the condition that removes them. The deployed set's one (§32.129)
-    follow, since every group holds the deployed set."""
+def test_every_group_carries_no_exception_of_its_own() -> None:
+    """Every group holds the deployed set, so its one advisory (§32.129) is ignored there by the
+    same ID, and nothing else is: `orjson`'s four, ignored from 2026-12-11, left with the package
+    (§32.119)."""
     command = _command("audit", "pip-audit every dependency group")
-    ignored = re.findall(r"--ignore-vuln (\S+)", command)
-    text = WORKFLOW.read_text(encoding="utf-8")
 
-    assert ignored == ORJSON_ADVISORIES + DEPLOYED_ADVISORIES
-    for advisory in ORJSON_ADVISORIES:
-        assert re.search(rf"#   {advisory}  orjson ", text), f"{advisory} has no reason beside it"
-    assert re.search(r"Review all four by 20\d\d-\d\d-\d\d", text), "no review date"
-    assert re.search(r"as soon as `orjson` publishes a\s+#\s+fixed release", text), "no end"
+    assert re.findall(r"--ignore-vuln (\S+)", command) == DEPLOYED_ADVISORIES
 
 
-def _reachable(lock: dict[str, Any], roots: list[dict[str, Any]]) -> set[str]:
-    """Every package a set of lock edges can install, on any platform: markers are not read, so
-    the answer can only be wider than what one machine installs, never narrower. An edge that
-    names no version follows every locked entry of that name (`torch` is locked twice)."""
-    entries: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for package in lock["package"]:
-        entries[package["name"]].append(package)
-    visited: set[tuple[str, str, str]] = set()
-    pending = list(roots)
-    while pending:
-        edge = pending.pop()
-        for package in entries[edge["name"]]:
-            if edge.get("version", package["version"]) != package["version"]:
-                continue
-            for extra in ["", *edge.get("extra", [])]:
-                node = (package["name"], package["version"], extra)
-                if node in visited:
-                    continue
-                visited.add(node)
-                if extra:
-                    pending.extend(package.get("optional-dependencies", {}).get(extra, []))
-                else:
-                    pending.extend(package.get("dependencies", []))
-    return {name for name, _, _ in visited}
-
-
-def test_orjson_is_reachable_from_the_development_group_only() -> None:
-    """The exceptions hold only while this does: the deployed images install the base set and
-    `ingest` (`test_the_deployed_set_is_what_the_images_install`), and neither reaches `orjson`."""
-    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
-    project = next(package for package in lock["package"] if package["name"] == "eulen-backend")
-    groups = project["dev-dependencies"]
-
-    deployed = _reachable(lock, project["dependencies"] + groups["ingest"])
-    development = _reachable(lock, groups["dev"])
-
-    assert "orjson" not in deployed
-    assert "orjson" in development
-
-
-def test_the_two_resolved_advisories_stay_so() -> None:
-    """`ragas` at the release that fixes GHSA-95ww-475f-pr4f, and `diskcache` — GHSA-w8v5-vhqr-4h9v,
-    with no fixed release — excluded from resolution, so the lock has nothing it applies to."""
+def test_the_resolved_advisories_stay_so() -> None:
+    """`ragas` at the release that fixes GHSA-95ww-475f-pr4f, and the two packages with no fixed
+    release — `diskcache` (GHSA-w8v5-vhqr-4h9v) and `orjson` (PYSEC-2026-4403 to -4406) — excluded
+    from resolution, so the lock has nothing their advisories apply to."""
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
     versions = {package["name"]: package["version"] for package in lock["package"]}
 
-    assert "diskcache" in project["tool"]["uv"]["exclude-dependencies"]
+    assert project["tool"]["uv"]["exclude-dependencies"] == ["diskcache", "orjson"]
     assert "diskcache" not in versions
+    assert "orjson" not in versions
     assert tuple(int(part) for part in versions["ragas"].split(".")[:3]) >= (0, 4, 4)
 
 

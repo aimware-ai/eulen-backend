@@ -675,35 +675,18 @@ jobs:
               --ignore-vuln CVE-2026-137940
           done
 
-      # The four ignores below are the only accepted advisories (founders, 2026-12-11;
-      # EULEN_BACKEND_ARCHITECTURE.md §32.119). All four are against `orjson`, which is
-      # reachable only from the `dev` group — through `ragas` and `langchain-community`, by way
-      # of `langsmith` and `langgraph-sdk` — and is in neither deployed install above, which is
-      # what lets that run keep carrying no ignores. `langgraph-sdk` imports `orjson` with no
-      # fallback, so it is not excluded from resolution the way `diskcache` was on 2026-11-16,
-      # and OSV lists every release through 3.13.0, the latest, as affected: no fixed version
-      # exists to move to.
-      #   PYSEC-2026-4403  orjson 3.12.0 — hash collisions in `loads()` can substitute one
-      #                    object key for another; development and evaluation only.
-      #   PYSEC-2026-4404  orjson 3.12.0 — heap overflow in `dumps()` on a string followed by
-      #                    a number; development and evaluation only.
-      #   PYSEC-2026-4405  orjson 3.12.0 — use-after-free in `loads()` on a released
-      #                    `memoryview`; development and evaluation only.
-      #   PYSEC-2026-4406  orjson 3.12.0 — heap overflow in `dumps()` closing nested arrays;
-      #                    development and evaluation only.
-      # The deployed set's accepted advisory (above) is in every group too, so it is ignored
-      # here by the same ID. Any other finding, and any new advisory against `orjson` or
-      # any other package, fails this job. Review all four by 2027-01-10, and remove them as soon as `orjson` publishes a
-      # fixed release (move the lock to it), or as soon as `orjson` reaches the deployed set.
+      # **No exception of its own.** The deployed set's accepted advisory (above) is in every
+      # group too, so it is ignored here by the same ID, and nothing else is. `orjson`'s four
+      # (PYSEC-2026-4403 to -4406, no fixed release) were ignored here from 2026-12-11 and left
+      # with the package on 2026-12-29: `pyproject.toml` excludes it from resolution, as it has
+      # excluded `diskcache` since 2026-11-16, because nothing Eulen runs imports it
+      # (EULEN_BACKEND_ARCHITECTURE.md §32.119). Any other finding, and any new advisory against
+      # any package, fails this job.
       - name: pip-audit every dependency group
         run: |
           for requirements in "$RUNNER_TEMP"/audit-all-groups-*.txt; do
             uvx --from "pip-audit==2.10.1" pip-audit --requirement "$requirements" \
               --no-deps --disable-pip --strict -s osv \
-              --ignore-vuln PYSEC-2026-4403 \
-              --ignore-vuln PYSEC-2026-4404 \
-              --ignore-vuln PYSEC-2026-4405 \
-              --ignore-vuln PYSEC-2026-4406 \
               --ignore-vuln CVE-2026-137940
           done
 
