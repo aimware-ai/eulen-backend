@@ -18,6 +18,7 @@ import pytest
 from sqlalchemy import delete, select
 from sqlalchemy.pool import QueuePool
 
+from eulen.accounts import ledger
 from eulen.accounts.credits import Admission, CreditService
 from eulen.accounts.ledger import ComputePurpose, ModelCall
 from eulen.accounts.metering import (
@@ -182,6 +183,30 @@ async def test_a_provider_that_answered_no_vectors_releases_the_action(
 
     [entry] = await _entries(database)
     assert entry.status is LedgerStatus.RELEASED
+
+
+async def test_an_embedding_nobody_saw_the_end_of_keeps_what_it_could_have_cost(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    """§32.108: the embedding is cleared against the cost ceiling before it is bought, and
+    counts as work in flight until it reports. One that is stopped before it does may have
+    been billed, so its bound stays on the action's record."""
+
+    async def stopped(_texts: Sequence[str]) -> Embedded:
+        raise RuntimeError("the connection broke")
+
+    indexer = LibraryIndexer(
+        credits=metering, database=database, embedding_model=EMBEDDING_MODEL, embed=stopped
+    )
+
+    with pytest.raises(RuntimeError):
+        await indexer.index(plan(student), await _passage(database, student))
+
+    [entry] = await _entries(database)
+    assert entry.status is LedgerStatus.RELEASED
+    assert entry.unaccounted_credits
+    async with database.session() as session:
+        assert await ledger.exposed(session, student) == 0
 
 
 async def test_a_spent_window_leaves_the_chunks_lexical(

@@ -150,29 +150,32 @@ class Movements:
         return recorded
 
     async def unlanded(
-        self, session: AsyncSession, user_id: uuid.UUID, *, pool: Pool
+        self, session: AsyncSession, user_id: uuid.UUID, *, pool: Pool, lock: bool = False
     ) -> tuple[Decimal, Decimal]:
-        """What this student's recorded effects have still to move: `pool`'s two windows, and
-        their purchased credits.
+        """What this student's recorded charges have still to take: from `pool`'s two windows,
+        and from their purchased credits. Neither is above zero.
 
-        An effect lands once the transaction that recorded it has committed, and waits for the
+        A charge lands once the transaction that recorded it has committed, and waits for the
         sweep where the process died in between. Until then the live balance does not show
         it, and an admission that read the balance alone would start a student on credits
-        already spent (§32.155).
+        already spent (§32.155). Charges only: an amount on its way back to a balance is not
+        there to spend until it has landed.
 
-        **Read before the balance, and locked for the reader's transaction.** An apply under
-        way holds its row, so this waits for it and the balance read afterwards includes it;
-        one that has not started waits for the reader. No amount is seen twice or missed.
+        **Read before the balance.** A charge that lands in between is then seen twice and
+        never missed, which errs toward refusing. `lock` holds the rows for the reader's
+        transaction, for a read that decides whether work starts or goes on: an apply under
+        way holds its row, so this waits for it and the balance read afterwards includes it,
+        and one that has not started waits for the reader. No amount is then seen twice.
         """
-        owed = await session.execute(
-            select(BalanceMovement.pool, BalanceMovement.from_overage, BalanceMovement.amount)
-            .where(
-                BalanceMovement.user_id == user_id,
-                BalanceMovement.state == MovementState.PENDING,
-                BalanceMovement.kind == MovementKind.ADJUST,
-            )
-            .with_for_update(read=True)
+        pending = select(
+            BalanceMovement.pool, BalanceMovement.from_overage, BalanceMovement.amount
+        ).where(
+            BalanceMovement.user_id == user_id,
+            BalanceMovement.state == MovementState.PENDING,
+            BalanceMovement.kind == MovementKind.ADJUST,
+            BalanceMovement.amount < 0,
         )
+        owed = await session.execute(pending.with_for_update(read=True) if lock else pending)
         windows = purchased = Decimal(0)
         for of_pool, from_overage, amount in owed.tuples():
             if from_overage:

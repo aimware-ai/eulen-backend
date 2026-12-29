@@ -241,6 +241,7 @@ async def test_the_actions_that_died_mid_flight_are_reported_as_a_bound(
                 user_id=user.id,
                 reservation_id=reservation.id,
                 credits_bound=in_flight,
+                absorbed=False,
             )
             # Two swept actions, each carrying the bound of the call it had in flight, and one
             # ordinary release — which knows what it spent and therefore carries no bound.

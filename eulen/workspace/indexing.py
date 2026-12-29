@@ -36,6 +36,7 @@ from eulen.accounts.pricing.units import charge_credits
 from eulen.accounts.subscriptions import Subscription
 from eulen.data.engine import Database
 from eulen.data.redis import BROKER_UNAVAILABLE
+from eulen.inference.runtime import embedding_attempts
 from eulen.knowledge import corpus
 from eulen.knowledge.corpus import EmbedManyFn
 from eulen.knowledge.models import CorpusChunk
@@ -71,8 +72,11 @@ class LibraryIndexer:
             # chunks stay lexically rankable, as they do for a window with nothing left.
             return
         price = self.credits.meter.model_price(self.embedding_model, now)
-        tokens = input_bound(sum(chunk.token_count or 0 for chunk in chunks))
-        needed = charge_credits(price.cost_usd(input_tokens=tokens))
+        # Every attempt may be recorded (§32.110), so every attempt is counted.
+        tokens = sum(chunk.token_count or 0 for chunk in chunks) * embedding_attempts(
+            self.credits.settings
+        )
+        needed = charge_credits(price.cost_usd(input_tokens=input_bound(tokens)))
         try:
             admission = await self.credits.reserve(
                 subscription, action=Action.LIBRARY_INDEXING, now=now, room=needed
@@ -84,23 +88,40 @@ class LibraryIndexer:
             logger.info("Library indexing was not admitted; indexed lexically only")
             return
         calls: tuple[Recorded, ...] = ()
+        cleared: tuple[uuid.UUID, ...] = ()
         stored = False
         try:
-            embedded = await self.embed(tuple(chunk.text for chunk in chunks))
-            calls = tuple(Recorded(call=call) for call in embedded.calls)
-            if embedded.vectors is not None:
-                stored = await self._store(self.embedding_model, chunks, embedded.vectors)
+            # Cleared against the cost ceiling as every embedding is (§32.108): written as work
+            # in flight, so whatever asks next sees it.
+            clearance = await self.credits.open_compute_call(
+                user_id=subscription.user_id,
+                reservation_id=admission.reservation.id,
+                model=self.embedding_model,
+                estimated_input_tokens=tokens,
+                now=now,
+            )
+            if clearance.allowed:
+                cleared = () if clearance.exposure is None else (clearance.exposure,)
+                embedded = await self.embed(tuple(chunk.text for chunk in chunks))
+                calls = tuple(Recorded(call=call) for call in embedded.calls)
+                if embedded.vectors is not None:
+                    stored = await self._store(self.embedding_model, chunks, embedded.vectors)
+            else:
+                logger.info("No clearance for Library indexing; indexed lexically only")
         finally:
-            at = datetime.now(UTC)
+            # A call that was cleared and reported nothing may have been billed all the same:
+            # its bound stays on the action's record.
+            close = self.credits.settle if stored else self.credits.release
             async with self.database.session() as session:
-                if stored:
-                    await self.credits.settle(
-                        session, subscription, reservation=admission.reservation, calls=calls, at=at
-                    )
-                else:
-                    await self.credits.release(
-                        session, subscription, reservation=admission.reservation, calls=calls, at=at
-                    )
+                await close(
+                    session,
+                    subscription,
+                    reservation=admission.reservation,
+                    calls=calls,
+                    at=datetime.now(UTC),
+                    resolved=cleared if calls else (),
+                    unresolved=() if calls else cleared,
+                )
 
     async def _store(
         self, model: str, chunks: Sequence[CorpusChunk], vectors: Sequence[list[float]]

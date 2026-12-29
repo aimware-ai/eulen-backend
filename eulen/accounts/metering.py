@@ -753,6 +753,14 @@ class CallExposure(Base, UserScopedMixin):
     credits: Mapped[Decimal] = mapped_column(_credits(), nullable=False)
     """The most this call can cost: its prompt's bound uncached plus its output cap."""
 
+    absorbed: Mapped[bool] = mapped_column(
+        Boolean, server_default=sql_text("false"), nullable=False
+    )
+    """Whether Eulen pays for this call whoever pays for its action: a failed call asked
+    again, a correction (§18.6). On an action the student's purchased credits pay for, the
+    student's own calls are owed by those credits and this one is not (§32.155), so the
+    ceiling has to tell them apart while both are in flight."""
+
 
 class LedgerLine(Base, UserScopedMixin):
     """`ledger_lines`: one row per cost an action caused (§18.6, §18.9, §25.2).

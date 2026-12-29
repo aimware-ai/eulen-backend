@@ -61,7 +61,8 @@ class Fuse:
 class Credits:
     """What the upload meter asks of the credit service, over the real catalog — or a catalog
     that prices no vendor at all — remembering what it was told to write and what it was asked
-    to fit under the cost ceiling, where what it cleared counts until its cost is written."""
+    to fit under the cost ceiling, where what it cleared counts until its cost is written and
+    what nobody reported the end of stays counted as `unknown`."""
 
     settings = SimpleNamespace(inference_max_retries=1)
 
@@ -71,6 +72,7 @@ class Credits:
         self.audio: list[AudioUse] = []
         self.asked: list[Decimal] = []
         self.flying: dict[uuid.UUID, Decimal] = {}
+        self.unknown = Decimal(0)
         self.spent = Decimal(0)
         self.fuse = Fuse()
         self._room = room
@@ -102,8 +104,9 @@ class Credits:
         exposure: uuid.UUID,
     ) -> CallClearance:
         self.asked.append(bound)
-        self.flying.pop(exposure, None)
-        if self._room is not None and sum(self.flying.values()) + bound > self._room:
+        self._abandon((exposure,))
+        committed = self.unknown + sum(self.flying.values())
+        if self._room is not None and committed + bound > self._room:
             return CallClearance(allowed=False)
         self.flying[exposure] = bound
         return CallClearance(allowed=True, exposure=exposure)
@@ -120,12 +123,31 @@ class Credits:
         audio: Sequence[AudioUse] = (),
         at: datetime,
         resolved: Sequence[uuid.UUID] = (),
+        unresolved: Sequence[uuid.UUID] = (),
     ) -> None:
         self.calls.extend(calls)
         self.vendor.extend(vendor)
         self.audio.extend(audio)
         for exposure in resolved:
             self.flying.pop(exposure, None)
+        self._abandon(unresolved)
+
+    async def settle(
+        self,
+        session: object,
+        subscription: Subscription,
+        *,
+        reservation: Reservation,
+        at: datetime,
+        unresolved: Sequence[uuid.UUID] = (),
+    ) -> None:
+        self._abandon(unresolved)
+
+    release = settle
+
+    def _abandon(self, exposures: Sequence[uuid.UUID]) -> None:
+        for exposure in exposures:
+            self.unknown += self.flying.pop(exposure, Decimal(0))
 
 
 class Sessions:
@@ -413,11 +435,12 @@ async def test_work_that_was_cleared_counts_until_its_cost_is_written() -> None:
     assert await upload.fits(SUBSCRIPTION, second, Decimal(100))
 
 
-async def test_a_run_resumed_in_another_process_asks_in_place_of_the_one_that_died() -> None:
-    """A clearance is named by the upload and the work, not kept in the process that asked:
-    the run that takes over asks for the same reading in its place rather than beside it, and
-    its write of what the reading cost closes it."""
-    ledger = Credits(room=Decimal(100))
+async def test_a_run_resumed_in_another_process_keeps_what_the_dead_one_could_have_cost() -> None:
+    """A clearance is named by the upload and the work, not kept in the process that asked.
+    The run that takes over asks under the same name, so the one that died is found: nobody
+    will say what it bought, and its bound stays counted. The new run's write of what the
+    reading cost closes its own."""
+    ledger = Credits(room=Decimal(250))
     reservation = _reservation()
     assert await meter(AZURE_DOCUMENT_INTELLIGENCE_ENGINE, ledger).fits(
         SUBSCRIPTION, reservation, Decimal(100)
@@ -426,9 +449,50 @@ async def test_a_run_resumed_in_another_process_asks_in_place_of_the_one_that_di
     resumed = meter(AZURE_DOCUMENT_INTELLIGENCE_ENGINE, ledger)
     assert await resumed.fits(SUBSCRIPTION, reservation, Decimal(100))
     assert list(ledger.flying.values()) == [Decimal(100)]
+    assert ledger.unknown == Decimal(100)
 
     await resumed.record_extraction(reservation, _read(pages=4))
     assert ledger.flying == {}
+    assert ledger.unknown == Decimal(100)
+
+
+@pytest.mark.parametrize("succeeded", [True, False])
+async def test_work_still_cleared_when_an_upload_closes_is_kept_as_unknown(succeeded: bool) -> None:
+    """A read stopped before it reported, an embedding that raised: the upload closes with a
+    clearance nobody wrote the cost of. It may have been billed, so its bound is kept
+    (§32.108), where a reading that was written leaves nothing behind."""
+    ledger = Credits()
+    upload = meter(AZURE_DOCUMENT_INTELLIGENCE_ENGINE, ledger)
+    written, stopped = _reservation(), _reservation()
+    assert await upload.fits(SUBSCRIPTION, written, Decimal(60))
+    assert await upload.fits(SUBSCRIPTION, stopped, Decimal(40))
+    await upload.record_extraction(written, _read(pages=4))
+
+    await upload.close(SUBSCRIPTION, written, succeeded=succeeded)
+    assert ledger.unknown == Decimal(0)
+
+    await upload.close(SUBSCRIPTION, stopped, succeeded=succeeded)
+    assert ledger.flying == {}
+    assert ledger.unknown == Decimal(40)
+
+
+async def test_an_embedding_that_reports_no_call_keeps_its_bound() -> None:
+    """An embedding that was cleared and came back with no call to file says nothing about
+    what it was billed. One that reports its calls is closed by them."""
+    read = _read(pages=4)
+    call = ModelCall(
+        purpose=ComputePurpose.EMBEDDING, model_requested=EMBEDDER, occurred_at=NOW, input_tokens=10
+    )
+    silent, reported = Credits(), Credits()
+
+    for ledger, calls in ((silent, ()), (reported, (call,))):
+        upload, reservation = meter(None, ledger), _reservation()
+        assert await upload.embeds(SUBSCRIPTION, reservation, read, EMBEDDER)
+        await upload.record_calls(reservation, calls)
+        assert ledger.flying == {}
+
+    assert silent.unknown == silent.asked[0]
+    assert reported.unknown == Decimal(0)
 
 
 async def test_a_resumed_scan_asks_only_for_the_pages_it_has_yet_to_buy() -> None:

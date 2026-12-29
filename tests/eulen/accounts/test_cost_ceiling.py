@@ -45,7 +45,7 @@ from eulen.accounts.metering import (
 )
 from eulen.accounts.pricing.units import CREDIT_USD
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
-from eulen.data.engine import Database
+from eulen.data.engine import AFTER_COMMIT, Database
 from tests.eulen.accounts.test_credits import (
     call,
     credits_of,
@@ -160,10 +160,18 @@ async def test_an_action_is_refused_once_nothing_is_left_under_the_ceiling(
 
 
 async def message_refusal(
-    metering: CreditService, database: Database, subscription: Subscription, now: datetime
+    metering: CreditService,
+    database: Database,
+    subscription: Subscription,
+    now: datetime,
+    room: str | None = "0",
 ) -> Admission | None:
+    """What the composer is told, for a message that asks `room` under the ceiling as
+    `reserve` is asked in these tests, or the least any message needs where there is none."""
     async with database.session() as session:
-        return await metering.message_refusal(session, subscription, now=now)
+        return await metering.message_refusal(
+            session, subscription, now=now, room=None if room is None else Decimal(room)
+        )
 
 
 async def test_a_message_is_said_to_be_refused_exactly_where_sending_it_would_be(
@@ -201,6 +209,36 @@ async def test_a_spent_window_is_said_before_the_message_with_when_it_has_someth
     assert told.reset_at == sent.reset_at == now + timedelta(milliseconds=2)
     assert told.pool is Pool.GENERAL
     assert told.waits_for_reset is True
+
+
+async def test_a_message_is_said_to_be_refused_where_its_answer_has_no_room(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    """§32.108: a message is admitted only where the ceiling has room for its answer, and
+    past the ceiling only where purchased credits can pay for that room. What the composer
+    says follows the same rule; asked for no message in particular, it speaks for the least
+    any message needs."""
+    now = datetime.now(UTC)
+    subscription = plan(student)
+    least = metering.least_answer_room(now)
+    assert least > Decimal(0)
+    await spent(database, student, cap(metering, Tier.PLUS, now) - least / 2, at=now)
+
+    for room, starts in ((str(least / 4), True), (str(least), False), (None, False)):
+        told = await message_refusal(metering, database, subscription, now, room)
+        assert (told is None) is starts
+        if room is not None:
+            sent = await metering.reserve(
+                subscription, action=Action.REASONING_MESSAGE, now=now, room=Decimal(room)
+            )
+            assert (sent.refusal is None) is starts
+            assert sent.refusal is (None if told is None else told.refusal)
+
+    # Purchased credits pay past the ceiling only for the room they cover.
+    await grant(metering, database, student, str(least / 2))
+    assert await message_refusal(metering, database, subscription, now, None) is not None
+    await grant(metering, database, student, str(least))
+    assert await message_refusal(metering, database, subscription, now, None) is None
 
 
 @pytest.mark.parametrize("blocked_by", ["a spent window", "the ceiling"])
@@ -394,6 +432,64 @@ async def test_past_the_ceiling_an_action_needs_its_room_in_credits_not_already_
     assert (await cleared(metering, subscription, first.reservation, "8", now)).allowed
     assert (await start(metering, subscription, now, room="3")).refusal is Refusal.COST_CEILING
     assert (await start(metering, subscription, now, room="2")).refusal is None
+
+
+async def test_a_call_eulen_absorbs_on_a_purchased_action_takes_room_under_the_ceiling(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    """§32.155: on an action the student's purchased credits pay for, a call Eulen absorbs is
+    still Eulen's money. However much the student holds, it counts under the ceiling while it
+    is in flight, so a second one does not leave on the room the first was given."""
+    now = datetime.now(UTC)
+    subscription = plan(student)
+    await drain(metering, database, subscription, str(metering.settings.credits_plus_5h), at=now)
+    await grant(metering, database, student, "500")
+    await spent(database, student, cap(metering, Tier.PLUS, now) - Decimal(10), at=now)
+    paid = await started(metering, subscription, now)
+    assert paid.from_overage
+
+    async def absorbed(bound: str) -> bool:
+        clearance = await metering.open_call(
+            subscription, reservation_id=paid.id, bound=Decimal(bound), absorbed=True, now=now
+        )
+        return clearance.allowed
+
+    assert await absorbed("8")
+    assert not await absorbed("8")
+    assert await absorbed("2")
+    # The student's own call is theirs to pay, and what they hold covers it.
+    assert (await cleared(metering, subscription, paid, "400", now)).allowed
+
+
+async def test_a_settled_charge_purchased_credits_cannot_cover_counts_before_it_lands(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    """§32.155: what a charge takes purchased credits below zero by is written on its action
+    when the charge lands. Between the settlement and the landing it is counted all the same,
+    once, so the gap is not one another call leaves in."""
+    now = datetime.now(UTC).replace(microsecond=0)
+    subscription = plan(student)
+    answer = call(10_000, 5_000, at=now)
+    charge = credits_of(metering, answer)
+    assert charge > Decimal(1)
+    await spent(database, student, cap(metering, Tier.PLUS, now) - charge, at=now)
+    other = await started(metering, subscription, now)
+    await drain(metering, database, subscription, str(metering.settings.credits_plus_5h), at=now)
+    await grant(metering, database, student, str(charge / 2))
+    paid = await started(metering, subscription, now)
+    assert paid.from_overage and not other.from_overage
+    async with database.session() as session:
+        await metering.settle(
+            session, subscription, reservation=paid, calls=(Recorded(call=answer),), at=now
+        )
+        session.info.pop(AFTER_COMMIT, None)  # the process died before the charge landed
+
+    # Half the charge is covered. The other half is Eulen's, and leaves half the room.
+    assert not (await cleared(metering, subscription, other, str(charge * 3 / 4), now)).allowed
+
+    assert await metering.movements.sweep(now) == 1
+    assert not (await cleared(metering, subscription, other, str(charge * 3 / 4), now)).allowed
+    assert (await cleared(metering, subscription, other, str(charge / 4), now)).allowed
 
 
 async def test_an_action_worth_nothing_without_its_last_call_is_left_room_for_it(

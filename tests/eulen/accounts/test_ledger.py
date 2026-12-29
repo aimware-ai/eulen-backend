@@ -394,6 +394,7 @@ async def test_a_swept_release_records_what_its_calls_in_flight_could_have_cost(
                 user_id=student,
                 reservation_id=reservation.id,
                 credits_bound=Decimal(bound),
+                absorbed=False,
             )
     async with database.session() as session:
         await ledger.release(session, reservation=reservation, at=NOW, unaccounted=True)

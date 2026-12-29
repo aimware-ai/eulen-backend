@@ -46,7 +46,6 @@ from enum import StrEnum
 from functools import partial
 from typing import Final
 
-from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.base import AppSettings
@@ -98,7 +97,6 @@ from eulen.accounts.metering import (
     AbsorbedCause,
     Action,
     Attribution,
-    CallExposure,
     CreditLedgerEntry,
     LedgerStatus,
     LineKind,
@@ -107,7 +105,7 @@ from eulen.accounts.metering import (
 )
 from eulen.accounts.movements import Movements
 from eulen.accounts.pricing import holds
-from eulen.accounts.pricing.bounds import input_bound
+from eulen.accounts.pricing.bounds import call_bound_usd, input_bound, output_bound
 from eulen.accounts.pricing.catalog import ModelPrice, PriceCatalog, UnpricedError, default_catalog
 from eulen.accounts.pricing.holds import calibration_for, divergences
 from eulen.accounts.pricing.meter import Meter
@@ -472,6 +470,17 @@ class CreditService:
             raise UnpricedError("No inference model is configured, so no turn can be priced.")
         return self._meter.model_price(model, at)
 
+    def least_answer_room(self, now: datetime) -> Decimal:
+        """The least a chat message's answer can be cleared for, in credits: the smallest
+        output cap any reasoning level carries, at its bound, before any prompt (§32.108).
+        With less than this under the cost ceiling no message can get its answer."""
+        cap = min(self._settings.inference_max_output_tokens.values())
+        return charge_credits(
+            call_bound_usd(
+                self.model_price(now), estimated_input_tokens=0, max_output_tokens=output_bound(cap)
+            )
+        )
+
     def predicted_output(self, purpose: str, level: str, *, cap: int, at: datetime) -> int:
         """The output a call of `purpose` at `level` is predicted to write (§32.108)."""
         return holds.predicted_output(self.model_price(at), purpose, level, cap=cap)
@@ -526,17 +535,29 @@ class CreditService:
         )
 
     async def message_refusal(
-        self, session: AsyncSession, subscription: Subscription, *, now: datetime
+        self,
+        session: AsyncSession,
+        subscription: Subscription,
+        *,
+        now: datetime,
+        room: Decimal | None = None,
     ) -> Admission | None:
         """Why a chat message sent now would be refused, or `None` where it would start.
 
         `reserve`'s own checks for a message, in its order and writing nothing, so a student
         can be told before they write (§18.8). Another action already running is not a
         reason here: it ends by itself, usually before the next message is written.
+
+        `room` is what the message's answer needs under the cost ceiling, as `reserve` is
+        told it. Without one it is the least any message needs (`least_answer_room`), so what
+        is said is that no message would start, at any level.
         """
         if self._settings.inference_model is None:
             return None
-        refused = await self._refused_by_cost(session, subscription, Action.REASONING_MESSAGE, now)
+        room = self.least_answer_room(now) if room is None else room
+        refused = await self._refused_by_cost(
+            session, subscription, Action.REASONING_MESSAGE, now, room=room
+        )
         if refused is Refusal.TOO_MANY_ACTIONS:
             return None
         balances = await self._balances(session, subscription, Pool.GENERAL, now)
@@ -544,10 +565,10 @@ class CreditService:
             unspoken = balances.overage_remaining - await ledger.owed_to_purchases(
                 session, subscription.user_id
             )
-            if unspoken >= MICRO_CREDIT:
+            if refused in _OVERAGE_PAYS_PAST and unspoken >= max(room, MICRO_CREDIT):
                 return None
             return await self._cost_refusal(
-                session, subscription, refused, pool=Pool.GENERAL, now=now
+                session, subscription, refused, pool=Pool.GENERAL, room=room, now=now
             )
         if not balances.state.exhausted or balances.overage_remaining >= MICRO_CREDIT:
             return None
@@ -561,31 +582,44 @@ class CreditService:
         )
 
     async def _balances(
-        self, session: AsyncSession, subscription: Subscription, pool: Pool, now: datetime
+        self,
+        session: AsyncSession,
+        subscription: Subscription,
+        pool: Pool,
+        now: datetime,
+        *,
+        lock: bool = False,
     ) -> Balances:
-        """`pool`'s balances as they stand once everything recorded against them has landed.
+        """`pool`'s balances as they stand once every charge recorded against them has landed.
 
-        What decides whether an action starts. A charge is recorded when its action settles
-        and reaches the live balance a moment later, or at the next sweep where the process
-        died in between (`Movements.unlanded`); a student whose last message took a window
-        below zero does not start another in that gap.
+        What decides whether an action starts, and what a student is shown. A charge is
+        recorded when its action settles and reaches the live balance a moment later, or at
+        the next sweep where the process died in between (`Movements.unlanded`); a student
+        whose last message took a window below zero does not start another in that gap.
+        `lock` is for the read that decides (`_admit`); one that only shows takes none.
         """
         windows, purchased = await self._movements.unlanded(
-            session, subscription.user_id, pool=pool
+            session, subscription.user_id, pool=pool, lock=lock
         )
-        balances = await self._engine.read(
-            session,
-            subscription.user_id,
-            pool=pool,
-            capacities=self._capacities(subscription, pool),
-            now=now,
-        )
+        balances = await self._live(session, subscription, pool, now)
         if not windows and not purchased:
             return balances
         remaining = {window: left + windows for window, left in balances.state.remaining.items()}
         return Balances(
             state=replace(balances.state, remaining=remaining),
             overage_remaining=balances.overage_remaining + purchased,
+        )
+
+    async def _live(
+        self, session: AsyncSession, subscription: Subscription, pool: Pool, now: datetime
+    ) -> Balances:
+        """`pool`'s balances as the bucket holds them: everything that has landed."""
+        return await self._engine.read(
+            session,
+            subscription.user_id,
+            pool=pool,
+            capacities=self._capacities(subscription, pool),
+            now=now,
         )
 
     # --------------------------------------------------------------- admission ---
@@ -692,7 +726,7 @@ class CreditService:
                     pool=pool,
                 )
             # Under the admission lock, so two admissions cannot both see the same room.
-            balances = await self._balances(session, subscription, pool, now)
+            balances = await self._balances(session, subscription, pool, now, lock=True)
             refused = await self._refused_by_cost(session, subscription, action, now, room=room)
             if refused is not None:
                 # Past the cost gate only what the student bought pays, and only as far as it
@@ -845,7 +879,9 @@ class CreditService:
         ended, or by the sweep where its process died (`release_stranded`). `exposure` names it
         beforehand, for a caller that has to close it even where this never answers. A name
         already in flight is the same work asked for again, by a run resumed after the one that
-        asked first died, and is replaced rather than counted beside itself.
+        asked first ended without saying what it had bought. Nobody will say now, so what that
+        one could have cost goes onto the action's record as a call nobody saw the end of, and
+        is counted as that here, whether or not this one leaves.
 
         A call the student's purchased credits pay for is theirs to make past the ceiling,
         as far as those credits go (`_beyond_ceiling`). It is written all the same, so the
@@ -859,12 +895,16 @@ class CreditService:
         async with self._database.session() as session:
             await lock_admission(session, subscription.user_id)
             entry = await ledger.entry_for(session, reservation_id)
-            if exposure is not None:
-                await ledger.close_exposures(session, (exposure,))
+            lost = await ledger.abandon_exposures(session, () if exposure is None else (exposure,))
             purchased = entry is not None and entry.from_overage and not absorbed
-            if await self._beyond_ceiling(
-                session, subscription, bound + leaving, now, purchased=purchased
-            ):
+            beyond = await self._beyond_ceiling(
+                session, subscription, bound + leaving, now, purchased=purchased, lost=lost
+            )
+            if lost:
+                # After the check, which reads the student's movements: a movement that lands
+                # takes its row before its action's, and so must this (`Movements.apply`).
+                await ledger.record_unaccounted(session, reservation_id, lost)
+            if beyond:
                 return CallClearance(allowed=False)
             return CallClearance(
                 allowed=True,
@@ -874,6 +914,7 @@ class CreditService:
                     user_id=subscription.user_id,
                     reservation_id=reservation_id,
                     credits_bound=bound,
+                    absorbed=absorbed,
                 ),
             )
 
@@ -955,6 +996,7 @@ class CreditService:
         now: datetime,
         *,
         purchased: bool = False,
+        lost: Decimal = Decimal(0),
     ) -> bool:
         """Whether `more` would take this student past their ceiling (§32.107).
 
@@ -962,6 +1004,8 @@ class CreditService:
         `more`. `purchased` says the student's purchased credits pay for `more`: it is then
         theirs to spend past the ceiling as far as the credits they have left cover it and
         everything else those credits are owed, and counts here only beyond that (§32.155).
+        `lost` is a cost the caller is about to put on an action's record in this transaction,
+        which the sums read here do not show yet.
         """
         uncovered = await self._uncovered(
             session, subscription, now, more=more if purchased else Decimal(0)
@@ -973,7 +1017,7 @@ class CreditService:
         )
         exposed = await ledger.exposed(session, subscription.user_id)
         counted = uncovered if purchased else uncovered + more
-        return spent + exposed + counted > self._ceiling_credits(subscription, now)
+        return spent + exposed + lost + counted > self._ceiling_credits(subscription, now)
 
     async def _uncovered(
         self,
@@ -988,14 +1032,24 @@ class CreditService:
         Nothing is taken from purchased credits before the work, so an action they pay for
         can cost more than they hold. The difference is Eulen's to bear, and is counted under
         the ceiling from the moment it can exist rather than once the charge has landed
-        (`CreditLedgerEntry.uncovered_credits`). The balance is read only where something is
-        owed.
+        (`CreditLedgerEntry.uncovered_credits`).
+
+        Three things are owed: the open actions' lines and the calls in flight
+        (`ledger.owed_to_purchases`), `more`, and the charges of settled actions that are
+        recorded and have not landed (`Movements.unlanded`). Read in that order, so an action
+        that settles in between is seen twice rather than not at all, and with the movements
+        held, because this decides whether a call leaves. A balance already below zero is not
+        counted again: the charge that took it there has landed, and wrote what it did not
+        cover on its action's record. The balance is read only where something is owed.
         """
         owed = await ledger.owed_to_purchases(session, subscription.user_id) + more
-        if owed <= 0:
+        _, landing = await self._movements.unlanded(
+            session, subscription.user_id, pool=Pool.GENERAL, lock=True
+        )
+        if owed <= 0 and not landing:
             return Decimal(0)
-        balances = await self._balances(session, subscription, Pool.GENERAL, now)
-        return max(owed - max(balances.overage_remaining, Decimal(0)), Decimal(0))
+        landed = (await self._live(session, subscription, Pool.GENERAL, now)).overage_remaining
+        return max(owed - landing - max(landed, Decimal(0)), Decimal(0))
 
     async def _refused_by_cost(
         self,
@@ -1064,12 +1118,12 @@ class CreditService:
 
         A paying student's ceiling alone, the one that rolls; Idle's never lifts (§32.110).
         """
+        # Before the dated costs: a charge that lands in between would be in neither.
+        uncovered = await self._uncovered(session, subscription, now)
         costs = await ledger.ceiling_costs(
             session, subscription.user_id, since=now - CEILING_PERIOD
         )
-        exposed = await ledger.exposed(session, subscription.user_id) + await self._uncovered(
-            session, subscription, now
-        )
+        exposed = await ledger.exposed(session, subscription.user_id) + uncovered
         needed = max(room, MICRO_CREDIT)
         excess = costs.total + exposed + needed - self._ceiling_credits(subscription, now)
         if excess <= 0:
@@ -1386,15 +1440,9 @@ class CreditService:
     ) -> bool:
         """Close the calls that ended, moving what each unreported one could have cost onto the
         action's record. Returns whether a reported one still stood (`ledger.close_exposures`)."""
-        if unresolved:
-            taken = await session.scalars(
-                delete(CallExposure)
-                .where(CallExposure.id.in_(unresolved))
-                .returning(CallExposure.credits)
-            )
-            lost = sum((Decimal(amount) for amount in taken), Decimal(0))
-            if lost:
-                entry.unaccounted_credits = (entry.unaccounted_credits or Decimal(0)) + lost
+        lost = await ledger.abandon_exposures(session, unresolved)
+        if lost:
+            entry.unaccounted_credits = (entry.unaccounted_credits or Decimal(0)) + lost
         return await ledger.close_exposures(session, resolved)
 
     async def _write_late(
@@ -1613,6 +1661,7 @@ class CreditService:
         audio: Sequence[AudioUse] = (),
         at: datetime,
         resolved: Collection[uuid.UUID] = (),
+        unresolved: Collection[uuid.UUID] = (),
     ) -> None:
         """Write what one attempt at an action bought, the moment it bought it.
 
@@ -1621,7 +1670,8 @@ class CreditService:
         because the earlier attempt's result was lost. The student needed it once and is charged
         for it once; the second is Eulen's, at what it cost. So this is called once for each
         purchase, never again for one already written. `resolved` is the clearance the work was
-        given (`open_call`), closed with the cost that replaces it.
+        given (`open_call`), closed with the cost that replaces it; `unresolved` is one whose
+        work said nothing of what it was billed, kept at its bound.
         """
         await self._record(
             reservation_id,
@@ -1629,6 +1679,7 @@ class CreditService:
             vendor=vendor,
             audio=audio,
             resolved=resolved,
+            unresolved=unresolved,
             at=at,
             bought_again=True,
         )
@@ -1641,6 +1692,7 @@ class CreditService:
         vendor: Sequence[VendorUse] = (),
         audio: Sequence[AudioUse] = (),
         resolved: Collection[uuid.UUID] = (),
+        unresolved: Collection[uuid.UUID] = (),
         at: datetime | None = None,
         bought_again: bool = False,
     ) -> None:
@@ -1661,10 +1713,10 @@ class CreditService:
                 *self.price_audio(reservation, audio),
             ]
             if not lines:
-                await ledger.close_exposures(session, resolved)
+                await self._conclude_exposures(session, entry, resolved, unresolved)
             else:
                 at = at or lines[0].occurred_at
-                written = await self._write_late(session, entry, lines, at, resolved)
+                written = await self._write_late(session, entry, lines, at, resolved, unresolved)
                 if bought_again:
                     new = {line.step_key for line in written}
                     again = [

@@ -114,7 +114,7 @@ from eulen.inference.client import (
     failure_of,
     truncated,
 )
-from eulen.inference.metered import MeteredInference, predicted_cost
+from eulen.inference.metered import MeteredInference, call_bound
 from eulen.inference.metered import Turn as MeteredTurn
 from eulen.inference.prompt import region_a
 from eulen.inference.reasoning import effort_for
@@ -752,20 +752,21 @@ class TurnRunner:
     # ------------------------------------------------------------------ preparation ---
 
     def answer_room(self, level: str, at: datetime) -> Decimal:
-        """What a turn's answer at `level` is predicted to cost: the room the student's 31-day
-        cost ceiling must have for the turn to start (`CreditService.reserve`'s `room`, §32.108).
+        """The least a turn's answer at `level` can be cleared for: the room the student's
+        31-day cost ceiling must have for the turn to start (`CreditService.reserve`'s `room`,
+        §32.108).
 
-        A turn is worth nothing without its answer. One whose answer could not be cleared is
+        A turn is worth nothing without its answer, and the answer is cleared at the most it
+        can cost: its prompt, and the level's whole output cap (`call_bound`). The cap is known
+        before there is a prompt, so a turn the ceiling has no room for even that much of is
         refused before the message is written, with the instant the ceiling lifts, rather than
-        at its first call with the message already in the thread.
+        at its first call with the message already in the thread. What the prompt adds is
+        known only once it is built, and can still refuse the call there.
         """
-        metering, effort = self._metered.credits, self.effort(level)
-        return predicted_cost(
-            metering,
-            self._metered.client,
-            input_tokens=metering.predicted_input(Purpose.CHAT.value, effort, at) or 0,
-            purpose=Purpose.CHAT,
-            effort=effort,
+        return call_bound(
+            self._metered.credits,
+            input_tokens=0,
+            max_output_tokens=self._metered.client.max_output_tokens(self.effort(level)),
             at=at,
         )
 

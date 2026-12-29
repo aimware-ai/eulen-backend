@@ -220,7 +220,9 @@ class UploadMetering:
         Cleared as a model call is (`CreditService.open_call`), so work that has been approved
         and not yet billed is counted against whatever asks next. The clearance is named by the
         upload and the work (`_clearance`): the write of what the work cost closes it, from
-        whichever process makes it, and so does the upload's close.
+        whichever process makes it. One still standing when the same work is asked for again,
+        or when the upload closes, belonged to a run that ended without that write: what it
+        could have cost stays on the action's record.
 
         Without an action — a test driving the pipeline alone — there is nobody to ask for, and
         work that bills nothing has nothing to fit.
@@ -286,11 +288,14 @@ class UploadMetering:
     async def record_calls(
         self, reservation: Reservation | None, calls: Sequence[ModelCall]
     ) -> None:
-        """Write the embedding calls a run made, each answered one under its place in the file."""
+        """Write the embedding calls a run made, each answered one under its place in the file.
+
+        A run that reports none after it was cleared says nothing about what it was billed."""
         place = count()
         await self._write(
             reservation,
             work=_EMBEDDING,
+            reported=bool(calls),
             calls=[
                 Recorded(
                     call=call
@@ -309,17 +314,21 @@ class UploadMetering:
         calls: Sequence[Recorded] = (),
         vendor: Sequence[VendorUse] = (),
         audio: Sequence[AudioUse] = (),
+        reported: bool = True,
     ) -> None:
         """Write what `work` cost, which closes the clearance it was given (`fits`). Written
-        where it cost nothing too: the clearance is then all there is to close."""
+        where it cost nothing too: the clearance is then all there is to close. `reported`
+        says the work said what it was billed; where it did not, its bound is kept."""
         if reservation is not None:
+            cleared = (_clearance(reservation, work),)
             await self.credits.record_work(
                 reservation.id,
                 calls=calls,
                 vendor=vendor,
                 audio=audio,
                 at=datetime.now(UTC),
-                resolved=(_clearance(reservation, work),),
+                resolved=cleared if reported else (),
+                unresolved=() if reported else cleared,
             )
 
     async def close(
@@ -335,17 +344,21 @@ class UploadMetering:
         that is not optional: a run that did not succeed is charged nothing, and what it had
         been billed becomes Eulen's. Idempotent through the ledger, so a retried handler
         cannot charge twice.
+
+        A clearance still standing here is work that was approved and never said what it
+        bought: a read stopped before it reported, an embedding that raised. Its bound stays
+        on the action's record, as a model call's does when nobody saw it end (§32.108).
         """
         now = datetime.now(UTC)
-        cleared = [_clearance(reservation, work) for work in (READING, _EMBEDDING)]
+        standing = [_clearance(reservation, work) for work in (READING, _EMBEDDING)]
         async with self.database.session() as session:
             if succeeded:
                 await self.credits.settle(
-                    session, subscription, reservation=reservation, at=now, resolved=cleared
+                    session, subscription, reservation=reservation, at=now, unresolved=standing
                 )
             else:
                 await self.credits.release(
-                    session, subscription, reservation=reservation, at=now, resolved=cleared
+                    session, subscription, reservation=reservation, at=now, unresolved=standing
                 )
 
 

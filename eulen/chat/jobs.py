@@ -925,12 +925,15 @@ async def _embed_for_the_panel(
                     resolved=cleared,
                 )
             else:
+                # A call that was cleared and reported nothing may have been billed all the
+                # same (`_post_turn_vector`): its bound stays on the action's record.
                 await metering.release(
                     session,
                     subscription,
                     reservation=reservation,
                     calls=calls,
                     at=now,
-                    resolved=cleared,
+                    resolved=cleared if calls else (),
+                    unresolved=() if calls else cleared,
                 )
     return outcome

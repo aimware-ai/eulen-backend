@@ -1229,6 +1229,7 @@ async def test_an_unreachable_embedding_model_leaves_the_row_rankable(
     # The provider billed a call that produced nothing usable: Eulen's, not the student's.
     [entry] = await _panel_entries(runtime)
     assert entry.status is LedgerStatus.RELEASED
+    assert not entry.unaccounted_credits, "the call reported what it cost"
     async with runtime.database.session() as session:
         stored = await session.get(UserMemory, memory_id)
         assert stored is not None
@@ -1256,6 +1257,8 @@ async def test_a_panel_embedding_cut_short_closes_its_action(
 
     [entry] = await _panel_entries(runtime)
     assert entry.status is LedgerStatus.RELEASED
+    # Cleared, and stopped before it said what it cost: it may have been billed (§32.108).
+    assert entry.unaccounted_credits
 
 
 async def test_a_panel_embedding_the_ceiling_refuses_is_not_bought(

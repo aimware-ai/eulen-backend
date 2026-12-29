@@ -3220,6 +3220,10 @@ seeds the row when it starts. `alembic downgrade` drops both
 tables, and with them who was given a plan and whose renewal was stopped; export them first, or roll
 forward. The status stays in the database either way, because Postgres cannot drop an enum value.
 
+**0112 (who pays for a call in flight)** adds `call_exposures.absorbed`, not null and false by
+default. The previous version neither reads nor writes it, and a row it inserts takes the default.
+`alembic downgrade` drops the column and keeps every row.
+
 **An institution's history survives a rollback past a new event kind, from this release on.**
 Postgres cannot drop an enum value, so a kind a later release adds to `institution_event_kind` stays
 after its code is rolled back. This release reads such a row as `kind: "unknown"`, with the stored

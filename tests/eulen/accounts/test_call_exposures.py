@@ -333,6 +333,47 @@ async def test_what_purchased_credits_cover_needs_no_room(
     assert await committed(database, student, now) == cap(metering, Tier.PLUS, now)
 
 
+async def test_a_clearance_asked_for_again_keeps_what_the_first_could_have_cost(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    """A clearance named beforehand and still standing when the same work is asked for again
+    belonged to a run that ended without saying what it had bought. Its bound goes onto the
+    action's record as a call nobody saw the end of, whether or not the new one leaves."""
+    now = datetime.now(UTC)
+    subscription = plan(student)
+    await spent(database, student, cap(metering, Tier.PLUS, now) - Decimal(100), at=now)
+    reservation = await opened(metering, subscription, now)
+    name = uuid.uuid4()
+
+    async def asked(bound: str) -> bool:
+        clearance = await metering.open_call(
+            subscription,
+            reservation_id=reservation.id,
+            bound=Decimal(bound),
+            absorbed=False,
+            now=now,
+            exposure=name,
+        )
+        return clearance.allowed
+
+    async def unknown() -> Decimal:
+        async with database.session() as session:
+            entry = await ledger.entry_for(session, reservation.id)
+            assert entry is not None
+            return entry.unaccounted_credits or Decimal(0)
+
+    assert await asked("40")
+    assert await asked("25")
+    assert await exposures(database, student) == 1
+    assert await unknown() == Decimal(40)
+    assert await committed(database, student, now) == cap(metering, Tier.PLUS, now) - Decimal(35)
+
+    # 40 and 25 are on the record now, and 36 more does not fit beside them.
+    assert not await asked("36")
+    assert await exposures(database, student) == 0
+    assert await unknown() == Decimal(65)
+
+
 # ---------------------------------------------------------- what closes an exposure ---
 
 

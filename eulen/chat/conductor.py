@@ -705,7 +705,9 @@ async def _start(
     if (
         request.resume_at is not None
         and request.resume_at > now
-        and await runtime.metered.credits.message_refusal(session, subscription, now=now)
+        and await runtime.metered.credits.message_refusal(
+            session, subscription, now=now, room=runtime.runner.answer_room(level, now)
+        )
         is not None
     ):
         # Asked before its instant, because a new plan or bought credits let it start sooner.

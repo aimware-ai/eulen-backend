@@ -824,12 +824,13 @@ async def exposed(session: AsyncSession, user_id: uuid.UUID) -> Decimal:
 
     Every call, whatever its action's state: a settled turn's memory judge is counted while
     it runs, and a dead process's calls count until the sweep closes them — unaccounted money
-    is not less owed for being unwatched, so nothing here filters by age. A call on an action
-    the student's purchased credits pay for is theirs to pay, and is `owed_to_purchases`'s.
+    is not less owed for being unwatched, so nothing here filters by age. The student's own
+    call on an action their purchased credits pay for is theirs to pay, and is
+    `owed_to_purchases`'s; a call Eulen absorbs on such an action is counted here.
     """
     total = await session.scalar(
         select(func.coalesce(func.sum(CallExposure.credits), 0)).where(
-            CallExposure.user_id == user_id, ~_on_a_purchased_action()
+            CallExposure.user_id == user_id, ~_paid_from_purchases()
         )
     )
     return Decimal(total or 0)
@@ -840,9 +841,9 @@ async def owed_to_purchases(session: AsyncSession, user_id: uuid.UUID) -> Decima
 
     Nothing is taken from them before the work, so what they will be asked for is read here:
     the student lines of each open action they pay for, charged when it settles, and every
-    call in flight on such an action at its bound. Whatever of this the credits the student
-    has left cannot cover is Eulen's to bear, which is why the ceiling asks
-    (`CreditService._beyond_ceiling`).
+    call of the student's in flight on such an action at its bound. Whatever of this the
+    credits the student has left cannot cover is Eulen's to bear, which is why the ceiling
+    asks (`CreditService._beyond_ceiling`).
     """
     lines = await session.scalar(
         select(func.coalesce(func.sum(LedgerLine.credits), 0))
@@ -859,21 +860,23 @@ async def owed_to_purchases(session: AsyncSession, user_id: uuid.UUID) -> Decima
     )
     flying = await session.scalar(
         select(func.coalesce(func.sum(CallExposure.credits), 0)).where(
-            CallExposure.user_id == user_id, _on_a_purchased_action()
+            CallExposure.user_id == user_id, _paid_from_purchases()
         )
     )
     return Decimal(lines or 0) + Decimal(flying or 0)
 
 
-def _on_a_purchased_action() -> ColumnElement[bool]:
-    """A call in flight whose action the student's purchased credits pay for."""
-    return (
+def _paid_from_purchases() -> ColumnElement[bool]:
+    """A call in flight that the student's purchased credits pay for: the student's own, on
+    an action those credits pay for. One Eulen absorbs is Eulen's on any action."""
+    return and_(
+        CallExposure.absorbed.is_(False),
         select(CreditLedgerEntry.id)
         .where(
             CreditLedgerEntry.reservation_id == CallExposure.reservation_id,
             CreditLedgerEntry.from_overage.is_(True),
         )
-        .exists()
+        .exists(),
     )
 
 
@@ -884,13 +887,16 @@ async def open_exposure(
     user_id: uuid.UUID,
     reservation_id: uuid.UUID,
     credits_bound: Decimal,
+    absorbed: bool,
 ) -> uuid.UUID:
-    """Record what a call about to leave can cost at most. Does not commit (§32.108)."""
+    """Record what a call about to leave can cost at most, and whether Eulen pays for it
+    whoever pays for its action. Does not commit (§32.108)."""
     exposure = CallExposure(
         id=identifier,
         user_id=user_id,
         reservation_id=reservation_id,
         credits=credits_bound.quantize(_CREDIT_QUANTUM),
+        absorbed=absorbed,
     )
     session.add(exposure)
     await session.flush()
@@ -909,6 +915,34 @@ async def close_exposures(session: AsyncSession, identifiers: Collection[uuid.UU
         delete(CallExposure).where(CallExposure.id.in_(identifiers)).returning(CallExposure.id)
     )
     return bool(closed.all())
+
+
+async def abandon_exposures(session: AsyncSession, identifiers: Collection[uuid.UUID]) -> Decimal:
+    """Remove calls nobody saw the end of, and say what they can have cost at most. The
+    caller puts that on their action's record (`record_unaccounted`)."""
+    if not identifiers:
+        return Decimal(0)
+    taken = await session.scalars(
+        delete(CallExposure).where(CallExposure.id.in_(identifiers)).returning(CallExposure.credits)
+    )
+    return sum((Decimal(amount) for amount in taken), Decimal(0))
+
+
+async def record_unaccounted(
+    session: AsyncSession, reservation_id: uuid.UUID, amount: Decimal
+) -> None:
+    """Add to what an action's calls may have cost with nobody seeing how they ended.
+
+    One statement, for a caller that does not hold the action's row: the row is taken only
+    here, after every other lock its transaction needs.
+    """
+    await session.execute(
+        update(CreditLedgerEntry)
+        .where(CreditLedgerEntry.reservation_id == reservation_id)
+        .values(
+            unaccounted_credits=func.coalesce(CreditLedgerEntry.unaccounted_credits, 0) + amount
+        )
+    )
 
 
 async def take_exposures(session: AsyncSession, reservation_id: uuid.UUID) -> Decimal:
@@ -1051,6 +1085,7 @@ __all__ = [
     "Reservation",
     "Settlement",
     "TurnDimensions",
+    "abandon_exposures",
     "absorb_lines",
     "absorbed_since",
     "chat_turns",
@@ -1065,6 +1100,7 @@ __all__ = [
     "open_exposure",
     "open_reservation",
     "owed_to_purchases",
+    "record_unaccounted",
     "record_uncovered",
     "release",
     "reservation_for",
