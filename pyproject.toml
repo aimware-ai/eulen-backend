@@ -1128,6 +1128,9 @@ paths = [
     # What a turn is given again from earlier in its own conversation (§8.6): it frames the
     # excerpts and decides how much of a thread's old text re-enters a prompt.
     "eulen/chat/recall.py",
+    # The call that writes a passage again where an answer slipped into Chinese (§32.154): made
+    # on the rare turn that does, with the question's head, the text before and the passage.
+    "eulen/chat/script_guard.py",
     "eulen/chat/titles.py",
     # Feedback on a Writer document, criterion by criterion, and the passages of the student's own
     # sources that a draft is written from (2026-12-23).
