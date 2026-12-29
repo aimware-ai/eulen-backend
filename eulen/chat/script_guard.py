@@ -129,17 +129,18 @@ _NAMES_THE_SCRIPT: Final = re.compile(
     r"\b(?:chinese|mandarin|cantonese|japanese|kanji|hanzi|hanja|pinyin)\b"
     r"|(?<![\u0621-\u064a])[وفبلك]{0,2}ـ?(?:ال|لل)?ـ?"
     r"(?:(?:صين|يابان|كانتون|كانج)[يى]|(?:ماندرين|مندرين|ماندارين)[يى]?)"
-    r"[\u064b-\u0652]*(?:ة|ه|ا|ات|تين|تان|ين|ون)?[\u064b-\u0652]*"
+    r"[\u064b-\u0652]*(?:ة|ه|ا|ات|ان|تين|تان|ين|ون|و|ي|ت(?:ي|ك|ه|ها|نا|كم|كن|هم|هن))?"
+    r"[\u064b-\u0652]*"
     r"(?![\u0621-\u064a])"
     r"|لغة (?:الصين|اليابان)",
     re.IGNORECASE,
 )
 """A person naming a language written in these characters, in English or Arabic: what they ask
 for may be written in it. A whole word, with the article and the particles Arabic joins to it
-and the endings its adjective takes, however they are typed (`بالصينيه`, `صينياً`, `بالصينى`),
-and no other letters around it: `توصيني` and `التحصينية` name nothing. The name is matched
-wherever it stands, as a subject too ("the Chinese economy"): leaving a rare slip in such a
-conversation is the smaller error than translating Chinese a person asked for."""
+and the common endings of its adjective as people type them (`بالصينيه`, `صينياً`, `بالصينى`,
+`صينيتي`), and no other letters around it: `توصيني` and `التحصينية` name nothing. The name
+is matched wherever it stands, as a subject too ("the Chinese economy"): leaving a rare slip
+in such a conversation is the smaller error than translating Chinese a person asked for."""
 
 _SENDER: Final = re.compile(r"\A\[from [^\n]*\]\n")
 """The mark a shared thread puts at the head of each member's message
@@ -166,11 +167,11 @@ _PROCLITIC: Final = re.compile(
 a bracket or a mark, with or without its vowel marks and the stroke that lengthens it (`بـ`):
 the word that follows is joined to it, with no space."""
 
-_WRITTEN_AGAINST: Final = re.compile(r"(?:[(\[{«“\u2018/-]|(?:^|[\s(\[{«“|>])[*_`\"'$]+)$")
+_WRITTEN_AGAINST: Final = re.compile(r"(?:[(\[{«“\u2018/-]|(?:^|[\s(\[{«“]|(?:^|\s)\|)[*_`\"'$]+)$")
 """Text that ends in a mark the next word is written against: an opening bracket or quote, a
-hyphen or a stroke, or a mark of emphasis, a quote or a formula's sign that opens, having a
-space, an opening bracket or nothing before it. The same mark after a word closes, and the
-next word stands apart from it."""
+hyphen or a stroke, or a mark of emphasis, a quote or a formula's sign that opens, having
+before it a space, an opening bracket or quote, the stroke that opens a table's cell, or
+nothing. The same mark after a word closes, and the next word stands apart from it."""
 
 _CLOSES: Final = re.compile(r"[.,;:!?،؛؟)\]}»”…%]|['\u2019](?:s|t|d|m|re|ve|ll)\b")
 """What is written against the text before it: a closing mark, or an English ending that
@@ -551,10 +552,12 @@ def _after_particle(again: str, particle: str, heads: Sequence[str]) -> str | No
     particle, longest first.
 
     A reply that says one of them again says the particle again with it, and both are taken
-    off. Any other reply that begins with the particle's letters, or the last of them (`ال`
-    after `وال`), may be saying them again or be a word that begins so (`ب` then `بحوالي`,
+    off. Any other reply that begins with the particle's letters, or with the part of them
+    that is a particle itself (`ال` after `وال`, and after `ل`, which with the article is
+    written `لل`), may be saying them again or be a word that begins so (`ب` then `بحوالي`,
     `ب` then `بناء`): that cannot be told, and taking one for the other doubles a particle
-    or loses it, so it is `None`.
+    or loses it, so it is `None`. After the article, a word that begins with `ل` is a word
+    (`اللغة`).
     """
     letters = re.sub("[ـ\u064b-\u0652]", "", particle)
     said = next((head for head in heads if again.startswith(head)), None)
@@ -564,8 +567,11 @@ def _after_particle(again: str, particle: str, heads: Sequence[str]) -> str | No
         if whole is not None:
             return rest[whole.end() :].strip()
     bare = re.sub("[ـ\u064b-\u0652]", "", rest[: 4 * len(letters)])
-    # `لل` is `ل` and the article, which a reply says again as `ال`.
-    ends = [letters[cut:] for cut in range(len(letters))] + ["ال"] * letters.endswith("لل")
+    ends = [letters[cut:] for cut in range(len(letters))]
+    if letters.endswith("ال"):
+        ends.remove("ل")
+    elif letters.endswith("ل"):
+        ends.append("ال")
     if any(bare.startswith(end) for end in ends):
         return None
     return rest.strip()
@@ -575,7 +581,8 @@ def _joined(before: str, body: str) -> str:
     """`body` as it follows `before`. The model wrote its Chinese word against the text before
     it, as Chinese is written. What replaces it stands apart, unless that text ends in a
     space, in a mark the next word is written against, or in an article or a particle Arabic
-    joins to its word, or `body` itself begins with a closing mark."""
+    joins to its word, or `body` itself begins with what is written against a word
+    (`_CLOSES`)."""
     against = (
         not before
         or before[-1].isspace()

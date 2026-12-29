@@ -183,9 +183,10 @@ def test_a_word_that_only_holds_a_languages_name_names_nothing() -> None:
         assert not script_guard.belongs(words, ""), words
 
 
-def test_a_languages_name_is_told_however_its_arabic_adjective_is_typed() -> None:
-    """With the article and the particles joined to it, and the endings the adjective takes
-    as people type them: `ه` for `ة`, `ى` for `ي`, the accusative's alef."""
+def test_a_languages_name_is_told_in_the_forms_people_type() -> None:
+    """The noun or the adjective, with the article and the particles joined to it and the
+    adjective's common endings as people type them: `ه` for `ة`, `ى` for `ي`, the
+    accusative's alef, the dual, "my Chinese"."""
     for words in (
         "وباليابانية أيضًا",
         "اشرحها للصينيين",
@@ -195,6 +196,11 @@ def test_a_languages_name_is_told_however_its_arabic_adjective_is_typed() -> Non
         "اكتبها باليابانيه",
         "اكتب مثالاً صينياً",
         "اكتبها بالصينى",
+        "حروف الكانجى",
+        "اكتب لي تحية لأتدرب على صينيتي",
+        "يابانيته ضعيفة",
+        "مثالان صينيان",
+        "صينيو الأصل",
         "ما معناها في اللغة الماندرينية؟",
         "بالكانتونية",
         "Write it in hanja",
@@ -460,6 +466,7 @@ async def test_a_word_put_where_chinese_stood_against_the_text_before_it_stands_
         ("الناتج \\(x\\)約 5 فقط.", "حوالي 5 فقط.", "الناتج \\(x\\) حوالي 5 فقط."),
         ("بنسبة 50%約 فقط.", "تقريبًا فقط.", "بنسبة 50% تقريبًا فقط."),
         ("**الناتج**約 5 فقط.", "حوالي 5 فقط.", "**الناتج** حوالي 5 فقط."),
+        ("The magnitude $|x|$約 5 units.", "about 5 units.", "The magnitude $|x|$ about 5 units."),
         ('He said "yes"所以她 left.', "so she left.", 'He said "yes" so she left.'),
         ("الفرق約 واضح.", "(تقريبًا) واضح.", "الفرق (تقريبًا) واضح."),
     ):
@@ -482,6 +489,9 @@ async def test_a_word_written_against_an_opening_mark_or_a_particle_stays_agains
         ("تقدر الكتلة بـ約 5 كجم.", "تقدر الكتلة بحوالي 5 كجم.", "تقدر الكتلة بـحوالي 5 كجم."),
         ("The value約, as shown.", ", roughly, as shown.", "The value, roughly, as shown."),
         ("the student的 book is here.", "'s book is here.", "the student's book is here."),
+        ("the student的 book.", "\u2019s book.", "the student\u2019s book."),
+        ("| الكتلة |**約** 5 |", "حوالي** 5 |", "| الكتلة |**حوالي** 5 |"),
+        ("تعلم ال語言 الجديدة.", "لغة الجديدة.", "تعلم اللغة الجديدة."),
         ("It is (**約** 5 kg).", "about** 5 kg).", "It is (**about** 5 kg)."),
         ("تقدر الكتلة بِ約 5 كجم.", "حوالي 5 كجم.", "تقدر الكتلة بِحوالي 5 كجم."),
         ("تقدر الكتلة بـ約 5 كجم.", "تقدر الكتلة بـحوالي 5 كجم.", "تقدر الكتلة بـحوالي 5 كجم."),
@@ -507,6 +517,8 @@ async def test_a_reply_that_may_or_may_not_say_a_particle_again_is_not_a_repair(
         ("حضر الطلاب وال研究者 اليوم.", "الباحثون اليوم."),
         ("مررت بال研究者 أمس.", "الباحثين أمس."),
         ("قدمت الشكر لل研究者 أمس.", "الباحثين أمس."),
+        ("قدمت الشكر ل研究者 أمس.", "الباحثين أمس."),
+        ("تقدر الكتلة بِ約 5 كجم.", "بِحوالي 5 كجم."),
     ):
         assert await repaired(reply, text=text) == text, text
 
