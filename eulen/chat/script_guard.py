@@ -37,6 +37,10 @@ each run of sentences with stray Chinese is written again by one call (`restored
 everything held is released at once. The call is made after the stream rather than during it,
 because a turn's bookkeeping follows one call of a purpose at a time.
 
+**The repair is bounded.** At most `MAX_REWRITES` calls are made for one stream, and a passage
+longer than `PASSAGE_CHARACTERS` is not sent: past either, the rest stands as the model wrote it.
+The checks themselves read each character a fixed number of times, whatever the text.
+
 **The call may decline, and that ends the repair.** Chinese can be there on purpose: a
 translation the person asked for, a term being taught. The instruction says to return such a
 passage unchanged, so a rewrite that still holds stray Chinese, like one that could not be had,
@@ -47,7 +51,7 @@ word dropped from a sentence can reverse what it says, and a foreign word cannot
 from __future__ import annotations
 
 import re
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass
 from itertools import groupby
 from typing import Final
@@ -61,12 +65,18 @@ HAN: Final = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0
 """A run of Chinese characters: the unified ideographs, their extensions and the compatibility
 block. Traditional and simplified forms are both in these ranges."""
 
-_ARRIVING: Final = re.compile(HAN.pattern + r"\Z")
-"""A run at the end of the text so far, which the next fragment may continue."""
+_BOUNDARY: Final = re.compile(r"(?:[.!?؟…](?=\s|\Z)|\n)\s*")
+"""Where a sentence ends, with the space behind it: a closing mark followed by space, or a line's
+end. A mark inside a number or a formula (`0.007`) has no space behind it and closes nothing.
+One mark and not a run of them, so a long row of dots is read once."""
 
-_SENTENCE: Final = re.compile(r".*?(?:[.!?؟…]+(?=\s|\Z)|\n|\Z)\s*", re.DOTALL)
-"""One sentence with the space behind it: up to a closing mark followed by space, or a line's
-end. A mark inside a number or a formula (`0.007`) has no space behind it and closes nothing."""
+MAX_REWRITES: Final = 4
+"""The most calls made for one stream of one turn. The recorded slips are one or two words an
+answer; past this the text is no slip, and the rest stands as written."""
+
+PASSAGE_CHARACTERS: Final = 4_000
+"""The longest passage sent to be written again: about what `REWRITE_OUTPUT_TOKENS` can give
+back whole. A longer one stands as written."""
 
 QUESTION_CHARACTERS: Final = 2_000
 """How much of the person's question the call reads: enough to tell its language and whether it
@@ -152,10 +162,17 @@ class Screen:
         if self.held:
             self.held += text
             return ""
+        # Where the run that ends the text so far starts. What was already waiting is all one
+        # run, so only the new fragment is read: a run a thousand fragments long is read once.
+        tail = len(text)
+        while not ended and tail and HAN.fullmatch(text[tail - 1]):
+            tail -= 1
+        complete = len(self._arriving) + tail if tail or ended else 0
         text = self._arriving + text
-        arriving = None if ended else _ARRIVING.search(text)
-        complete = len(text) if arriving is None else arriving.start()
         stray = self.stray(text, complete)
+        if stray is None and text[complete:] not in self._given:
+            # A run whose start is in nothing given cannot become so by growing.
+            stray = complete
         if stray is None:
             text, self._arriving = text[:complete], text[complete:]
         else:
@@ -190,25 +207,39 @@ def screens(question: str, messages: Sequence[Message]) -> Screens | None:
     return Screens(answer=Screen(given), thinking=Screen(given))
 
 
+def _sentences(text: str) -> Iterator[str]:
+    """`text` as its sentences, each with the space behind it."""
+    start = 0
+    for boundary in _BOUNDARY.finditer(text):
+        yield text[start : boundary.end()]
+        start = boundary.end()
+    if start < len(text):
+        yield text[start:]
+
+
 async def restored(screen: Screen, rewrite: Rewrite) -> str:
     """The rest of `screen`'s text once its stream has ended: what it held, with each run of
     sentences that holds stray Chinese written again by `rewrite`.
 
     A rewrite that could not be had, or that still holds stray Chinese (the call's way of saying
-    it belongs there), ends the repair: that passage and all after it stand as written.
+    it belongs there), ends the repair: that passage and all after it stand as written. So does
+    a passage past `PASSAGE_CHARACTERS`, and one that would need a call past `MAX_REWRITES`.
     """
     written = screen.passed("", ended=True)
     passages = [
         ("".join(sentences), stray)
         for stray, sentences in groupby(
-            filter(None, _SENTENCE.findall(screen.held)),
-            key=lambda sentence: screen.stray(sentence) is not None,
+            _sentences(screen.held), key=lambda sentence: screen.stray(sentence) is not None
         )
     ]
+    calls = 0
     for index, (passage, stray) in enumerate(passages):
         if stray:
             body = passage.strip()
-            again = await rewrite((screen.before + written)[-BEFORE_CHARACTERS:], body)
+            again = None
+            if calls < MAX_REWRITES and len(body) <= PASSAGE_CHARACTERS:
+                calls += 1
+                again = await rewrite((screen.before + written)[-BEFORE_CHARACTERS:], body)
             if not again or not again.strip() or screen.stray(again) is not None:
                 return written + "".join(rest for rest, _ in passages[index:])
             passage = passage.replace(body, again.strip())

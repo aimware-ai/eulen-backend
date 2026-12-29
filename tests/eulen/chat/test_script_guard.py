@@ -8,6 +8,8 @@ as it really looks: one Chinese word inside an Arabic sentence.
 
 from __future__ import annotations
 
+import time
+
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.reasoning import ReasoningLevels
 from eulen.chat import script_guard
@@ -189,6 +191,52 @@ async def test_a_rewrite_that_could_not_be_had_leaves_the_text_as_written() -> N
         released = fed(screen, SLIP)
 
         assert released + await script_guard.restored(screen, Rewriter(answer)) == SLIP
+
+
+async def test_no_more_than_the_bounded_number_of_calls_is_made_for_one_stream() -> None:
+    """An answer with a slip in every other sentence gets its first few written again and keeps
+    the rest: a turn is not held for as many calls as it has sentences."""
+    screen = Screen("")
+    text = "".join(f"جملة {n} 約 هنا. جملة سليمة.\n" for n in range(10))
+    released = fed(screen, text, size=50)
+    rewrite = Rewriter(*("تقريبًا هنا.",) * 10)
+
+    whole = released + await script_guard.restored(screen, rewrite)
+
+    assert len(rewrite.asked) == script_guard.MAX_REWRITES
+    assert whole.count("約") == 10 - script_guard.MAX_REWRITES
+    assert whole.count("جملة سليمة.") == 10
+
+
+async def test_a_passage_too_long_to_come_back_whole_is_not_sent() -> None:
+    screen = Screen("")
+    text = "这" * (script_guard.PASSAGE_CHARACTERS + 1)
+    fed(screen, text, size=500)
+    rewrite = Rewriter()
+
+    assert await script_guard.restored(screen, rewrite) == text
+    assert rewrite.asked == []
+
+
+async def test_unusual_text_is_read_in_time_that_grows_with_its_length() -> None:
+    """A long row of dots before a letter, and a long Chinese run arriving a character at a
+    time: each once made the checks take the square of the length. The bound is generous, and
+    the old cost at this length was minutes."""
+    started = time.perf_counter()
+    dots = Screen("")
+    fed(dots, "約" + "." * 200_000 + "x. Done.", size=1_000)
+    await script_guard.restored(dots, Rewriter(None))
+    run = Screen("本" * 20_000)
+    assert fed(run, "本" * 20_000 + " quoted.", size=1) == "本" * 20_000 + " quoted."
+
+    assert time.perf_counter() - started < 10
+
+
+async def test_a_run_whose_start_is_in_nothing_given_is_held_at_once() -> None:
+    screen = Screen("回潮")
+
+    assert [screen.passed(part) for part in ("the 所", "以她 word")] == ["the ", ""]
+    assert screen.held == "所以她 word"
 
 
 async def test_a_stream_with_nothing_held_makes_no_call() -> None:
