@@ -394,11 +394,13 @@ async def entry_for(
 
     `lock` takes the row for the rest of the transaction. Every write that depends on the
     action's state — a line, a settlement, a release — takes it first, so a line cannot land
-    between a settlement's sum and its status change and go uncharged.
+    between a settlement's sum and its status change and go uncharged. The row is read again
+    as it stands once taken: a session that read it before taking it would otherwise go on
+    holding what it read, and decide on a state another process has since changed.
     """
     statement = select(CreditLedgerEntry).where(CreditLedgerEntry.reservation_id == reservation_id)
     if lock:
-        statement = statement.with_for_update()
+        statement = statement.with_for_update().execution_options(populate_existing=True)
     found = await session.execute(statement)
     return found.scalars().first()
 
@@ -936,22 +938,29 @@ async def abandon_exposure(
     """Move what a call nobody saw the end of could have cost onto its action's record.
 
     For a caller that does not hold the action's row. The row is taken here, before the
-    call's, as every other write that concludes a call takes them (`CreditService._record`,
-    `release`): two that took them in opposite orders could each wait for the other.
-
-    The amount is added by the database, not to the row as this session holds it: a caller
-    that read the row before taking it would write over what another process added since.
+    call's, as every write that concludes a call takes them (`CreditService._record`,
+    `release`, `expire_exposures`): two that took them in opposite orders could each wait
+    for the other.
     """
     await entry_for(session, reservation_id, lock=True)
     lost = await abandon_exposures(session, (identifier,))
     if lost:
-        await session.execute(
-            update(CreditLedgerEntry)
-            .where(CreditLedgerEntry.reservation_id == reservation_id)
-            .values(
-                unaccounted_credits=func.coalesce(CreditLedgerEntry.unaccounted_credits, 0) + lost
-            )
+        await _keep_unaccounted(session, reservation_id, lost)
+
+
+async def _keep_unaccounted(
+    session: AsyncSession, reservation_id: uuid.UUID, amount: Decimal
+) -> None:
+    """Add `amount` to what an action's calls nobody saw the end of could have cost. Added by
+    the database, not to the row as a session holds it, so nothing another process added is
+    written over."""
+    await session.execute(
+        update(CreditLedgerEntry)
+        .where(CreditLedgerEntry.reservation_id == reservation_id)
+        .values(
+            unaccounted_credits=func.coalesce(CreditLedgerEntry.unaccounted_credits, 0) + amount
         )
+    )
 
 
 async def take_exposures(session: AsyncSession, reservation_id: uuid.UUID) -> Decimal:
@@ -972,10 +981,14 @@ async def expire_exposures(session: AsyncSession, *, opened_before: datetime) ->
     action leads the stranded sweep to it. What it could have cost moves to the action's
     `unaccounted_credits`, and only on a closed action: an open one is still somebody's, and is
     the sweep's to close.
+
+    The candidates are read without taking them. Each action's row is then taken before its
+    call's, as every write that concludes a call takes them, and the call is removed only if
+    it is still the old one: a name asked for again since is a new call.
     """
-    rows = (
+    candidates = (
         await session.execute(
-            select(CallExposure.id, CallExposure.reservation_id, CallExposure.credits)
+            select(CallExposure.id, CallExposure.reservation_id)
             .join(
                 CreditLedgerEntry,
                 CreditLedgerEntry.reservation_id == CallExposure.reservation_id,
@@ -984,16 +997,24 @@ async def expire_exposures(session: AsyncSession, *, opened_before: datetime) ->
                 CallExposure.created_at < opened_before,
                 CreditLedgerEntry.status != LedgerStatus.RESERVED,
             )
-            .with_for_update(of=CallExposure, skip_locked=True)
         )
     ).all()
-    for identifier, reservation_id, amount in rows:
-        entry = await entry_for(session, reservation_id, lock=True)
-        if entry is not None:
-            entry.unaccounted_credits = (entry.unaccounted_credits or Decimal(0)) + amount
-        await session.execute(delete(CallExposure).where(CallExposure.id == identifier))
-    await session.flush()
-    return len(rows)
+    expired = 0
+    for identifier, reservation_id in candidates:
+        await entry_for(session, reservation_id, lock=True)
+        taken = (
+            await session.scalars(
+                delete(CallExposure)
+                .where(CallExposure.id == identifier, CallExposure.created_at < opened_before)
+                .returning(CallExposure.credits)
+            )
+        ).all()
+        if taken:
+            await _keep_unaccounted(
+                session, reservation_id, sum((Decimal(amount) for amount in taken), Decimal(0))
+            )
+            expired += 1
+    return expired
 
 
 @dataclass(frozen=True, slots=True)

@@ -560,16 +560,14 @@ class CreditService:
         )
         if refused is Refusal.TOO_MANY_ACTIONS:
             return None
-        balances = await self._balances(session, subscription, Pool.GENERAL, now)
         if refused is not None:
-            unspoken = balances.overage_remaining - await ledger.owed_to_purchases(
-                session, subscription.user_id
-            )
+            unspoken = await self._unspoken(session, subscription, Pool.GENERAL, now)
             if refused in _OVERAGE_PAYS_PAST and unspoken >= max(room, MICRO_CREDIT):
                 return None
             return await self._cost_refusal(
                 session, subscription, refused, pool=Pool.GENERAL, room=room, now=now
             )
+        balances = await self._balances(session, subscription, Pool.GENERAL, now)
         if not balances.state.exhausted or balances.overage_remaining >= MICRO_CREDIT:
             return None
         return await self._window_refusal(
@@ -609,6 +607,25 @@ class CreditService:
             state=replace(balances.state, remaining=remaining),
             overage_remaining=balances.overage_remaining + purchased,
         )
+
+    async def _unspoken(
+        self,
+        session: AsyncSession,
+        subscription: Subscription,
+        pool: Pool,
+        now: datetime,
+        *,
+        lock: bool = False,
+    ) -> Decimal:
+        """What is left of the student's purchased credits that nothing is yet owed (§32.155).
+
+        What they are owed is read before what is left of them: an action they pay for that
+        settles in between moves from the one to the other in one commit, and is then seen
+        twice rather than not at all. `lock` as `_balances` takes it.
+        """
+        owed = await ledger.owed_to_purchases(session, subscription.user_id)
+        balances = await self._balances(session, subscription, pool, now, lock=lock)
+        return balances.overage_remaining - owed
 
     async def _live(
         self, session: AsyncSession, subscription: Subscription, pool: Pool, now: datetime
@@ -733,9 +750,7 @@ class CreditService:
             if refused is not None:
                 # Past the cost gate only what the student bought pays, and only as far as it
                 # goes: the action needs its room in credits nothing else is owed.
-                unspoken = balances.overage_remaining - await ledger.owed_to_purchases(
-                    session, subscription.user_id
-                )
+                unspoken = await self._unspoken(session, subscription, pool, now, lock=True)
                 if refused not in _OVERAGE_PAYS_PAST or unspoken < max(room, MICRO_CREDIT):
                     return await self._cost_refusal(
                         session, subscription, refused, pool=pool, room=room, now=now

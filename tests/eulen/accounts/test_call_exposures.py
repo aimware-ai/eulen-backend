@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
 from config.base import AppSettings
 from eulen.accounts import ledger
@@ -402,6 +402,102 @@ async def test_a_clearance_asked_for_again_keeps_what_the_first_could_have_cost(
     assert not await asked("36")
     assert await exposures(database, student) == 0
     assert await unknown() == Decimal(65)
+
+
+async def test_a_clearance_asked_for_again_on_purchased_credits_becomes_eulens(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    """While the first clearance stands it is owed to the student's purchased credits, so a
+    second that those credits cannot cover beside it does not leave. Once nobody will report
+    the first, what it could have cost is Eulen's to count, on the action's record."""
+    now = datetime.now(UTC)
+    subscription = plan(student)
+    await grant(metering, database, student, "100")
+    await spent(database, student, cap(metering, Tier.PLUS, now), at=now)
+    reservation = uuid.uuid4()
+    async with database.session() as session:
+        session.add(_row(student, reservation, from_overage=True))
+    name = uuid.uuid4()
+
+    async def asked() -> bool:
+        clearance = await metering.open_call(
+            subscription,
+            reservation_id=reservation,
+            bound=Decimal(60),
+            absorbed=False,
+            now=now,
+            exposure=name,
+        )
+        return clearance.allowed
+
+    assert await asked(), "the credits cover it, though the ceiling is reached"
+    assert not await asked(), "60 standing and 60 more are owed to 100"
+
+    assert await exposures(database, student) == 0
+    async with database.session() as session:
+        entry = await ledger.entry_for(session, reservation)
+    assert entry is not None
+    assert entry.unaccounted_credits == Decimal(60)
+    assert await committed(database, student, now) == cap(metering, Tier.PLUS, now) + Decimal(60)
+
+
+async def test_the_sweep_records_an_old_call_and_leaves_one_opened_since(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    """On a closed action, a call older than the cutoff goes onto the action's record and is
+    counted once; one opened since is somebody's, and stays in flight."""
+    now = datetime.now(UTC)
+    reservation = uuid.uuid4()
+    old, fresh = uuid.uuid4(), uuid.uuid4()
+    async with database.session() as session:
+        session.add(_row(student, reservation, status=LedgerStatus.SETTLED, settled_at=now))
+        for identifier, opened_at in ((old, now - timedelta(hours=3)), (fresh, now)):
+            session.add(
+                CallExposure(
+                    id=identifier,
+                    user_id=student,
+                    reservation_id=reservation,
+                    credits=Decimal(25),
+                    created_at=opened_at,
+                )
+            )
+
+    async with database.session() as session:
+        expired = await ledger.expire_exposures(session, opened_before=now - timedelta(hours=2))
+
+    assert expired == 1
+    assert await exposures(database, student) == 1
+    async with database.session() as session:
+        entry = await ledger.entry_for(session, reservation)
+    assert entry is not None
+    assert entry.unaccounted_credits == Decimal(25)
+    assert await committed(database, student, now) == Decimal(50)
+
+
+async def test_a_row_taken_is_read_as_it_stands_not_as_the_session_first_saw_it(
+    database: Database, student: uuid.UUID
+) -> None:
+    """A session that read an action and then takes its row decides on what the row holds
+    now: another process may have closed the action in between."""
+    now = datetime.now(UTC)
+    reservation = uuid.uuid4()
+    async with database.session() as session:
+        session.add(_row(student, reservation))
+
+    async with database.session() as session:
+        seen = await ledger.entry_for(session, reservation)
+        assert seen is not None
+        assert seen.status is LedgerStatus.RESERVED
+        async with database.apart() as other:
+            await other.execute(
+                update(CreditLedgerEntry)
+                .where(CreditLedgerEntry.reservation_id == reservation)
+                .values(status=LedgerStatus.RELEASED, settled_at=now)
+            )
+        taken = await ledger.entry_for(session, reservation, lock=True)
+
+        assert taken is seen
+        assert taken.status is LedgerStatus.RELEASED
 
 
 # ---------------------------------------------------------- what closes an exposure ---
