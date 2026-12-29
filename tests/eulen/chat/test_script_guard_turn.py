@@ -141,7 +141,7 @@ async def test_a_slip_is_written_again_before_it_is_streamed_or_stored(
     thinking, answer = await _turn(api, "هل يوجد دليل على ذلك؟")
 
     assert thinking == "The student asks about evidence. Researchers found none. So I say that."
-    assert answer == "لا يوجد دليل على ذلك إطلاقًا،لذلك لا يمكنني تأكيده. هذه جملة سليمة."
+    assert answer == "لا يوجد دليل على ذلك إطلاقًا، لذلك لا يمكنني تأكيده. هذه جملة سليمة."
     stored = await _stored(api_app)
     assert (stored.reasoning_content, stored.content) == (thinking, answer)
     assert not script_guard.HAN.search(thinking + answer)
@@ -233,14 +233,16 @@ async def test_a_person_who_asks_for_chinese_gets_it_as_written(
     api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
 ) -> None:
     """A translation asked for in English holds no Chinese in the request. Naming the
-    language is asking for it, so the answer is neither held nor sent to be written again."""
+    language is asking for it, so neither the thinking nor the answer is held or sent to be
+    written again."""
     asked: list[dict[str, Any]] = []
+    considered = ("Water is 水 ", "and fire is 火. ")
     translated = ("In Mandarin, water is 水 ", "and fire is 火.")
-    install(api_app, slipping([], asked, thinking=(), answer=translated))
+    install(api_app, slipping([], asked, thinking=considered, answer=translated))
 
-    _, answer = await _turn(api, "How do I say water and fire in Mandarin?")
+    thinking, answer = await _turn(api, "How do I say water and fire in Mandarin?")
 
-    assert answer == "".join(translated)
+    assert (thinking, answer) == ("".join(considered), "".join(translated))
     assert asked == []
 
 

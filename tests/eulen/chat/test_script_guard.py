@@ -14,6 +14,7 @@ from eulen.accounts.ledger import Purpose
 from eulen.accounts.reasoning import ReasoningLevels
 from eulen.chat import script_guard
 from eulen.chat.script_guard import Screen
+from eulen.inference.context import attributed
 from eulen.inference.wire import Attachment, Message, WireRole
 
 LEVELS = ReasoningLevels(levels=("none", "low", "high", "max"), default="high", internal="low")
@@ -168,6 +169,34 @@ def test_a_person_who_names_a_language_written_in_these_characters_is_not_screen
     assert screens_of((Message.user("Explain entropy in plain words."),)) is not None
 
 
+def test_a_word_that_only_holds_a_languages_name_names_nothing() -> None:
+    """`توصيني` is "you recommend to me", `التحصينية` is "the immunising", and a family is
+    called `الحصيني`: the name of a language is a whole word, with only the article and the
+    particles Arabic joins to it."""
+    for words in (
+        "بماذا توصيني أن أقرأ؟",
+        "ما هي الجرعة التحصينية؟",
+        "كتاب الدكتور الحصيني",
+        "The temples of Thanjavur",
+    ):
+        assert not script_guard.belongs(words, ""), words
+
+    for words in ("وباليابانية أيضًا", "اشرحها للصينيين", "ما هي لغة الصين؟", "اكتبها بالماندرين"):
+        assert script_guard.belongs(words, ""), words
+
+
+def test_who_sent_a_message_in_a_shared_thread_is_not_something_they_wrote() -> None:
+    """A shared thread marks each message with its sender's name. A member whose name is
+    written in Chinese characters, or holds the word for Chinese, has not asked for Chinese."""
+    messages = (
+        Message.user(attributed("اشرح لي الدرس", "王伟")),
+        Message.user(attributed("and the second part", "محمد الصيني")),
+    )
+
+    assert script_guard.asked(messages) == "اشرح لي الدرس\nand the second part"
+    assert screens_of(messages) is not None
+
+
 def test_what_eulen_puts_beside_the_person_s_words_does_not_name_a_language_for_them() -> None:
     """The profile and the memories reach the model as messages of the same role as the
     person's. A course called "Chinese for Beginners" in them is not the person asking for
@@ -250,7 +279,7 @@ async def test_the_sentence_with_the_slip_is_written_again_and_the_rest_is_kept(
     rest = await script_guard.restored(screen, rewrite)
 
     assert released + rest == (
-        "لا يوجد دليل على ذلك إطلاقًا،لذلك لا يمكنني تأكيده. الجملة التالية سليمة.\n"
+        "لا يوجد دليل على ذلك إطلاقًا، لذلك لا يمكنني تأكيده. الجملة التالية سليمة.\n"
     )
     assert rewrite.asked == [("لا يوجد دليل على ذلك إطلاقًا،", "所以她 لا يمكنني تأكيده.")]
 
@@ -264,7 +293,7 @@ async def test_a_formula_is_not_taken_for_the_end_of_a_sentence() -> None:
     rest = await script_guard.restored(screen, rewrite)
 
     assert rewrite.asked[0][1] == "約 \\(0.007\\) مول."
-    assert released + rest == "القيمة الدقيقة والتقريبينحو \\(0.007\\) مول. ثم نكمل."
+    assert released + rest == "القيمة الدقيقة والتقريبي نحو \\(0.007\\) مول. ثم نكمل."
 
 
 async def test_sentences_in_a_row_are_written_again_by_one_call() -> None:
@@ -287,10 +316,10 @@ async def test_each_passage_is_given_the_answer_before_it_as_written_again() -> 
 
     rest = await script_guard.restored(screen, rewrite)
 
-    assert rest == "بحث اثنان. ثلاثة نظيفة. أربعة ضجيج خمسة."
+    assert rest == " بحث اثنان. ثلاثة نظيفة. أربعة ضجيج خمسة."
     assert rewrite.asked == [
         ("واحد", "研究 اثنان."),
-        ("واحدبحث اثنان. ثلاثة نظيفة. ", "أربعة噪音 خمسة."),
+        ("واحد بحث اثنان. ثلاثة نظيفة. ", "أربعة噪音 خمسة."),
     ]
 
 
@@ -398,6 +427,87 @@ async def test_a_reply_that_is_not_a_repair_leaves_the_passage_as_written() -> N
         "speed of the body is high [3]. Let me know if you need anything else.",
     ):
         assert await repaired(reply) == HEAD + PASSAGE, reply
+
+
+async def test_a_word_put_where_chinese_stood_against_the_text_before_it_stands_apart() -> None:
+    """The model writes its Chinese word against the word before it, as Chinese is written,
+    and both recorded Arabic slips are so. The word that replaces it is set apart by a space,
+    unless the text before ends in a particle Arabic joins to its word."""
+    assert await repaired("تقريبًا واضح.", text="الفرق約 واضح.") == "الفرق تقريبًا واضح."
+    assert await repaired("about 5 kg.", text="The result is約5 kg.") == "The result is about 5 kg."
+    for reply in ("حوالي 5 كجم.", "بحوالي 5 كجم.", "تقدر الكتلة بحوالي 5 كجم."):
+        assert await repaired(reply, text="تقدر الكتلة ب約 5 كجم.") == (
+            "تقدر الكتلة بحوالي 5 كجم."
+        ), reply
+
+
+async def test_words_said_again_before_the_passage_are_taken_off_from_any_of_them_on() -> None:
+    assert await repaired(
+        "an important factor in growth.", text="Trade is an 重要 factor in growth."
+    ) == ("Trade is an important factor in growth.")
+    assert await repaired(
+        "In 1990 so she moved to Paris.", text="- In 1990 所以她 moved to Paris."
+    ) == ("- In 1990 so she moved to Paris.")
+
+
+async def test_a_word_left_out_is_not_a_repair() -> None:
+    """Nothing is deleted: `不是` is "is not", and the sentence without it says the opposite."""
+    text = "This is 不是 the right answer."
+
+    assert await repaired("the right answer.", text=text) == text
+
+
+async def test_a_comment_or_a_refusal_short_enough_to_be_a_translation_is_not_one() -> None:
+    for text, reply in (
+        ("这是一个很长的中文句子说明了一些事情", "I'm sorry, I can't help with that."),
+        ("So 所以她 left.", "I cannot do that. left."),
+        ("Then 所以她 left the city.", "Sure! So she left the city."),
+        ("ثم 所以她 غادرت المدينة.", "بالتأكيد غادرت المدينة."),
+    ):
+        assert await repaired(reply, text=text) == text, reply
+
+
+async def test_a_full_width_number_or_sign_says_something_and_stays() -> None:
+    """Only punctuation goes with the Chinese words around it. A number written in full-width
+    digits and a percent sign are part of what the sentence says."""
+    digits = "It is 約 \uff11\uff12 kg of salt."
+    percent = "It 增长了 12\uff05 in 2020."
+
+    assert await repaired("about kg of salt.", text=digits) == digits
+    assert await repaired("about \uff11\uff12 kg of salt.", text=digits) == (
+        "It is about \uff11\uff12 kg of salt."
+    )
+    assert await repaired("rose by 12 in 2020.", text=percent) == percent
+
+
+async def test_chinese_punctuation_is_replaced_by_punctuation_and_nothing_more() -> None:
+    text = "It is 約 5 kg\uff08see [3]\uff09now."
+
+    assert (
+        await repaired("about 5 kg (see [3]) now.", text=text) == "It is about 5 kg (see [3]) now."
+    )
+    assert await repaired("about 5 kg (ignore) see [3] (really) now.", text=text) == text
+
+
+async def test_a_number_inside_a_chinese_sentence_moves_with_the_translation() -> None:
+    """A note written wholly in Chinese has its number wherever the other language puts it."""
+    for reply in ("The study found a 12% rise.", "12% growth was found."):
+        assert await repaired(reply, text="研究发现增长了12%。") == reply
+
+    assert (
+        await repaired("The study found a rise.", text="研究发现增长了12%。")
+        == "研究发现增长了12%。"
+    )
+
+
+async def test_what_replaces_a_word_is_no_longer_than_a_translation_of_it() -> None:
+    text = "It is 約 right."
+    room = script_guard._ROOM_PER_CHARACTER + script_guard._ROOM
+
+    assert await repaired("approximately right.", text=text) == "It is approximately right."
+    assert await repaired("on the other hand right.", text=text) == "It is on the other hand right."
+    assert await repaired(f"{'a' * room} right.", text=text) == f"It is {'a' * room} right."
+    assert await repaired(f"{'a' * (room + 1)} right.", text=text) == text
 
 
 async def test_a_term_quoted_from_what_was_given_is_kept_by_a_repair() -> None:

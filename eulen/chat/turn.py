@@ -1648,7 +1648,8 @@ class TurnRunner:
             request.purpose,
             metered.complete,
             metered.levels,
-            person=script_guard.asked(request.messages),
+            # Without the last message, which is the instruction to summarise.
+            person=script_guard.asked(request.messages[:-1]),
         ).text(summary)
         if self._summaries is not None:
             await self._summaries.set(pending.span, summary)
@@ -2099,9 +2100,12 @@ class TurnRunner:
 
     def _rewriter(self, metered: MeteredTurn, prepared: Prepared) -> script_guard.Rewrite:
         """The call that writes a passage of this turn's answer again without its stray Chinese
-        (`script_guard.rewriter`). The turn's own cost, like its other calls (§18.9)."""
+        (`script_guard.rewriter`), told what the person asked and not, in a shared thread, who
+        they are. The turn's own cost, like its other calls (§18.9)."""
         return script_guard.rewriter(
-            metered.complete, prepared.content, self._metered.client.levels
+            metered.complete,
+            script_guard.asked((WireMessage.user(prepared.content),)),
+            self._metered.client.levels,
         )
 
     # ------------------------------------------------------------------ persistence ---
@@ -2388,9 +2392,10 @@ def _span(citation: citation_rules.Citation) -> tuple[uuid.UUID | None, str, int
 
 def _written(prepared: Prepared) -> str:
     """What the people in `prepared`'s conversation wrote themselves: their earlier messages
-    and this one. The profile, the memories and the rest of what a turn is given reach the
-    model in messages of the same role and are not their words (`script_guard.screens`)."""
-    return "\n".join((script_guard.asked(prepared.history), prepared.content))
+    and this one, without a shared thread's mark of who sent each. The profile, the memories
+    and the rest of what a turn is given reach the model in messages of the same role and are
+    not their words (`script_guard.screens`)."""
+    return script_guard.asked((*prepared.history, WireMessage.user(prepared.content)))
 
 
 def _check(interrupt: Interrupt | None) -> None:

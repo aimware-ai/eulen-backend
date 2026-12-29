@@ -7,10 +7,10 @@
 (`request_messages`): the person's question between `QUESTION_OPEN` and `QUESTION_CLOSE`, the
 answer's text just before the passage between `BEFORE_OPEN` and `BEFORE_CLOSE`, and the passage
 between `PASSAGE_OPEN` and `PASSAGE_CLOSE`, each with any imitation of the six markers disarmed
-(`_quoted`). The question is what the person themself wrote for the work: a conversation's own
-messages for a turn or its summary, a Council's or a research run's question, a draft's or a
-task's instruction, the document a reading is of; nothing for a set of cards, a watched page's
-digest and the weekly recap, which nobody typed a request for. For a text of a structured
+(`_quoted`). The question is what the person themself wrote for the work: a turn's message, a
+Council's or a research run's question, a draft's or a task's instruction, the document a reading
+is of, a conversation's own messages for its summary; nothing for a set of cards, a watched
+page's digest and the weekly recap, which nobody typed a request for. For a text of a structured
 answer, the text before is the texts of that answer before it (`Guard.value`).
 
 **Token effect:** about 185 tokens of instruction and 27 of markers, the newest
@@ -73,11 +73,16 @@ word dropped from a sentence can reverse what it says, and a foreign word cannot
 **A rewrite is kept only where it changed nothing but the Chinese** (`_repair`). The passage
 starts at the stray word, mid-sentence, because the words before it are already on the person's
 screen. So what comes back is checked against it: every part of the passage that is not stray
-Chinese is still there, in order and word for word, and what stands where each Chinese run stood
-is one line no longer than a translation of it could be. A reply that restates the sentence from
-its start has that start taken off first. Anything else, a comment, a refusal, a reworded
-sentence, the markers repeated, is not a repair, and the passage stands as written. How often
-the served model's rewrite passes this has not been measured.
+Chinese is still there, in order and word for word, and what stands where each stretch of
+Chinese stood could be a translation of it (`_Gap.fits`): no longer than one, with words where
+stray characters stood and none where only punctuation did, breaking no line and ending no
+sentence the Chinese did not, and not opening the way a comment or a refusal does. A reply that
+begins by saying the words before the passage again has them taken off, and a word put where
+the model wrote its Chinese against the text before it is set apart by a space. Anything else,
+a comment, a refusal, a reworded sentence, the markers repeated, a word left out, is not a
+repair, and the passage stands as written. The check reads the shape of a reply and not its
+meaning: a wrong word of the right length passes it. How often the served model's rewrite
+passes this has not been measured.
 """
 
 from __future__ import annotations
@@ -85,7 +90,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Awaitable, Callable, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import groupby
 from typing import Any, Final
 
@@ -105,22 +110,51 @@ HAN: Final = re.compile(
 ideographic zero and the compatibility block. Traditional and simplified forms are both in these
 ranges."""
 
-_CHINESE: Final = re.compile(
-    r"[\u2e80-\u2fdf\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff00-\uffef"
-    r"\U00020000-\U000323af]+"
+_PIECE: Final = re.compile(
+    HAN.pattern + r"|[\u3000-\u3003\u3008-\u3011\u3014-\u301f"
+    r"\uff01\uff02\uff07-\uff09\uff0c\uff0e\uff1a\uff1b\uff1f]+"
 )
-"""A run of Chinese writing: the characters with the punctuation and full-width forms set among
-them, which a rewrite replaces together."""
+"""One piece of Chinese writing: a run of characters, or a run of the punctuation set among
+them. Punctuation only: a full-width digit, letter or percent sign says something, and stays."""
+
+_ENDS_A_SENTENCE: Final = re.compile("[\u3002\uff01\uff1f\uff0e]")
+"""A Chinese mark that ends a sentence, so what replaces it may end one too."""
+
+_SENTENCE_END_WITHIN: Final = re.compile(r"[.!?؟…](?=\s)")
+"""A sentence that ends inside a text, with more behind it."""
 
 _NAMES_THE_SCRIPT: Final = re.compile(
-    r"chinese|mandarin|cantonese|japanese|kanji|hanzi|hanja|pinyin"
-    r"|صيني|ماندرين|مندرين|كانتوني|ياباني|كانجي",
+    r"\b(?:chinese|mandarin|cantonese|japanese|kanji|hanzi|pinyin)\b"
+    r"|(?<![\u0621-\u064a])[وفبلك]{0,2}(?:ال|لل)?"
+    r"(?:صيني|ياباني|ماندرين|مندرين|ماندارين|كانجي)(?:ة|تين|تان|ين|ون|ات)?(?![\u0621-\u064a])"
+    r"|لغة (?:الصين|اليابان)",
     re.IGNORECASE,
 )
 """A person naming a language written in these characters, in English or Arabic: what they ask
-for may be written in it. The name is matched wherever it stands, as a subject too ("the Chinese
-economy"): leaving a rare slip in such a conversation is the smaller error than translating
-Chinese a person asked for."""
+for may be written in it. A whole word, with the article and the particles Arabic joins to it
+and no other letters around it: `توصيني` and `التحصينية` name nothing. The name is matched
+wherever it stands, as a subject too ("the Chinese economy"): leaving a rare slip in such a
+conversation is the smaller error than translating Chinese a person asked for."""
+
+_SENDER: Final = re.compile(r"^\[from [^\n]*\]\n", re.MULTILINE)
+"""The mark a shared thread puts before each member's message
+(`eulen.inference.context.attributed`): who sent it, which is not something they wrote."""
+
+_COMMENT: Final = re.compile(
+    r"(?:sure|certainly|of course|here(?:'s| is)|i(?:'m| am) sorry|sorry|i apologi[sz]e"
+    r"|i can(?:not|'t)|as an ai|note:"
+    r"|بالتأكيد|بالطبع|إليك|عذرًا|عذرا|أعتذر|آسف)\b",
+    re.IGNORECASE,
+)
+"""How a model's comment on its task, or its refusal of it, opens. What stands where Chinese
+stood and opens like this is not taken for a translation of it."""
+
+_PROCLITIC: Final = re.compile(r"(?:^|\s)(?:[وف]?(?:ال|بال|كال|لل|[بلك])|[وف])$")
+"""Text that ends in an Arabic article or particle written apart from its word: the word that
+follows is joined to it, with no space."""
+
+_SPACED_AFTER: Final = re.compile(r"[\w،,;:.!?؟)\]»”]$")
+"""Text that ends in a word or a closing mark: a word that follows stands apart from it."""
 
 CHINESE_MATERIAL_CHARACTERS: Final = 40
 """How many Chinese characters make the material of a call Chinese (`belongs`). A quoted term, a
@@ -144,10 +178,10 @@ QUESTION_CHARACTERS: Final = 2_000
 """How much of the person's question the call reads, from its end: enough to tell its language
 and whether it asks for Chinese."""
 
-_ROOM_PER_CHARACTER: Final = 6
-_ROOM: Final = 6
-"""How long what replaces a Chinese run may be: six characters for each of its own and six more.
-A Chinese word of two characters is an English or Arabic one of about eight."""
+_ROOM_PER_CHARACTER: Final = 8
+_ROOM: Final = 10
+"""How long what replaces a run of Chinese characters may be: eight characters for each of its
+own and ten more. One character can be "approximately" or "on the other hand"."""
 
 BEFORE_CHARACTERS: Final = 600
 """How much of the answer before a passage the call reads, so the passage carries on from it."""
@@ -215,8 +249,10 @@ def shown(messages: Sequence[Message], *, answers: bool = False) -> str:
 
 
 def asked(messages: Sequence[Message]) -> str:
-    """What the people in a conversation wrote themselves: its user messages."""
-    return "\n".join(message.content for message in messages if message.role is WireRole.USER)
+    """What the people in a conversation wrote themselves: its user messages, without the mark
+    a shared thread puts before each to say who sent it."""
+    written = "\n".join(message.content for message in messages if message.role is WireRole.USER)
+    return _SENDER.sub("", written)
 
 
 def belongs(person: str, material: str) -> bool:
@@ -355,52 +391,144 @@ async def restored(screen: Screen, rewrite: Rewrite) -> str:
     return written
 
 
+@dataclass(slots=True)
+class _Gap:
+    """What may stand where one stretch of Chinese stood in a passage."""
+
+    room: int = 0
+    """How many characters."""
+    lines: int = 0
+    """How many line breaks: as many as the passage had there."""
+    sentences: int = 0
+    """How many sentences may end inside it: as many as the Chinese ended."""
+    words: bool = False
+    """Whether stray characters stood here. Then words must stand here now, since a word
+    dropped from a sentence can reverse what it says; where only punctuation stood, none may."""
+    carried: list[str] = field(default_factory=list)
+    """Numbers and symbols that stood inside the stretch, between Chinese on both sides. They
+    are still there, wherever the translation's word order put them."""
+
+    def take(self, piece: str) -> None:
+        """Count `piece`, a run of stray characters or of Chinese punctuation, into the stretch."""
+        if HAN.match(piece):
+            self.room += _ROOM_PER_CHARACTER * len(piece) + _ROOM
+            self.words = True
+        else:
+            self.room += len(piece) + 1
+            self.sentences += len(_ENDS_A_SENTENCE.findall(piece))
+
+    def join(self, between: str, other: _Gap) -> None:
+        """Make one stretch of this one, `between` and `other`."""
+        self.room += len(between) + 1 + other.room
+        self.lines += other.lines
+        self.sentences += other.sentences
+        self.words = self.words or other.words
+        self.carried += [between, *other.carried]
+
+    def fits(self, replacement: str) -> bool:
+        """Whether `replacement` is what a translation of the stretch could be."""
+        text = replacement.strip()
+        if len(text) > self.room or replacement.count("\n") > self.lines:
+            return False
+        own, at = "", 0
+        for carried in self.carried:
+            found = text.find(carried, at)
+            if found < 0:
+                return False
+            own, at = own + text[at:found], found + len(carried)
+        own += text[at:]
+        return (
+            any(map(str.isalnum, own)) == self.words
+            and _COMMENT.match(text) is None
+            and len(_SENTENCE_END_WITHIN.findall(text)) <= self.sentences
+        )
+
+
 def _repair(passage: str, again: str | None, before: str, screen: Screen) -> str | None:
     """`again` as what stands in `passage`'s place, or `None` where it is not a repair of it.
 
     A repair changed nothing but the stray Chinese: every other part of the passage is in it,
-    in order and as written, and what stands where Chinese stood is no longer than a
-    translation of it could be and breaks no line the passage did not. The passage starts
-    mid-sentence, so a reply that restates the sentence from its start (`before`'s unfinished
-    end) has that start taken off.
+    in order and as written, and what stands where each stretch of Chinese stood could be a
+    translation of it (`_Gap.fits`). The passage starts mid-sentence, at the stray word, so a
+    reply that begins by saying the words before it again has them taken off, and the rest is
+    set apart from those words by a space where the model's Chinese was not (`_joined`).
     """
     if again is None:
         return None
-    again = again.strip()
-    opening = _unfinished(before)
-    if opening and again.startswith(opening):
-        rest = again[len(opening) :]
-        # "The" before "Therefore" is the start of another word, not the sentence said again.
-        if not (opening[-1].isalnum() and rest[:1].isalnum()):
-            again = rest.lstrip()
-    if not again or _MARKER_LOOKALIKE.search(again) or screen.stray(again) is not None:
+    again = _carried_on(again.strip(), before)
+    body = again.strip()
+    if not body or _MARKER_LOOKALIKE.search(body) or screen.stray(body) is not None:
         return None
-    at = kept_from = room = lines = 0
-    for run in (*_CHINESE.finditer(passage), None):
-        if run is not None and HAN.search(run.group()) and screen.stray(run.group()) is None:
+    at = 0
+    for gap, kept in _stretches(passage, screen):
+        found = body.find(kept, at) if kept else len(body)
+        if found < 0 or not gap.fits(body[at:found]):
+            return None
+        at = found + len(kept)
+    return _joined(before, again)
+
+
+def _stretches(passage: str, screen: Screen) -> list[tuple[_Gap, str]]:
+    """`passage` as its stretches of Chinese, each with the text kept after it: nothing after
+    the last. A term the call was given is kept text. A number or a symbol between two
+    stretches is carried inside one made of both, because a translation moves around it."""
+    parted: list[tuple[_Gap, str]] = []
+    gap, kept_from = _Gap(), 0
+    for piece in (*_PIECE.finditer(passage), None):
+        if piece is not None and HAN.match(piece.group()) and screen.stray(piece.group()) is None:
             continue  # Quoted from what the call was given: part of what must still be there.
-        between = passage[kept_from : len(passage) if run is None else run.start()]
+        between = passage[kept_from : len(passage) if piece is None else piece.start()]
         kept = between.strip()
         if kept:
-            lines += between[: between.index(kept)].count("\n")
-            found = again.find(kept, at)
-            if found < 0 or not _fits(again[at:found], room, lines):
-                return None
-            at, room = found + len(kept), 0
-            lines = between[between.index(kept) + len(kept) :].count("\n")
+            start = between.index(kept)
+            gap.lines += between[:start].count("\n")
+            parted.append((gap, kept))
+            gap = _Gap(lines=between[start + len(kept) :].count("\n"))
         else:
-            lines += between.count("\n")
-        if run is not None:
-            room += _ROOM_PER_CHARACTER * len(run.group()) + _ROOM
-            kept_from = run.end()
-    return again if _fits(again[at:], room, lines) else None
+            gap.lines += between.count("\n")
+        if piece is not None:
+            gap.take(piece.group())
+            kept_from = piece.end()
+    parted.append((gap, ""))
+    joined = [parted[0]]
+    for following, kept in parted[1:]:
+        gap, between = joined[-1]
+        if gap.room and following.room and not any(map(str.isalpha, between)):
+            gap.join(between, following)
+            joined[-1] = (gap, kept)
+        else:
+            joined.append((following, kept))
+    return joined
 
 
-def _fits(replacement: str, room: int, lines: int) -> bool:
-    """Whether `replacement`, what stands where Chinese stood, is at most `room` characters
-    and breaks at most `lines` lines, as many as the passage did there. With no room, nothing
-    may stand there: no Chinese did."""
-    return len(replacement.strip()) <= room and replacement.count("\n") <= lines
+def _carried_on(again: str, before: str) -> str:
+    """`again` without the words it begins by saying again: the end of the sentence `before`
+    stops in the middle of, from any of its words on. The space the model wrote behind them
+    stays, to say that the passage stands apart from them."""
+    opening = _unfinished(before)
+    joins = _PROCLITIC.search(before) is not None
+    for start in (0, *(space.end() for space in re.finditer(r"\s+", opening))):
+        said = opening[start:]
+        if said and again.startswith(said):
+            rest = again[len(said) :]
+            # "The" before "Therefore" is the start of another word, not the sentence said
+            # again, unless what was said ends in a particle its word is joined to.
+            if joins or not (said[-1].isalnum() and rest[:1].isalnum()):
+                return rest
+    return again
+
+
+def _joined(before: str, again: str) -> str:
+    """`again` as it follows `before`. The model wrote its Chinese word against the text before
+    it, as Chinese is written. A word in its place stands apart, unless the text before ends
+    in an article or a particle Arabic joins to its word, or in an opening mark."""
+    body = again.strip()
+    if not before or before[-1].isspace():
+        return body
+    apart = again[:1].isspace() or (
+        body[:1].isalnum() and _SPACED_AFTER.search(before) and not _PROCLITIC.search(before)
+    )
+    return f" {body}" if apart else body
 
 
 def _unfinished(text: str) -> str:

@@ -518,8 +518,8 @@ async def _answered[T: BaseModel](
 ) -> T:
     """`request`'s structured answer, with Chinese characters the call was not given written
     again by calls on the same hold (`chat.script_guard.Guard`, §32.154). Nobody typed a request
-    for a set, so every set is checked; a term the source itself holds is in what the call was
-    given."""
+    for a set, so only the source decides: a set made from a source that is itself Chinese is
+    left as written, and a term any other source holds is in what the call was given."""
     answer = (await turn.parse(request, model)).value
     return await script_guard.Guard(
         script_guard.shown(request.messages),

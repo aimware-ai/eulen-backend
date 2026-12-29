@@ -694,7 +694,8 @@ async def _phrase(
     **Chinese characters the facts do not hold are written again before the paragraph is kept**
     (`script_guard.Guard`, §32.154), by calls that are platform cost as the phrasing is and wait
     for admission under the same `deadline`. A course or a thread named in Chinese is among the
-    facts and passes.
+    facts and passes, and a week whose facts are themselves Chinese is left as written
+    (`script_guard.belongs`).
     """
     request = recaps.build_request(facts, language, jobs.metered.client.levels)
     try:

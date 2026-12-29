@@ -37,7 +37,7 @@ assignment and a rubric, around the document and the rubric, which dominate. A s
 63 and the earlier one, about 55 for each criterion. One call for each reading, charged to the
 student (`WRITER_DRAFT`). Where the reading holds Chinese characters the call was not given, at
 most four short calls write those passages again, on the same hold (`chat.script_guard`,
-§32.154); a reading of a document that holds Chinese characters itself is not checked.
+§32.154); a reading of a document Chinese belongs in is not checked (`belongs`).
 
 **KV cache effect:** none on the shared prefix. Region A comes first and is unchanged, and the
 request is one trailing user message.

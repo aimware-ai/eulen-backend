@@ -116,14 +116,14 @@ async def test_what_a_tasks_searches_brought_back_is_what_its_note_was_given() -
 
 async def test_a_plans_sub_questions_are_repaired_where_they_are_read() -> None:
     request = _request(Purpose.DEEP_RESEARCH_PLAN, Message.user("How is tea fixed?"))
-    turn = _Turn(["the fixing step"])
-    plan = deep_research.DeepResearchPlan(angles=["what 所以 the fixing step", "why heat is used"])
+    turn = _Turn(["is the fixing step"])
+    plan = deep_research.DeepResearchPlan(angles=["what 是 the fixing step", "why heat is used"])
 
     planned = await deep_research._Execution._guarded(
         _run(turn, "How is tea fixed?"), request
     ).value(plan)
 
-    assert planned.angles == ["what the fixing step", "why heat is used"]
+    assert planned.angles == ["what is the fixing step", "why heat is used"]
 
 
 # ---------------------------------------------------------------------------- agent tasks ---

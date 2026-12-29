@@ -25,7 +25,7 @@ QUESTION = "ما الفرق بين الانقسام المتساوي والمن�
 SLIP = "لا يوجد دليل على ذلك إطلاقًا،所以她 لا يمكنني تأكيده. الجملة التالية سليمة."
 """A text with one Chinese word in its first sentence, as the served model wrote it."""
 
-REPAIRED = "لا يوجد دليل على ذلك إطلاقًا،لذلك لا يمكنني تأكيده. الجملة التالية سليمة."
+REPAIRED = "لا يوجد دليل على ذلك إطلاقًا، لذلك لا يمكنني تأكيده. الجملة التالية سليمة."
 
 
 class Provider:
@@ -146,6 +146,20 @@ async def test_a_text_for_a_person_who_wrote_chinese_is_left_alone() -> None:
     assert provider.sent == []
 
 
+async def test_work_on_material_that_is_itself_chinese_is_left_as_written() -> None:
+    """A set of cards made from a Chinese lesson, a draft from a Chinese paper: nobody typed a
+    request in Chinese, and the answer is in it because the material is."""
+    lesson = (
+        "第一课 你好。我叫王明、我是学生。今天我们学习问候语、早上好、晚上好、再见、谢谢、不客气。"
+        "请跟老师一起读课文。"
+    )
+    provider = Provider()
+    written = "这一课的第一个问候语是什么"
+
+    assert await guard(provider, given=lesson, person="").text(written) == written
+    assert provider.sent == []
+
+
 async def test_a_rewriting_call_that_fails_leaves_the_text_as_written() -> None:
     """The work the text belongs to goes on: a Council is not failed for a repair."""
     provider = Provider(ProviderError("the provider is unavailable"))
@@ -181,11 +195,11 @@ async def test_each_text_of_a_structured_answer_is_checked_and_the_rest_is_untou
         title="Cell division",
         cards=[
             Card(prompt="What divides?", answer="The nucleus"),
-            Card(prompt="What is 所以 mitosis?", answer="A division"),
+            Card(prompt="What 是 mitosis?", answer="A division"),
         ],
         count=2,
     )
-    provider = Provider("mitosis?")
+    provider = Provider("is mitosis?")
 
     repaired = await guard(provider, person="").value(answer)
 
@@ -199,7 +213,7 @@ async def test_each_text_of_a_structured_answer_is_checked_and_the_rest_is_untou
     )
     # The texts written before the field are what the call is given to carry on from.
     [request] = provider.sent
-    assert "[[TEXT BEFORE]]\nCell division\nWhat divides?\nThe nucleus\nWhat is \n[[END" in (
+    assert "[[TEXT BEFORE]]\nCell division\nWhat divides?\nThe nucleus\nWhat \n[[END" in (
         request.messages[1].content
     )
 
@@ -226,9 +240,9 @@ async def test_one_answer_gets_no_more_than_the_bounded_number_of_calls() -> Non
     answer is never worth as many calls as it has fields."""
     answer = Cards(
         title="Cells",
-        cards=[Card(prompt=f"What is 所以 number {n}?", answer="A part") for n in range(10)],
+        cards=[Card(prompt=f"What 是 number {n}?", answer="A part") for n in range(10)],
     )
-    provider = Provider(*(f"number {n}?" for n in range(10)))
+    provider = Provider(*(f"is number {n}?" for n in range(10)))
 
     repaired = await guard(provider, person="").value(answer)
 
@@ -237,4 +251,4 @@ async def test_one_answer_gets_no_more_than_the_bounded_number_of_calls() -> Non
     assert prompts[: script_guard.MAX_REWRITES] == [
         f"What is number {n}?" for n in range(script_guard.MAX_REWRITES)
     ]
-    assert all("所以" in prompt for prompt in prompts[script_guard.MAX_REWRITES :])
+    assert all("是" in prompt for prompt in prompts[script_guard.MAX_REWRITES :])

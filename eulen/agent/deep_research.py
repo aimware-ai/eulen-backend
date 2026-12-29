@@ -1360,8 +1360,8 @@ class _Execution:
     ) -> script_guard.Guard:
         """The check on what `request`'s call wrote (`script_guard.Guard`, §32.154): Chinese
         characters found nowhere in what it was sent, nor in `shown`, what its tool calls brought
-        back, are written again by a call of the run's own, under the same purpose. A run whose
-        question holds Chinese characters is not checked."""
+        back, are written again by a call of the run's own, under the same purpose. A run Chinese
+        belongs in is not checked (`script_guard.belongs`)."""
         return script_guard.Guard(
             script_guard.shown((*request.messages, *shown)),
             request.purpose,

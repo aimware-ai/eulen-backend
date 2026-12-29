@@ -61,7 +61,7 @@ which is what makes a small edit cost little. One call per draft, charged to the
 is free, one selection call before it — region A, the instruction and 276 tokens of menu, at the
 internal level (`services.skills.selection_request`). Where the answer holds Chinese characters
 the call was not given, at most four short calls write those passages again, on the same hold
-(`chat.script_guard`, §32.154); a draft whose instruction holds Chinese characters is not checked.
+(`chat.script_guard`, §32.154); a draft Chinese belongs in is not checked (`belongs`).
 
 **KV cache effect:** none on the shared prefix. Region A comes first and is unchanged, and the
 request is one trailing user message.

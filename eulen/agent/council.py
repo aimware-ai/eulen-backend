@@ -79,7 +79,7 @@ stage fails, its siblings are cancelled rather than left running unrecorded.
 **Chinese characters a call was not given are written again before its text is kept**
 (`_written`, `chat.script_guard`, §32.154): a take, a review and the synthesis are each checked
 whole against what that call was sent, so a slip reaches neither the trail, the calls that read
-it, nor the answer. A session whose question holds Chinese characters is not checked. The
+it, nor the answer. A session Chinese belongs in is not checked (`script_guard.belongs`). The
 rewriting call is the session's own cost, under the stage's purpose; a session resumed after one
 counts it among the calls made before the claim and not kept (`_lost`), which are Eulen's.
 
