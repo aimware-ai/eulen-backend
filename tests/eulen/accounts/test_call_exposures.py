@@ -333,6 +333,36 @@ async def test_what_purchased_credits_cover_needs_no_room(
     assert await committed(database, student, now) == cap(metering, Tier.PLUS, now)
 
 
+async def test_work_recorded_as_unreported_keeps_what_it_could_have_cost(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    """Work that was cleared and wrote nothing of what it was billed: its clearance closes,
+    and its bound stays on the action's record, where the ceiling goes on counting it."""
+    now = datetime.now(UTC)
+    subscription = plan(student)
+    reservation = await opened(metering, subscription, now)
+    name = uuid.uuid4()
+    clearance = await metering.open_call(
+        subscription,
+        reservation_id=reservation.id,
+        bound=Decimal(40),
+        absorbed=False,
+        now=now,
+        exposure=name,
+    )
+    assert clearance.allowed
+    before = await committed(database, student, now)
+
+    await metering.record_work(reservation.id, at=now, unresolved=(name,))
+
+    assert await exposures(database, student) == 0
+    async with database.session() as session:
+        entry = await ledger.entry_for(session, reservation.id)
+    assert entry is not None
+    assert entry.unaccounted_credits == Decimal(40)
+    assert await committed(database, student, now) == before
+
+
 async def test_a_clearance_asked_for_again_keeps_what_the_first_could_have_cost(
     metering: CreditService, database: Database, student: uuid.UUID
 ) -> None:

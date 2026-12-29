@@ -845,6 +845,13 @@ async def owed_to_purchases(session: AsyncSession, user_id: uuid.UUID) -> Decima
     credits the student has left cannot cover is Eulen's to bear, which is why the ceiling
     asks (`CreditService._beyond_ceiling`).
     """
+    # In flight first: a call that ends in between becomes a line in one commit, and is then
+    # seen twice rather than not at all.
+    flying = await session.scalar(
+        select(func.coalesce(func.sum(CallExposure.credits), 0)).where(
+            CallExposure.user_id == user_id, _paid_from_purchases()
+        )
+    )
     lines = await session.scalar(
         select(func.coalesce(func.sum(LedgerLine.credits), 0))
         .join(
@@ -856,11 +863,6 @@ async def owed_to_purchases(session: AsyncSession, user_id: uuid.UUID) -> Decima
             CreditLedgerEntry.from_overage.is_(True),
             CreditLedgerEntry.status == LedgerStatus.RESERVED,
             LedgerLine.attribution == Attribution.STUDENT,
-        )
-    )
-    flying = await session.scalar(
-        select(func.coalesce(func.sum(CallExposure.credits), 0)).where(
-            CallExposure.user_id == user_id, _paid_from_purchases()
         )
     )
     return Decimal(lines or 0) + Decimal(flying or 0)
@@ -919,7 +921,7 @@ async def close_exposures(session: AsyncSession, identifiers: Collection[uuid.UU
 
 async def abandon_exposures(session: AsyncSession, identifiers: Collection[uuid.UUID]) -> Decimal:
     """Remove calls nobody saw the end of, and say what they can have cost at most. The
-    caller puts that on their action's record (`record_unaccounted`)."""
+    caller holds their action's row and puts that on its record."""
     if not identifiers:
         return Decimal(0)
     taken = await session.scalars(
@@ -928,21 +930,19 @@ async def abandon_exposures(session: AsyncSession, identifiers: Collection[uuid.
     return sum((Decimal(amount) for amount in taken), Decimal(0))
 
 
-async def record_unaccounted(
-    session: AsyncSession, reservation_id: uuid.UUID, amount: Decimal
+async def abandon_exposure(
+    session: AsyncSession, reservation_id: uuid.UUID, identifier: uuid.UUID
 ) -> None:
-    """Add to what an action's calls may have cost with nobody seeing how they ended.
+    """Move what a call nobody saw the end of could have cost onto its action's record.
 
-    One statement, for a caller that does not hold the action's row: the row is taken only
-    here, after every other lock its transaction needs.
+    For a caller that does not hold the action's row. The row is taken here, before the
+    call's, as every other write that concludes a call takes them (`CreditService._record`,
+    `release`): two that took them in opposite orders could each wait for the other.
     """
-    await session.execute(
-        update(CreditLedgerEntry)
-        .where(CreditLedgerEntry.reservation_id == reservation_id)
-        .values(
-            unaccounted_credits=func.coalesce(CreditLedgerEntry.unaccounted_credits, 0) + amount
-        )
-    )
+    entry = await entry_for(session, reservation_id, lock=True)
+    lost = await abandon_exposures(session, (identifier,))
+    if entry is not None and lost:
+        entry.unaccounted_credits = (entry.unaccounted_credits or Decimal(0)) + lost
 
 
 async def take_exposures(session: AsyncSession, reservation_id: uuid.UUID) -> Decimal:
@@ -1085,6 +1085,7 @@ __all__ = [
     "Reservation",
     "Settlement",
     "TurnDimensions",
+    "abandon_exposure",
     "abandon_exposures",
     "absorb_lines",
     "absorbed_since",
@@ -1100,7 +1101,6 @@ __all__ = [
     "open_exposure",
     "open_reservation",
     "owed_to_purchases",
-    "record_unaccounted",
     "record_uncovered",
     "release",
     "reservation_for",

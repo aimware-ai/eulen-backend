@@ -165,7 +165,9 @@ class Movements:
         never missed, which errs toward refusing. `lock` holds the rows for the reader's
         transaction, for a read that decides whether work starts or goes on: an apply under
         way holds its row, so this waits for it and the balance read afterwards includes it,
-        and one that has not started waits for the reader. No amount is then seen twice.
+        and one that has not started waits for the reader. An amount is then seen twice only
+        where a process died between taking it from the balance and marking its row, until
+        the sweep marks it.
         """
         pending = select(
             BalanceMovement.pool, BalanceMovement.from_overage, BalanceMovement.amount

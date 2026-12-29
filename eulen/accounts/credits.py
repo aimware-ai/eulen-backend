@@ -727,7 +727,9 @@ class CreditService:
                 )
             # Under the admission lock, so two admissions cannot both see the same room.
             balances = await self._balances(session, subscription, pool, now, lock=True)
-            refused = await self._refused_by_cost(session, subscription, action, now, room=room)
+            refused = await self._refused_by_cost(
+                session, subscription, action, now, room=room, lock=True
+            )
             if refused is not None:
                 # Past the cost gate only what the student bought pays, and only as far as it
                 # goes: the action needs its room in credits nothing else is owed.
@@ -880,8 +882,8 @@ class CreditService:
         beforehand, for a caller that has to close it even where this never answers. A name
         already in flight is the same work asked for again, by a run resumed after the one that
         asked first ended without saying what it had bought. Nobody will say now, so what that
-        one could have cost goes onto the action's record as a call nobody saw the end of, and
-        is counted as that here, whether or not this one leaves.
+        one could have cost goes onto the action's record as a call nobody saw the end of,
+        whether or not this one leaves. The check counts it as the call in flight it still is.
 
         A call the student's purchased credits pay for is theirs to make past the ceiling,
         as far as those credits go (`_beyond_ceiling`). It is written all the same, so the
@@ -895,15 +897,14 @@ class CreditService:
         async with self._database.session() as session:
             await lock_admission(session, subscription.user_id)
             entry = await ledger.entry_for(session, reservation_id)
-            lost = await ledger.abandon_exposures(session, () if exposure is None else (exposure,))
             purchased = entry is not None and entry.from_overage and not absorbed
             beyond = await self._beyond_ceiling(
-                session, subscription, bound + leaving, now, purchased=purchased, lost=lost
+                session, subscription, bound + leaving, now, purchased=purchased, lock=True
             )
-            if lost:
-                # After the check, which reads the student's movements: a movement that lands
+            if exposure is not None:
+                # After the check, which holds the student's movements: a movement that lands
                 # takes its row before its action's, and so must this (`Movements.apply`).
-                await ledger.record_unaccounted(session, reservation_id, lost)
+                await ledger.abandon_exposure(session, reservation_id, exposure)
             if beyond:
                 return CallClearance(allowed=False)
             return CallClearance(
@@ -996,7 +997,7 @@ class CreditService:
         now: datetime,
         *,
         purchased: bool = False,
-        lost: Decimal = Decimal(0),
+        lock: bool = False,
     ) -> bool:
         """Whether `more` would take this student past their ceiling (§32.107).
 
@@ -1004,20 +1005,23 @@ class CreditService:
         `more`. `purchased` says the student's purchased credits pay for `more`: it is then
         theirs to spend past the ceiling as far as the credits they have left cover it and
         everything else those credits are owed, and counts here only beyond that (§32.155).
-        `lost` is a cost the caller is about to put on an action's record in this transaction,
-        which the sums read here do not show yet.
+        `lock` is for the read that decides whether work starts or a call leaves (`_admit`,
+        `open_call`); one that only tells a student what would happen takes none.
+
+        What is in flight is read before what is recorded: a call that ends in between moves
+        from the one to the other in one commit, and is then seen twice rather than not at all.
         """
         uncovered = await self._uncovered(
-            session, subscription, now, more=more if purchased else Decimal(0)
+            session, subscription, now, more=more if purchased else Decimal(0), lock=lock
         )
         if purchased and not uncovered:
             return False
+        exposed = await ledger.exposed(session, subscription.user_id)
         spent = await ledger.cost_since(
             session, subscription.user_id, since=self._ceiling_start(subscription, now)
         )
-        exposed = await ledger.exposed(session, subscription.user_id)
         counted = uncovered if purchased else uncovered + more
-        return spent + exposed + lost + counted > self._ceiling_credits(subscription, now)
+        return spent + exposed + counted > self._ceiling_credits(subscription, now)
 
     async def _uncovered(
         self,
@@ -1026,6 +1030,7 @@ class CreditService:
         now: datetime,
         *,
         more: Decimal = Decimal(0),
+        lock: bool = False,
     ) -> Decimal:
         """What the student's purchased credits are owed beyond what is left of them (§32.155).
 
@@ -1037,14 +1042,15 @@ class CreditService:
         Three things are owed: the open actions' lines and the calls in flight
         (`ledger.owed_to_purchases`), `more`, and the charges of settled actions that are
         recorded and have not landed (`Movements.unlanded`). Read in that order, so an action
-        that settles in between is seen twice rather than not at all, and with the movements
-        held, because this decides whether a call leaves. A balance already below zero is not
-        counted again: the charge that took it there has landed, and wrote what it did not
-        cover on its action's record. The balance is read only where something is owed.
+        that settles in between is seen twice rather than not at all. `lock` holds the
+        movements for a read that decides whether a call leaves or an action starts; one that
+        only shows takes none. A balance already below zero is not counted again: the charge
+        that took it there has landed, and wrote what it did not cover on its action's record.
+        The balance is read only where something is owed.
         """
         owed = await ledger.owed_to_purchases(session, subscription.user_id) + more
         _, landing = await self._movements.unlanded(
-            session, subscription.user_id, pool=Pool.GENERAL, lock=True
+            session, subscription.user_id, pool=Pool.GENERAL, lock=lock
         )
         if owed <= 0 and not landing:
             return Decimal(0)
@@ -1059,12 +1065,13 @@ class CreditService:
         now: datetime,
         *,
         room: Decimal = Decimal(0),
+        lock: bool = False,
     ) -> Refusal | None:
         """The ceiling a paying student has reached, or the free session Idle has used.
 
         Reached means nothing is left under it, or less than the `room` the action says its
         calls need; each call is then cleared at its own worst case as it leaves
-        (`open_call`).
+        (`open_call`). `lock` is for the read that admits (`_beyond_ceiling`).
         """
         if self._settings.inference_model is None:
             return None  # Nothing a student does can reach a model here.
@@ -1073,15 +1080,23 @@ class CreditService:
             refused = await self._outside_free_session(session, subscription, action, now)
             if refused is not None:
                 return refused
-        if not await self._at_ceiling(session, subscription, room, now):
+        if not await self._at_ceiling(session, subscription, room, now, lock=lock):
             return None
         return Refusal.FREE_ALLOWANCE_EXHAUSTED if tier is Tier.IDLE else Refusal.COST_CEILING
 
     async def _at_ceiling(
-        self, session: AsyncSession, subscription: Subscription, room: Decimal, now: datetime
+        self,
+        session: AsyncSession,
+        subscription: Subscription,
+        room: Decimal,
+        now: datetime,
+        *,
+        lock: bool = False,
     ) -> bool:
         """Whether nothing is left under the ceiling, or less than `room`."""
-        return await self._beyond_ceiling(session, subscription, max(room, MICRO_CREDIT), now)
+        return await self._beyond_ceiling(
+            session, subscription, max(room, MICRO_CREDIT), now, lock=lock
+        )
 
     async def _outside_free_session(
         self, session: AsyncSession, subscription: Subscription, action: Action, now: datetime
@@ -1118,12 +1133,13 @@ class CreditService:
 
         A paying student's ceiling alone, the one that rolls; Idle's never lifts (§32.110).
         """
-        # Before the dated costs: a charge that lands in between would be in neither.
+        # Before the dated costs: a charge that lands, or a call that ends, in between would
+        # be in neither.
         uncovered = await self._uncovered(session, subscription, now)
+        exposed = await ledger.exposed(session, subscription.user_id) + uncovered
         costs = await ledger.ceiling_costs(
             session, subscription.user_id, since=now - CEILING_PERIOD
         )
-        exposed = await ledger.exposed(session, subscription.user_id) + uncovered
         needed = max(room, MICRO_CREDIT)
         excess = costs.total + exposed + needed - self._ceiling_credits(subscription, now)
         if excess <= 0:

@@ -982,6 +982,38 @@ async def test_a_charge_that_has_not_landed_yet_already_stops_the_next_message(
     assert again.usage.general.remaining_5h == Decimal(1) - charge
 
 
+async def test_credits_on_their_way_to_a_balance_are_not_spent_before_they_land(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    """Only a charge counts from the moment it is recorded. An amount on its way to a balance
+    is not there to spend until it has landed: counted early, a replay after a crash between
+    the two writes would show it twice."""
+    subscription = plan(student)
+    now = datetime.now(UTC).replace(microsecond=0)
+    window = capacities_for(metering.settings, Tier.PLUS, Pool.GENERAL).five_hour
+    await drain(metering, database, subscription, str(window), at=now)
+    async with database.session() as session:
+        assert await metering.movements.queue(
+            session,
+            op_id=f"grant:{uuid.uuid4().hex}",
+            user_id=student,
+            pool=None,
+            amount=Decimal(50),
+            from_overage=True,
+            at=now,
+        )
+        session.info.pop(AFTER_COMMIT, None)  # the process died before the credits landed
+
+    refused = await metering.reserve(subscription, action=Action.REASONING_MESSAGE, now=now)
+    assert refused.refusal is Refusal.WINDOW_EXHAUSTED
+    assert refused.usage.overage_credits == Decimal(0)
+
+    assert await metering.movements.sweep(now) == 1
+    admitted = await metering.reserve(subscription, action=Action.REASONING_MESSAGE, now=now)
+    assert admitted.reservation is not None
+    assert admitted.reservation.from_overage
+
+
 async def test_a_settlement_delivered_twice_charges_once(
     metering: CreditService, database: Database, student: uuid.UUID
 ) -> None:
