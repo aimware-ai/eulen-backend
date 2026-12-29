@@ -13,6 +13,7 @@ from __future__ import annotations
 import re
 import tomllib
 from collections import defaultdict
+from importlib import metadata
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +51,31 @@ def test_the_deployed_set_carries_only_its_dated_exception() -> None:
     assert re.findall(r"--ignore-vuln (\S+)", command) == DEPLOYED_ADVISORIES
     assert re.search(r"#   CVE-2026-137940  pillow ", text), "Pillow's has no reason beside it"
     assert re.search(r"Review it by 20\d\d-\d\d-\d\d", text), "no review date"
+
+
+def test_nothing_installed_names_the_module_the_accepted_advisory_is_in() -> None:
+    """The exception holds only while this does. The division is inside `PIL.ImageMath`, which
+    runs when something evaluates an expression with it and at no other time: no module of
+    Eulen's names it, and neither does any installed package that asks for Pillow."""
+    ours = [
+        path
+        for directory in ("eulen", "config", "tools", "economics", "vendors")
+        for path in (ROOT / directory).rglob("*.py")
+    ]
+    theirs = [
+        Path(str(file.locate()))
+        for distribution in metadata.distributions()
+        if any(re.match(r"(?i)pillow(?![\w.-])", asked) for asked in distribution.requires or [])
+        for file in distribution.files or []
+        if file.suffix == ".py"
+    ]
+
+    assert theirs, "no installed package asks for Pillow, so none was read"
+    assert [
+        str(path)
+        for path in ours + theirs
+        if "ImageMath" in path.read_text(encoding="utf-8", errors="replace")
+    ] == []
 
 
 def test_the_deployed_set_is_what_the_images_install() -> None:
