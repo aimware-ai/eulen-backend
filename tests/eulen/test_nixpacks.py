@@ -28,7 +28,9 @@ import pytest
 
 NIXPACKS = Path(__file__).resolve().parents[2] / "nixpacks.toml"
 PYPROJECT = Path(__file__).resolve().parents[2] / "pyproject.toml"
-PDF_READER = Path(__file__).resolve().parents[2] / "eulen/knowledge/external/pdf.py"
+PACKAGE = Path(__file__).resolve().parents[2] / "eulen"
+DISTRIBUTIONS = {"PIL": "pillow", "pi_heif": "pi-heif"}
+"""What installs a module that is not named after its distribution."""
 MODULE = "eulen.knowledge.ingestion.structural"
 INGEST_GROUP = "ingest"
 
@@ -169,7 +171,7 @@ def _names(requirements: list[str]) -> set[str]:
     names: set[str] = set()
     for requirement in requirements:
         name = requirement.split()[0]
-        for separator in (">", "=", "<", "!"):
+        for separator in ("[", ">", "=", "<", "!"):
             name = name.split(separator)[0]
         names.add(name)
     return names
@@ -198,13 +200,24 @@ def test_the_base_set_does_not_carry_the_ingestion_group() -> None:
     )
 
 
-def test_the_base_set_carries_what_reads_a_fetched_pdf() -> None:
-    """`worker-interactive` and `worker-scheduled` read PDFs from the web with the base set alone,
-    and the reader imports its libraries inside its functions, so a missing one raises only when
-    a page needs it: `pypdf`, on the first Arabic page."""
+@pytest.mark.parametrize(
+    ("module", "needed"),
+    [
+        ("knowledge/external/pdf.py", {"pypdf", "pypdfium2"}),
+        ("chat/attachment_context.py", {"pillow"}),
+        ("knowledge/ingestion/render.py", {"pillow", "pi-heif"}),
+    ],
+)
+def test_the_base_set_carries_what_a_service_without_the_group_reads_with(
+    module: str, needed: set[str]
+) -> None:
+    """`worker-interactive` and `worker-scheduled` read PDFs from the web, and `worker-interactive`
+    shows the model an attached picture (`vision_image`, through `render.single_image`), with the
+    base set alone. The libraries are imported inside functions, so a missing one is met only by
+    the file that needs it: `pypdf` by an Arabic page, `pi-heif` by an iPhone's photograph."""
     imported = {
         name.split(".")[0]
-        for node in ast.walk(ast.parse(PDF_READER.read_text(encoding="utf-8")))
+        for node in ast.walk(ast.parse((PACKAGE / module).read_text(encoding="utf-8")))
         if isinstance(node, ast.Import | ast.ImportFrom)
         for name in (
             [node.module or ""]
@@ -212,8 +225,11 @@ def test_the_base_set_carries_what_reads_a_fetched_pdf() -> None:
             else [alias.name for alias in node.names]
         )
     }
-    libraries = imported - sys.stdlib_module_names - {"eulen"}
+    libraries = {
+        DISTRIBUTIONS.get(name, name)
+        for name in imported - sys.stdlib_module_names - {"eulen", "config"}
+    }
     base = _names(tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))["project"]["dependencies"])
 
-    assert {"pypdf", "pypdfium2"} <= libraries
+    assert needed <= libraries
     assert libraries <= base

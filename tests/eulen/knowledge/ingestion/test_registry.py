@@ -31,7 +31,6 @@ from eulen.knowledge.ingestion.registry import (
     routes,
     signature_matches,
 )
-from tests.eulen.knowledge.ingestion.conftest import require_module
 
 MEGABYTE = 1024 * 1024
 
@@ -291,8 +290,6 @@ def test_a_row_naming_a_missing_canary_cannot_be_built() -> None:
 def test_heic_is_offered_where_the_decoder_decodes(fresh_canaries: None) -> None:
     """The positive half, against the real decoder: not a patched lookup but a HEIC file that
     this process just decoded."""
-    require_module("pi_heif")
-
     assert "image/heic" in _offered()
 
 

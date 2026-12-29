@@ -364,8 +364,9 @@ ACCEPTED: Final[tuple[Accepted, ...]] = (
         package="pi-heif",
         licence="LGPL-3.0-only",
         decision=(
-            "§28 pi-heif row, founders 2026-10-12: decode-only, dynamically linked, replaceable "
-            "by the user; reopened by any shipment outside Eulen's own infrastructure"
+            "§28 pi-heif row, founders 2026-10-12, extended 2026-12-29 from the `ingest` group to "
+            "every backend service: decode-only, dynamically linked, replaceable by the user; "
+            "reopened by any shipment outside Eulen's own infrastructure"
         ),
     ),
     Accepted(

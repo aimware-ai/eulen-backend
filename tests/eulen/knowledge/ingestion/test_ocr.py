@@ -38,7 +38,6 @@ from tests.eulen.knowledge.ingestion.conftest import (
     declared_png,
     imageless_pdf,
     png,
-    require_module,
     without_packages,
 )
 
@@ -114,11 +113,8 @@ PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
 def test_a_heic_photograph_is_decoded_to_the_same_png_every_other_image_becomes() -> None:
-    """§7.6 accepts phone captures, and the iPhone's default is HEIC. The `ingest` group
-    carries the decoder (`pi-heif`, decode-only), and the registry offers the type only where
-    it is installed, so this is the proof that offering it is honest."""
-    require_module("pi_heif")
-
+    """§7.6 accepts phone captures, and the iPhone's default is HEIC. Every image
+    carries the decoder (`pi-heif`, decode-only), and this is the proof that it decodes."""
     image = single_image(HEIC_CANARY)
 
     assert image.content[:8] == PNG_SIGNATURE

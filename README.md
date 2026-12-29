@@ -671,9 +671,12 @@ OCR is an extension it cannot honestly run without (`Unavailable.REFUSES`); a
 test in `tests/eulen/test_extensions.py` holds that refusal. The other
 four never parse an upload: a turn reads what ingestion already extracted.
 `worker-interactive` and `worker-scheduled` do read the text layer of a PDF fetched
-from the web, with `pypdfium2` and `pypdf` from the base set (§32.82). `tests/eulen/test_nixpacks.py` holds the install phase, the
+from the web, with `pypdfium2` and `pypdf` from the base set (§32.82), and
+`worker-interactive` shows the model an attached picture, with `pillow` and `pi-heif`
+from the same set. `tests/eulen/test_nixpacks.py` holds the install phase, the
 opt-in guard, that the group contains the OCR SDK and the document parsers while the
-base set does not, and that the base set contains what reads a fetched PDF.
+base set does not, and that the base set contains what reads a fetched PDF and an
+attached picture.
 
 Migrations run as a **release step, never at boot** (§30.4): `api`'s
 pre-deploy command is `alembic upgrade head`, followed by

@@ -227,6 +227,17 @@ dependencies = [
     # retrieval** there (§27's own emphasis). Pure Python. Licence: BSD-3-Clause (§28's standing
     # check).
     "pypdf>=6.0",
+    # HEIC is what an iPhone writes by default and §7.6 accepts it by name; Pillow decodes none
+    # of the HEIF family itself. Here and not in the `ingest` group because `worker-interactive`
+    # shows the model an attached picture (`eulen/chat/attachment_context.py`), and without the
+    # decoder an iPhone's reached it as its text alone. `pi-heif` is the decode-only build of
+    # `pillow-heif`: the same bindings to libheif, without the HEVC *encoder* the latter's wheels
+    # bundle under the GPL (x265). Eulen decodes and never encodes, so the encoder was a licence to
+    # carry for no capability. Wheels bundle libheif and libde265 (both LGPL-3.0, dynamically linked
+    # shared objects); the bindings are BSD-3-Clause (§28's standing check; read from the 1.4.0
+    # wheel's `LICENSES_bundled.txt`, 2026-10-11). Accepted for every image by the founder on
+    # 2026-12-29 (§28).
+    "pi-heif>=1.4",
     # Reading a model-written report back into structure for export (§16.4): a Deep
     # Research report, an agent task's result and a Council synthesis are stored as the
     # Markdown the model wrote, and `eulen/workspace/export/message_content.py` turns them
@@ -417,15 +428,6 @@ ingest = [
     # accepted hosted-only by the founders on 2026-10-18 and reopened by any shipment of an image
     # outside Eulen's own infrastructure (§28, §32.95).
     "mutagen>=1.47",
-    # HEIC is what an iPhone writes by default and §7.6 accepts it by name; Pillow decodes none
-    # of the HEIF family itself. `pi-heif` is the decode-only build of `pillow-heif`: the
-    # same bindings to libheif, without the HEVC *encoder* the latter's wheels bundle under
-    # the GPL (x265). Eulen decodes and never encodes, so the encoder was a licence to carry
-    # for no capability. Wheels bundle libheif and libde265 (both LGPL-3.0, dynamically linked
-    # shared objects); the bindings are BSD-3-Clause (§28's standing check; read from the
-    # 1.4.0 wheel's `LICENSES_bundled.txt`, 2026-10-11). The registry withdraws the HEIC row
-    # where the module is absent, so the image without it offers no type it cannot read.
-    "pi-heif>=1.4",
     # `openpyxl` reads XLSX's XML parts through `defusedxml` when it is installed, which is
     # what refuses an entity-expansion ("billion laughs") bomb inside a workbook. It is
     # optional to openpyxl, so it is declared here, where the reader runs.
@@ -873,7 +875,8 @@ ignore_missing_imports = true
 module = ["pypdfium2.*"]
 ignore_missing_imports = true
 
-# `pi-heif` is the HEIC decode plugin (`eulen/knowledge/ingestion/ocr.py`'s `_register_heif`).
+# `pi-heif` is the HEIC decode plugin (`eulen/knowledge/ingestion/render.py`'s
+# `register_heif`).
 # It ships no stubs and is imported lazily in one function whose only use is registering Pillow's
 # opener, so nothing untyped travels past it.
 [[tool.mypy.overrides]]
