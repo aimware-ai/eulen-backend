@@ -576,9 +576,10 @@ async def test_only_a_charge_on_purchased_credits_for_an_action_records_what_was
             reservation_id=action,
         )
 
-    assert await _overage(metering, database, student) == Decimal(-40)
+    # Read at the instant of the charge: a later one has refilled part of what it took.
     async with database.session() as session:
         usage = await metering.usage(session, plan(student, Tier.IDLE), now)
+    assert usage.overage_credits == Decimal(-40)
     assert usage.general.remaining_5h == Decimal(-7)
     assert (await _entry(database, action)).uncovered_credits is None
     for op_id in ("refund:pi_clawback:cs_spent", f"settle:{action}"):

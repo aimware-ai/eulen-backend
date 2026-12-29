@@ -1571,7 +1571,12 @@ async def test_an_action_admitted_before_the_change_gets_its_hold_back_as_it_clo
     assert await _remaining_5h(metering, database, subscription, now) == window - charged
     assert swept == 0
     assert (await _entry(database, action)).held_credits == Decimal(0)
-    returned = (await movements_of(database, student))[f"legacy:hold:{action}"]
+    # A returned hold is named for its action and for the one time it was returned.
+    [returned] = [
+        moved
+        for name, moved in (await movements_of(database, student)).items()
+        if name.startswith(f"legacy:hold:{action}:")
+    ]
     assert (returned.amount, returned.pool, returned.from_overage, returned.state) == (
         Decimal(20),
         Pool.GENERAL,
@@ -1618,7 +1623,11 @@ async def test_the_sweep_returns_an_older_hold_and_an_older_retention_once_each(
     assert await _purchased(metering, database, subscription, now) == Decimal(100)
     movements = await movements_of(database, student)
     assert {
-        name: (moved.amount, moved.from_overage)
+        # A hold's return carries a name of its own after its action's; a retention's does not.
+        name.rpartition(":")[0] if name.startswith("legacy:hold:") else name: (
+            moved.amount,
+            moved.from_overage,
+        )
         for name, moved in movements.items()
         if name.startswith("legacy:")
     } == {
