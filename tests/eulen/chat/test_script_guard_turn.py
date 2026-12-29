@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
 import httpx2
@@ -22,6 +22,7 @@ from sqlalchemy import select
 
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import Attribution, LedgerLine
+from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.chat import script_guard
 from eulen.chat.models import Message, MessageRole
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
@@ -208,10 +209,14 @@ async def test_chinese_the_person_wrote_is_theirs_and_no_call_is_made(
 
 
 async def test_a_follow_up_in_a_conversation_written_in_chinese_is_not_screened(
-    api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    student: uuid.UUID,
+    subscribe: Callable[..., Awaitable[Subscription]],
 ) -> None:
     """The person writes the script, whichever of their messages shows it: "continue" after a
     question in Chinese is answered as that conversation is, and no call is made."""
+    await subscribe(student, Tier.PLUS)  # the free session is one message
     asked: list[dict[str, Any]] = []
     chinese = ("熵是系统无序程度的量度。", "它在孤立系统中不会减少。")
     install(api_app, slipping([], asked, thinking=(), answer=chinese))
