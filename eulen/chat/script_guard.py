@@ -555,15 +555,15 @@ def _after_particle(again: str, particle: str, heads: Sequence[str]) -> str | No
     the text before the passage ends in. `heads` are the ends of that text before the
     particle, longest first.
 
-    A reply that says one of them again says the particle again with it, and both are taken
-    off. Any other reply that begins with the particle's letters or with their end (`ال` or
-    `بال` after `وبال`) may be saying them again or be a word that begins so (`ب` then
-    `بحوالي`, `ب` then `بناء`): that cannot be told, and taking one for the other doubles a
-    particle or loses it, so it is `None`. One that begins with their start and not their end
-    (`و` after `وال`) is a word. Two cases follow from how the article is written: after it,
-    a reply that begins with `ل` alone is a word (`اللغة`) and is kept; and after a particle
-    that ends in `ل` and is not the article, a reply that begins with the article is `None`,
-    since the two together are written `لل`.
+    A reply that says one of them again has it taken off, and the particle with it where the
+    whole particle follows. What is then left, where it begins with the particle's letters or
+    with their end (`ال` or `بال` after `وبال`), may be saying them again or be a word that
+    begins so (`ب` then `بحوالي`, `ب` then `بناء`): that cannot be told, and taking one for
+    the other doubles a particle or loses it, so it is `None`. What begins with their start
+    and not their end (`و` after `وال`) is a word. Two cases follow from how the article is
+    written: after it, what begins with `ل` alone is a word (`اللغة`) and is kept; and after
+    a particle that ends in `ل` and not in the article, what begins with the article is
+    `None`, since the two together are written `لل`.
     """
     letters = re.sub("[ـ\u064b-\u0652]", "", particle)
     said = next((head for head in heads if again.startswith(head)), None)

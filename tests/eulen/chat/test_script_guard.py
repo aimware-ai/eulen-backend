@@ -490,6 +490,11 @@ async def test_a_word_written_against_an_opening_mark_or_a_particle_stays_agains
         ("The value約, as shown.", ", roughly, as shown.", "The value, roughly, as shown."),
         ("the student的 book is here.", "'s book is here.", "the student's book is here."),
         ("the student的 book.", "\u2019s book.", "the student\u2019s book."),
+        (
+            "He said \u2018*重要* things\u2019.",
+            "important* things\u2019.",
+            "He said \u2018*important* things\u2019.",
+        ),
         ("| الكتلة |**約** 5 |", "حوالي** 5 |", "| الكتلة |**حوالي** 5 |"),
         ("تعلم ال語言 الجديدة.", "لغة الجديدة.", "تعلم اللغة الجديدة."),
         ("It is (**約** 5 kg).", "about** 5 kg).", "It is (**about** 5 kg)."),
@@ -518,6 +523,8 @@ async def test_a_reply_that_may_or_may_not_say_a_particle_again_is_not_a_repair(
         ("مررت بال研究者 أمس.", "الباحثين أمس."),
         ("قدمت الشكر لل研究者 أمس.", "الباحثين أمس."),
         ("قدمت الشكر ل研究者 أمس.", "الباحثين أمس."),
+        # The text before said again, and then only the particle's end.
+        ("حضر الطلاب وال研究者 اليوم.", "حضر الطلاب الباحثون اليوم."),
         ("تقدر الكتلة بِ約 5 كجم.", "بِحوالي 5 كجم."),
     ):
         assert await repaired(reply, text=text) == text, text
