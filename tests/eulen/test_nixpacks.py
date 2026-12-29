@@ -4,8 +4,8 @@
 `nixpacks.toml` is shared by every Railway service, so both additions are **opt-in** and cannot
 touch a service that did not ask: a build command that ran `python` unconditionally would fail
 every service whose image lacks the ingestion group, and an install command that always named
-`--group ingest` would put Docling, torch and the OCR SDK into six images that never parse a
-document. What `api` cannot do without the group is start at all in production: its OCR
+`--group ingest` would put Docling, torch and the OCR SDK into four images that never parse an
+upload. What `api` cannot do without the group is start at all in production: its OCR
 extension is `REFUSES`, so an image with no Azure SDK exits in the lifespan rather than serving
 a product with no attachments.
 
@@ -15,9 +15,11 @@ actual build in CI's `Image install and startup` job; `OPERATIONS.md` records it
 
 from __future__ import annotations
 
+import ast
 import importlib
 import shutil
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 from typing import cast
@@ -26,6 +28,7 @@ import pytest
 
 NIXPACKS = Path(__file__).resolve().parents[2] / "nixpacks.toml"
 PYPROJECT = Path(__file__).resolve().parents[2] / "pyproject.toml"
+PDF_READER = Path(__file__).resolve().parents[2] / "eulen/knowledge/external/pdf.py"
 MODULE = "eulen.knowledge.ingestion.structural"
 INGEST_GROUP = "ingest"
 
@@ -182,7 +185,6 @@ def test_the_ingest_group_carries_the_ocr_sdk_and_the_document_parsers() -> None
         "docling",
         "docling-parse",
         "pdfplumber",
-        "pypdf",
     } <= names
 
 
@@ -192,5 +194,26 @@ def test_the_base_set_does_not_carry_the_ingestion_group() -> None:
     base = _names(tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))["project"]["dependencies"])
 
     assert base.isdisjoint(
-        {"azure-ai-documentintelligence", "docling", "docling-parse", "pdfplumber", "pypdf"}
+        {"azure-ai-documentintelligence", "docling", "docling-parse", "pdfplumber"}
     )
+
+
+def test_the_base_set_carries_what_reads_a_fetched_pdf() -> None:
+    """`worker-interactive` and `worker-scheduled` read PDFs from the web with the base set alone,
+    and the reader imports its libraries inside its functions, so a missing one raises only when
+    a page needs it: `pypdf`, on the first Arabic page."""
+    imported = {
+        name.split(".")[0]
+        for node in ast.walk(ast.parse(PDF_READER.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Import | ast.ImportFrom)
+        for name in (
+            [node.module or ""]
+            if isinstance(node, ast.ImportFrom)
+            else [alias.name for alias in node.names]
+        )
+    }
+    libraries = imported - sys.stdlib_module_names - {"eulen"}
+    base = _names(tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))["project"]["dependencies"])
+
+    assert {"pypdf", "pypdfium2"} <= libraries
+    assert libraries <= base

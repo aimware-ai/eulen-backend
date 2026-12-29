@@ -22,18 +22,11 @@ import unicodedata
 import uuid
 from collections.abc import Sequence
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 
 import pytest
 from PIL import Image
-
-if TYPE_CHECKING:
-    # `pypdf` is in the `ingest` group, and this import used to be at module level, which made
-    # the file uncollatable without that group — taking the HTML half down with it, though that
-    # half is plain Python and this module promises it runs on every machine. The rendering
-    # tests read what they rendered through pypdf and ask for it by name (`require_module`),
-    # which is the difference between a skip a developer can act on and a collection error.
-    from pypdf import PdfReader
+from pypdf import PdfReader
 
 from eulen.accounts.models import Language
 from eulen.services import diagrams
@@ -52,7 +45,6 @@ from eulen.workspace.writer_content import (
     Slide,
     SlidesContent,
 )
-from tests.eulen.knowledge.ingestion.conftest import require_module
 from tests.eulen.workspace.conftest import require_arabic_font
 
 ARABIC_HEADING = "مقدمة"
@@ -342,10 +334,7 @@ def _fonts(reader: PdfReader) -> set[str]:
 def test_an_arabic_document_renders_its_letters_through_an_arabic_font() -> None:
     """§29.2's PDF acceptance test: the Arabic reached the file as Arabic letters, set in a
     font that carries them — not as missing-glyph boxes from a font that does not."""
-    require_module("pypdf")
     require_arabic_font()
-
-    from pypdf import PdfReader
 
     from eulen.workspace.export.pdf_export import render_doc_pdf
 
@@ -399,9 +388,6 @@ def test_a_mixed_block_is_marked_right_to_left_with_its_latin_left_alone() -> No
 def test_a_mixed_arabic_and_latin_line_keeps_its_order_and_its_latin_text() -> None:
     """§22.1's PDF half, on the case naive shaping gets wrong: an English term inside an Arabic
     sentence. The Arabic letters reach the file in logical order, and the Latin survives."""
-    require_module("pypdf")
-
-    from pypdf import PdfReader
 
     from eulen.workspace.export.pdf_export import render_doc_pdf
 
@@ -419,10 +405,6 @@ def test_a_mixed_arabic_and_latin_line_keeps_its_order_and_its_latin_text() -> N
 
 @renders
 def test_a_line_break_inside_a_text_is_printed() -> None:
-    require_module("pypdf")
-
-    from pypdf import PdfReader
-
     from eulen.workspace.export.pdf_export import render_doc_pdf
 
     content = DocContent(blocks=(ParagraphBlock(runs=(Run(text="\n".join(LINES)),)),))
@@ -437,10 +419,6 @@ def test_a_line_break_inside_a_text_is_printed() -> None:
 
 @renders
 def test_a_slide_deck_renders_one_page_per_slide() -> None:
-    require_module("pypdf")
-
-    from pypdf import PdfReader
-
     from eulen.workspace.export.pdf_export import render_slides_pdf
 
     data = render_slides_pdf(
@@ -468,9 +446,6 @@ def test_a_slide_deck_renders_one_page_per_slide() -> None:
 def test_a_rendered_deck_carries_a_slides_speaker_notes_on_its_page() -> None:
     """The notes reached the file, on the slide's own page — not dropped as they were, and
     not spilled onto a page of their own."""
-    require_module("pypdf")
-
-    from pypdf import PdfReader
 
     from eulen.workspace.export.pdf_export import render_slides_pdf
 
@@ -666,10 +641,6 @@ def test_the_pdf_head_names_eulen_and_the_documents_title() -> None:
 
 @renders
 def test_a_rendered_pdf_carries_eulen_and_the_documents_title() -> None:
-    require_module("pypdf")
-
-    from pypdf import PdfReader
-
     from eulen.workspace.export.pdf_export import render_doc_pdf
 
     data = render_doc_pdf(

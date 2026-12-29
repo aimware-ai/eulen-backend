@@ -21,9 +21,9 @@
 # records for its role: it is a fact about which command ran.
 #
 # **Dependency groups per image.** Nixpacks installs the runtime dependencies alone; the
-# `ingest` group (§27's "Document processing" list -- `docling`, `pdfplumber`, `pypdf` and
-# the adopted OCR engine's SDK) is what `scheduler`, `worker-interactive` and
-# `worker-post-turn` never import, and §32.1 puts ingestion in its own image for exactly
+# `ingest` group (§27's "Document processing" list -- `docling`, `pdfplumber` and
+# the adopted OCR engine's SDK) is what `scheduler`, `worker-interactive`, `worker-post-turn`
+# and `worker-scheduled` never import, and §32.1 puts ingestion in its own image for exactly
 # that reason. What remains heavy in it is `torch`, behind Docling's layout models; the OCR
 # half is now an endpoint and a key, because §10.3.4's gate selected a hosted service and
 # the four local engines it beat moved to `bakeoff`. A service asks for the group with
@@ -31,7 +31,7 @@
 # `uv sync --frozen --no-dev --group ingest`:
 #
 #     EULEN_INGEST_GROUP=1   # api, worker-long-running, ingest
-#     (unset)                # scheduler, worker-interactive, worker-post-turn
+#     (unset)                # scheduler, worker-interactive, worker-post-turn, worker-scheduled
 #
 # **`api` asks, and that is a correction rather than a preference.** §32.44 makes
 # availability an *import probe* in the process that answers it, and the process that
@@ -43,9 +43,10 @@
 #
 # The alternative -- publishing from configuration and a declared role rather than from a
 # probe -- is exactly the claim §32.44 refuses, so the group follows the endpoint. One
-# lockfile still governs all of it (§32.2), and `scheduler`, `worker-interactive` and
-# `worker-post-turn` genuinely never parse anything: a turn reads what ingestion already
-# extracted.
+# lockfile still governs all of it (§32.2), and the other four never parse an upload: a
+# turn reads what ingestion already extracted. `worker-interactive` and
+# `worker-scheduled` do read the text layer of a PDF fetched from the web, with `pypdfium2` and
+# `pypdf` from the runtime dependencies (§32.82).
 #
 # `--factory` is deliberate: `eulen.main` exposes `create_app` and no module-level `app`,
 # so importing the module configures nothing (see `eulen/main.py`).

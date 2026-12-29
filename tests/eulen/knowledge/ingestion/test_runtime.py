@@ -366,7 +366,14 @@ def test_the_api_image_must_install_the_group_it_publishes_from(
     without_packages(
         monkeypatch,
         frozenset(
-            {"docling", "docling_core", "docling_ibm_models", "pdfplumber", "pypdf", "azure"}
+            {
+                "docling",
+                "docling_core",
+                "docling_ibm_models",
+                "docling_parse",
+                "pdfplumber",
+                "azure",
+            }
         ),
     )
     configured = settings.model_copy(

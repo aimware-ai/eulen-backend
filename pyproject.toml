@@ -220,6 +220,13 @@ dependencies = [
     # included. Licence: Apache-2.0 or BSD-3-Clause; PDFium itself BSD-3 (§28's standing
     # check).
     "pypdfium2>=5.13",
+    # The line order of a fetched PDF's Arabic pages (§10.9, §32.82), which PDFium returns
+    # backwards (`eulen/knowledge/external/pdf.py`). Here and not in the `ingest` group because
+    # `worker-interactive` and `worker-scheduled` read such PDFs. It is also §7.6's structural
+    # sanitiser and object-level manipulation of an upload, and **never its text extraction for
+    # retrieval** there (§27's own emphasis). Pure Python. Licence: BSD-3-Clause (§28's standing
+    # check).
+    "pypdf>=6.0",
     # Reading a model-written report back into structure for export (§16.4): a Deep
     # Research report, an agent task's result and a Council synthesis are stored as the
     # Markdown the model wrote, and `eulen/workspace/export/message_content.py` turns them
@@ -384,9 +391,6 @@ dependencies = [
 # char-level output as the harness" — and is used for nothing else: §27 marks it
 # diagnostic/ground-truth, and no retrieval path reads it. Licence: MIT.
 #
-# `pypdf` is §7.6's structural sanitiser and object-level manipulation, and **never its
-# text extraction for retrieval** (§27's own emphasis). Licence: BSD-3.
-#
 # `azure-ai-documentintelligence` is §10.3.4's adopted OCR engine, and it is the whole of
 # what OCR now costs this image. The acceptance gate selected a **hosted service** over four
 # local engines on measured Arabic accuracy, and the second-order effect is this list: an
@@ -406,7 +410,6 @@ ingest = [
     "docling>=2.123",
     "docling-parse>=7.29",
     "pdfplumber>=0.11",
-    "pypdf>=6.0",
     "azure-ai-documentintelligence>=1.0.2",
     # Reads an uploaded recording's duration before it is transcribed, so the transcription
     # — billed per second of audio — can be held at its exact bound first (§18.5). Pure
@@ -431,8 +434,8 @@ ingest = [
     # (the OCR bake-off's engine adapters) and `ingestion/ocr.py` (the page-image
     # path) — and it belongs here rather than at top level for the same reason
     # `torch` is pinned to a CPU index and `docling` is a group at all: it arrives
-    # with the ingestion stack, and the `scheduler`, `worker-interactive` and
-    # `worker-post-turn` processes never import it (`Procfile`). Declaring it at
+    # with the ingestion stack, and the `scheduler`, `worker-interactive`, `worker-post-turn`
+    # and `worker-scheduled` processes never import it (`Procfile`). Declaring it at
     # top level would put a scientific stack into every always-on image to serve a
     # workload that does not run there. Already present through `docling`.
     # Licence: BSD-3-Clause (§28's standing check).
