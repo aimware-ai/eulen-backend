@@ -6,7 +6,7 @@ named measurements rather than a dashboard of everything:
 | Metric | What it detects |
 |---|---|
 | Citation verification failure rate (§10.12) | Retrieval or prompt regression |
-| Hold overruns and absorbed share (§18.6, §18.9) | Holds too tight; failures Eulen pays for |
+| Absorbed share (§18.9) | Failures Eulen pays for |
 | Cached-vs-uncached token ratio (§9.4) | A prefix-cache regression — a silent cost increase |
 | Capability-state distribution (§10.11) | A silo or a provider quietly failing |
 | Queue depth by priority class (§20) | Capacity pressure, and Standard-class starvation |
@@ -81,16 +81,6 @@ twenty is where that stops looking like the ordinary cost of grounding and start
 like a prompt or retrieval regression.
 """
 
-OVERRUN_CEILING: Final = 0.10
-"""The share of settled actions charged beyond their hold above which it alerts (§18.5).
-
-Holds are drawn at the 97th percentile of measured cost (`eulen.accounts.pricing.holds`), sized so
-that no more than one action in twenty overruns (§32.109): that is the design, not a fault. Twice
-that means the measured distribution
-no longer describes the traffic — a model whose answers grew, a calibration gone stale — and
-holds should be re-derived (`tools.economics_calibration derive`).
-"""
-
 ABSORBED_CEILING: Final = Decimal("0.02")
 """The share of the product's model and vendor cost Eulen absorbed above which it alerts
 (§18.9).
@@ -133,10 +123,9 @@ class ComponentHealth:
 
 
 CITATION_COMPONENT: Final = "citation_verification"
-OVERRUN_COMPONENT: Final = "hold_overruns"
 ABSORBED_COMPONENT: Final = "absorbed_cost"
 RETRIEVAL_COMPONENT: Final = "retrieval"
-"""The names the four thresholded signals are reported to Track A under (`Snapshot.components`)."""
+"""The names the three thresholded signals are reported to Track A under (`Snapshot.components`)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,9 +162,6 @@ class Snapshot:
     window_seconds: int
     citation_failures: Rate
     citation_failures_by_language: dict[str, Rate]
-    hold_overruns: Rate
-    """Settled actions whose charge exceeded their hold, over all settled actions."""
-
     absorbed_share: Decimal | None
     """Absorbed dollars over all dollars the window's actions cost, or `None` with none."""
 
@@ -202,9 +188,6 @@ class Snapshot:
             value = rate.value
             if value is not None and value > CITATION_FAILURE_CEILING:
                 found.append(f"citation_verification_failure_rate[{language}] {value:.4f}")
-        overruns = self.hold_overruns.value
-        if overruns is not None and overruns > OVERRUN_CEILING:
-            found.append(f"hold_overrun_rate {overruns:.4f}")
         if self.absorbed_share is not None and self.absorbed_share > ABSORBED_CEILING:
             found.append(f"absorbed_cost_share {self.absorbed_share}")
         errors = self.capability_states.get("error", 0)
@@ -214,14 +197,14 @@ class Snapshot:
         return tuple(found)
 
     def components(self) -> tuple[ComponentHealth, ...]:
-        """The four thresholded signals as §23.2's components: `degraded` where `breaches`
+        """The three thresholded signals as §23.2's components: `degraded` where `breaches`
         alerts on one, `ok` where it does not.
 
         The same comparisons, on the same numbers, so Aimware's own alerting and Track A's
         report cannot disagree about one window. **A signal measured over nothing is left out**
         rather than reported `ok`: a window with no citations has no failure rate, and "ok"
         would be a claim about something that did not happen — the rule this module holds for
-        every metric. The three signals without a threshold are not components, for the same
+        every metric. The signals without a threshold are not components, for the same
         reason: nothing decides when they are degraded.
         """
         found: list[ComponentHealth] = []
@@ -243,16 +226,6 @@ class Snapshot:
                     f"{citation:.4f} of {self.citation_failures.denominator} citations failed "
                     f"verification{f' ({split})' if split else ''}; "
                     f"alerts above {CITATION_FAILURE_CEILING}",
-                )
-            )
-        overruns = self.hold_overruns.value
-        if overruns is not None:
-            found.append(
-                ComponentHealth(
-                    OVERRUN_COMPONENT,
-                    HealthStatus.DEGRADED if overruns > OVERRUN_CEILING else HealthStatus.OK,
-                    f"{overruns:.4f} of {self.hold_overruns.denominator} settled actions "
-                    f"overran their hold; alerts above {OVERRUN_CEILING}",
                 )
             )
         if self.absorbed_share is not None:
@@ -292,7 +265,6 @@ class Snapshot:
                 language: rate.as_json()
                 for language, rate in sorted(self.citation_failures_by_language.items())
             },
-            "hold_overrun_rate": self.hold_overruns.as_json(),
             "absorbed_cost_share": (
                 None if self.absorbed_share is None else str(self.absorbed_share)
             ),
@@ -329,7 +301,6 @@ async def collect(
         window_seconds=int(window.total_seconds()),
         citation_failures=citations[0],
         citation_failures_by_language=citations[1],
-        hold_overruns=await _hold_overruns(session, since=since, until=now),
         absorbed_share=await _absorbed_share(session, since=since, until=now),
         settlements=await _settlements(session, since=since, until=now),
         cached_input_ratio=await _cached_ratio(session, since=since, until=now),
@@ -385,34 +356,6 @@ async def _citation_failures(
                 numerator=int(failures or 0), denominator=int(count or 0)
             )
     return Rate(numerator=failed, denominator=total), per_language
-
-
-async def _hold_overruns(session: AsyncSession, *, since: datetime, until: datetime) -> Rate:
-    """§18.5's hold sizing, observed: how many settled actions cost more than they held.
-
-    **The charge is compared against the hold, not `overrun_credits` against zero.** At
-    settle the two agree by construction — `ledger.settle` writes
-    `overrun_credits = max(0, charged - held)` — but a turn keeps a retention back for its
-    post-turn work (§11.3), and `ledger.charge_retention` adds that work's cost to
-    `charged_credits` as it lands and never touches `overrun_credits`. Reading the stored
-    column therefore missed every action whose post-turn work was what pushed it past its
-    hold: the hold was too tight, the student was charged the difference, and the metric
-    that exists to notice holds sized too tight reported nothing.
-    """
-    row = await session.execute(
-        select(
-            func.count(
-                case((CreditLedgerEntry.charged_credits > CreditLedgerEntry.held_credits, 1))
-            ),
-            func.count(),
-        )
-        .select_from(CreditLedgerEntry)
-        .where(CreditLedgerEntry.status == LedgerStatus.SETTLED)
-        .where(CreditLedgerEntry.settled_at >= since)
-        .where(CreditLedgerEntry.settled_at < until)
-    )
-    overran, total = row.one()
-    return Rate(numerator=int(overran or 0), denominator=int(total or 0))
 
 
 async def _absorbed_share(
@@ -555,8 +498,6 @@ __all__ = [
     "CITATION_FAILURE_CEILING",
     "DEFAULT_WINDOW",
     "ERROR_STATE_CEILING",
-    "OVERRUN_CEILING",
-    "OVERRUN_COMPONENT",
     "RETRIEVAL_COMPONENT",
     "ComponentHealth",
     "HealthStatus",

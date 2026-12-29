@@ -78,10 +78,10 @@ KERNEL: Final = BlockManifest(
         # §5.1's disposable-domain refresh, due immediately, so a fresh deployment's first signup
         # already meets a blocklist.
         ensure_system_schedules,
-        # §18.5's hold sweep, due immediately: it returns expired turn retentions and releases the
-        # holds a dead process stranded, so a restart after an incident gives students back the
-        # credits the incident locked. The identity-provider watch is seeded beside it, due
-        # immediately too, so a deploy that broke the provider's keys is seen on the first poll,
+        # §18.5's metering sweep, due immediately: it releases the actions a dead process
+        # stranded and lands the movements still owed, so a restart after an incident leaves
+        # nothing counted as running that is not. The identity-provider watch is seeded beside it,
+        # due immediately too, so a deploy that broke the provider's keys is seen on the first poll,
         # and so is §19.7's sweep of the granted plans whose date has passed.
         ensure_accounts_schedules,
     ),

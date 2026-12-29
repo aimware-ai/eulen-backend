@@ -2,9 +2,10 @@
 (§16.1, §18.9, `eulen.workspace.indexing`).
 
 A pinned passage and a reference import are the student's material, so their vectors are the
-student's cost: held at the chunks' own token bound before they are made, charged exactly once
-they are stored, and released — Eulen's — when the provider failed or nothing was left to store
-them on. A window that cannot hold them leaves the chunks lexically rankable.
+student's cost: admitted before they are made, charged exactly once they are stored, and
+released — Eulen's — when the provider failed or nothing was left to store them on. A spent
+window, or a cost ceiling with no room for the chunks' own token bound, leaves the chunks
+lexically rankable.
 """
 
 from __future__ import annotations
@@ -12,7 +13,6 @@ from __future__ import annotations
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from decimal import Decimal
 
 import pytest
 from sqlalchemy import delete, select
@@ -35,6 +35,7 @@ from eulen.knowledge.corpus import Embedded, EmbedManyFn
 from eulen.knowledge.models import CorpusChunk, CorpusChunkEmbedding, DocumentKind
 from eulen.workspace.indexing import LibraryIndexer
 from tests.eulen.accounts.test_credits import metering, metering_settings, plan, student
+from tests.eulen.chat import windows
 
 __all__ = ["metering", "metering_settings", "student"]  # fixtures this module requests
 
@@ -103,7 +104,7 @@ async def _embedded(database: Database) -> set[uuid.UUID]:
         return set(await session.scalars(select(CorpusChunkEmbedding.chunk_id)))
 
 
-async def test_an_indexing_is_held_then_charged_exactly_what_it_embedded(
+async def test_an_indexing_is_admitted_then_charged_exactly_what_it_embedded(
     metering: CreditService, database: Database, student: uuid.UUID
 ) -> None:
     calls, embed = _embedder()
@@ -122,7 +123,6 @@ async def test_an_indexing_is_held_then_charged_exactly_what_it_embedded(
     assert entry.action is Action.LIBRARY_INDEXING
     assert entry.status is LedgerStatus.SETTLED
     assert entry.charged_credits == charge_credits(price.cost_usd(input_tokens=36))
-    assert entry.held_credits >= entry.charged_credits
     assert calls == [tuple(chunk.text for chunk in chunks)]
     assert await _embedded(database) == {chunk.id for chunk in chunks}
 
@@ -184,7 +184,7 @@ async def test_a_provider_that_answered_no_vectors_releases_the_action(
     assert entry.status is LedgerStatus.RELEASED
 
 
-async def test_a_window_that_cannot_hold_it_leaves_the_chunks_lexical(
+async def test_a_spent_window_leaves_the_chunks_lexical(
     metering: CreditService, database: Database, student: uuid.UUID
 ) -> None:
     calls, embed = _embedder()
@@ -192,26 +192,16 @@ async def test_a_window_that_cannot_hold_it_leaves_the_chunks_lexical(
         credits=metering, database=database, embedding_model=EMBEDDING_MODEL, embed=embed
     )
     subscription = plan(student, Tier.PLUS)
-    await metering.reserve(
-        subscription,
-        action=Action.ATTACHMENT_PROCESSING,
-        now=datetime.now(UTC),
-        hold=Decimal(str(metering.settings.credits_plus_5h)),  # the whole five-hour window
-    )
+    await windows.overdraw(database, metering, student, plan=subscription)
 
     await indexer.index(subscription, await _passage(database, student))
 
     assert calls == []
-    # The refusal keeps its row: an admission asked for and refused is a fact about the
-    # action, recorded before the answer was known, and it holds nothing. What it must not
-    # do is look like the action that funded nothing — the attachment's hold is intact.
-    entries = {entry.action: entry for entry in await _entries(database)}
-    assert set(entries) == {Action.ATTACHMENT_PROCESSING, Action.LIBRARY_INDEXING}
-    assert entries[Action.LIBRARY_INDEXING].status is LedgerStatus.RELEASED
-    assert entries[Action.LIBRARY_INDEXING].held_credits == Decimal(0)
+    # An action that was refused never began, so there is no row for one.
+    assert await _entries(database) == []
 
 
-async def test_a_hold_that_cannot_be_asked_for_leaves_the_chunks_lexical(
+async def test_an_admission_that_cannot_be_asked_for_leaves_the_chunks_lexical(
     metering: CreditService,
     database: Database,
     student: uuid.UUID,

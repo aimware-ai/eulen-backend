@@ -140,7 +140,6 @@ from eulen.accounts.credits import CreditService, VendorUse
 from eulen.accounts.ledger import Purpose, Reservation
 from eulen.accounts.metering import Action
 from eulen.accounts.models import User
-from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.pricing.vendors import Vendor, billed_as
 from eulen.data.engine import Database
 from eulen.knowledge.charging import charger
@@ -681,10 +680,10 @@ class WebSearchSource:
 
     **One search, however many providers it asks** (§32.11). Discovery asks each provider in
     order and stops at the first that returns results; one that is paced out, failing or empty
-    hands the search to the next. The search's hold is the first asked provider's price, and
-    each provider after it is held for just before it is asked (`SearchMeter.approve`), so a
-    student is charged exactly the calls that were made, and a window that cannot hold the next
-    call stops the search instead of overdrawing.
+    hands the search to the next. The search starts while the web-search pool has something
+    left (§18.5) and is charged exactly the calls that were made, once it has ended. Each
+    billed call after the first is asked for just before it is made (`SearchMeter.approve`):
+    one the 31-day cost ceiling has no room for is not made, and the search stops there.
     """
 
     def __init__(
@@ -756,8 +755,8 @@ class WebSearchSource:
     async def search(self, request: SourceRequest) -> SourceOutcome:
         """Discover, meter, fetch, extract, rank (§10.9, §18.2, §21.4, §32.73).
 
-        **Each provider's vendor ceiling is taken before anything is held for it, and its call
-        runs inside that gate** (§32.11, §18.5). A call Eulen paced itself out of never reaches
+        **Each provider's vendor ceiling is taken before the search is admitted for it, and its
+        call runs inside that gate** (§32.11, §18.5). A call Eulen paced itself out of never reaches
         the vendor, so it has nothing to charge for, and the next provider is asked instead.
         Holding the gate open across the call is what lets a provider's `429` or rejected
         credential cool it down, because the exception passes through the gate before discovery
@@ -810,7 +809,7 @@ class WebSearchSource:
                                 request=request,
                                 reservation=reservation,
                             )
-                        elif not await self._held(meter, provider):
+                        elif not await self._approved(meter, provider):
                             continue
                         results = await self._discover(provider, request, meter, deadline)
                 except Exception:
@@ -893,13 +892,14 @@ class WebSearchSource:
         return None if enabled else NotCheckedReason.NOT_ENTITLED
 
     async def _reserve(self, request: SourceRequest, provider: WebSearch) -> Reservation | None:
-        """Hold one search against §18.2's separate pool (§18.5).
+        """Admit one search against §18.2's separate pool (§18.5).
 
-        The hold is the first asked provider's discovery call at its catalogued price and
-        nothing more: a fallback provider and every billed read the search goes on to make are
-        held just before they are made (`SearchMeter`), so a window too small for a hosted read
-        still buys the search. A refusal is not an error and does not surface as one: the rung
-        is skipped with `quota_exhausted` and the descent carries on.
+        It starts while both of the pool's windows have something left, and needs room under
+        the cost ceiling for the first asked provider's discovery call at its catalogued price
+        and nothing more: a fallback provider and every billed read the search goes on to make
+        are asked for just before they are made (`SearchMeter`). A refusal is not an error and
+        does not surface as one: the rung is skipped with `quota_exhausted` and the descent
+        carries on.
         """
         user_id = principal(request)
         if user_id is None:  # pragma: no cover — a metered search always has its student
@@ -911,7 +911,7 @@ class WebSearchSource:
             subscription,
             action=Action.WEB_SEARCH_CALL,
             now=now,
-            hold=hold_credits(usd_of(self._discovery_credits(provider, now))),
+            room=self._discovery_credits(provider, now),
         )
         if admission.reservation is None:
             logger.info(
@@ -926,8 +926,8 @@ class WebSearchSource:
         vendor = billed_as(provider.name)
         return Decimal(0) if vendor is None else self._credits.vendor_credits(vendor, 1, at)
 
-    async def _held(self, meter: SearchMeter, provider: WebSearch) -> bool:
-        """Whether the search's hold could grow by one call to a fallback `provider`."""
+    async def _approved(self, meter: SearchMeter, provider: WebSearch) -> bool:
+        """Whether the search may make one call to a fallback `provider`."""
         vendor = billed_as(provider.name)
         return vendor is None or await meter.approve(vendor, 1)
 
@@ -1221,14 +1221,15 @@ class WebSearchSource:
 
 @dataclass(slots=True)
 class SearchMeter:
-    """One search's hold, grown a billed read at a time, and everything it consumed
+    """One search's billed calls, each asked for before it is made, and everything it consumed
     (§18.5, §18.6) — the `LadderMeter` the fetch ladder asks before each billed rung.
 
-    A read is held at its bound just before it is made — `FirecrawlClient.scrape_credit_bound`
-    credits, `FetchLadder.browser_bound` minutes — by topping up this search's own
-    reservation, and a read the student's web-search window cannot hold is never made: the
-    ladder stops beneath it. What each call consumed is recorded as it happens, so a search
-    that raises halfway is still charged, or released, for exactly what it reached.
+    Nothing is taken for a read before it is made. It is asked for at its bound —
+    `FirecrawlClient.scrape_credit_bound` credits, `FetchLadder.browser_bound` minutes — and
+    one the student's 31-day cost ceiling has no room for, or whose vendor account has
+    reached its daily ceiling, is never made: the ladder stops beneath it. What each call
+    consumed is recorded as it happens, so a search that raises halfway is still charged, or
+    released, for exactly what it reached.
     """
 
     credits: CreditService
@@ -1236,20 +1237,6 @@ class SearchMeter:
     request: SourceRequest
     reservation: Reservation
     uses: list[VendorUse] = field(default_factory=list)
-    _top_up_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
-    """Held across a top-up. The pages of a search are read together (§32.82), so two billed
-    reads can ask at once; each `top_up` extends the reservation it is given and the result
-    replaces `self.reservation`, so unserialised the second would extend the original and
-    overwrite the first's extension — a hold taken from the student's window and never settled."""
-
-    _rungs_held: int = field(default=0, repr=False)
-    """How many billed reads this search has held for, and the identity of the next one's hold.
-
-    A read's hold is `top:{reservation}:{n}` and is taken once, so a step that runs twice —
-    a page fetched again after a transient failure, a worker that resumes — finds the
-    extension it already made instead of taking a second one from the student's window. The
-    counter is what keeps two reads that genuinely both happen distinct: they are the same
-    reservation and may be the same vendor, so nothing else about them differs."""
 
     async def approve(self, vendor: Vendor, bound: int) -> bool:
         user_id = principal(self.request)
@@ -1263,25 +1250,16 @@ class SearchMeter:
                 extra={"provider_vendor": vendor.value},
             )
             return False
-        amount = hold_credits(usd_of(self.credits.vendor_credits(vendor, bound, now)))
-        async with self._top_up_lock:
-            step = f"rung:{self._rungs_held}"
-            async with self.database.session() as session:
-                subscription = await subscriptions.resolve(session, user_id)
-            extended = await self.credits.top_up(
-                subscription,
-                reservation=self.reservation,
-                amount=amount,
-                step=step,
-                now=now,
-            )
-            if extended is not None:
-                self.reservation = extended
-                self._rungs_held += 1
-        if extended is None:
+        async with self.database.session() as session:
+            subscription = await subscriptions.resolve(session, user_id)
+        if not await self.credits.within_ceiling(
+            subscription,
+            reservation=self.reservation,
+            more=self.credits.vendor_credits(vendor, bound, now),
+            now=now,
+        ):
             logger.info(
-                "The web-search window cannot hold another billed read; the ladder stops "
-                "beneath it",
+                "The cost ceiling has no room for another billed read; the ladder stops beneath it",
                 extra={"provider_vendor": vendor.value},
             )
             return False

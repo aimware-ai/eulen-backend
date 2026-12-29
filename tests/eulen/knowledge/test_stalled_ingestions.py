@@ -2,10 +2,10 @@
 
 An ingestion job can die without writing anything: the process is killed mid-OCR, the broker
 loses the job, a deploy lands between the claim and the write. The row then sits `processing`
-for good, the student's spinner never resolves, and the credits their hold named are tied up
-until the hold sweep releases them — a state the product has no word for. The sweep gives it
-one (`failed` / `interrupted`) at the same horizon the hold sweep uses, so the two agree about
-when a job is no longer alive.
+for good, the student's spinner never resolves, and its action counts as an upload still
+running until the action sweep releases it — a state the product has no word for. The sweep
+gives it one (`failed` / `interrupted`) at the same horizon the action sweep uses, so the two
+agree about when a job is no longer alive.
 """
 
 from __future__ import annotations
@@ -129,7 +129,7 @@ async def test_a_row_stuck_past_the_horizon_is_ended_as_interrupted(
 async def test_a_row_still_inside_the_horizon_is_left_alone(
     database: Database, owner: uuid.UUID
 ) -> None:
-    """A scanned book legitimately takes minutes; the horizon is the hold lease (two hours),
+    """A scanned book legitimately takes minutes; the horizon is the action's lease (two hours),
     well past the job's own one-hour ceiling."""
     running = await _attachment(database, owner, IngestStatus.PROCESSING, age=timedelta(minutes=30))
 

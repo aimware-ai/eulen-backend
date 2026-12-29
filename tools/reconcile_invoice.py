@@ -37,9 +37,10 @@ without that line is a guess. This is also where a *vendor* differs, deliberatel
 client-side timeout abandoned has no line at all, so it shows up as an invoice with nothing
 behind it rather than as an estimate.
 
-**And the actions whose outcome died with their process.** A hold swept from a worker killed
-mid-action carries the *bound* on what that action can have spent (`unaccounted_credits`: the
-hold, less whatever it managed to record before it died), and `unaccounted` reports it by action.
+**And the actions whose outcome died with their process.** An action swept from a worker killed
+mid-action carries the *bound* on what it can have spent unseen (`unaccounted_credits`: the most
+its calls still in flight could cost, each written before it left), and `unaccounted` reports it
+by action.
 It is the one class of spend with no line that could ever have carried it — the call, if it
 happened, was never in a position to report usage — so it is reported beside the divergence
 rather than inside it, as an upper bound and never as a measurement.
@@ -258,14 +259,15 @@ async def estimated(database: Database, since: date, until: date) -> list[dict[s
 async def unaccounted(database: Database, since: date, until: date) -> list[dict[str, Any]]:
     """Actions whose outcome died with their process: a bound, and nothing that can price it.
 
-    **The part of the invoice with no line that could ever have carried it.** A hold swept from a
-    process killed mid-action says so on its own row (`credit_ledger.unaccounted_credits`), because
-    the provider may have billed for a call that never reported and no usage block exists to price
-    one from. The figure is an upper bound — the hold, less whatever the action did record before
-    it died — so it is reported as exactly that, beside the divergence rather than inside it.
+    **The part of the invoice with no line that could ever have carried it.** An action swept
+    from a process killed under it says so on its own row (`credit_ledger.unaccounted_credits`),
+    because the provider may have billed for a call that never reported and no usage block exists
+    to price one from. The figure is an upper bound — what the calls it still had in flight could
+    cost at most (`ledger.open_exposure`) — so it is reported as exactly that, beside the
+    divergence rather than inside it.
 
     **By `created_at`, not by when the sweep noticed.** The spend, if there was any, happened when
-    the action ran; a hold swept on the 1st belongs to the month it was taken in, or a divergence
+    the action ran; an action swept on the 1st belongs to the month it started in, or a divergence
     would move from one month's report to the next.
     """
     start = datetime.combine(since, time.min, tzinfo=UTC)

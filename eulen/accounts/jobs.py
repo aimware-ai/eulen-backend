@@ -1,23 +1,22 @@
-"""Scheduled accounts maintenance: the hold sweep, the watch on the identity provider's keys, and
-the end of granted plans whose date has passed.
+"""Scheduled accounts maintenance: the metering sweep, the watch on the identity provider's
+keys, and the end of granted plans whose date has passed.
 
-**The hold sweep (§11.3, §18.5, §24.4)** closes what metered work leaves open. Three kinds of
-open state outlive the work that made them, and all three are credits a student cannot spend
-until something closes them:
+**The metering sweep (§18.5, §24.4)** closes what metered work leaves open. Its job is still
+named for the holds it once returned (`SWEEP_HOLDS`): the name is on the schedule's own row.
 
-- **A turn's retention.** A settled chat turn keeps credits back for its memory judge and
-  title (§11.3). They run after the answer and charge against it; what they leave is
-  returned once `auxiliary_retention_seconds` has passed — here.
-- **A stranded hold.** A process that dies mid-action leaves its hold open. Nothing this
-  product runs outlives `metering_concurrency_lease_seconds`, so a hold still open past it
-  will never be closed by its work; it is released in full, whatever it had recorded
-  becoming Eulen's (`CreditService.release_stranded`).
+- **A stranded action.** A process that dies mid-action leaves its row open. Nothing this
+  product runs outlives `metering_concurrency_lease_seconds`, so an action still open past it
+  will never be closed by its work; it is released, whatever it had recorded becoming Eulen's
+  (`CreditService.release_stranded`).
 - **A movement that is still owed.** Every signed balance change is recorded on its own row
   and landed after the transaction that authorised it commits (`eulen.accounts.movements`).
   A process killed between that commit and its after-commit work leaves the row `pending`
   and the effect unlanded; the sweep applies whatever is still owed. This is the backstop
   that makes the outbox durable rather than merely logged — without it a crash costs a
-  student a grant they paid for.
+  student a grant they paid for, or leaves a charge untaken.
+- **What an older release still holds.** Before §32.155 an action took credits before its
+  work and a settled turn kept some back. Those are handed back
+  (`CreditService.return_legacy_holds`); the step goes a release later.
 
 **The identity watch (§5.2, §24.4)** is the backend's own check on the service that issues the
 tokens it verifies. The provider rotates its signing keys inside its own container, from state on a
@@ -65,8 +64,8 @@ SWEEP_HOLDS: Final = "sweep_holds"
 `reference`."""
 
 SWEEP_INTERVAL: Final = timedelta(minutes=5)
-"""How often the sweep runs: a retention is returned within five minutes of its expiry,
-and a stranded hold within five minutes of its lease."""
+"""How often the sweep runs: a stranded action is released within five minutes of its
+lease, and a movement still owed lands within five minutes of the crash that left it."""
 
 CONTEXT_METERING: Final = "metering"
 """Key under which the worker parks the process's `CreditService`."""
@@ -112,13 +111,13 @@ class IdentityWatchError(RuntimeError):
 
 
 async def sweep_holds(ctx: dict[str, Any]) -> str:
-    """Return expired retentions, release stranded holds, land what is still owed, reschedule.
+    """Return what an older release holds, release stranded actions, land what is still owed,
+    reschedule.
 
-    The three closures run in the order the states appear: a retention that expires now may
-    release a hold, a hold released now queues a movement, and the movement sweep lands
-    whatever those two left behind — including anything an earlier run committed and then
-    died before applying. Each is idempotent, so a sweep that is interrupted and re-run by
-    ARQ's retry closes only what the first attempt did not.
+    In that order because each can queue a movement, and the movement sweep lands whatever
+    they left behind — including anything an earlier run committed and then died before
+    applying. Each is idempotent, so a sweep that is interrupted and re-run by ARQ's retry
+    closes only what the first attempt did not.
     """
     metering: CreditService = ctx[CONTEXT_METERING]
     database: Database = ctx[CONTEXT_DATABASE]
@@ -127,19 +126,21 @@ async def sweep_holds(ctx: dict[str, Any]) -> str:
         await DueWorkRepository(session).ensure_scheduled(
             SWEEP_HOLDS, now + SWEEP_INTERVAL, reference=SWEEP_HOLDS
         )
-    closed = await metering.close_retentions(now)
+    returned = await metering.return_legacy_holds(now)
     released = await metering.release_stranded(now)
     applied = await metering.movements.sweep(now)
-    if closed or released or applied:
+    if returned or released or applied:
         logger.info(
-            "Metering holds swept",
+            "Metering swept",
             extra={
-                "retentions_closed": closed,
-                "holds_released": released,
+                "legacy_holds_returned": returned,
+                "actions_released": released,
                 "movements_applied": applied,
             },
         )
-    return f"retentions_closed={closed} holds_released={released} movements_applied={applied}"
+    return (
+        f"legacy_holds_returned={returned} actions_released={released} movements_applied={applied}"
+    )
 
 
 def inspect_key_set(document: object) -> list[str]:
@@ -250,10 +251,11 @@ async def sweep_expired_grants(ctx: dict[str, Any]) -> int:
 async def ensure_accounts_schedules(database: Database, now: datetime) -> None:
     """Make sure each accounts job has a pending row (§24.4).
 
-    The hold sweep is due immediately, so a restart after an incident returns what the incident
-    stranded at once; the identity watch is due immediately for the mirror reason, so a deploy that
-    broke the provider's keys is noticed on the dispatcher's first poll rather than a quarter of an
-    hour later; and the grant sweep is, so a grant that expired while nothing ran ends at once."""
+    The metering sweep is due immediately, so a restart after an incident closes what the
+    incident stranded at once; the identity watch is due immediately for the mirror reason, so a
+    deploy that broke the provider's keys is noticed on the dispatcher's first poll rather than a
+    quarter of an hour later; and the grant sweep is, so a grant that expired while nothing ran
+    ends at once."""
     for kind in (SWEEP_HOLDS, WATCH_IDENTITY, SWEEP_GRANTS):
         await ensure_system_schedule(database, kind, now)
 

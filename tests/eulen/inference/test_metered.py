@@ -27,10 +27,10 @@ from sqlalchemy import select
 
 from config.base import AppSettings
 from eulen.accounts import ledger
-from eulen.accounts.buckets import BucketEngine, Capacities
+from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.cost_ceiling import ceiling_breakdown
 from eulen.accounts.credits import CreditService, Recorded
-from eulen.accounts.entitlements import QueuePriority, capacities_for
+from eulen.accounts.entitlements import QueuePriority, capacities_for, effective_tier
 from eulen.accounts.errors import ApiError, ErrorCode
 from eulen.accounts.events.activity import Activity
 from eulen.accounts.events.tinybird import CostEvent, CostLedgerStream
@@ -47,8 +47,6 @@ from eulen.accounts.metering import (
     Window,
 )
 from eulen.accounts.models import User
-from eulen.accounts.pricing.units import hold_credits, usd_of
-from eulen.accounts.reasoning import reasoning_levels
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
@@ -69,10 +67,8 @@ from eulen.inference.client import (
 )
 from eulen.inference.metered import (
     CostCeilingReachedError,
-    HoldExhaustedError,
     MeteredInference,
     request_bound,
-    request_prediction,
 )
 from eulen.inference.structured import StructuredOutput
 from eulen.inference.tokens import count_text
@@ -170,6 +166,24 @@ async def ledger_row(database: Database, reservation_id: uuid.UUID) -> CreditLed
         return row
 
 
+async def _charged(
+    database: Database, metering: CreditService, plan: Subscription, amount: Decimal
+) -> None:
+    """Take `amount` credits from both of the plan's general windows, whatever that leaves
+    there, on the outbox a settlement's charge goes through: it lands as this commits."""
+    async with database.session() as session:
+        await metering.movements.queue(
+            session,
+            op_id=f"test:{uuid.uuid4()}",
+            user_id=plan.user_id,
+            pool=Pool.GENERAL,
+            amount=-amount,
+            from_overage=False,
+            at=datetime.now(UTC),
+            capacities=capacities_for(metering.settings, effective_tier(plan), Pool.GENERAL),
+        )
+
+
 # ------------------------------------------------------------------- the happy path ---
 
 
@@ -188,7 +202,7 @@ async def test_a_completed_turn_settles_against_the_providers_own_usage(
     )
     plan = subscription(student)
 
-    async with service.turn(plan, action=Action.REASONING_MESSAGE, reasoning_level="max") as turn:
+    async with service.turn(plan, action=Action.REASONING_MESSAGE) as turn:
         completion = await turn.complete(chat())
         reservation_id = turn.reservation.id
 
@@ -221,7 +235,7 @@ async def test_every_call_of_one_turn_settles_as_one_metered_action(
     )
     plan = subscription(student)
 
-    async with service.turn(plan, action=Action.REASONING_MESSAGE, reasoning_level="high") as turn:
+    async with service.turn(plan, action=Action.REASONING_MESSAGE) as turn:
         await turn.complete(chat(Purpose.ROUTER))
         await turn.complete(chat(Purpose.CHAT))
         await turn.complete(chat(Purpose.TITLE))
@@ -267,7 +281,7 @@ async def test_a_streamed_turn_records_its_usage_when_the_stream_reports_it(
     )
     plan = subscription(student)
 
-    async with service.turn(plan, action=Action.REASONING_MESSAGE, reasoning_level="low") as turn:
+    async with service.turn(plan, action=Action.REASONING_MESSAGE) as turn:
         async for _ in turn.stream(chat()):
             pass
         reservation_id = turn.reservation.id
@@ -309,9 +323,7 @@ async def test_a_half_open_breaker_closes_at_the_streams_first_event(
     await asyncio.sleep(cooldown.total_seconds() * 1.5)
 
     seen: list[BreakerState] = []
-    async with service.turn(
-        subscription(student), action=Action.REASONING_MESSAGE, reasoning_level="low"
-    ) as turn:
+    async with service.turn(subscription(student), action=Action.REASONING_MESSAGE) as turn:
         async for _ in turn.stream(chat()):
             seen.append(await admission.breaker_state())
 
@@ -335,15 +347,11 @@ async def test_busy_answers_never_open_the_breaker(
 
     for _ in range(3):
         with pytest.raises(ProviderBusyError):
-            async with service.turn(
-                plan, action=Action.REASONING_MESSAGE, reasoning_level="low"
-            ) as turn:
+            async with service.turn(plan, action=Action.REASONING_MESSAGE) as turn:
                 async for _ in turn.stream(chat()):
                     pass
     with pytest.raises(ProviderBusyError):
-        async with service.turn(
-            plan, action=Action.REASONING_MESSAGE, reasoning_level="low"
-        ) as turn:
+        async with service.turn(plan, action=Action.REASONING_MESSAGE) as turn:
             await turn.complete(chat())
 
     assert await admission.breaker_state() is BreakerState.CLOSED
@@ -363,9 +371,7 @@ async def test_a_provider_failure_leaves_the_student_charged_for_nothing(
     reservation_id: uuid.UUID | None = None
 
     with pytest.raises(ProviderError):
-        async with service.turn(
-            plan, action=Action.REASONING_MESSAGE, reasoning_level="max"
-        ) as turn:
+        async with service.turn(plan, action=Action.REASONING_MESSAGE) as turn:
             reservation_id = turn.reservation.id
             await turn.complete(chat())
 
@@ -417,9 +423,7 @@ async def test_a_server_error_that_is_retried_files_its_input_as_eulens_own(
     """§32.109: whether a `5xx` is billed is unknown, so the ledger cannot have a hole for it."""
     service = _retrying(database, redis, metering, _fails_then_answers(1), monkeypatch)
 
-    async with service.turn(
-        subscription(student), action=Action.REASONING_MESSAGE, reasoning_level="max"
-    ) as turn:
+    async with service.turn(subscription(student), action=Action.REASONING_MESSAGE) as turn:
         reservation_id = turn.reservation.id
         await turn.complete(chat())
 
@@ -446,9 +450,7 @@ async def test_every_attempt_a_server_error_ends_is_filed_and_the_student_pays_f
     reservation_id: uuid.UUID | None = None
 
     with pytest.raises(ProviderError):
-        async with service.turn(
-            subscription(student), action=Action.REASONING_MESSAGE, reasoning_level="max"
-        ) as turn:
+        async with service.turn(subscription(student), action=Action.REASONING_MESSAGE) as turn:
             reservation_id = turn.reservation.id
             await turn.complete(chat())
 
@@ -478,9 +480,7 @@ async def test_a_refusal_is_not_filed_because_nothing_ran(
     reservation_id: uuid.UUID | None = None
 
     with pytest.raises(InferenceError):
-        async with service.turn(
-            subscription(student), action=Action.REASONING_MESSAGE, reasoning_level="max"
-        ) as turn:
+        async with service.turn(subscription(student), action=Action.REASONING_MESSAGE) as turn:
             reservation_id = turn.reservation.id
             await turn.complete(chat())
 
@@ -499,9 +499,7 @@ async def test_a_stream_files_the_attempts_a_server_error_ended(
     reservation_id: uuid.UUID | None = None
 
     with pytest.raises(ProviderError):
-        async with service.turn(
-            subscription(student), action=Action.REASONING_MESSAGE, reasoning_level="max"
-        ) as turn:
+        async with service.turn(subscription(student), action=Action.REASONING_MESSAGE) as turn:
             reservation_id = turn.reservation.id
             async for _ in turn.stream(chat()):
                 pass
@@ -553,9 +551,7 @@ async def test_an_abandoned_call_is_recorded_as_a_platform_estimate(
     reservation_id: uuid.UUID | None = None
 
     with pytest.raises(ProviderTimeoutError):
-        async with service.turn(
-            plan, action=Action.REASONING_MESSAGE, reasoning_level="max"
-        ) as turn:
+        async with service.turn(plan, action=Action.REASONING_MESSAGE) as turn:
             reservation_id = turn.reservation.id
             await turn.complete(chat())
 
@@ -594,9 +590,7 @@ async def test_an_abandoned_structured_call_is_recorded_too(
     reservation_id: uuid.UUID | None = None
 
     with pytest.raises(ProviderTimeoutError):
-        async with service.turn(
-            plan, action=Action.REASONING_MESSAGE, reasoning_level="max"
-        ) as turn:
+        async with service.turn(plan, action=Action.REASONING_MESSAGE) as turn:
             reservation_id = turn.reservation.id
             await turn.parse(chat(), Decision)
 
@@ -623,7 +617,7 @@ async def test_a_structured_call_cancelled_while_queued_records_nothing(
     service = metered(database, redis, metering, admission=admission)
     plan = subscription(student)
 
-    async with service.turn(plan, action=Action.REASONING_MESSAGE, reasoning_level="max") as turn:
+    async with service.turn(plan, action=Action.REASONING_MESSAGE) as turn:
         # The controller's only slot, held for real: what makes the call below genuinely wait.
         async with admission.admit(QueuePriority.PRIORITY):
             queued = asyncio.Event()
@@ -671,9 +665,7 @@ async def test_a_broken_stream_records_the_prompt_and_the_tokens_that_arrived(
     reservation_id: uuid.UUID | None = None
 
     with pytest.raises(ProviderError):
-        async with service.turn(
-            plan, action=Action.REASONING_MESSAGE, reasoning_level="low"
-        ) as turn:
+        async with service.turn(plan, action=Action.REASONING_MESSAGE) as turn:
             reservation_id = turn.reservation.id
             async for _ in turn.stream(chat()):
                 pass
@@ -702,9 +694,7 @@ async def test_a_cancelled_turn_releases_its_reservation_too(
     reservation_id: uuid.UUID | None = None
 
     with pytest.raises(asyncio_cancelled_error()):
-        async with service.turn(
-            plan, action=Action.REASONING_MESSAGE, reasoning_level="low"
-        ) as turn:
+        async with service.turn(plan, action=Action.REASONING_MESSAGE) as turn:
             reservation_id = turn.reservation.id
             raise asyncio_cancelled_error()
 
@@ -720,10 +710,10 @@ def asyncio_cancelled_error() -> type[BaseException]:
     return asyncio.CancelledError
 
 
-async def test_a_released_turn_returns_its_credits_to_the_bucket(
+async def test_a_released_turn_takes_nothing_from_the_window(
     database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
 ) -> None:
-    """The refund half: the balance a failed turn debited comes back."""
+    """Nothing is taken before the work (§32.155), and a failed turn is charged nothing after."""
     service = metered(
         database, redis, metering, lambda _: httpx2.Response(503, json={"error": "down"})
     )
@@ -733,9 +723,7 @@ async def test_a_released_turn_returns_its_credits_to_the_bucket(
         before = await metering.usage(session, plan, datetime.now(UTC))
 
     with pytest.raises(ProviderError):
-        async with service.turn(
-            plan, action=Action.REASONING_MESSAGE, reasoning_level="max"
-        ) as turn:
+        async with service.turn(plan, action=Action.REASONING_MESSAGE) as turn:
             await turn.complete(chat())
 
     async with database.session() as session:
@@ -775,19 +763,13 @@ async def test_an_exhausted_window_refuses_with_the_facts_the_block_must_carry(
     service = metered(database, redis, metering, recorder=recorder)
     plan = subscription(student, Tier.IDLE)
 
-    capacities: Capacities = capacities_for(api_settings, Tier.IDLE, Pool.GENERAL)
-    async with database.session() as session:
-        await BucketEngine(redis).spend(
-            session,
-            plan.user_id,
-            pool=Pool.GENERAL,
-            cost=capacities.five_hour,
-            capacities=capacities,
-            now=datetime.now(UTC),
-        )
+    # Past the window's end rather than to it: a window refills continuously, so one charged
+    # to exactly zero has something left again a moment later.
+    window = capacities_for(api_settings, Tier.IDLE, Pool.GENERAL).five_hour
+    await _charged(database, metering, plan, window + Decimal(1))
 
     with pytest.raises(ApiError) as raised:
-        async with service.turn(plan, action=Action.REASONING_MESSAGE, reasoning_level="low"):
+        async with service.turn(plan, action=Action.REASONING_MESSAGE):
             pytest.fail("an exhausted window must never open a turn")
 
     error = raised.value
@@ -797,6 +779,54 @@ async def test_an_exhausted_window_refuses_with_the_facts_the_block_must_carry(
     assert error.details["binding_window"] in {Window.FIVE_HOURS.value, Window.FIVE_DAYS.value}
     assert error.details["reset_at"] is not None
     assert recorder.requests == []
+
+
+async def test_a_turn_that_costs_more_than_is_left_runs_and_the_next_one_waits(
+    database: Database,
+    redis: RedisConnection,
+    metering: CreditService,
+    api_settings: AppSettings,
+    student: uuid.UUID,
+) -> None:
+    """§32.155: a turn starts on whatever its windows have left, runs to its end, and is
+    charged what it cost once it has finished — past what was left, where it cost more. The
+    next one is refused until the refill has covered the deficit, and is told when."""
+    service = metered(
+        database,
+        redis,
+        metering,
+        lambda _: httpx2.Response(
+            200,
+            json=completion_payload(
+                prompt_tokens=1200, cached_tokens=200, completion_tokens=40_000
+            ),
+        ),
+    )
+    plan = subscription(student)
+    window = capacities_for(api_settings, Tier.PLUS, Pool.GENERAL).five_hour
+    await _charged(database, metering, plan, window - Decimal(1))
+
+    async with service.turn(plan, action=Action.REASONING_MESSAGE) as turn:
+        await turn.complete(chat())
+        reservation_id = turn.reservation.id
+
+    row = await ledger_row(database, reservation_id)
+    assert row.status is LedgerStatus.SETTLED
+    assert row.usage_output_tokens == 40_000
+    assert row.charged_credits is not None and row.charged_credits > Decimal(1)
+    async with database.session() as session:
+        usage = await metering.usage(session, plan, datetime.now(UTC))
+    assert usage.general.remaining_5h < 0
+
+    with pytest.raises(ApiError) as raised:
+        async with service.turn(plan, action=Action.REASONING_MESSAGE):
+            pytest.fail("a window in deficit must never open a turn")
+
+    error = raised.value
+    assert error.code is ErrorCode.WINDOW_EXHAUSTED
+    assert error.details is not None
+    assert error.details["binding_window"] == Window.FIVE_HOURS.value
+    assert error.details["reset_at"] is not None
 
 
 # ------------------------------------------------- the structured path, metered (§9.6) ---
@@ -825,7 +855,7 @@ async def test_a_structured_call_is_attributed_to_the_turn_that_made_it(
     )
     plan = subscription(student)
 
-    async with service.turn(plan, action=Action.REASONING_MESSAGE, reasoning_level="low") as turn:
+    async with service.turn(plan, action=Action.REASONING_MESSAGE) as turn:
         result = await turn.parse(chat(Purpose.ROUTER), Decision)
         reservation_id = turn.reservation.id
 
@@ -867,7 +897,7 @@ async def test_a_discarded_attempt_is_platform_cost_and_never_the_students(
     service = metered(database, redis, metering, respond)
     plan = subscription(student)
 
-    async with service.turn(plan, action=Action.REASONING_MESSAGE, reasoning_level="low") as turn:
+    async with service.turn(plan, action=Action.REASONING_MESSAGE) as turn:
         result = await turn.parse(chat(Purpose.ROUTER), Decision)
         platform = [r for r in turn.recorded if r.attribution is Attribution.PLATFORM]
         reservation_id = turn.reservation.id
@@ -942,9 +972,7 @@ async def test_a_structured_call_that_fails_releases_the_turn(
     reservation_id: uuid.UUID | None = None
 
     with pytest.raises(ProviderError):
-        async with service.turn(
-            plan, action=Action.REASONING_MESSAGE, reasoning_level="low"
-        ) as turn:
+        async with service.turn(plan, action=Action.REASONING_MESSAGE) as turn:
             reservation_id = turn.reservation.id
             await turn.parse(chat(Purpose.ROUTER), Decision)
 
@@ -972,9 +1000,7 @@ async def test_a_stream_that_fails_midway_releases_the_turn(
     reservation_id: uuid.UUID | None = None
 
     with pytest.raises(WireContractViolationError):
-        async with service.turn(
-            plan, action=Action.REASONING_MESSAGE, reasoning_level="low"
-        ) as turn:
+        async with service.turn(plan, action=Action.REASONING_MESSAGE) as turn:
             reservation_id = turn.reservation.id
             async for _ in turn.stream(chat()):
                 pass
@@ -1065,7 +1091,7 @@ async def test_a_substituted_model_is_charged_at_the_requested_rate_and_flagged(
 
     plan = subscription(student)
     service = metered(database, redis, metering, substituted)
-    async with service.turn(plan, action=Action.REASONING_MESSAGE, reasoning_level="max") as turn:
+    async with service.turn(plan, action=Action.REASONING_MESSAGE) as turn:
         await turn.complete(chat())
         reservation_id = turn.reservation.id
 
@@ -1086,20 +1112,7 @@ async def test_a_substituted_model_is_charged_at_the_requested_rate_and_flagged(
     assert line.usd == requested.cost_usd(input_tokens=1000, output_tokens=500)
 
 
-# ---------------------------------------------- stepped actions: one step at a time (§12.3) ---
-
-
-async def _held(
-    database: Database,
-    metering: CreditService,
-    plan: Subscription,
-    *,
-    action: Action,
-    hold: Decimal,
-) -> Reservation:
-    admission = await metering.reserve(plan, action=action, now=datetime.now(UTC), hold=hold)
-    assert admission.reservation is not None
-    return admission.reservation
+# ------------------------------------------ an action runs to its end (§12.3, §32.155) ---
 
 
 def _answered() -> Handler:
@@ -1108,75 +1121,25 @@ def _answered() -> Handler:
     )
 
 
-async def test_a_step_its_hold_cannot_cover_tops_the_hold_up_first(
+async def test_a_step_is_made_whatever_its_window_has_left(
     database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
 ) -> None:
-    """Deep Research holds each step's prediction just before it runs (§12.5, §32.108): an
-    action opened on a one-credit hold makes its call only after the hold has grown to cover
-    it."""
+    """Only the 31-day ceiling stops an action that has started (§32.155): a step that comes
+    after its window went into deficit is made all the same, and the action is charged for it."""
     plan = subscription(student, Tier.MAX)
-    service = metered(database, redis, metering, _answered())
-    reservation = await _held(
-        database, metering, plan, action=Action.DEEP_RESEARCH, hold=Decimal(1)
-    )
-
-    async with service.adopt(plan, reservation) as turn:
-        turn.enable_steps(protected=Decimal(0))
-        predicted = request_prediction(metering, service.client, chat(), datetime.now(UTC))
-        await turn.complete(chat())
-        held = turn.reservation.credits
-
-    assert held >= predicted > Decimal(1)
-    row = await ledger_row(database, reservation.id)
-    assert row.status is LedgerStatus.SETTLED
-    assert row.held_credits == held
-
-
-async def test_a_step_the_window_cannot_hold_is_never_made(
-    database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
-) -> None:
-    """A step that cannot be held ends the steps there — before the call, never mid-call —
-    and the action's own report is what still runs (`eulen.agent.deep_research`)."""
-    plan = subscription(student, Tier.MAX)
-    five_hour = capacities_for(metering.settings, Tier.MAX, Pool.GENERAL).five_hour
-    await _held(
-        database,
-        metering,
-        plan,
-        action=Action.ATTACHMENT_PROCESSING,
-        hold=Decimal(str(five_hour)) - Decimal(1),
-    )
     recorder = Recorder()
     service = metered(database, redis, metering, _answered(), recorder=recorder)
-    reservation = await _held(
-        database, metering, plan, action=Action.DEEP_RESEARCH, hold=Decimal(1)
-    )
-
-    with pytest.raises(HoldExhaustedError):
-        async with service.adopt(plan, reservation) as turn:
-            turn.enable_steps(protected=Decimal(0))
-            await turn.complete(chat())
-
-    assert recorder.requests == []
-    assert (await ledger_row(database, reservation.id)).status is LedgerStatus.RELEASED
-
-
-async def test_what_is_kept_for_the_report_is_not_spent_by_the_steps_before_it(
-    database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
-) -> None:
-    """The report's synthesis is held from the start and set aside (§12.5): a step whose
-    bound the whole hold would cover still tops up, because the protected part is not its
-    to spend."""
-    plan = subscription(student, Tier.MAX)
-    service = metered(database, redis, metering, _answered())
-    predicted = request_prediction(metering, service.client, chat(), datetime.now(UTC))
-    hold = hold_credits(usd_of(predicted)) + Decimal(1)
-    reservation = await _held(database, metering, plan, action=Action.DEEP_RESEARCH, hold=hold)
+    reservation = await _reserved(database, metering, plan, Action.DEEP_RESEARCH)
+    window = capacities_for(metering.settings, Tier.MAX, Pool.GENERAL).five_hour
+    await _charged(database, metering, plan, window + Decimal(40))
 
     async with service.adopt(plan, reservation) as turn:
-        turn.enable_steps(protected=hold)
         await turn.complete(chat())
-        assert turn.reservation.credits >= hold + predicted
+
+    assert len(recorder.requests) == 1
+    row = await ledger_row(database, reservation.id)
+    assert row.status is LedgerStatus.SETTLED
+    assert row.charged_credits is not None and row.charged_credits > 0
 
 
 class _Together:
@@ -1201,38 +1164,40 @@ def _asking(question: str) -> InferenceRequest:
     )
 
 
-async def test_steps_in_flight_together_are_each_held_for(
+async def test_calls_in_flight_together_are_each_counted_at_the_most_they_can_cost(
     database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
 ) -> None:
-    """Deep Research runs its tasks side by side (§12.3). A call in flight has cost nothing yet,
-    so a second one sized from what is *spent* would be told the first one's credits are free."""
+    """Deep Research runs its tasks side by side (§12.3). A call in flight has cost nothing
+    yet, so the ceiling counts each at its own worst case until it reports (§32.108)."""
     plan = subscription(student, Tier.MAX)
     provider = _Together("first", "second")
     service = metered(database, redis, metering, provider)
-    reservation = await _held(
-        database, metering, plan, action=Action.DEEP_RESEARCH, hold=Decimal(1)
-    )
+    reservation = await _reserved(database, metering, plan, Action.DEEP_RESEARCH)
     requests = (_asking("first"), _asking("second"))
-    needed = sum(
-        request_prediction(metering, service.client, request, datetime.now(UTC))
-        for request in requests
+    bounds = sum(
+        (
+            request_bound(metering, service.client, request, datetime.now(UTC))
+            for request in requests
+        ),
+        Decimal(0),
     )
 
-    async with service.adopt(plan, reservation) as turn:
-        turn.enable_steps(protected=Decimal(0))
-        async with asyncio.TaskGroup() as both:
-            for request in requests:
-                both.create_task(turn.complete(request))
-            for arrived in provider.arrived.values():
-                await asyncio.wait_for(arrived.wait(), timeout=20)
-            assert turn.reservation.credits >= needed
-            for released in provider.released.values():
-                released.set()
+    async with service.adopt(plan, reservation) as turn, asyncio.TaskGroup() as both:
+        for request in requests:
+            both.create_task(turn.complete(request))
+        for arrived in provider.arrived.values():
+            await asyncio.wait_for(arrived.wait(), timeout=20)
+        assert len(turn.unresolved) == 2
+        async with database.session() as session:
+            assert await ledger.exposed(session, student) == bounds
+        for released in provider.released.values():
+            released.set()
 
     row = await ledger_row(database, reservation.id)
     assert row.status is LedgerStatus.SETTLED
-    assert row.held_credits == turn.reservation.credits
     assert len(turn.calls) == 2
+    async with database.session() as session:
+        assert await ledger.exposed(session, student) == Decimal(0)
 
 
 async def test_a_call_closes_its_own_exposure_whatever_order_calls_report_in(
@@ -1243,12 +1208,9 @@ async def test_a_call_closes_its_own_exposure_whatever_order_calls_report_in(
     plan = subscription(student, Tier.MAX)
     provider = _Together("long", "short")
     service = metered(database, redis, metering, provider)
-    reservation = await _held(
-        database, metering, plan, action=Action.DEEP_RESEARCH, hold=Decimal(1)
-    )
+    reservation = await _reserved(database, metering, plan, Action.DEEP_RESEARCH)
 
     async with service.adopt(plan, reservation) as turn:
-        turn.enable_steps(protected=Decimal(0))
         long = asyncio.create_task(turn.complete(_asking("long " + "passage " * 4_000)))
         await asyncio.wait_for(provider.arrived["long"].wait(), timeout=20)
         [exposure_of_long] = turn.unresolved
@@ -1269,13 +1231,10 @@ async def test_calls_recorded_together_are_each_written_once(
 ) -> None:
     plan = subscription(student, Tier.MAX)
     service = metered(database, redis, metering, _answered())
-    reservation = await _held(
-        database, metering, plan, action=Action.DEEP_RESEARCH, hold=Decimal(1)
-    )
+    reservation = await _reserved(database, metering, plan, Action.DEEP_RESEARCH)
 
     async with service.adopt(plan, reservation) as turn:
         turn.enable_write_ahead()
-        turn.enable_steps(protected=Decimal(0))
         await asyncio.gather(*(turn.complete(_asking(f"q{n}")) for n in range(4)))
         async with database.session() as session:
             found = await session.execute(
@@ -1287,32 +1246,29 @@ async def test_calls_recorded_together_are_each_written_once(
         assert turn.resolved == ()
 
 
-async def test_a_resumed_actions_first_step_is_held_for(
+async def test_a_resumed_action_is_charged_for_every_attempts_calls(
     database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
 ) -> None:
-    """A resumed action counts its steps from one again. Named by that count alone, its first
-    hold was the one the attempt before it had already landed, and extended nothing."""
+    """A worker that died had already written its calls (`enable_write_ahead`). The attempt
+    that resumes the action writes its own, and the action is charged for both."""
     plan = subscription(student, Tier.MAX)
     service = metered(database, redis, metering, _answered())
-    reservation = await _held(
-        database, metering, plan, action=Action.DEEP_RESEARCH, hold=Decimal(1)
-    )
-    predicted = request_prediction(metering, service.client, chat(), datetime.now(UTC))
+    reservation = await _reserved(database, metering, plan, Action.DEEP_RESEARCH)
 
     # Left open, as a worker that died leaves it.
     first = service.open(plan, reservation)
-    first.enable_steps(protected=Decimal(0))
+    first.enable_write_ahead()
     await first.complete(chat())
-    held = first.reservation
 
-    async with service.adopt(plan, held) as second:
-        # All of what the first attempt held is spoken for, so this step needs its own.
-        second.enable_write_ahead(carried=held.credits)
-        second.enable_steps(protected=Decimal(0))
+    async with service.adopt(plan, reservation) as second:
+        second.enable_write_ahead()
         await second.complete(chat())
-        grown = second.reservation.credits
 
-    assert grown >= held.credits + predicted
+    lines = await ledger_lines(database, reservation.id)
+    assert len(lines) == 2
+    row = await ledger_row(database, reservation.id)
+    assert row.status is LedgerStatus.SETTLED
+    assert row.charged_credits == sum((line.credits for line in lines), Decimal(0))
 
 
 # --------------------------------------------------- the per-call ceiling (§32.108) ---
@@ -1334,17 +1290,14 @@ async def _at_the_ceiling(
 async def test_a_call_the_ceiling_cannot_hold_never_reaches_the_provider(
     database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
 ) -> None:
-    # Room for the turn's hold, so it opens, and not for what its call could cost at worst.
-    hold = metering.turn_hold("high", datetime.now(UTC))
-    await _at_the_ceiling(database, metering, student, hold)
+    # Something left, so the turn opens, and not what its call could cost at worst.
+    await _at_the_ceiling(database, metering, student, Decimal(1))
     recorder = Recorder()
     service = metered(database, redis, metering, _answered(), recorder=recorder)
     reservation_id: uuid.UUID | None = None
 
     with pytest.raises(CostCeilingReachedError):
-        async with service.turn(
-            subscription(student), action=Action.REASONING_MESSAGE, reasoning_level="high"
-        ) as turn:
+        async with service.turn(subscription(student), action=Action.REASONING_MESSAGE) as turn:
             reservation_id = turn.reservation.id
             await turn.complete(chat())
 
@@ -1358,9 +1311,7 @@ async def test_an_embedding_clears_the_ceiling_and_closes_when_it_reports(
 ) -> None:
     service = metered(database, redis, metering, _answered())
     now = datetime.now(UTC)
-    async with service.turn(
-        subscription(student), action=Action.REASONING_MESSAGE, reasoning_level="none"
-    ) as turn:
+    async with service.turn(subscription(student), action=Action.REASONING_MESSAGE) as turn:
         assert await turn.clear_compute(
             ComputePurpose.EMBEDDING,
             model=EMBEDDING_MODEL,
@@ -1385,14 +1336,10 @@ async def test_an_embedding_clears_the_ceiling_and_closes_when_it_reports(
 async def test_an_embedding_past_the_ceiling_is_refused_and_leaves_nothing_open(
     database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
 ) -> None:
-    await _at_the_ceiling(
-        database, metering, student, metering.turn_hold("none", datetime.now(UTC))
-    )
+    await _at_the_ceiling(database, metering, student, Decimal(1))
     service = metered(database, redis, metering, _answered())
     now = datetime.now(UTC)
-    async with service.turn(
-        subscription(student), action=Action.REASONING_MESSAGE, reasoning_level="none"
-    ) as turn:
+    async with service.turn(subscription(student), action=Action.REASONING_MESSAGE) as turn:
         allowed = await turn.clear_compute(
             ComputePurpose.EMBEDDING,
             model=EMBEDDING_MODEL,
@@ -1409,15 +1356,12 @@ async def test_idle_past_its_allowance_is_told_so_rather_than_about_a_monthly_ce
 ) -> None:
     now = datetime.now(UTC)
     plan = subscription(student, Tier.IDLE)
-    # Room for the hold, so the turn opens, and not for what the call could cost at worst.
-    room = metering.turn_hold("high", now)
-    await spent(database, student, metering._ceiling_credits(plan, now) - room, at=now)
+    # Something left, so the turn opens, and not what the call could cost at worst.
+    await spent(database, student, metering._ceiling_credits(plan, now) - Decimal(1), at=now)
     service = metered(database, redis, metering, _answered())
 
     with pytest.raises(FreeAllowanceSpentError):
-        async with service.turn(
-            plan, action=Action.REASONING_MESSAGE, reasoning_level="high"
-        ) as turn:
+        async with service.turn(plan, action=Action.REASONING_MESSAGE) as turn:
             await turn.complete(chat())
 
 
@@ -1432,9 +1376,7 @@ async def test_a_cheaper_level_still_fits_where_a_dearer_one_does_not(
         messages=(Message.user("question"),), purpose=Purpose.CHAT, effort="none"
     )
 
-    async with service.turn(
-        subscription(student), action=Action.REASONING_MESSAGE, reasoning_level="none"
-    ) as turn:
+    async with service.turn(subscription(student), action=Action.REASONING_MESSAGE) as turn:
         await turn.complete(cheap)
 
     assert len(recorder.requests) == 1
@@ -1452,9 +1394,7 @@ async def test_a_connection_lost_after_sending_is_filed_at_its_bound(
     reservation_id: uuid.UUID | None = None
 
     with pytest.raises(ProviderConnectionLostError):
-        async with service.turn(
-            subscription(student), action=Action.REASONING_MESSAGE, reasoning_level="high"
-        ) as turn:
+        async with service.turn(subscription(student), action=Action.REASONING_MESSAGE) as turn:
             reservation_id = turn.reservation.id
             await turn.complete(chat())
 
@@ -1470,13 +1410,11 @@ async def test_a_turn_leaves_nothing_in_flight_when_it_closes(
 ) -> None:
     service = metered(database, redis, metering, _answered())
 
-    async with service.turn(
-        subscription(student), action=Action.REASONING_MESSAGE, reasoning_level="high"
-    ) as turn:
+    async with service.turn(subscription(student), action=Action.REASONING_MESSAGE) as turn:
         await turn.complete(chat())
 
     async with database.session() as session:
-        assert await ledger.open_costs(session, student) == {}
+        assert await ledger.exposed(session, student) == Decimal(0)
 
 
 async def test_a_stepped_action_replaces_each_bound_with_its_cost_as_it_goes(
@@ -1484,17 +1422,37 @@ async def test_a_stepped_action_replaces_each_bound_with_its_cost_as_it_goes(
 ) -> None:
     plan = subscription(student, Tier.MAX)
     service = metered(database, redis, metering, _answered())
-    reservation = await _held(
-        database, metering, plan, action=Action.DEEP_RESEARCH, hold=Decimal(80)
-    )
+    reservation = await _reserved(database, metering, plan, Action.DEEP_RESEARCH)
 
     async with service.adopt(plan, reservation) as turn:
         turn.enable_write_ahead()
         await turn.complete(chat())
         async with database.session() as session:
-            costs = await ledger.open_costs(session, student)
-        assert costs[reservation.id].exposed == Decimal(0)
-        assert costs[reservation.id].recorded > Decimal(0)
+            assert await ledger.exposed(session, student) == Decimal(0)
+            assert await ledger.student_credits(session, reservation.id) > Decimal(0)
+
+
+async def test_what_is_kept_for_the_final_step_is_not_spent_by_the_steps_before_it(
+    database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
+) -> None:
+    """Room for a report's synthesis is kept under the ceiling from the start (§12.5): a step
+    the ceiling has room for is still not made where the report could no longer follow it,
+    and is made once the report is what is being written (`Turn.release_protection`)."""
+    recorder = Recorder()
+    service = metered(database, redis, metering, _answered(), recorder=recorder)
+    bound = request_bound(metering, service.client, chat(), datetime.now(UTC))
+    await _at_the_ceiling(database, metering, student, bound * Decimal("1.5"))
+
+    async with service.turn(subscription(student), action=Action.REASONING_MESSAGE) as turn:
+        turn.protect_final_step(bound)
+        with pytest.raises(CostCeilingReachedError):
+            await turn.complete(chat())
+        assert recorder.requests == []
+
+        turn.release_protection()
+        await turn.complete(chat())
+
+    assert len(recorder.requests) == 1
 
 
 @pytest.mark.parametrize(("budget_left", "attempts"), [(Decimal(1000), 2), (Decimal(0), 1)])
@@ -1528,9 +1486,7 @@ async def test_a_structured_call_is_cleared_for_every_attempt_it_may_make(
         ),
     )
 
-    async with service.turn(
-        subscription(student), action=Action.REASONING_MESSAGE, reasoning_level="low"
-    ) as turn:
+    async with service.turn(subscription(student), action=Action.REASONING_MESSAGE) as turn:
         await turn.parse(chat(Purpose.ROUTER), Decision)
 
     single = request_bound(metering, service.client, chat(Purpose.ROUTER), datetime.now(UTC))
@@ -1579,7 +1535,7 @@ async def test_a_turn_that_did_no_work_is_released_whole(
     database: Database, redis: RedisConnection, metering: CreditService, student: uuid.UUID
 ) -> None:
     """A turn stopped before anything ran performed nothing (§18.5): released, not settled
-    at zero, so the window gets back exactly what was held."""
+    at zero, so it is not counted as an action that happened."""
     service = metered(database, redis, metering)
     plan = subscription(student)
     reservation = await _reserved(database, metering, plan, Action.REASONING_MESSAGE)
@@ -1595,8 +1551,8 @@ async def test_an_interrupted_stream_is_charged_for_what_it_performed(
 ) -> None:
     """A stream cut short never reports its usage, but the prompt was read and every
     delivered token generated: it settles on the locally measured work (§18.5), filed as
-    uncached input — and stopping was the student's choice, so work beyond the hold is
-    charged too (§18.6)."""
+    uncached input — and stopping was the student's choice, so all of it is charged,
+    whatever that leaves in the window (§18.6)."""
     service = metered(database, redis, metering)
     plan = subscription(student)
     async with database.session() as session:
@@ -1622,42 +1578,10 @@ async def test_an_interrupted_stream_is_charged_for_what_it_performed(
         after = await metering.usage(session, plan, datetime.now(UTC))
     spent = before.general.remaining_5h - after.general.remaining_5h
     assert row.charged_credits is not None
-    assert row.charged_credits > row.held_credits
-    assert row.overrun_credits == row.charged_credits - row.held_credits
-    # The window moved by the charge plus the retention a turn keeps back for its post-turn
-    # work (§11.3), give or take what it refilled between the two reads.
-    assert row.retained_credits is not None
-    assert abs(spent - (row.charged_credits + row.retained_credits)) < Decimal("0.1")
-
-
-@pytest.mark.parametrize(("sent_at", "retained_at"), [("low", "low"), ("xhigh", "max")])
-async def test_a_turn_keeps_back_the_retention_of_the_level_its_answer_was_sent_at(
-    database: Database,
-    redis: RedisConnection,
-    metering: CreditService,
-    student: uuid.UUID,
-    sent_at: str,
-    retained_at: str,
-) -> None:
-    """Per level (founder, 2026-12-15), and an effort that is no served level — an evaluation's
-    pinned arm — at the most intensive one rather than at every post-turn call's hard bound."""
-    assert reasoning_levels(metering.settings).levels[-1] == "max"
-    service = metered(database, redis, metering)
-    plan = subscription(student)
-    reservation = await _reserved(database, metering, plan, Action.REASONING_MESSAGE)
-
-    async with service.adopt(plan, reservation) as turn:
-        turn.record_interrupted(
-            Purpose.CHAT,
-            input_tokens=1_500,
-            output_tokens=200,
-            started=datetime.now(UTC),
-            reasoning_level=sent_at,
-        )
-
-    row = await ledger_row(database, reservation.id)
-    expected = metering._holds.retention(metering.model_price(datetime.now(UTC)), retained_at)
-    assert row.retained_credits == expected
+    assert row.charged_credits > 0
+    # The window moved by the charge and by nothing else, give or take what it refilled
+    # between the two reads.
+    assert abs(spent - row.charged_credits) < Decimal("0.1")
 
 
 async def test_a_stream_stopped_after_its_usage_arrived_is_charged_once(

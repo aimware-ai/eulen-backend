@@ -8,7 +8,7 @@ with a settled charge against it (`eval/thinking/REPORT.md`, F1).
 What the student is told is the *stream*, so these read the frames rather than only the rows:
 `done` must not appear, and the ending must carry `empty_response`, the code that says the
 provider answered with nothing (distinct from `provider_unavailable` by decision,
-`ErrorCode.EMPTY_RESPONSE`). The hold is released, which the ledger says. An answer of
+`ErrorCode.EMPTY_RESPONSE`). The action is released, which the ledger says. An answer of
 whitespace alone is nothing to read and ends the same way. The other ending the finish reason
 decides — a `length` stop, kept and charged by the founder's 2026-10-17 decision — is
 `test_output_bound.py`'s.

@@ -66,7 +66,7 @@ async def student(api: httpx2.AsyncClient, identity: StubIdentityProvider) -> uu
 async def generator(
     api: httpx2.AsyncClient, identity: StubIdentityProvider, subscribe: Subscribe
 ) -> str:
-    """A student on a plan: generation is a model call, and its hold is a real one."""
+    """A student on a plan: generation is a model call, and its admission is a real one."""
     user_id = await signed_in_fresh(api, identity, GENERATOR)
     await subscribe(user_id, Tier.PLUS)
     return GENERATOR

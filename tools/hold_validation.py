@@ -4,6 +4,12 @@
 uv run python -m tools.hold_validation --out eval/reservations/hold_validation.json
 ```
 
+**Nothing is held any more** (§32.155): an action is charged what it cost once it has finished.
+This is the evidence the quantile was chosen on (`eulen.accounts.pricing.holds.HOLD_QUANTILE`),
+which the predictions that remain are still drawn at. "Hold" below, and in the committed report's
+keys, is the figure a prediction names at that quantile. The Council section judged the hold a
+whole session took, which the product no longer predicts, and is kept as the evidence it was.
+
 **A hold is a prediction, so it is judged on turns it has not seen.** The unit left out is a whole
 scenario, because the turns of one scenario resemble each other far more than turns of two: holding
 out single turns would leave each one's siblings in the sample and flatter the result. The first

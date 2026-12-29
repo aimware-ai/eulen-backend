@@ -19,9 +19,10 @@ from sqlalchemy import func, select
 from config.base import AppSettings
 from eulen.accounts import ledger
 from eulen.accounts.cost_ceiling import CEILING_PERIOD
-from eulen.accounts.credits import CreditService, Recorded, VendorUse
-from eulen.accounts.ledger import ModelCall, OpenCost, Purpose, Reservation
+from eulen.accounts.credits import CreditService, Recorded, Refusal, VendorUse
+from eulen.accounts.ledger import ModelCall, Purpose, Reservation
 from eulen.accounts.metering import (
+    ACTION_POOL,
     AbsorbedCause,
     Action,
     Attribution,
@@ -33,35 +34,30 @@ from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.data.engine import Database
 from tests.eulen.accounts.test_cost_ceiling import cap, spent
-from tests.eulen.accounts.test_credits import CHAT_MODEL, metering, metering_settings, plan, student
+from tests.eulen.accounts.test_credits import (
+    CHAT_MODEL,
+    metering,
+    metering_settings,
+    plan,
+    stored_plan,
+    student,
+)
 
 __all__ = ["metering", "metering_settings", "student"]
 
 
-async def opened(
-    metering: CreditService, subscription: Subscription, now: datetime, hold: str = "1"
-) -> Reservation:
-    admission = await metering.reserve(
-        subscription, action=Action.ATTACHMENT_PROCESSING, now=now, hold=Decimal(hold)
-    )
+async def opened(metering: CreditService, subscription: Subscription, now: datetime) -> Reservation:
+    admission = await metering.reserve(subscription, action=Action.ATTACHMENT_PROCESSING, now=now)
     assert admission.reservation is not None
     return admission.reservation
 
 
-async def stored_plan(database: Database, user: uuid.UUID) -> Subscription:
-    """The student's plan as a retrieval rung finds it: stored, because it looks it up by id."""
-    async with database.session() as session:
-        session.add(plan(user))
-    return plan(user)
-
-
 async def committed(database: Database, user: uuid.UUID, now: datetime) -> Decimal:
-    """What the gate reads: real cost so far plus everything unfinished is committed to."""
+    """What the gate reads: real cost so far plus what the calls in flight can still cost."""
     async with database.session() as session:
-        costs = await ledger.open_costs(session, user)
-        return await ledger.cost_since(session, user, since=now - CEILING_PERIOD) + sum(
-            (cost.committed for cost in costs.values()), Decimal(0)
-        )
+        return await ledger.cost_since(
+            session, user, since=now - CEILING_PERIOD
+        ) + await ledger.exposed(session, user)
 
 
 async def exposures(database: Database, user: uuid.UUID) -> int:
@@ -216,30 +212,6 @@ async def test_an_embedding_past_the_ceiling_is_refused_and_one_that_fits_is_cou
     assert await exposures(database, student) == 1
 
 
-# --------------------------------------------------------------- what a commitment is ---
-
-
-@pytest.mark.parametrize(
-    ("cost", "expected"),
-    [
-        # A turn: a small prediction held, and a large call in flight.
-        (OpenCost(held=Decimal(34), exposed=Decimal(120)), Decimal(120)),
-        # An upload: held at its bound, nothing in flight.
-        (OpenCost(held=Decimal(400)), Decimal(400)),
-        # What has been recorded is on the ledger, so it is not committed as well.
-        (OpenCost(held=Decimal(50), recorded=Decimal(40)), Decimal(10)),
-        (OpenCost(held=Decimal(50), recorded=Decimal(90)), Decimal(0)),
-        # Purchased credits hold the student's own money; a call Eulen pays for still counts.
-        (OpenCost(held=Decimal(500), from_overage=True), Decimal(0)),
-        (OpenCost(held=Decimal(500), exposed=Decimal(20), from_overage=True), Decimal(20)),
-    ],
-)
-def test_an_open_action_commits_the_larger_of_its_hold_and_its_calls(
-    cost: OpenCost, expected: Decimal
-) -> None:
-    assert cost.committed == expected
-
-
 # ------------------------------------------------------------------------- the gate ---
 
 
@@ -276,18 +248,16 @@ async def test_a_call_that_does_not_fit_is_refused_and_leaves_nothing(
     assert await exposures(database, student) == 0
 
 
-async def test_a_prediction_admits_a_turn_the_worst_case_of_its_call_then_refuses(
+async def test_a_turn_starts_while_anything_is_left_and_only_a_call_that_cannot_fit_is_stopped(
     metering: CreditService, database: Database, student: uuid.UUID
 ) -> None:
-    """The ceiling is no longer reached by a guess: a turn starts on what it is predicted to
-    cost, and only a call that really cannot fit is stopped."""
+    """The ceiling is not reached by a guess made before a prompt exists: a turn starts
+    while anything is left under it, and each call is held to its own worst case."""
     now = datetime.now(UTC)
     subscription = plan(student)
     await spent(database, student, cap(metering, Tier.PLUS, now) - Decimal(60), at=now)
 
-    admission = await metering.reserve(
-        subscription, action=Action.REASONING_MESSAGE, now=now, reasoning_level="high"
-    )
+    admission = await metering.reserve(subscription, action=Action.REASONING_MESSAGE, now=now)
 
     assert admission.reservation is not None
     assert await clear(metering, subscription, admission.reservation, Decimal(20), now) is not None
@@ -320,11 +290,16 @@ async def test_a_call_in_flight_stops_an_admission_it_would_not_leave_room_for(
     reservation = await opened(metering, subscription, now)
     assert await clear(metering, subscription, reservation, Decimal(100), now) is not None
 
-    admission = await metering.reserve(
-        subscription, action=Action.ATTACHMENT_PROCESSING, now=now, hold=Decimal(2)
+    needing_room = await metering.reserve(
+        subscription, action=Action.DEEP_RESEARCH, now=now, room=Decimal(2)
+    )
+    needing_none = await metering.reserve(
+        subscription, action=Action.ATTACHMENT_PROCESSING, now=now
     )
 
-    assert admission.reservation is None
+    assert needing_room.reservation is None
+    assert needing_room.refusal is Refusal.COST_CEILING
+    assert needing_none.reservation is not None  # one credit is left, and each call is cleared
 
 
 async def test_what_purchased_credits_pay_needs_no_room(
@@ -400,7 +375,7 @@ async def test_closing_an_action_replaces_the_bound_of_a_call_that_reported(
 ) -> None:
     now = datetime.now(UTC)
     subscription = plan(student)
-    reservation = await opened(metering, subscription, now, hold="10")
+    reservation = await opened(metering, subscription, now)
     exposure = await clear(metering, subscription, reservation, Decimal(100), now)
     assert exposure is not None
 
@@ -422,7 +397,7 @@ async def test_a_call_a_dead_attempt_left_counts_until_the_sweep_records_it(
     The provider may have billed it, so it is never dropped, and never counted twice."""
     now = datetime.now(UTC)
     subscription = plan(student)
-    reservation = await opened(metering, subscription, now, hold="10")
+    reservation = await opened(metering, subscription, now)
     assert await clear(metering, subscription, reservation, Decimal(100), now) is not None
 
     await close(metering, database, subscription, reservation, now, closing)
@@ -482,11 +457,11 @@ async def test_a_call_that_never_reported_stays_on_the_record(
     assert await committed(database, student, now) == Decimal("131.2")
 
 
-async def test_a_swept_hold_records_its_largest_possible_cost(
+async def test_a_swept_action_records_its_largest_possible_cost(
     metering: CreditService, database: Database, student: uuid.UUID
 ) -> None:
-    """A hold is a prediction, so what a dead process can have spent is its call in flight,
-    and any before it that may have been billed."""
+    """What a dead process can have spent is its call in flight, and any before it that may
+    have been billed."""
     long_ago = datetime.now(UTC) - timedelta(hours=3)
     subscription = plan(student)
     reservation = await opened(metering, subscription, long_ago)
@@ -530,36 +505,6 @@ async def test_a_dead_post_turn_call_leaves_its_bound_on_the_settled_turn(
     assert await committed(database, student, now) == Decimal(25)
 
 
-async def test_a_top_up_counts_from_the_moment_it_is_granted_until_it_lands(
-    metering: CreditService,
-    database: Database,
-    student: uuid.UUID,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A hold grows when its movement lands, after the admission lock is gone. Between the two
-    a second admission must already see the money as spoken for. It is no provider call, so
-    nothing of it can be taken for one that may have been billed."""
-    now = datetime.now(UTC)
-    subscription = plan(student)
-    reservation = await opened(metering, subscription, now, hold="10")
-    landing = metering.movements.land
-    seen: list[Decimal] = []
-
-    async def watching(op_id: str):  # type: ignore[no-untyped-def]
-        seen.append(await committed(database, student, now))
-        assert await exposures(database, student) == 0
-        return await landing(op_id)
-
-    monkeypatch.setattr(metering.movements, "land", watching)
-
-    assert await metering.top_up(
-        subscription, reservation=reservation, amount=Decimal(40), step="s", now=now
-    )
-
-    assert seen == [Decimal(50)]
-    assert await committed(database, student, now) == Decimal(50)
-
-
 # ----------------------------------------------------- the costs that had no line ---
 
 
@@ -579,7 +524,7 @@ async def test_what_eulen_paid_on_a_purchased_credit_action_counts(
     assert await committed(database, student, now) == Decimal(30)
 
 
-async def test_an_overrun_purchased_credits_could_not_cover_counts(
+async def test_what_a_charge_took_purchased_credits_below_zero_by_counts(
     metering: CreditService, database: Database, student: uuid.UUID
 ) -> None:
     now = datetime.now(UTC)
@@ -591,7 +536,7 @@ async def test_an_overrun_purchased_credits_could_not_cover_counts(
                 status=LedgerStatus.SETTLED,
                 settled_at=now,
                 from_overage=True,
-                overrun_credits=Decimal(7),
+                uncovered_credits=Decimal(7),
             )
         )
 
@@ -697,22 +642,15 @@ def _row(
     status: LedgerStatus = LedgerStatus.RESERVED,
     from_overage: bool = False,
     settled_at: datetime | None = None,
-    overrun_credits: Decimal | None = None,
-    retained_credits: Decimal | None = None,
-    retention_charged_credits: Decimal | None = None,
+    uncovered_credits: Decimal | None = None,
 ) -> CreditLedgerEntry:
-    from eulen.accounts.metering import ACTION_POOL
-
     return CreditLedgerEntry(
         user_id=user,
         reservation_id=reservation,
         action=Action.REASONING_MESSAGE,
         pool=ACTION_POOL[Action.REASONING_MESSAGE],
         status=status,
-        held_credits=Decimal(0),
         from_overage=from_overage,
         settled_at=settled_at,
-        overrun_credits=overrun_credits,
-        retained_credits=retained_credits,
-        retention_charged_credits=retention_charged_credits,
+        uncovered_credits=uncovered_credits,
     )

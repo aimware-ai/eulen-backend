@@ -1,5 +1,5 @@
-"""The enforcement algorithm: two token buckets per pool, atomic, most-restrictive-wins
-(§18.4, §18.5, §18.7, §18.8).
+"""The balances: two token buckets per pool and the purchased-credit ledger (§18.4, §18.7,
+§18.8).
 
 **Why token bucket, restated because it is load-bearing** (§18.4): it is the only
 algorithm with **zero boundary effect by construction** — which is what "rolling window"
@@ -7,28 +7,34 @@ actually means — it natively supports variable-weight debits, which heterogene
 costs require, it is O(1) storage per user per window, and it is the exact mechanism the
 reference class Eulen models its overage on already uses.
 
-**The atomicity is the whole design.** Refill, check and deduct happen inside one Redis
-Lua script (§18.4), because read-then-write across two round trips is the one real
-objection to a token bucket: two concurrent requests both read a balance of 5, both
-decide 4 is affordable, and both deduct. The script closes that by construction, and
-`tests/eulen/accounts/test_buckets.py` fires concurrent spends at one bucket to prove it
-— §29.2 lists that test as one that is not optional.
+**Nothing is taken before the work** (§18.5, §32.155). An action starts while both of its
+pool's windows have something left, and is charged what it cost once it has finished. So a
+balance is only ever read (`_READ`) or moved by a signed amount (`_ADJUST`), and a charge has
+no floor: a window an action took below zero refills back through it at the ordinary rate,
+and nothing starts from it until it holds something again.
+
+**Each move is atomic and lands once.** Refill and move happen inside one Redis Lua script,
+under the operation's marker, so two charges landing together cannot both be computed from
+the same balance and a replayed one moves nothing (`eulen.accounts.movements`).
+`tests/eulen/accounts/test_buckets.py` fires concurrent moves at one bucket to prove it —
+§29.2 lists that test as one that is not optional. Two admissions cannot both read the same
+room either: they are serialised per student (`eulen.data.locks.lock_admission`).
 
 **Redis is not the system of record** (§4.4). Balances mirror to `credit_buckets` /
 `web_search_quota` as each movement lands, and a missing Redis key is re-seeded from
 Postgres rather than treated as a full bucket. That ordering matters in one direction
 only: a Redis
 flush must degrade to a re-read, never to granted usage. The seeding is a two-phase call
-— attempt, and on `UNINITIALISED` load from Postgres and attempt again — so the warm
+— attempt, and on a missing key load from Postgres and attempt again — so the warm
 path costs one round trip and only a cold key costs two.
 
 **The check order is 5h → 5d → overage** (§18.7), and overage is a third, non-time-based
-ledger drawn only after both windows are exhausted. It is topped up by purchase, never
-by refill.
+ledger an action draws only when a window has nothing left. It is topped up by purchase,
+never by refill.
 
 **A hard block is computable, not approximate** (§18.8). A token bucket's refill rate is
-known, so the exact instant the request would become affordable is arithmetic:
-`(cost - balance) / refill_per_second`. That is what lets the refusal carry a real reset
+known, so the exact instant a window holds something again is arithmetic:
+`-balance / refill_per_second`. That is what lets the refusal carry a real reset
 time instead of "try again later", which is the single sharpest complaint the
 competitive research found across the whole category.
 
@@ -42,11 +48,11 @@ actually is.
 from __future__ import annotations
 
 import logging
+import math
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from enum import StrEnum
 from typing import Final
 
 from redis.commands.core import AsyncScript
@@ -62,6 +68,7 @@ from eulen.accounts.metering import (
     WebSearchQuota,
     Window,
 )
+from eulen.accounts.pricing.units import MICRO_CREDIT
 from eulen.data.redis import KeyRole, RedisConnection, namespaced_key
 
 logger = logging.getLogger(__name__)
@@ -202,53 +209,7 @@ async def _overage_row(
     return found.scalars().first()
 
 
-class Outcome(StrEnum):
-    """What the script decided."""
-
-    UNINITIALISED = "uninitialised"
-    """At least one key was missing and no seed was supplied. Not a refusal — the
-    caller loads from Postgres and asks again."""
-
-    ALLOWED_FROM_WINDOW = "allowed_from_window"
-    """Both windows could afford it, and both were debited (§18.4)."""
-
-    ALLOWED_FROM_OVERAGE = "allowed_from_overage"
-    """A window was exhausted and purchased credits covered it (§18.7)."""
-
-    BLOCKED = "blocked"
-    """§18.8's hard block. The response carries the binding window and its exact reset
-    instant, never a generic error."""
-
-
-class SpendSource(StrEnum):
-    """Which ledgers a spend may draw (§18.7).
-
-    An admission may draw either — windows first, purchased credits once they are spent. A
-    stepped action's top-up draws only the source its first hold came from, so every refund
-    of that action returns to one ledger and a purchased credit is never silently
-    converted into a window's allowance.
-    """
-
-    ANY = "any"
-    WINDOWS = "windows"
-    OVERAGE = "overage"
-
-
-_SOURCE_ARGUMENT: Final[dict[SpendSource, str]] = {
-    SpendSource.ANY: "0",
-    SpendSource.WINDOWS: "1",
-    SpendSource.OVERAGE: "2",
-}
-
-
-_STATUS_TO_OUTCOME: Final[dict[int, Outcome]] = {
-    0: Outcome.UNINITIALISED,
-    1: Outcome.ALLOWED_FROM_WINDOW,
-    2: Outcome.ALLOWED_FROM_OVERAGE,
-    3: Outcome.BLOCKED,
-}
-
-_SPEND: Final = """
+_READ: Final = """
 -- A bucket key is a hash of two fields: 'b', the balance at 't', and 't', the instant
 -- that balance was accurate. One character each because they are on the wire on every
 -- request.
@@ -270,26 +231,23 @@ local function load(key, capacity, rate, now_ms, seeded, seed_balance, seed_ms)
     refilled_to = now_ms
   end
   if balance > capacity then balance = capacity end
-  -- No floor: a balance an overrun took below zero refills back through it at the ordinary
-  -- rate, and nothing is admitted until it can afford a hold again (Sec 18.6).
+  -- No floor: a balance a charge took below zero refills back through it at the ordinary
+  -- rate, and nothing starts from it until it holds something again (Sec 18.5).
   return balance, refilled_to
 end
 
 local now_ms       = tonumber(ARGV[1])
-local cost         = tonumber(ARGV[2])
-local seeded       = tonumber(ARGV[3])
-local ttl          = tonumber(ARGV[4])
-local cap_a        = tonumber(ARGV[5])
-local rate_a       = tonumber(ARGV[6])
-local seed_bal_a   = tonumber(ARGV[7])
-local seed_ms_a    = tonumber(ARGV[8])
-local cap_b        = tonumber(ARGV[9])
-local rate_b       = tonumber(ARGV[10])
-local seed_bal_b   = tonumber(ARGV[11])
-local seed_ms_b    = tonumber(ARGV[12])
-local seed_overage = tonumber(ARGV[13])
-local source       = tonumber(ARGV[14])
-local op           = ARGV[15]
+local seeded       = tonumber(ARGV[2])
+local ttl          = tonumber(ARGV[3])
+local cap_a        = tonumber(ARGV[4])
+local rate_a       = tonumber(ARGV[5])
+local seed_bal_a   = tonumber(ARGV[6])
+local seed_ms_a    = tonumber(ARGV[7])
+local cap_b        = tonumber(ARGV[8])
+local rate_b       = tonumber(ARGV[9])
+local seed_bal_b   = tonumber(ARGV[10])
+local seed_ms_b    = tonumber(ARGV[11])
+local seed_overage = tonumber(ARGV[12])
 
 local balance_a, refilled_a = load(KEYS[1], cap_a, rate_a, now_ms, seeded, seed_bal_a, seed_ms_a)
 local balance_b, refilled_b = load(KEYS[2], cap_b, rate_b, now_ms, seeded, seed_bal_b, seed_ms_b)
@@ -308,63 +266,22 @@ else
   overage = tonumber(overage)
 end
 
--- The operation's marker, when the caller named one. A decision that already landed is
--- returned as it was taken, and the amount is not taken again: an admission replayed by a
--- crash between the script and the row it flips must be admitted once, and a top-up the
--- same. The balances are still refilled and written back, so the replay reports the state
--- the first attempt left rather than the state it started from -- which is what the mirror
--- write after a replay is for.
-local decided = false
-if op ~= '' then
-  local stored = redis.call('GET', KEYS[4])
-  if stored ~= false then decided = tonumber(stored) end
-end
-
-local status
-if decided ~= false then
-  status = decided
-elseif source ~= 2 and balance_a >= cost and balance_b >= cost then
-  -- Most-restrictive-wins: admitted only if BOTH windows can afford it, and debited
-  -- from both on success (Sec 18.4).
-  balance_a = balance_a - cost
-  balance_b = balance_b - cost
-  status = 1
-elseif source ~= 1 and overage >= cost then
-  -- Sec 18.7's check order: 5h bucket, then 5d bucket, then the overage ledger. The
-  -- windows are left untouched -- an exhausted window is exhausted, and spending
-  -- purchased credits must not push a bucket negative and delay its own refill.
-  overage = overage - cost
-  status = 2
-else
-  status = 3
-end
-
--- Written on every path, including the refusal. A refused request still advanced both
--- buckets' clocks by refilling them, and discarding that would mean a client retrying
--- in a tight loop never accumulates the refill it is waiting for. The instant written
--- is the effective one -- never a bare now_ms, which a stale clock would use to rewind
--- the bucket and mint back what was just spent.
+-- Written back, though nothing was taken. A read still advanced both buckets' clocks by
+-- refilling them, and a key the read seeded has to exist for the next move to land on. The
+-- instant written is the effective one -- never a bare now_ms, which a stale clock would use
+-- to rewind the bucket and mint back what was just spent.
 redis.call('HSET', KEYS[1], 'b', string.format('%.6f', balance_a), 't', refilled_a)
 redis.call('HSET', KEYS[2], 'b', string.format('%.6f', balance_b), 't', refilled_b)
 redis.call('PEXPIRE', KEYS[1], ttl)
 redis.call('PEXPIRE', KEYS[2], ttl)
-if overage_missing or (status == 2 and decided == false) then
-  -- The overage ledger has no clock, so it is written only when it changed (or when it
-  -- was just seeded); rewriting an unchanged value on every spend would refresh its TTL
-  -- for nothing.
+if overage_missing then
+  -- The overage ledger has no clock, so it is written only when it was just seeded;
+  -- rewriting an unchanged value on every read would refresh its TTL for nothing.
   redis.call('SET', KEYS[3], string.format('%.6f', overage), 'PX', ttl)
-end
-if op ~= '' and decided == false and status ~= 3 then
-  -- The decision, recorded beside the balances in the same atomic step, so the replay above
-  -- can return it instead of taking it again. Only an *allowed* one is written: an operation
-  -- is a step that happens once, but a step that was refused took nothing, and the window it
-  -- asked from refills -- so a refusal left here would turn a temporary answer into a
-  -- permanent one for every later attempt at the same step.
-  redis.call('SET', KEYS[4], string.format('%d', status), 'PX', ttl)
 end
 
 return {
-  status,
+  1,
   string.format('%.6f', balance_a),
   string.format('%.6f', balance_b),
   string.format('%.6f', overage),
@@ -372,11 +289,10 @@ return {
   string.format('%.0f', refilled_b)
 }
 """
-"""Refill, check and deduct across one pool's two windows and the overage ledger.
+"""Refill one pool's two windows to now and report them with the purchased-credit balance.
 
-One script, because §18.4 requires the three steps to be atomic and because
-most-restrictive-wins is a property of the *pair* — evaluating the windows in two calls
-would admit a request that only one of them could afford.
+One script, because the answer an admission acts on is a property of the *pair* — a window
+read in each of two calls could be told apart by a charge landing between them.
 
 Balances are written back as fixed six-decimal strings rather than as Lua numbers, so a
 small balance never reaches Redis in scientific notation and come back as an unparseable
@@ -387,19 +303,8 @@ of what is stored and the caller's clock: a request whose clock is behind the st
 instant refills nothing and leaves the instant alone. Writing a bare `now_ms` there would
 let one stale clock rewind the bucket, and every later call would then re-mint the refill
 between the two instants — the balance grows with no spend and no purchase. The answer
-carries both effective instants back so the Postgres mirror can persist what was actually
-written rather than what the wall clock happened to say at mirror time.
-
-**`KEYS[4]` is the operation's marker, when the caller names one (`ARGV[15]`), and it is
-what makes an admission or a top-up exactly-once.** The decision is written in the same
-atomic step as the amount, so a crash between the script and the Postgres write that flips
-the row cannot decide twice; the replay reads the marker and answers with the decision
-already taken, having refilled and written the balances back as any call does. **Only an
-allowed decision is marked.** A refusal moved nothing, so there is nothing for a replay to
-avoid doing twice; marking it would instead make the answer permanent, and a later attempt
-at the same step would be refused against a window that has since refilled
-(`eulen.accounts.movements.Movements.reopen`). `_ADJUST` carries the same key for the owed
-effects and means something narrower there: the amount landed.
+carries both effective instants back so a reset time is counted from where the bucket
+really is.
 """
 
 _ADJUST: Final = """
@@ -487,22 +392,22 @@ end
 redis.call('SET', marker, '1', 'PX', ttl)
 return answer(1)
 """
-"""Move a signed amount into or out of whichever ledger an action drew (§18.5, §18.6).
+"""Move a signed amount into or out of whichever ledger an action drew (§18.6).
 
-Positive returns an unused hold; negative charges what an action cost beyond its hold, or
-post-turn work beyond its retention. Only a return is capped at capacity; a charge has no
-floor, because a student bears what their action cost (founder, 2026-09-27).
+Negative charges what an action cost; positive is a grant or a refund. Only a positive
+move is capped at capacity; a charge has no floor, because a student bears what their
+action cost (founder, 2026-09-27).
 
 **Refill, then apply, then clamp.** The amount lands at the instant it is applied, after
 the refill owed to the present has accrued. Applying it at a stored instant instead is
 *not* arithmetically the same under the capacity clamp: a debit taken near capacity would
-be re-minted by the clamp as the bucket refilled, silently absorbing what an action cost
-beyond its hold (or a post-turn charge) — the student would be handed back the debit. The
+be re-minted by the clamp as the bucket refilled, silently absorbing what an action
+cost — the student would be handed back the debit. The
 accrual itself is capped before the amount for the same reason: a bucket never exceeds
 capacity at any instant.
 
 **The instant written is monotone** — the later of the stored one and `now`, exactly as
-`_SPEND` writes it. A stale clock must not rewind the bucket and mint the same refill
+`_READ` writes it. A stale clock must not rewind the bucket and mint the same refill
 twice; a clock ahead of the stored instant keeps its lead rather than being told it is
 earlier than the state it is correcting.
 
@@ -510,7 +415,7 @@ earlier than the state it is correcting.
 refund would be Redis granting usage (§4.4); dropping the amount — what this script did
 before, returning 0 on a missing key — lost the refund outright, because the mirror that
 follows re-seeded from the row the refund never reached. So the call is two-phase like
-`_SPEND`: attempt, and on a missing key load the seed and attempt again.
+`_READ`: attempt, and on a missing key load the seed and attempt again.
 
 **KEYS[4] is the operation's marker**, and it is what makes the move exactly-once. The
 script writes it in the same atomic step as the amount, so a crash between the two writes
@@ -525,7 +430,7 @@ The answer always names all three balances and both instants. Values for the led
 call did not touch are what Redis held for it — unrefilled and unwritten — so a caller
 writes back exactly the rows the move changed and never one it merely read (see `adjust`).
 The sentinel that asks for a seed answers in that same six-element shape, so the caller
-unpacks one layout on every path — the discipline `_SPEND` keeps for its own two phases.
+unpacks one layout on every path — the discipline `_READ` keeps for its own two phases.
 """
 
 
@@ -555,13 +460,13 @@ class PoolState:
     """The instant each balance is accurate at — what the bucket's clock actually holds.
 
     Never earlier than the caller's own clock: the scripts only move an instant forward
-    (see `_SPEND`). Reading this back is what lets the write-back persist the instant the
+    (see `_READ`). Reading this back is what lets the write-back persist the instant the
     bucket was really left at, rather than the wall clock at write time, which a stale
     settle would otherwise use to rewind the row."""
 
     @property
     def binding_window(self) -> Window:
-        """The window with the least headroom — the one that will refuse first.
+        """The window with the least headroom — the one that runs out first.
 
         Compared as a fraction of capacity rather than in absolute credits, because the
         5-day bucket is 3.25x the 5-hour one: an absolute comparison would name the
@@ -577,48 +482,49 @@ class PoolState:
             return Decimal(0)
         return self.remaining[window] / capacity
 
-    def reset_at(self, cost: Decimal, capacities: Capacities) -> datetime | None:
-        """When this pool could next afford `cost`, exactly (§18.8).
+    @property
+    def exhausted(self) -> bool:
+        """Whether a window has nothing left, so that nothing starts from this pool (§18.5).
+
+        Most-restrictive-wins: an action needs something left in **both** windows (§18.4).
+        Something is the smallest amount a balance carries, so a window a charge took to
+        exactly zero is exhausted too.
+        """
+        return any(self.remaining[window] < MICRO_CREDIT for window in Window)
+
+    def resets(self, capacities: Capacities) -> dict[Window, datetime | None]:
+        """For each window with nothing left, when it will next have something, exactly
+        (§18.8). Nothing starts from this pool before the latest of them.
 
         Counted from `refilled_to`, not from the caller's clock: the balances are
-        accurate at that instant, so the refill that closes the shortfall cannot arrive
+        accurate at that instant, so the refill that covers a deficit cannot arrive
         before it — a bucket whose clock leads a skewed caller would otherwise be
-        promised an instant it is not yet at.
+        promised an instant it is not yet at. Rounded up to the bucket's own resolution,
+        the millisecond, and one more: an action sent at the instant named must start.
 
-        `None` when the cost exceeds a window's entire capacity — a Deep Research run
-        against an Idle allowance never becomes affordable by waiting, and reporting a
-        reset instant for it would be a promise the refill cannot keep. That case is a
-        tier gate, not a usage block, and the caller says so.
+        `None` for a window that never refills, because this plan gives it no capacity:
+        waiting does not help, and an instant would be a promise the refill cannot keep.
         """
-        latest: datetime | None = None
+        resets: dict[Window, datetime | None] = {}
         for window in (Window.FIVE_HOURS, Window.FIVE_DAYS):
-            shortfall = cost - self.remaining[window]
+            shortfall = MICRO_CREDIT - self.remaining[window]
             if shortfall <= 0:
                 continue
-            if cost > self.capacity[window]:
-                return None
             rate = capacities.refill_per_second(window)
             if rate <= 0:
-                return None
-            at = self.refilled_to[window] + timedelta(seconds=float(shortfall / rate))
-            latest = at if latest is None or at > latest else latest
-        return latest
+                resets[window] = None
+                continue
+            wait = timedelta(milliseconds=math.ceil(shortfall / rate * 1000) + 1)
+            resets[window] = self.refilled_to[window] + wait
+        return resets
 
 
 @dataclass(frozen=True, slots=True)
-class SpendResult:
-    """The outcome of one check-and-deduct, with everything §18.8 asks a refusal to
-    carry."""
+class Balances:
+    """One pool's two windows and the purchased-credit balance, refilled to the instant read."""
 
-    outcome: Outcome
-    pool: Pool
     state: PoolState
     overage_remaining: Decimal
-
-    @property
-    def from_overage(self) -> bool:
-        """Whether purchased credits paid for this, which is what a refund must know."""
-        return self.outcome is Outcome.ALLOWED_FROM_OVERAGE
 
 
 @dataclass(frozen=True, slots=True)
@@ -668,7 +574,7 @@ class _Seed:
 
 
 class BucketEngine:
-    """The check-and-deduct path, over the process's shared Redis connection.
+    """The read and the signed move, over the process's shared Redis connection.
 
     Holds no per-user state. One instance per process, built beside the other runtime
     collaborators, so the Lua scripts are registered once rather than on every request.
@@ -676,7 +582,7 @@ class BucketEngine:
 
     def __init__(self, connection: RedisConnection) -> None:
         self._connection = connection
-        self._spend_script: AsyncScript | None = None
+        self._read_script: AsyncScript | None = None
         self._adjust_script: AsyncScript | None = None
 
     @property
@@ -685,72 +591,55 @@ class BucketEngine:
         buckets — the spend fuse (`eulen.accounts.fuse`)."""
         return self._connection
 
-    def _spend_lua(self) -> AsyncScript:
-        if self._spend_script is None:
-            self._spend_script = self._connection.client.register_script(_SPEND)
-        return self._spend_script
+    def _read_lua(self) -> AsyncScript:
+        if self._read_script is None:
+            self._read_script = self._connection.client.register_script(_READ)
+        return self._read_script
 
     def _adjust_lua(self) -> AsyncScript:
         if self._adjust_script is None:
             self._adjust_script = self._connection.client.register_script(_ADJUST)
         return self._adjust_script
 
-    async def spend(
+    async def read(
         self,
         session: AsyncSession,
         user_id: uuid.UUID,
         *,
         pool: Pool,
-        cost: Decimal,
         capacities: Capacities,
         now: datetime,
-        source: SpendSource = SpendSource.ANY,
-        op_id: str | None = None,
-    ) -> SpendResult:
-        """Check `cost` against both of `pool`'s windows and deduct, or refuse (§18.4).
+    ) -> Balances:
+        """`pool`'s balances refilled to `now`, taking nothing (§18.8's first obligation).
+
+        What an admission decides from, and what is disclosed: one read, so the two can
+        never disagree about what is left.
 
         Two phases, and only a cold key pays for the second: the script is attempted
-        without seeds, and a missing key comes back as `UNINITIALISED` rather than as a
-        full bucket. Only then is Postgres read — or the mirror rows created, for an
-        account that has never spent anything — and the script attempted again.
-
-        **`op_id` names the operation whose decision this is**, and is what makes an
-        admission or a top-up exactly-once across a crash: an allowed decision lands beside
-        the balances under that name, and a replay is answered from it rather than deciding
-        again (`eulen.accounts.movements`). A refusal is not remembered — it moved nothing,
-        and a step run again may be affordable — and neither is a read of the balances,
-        which decides nothing.
+        without seeds, and a missing key is reported rather than read as a full bucket.
+        Only then is Postgres read — or the mirror rows created, for an account that has
+        never spent anything — and the script attempted again.
         """
-        result = await self._invoke(
-            user_id, pool, cost, capacities, now, source, op_id=op_id, seed=None
-        )
-        if result.outcome is not Outcome.UNINITIALISED:
-            return result
-
+        balances = await self._invoke_read(user_id, pool, capacities, now, seed=None)
+        if balances is not None:
+            return balances
         seed = await self._load_seed(session, user_id, pool, capacities, now)
-        result = await self._invoke(
-            user_id, pool, cost, capacities, now, source, op_id=op_id, seed=seed
-        )
-        if result.outcome is Outcome.UNINITIALISED:  # pragma: no cover — seeded call
-            raise RuntimeError("A seeded bucket call still reported uninitialised state.")
-        return result
+        balances = await self._invoke_read(user_id, pool, capacities, now, seed=seed)
+        if balances is None:  # pragma: no cover — a seeded call cannot report uninitialised
+            raise RuntimeError("A seeded bucket read still reported uninitialised state.")
+        return balances
 
-    async def _invoke(
+    async def _invoke_read(
         self,
         user_id: uuid.UUID,
         pool: Pool,
-        cost: Decimal,
         capacities: Capacities,
         now: datetime,
-        source: SpendSource,
         *,
-        op_id: str | None,
         seed: _Seed | None,
-    ) -> SpendResult:
-        now_ms = int(now.timestamp() * 1000)
+    ) -> Balances | None:
         arguments: list[str] = [
-            str(now_ms),
-            str(cost),
+            str(int(now.timestamp() * 1000)),
             "1" if seed is not None else "0",
             str(int(KEY_TTL.total_seconds() * 1000)),
         ]
@@ -766,26 +655,19 @@ class BucketEngine:
                 ]
             )
         arguments.append(str(seed.overage if seed is not None else Decimal(0)))
-        arguments.append(_SOURCE_ARGUMENT[source])
-        # Empty means "this call names no operation": the script then neither reads nor
-        # writes a marker, which is what a read of the balances wants.
-        arguments.append(op_id if op_id is not None else "")
 
-        raw = await self._spend_lua()(
+        raw = await self._read_lua()(
             keys=[
                 _bucket_key(user_id, pool, Window.FIVE_HOURS),
                 _bucket_key(user_id, pool, Window.FIVE_DAYS),
                 _overage_key(user_id),
-                # Never touched when the argument says no operation was named; an empty key
-                # says so rather than aliasing one of the three the script does use.
-                _op_key(user_id, op_id) if op_id is not None else "",
             ],
             args=arguments,
         )
         status, five_hour, five_day, overage, instant_a, instant_b = raw
-        return SpendResult(
-            outcome=_STATUS_TO_OUTCOME[int(status)],
-            pool=pool,
+        if int(status) == 0:
+            return None
+        return Balances(
             state=PoolState(
                 pool=pool,
                 remaining={
@@ -816,20 +698,19 @@ class BucketEngine:
         now: datetime,
         op_id: str,
     ) -> AdjustResult:
-        """Apply a signed `amount` to whichever ledger an action drew (§18.5, §18.6).
+        """Apply a signed `amount` to whichever ledger an action drew (§18.6).
 
-        Positive returns an unused hold; negative charges what an action cost beyond what
-        it held. Seeded from Postgres on a cold key, exactly as `spend` is.
+        Negative charges what an action cost; positive is a grant or a refund. Seeded from
+        Postgres on a cold key, exactly as `read` is.
 
         **`op_id` names the operation and is not optional.** The script writes a marker
         under it in the same atomic step as the amount, so the same `op_id` can never move
         the balance twice. Callers take the name from the durable intent they are applying
         (`balance_movements.op_id`), never from a fresh id, or the guard guards nothing.
 
-        **Zero is not a no-op here.** A settle whose work cost exactly what it held still
-        has a mirror to bring level; the move refills the bucket to `now` and hands back
-        the state for the write-back. Skipping it would leave the mirror at whatever the
-        last non-zero effect happened to leave it at.
+        **Zero is not a no-op here.** An action that cost its student nothing still has a
+        mirror to bring level; the move refills the bucket to `now` and hands back the state
+        for the write-back.
 
         The returned state covers all three ledgers, but only the ones this call touched
         are safe to write back — the others were read, not moved. `to_overage` says which.
@@ -910,27 +791,6 @@ class BucketEngine:
                     Window.FIVE_DAYS: datetime.fromtimestamp(int(instant_b) / 1000, tz=UTC),
                 },
             ),
-        )
-
-    async def read(
-        self,
-        session: AsyncSession,
-        user_id: uuid.UUID,
-        *,
-        pool: Pool,
-        capacities: Capacities,
-        now: datetime,
-    ) -> SpendResult:
-        """Current balances without spending anything (§18.8's first obligation).
-
-        Implemented as a spend of zero rather than as a second code path. Remaining
-        budget has to be queryable at any time and is returned on every generation
-        response, so it is read constantly — and a separate read that computed refill
-        its own way is a second answer to the same question, which would eventually
-        disagree with the one enforcement uses.
-        """
-        return await self.spend(
-            session, user_id, pool=pool, cost=Decimal(0), capacities=capacities, now=now
         )
 
     async def _load_seed(

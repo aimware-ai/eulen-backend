@@ -390,7 +390,6 @@ async def test_the_holds_refusal_falls_back_and_its_rerank_is_charged_to_the_stu
     ordered it lands on the asking student's action as exactly one reranking line, priced
     from the provider's receipt and never also recorded as Eulen's (§32.83,
     founder decision 2026-10-15)."""
-    from decimal import Decimal
 
     from sqlalchemy import select
 
@@ -448,15 +447,11 @@ async def test_the_holds_refusal_falls_back_and_its_rerank_is_charged_to_the_stu
         subscription = Subscription(
             user_id=student.id, tier=Tier.MAX, status=SubscriptionStatus.ACTIVE
         )
-    # A Deep Research run states its own hold, as the pilot's runs did. The admission holds
-    # a transaction of its own, so the student it is for is committed first — the same order
-    # every production caller has already gone through, since an account exists before
-    # anything is metered against it.
+    # The admission has a transaction of its own, so the student it is for is committed
+    # first — the same order every production caller has already gone through, since an
+    # account exists before anything is metered against it.
     admission = await metering.reserve(
-        subscription,
-        action=Action.DEEP_RESEARCH,
-        now=datetime.now(UTC),
-        hold=Decimal(42),
+        subscription, action=Action.DEEP_RESEARCH, now=datetime.now(UTC)
     )
     assert admission.reservation is not None
 

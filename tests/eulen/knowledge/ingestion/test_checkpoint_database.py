@@ -35,8 +35,8 @@ from eulen.knowledge.ingestion.registry import IngestionRoute
 from eulen.knowledge.models import CorpusDocument, DocumentKind, OcrPageResult
 from tests.eulen.chat.test_ingestion import (
     FakeStorage,
+    _admitted,
     _attachment,
-    _hold,
     _ingestor,
     _ledger_entry,
     metering,
@@ -254,8 +254,8 @@ async def test_a_scanned_attachment_that_failed_part_way_is_retried_without_buyi
     """The whole defect, through the real job, ledger and database.
 
     Six pages; the engine refuses after four. The student is released in full and the four pages
-    already read become Eulen's cost. The retry — a re-POST, which reuses the row and takes a
-    fresh hold — reads pages 5 and 6 and nothing else, and the student is charged for those two.
+    already read become Eulen's cost. The retry — a re-POST, which reuses the row and is admitted
+    afresh — reads pages 5 and 6 and nothing else, and the student is charged for those two.
     """
     document = scanned_pdf(6)
     identifier, key = await _attachment(database, student, document)
@@ -263,7 +263,7 @@ async def test_a_scanned_attachment_that_failed_part_way_is_retried_without_buyi
 
     failing = BilledResumableOcr(fail_after=4)
     first = _ingestor(database, storage, metering, pipeline=_scan_pipeline(failing))
-    subscription, reservation = await _hold(database, metering, student, first)
+    subscription, reservation = await _admitted(database, metering, student)
     failed = await first.run(
         identifier, language="en", subscription=subscription, reservation=reservation
     )
@@ -282,7 +282,7 @@ async def test_a_scanned_attachment_that_failed_part_way_is_retried_without_buyi
 
     resuming = BilledResumableOcr()
     second = _ingestor(database, storage, metering, pipeline=_scan_pipeline(resuming))
-    subscription, reservation = await _hold(database, metering, student, second)
+    subscription, reservation = await _admitted(database, metering, student)
     done = await second.run(
         identifier, language="en", subscription=subscription, reservation=reservation
     )

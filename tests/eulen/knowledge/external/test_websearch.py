@@ -532,12 +532,12 @@ async def test_the_rung_hands_the_provider_the_turns_language() -> None:
 class _Chained(WebSearchSource):
     """A rung whose database-backed steps record what they were given instead.
 
-    The consent read, the reservation, a fallback's top-up and the settlement each need
+    The consent read, the admission, a fallback's approval and the settlement each need
     Postgres; what this file asserts is the order discovery asks in and what it charges.
     """
 
     reserved: list[str]
-    held: list[str]
+    approved: list[str]
     settled: list[tuple[list[str], bool]]
     consulted: tuple[str, ...] | None
 
@@ -548,8 +548,8 @@ class _Chained(WebSearchSource):
         self.reserved.append(provider.name)
         return cast("Reservation", object())
 
-    async def _held(self, meter: SearchMeter, provider: WebSearch) -> bool:
-        self.held.append(provider.name)
+    async def _approved(self, meter: SearchMeter, provider: WebSearch) -> bool:
+        self.approved.append(provider.name)
         return True
 
     async def _settle(
@@ -593,7 +593,7 @@ def _chain(*providers: WebSearch, pacer: ProviderPacer | None = None) -> _Chaine
         english_configuration="english",
         arabic_configuration="arabic",
     )
-    source.reserved, source.held, source.settled, source.consulted = [], [], [], None
+    source.reserved, source.approved, source.settled, source.consulted = [], [], [], None
     return source
 
 
@@ -608,12 +608,12 @@ async def test_the_first_provider_that_answers_ends_discovery() -> None:
     await source.search(request())
 
     assert first.calls and not second.calls
-    assert source.reserved == ["deepseek"] and source.held == []
+    assert source.reserved == ["deepseek"] and source.approved == []
     assert source.settled == [(["deepseek"], True)]
 
 
 async def test_a_failing_provider_hands_the_search_to_the_next_and_both_are_accounted() -> None:
-    """A server error at the first provider is no answer, so the next is asked, held for
+    """A server error at the first provider is no answer, so the next is asked, approved
     first. The failed call is recorded only where its vendor may have billed it."""
     first = StubSearch(vendor="brave", raises=ProviderError("brave", "HTTP 503", status=503))
     second = StubSearch(vendor="tavily", results=HIT)
@@ -622,7 +622,7 @@ async def test_a_failing_provider_hands_the_search_to_the_next_and_both_are_acco
     outcome = await source.search(request())
 
     assert first.calls and second.calls
-    assert source.reserved == ["brave"] and source.held == ["tavily"]
+    assert source.reserved == ["brave"] and source.approved == ["tavily"]
     assert source.settled == [(["brave", "tavily"], True)]
     assert source.consulted == HIT
     assert outcome.state is CapabilityState.EMPTY  # the stubbed consult read nothing
@@ -731,10 +731,10 @@ async def test_a_provider_paced_out_is_skipped_before_anything_is_held_for_it() 
     await source.search(request())
 
     assert not first.calls and second.calls
-    assert source.reserved == ["brave"] and source.held == []
+    assert source.reserved == ["brave"] and source.approved == []
 
 
-async def test_every_provider_paced_out_is_rate_limited_and_nothing_is_held() -> None:
+async def test_every_provider_paced_out_is_rate_limited_and_nothing_is_admitted() -> None:
     from tests.eulen.knowledge.external.test_papers import _AlwaysRefusesPacer
 
     source = _chain(

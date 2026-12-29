@@ -19,7 +19,6 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from decimal import Decimal
 from typing import Any, cast
 
 import pytest
@@ -176,7 +175,6 @@ class TestTheUploadPath:
             user_id=uuid.uuid4(),
             action=Action.ATTACHMENT_PROCESSING,
             pool=Pool.GENERAL,
-            credits=Decimal(1),
             from_overage=False,
         )
 

@@ -69,6 +69,7 @@ from eulen.data.redis import Cache
 from eulen.workspace.card_generation import GENERATION_ACTION
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.accounts.institution_terms import contract
+from tests.eulen.accounts.test_credits import drain
 
 TOKEN = "student-token"
 PLUS_YEAR = "price_plus_year_test"
@@ -518,13 +519,14 @@ async def test_a_permanent_grant_reports_no_end(
     assert body["account"]["current_period_end"] is None
 
 
-async def test_a_published_cost_is_what_a_turn_holds_and_usually_costs(
+async def test_a_published_cost_is_what_a_turn_usually_costs(
     api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
 ) -> None:
     """§18.8's second obligation: a costly action names its cost *before* it is committed
-    to. A turn is charged exactly what it cost, so what can be said beforehand is what it
-    holds to start and what one usually costs — both from the same catalog and calibration
-    the charge uses."""
+    to. A turn is charged exactly what it cost once it has finished, and takes nothing to
+    start (§32.155), so what can be said beforehand is what one usually costs — from the
+    same catalog and calibration the charge uses. No amount to have in hand is published,
+    because none is asked for."""
     body = await _capabilities(api)
     metering = _accounts(api_app).credits
     now = datetime.now(UTC)
@@ -532,20 +534,19 @@ async def test_a_published_cost_is_what_a_turn_holds_and_usually_costs(
     rows = body["costs"]
     assert {row["action"] for row in rows} == {action.value for action in Action}
     messages = [row for row in rows if row["action"] == Action.REASONING_MESSAGE.value]
-    # One row per level the served model offers, because what a turn holds depends on it.
+    # One row per level the served model offers, because what a turn costs depends on it.
     assert [row["reasoning_level"] for row in messages] == ["none", "low", "high", "max"]
     for row in rows:
         action = Action(row["action"])
         assert row["pool"] == ACTION_POOL[action], action
     for row in messages:
         level = row["reasoning_level"]
-        assert Decimal(row["hold_credits"]) == metering.turn_hold(level, now), level
-        # A typical turn is stated from the measured turns, and it never exceeds the hold.
+        # A typical turn is stated from the measured turns.
         typical = metering.typical_turn(level, now)
         assert typical is not None
         assert Decimal(row["typical_credits"]) == typical
-        assert typical <= metering.turn_hold(level, now)
     assert all(row["reasoning_level"] is None for row in rows if row not in messages)
+    assert all(set(row) == {"action", "pool", "reasoning_level", "typical_credits"} for row in rows)
 
 
 async def test_the_billing_toggle_opens_on_annual(
@@ -913,9 +914,9 @@ async def test_near_is_the_servers_judgement_of_each_pool_separately(
     api: httpx2.AsyncClient, api_app: FastAPI, database: Database, student: uuid.UUID
 ) -> None:
     """Plus then Max: an upgrade raises the ceilings and carries the balance (above). With
-    an action holding part of Plus's general pool, what is carried is under a quarter of Max's
-    windows, while the untouched web-search quota is just over it. One read, two pools, each
-    judged on its own against the configured line (§18.2)."""
+    part of Plus's general pool spent, what is carried is under a quarter of Max's windows,
+    while the untouched web-search quota is just over it. One read, two pools, each judged on
+    its own against the configured line (§18.2)."""
 
     async def upgrade_and_read(tier: Tier) -> dict[str, Any]:
         async with database.session() as session:
@@ -933,18 +934,12 @@ async def test_near_is_the_servers_judgement_of_each_pool_separately(
     await upgrade_and_read(Tier.PLUS)
     accounts = _accounts(api_app)
     line = Decimal(str(accounts.settings.usage_near_fraction_remaining))
-    # A full Plus general window is over a quarter of Max's, so hold enough of it first.
+    # A full Plus general window is over a quarter of Max's, so spend enough of it first.
     plus = capacities_for(accounts.settings, Tier.PLUS, Pool.GENERAL).five_hour
     most = capacities_for(accounts.settings, Tier.MAX, Pool.GENERAL).five_hour
     async with database.session() as session:
         plan = await resolve_subscription(session, student)
-    admission = await accounts.credits.reserve(
-        plan,
-        action=Action.ATTACHMENT_PROCESSING,
-        now=datetime.now(UTC),
-        hold=plus - line * most + 1,
-    )
-    assert admission.reservation is not None
+    await drain(accounts.credits, database, plan, str(plus - line * most + 1), at=datetime.now(UTC))
     body = await upgrade_and_read(Tier.MAX)
 
     general = Decimal(body["general"]["fraction_remaining"])

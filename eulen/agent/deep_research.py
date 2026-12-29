@@ -67,19 +67,17 @@ part of a question while another was not looked into. **A hard batch ceiling and
 search allowance bound every run regardless of what the confidence signal says** (§12.3): a
 run that cannot search any more stops with `SEARCH_CEILING`, which is not saturation.
 
-**Metered step by step, and the report is paid for first** (§12.3, §18.5, §18.6). `start`
-holds what the plan, the first research round and the report are predicted to cost — the
-report's share kept aside for the whole run — and every later round is held just before it
-runs, from the source the run drew. A round that cannot be held ends the research there
-(`CREDIT_CEILING`), and the report is written from what was found: a run the student
-started always delivers what it researched, and never costs more than their budget
-allowed it to.
+**Charged for what it did, once it has ended** (§12.3, §18.5, §18.6, §32.155). `start` takes
+nothing: a run is admitted while the student's windows have something left, researches to
+its end and is charged what its calls cost. A window that is spent while a run works does
+not end it: a run the student started always delivers what it researched.
 
-**The report is left room under the student's 31-day ceiling too** (§32.108), at the most it
+**The report is left room under the student's 31-day ceiling** (§32.108), at the most it
 can cost (`report_bound`): a run is refused at the start where one research call and its
-report would not both fit, and its research stops while the report still does. Something
-else the student is running can take that room first; the run then fails at once and is
-refunded, because the ceiling lifts over days and a retry would only be refused again.
+report would not both fit, and its research stops while the report still does
+(`CREDIT_CEILING`), so the report is written from what was found. Something else the
+student is running can take that room first; the run then fails at once and is charged
+nothing, because the ceiling lifts over days and a retry would only be refused again.
 
 **What a run costs depends on how it ended, and whose doing that was.** A run that
 completes, or that the student cancels, is charged exactly what its calls cost (§12.3:
@@ -110,10 +108,11 @@ the student pays for work once (`_claim`). **Every finished round is a checkpoin
 by the next worker to claim it and continues from its last round, with its allowances, its
 findings, its planned tasks and its evidence as they were. A transient failure is retried the
 same way (the job is retried with backoff and resumes); only the **last** attempt, or running
-out of the hold's lifetime, fails the run and refunds it.
+past the longest an action may run (`admitted_work_ceiling`), fails the run, which is then
+charged nothing.
 
 **A run ends in exactly one transaction.** Delivering the report, marking the run complete and
-settling its hold are one commit that re-reads the cancellation request under the row lock: a
+charging it are one commit that re-reads the cancellation request under the row lock: a
 run is completed *or* cancelled, never both, nothing is delivered after a Cancel was honoured,
 and a job redelivered after the commit finds a terminal run and does nothing. A failure at
 that point is not terminal: the draft is already checkpointed, so the retry delivers it
@@ -152,7 +151,6 @@ from eulen.accounts.entitlements import (
 )
 from eulen.accounts.ledger import (
     ComputePurpose,
-    ModelCall,
     Purpose,
     Reservation,
     absorb_lines,
@@ -161,7 +159,6 @@ from eulen.accounts.ledger import (
 )
 from eulen.accounts.metering import AbsorbedCause, Action, LedgerLine
 from eulen.accounts.models import Language, User
-from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.agent import context as agent_context
@@ -225,11 +222,8 @@ from eulen.inference.admission import AdmissionController
 from eulen.inference.client import InferenceClient, InferenceError, InferenceRequest, answer_of
 from eulen.inference.metered import (
     CostCeilingReachedError,
-    HoldExhaustedError,
     call_bound,
-    predicted_cost,
     request_bound,
-    request_prediction,
 )
 from eulen.inference.metered import (
     Turn as MeteredTurn,
@@ -383,7 +377,7 @@ RECORD_CHARACTERS: Final = 6_000
 to its first, before any sub-question is left out."""
 
 RECORD_TOKENS: Final = 2_000
-"""What the record is expected to add to the report's prompt, for its hold."""
+"""What the record is expected to add to the report's prompt, for its room under the ceiling."""
 
 
 def research_record(
@@ -527,12 +521,12 @@ async def _plus_runs_in_window(
     **A run that failed on Eulen's or the provider's side does not count** (founder,
     2026-10-13). The allowance is for the capability the student actually drew on; a run they
     never received a report from because Eulen could not deliver one — a provider failure, an
-    internal error, a hold closed under it, a checkpoint it could not resume from — must not burn
-    their single Plus slot, and excluding it here *is* the refund, atomically: the run's terminal
-    `failed` state and this count are the same row read at different times, so there is no
-    separate credit to return and no window in which the two disagree. A run the student
-    **cancelled** counts, because that is the student's own choice to have drawn on it (§12.3
-    settles a cancelled run against the work it performed).
+    internal error, its action closed under it, a checkpoint it could not resume from — must
+    not burn their single Plus slot, and excluding it here *is* the refund, atomically: the
+    run's terminal `failed` state and this count are the same row read at different times, so
+    there is no separate credit to return and no window in which the two disagree. A run the
+    student **cancelled** counts, because that is the student's own choice to have drawn on it
+    (§12.3 settles a cancelled run against the work it performed).
 
     Read under the account lock `start` takes before calling this, so two concurrent starts
     cannot both see room for the one run (§12.4).
@@ -562,8 +556,8 @@ def _planning_request(
     one (§12.2). No region B and no memory — see `eulen/agent/context.py`.
 
     The skill choice rides it unless `skill_choice` is false: a run whose student chose a skill
-    in every category has nothing left to pick (§15.6). A hold is sized with it, which is the
-    most the call can carry."""
+    in every category has nothing left to pick (§15.6). A run's room under the ceiling is sized
+    with it, which is the most the call can carry."""
     asked = [PLANNING_INSTRUCTION]
     if skill_choice:
         asked.extend((PLAN_SKILL_LEAD, skill_library.MENU, skill_library.selection_clause()))
@@ -596,26 +590,6 @@ def _report_input(metering: CreditService, effort: str, at: datetime) -> int:
     return measured + skill_library.WORST_CASE_TOKENS + RECORD_TOKENS
 
 
-def synthesis_reserve(
-    metering: CreditService,
-    client: InferenceClient,
-    dial: str,
-    at: datetime,
-) -> Decimal:
-    """What a run keeps aside for its report from the first step (§12.3): the prediction of a
-    report (§32.108), from what syntheses have measurably read and written. Refunded when the
-    run settles."""
-    effort = effort_for(Purpose.DEEP_RESEARCH_SYNTHESIS, dial, client.levels)
-    return predicted_cost(
-        metering,
-        client,
-        input_tokens=_report_input(metering, effort, at),
-        purpose=Purpose.DEEP_RESEARCH_SYNTHESIS,
-        effort=effort,
-        at=at,
-    )
-
-
 def report_bound(
     metering: CreditService,
     client: InferenceClient,
@@ -631,31 +605,6 @@ def report_bound(
         max_output_tokens=client.max_output_tokens(effort),
         at=at,
     )
-
-
-def opening_hold(
-    metering: CreditService,
-    client: InferenceClient,
-    *,
-    language: Language,
-    query: str,
-    dial: str,
-    at: datetime,
-    context: Sequence[WireMessage] = (),
-) -> Decimal:
-    """What a run holds to start: its plan, its first research round, and its report.
-
-    A task of the first round reads what the plan read plus one instruction, so its first call is
-    bounded by the plan's own prompt. Held at start so an admitted run always researches at least
-    once and always reports; every other call is held as it comes (`Turn.enable_steps`), and a
-    task whose call cannot be held ends without ending the ones beside it. The
-    thread's conversation, where one travels with the run, is part of what the plan reads and
-    so part of what the hold must cover.
-    """
-    plan = request_prediction(
-        metering, client, _planning_request(language, query, dial, client.levels, context), at
-    )
-    return hold_credits(usd_of(plan * 2 + synthesis_reserve(metering, client, dial, at)))
 
 
 async def start(
@@ -674,24 +623,24 @@ async def start(
     skills: Sequence[Skill] = (),
     idempotency_key: str | None = None,
 ) -> DeepResearchRun:
-    """§12.2's one entry point for both doors: refuse, hold, then open the run.
+    """§12.2's one entry point for both doors: refuse, admit, then open the run.
 
     Refuses in this order, each a distinct honest reason (§26.3): unconfirmed, then
     not entitled, then Plus's own rolling allowance, then the general pool's own
-    admission. Nothing expensive happens before the last of these — the hold is the
-    first thing that can cost anything.
+    admission. The admission takes nothing: the run is charged what it cost once it has
+    ended (§18.5).
 
-    The reasoning dial and language the hold was sized for are recorded on the run's
-    checkpoint, so the run executes at the setting its hold covers whatever the student
-    changes while it waits. `origin` names the scheduled-task occurrence that launched the run,
+    The reasoning dial and language the run was admitted at are recorded on its
+    checkpoint, so the run executes at the setting the student confirmed whatever they
+    change while it waits. `origin` names the scheduled-task occurrence that launched the run,
     if one did, so the run can report back to it when it ends. `skills` are the student's own
     choice, already checked (§15.6): they shape the report the run writes and nothing the run
     searches for, and the plan and the research may add to them, never replace them.
 
     **A retried request with the same `idempotency_key` is the same run** (§26.3): a
     double-click, or a client that resends after a dropped response, finds the run it already
-    started and is handed it back — no second reservation, no second run. The key is looked up
-    before the entitlement and allowance checks and before any hold, so the retry is cheap; the
+    started and is handed it back — no second admission, no second run. The key is looked up
+    before the entitlement and allowance checks and before the admission, so the retry is cheap; the
     unique `(user_id, idempotency_key)` constraint is what makes two genuinely concurrent
     requests resolve to one run rather than two.
     """
@@ -735,9 +684,9 @@ async def start(
             raise errors.deep_research_allowance_exhausted()
 
     # The thread's own recent messages, region C and nothing else — part of what the plan reads
-    # and therefore part of the hold (§12.2, `eulen/agent/context.py`). Read once, here, and kept
-    # on the checkpoint, so what the run sends is what was held for. The caller has already
-    # proved the student may post in this thread.
+    # and therefore of the room the run asks for (§12.2, `eulen/agent/context.py`). Read once,
+    # here, and kept on the checkpoint, so what the run sends is what it was admitted with. The
+    # caller has already proved the student may post in this thread.
     context = await agent_context.conversation(
         session, thread_id, user=user, limit=settings.agent_context_max_messages
     )
@@ -747,15 +696,6 @@ async def start(
         subscription,
         action=Action.DEEP_RESEARCH,
         now=moment,
-        hold=opening_hold(
-            credit_service,
-            client,
-            language=user.preferred_language,
-            query=query,
-            dial=dial,
-            at=moment,
-            context=context,
-        ),
         # One research call, which reads what the plan reads, and the report.
         room=request_bound(credit_service, client, plan, moment)
         + report_bound(credit_service, client, dial, moment),
@@ -770,7 +710,6 @@ async def start(
         query=query,
         idempotency_key=idempotency_key,
         reservation_id=admission.reservation.id,
-        credits_reserved=admission.reservation.credits,
         checkpoint=RunCheckpoint(
             dial=dial,
             language=user.preferred_language.value,
@@ -783,7 +722,7 @@ async def start(
     try:
         await session.flush()
     except BaseException:
-        # The hold is committed already, and no run will name it.
+        # The admission is committed already, and no run will name it.
         await asyncio.shield(credit_service.abandon(subscription, admission.reservation.id, moment))
         raise
     return run
@@ -842,7 +781,7 @@ async def request_cancel(
     """A student's Cancel (§12.3). The caller holds the run's row lock.
 
     Records the request, and — when no executor is alive to see it — closes the run itself:
-    its hold is settled against the work it performed (nothing, for a run that never
+    it is charged for the work it performed (nothing, for a run that never
     started) and nothing is delivered. Returns whether the run was closed here; `False`
     means a live executor will close it at its next step, or that the run had already ended.
     """
@@ -869,7 +808,7 @@ async def _close_cancelled(
     """Finish a run as cancelled, settling what it did. The caller holds the row lock.
 
     Settled rather than released: a run that performed work is charged for exactly that
-    (§12.3), and one that performed none is charged nothing and gets its whole hold back.
+    (§12.3), and one that performed none is charged nothing.
     """
     run.status = DeepResearchStatus.CANCELLED
     run.stop_reason = DeepResearchStopReason.CANCELLED
@@ -900,7 +839,6 @@ class _Claimed:
     """Which of the run's ledger lines are for work an earlier executor lost: what began after the
     checkpoint this one resumes from, and before the claim."""
 
-    carried: Decimal
     trail_reset: Event | None
     """The reset to publish before resuming, where the claim dropped steps (`trail.rewind`)."""
 
@@ -912,12 +850,12 @@ async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed
     """Take the lease on a run, or say why there is nothing for this executor to do.
 
     Under the row lock, in one transaction: a finished run is left alone (§24.3's at-least-once
-    delivery); a run another executor is working is left to it; a run whose hold was closed by
+    delivery); a run another executor is working is left to it; a run whose action was closed by
     someone else is failed rather than run unpaid; a run whose student cancelled while nobody
     was executing it, or was shut out by an operator (§5.8), is closed as cancelled; and
     anything else is given to this executor, with the state it needs read back — the
-    hold from the ledger (only the ledger records whether purchased credits paid for it, and a
-    refund has to return them there), what the run has already spent, and its checkpoint.
+    action from the ledger (only the ledger records whether purchased credits pay for it, and
+    the charge has to be taken from them there) and its checkpoint.
     """
     settings = collaborators.settings
     now = datetime.now(UTC)
@@ -941,8 +879,8 @@ async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed
             checkpoint = None
         if checkpoint is None:
             # Written by a version of the code this worker is not: it cannot be resumed from, and
-            # retrying would only meet it again. Fail the run and give the hold back rather than
-            # leaving it to be dispatched, and to fail, for as long as the hold lasts.
+            # retrying would only meet it again. Fail the run and close its action rather than
+            # leaving it to be dispatched, and to fail, for as long as the action stays open.
             logger.error(
                 "A run's checkpoint is of a version this worker cannot read; failing the run",
                 extra={"deep_research_run_id": str(run.id)},
@@ -1011,7 +949,6 @@ async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed
                 reservation=reservation,
                 checkpoint=checkpoint,
                 lost=lost,
-                carried=await collaborators.credits.student_spend(session, reservation.id),
                 trail_reset=reset,
                 trail_known=await trail.known(session, run.id),
             )
@@ -1192,12 +1129,10 @@ class _Execution:
             subscription=claimed.subscription,
             reservation=claimed.reservation,
         )
-        metering, client, now = collaborators.credits, collaborators.client, datetime.now(UTC)
-        self.turn.enable_steps(
-            protected=synthesis_reserve(metering, client, self.dial, now),
-            leaving=report_bound(metering, client, self.dial, now),
+        self.turn.protect_final_step(
+            report_bound(collaborators.credits, collaborators.client, self.dial, datetime.now(UTC))
         )
-        self.turn.enable_write_ahead(carried=claimed.carried)
+        self.turn.enable_write_ahead()
 
         self.budget = ResearchBudget(
             queries_remaining=self.settings.deep_research_query_budget,
@@ -1213,7 +1148,6 @@ class _Execution:
         self.query_text = claimed.query
         self.query_vector: tuple[float, ...] | None = None
         self.source_sums: dict[str, list[float]] = {}
-        self._embedding_lock = asyncio.Lock()
         self.semantic_ok = self.settings.deep_research_stop_semantic and self.c.embed is not None
 
         self.search_context = SearchContext(
@@ -1253,9 +1187,9 @@ class _Execution:
             async with self.guard:
                 if self.claimed.trail_reset is not None:
                     await self.trail.publish([self.claimed.trail_reset])
-                # No action may outlive its hold (`admitted_work_ceiling`): one still
-                # working when `release_stranded` reached it would have its credits
-                # returned under it. Running out is a provider failure like any other.
+                # No action may outlive its lease (`admitted_work_ceiling`): one still
+                # working when `release_stranded` reached it would be closed under it.
+                # Running out is a provider failure like any other.
                 deadline = asyncio.timeout(
                     self.c.credits.seconds_left(self.claimed.reservation, datetime.now(UTC))
                 )
@@ -1267,7 +1201,7 @@ class _Execution:
                     if not deadline.expired():
                         raise
                     logger.warning(
-                        "Deep Research ran out of its hold's lifetime",
+                        "Deep Research ran past the longest an action may run",
                         extra={"deep_research_run_id": str(self.claimed.run_id)},
                     )
                     return await self._fail()
@@ -1397,7 +1331,7 @@ class _Execution:
             planned = await self.turn.parse(request, NextTasks)
             self.plan.angles = extend_angles(self.plan.angles, planned.value.angles)
             proposed = planned.value.tasks
-        except HoldExhaustedError:
+        except CostCeilingReachedError:
             raise
         except InferenceError:
             logger.warning(
@@ -1465,10 +1399,6 @@ class _Execution:
             return None
         try:
             answered = await self._meter_embedding(text)
-        except HoldExhaustedError:
-            # The student's hold cannot pay for the measurement: that ends the research
-            # (§12.3, §18.5), and the callers stop on it. It is not a provider outage.
-            raise
         except InferenceError:
             logger.warning("Stopping embedding unavailable; retaining remaining research rounds")
             return None
@@ -1493,40 +1423,26 @@ class _Execution:
         return vector
 
     async def _meter_embedding(self, text: str) -> corpus.Embedded:
-        """Hold, cancel-check and persist every retrieval or stopping embedding receipt."""
-        # Search queries can arrive concurrently. Their bounds must not all spend the
-        # same available hold before any receipt is written.
-        async with self._embedding_lock:
-            return await self._meter_embedding_serial(text)
+        """Clear, cancel-check and persist every retrieval or stopping embedding receipt.
 
-    async def _meter_embedding_serial(self, text: str) -> corpus.Embedded:
+        An embedding the 31-day ceiling has no room for is not made (§32.108), and reads as
+        any vector that did not come back: the words alone are searched.
+        """
         await self.guard.check()
         assert self.c.embed is not None
         model = self.settings.embedding_model
         if model is None:
-            raise ValueError("A research embedder requires its configured model for the hold.")
-        bound = ModelCall(
-            purpose=ComputePurpose.EMBEDDING,
-            model_requested=model,
-            occurred_at=datetime.now(UTC),
-            # A byte-level tokenizer cannot consume more tokens than UTF-8 bytes.
-            # This is a hold bound only; billing uses the provider's receipt below.
-            input_tokens=len(text.encode("utf-8")),
-            estimated=True,
-        )
-        async with self.turn.hold_call(bound):
-            await self.guard.check()
-            if not await self.turn.clear_compute(
-                ComputePurpose.EMBEDDING,
-                model=model,
-                estimated_input_tokens=count_text(text),
-                at=datetime.now(UTC),
-            ):
-                # Read as any vector that did not come back: the words alone are searched.
-                return corpus.Embedded(vectors=None, calls=())
-            answered = await self.c.embed(text)
-            for call in answered.calls:
-                self.turn.record_call(call)
+            raise ValueError("A research embedder requires its configured model to be cleared.")
+        if not await self.turn.clear_compute(
+            ComputePurpose.EMBEDDING,
+            model=model,
+            estimated_input_tokens=count_text(text),
+            at=datetime.now(UTC),
+        ):
+            return corpus.Embedded(vectors=None, calls=())
+        answered = await self.c.embed(text)
+        for call in answered.calls:
+            self.turn.record_call(call)
         await self.turn.persist()
         await self.guard.check()
         return answered
@@ -1572,12 +1488,7 @@ class _Execution:
             return
         if not checkpoint.planned:
             await self._plan_run()
-        try:
-            stats = await self._load_statistics()
-        except HoldExhaustedError:
-            checkpoint.stop = DeepResearchStopReason.CREDIT_CEILING.value
-            await self._save()
-            return
+        stats = await self._load_statistics()
 
         while checkpoint.rounds_done < ceiling and checkpoint.stop is None:
             await self.guard.check()
@@ -1585,26 +1496,23 @@ class _Execution:
             try:
                 if not checkpoint.pending:
                     await self._set_tasks(number)
-                all_held = await self._investigate(number, ceiling)
-            except HoldExhaustedError:
-                # The student's budget cannot hold another round: the research ends here and
-                # the report is written from what was found (§12.3, §18.5).
+                all_cleared = await self._investigate(number, ceiling)
+            except CostCeilingReachedError:
+                # The student's 31-day ceiling has room for the report and no more: the
+                # research ends here and the report is written from what was found (§12.3,
+                # §32.108).
                 checkpoint.stop = DeepResearchStopReason.CREDIT_CEILING.value
                 checkpoint.capture(self.budget)
                 await self._save()
                 return
-            if not all_held:
-                # Part of the round could not be held for. What the rest found is kept.
+            if not all_cleared:
+                # Part of the round did not fit under the ceiling. What the rest found is kept.
                 checkpoint.stop = DeepResearchStopReason.CREDIT_CEILING.value
 
             shown = self.budget.round_evidence()
             searched = self.budget.searches_this_round > 0
             evidence = research_tools.evidence_of(shown)
-            try:
-                coverage = await self._cover(evidence)
-            except HoldExhaustedError:
-                coverage = None
-                checkpoint.stop = DeepResearchStopReason.CREDIT_CEILING.value
+            coverage = await self._cover(evidence)
             stats.observe_batch(evidence, searched=searched, coverage=coverage)
             checkpoint.rounds.append(
                 RoundRecord(
@@ -1633,9 +1541,9 @@ class _Execution:
     async def _investigate(self, number: int, ceiling: int) -> bool:
         """Run one round's tasks at once and keep what they established.
 
-        Returns whether every task could be held for. A task is left to end at its own next
-        step rather than cancelled when another fails: a call cancelled in flight is paid for
-        with nothing to show. What ends the round for all of them is raised once they have
+        Returns whether every task's calls fit under the cost ceiling. A task is left to end at
+        its own next step rather than cancelled when another fails: a call cancelled in flight is
+        paid for with nothing to show. What ends the round for all of them is raised once they have
         ended: a shutdown, a lost lease, a Cancel, or a failure that left no task's work to keep.
         """
         checkpoint = self.checkpoint
@@ -1656,7 +1564,7 @@ class _Execution:
             if not isinstance(failure, InferenceError):
                 raise failure
         self.budget.absorb(shares)
-        unheld = [failure for failure in failures if isinstance(failure, HoldExhaustedError)]
+        refused = [failure for failure in failures if isinstance(failure, CostCeilingReachedError)]
         if len(failures) == len(outcomes):
             # Every task's part of the trail still ends in its note, before the round does.
             await self._note(
@@ -1664,7 +1572,7 @@ class _Execution:
                 [TaskRecord(round=number, task=task, finished=False) for task in running],
                 [None] * len(running),
             )
-            raise (unheld or failures)[0]
+            raise (refused or failures)[0]
 
         finished: list[TaskRecord] = []
         summaries: list[str | None] = []
@@ -1705,7 +1613,7 @@ class _Execution:
                 "research_findings_dropped": dropped,
             },
         )
-        return not unheld
+        return not refused
 
     async def _note(
         self, number: int, finished: Sequence[TaskRecord], summaries: Sequence[str | None]
@@ -1861,7 +1769,7 @@ class _Execution:
         return run
 
     async def _complete(self, report: _Report) -> Outcome:
-        """Deliver the report, complete the run and settle its hold: one transaction.
+        """Deliver the report, complete the run and charge it: one transaction.
 
         The cancellation request is read under the same row lock the cancel route writes it
         under, so a run is completed or cancelled and never both, and a report is never
@@ -2048,7 +1956,7 @@ async def execute(
     executor holds is left to it, and one an earlier executor left part-way is continued from
     its checkpoint. `final_attempt` is whether the job will not be retried if this raises: on
     any attempt but the last a failure hands the lease back and re-raises, so the retry
-    resumes; on the last it fails the run and refunds it.
+    resumes; on the last it fails the run, which is charged nothing.
     """
     claimed = await _claim(run_id, collaborators)
     if isinstance(claimed, Outcome):
@@ -2066,9 +1974,7 @@ __all__ = [
     "RunCollaborators",
     "announce",
     "execute",
-    "opening_hold",
     "request_cancel",
     "skills_of",
     "start",
-    "synthesis_reserve",
 ]

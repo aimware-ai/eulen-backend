@@ -31,7 +31,7 @@ from config.base import AppSettings
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
 from eulen.accounts.events.tinybird import CostLedgerStream
-from eulen.accounts.metering import Action
+from eulen.accounts.metering import Pool
 from eulen.accounts.models import User
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import (
@@ -54,6 +54,7 @@ from eulen.knowledge.models import CapabilityState, NotCheckedReason
 from eulen.knowledge.rerank import NoReranker
 from eulen.knowledge.sources import SourceKind, SourceRequest
 from tests.conftest import catalog_pricing
+from tests.eulen.chat import windows
 from tests.eulen.knowledge.external.conftest import unpaced
 
 pytestmark = pytest.mark.usefixtures("database", "redis")
@@ -116,10 +117,10 @@ class StubLadder:
     a page rung 1 cannot read: approved by the search's meter first, one credit after."""
 
     hosted_bound: int = 5
-    """The credit bound the hosted rung asks the meter to hold before it reads.
+    """The credit bound the hosted rung asks the meter to approve before it reads.
 
-    Parameterised so a test can ask for a bound the window cannot possibly cover, which is
-    the only way to exercise the refusal without draining a real window to an exact sliver.
+    Parameterised so a test can ask for a bound no cost ceiling has room for, which exercises
+    the refusal without spending a real student up to their ceiling.
     """
 
     async def fetch(self, url: str, *, meter: LadderMeter, background: bool = False) -> RawResponse:
@@ -308,7 +309,7 @@ async def test_a_completed_search_spends_the_web_search_quota(
     metering: CreditService,
     enabled_student: uuid.UUID,
 ) -> None:
-    """§18.5 holds before the work and §18.6 charges it exactly: one Brave request, at the
+    """§18.5 admits before the work and §18.6 charges it exactly: one Brave request, at the
     catalogued price in force — no hosted read was made, so none is charged."""
     from eulen.accounts import subscriptions
 
@@ -374,17 +375,17 @@ async def test_a_hosted_read_is_charged_beside_the_search(
     assert Decimal(str(before)) - Decimal(str(after)) == pytest.approx(charged, abs=Decimal("0.01"))
 
 
-async def test_a_read_the_window_cannot_hold_is_never_billed(
+async def test_a_read_the_cost_ceiling_has_no_room_for_is_never_billed(
     session: AsyncSession,
     database: Database,
     metering: CreditService,
     enabled_student: uuid.UUID,
 ) -> None:
-    """§18.5: a billed read is held just before it is made, and a read whose bound this window
-    cannot cover is never made — the ladder stops beneath it rather than overspending.
+    """§18.5: a billed read is asked for just before it is made, and a read whose bound the
+    student's cost ceiling has no room for is never made — the ladder stops beneath it.
 
-    The hosted rung asks for a bound no window could hold, so `approve` cannot extend the
-    search's hold (`top_up` refuses). The read falls back to the free rung and the student is
+    The hosted rung asks for a bound no ceiling could fit, so `approve` refuses it
+    (`within_ceiling`). The read falls back to the free rung and the student is
     charged only for the discovery call that actually happened.
     """
     from eulen.accounts import subscriptions
@@ -422,20 +423,9 @@ async def test_a_spent_quota_skips_the_rung_without_failing_the_turn(
     descent continues past a rung it could not afford exactly as it continues past one that was
     unavailable — so the state is `not_checked` with `quota_exhausted`, never `error`.
     """
-    from eulen.accounts import subscriptions
 
-    async with database.session() as db:
-        subscription = await subscriptions.resolve(db, enabled_student)
-    # Drain the separate pool without touching the general one.
-    for _ in range(40):
-        admission = await metering.reserve(
-            subscription,
-            action=Action.WEB_SEARCH_CALL,
-            now=datetime.now(UTC),
-            hold=Decimal(5),
-        )
-        if admission.reservation is None:
-            break
+    # Spend the separate pool without touching the general one.
+    await windows.overdraw(database, metering, enabled_student, pool=Pool.WEB_SEARCH)
 
     provider = StubSearch(results=("https://a.test/1",))
     outcome = await rung(

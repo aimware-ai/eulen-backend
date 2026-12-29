@@ -102,8 +102,8 @@ TurnText = Annotated[
 ]
 """A message a student actually wrote.
 
-One with nothing in it to see is a validation error rather than a turn that reserves
-credits and asks the model nothing. `max_length` is the transport ceiling
+One with nothing in it to see is a validation error rather than a turn that is admitted
+and asks the model nothing. `max_length` is the transport ceiling
 (`MAX_MESSAGE_CHARACTERS`), not the budget: the budget's own refusal stays the typed `413`
 a real over-budget message meets, at every door this alias guards — sending a turn, editing
 a message, and rewording a queued one.
@@ -689,7 +689,7 @@ class TurnRequestResponse(BaseModel):
 
     refusal: Refusal | None
     resume_at: datetime | None = None
-    """Where this waiting submission's author's usage window is full and they keep auto-resume on
+    """Where this waiting submission's author's usage window is spent and they keep auto-resume on
     (`users.auto_resume`), the instant it starts at the latest: a new plan or bought credits can
     make room sooner. Null otherwise. It may still be reworded or withdrawn while it waits, never
     charged."""

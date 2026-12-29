@@ -59,7 +59,7 @@ half of what the run has left, so a wide start always leaves something to follow
 at once and none sees another's results, so each has its own queries, results, tool calls and
 room, and the round's totals are the sum: splitting a round never lets it read more. Together
 they may add no more characters to a run than `deep_research_batch_ceiling` rounds of one task
-would, which is what the report's hold is sized for.
+would, which is what the report's room under the cost ceiling is sized for.
 
 **No search is paid for twice in a run** (`ResearchBudget.asked`). Every search is recorded with
 the passages it showed. A task that asks for one an earlier task ran is shown those passages
@@ -95,7 +95,6 @@ from eulen.accounts.ledger import ModelCall
 from eulen.agent.runs import LeaseLostError
 from eulen.agent.stopcondition import Evidence
 from eulen.agent.toolloop import StopRequestedError, ToolExecution
-from eulen.inference.metered import HoldExhaustedError
 from eulen.inference.tools import ToolDefinition
 from eulen.knowledge import passages, retrieval
 from eulen.knowledge.corpus import Embedded
@@ -371,7 +370,7 @@ class SearchContext:
     searches leave the student's own uploads unread (`SourceRequest.shared`)."""
 
     reservation_id: uuid.UUID | None = None
-    """The run's hold, which every rung a search reaches charges what it spent to (§18.6)."""
+    """The run's action, which every rung a search reaches charges what it spent to (§18.6)."""
 
     record: Callable[[ModelCall], None] | None = None
     """Where a search's query embedding is charged — the run's own `Turn` (§18.9)."""
@@ -536,7 +535,7 @@ async def run_searches(
             return_exceptions=True,
         )
         for outcome in outcomes:
-            if isinstance(outcome, (StopRequestedError, LeaseLostError, HoldExhaustedError)):
+            if isinstance(outcome, (StopRequestedError, LeaseLostError)):
                 raise outcome
             if isinstance(outcome, BaseException) and not isinstance(outcome, Exception):
                 raise outcome

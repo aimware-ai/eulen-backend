@@ -2,15 +2,15 @@
 
 **The race the first one exists to close.** A presigned upload is keyed on the file's
 SHA-256, so "has this student already uploaded these bytes" is a *read followed by a write*:
-two simultaneous `POST`s for one file both read "no", both reserve a hold, both insert, and
+two simultaneous `POST`s for one file both read "no", both admit an upload, both insert, and
 the student pays for two ingestions of one file. Both doors — a chat attachment and a
 Library upload — have that shape (`chat/attachment_router.py`, `workspace/library_router.py`).
 
-A unique index stops the second *row*, but by then a reservation has been taken and a presigned
-URL handed out, so it stops it by turning a benign double-tap into a `500` and a wasted hold.
+A unique index stops the second *row*, but by then an action has been admitted and a presigned
+URL handed out, so it stops it by turning a benign double-tap into a `500` and an action to close.
 A transaction-scoped advisory lock taken **before the read** closes the window instead: the
 second request waits for the first to commit, then sees its row and takes the ordinary
-"already uploaded" path, having reserved nothing.
+"already uploaded" path, having admitted nothing.
 
 **The second one is an admission.** `CreditService.reserve` counts the student's actions in
 flight and then inserts one, which is the same read-then-write shape, and it cannot use the

@@ -33,11 +33,8 @@ from fastapi import FastAPI, status
 from sqlalchemy import func, select, update
 
 from eulen.accounts import credits as credit_service
-from eulen.accounts.entitlements import capacities_for
-from eulen.accounts.ledger import Reservation
-from eulen.accounts.metering import Action, CreditLedgerEntry, LedgerStatus, Pool
+from eulen.accounts.metering import CreditLedgerEntry, LedgerStatus
 from eulen.accounts.subscriptions import Subscription, Tier
-from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.blocks import seeders
 from eulen.chat import conductor, jobs
 from eulen.chat.models import (
@@ -55,6 +52,7 @@ from eulen.inference import context as assembly
 from eulen.registry import MANIFESTS
 from eulen.services import skills as skill_library
 from tests.conftest import StubIdentityProvider, bearer
+from tests.eulen.chat import windows
 from tests.eulen.chat.conftest import (
     ANSWER,
     InlineQueue,
@@ -439,19 +437,18 @@ async def test_a_withdrawn_message_is_never_asked_and_never_charged(
         assert await session.scalar(select(func.count()).select_from(CreditLedgerEntry)) == 1
 
 
-async def test_a_turn_that_cannot_be_opened_gives_its_hold_back(
+async def test_a_turn_that_cannot_be_opened_closes_its_action(
     api: httpx2.AsyncClient,
     api_app: FastAPI,
     student: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The hold is durable before the turn exists, so a failure to open it must return it.
+    """The admission is durable before the turn exists, so a failure to open it must close it.
 
-    `credits.reserve` commits the admission in a transaction of its own (§18.5), which is
-    what stops a rollback taking the record of a debit away — and what would otherwise let
-    the debit outlive the work it was for. Nothing was asked of the provider here: the turn
-    could not be written down, so there is nothing to charge, and the credits go back at
-    once rather than waiting for the sweeper's lease to expire.
+    `credits.reserve` commits the admission in a transaction of its own (§18.5), so it would
+    otherwise outlive the work it was for and count as running until the sweeper's lease
+    expired. Nothing was asked of the provider here: the turn could not be written down, so
+    there is nothing to charge, and the action is released at once.
     """
     runtime = install(api_app, answering())
 
@@ -925,18 +922,18 @@ async def test_a_turn_whose_job_is_cancelled_is_closed_and_told(
     assert await _ledger(runtime, gid) is LedgerStatus.RELEASED
 
 
-async def test_a_turn_still_running_when_its_hold_would_lapse_is_closed_free(
+async def test_a_turn_still_running_when_its_lease_would_lapse_is_closed_free(
     api: httpx2.AsyncClient,
     api_app: FastAPI,
     student: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """No action outlives its hold (`admitted_work_ceiling`): `release_stranded` would return
-    its credits under it. Run out of time, a turn ends as a provider failure — free, told."""
+    """No action outlives its lease (`admitted_work_ceiling`): `release_stranded` would close
+    it under itself. Run out of time, a turn ends as a provider failure — free, told."""
     gate = asyncio.Event()
     runtime = _parked(api_app, install(api_app, paused(gate, ["Mitosis is "])))
     lease = runtime.settings.metering_concurrency_lease_seconds
-    monkeypatch.setattr(credit_service, "HOLD_SETTLE_MARGIN", timedelta(seconds=lease - 3))
+    monkeypatch.setattr(credit_service, "SETTLE_MARGIN", timedelta(seconds=lease - 3))
     thread_id = await _thread(api)
     sending = _send(api, thread_id, ALPHA)
     [(_, (generation_id,), _)] = await _until(lambda: _dispatches(runtime), "ALPHA was dispatched")
@@ -1000,32 +997,22 @@ def test_the_dispatcher_seeds_the_sweep_at_startup() -> None:
 # ------------------------------------------------------------ auto-resume ---
 
 
-async def _fill_window(runtime: ChatRuntime, user_id: str) -> list[Reservation]:
-    """Spend a Plus student's 5-hour window down to less than one credit, with holds of their
-    own, so nothing a turn holds fits — and return the holds, so a test can give them back."""
-    async with runtime.database.session() as session:
-        plan = await resolve_subscription(session, uuid.UUID(user_id))
-    held: list[Reservation] = []
-    # The two holds sum to the window, and a message holds a whole number of credits.
-    window = capacities_for(runtime.metered.credits.settings, plan.tier, Pool.GENERAL).five_hour
-    for amount in (Decimal(40), window - Decimal(40)):
-        admission = await runtime.metered.credits.reserve(
-            plan, action=Action.ATTACHMENT_PROCESSING, now=datetime.now(UTC), hold=amount
-        )
-        assert admission.reservation is not None
-        held.append(admission.reservation)
-    return held
+async def _spend_window(runtime: ChatRuntime, user_id: str) -> Decimal:
+    """Charge a Plus student's 5-hour window past its end, as finished work would, so no
+    message starts until the refill has covered the deficit — and return what was charged,
+    so a test can give it back."""
+    return await windows.overdraw(runtime.database, runtime.metered.credits, uuid.UUID(user_id))
 
 
-async def test_a_message_the_window_cannot_hold_waits_for_it_and_then_runs(
+async def test_a_message_sent_to_a_spent_window_waits_for_it_and_then_runs(
     api: httpx2.AsyncClient, api_app: FastAPI, student: str
 ) -> None:
-    """Auto-resume, on by default (founder decision 2026-12-13): a message its author's window
-    cannot hold is not refused. It waits in its thread's queue with the instant the window can
-    hold it, holding nothing meanwhile, and the stalled-turn sweep starts it once the window has
-    room: at that instant, or sooner where the room comes sooner."""
+    """Auto-resume, on by default (founder decision 2026-12-13): a message whose author's
+    window has nothing left is not refused. It waits in its thread's queue with the instant
+    the window has something again, and the stalled-turn sweep starts it once it does: at
+    that instant, or sooner where the balance comes back sooner."""
     runtime = install(api_app, answering())
-    held = await _fill_window(runtime, student)
+    charged = await _spend_window(runtime, student)
     thread_id = await _thread(api)
     sent = _send(api, thread_id, ALPHA)
 
@@ -1038,17 +1025,12 @@ async def test_a_message_the_window_cannot_hold_waits_for_it_and_then_runs(
     assert queued["content"] == ALPHA
     assert datetime.fromisoformat(queued["resume_at"]) == waiting.resume_at
 
-    # While the window is full, a sweep leaves it waiting.
+    # While the window is spent, a sweep leaves it waiting.
     await conductor.sweep(runtime, datetime.now(UTC))
     assert (await _waiting(runtime, 1))[0].status is TurnRequestStatus.PENDING
 
-    # Room comes back before its instant, and the sweep starts it.
-    async with runtime.database.session() as session:
-        plan = await resolve_subscription(session, uuid.UUID(student))
-        for reservation in held:
-            await runtime.metered.credits.release(
-                session, plan, reservation=reservation, at=datetime.now(UTC)
-            )
+    # The balance comes back before its instant, and the sweep starts it.
+    await windows.charge(runtime.database, runtime.metered.credits, uuid.UUID(student), -charged)
     await conductor.sweep(runtime, datetime.now(UTC))
     answered = await sent
 
@@ -1068,13 +1050,46 @@ async def test_a_message_the_window_cannot_hold_waits_for_it_and_then_runs(
     assert (await _until(closed, "the submission was closed")).resume_at is None
 
 
+async def test_a_message_started_on_what_is_left_ends_and_the_next_waits_out_the_deficit(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str
+) -> None:
+    """§32.155, where the student meets it: a message starts while its author's windows have
+    anything left, runs to its end however much it costs, and is charged all of it once it has
+    finished. The window is then in deficit, and the next message waits until the refill has
+    covered it."""
+    # One answer that costs about 300 credits: more than twice Plus's whole 5-hour window.
+    runtime = install(api_app, answering(prompt_tokens=1_000_000))
+    # One credit is left of the 5-hour window, and less than this answer costs of the 5-day one.
+    window = await windows.leave(
+        runtime.database, runtime.metered.credits, uuid.UUID(student), Decimal(1)
+    )
+    thread_id = await _thread(api)
+
+    answered = await _send(api, thread_id, ALPHA)
+
+    assert answered.status_code == status.HTTP_200_OK, answered.text
+    assert _kinds(answered)[-1] == EventKind.DONE.value
+    async with runtime.database.session() as session:
+        [entry] = (await session.execute(select(CreditLedgerEntry))).scalars().all()
+    assert entry.status is LedgerStatus.SETTLED
+    assert entry.charged_credits is not None and entry.charged_credits > window
+
+    later = _send(api, thread_id, BRAVO)
+    [waiting] = await _waiting(runtime, 1)
+    assert waiting.content == BRAVO
+    assert waiting.resume_at is not None
+    assert waiting.resume_at > datetime.now(UTC)
+    later.cancel()
+    await asyncio.gather(later, return_exceptions=True)
+
+
 async def test_a_waiting_message_holds_back_only_its_own_authors_later_ones(
     api: httpx2.AsyncClient, api_app: FastAPI, student: str
 ) -> None:
     """A message waiting for its author's window keeps its author's order: what they send after
     it waits behind it rather than overtaking it."""
     runtime = install(api_app, answering())
-    await _fill_window(runtime, student)
+    await _spend_window(runtime, student)
     thread_id = await _thread(api)
     first = _send(api, thread_id, ALPHA)
     await _waiting(runtime, 1)
@@ -1090,10 +1105,10 @@ async def test_a_waiting_message_holds_back_only_its_own_authors_later_ones(
     await asyncio.gather(first, second, return_exceptions=True)
 
 
-async def test_with_auto_resume_off_a_full_window_refuses_the_message(
+async def test_with_auto_resume_off_a_spent_window_refuses_the_message(
     api: httpx2.AsyncClient, api_app: FastAPI, student: str
 ) -> None:
-    """The student's own switch: turned off, a message the window cannot hold is refused at once
+    """The student's own switch: turned off, a message sent to a spent window is refused at once
     with the typed block and its reset instant, and nothing is left waiting."""
     install(api_app, answering())
     turned = await api.patch(
@@ -1103,7 +1118,7 @@ async def test_with_auto_resume_off_a_full_window_refuses_the_message(
     assert turned.json()["auto_resume"] is False
     assert (await api.get("/v1/me", headers=bearer(TOKEN))).json()["auto_resume"] is False
     runtime = getattr(api_app.state, STATE_ATTRIBUTE)
-    await _fill_window(runtime, student)
+    await _spend_window(runtime, student)
     thread_id = await _thread(api)
 
     refused = await _send(api, thread_id, ALPHA)

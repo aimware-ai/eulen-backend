@@ -35,6 +35,7 @@ from eulen.accounts import consent, errors
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.catalogue import CourseContext
 from eulen.accounts.credits import Admission, CreditService, Refusal
+from eulen.accounts.entitlements import capacities_for
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import (
     AbsorbedCause,
@@ -43,6 +44,7 @@ from eulen.accounts.metering import (
     CreditLedgerEntry,
     LedgerLine,
     LedgerStatus,
+    Pool,
 )
 from eulen.accounts.models import Course, Language, Role, User
 from eulen.accounts.pricing.vendors import Vendor
@@ -68,11 +70,7 @@ from eulen.chat.models import Message, MessageCitation, MessageRole, Thread
 from eulen.data.redis import RedisConnection
 from eulen.data.scheduling import DueWork
 from eulen.inference import audience
-from eulen.inference.client import (
-    CostCeilingReachedError,
-    FreeAllowanceSpentError,
-    HoldExhaustedError,
-)
+from eulen.inference.client import CostCeilingReachedError, FreeAllowanceSpentError
 from eulen.inference.context import CLOCK_CLOSE, CLOCK_OPEN
 from eulen.inference.metered import Turn as MeteredTurn
 from eulen.knowledge import citations, corpus, passages, retrieval
@@ -107,6 +105,7 @@ from tests.eulen.agent.conftest import (
     open_thread,
     signed_in_fresh,
 )
+from tests.eulen.chat import windows
 from tests.eulen.inference.conftest import LEVELS
 from tests.eulen.knowledge.external.inline_reader import InlineReader
 
@@ -171,7 +170,7 @@ class _Firecrawl:
 
     @property
     def scrape_credit_bound(self) -> int:
-        """What a check's hold is sized at: the page and four PDF pages."""
+        """What a check's read may cost at most: the page and four PDF pages."""
         return 5
 
     async def scrape(
@@ -1817,9 +1816,7 @@ def _free_selection(chosen: tuple[skill_library.Skill, ...] = ()) -> skill_libra
     )
 
 
-@pytest.mark.parametrize(
-    "refusal", [HoldExhaustedError, CostCeilingReachedError, FreeAllowanceSpentError]
-)
+@pytest.mark.parametrize("refusal", [CostCeilingReachedError, FreeAllowanceSpentError])
 async def test_a_selection_refused_for_credit_leaves_a_run_its_own_skills(
     refusal: type[Exception],
 ) -> None:
@@ -2033,7 +2030,8 @@ async def test_a_check_that_could_not_read_its_page_is_never_charged(
     reason: str,
 ) -> None:
     """The vendor billed for the document it returned, and the student received nothing for
-    it: the hold is released whole, and the vendor's charge is recorded as Eulen's."""
+    it: the action is released, charged nothing, and the vendor's charge is recorded as
+    Eulen's."""
     user_id = await _student(api, identity, subscribe)
     task_id, _ = await _task(api)
 
@@ -2306,7 +2304,7 @@ async def test_a_delivered_preparation_whose_charge_cannot_be_closed_is_not_told
     provider: Provider,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Its student has it. The hold is the sweep's to give back."""
+    """Its student has it. The action is the sweep's to close."""
     user_id = await _student(api, identity, subscribe)
     task_id, thread_id = await _task(api, **_deadline_prep())
     provider.say(AGENT_TASK, answer("Tonight: five practice questions on hypothesis tests."))
@@ -2456,8 +2454,9 @@ async def test_a_worker_that_died_before_settling_costs_one_charge_and_not_two(
 ) -> None:
     """**The claim stated as arithmetic, over the crash-then-retry the schedule actually makes.**
 
-    An occurrence that dies before its charge has taken a hold and delivered nothing. The failure
-    concludes it — `failed`, in the same transaction that releases its hold — so the student is
+    An occurrence that dies before its charge has opened an action and delivered nothing. The
+    failure concludes it — `failed`, in the same transaction that releases its action — so the
+    student is
     charged **nothing** for the attempt that died, and the next occurrence is booked in that same
     transaction. That next occurrence is the retry: a new action, doing the work again, charged
     for what it delivers.
@@ -2527,8 +2526,8 @@ async def test_a_deadline_prep_run_stores_the_card_set_its_second_call_answered(
     and it is stored against the task that produced it.
 
     The first answer is the increment the run posts; the second is the set `_store_cards` asks
-    for. Both go on one hold, so the run is charged once for what it delivered — which is the
-    reason the set is written on the turn the run already holds rather than on a second action.
+    for. Both go on one action, so the run is charged once for what it delivered — which is the
+    reason the set is written on the turn the run already has rather than on a second action.
     """
     user_id = await _student(api, identity, subscribe)
     await _grounded_on_one_chunk(agent, monkeypatch)
@@ -2595,7 +2594,8 @@ async def test_a_weeks_preparation_runs_three_times_each_building_on_the_last(
     provider: Provider,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """§32.134: three occurrences, each held and charged on its own; every one after the first is
+    """§32.134: three occurrences, each admitted and charged on its own; every one after the
+    first is
     told which it is, given what the earlier ones wrote and what their cards ask; and the task
     completes after the last."""
     user_id = await _student(api, identity, subscribe)
@@ -2920,7 +2920,7 @@ async def test_a_redelivered_parallel_research_occurrence_launches_one_run(
     agent: AgentRuntime,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A second launch would hold, and charge for, a second Deep Research run."""
+    """A second launch would start, and charge for, a second Deep Research run."""
     await _student(api, identity, subscribe)
     task_id, thread_id = await _task(
         api,
@@ -2972,8 +2972,8 @@ async def test_a_parallel_research_occurrence_hands_its_run_to_the_research_queu
     agent: AgentRuntime,
     queue: RecordingQueue,
 ) -> None:
-    """The audit's finding: the occurrence committed a run and a hold and enqueued nothing, so
-    no worker ever ran it and its hold waited for the sweeper to refund it. It is dispatched
+    """The audit's finding: the occurrence committed a run and its action and enqueued nothing,
+    so no worker ever ran it and its action waited for the sweeper to close it. It is dispatched
     now, under the name its id fixes, onto the queue Deep Research runs on."""
     task_id, _ = await _parallel_research_task(api, identity, subscribe)
     collaborators = replace(_collaborators(agent), queue=queue, queue_of=queue_of)  # type: ignore[arg-type]
@@ -3025,7 +3025,7 @@ async def test_a_broker_outage_leaves_the_launched_run_queued_for_the_recovery_s
     agent: AgentRuntime,
     queue: RecordingQueue,
 ) -> None:
-    """A real pool pointed at nothing: the occurrence still succeeds, the run keeps its hold and
+    """A real pool pointed at nothing: the occurrence still succeeds, the run keeps its action and
     stays queued, and the sweep -- finding it old enough, with no job in the queue -- hands it
     over once the broker is back."""
     task_id, _ = await _parallel_research_task(api, identity, subscribe)
@@ -3092,7 +3092,7 @@ async def test_a_research_occurrence_whose_thread_is_gone_records_why_and_launch
         assert (await session.execute(select(DeepResearchRun))).scalars().all() == []
 
 
-async def test_a_research_occurrence_the_account_cannot_run_records_why_and_holds_nothing(
+async def test_a_research_occurrence_the_account_cannot_run_records_why_and_opens_no_action(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
@@ -3126,14 +3126,18 @@ async def test_a_research_occurrence_the_account_cannot_run_records_why_and_hold
 
 
 def _window_full(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every hold a run asks for refused as a full window: the real admission is taken and
-    released at once, and handed back as the refusal the credit service gives a full window."""
-    real = tasks._hold
+    """Every action a run asks for refused as a spent window: the real admission is taken and
+    released at once, and handed back as the refusal the credit service gives a spent window,
+    with no instant to wait for."""
+    real = tasks._admit
 
     async def refused(
-        collaborators: tasks.TaskCollaborators, subscription: Subscription, amount: Decimal
+        collaborators: tasks.TaskCollaborators,
+        subscription: Subscription,
+        *,
+        room: Decimal = Decimal(0),
     ) -> Admission:
-        admitted = await real(collaborators, subscription, amount)
+        admitted = await real(collaborators, subscription, room=room)
         assert admitted.reservation is not None
         async with collaborators.database.session() as session:
             await collaborators.credits.release(
@@ -3141,10 +3145,64 @@ def _window_full(monkeypatch: pytest.MonkeyPatch) -> None:
             )
         return replace(admitted, reservation=None, refusal=Refusal.WINDOW_EXHAUSTED)
 
-    monkeypatch.setattr(tasks, "_hold", refused)
+    monkeypatch.setattr(tasks, "_admit", refused)
 
 
-async def test_a_check_the_window_cannot_hold_is_skipped_with_its_code(
+async def test_a_run_starts_on_whatever_its_window_has_left_and_is_charged_what_it_cost(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """§18.5, §32.155: a run is admitted while anything is left — nothing is sized or taken
+    before the work — runs to its end, and is charged what it cost."""
+    user_id = await _student(api, identity, subscribe)
+    task_id, thread_id = await _task(api, **_deadline_prep())
+    provider.say(AGENT_TASK, answer("Tonight: five practice questions on hypothesis tests."))
+    window = capacities_for(agent.credits.settings, Tier.MAX, Pool.GENERAL).five_hour
+    await windows.charge(agent.database, agent.credits, user_id, window - Decimal("0.01"))
+
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+
+    [run, _] = await _runs(agent, task_id)
+    assert run.failure_code is None and run.surfaced is True
+    [message] = await _thread_messages(agent, thread_id)
+    assert message.content.startswith("Tonight")
+    [action] = await _actions(agent, user_id)
+    assert action.status is LedgerStatus.SETTLED
+    assert action.charged_credits is not None and action.charged_credits > 0
+    assert run.credits_settled == action.charged_credits
+
+
+async def test_a_run_is_skipped_while_its_window_is_in_deficit(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+) -> None:
+    """The real admission, not a double of it: a window an earlier charge took below zero
+    refuses the run before any work, no action is opened for it, and the student is told the
+    window had nothing left."""
+    user_id = await _student(api, identity, subscribe)
+    task_id, thread_id = await _task(api, **_deadline_prep())
+    provider.say(AGENT_TASK, answer("Tonight: five practice questions."))
+    await windows.overdraw(agent.database, agent.credits, user_id)
+
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+
+    run = (await _runs(agent, task_id))[0]
+    assert run.failure_code == TaskRunFailure.WINDOW_FULL
+    assert run.failure_reason is not None
+    assert "the usage window had nothing left" in run.failure_reason
+    assert run.credits_settled == 0
+    assert provider.bodies(AGENT_TASK) == []
+    assert await _thread_messages(agent, thread_id) == []
+    assert await _actions(agent, user_id) == []
+
+
+async def test_a_check_a_spent_window_refuses_is_skipped_with_its_code(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
@@ -3170,13 +3228,16 @@ async def test_a_check_the_window_cannot_hold_is_skipped_with_its_code(
 
 
 def _window_full_until(monkeypatch: pytest.MonkeyPatch, reopens: datetime) -> None:
-    """`_window_full`, with the instant the window could hold the hold again (`reset_at`)."""
-    real = tasks._hold
+    """`_window_full`, with the instant the window has something left again (`reset_at`)."""
+    real = tasks._admit
 
     async def refused(
-        collaborators: tasks.TaskCollaborators, subscription: Subscription, amount: Decimal
+        collaborators: tasks.TaskCollaborators,
+        subscription: Subscription,
+        *,
+        room: Decimal = Decimal(0),
     ) -> Admission:
-        admitted = await real(collaborators, subscription, amount)
+        admitted = await real(collaborators, subscription, room=room)
         assert admitted.reservation is not None
         async with collaborators.database.session() as session:
             await collaborators.credits.release(
@@ -3186,11 +3247,11 @@ def _window_full_until(monkeypatch: pytest.MonkeyPatch, reopens: datetime) -> No
             admitted, reservation=None, refusal=Refusal.WINDOW_EXHAUSTED, reset_at=reopens
         )
 
-    monkeypatch.setattr(tasks, "_hold", refused)
+    monkeypatch.setattr(tasks, "_admit", refused)
 
 
 @pytest.mark.parametrize("auto_resume", [True, False], ids=["auto-resume", "off"])
-async def test_a_check_the_window_cannot_hold_is_booked_again_when_it_can(
+async def test_a_check_a_spent_window_refuses_is_booked_again_when_it_reopens(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
@@ -3199,8 +3260,9 @@ async def test_a_check_the_window_cannot_hold_is_booked_again_when_it_can(
     monkeypatch: pytest.MonkeyPatch,
     auto_resume: bool,
 ) -> None:
-    """Auto-resume (founder decision 2026-12-13): an occurrence skipped for a full window is
-    booked again for the instant the window can hold it, ahead of the series' next occurrence;
+    """Auto-resume (founder decision 2026-12-13): an occurrence skipped for a spent window is
+    booked again for the instant the window has something left, ahead of the series' next
+    occurrence;
     with the switch off, the series simply continues. Either way the skip is Eulen's condition
     and never counts toward the self-pause."""
     user_id = await _student(api, identity, subscribe)
@@ -3228,7 +3290,7 @@ async def test_a_check_the_window_cannot_hold_is_booked_again_when_it_can(
 
 
 def _research_refused_until(reopens: datetime) -> Callable[..., Awaitable[DeepResearchRun]]:
-    """`deep_research.start`, refused for a window that can hold a run again at `reopens`."""
+    """`deep_research.start`, refused for a spent window that reopens at `reopens`."""
 
     async def refused(*_: object, **__: object) -> DeepResearchRun:
         raise errors.window_exhausted(
@@ -3243,14 +3305,14 @@ def _research_refused_until(reopens: datetime) -> Callable[..., Awaitable[DeepRe
     return refused
 
 
-async def test_a_research_run_the_window_cannot_hold_is_booked_again_when_it_can(
+async def test_a_research_run_a_spent_window_refuses_is_booked_again_when_it_reopens(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
     agent: AgentRuntime,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The full window the other two kinds meet, said and waited for as theirs is."""
+    """The spent window the other two kinds meet, said and waited for as theirs is."""
     await _student(api, identity, subscribe)
     task_id = await _research_task(api)
     [pending] = await _runs(agent, task_id)
@@ -3293,7 +3355,6 @@ async def test_an_occurrence_with_no_room_beside_its_students_work_waits_for_it(
             subscription,
             action=Action.LIBRARY_INDEXING,
             now=datetime.now(UTC),
-            hold=Decimal(1),
         )
         assert admission.reservation is not None
         running.append(admission.reservation)
@@ -3339,7 +3400,7 @@ async def test_a_retry_past_the_series_next_occurrence_is_not_booked(
     assert following.scheduled_instant == pending.scheduled_instant + timedelta(days=1)
 
 
-async def test_a_deadline_prep_the_window_cannot_hold_is_skipped_not_an_internal_error(
+async def test_a_deadline_prep_a_spent_window_refuses_is_skipped_not_an_internal_error(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
@@ -3348,7 +3409,7 @@ async def test_a_deadline_prep_the_window_cannot_hold_is_skipped_not_an_internal
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The refusal was raised, and the run was recorded as "an internal error stopped this run",
-    which it was not. It is now the skip a monitoring check makes when its window is full: told
+    which it was not. It is now the skip a monitoring check makes when its window is spent: told
     to the student as degraded, nothing written, nothing charged."""
     user_id = await _student(api, identity, subscribe)
     task_id, thread_id = await _task(
@@ -3365,7 +3426,8 @@ async def test_a_deadline_prep_the_window_cannot_hold_is_skipped_not_an_internal
     [run] = await _runs(agent, task_id)
     assert run.status is TaskRunStatus.SUCCEEDED
     assert run.failure_code == TaskRunFailure.WINDOW_FULL
-    assert run.failure_reason is not None and "window could not hold it" in run.failure_reason
+    assert run.failure_reason is not None
+    assert "the usage window had nothing left" in run.failure_reason
     assert run.credits_settled == 0
     assert run.surfaced is False
     assert provider.bodies(AGENT_TASK) == []
@@ -3551,7 +3613,7 @@ async def test_a_run_now_task_paused_before_it_ran_runs_once_resumed_and_then_co
     assert task.last_run_at is not None
 
 
-async def test_a_run_now_task_the_window_could_not_hold_runs_once_resumed(
+async def test_a_run_now_task_a_spent_window_refused_runs_once_resumed(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,

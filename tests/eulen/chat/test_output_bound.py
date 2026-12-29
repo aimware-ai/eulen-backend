@@ -1,7 +1,7 @@
 """What the output bound is, and what it is not (§9.3, §18.5, §18.9).
 
 **The bound is a number this backend sends, not a promise the route keeps.** Every call
-carries `max_tokens` and the cap is what makes a hold and a worst-case cost exact
+carries `max_tokens` and the cap is what makes a call's worst-case cost exact
 (`eulen/accounts/pricing/bounds.py`), but `eval/thinking/runs/primary.jsonl` holds one `low`
 turn that reported 17,007 output tokens against the 16,000 sent — with an answer that ends
 normally, so the model was not cut off by the bound: it went past it. Every other turn in
@@ -205,8 +205,8 @@ async def test_a_generation_past_the_cap_is_logged_with_both_numbers(
 ) -> None:
     """§18.5's bound is a request, so the one turn that went past it must leave a trace.
 
-    The warning is the whole point of the change that added it: a hold and a worst-case cost
-    bound are sized from this cap, an overrun is the one thing that arithmetic cannot
+    The warning is the whole point of the change that added it: a call's worst-case cost
+    bound is sized from this cap, an overrun is the one thing that arithmetic cannot
     absorb, and before this line existed nothing recorded that it had happened. Both numbers
     are asserted because one alone is not a finding — the count without the cap cannot say
     whether the route went past anything.

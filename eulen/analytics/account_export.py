@@ -389,8 +389,8 @@ OUT_OF_SCOPE: Final[dict[str, str]] = {
     ),
     "balance_movements": (
         "§4.4's economic outbox (`eulen.accounts.movements`): the queue that carries an effect "
-        "into the live balances, not the record of what was held and charged. That record is "
-        "the hold and the settle in `credit_ledger` with its `ledger_lines`, and a grant in "
+        "into the live balances, not the record of what was charged. That record is "
+        "the action and its settlement in `credit_ledger` with its `ledger_lines`, and a grant in "
         "`overage_purchases`; what the movement row adds is the queue's own bookkeeping — the "
         "operation's name, whether the apply has landed, and how often it was attempted — while "
         "a row still `pending` describes a move that has not happened."

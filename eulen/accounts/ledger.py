@@ -1,16 +1,15 @@
-"""Hold, then charge exactly: the cost ledger's persistence (§18.5, §18.6, §18.9, §25.2).
+"""Charge exactly, after the work: the cost ledger's persistence (§18.5, §18.6, §18.9, §25.2).
 
-**Credits are held before any expensive work begins, not debited after** (§18.5). A hold is
-a prediction of what the action will cost (`eulen.accounts.pricing.holds`) and is always refunded
-down to the charge.
+**Nothing is taken before the work** (§18.5, §32.155). An action that may start is given a
+row here, which is what its costs are written against and what counts it as running; the
+student's balances are untouched until it has finished.
 
 **The charge is exact.** Every cost an action causes is written here as a `LedgerLine` —
 priced by the catalog entry in force when it happened, by the model that actually served it
 — and the action is charged the sum of its student lines. Not a weight, not an estimate:
-what the work cost, at $0.001 a credit (`eulen.accounts.pricing.units`). An action that cost less
-than it held has the difference returned; one that cost more is debited the difference,
-because a student bears the cost of their own action without exception (founder,
-2026-09-27). How far that can take a balance is bounded by every call's output cap and by
+what the work cost, at $0.001 a credit (`eulen.accounts.pricing.units`), because a student
+bears the cost of their own action without exception (founder, 2026-09-27). How far that can
+take a balance below zero is bounded by every call's output cap and by
 `metering_max_concurrent_actions`.
 
 **Eulen pays for its own failures, and only those** (§18.9). A line is `PLATFORM` when it
@@ -20,7 +19,7 @@ paid for work an interrupted run had to do again; each names its `AbsorbedCause`
 absorbed by default: a line is a student's unless a caller names a cause.
 
 **A failed or cancelled operation never leaves a student charged for work that did not
-serve them** (§18.5, §20.5). A release returns the whole hold; the calls the action had
+serve them** (§18.5, §20.5). A release charges nothing; the calls the action had
 already made are written as platform lines, so the cost is recorded rather than lost.
 
 **This module prices nothing.** `CreditService` prices each line through the deployment's
@@ -50,14 +49,11 @@ from eulen.accounts.metering import (
     AbsorbedCause,
     Action,
     Attribution,
-    BalanceMovement,
     CallExposure,
     CreditLedgerEntry,
     LedgerLine,
     LedgerStatus,
     LineKind,
-    MovementKind,
-    MovementState,
     Pool,
 )
 from eulen.accounts.models import User
@@ -160,8 +156,7 @@ for the set to define."""
 POST_TURN_PURPOSES: Final[frozenset[Purpose]] = frozenset(
     {Purpose.MEMORY_LIFECYCLE, Purpose.TITLE, Purpose.WORK_RECORD}
 )
-"""The purposes that occur only as post-turn work (§11.3), which the turn's retention pays
-for.
+"""The purposes that occur only as post-turn work (§11.3), charged to the turn as it lands.
 
 **A purpose is not the classification, and this set is not it.** The memory embedding is
 post-turn work too, and it carries `Purpose.EMBEDDING` — the same purpose an upload's chunks
@@ -248,22 +243,21 @@ class TurnDimensions:
 
 @dataclass(frozen=True, slots=True)
 class Reservation:
-    """A held action, returned before any expensive work begins (§18.5)."""
+    """An admitted action, returned before any expensive work begins (§18.5).
+
+    It reserves nothing: the name is the one its row, its lines and §25.2's stream carry.
+    """
 
     id: uuid.UUID
     user_id: uuid.UUID
     action: Action
     pool: Pool
-    credits: Decimal
-    """What is held — including every top-up a stepped action has taken."""
-
     from_overage: bool
-    """Whether purchased credits paid for this, which is what a refund has to know: it
-    must return credits to the ledger they came from, and an overage credit returned to a
-    rolling window would be a purchase silently converted into an allowance."""
+    """Whether purchased credits pay for this, decided as it was admitted (§18.7): its
+    charge is taken from the ledger that let it start, and from no other."""
 
     created_at: datetime | None = None
-    """When the hold was taken. `None` only on a reservation built before it was stored."""
+    """When it was admitted. `None` only on a reservation built before it was stored."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -295,8 +289,8 @@ class Line:
     audio_seconds: int | None = None
     estimated: bool = False
     post_turn: bool = False
-    """True where this cost is work the turn caused after answering — charged to its
-    retention (§11.3, `credits.charge_post_turn`) rather than to the turn itself.
+    """True where this cost is work the turn caused after answering, charged to the turn as
+    it lands (§11.3, `credits.charge_post_turn`).
 
     **A purpose cannot say this.** The memory judge and the title are post-turn work of
     their own purposes, but the memory embedding is not: a remembered fact is embedded with
@@ -343,7 +337,7 @@ class Line:
 
 @dataclass(frozen=True, slots=True)
 class Settlement:
-    """What a settled action was charged, and how its hold moved."""
+    """What a settled action was charged."""
 
     reservation_id: uuid.UUID
     charged_credits: Decimal
@@ -351,27 +345,15 @@ class Settlement:
 
     real_cost_usd: Decimal
     absorbed_usd: Decimal
-    retained_credits: Decimal
-    """Kept back for post-turn work (§11.3); zero for every other action."""
-
-    returned_credits: Decimal
-    """Returned to the source the hold came from: `held - charged - retained`, where positive."""
-
-    debited_credits: Decimal
-    """Debited from that source after the fact: `charged + retained - held`, where positive."""
-
-    overrun_credits: Decimal
-    """How far the charge alone exceeded the hold — the monitored figure (§25.3)."""
 
 
 def reservation_of(entry: CreditLedgerEntry) -> Reservation:
-    """An action's row as the hold it stands for, in whatever state it is in."""
+    """An action's row as the admission it stands for, in whatever state it is in."""
     return Reservation(
         id=entry.reservation_id,
         user_id=entry.user_id,
         action=entry.action,
         pool=entry.pool,
-        credits=entry.held_credits,
         from_overage=entry.from_overage,
         created_at=entry.created_at,
     )
@@ -383,76 +365,26 @@ async def open_reservation(
     reservation_id: uuid.UUID,
     user_id: uuid.UUID,
     action: Action,
-    held_credits: Decimal,
+    from_overage: bool,
 ) -> Reservation:
-    """Record what the action *will* hold, as its first phase. Does not commit.
+    """Record that an action may start, and which ledger pays for it. Does not commit.
 
-    Written **before** the bucket is debited, and only then, because the two stores cannot
-    be written atomically: the row has to be durable first, or a process that dies between
-    them leaves credits gone with no record of why, and the debit has to come after the
-    commit, or a transaction that rolls back leaves them gone anyway. The row is `pending`
-    until the hold's movement lands it (`eulen.accounts.movements`), and nothing may book
-    against it until then — see `LedgerStatus.PENDING`.
-
-    `held_credits` is what the action is asking for. A hold that is refused keeps no part of
-    it: `void_reservation` is what a refused admission leaves.
+    Written under the student's admission lock, in the transaction that decided it, so the
+    next admission counts this one as running (`in_flight`). Nothing is taken from a
+    balance: the row is what the action's costs are written against (§18.5).
     """
     entry = CreditLedgerEntry(
         user_id=user_id,
         reservation_id=reservation_id,
         action=action,
         pool=ACTION_POOL[action],
-        status=LedgerStatus.PENDING,
+        status=LedgerStatus.RESERVED,
         credit_usd=CREDIT_USD,
-        held_credits=held_credits.quantize(_CREDIT_QUANTUM),
-        # Not yet decided: §18.7's check order picks the ledger at the debit, and the apply
-        # writes its answer here in the same write that makes the row `reserved`. A `pending`
-        # row is never read for it — nothing may book against one.
-        from_overage=False,
+        from_overage=from_overage,
     )
     session.add(entry)
     await session.flush()
     return reservation_of(entry)
-
-
-async def admit(session: AsyncSession, reservation_id: uuid.UUID, *, from_overage: bool) -> None:
-    """Turn a `pending` row into the hold it asked for, from the ledger that paid (§18.7).
-
-    The second phase of an admission, called by the movement that landed the debit — in the
-    same transaction, and after the debit, so a row that says `reserved` is one whose credits
-    are already gone from the live balances.
-    """
-    entry = await _pending(session, reservation_id)
-    entry.status = LedgerStatus.RESERVED
-    entry.from_overage = from_overage
-    await session.flush()
-
-
-async def void_reservation(session: AsyncSession, reservation_id: uuid.UUID) -> None:
-    """Close a `pending` row holding nothing: the bucket refused its hold, or its admission
-    ended before its caller had the answer.
-
-    Not a release: the row never held anything to return. What an unanswered admission's
-    movement may have taken, its landing gives back (`eulen.accounts.movements`). The row stays
-    — an admission that was asked for is a fact about the action, and deleting it would leave
-    the ask unrecorded and the row's id reusable.
-    """
-    entry = await _pending(session, reservation_id)
-    entry.status = LedgerStatus.RELEASED
-    entry.held_credits = Decimal(0)
-    await session.flush()
-
-
-async def _pending(session: AsyncSession, reservation_id: uuid.UUID) -> CreditLedgerEntry:
-    """An admission's row, locked, and still in its first phase.
-
-    Locked like every other write that depends on an action's state: the landing of its hold
-    and the closing of an unanswered admission must not both find it pending.
-    """
-    entry = await entry_for(session, reservation_id, lock=True)
-    if entry is None or entry.status is not LedgerStatus.PENDING:
-        raise LookupError(f"Reservation {reservation_id} is not awaiting its hold.")
-    return entry
 
 
 async def entry_for(
@@ -472,7 +404,7 @@ async def entry_for(
 
 
 async def reservation_for(session: AsyncSession, reservation_id: uuid.UUID) -> Reservation | None:
-    """An open hold read back, for a job that did not take it (§18.5, §24.1).
+    """An open action read back, for a job that did not admit it (§18.5, §24.1).
 
     Returns `None` for an action that is already closed or never existed. Both mean the same
     thing to a caller — there is nothing to charge — and neither is an error: §24.3 assumes
@@ -481,27 +413,6 @@ async def reservation_for(session: AsyncSession, reservation_id: uuid.UUID) -> R
     entry = await entry_for(session, reservation_id)
     if entry is None or entry.status is not LedgerStatus.RESERVED:
         return None
-    return reservation_of(entry)
-
-
-async def extend_hold(
-    session: AsyncSession, reservation_id: uuid.UUID, amount: Decimal
-) -> Reservation:
-    """Add a top-up the bucket has just granted to the action's hold, and return it (§18.5).
-
-    Called by the movement that landed the top-up's debit, in the same transaction and after
-    it — so the hold never covers credits that were not taken, which is the direction that
-    would refund a stepped action more than it was charged. Idempotency is the movement's:
-    its `op_id` names the step, so the extend runs exactly once however often the movement
-    is replayed.
-    """
-    if amount <= 0:
-        raise ValueError("A top-up holds a positive amount.")
-    entry = await entry_for(session, reservation_id, lock=True)
-    if entry is None or entry.status is not LedgerStatus.RESERVED:
-        raise LookupError(f"Reservation {reservation_id} is not open to extend.")
-    entry.held_credits = (entry.held_credits + amount).quantize(_CREDIT_QUANTUM)
-    await session.flush()
     return reservation_of(entry)
 
 
@@ -568,15 +479,11 @@ async def settle(
     session: AsyncSession,
     *,
     reservation: Reservation,
-    retained_credits: Decimal,
     at: datetime,
 ) -> Settlement | None:
     """Charge an action exactly what its student lines cost (§18.6).
 
-    `retained_credits` is what a chat turn keeps back for its post-turn work (§11.3), taken
-    out of the hold like the charge is; every other action passes zero. The bucket movement
-    is the difference between what was held and what is now spoken for, in either
-    direction, and is returned for the caller to apply.
+    The charge is returned for the caller to take from the ledger that pays for the action.
 
     Returns `None` when the action is not open — a settlement delivered twice, or after a
     release. Idempotent rather than an error, because §24.3 assumes at-least-once execution.
@@ -588,52 +495,25 @@ async def settle(
             extra={"reservation_id": str(reservation.id)},
         )
         return None
-    if retained_credits < 0:
-        raise ValueError("A retention is never negative.")
 
     student = await _totals(session, reservation.id, Attribution.STUDENT)
     platform = await _totals(session, reservation.id, Attribution.PLATFORM)
     charged = student.credits.quantize(_CREDIT_QUANTUM)
-    held = entry.held_credits
-    committed = charged + retained_credits
-    returned = max(Decimal(0), held - committed)
-    debited = max(Decimal(0), committed - held)
-    overrun = max(Decimal(0), charged - held)
 
     entry.status = LedgerStatus.SETTLED
     entry.charged_credits = charged
-    entry.overrun_credits = overrun
     entry.real_cost_usd = student.usd
     entry.absorbed_usd = platform.usd
     entry.usage_input_tokens = student.input_tokens
     entry.usage_cached_input_tokens = student.cached_input_tokens
     entry.usage_output_tokens = student.output_tokens
     entry.settled_at = at
-    if retained_credits > 0:
-        entry.retained_credits = retained_credits
-        entry.retention_charged_credits = Decimal(0)
-    else:
-        entry.retention_closed_at = at
     await session.flush()
-
-    if overrun > 0:
-        logger.info(
-            "An action cost more than it held; the difference was charged",
-            extra={
-                "reservation_id": str(reservation.id),
-                "overrun_credits": str(overrun),
-                "credit_action": reservation.action.value,
-            },
-        )
     return Settlement(
         reservation_id=reservation.id,
         charged_credits=charged,
         real_cost_usd=student.usd,
         absorbed_usd=platform.usd,
-        retained_credits=retained_credits,
-        returned_credits=returned,
-        debited_credits=debited,
-        overrun_credits=overrun,
     )
 
 
@@ -663,25 +543,26 @@ async def release(
     reservation: Reservation,
     at: datetime,
     unaccounted: bool = False,
-) -> Decimal:
-    """Return the whole hold of an action that did not complete for a reason not the
-    student's (§18.5, §20.5), and record what Eulen absorbed for it.
+) -> bool:
+    """Close an action that did not complete for a reason not the student's, charging
+    nothing (§18.5, §20.5), and record what Eulen absorbed for it.
 
     Whatever calls it had already made are written as platform lines by the caller before
     this runs, and any line a retrieval rung wrote while the action was open is re-attributed
     here (`absorb_lines`), because it is the moment the failure becomes known. So
     `absorbed_usd` is the real cost of the failure rather than nothing, and a released action
-    never carries a student line. Returns the credits to hand back, and `Decimal(0)` when the
-    action is not open — a release delivered twice must not refund twice.
+    never carries a student line. Returns whether this call closed it: `False` when the
+    action is not open — a release delivered twice.
 
-    `unaccounted` marks a release closing work that **never reported** — a hold swept from a
-    process that died mid-action (`CreditService.release_stranded`). Such an action may have
+    `unaccounted` marks a release closing work that **never reported** — an action swept from
+    a process that died under it (`CreditService.release_stranded`). Such an action may have
     been billed by the provider for a call nobody saw, and the lines cannot say so: without
     this, the row's `absorbed_usd = 0` is a claim where nothing was measured, and the invoice
-    can name a call the ledger has no record of. So the *bound* is recorded instead — the hold,
-    which `open_reservation` wrote before any work started, less whatever the action did manage
-    to record — in `unaccounted_credits`, which is deliberately a column of its own so
-    `absorbed_usd` stays what it says it is (§24.3.1, `CreditLedgerEntry.unaccounted_credits`).
+    can name a call the ledger has no record of. So the *bound* is recorded instead — what
+    the calls it still had in flight could cost at most, each written before it left
+    (`open_exposure`) — in `unaccounted_credits`, which is deliberately a column of its own
+    so `absorbed_usd` stays what it says it is (§24.3.1,
+    `CreditLedgerEntry.unaccounted_credits`).
     """
     entry = await entry_for(session, reservation.id, lock=True)
     if entry is None or entry.status is not LedgerStatus.RESERVED:
@@ -689,149 +570,105 @@ async def release(
             "Release ignored for an action that is not open",
             extra={"reservation_id": str(reservation.id)},
         )
-        return Decimal(0)
+        return False
     await absorb_lines(session, reservation.id)
     platform = await _totals(session, reservation.id, Attribution.PLATFORM)
     entry.status = LedgerStatus.RELEASED
     entry.charged_credits = Decimal(0)
-    entry.overrun_credits = Decimal(0)
     entry.real_cost_usd = Decimal(0)
     entry.absorbed_usd = platform.usd
     if unaccounted:
-        # A swept hold may have had a call in flight bigger than anything it held: a hold is a
-        # prediction, and what a call can cost is its exposure. An earlier call that may have
-        # been billed is on the row already.
-        entry.unaccounted_credits = max(
-            entry.held_credits - platform.credits.quantize(_CREDIT_QUANTUM),
+        # An earlier call that may have been billed is on the row already.
+        entry.unaccounted_credits = (
             (entry.unaccounted_credits or Decimal(0))
-            + await take_exposures(session, reservation.id),
-        )
+            + await take_exposures(session, reservation.id)
+        ) or None
     entry.settled_at = at
-    entry.retention_closed_at = at
     await session.flush()
     logger.info(
-        "Hold released; nothing was charged",
+        "Action released; nothing was charged",
         extra={
             "reservation_id": str(reservation.id),
-            "returned_credits": str(entry.held_credits),
             "credit_action": reservation.action.value,
         },
     )
-    return entry.held_credits
+    return True
 
 
-@dataclass(frozen=True, slots=True)
-class RetentionCharge:
-    """What charging post-turn work against a retention moved."""
+async def record_uncovered(
+    session: AsyncSession, reservation_id: uuid.UUID, amount: Decimal
+) -> None:
+    """Add to what an action's charge took its student's purchased credits below zero by.
 
-    charged_credits: Decimal
-    debited_credits: Decimal
-    """What the retention could not cover, debited from its source at once (§18.6)."""
-
-    from_overage: bool
-    pool: Pool
-
-
-async def charge_retention(
-    session: AsyncSession,
-    *,
-    reservation_id: uuid.UUID,
-    amount: Decimal,
-) -> RetentionCharge | None:
-    """Charge post-turn work against its turn's retention (§11.3, §18.6).
-
-    Locks the row, so two post-turn jobs finishing together cannot both spend the same
-    remainder. The part the retention cannot cover — including all of it once the retention
-    has closed — is returned as a debit for the caller to apply: the work was the student's,
-    and it is charged whenever it lands. Returns `None` only where the turn never settled,
-    which leaves nothing to attribute the work to.
+    Written by the movement that landed the charge, in its own transaction, because only
+    the landing knows the balance it met (`eulen.accounts.movements`).
     """
-    entry = (
-        (
-            await session.execute(
-                select(CreditLedgerEntry)
-                .where(CreditLedgerEntry.reservation_id == reservation_id)
-                .with_for_update()
-            )
-        )
-        .scalars()
-        .first()
-    )
-    if entry is None or entry.status is not LedgerStatus.SETTLED:
-        return None
-    retained = entry.retained_credits or Decimal(0)
-    used = entry.retention_charged_credits or Decimal(0)
-    open_remainder = (
-        max(Decimal(0), retained - used) if entry.retention_closed_at is None else Decimal(0)
-    )
-    covered = min(open_remainder, amount)
-    entry.retention_charged_credits = used + amount
-    entry.charged_credits = (entry.charged_credits or Decimal(0)) + amount
+    entry = await entry_for(session, reservation_id, lock=True)
+    if entry is None:
+        raise LookupError(f"No action {reservation_id} to record an uncovered charge on.")
+    entry.uncovered_credits = (entry.uncovered_credits or Decimal(0)) + amount
     await session.flush()
-    return RetentionCharge(
-        charged_credits=amount,
-        debited_credits=amount - covered,
-        from_overage=entry.from_overage,
-        pool=entry.pool,
-    )
 
 
-async def close_retention(
-    session: AsyncSession, *, reservation_id: uuid.UUID, at: datetime
-) -> RetentionCharge | None:
-    """Close a turn's retention and return what its post-turn work did not use.
-
-    Idempotent: a retention already closed returns `None`. The returned value's
-    `charged_credits` is the remainder to refund.
-    """
-    entry = (
-        (
-            await session.execute(
-                select(CreditLedgerEntry)
-                .where(CreditLedgerEntry.reservation_id == reservation_id)
-                .with_for_update()
-            )
-        )
-        .scalars()
-        .first()
-    )
-    if (
-        entry is None
-        or entry.status is not LedgerStatus.SETTLED
-        or entry.retention_closed_at is not None
-    ):
-        return None
-    remainder = max(
-        Decimal(0),
-        (entry.retained_credits or Decimal(0)) - (entry.retention_charged_credits or Decimal(0)),
-    )
-    entry.retention_closed_at = at
-    await session.flush()
-    return RetentionCharge(
-        charged_credits=remainder,
-        debited_credits=Decimal(0),
-        from_overage=entry.from_overage,
-        pool=entry.pool,
-    )
-
-
-async def retentions_due(session: AsyncSession, *, settled_before: datetime) -> list[uuid.UUID]:
-    """The turns whose retention has outlived `auxiliary_retention_seconds`."""
+async def legacy_holds(session: AsyncSession) -> list[uuid.UUID]:
+    """The actions a release before §32.155 left holding credits: an open one with its hold,
+    a settled turn with its post-turn retention still open."""
     found = await session.execute(
         select(CreditLedgerEntry.reservation_id).where(
-            CreditLedgerEntry.status == LedgerStatus.SETTLED,
-            CreditLedgerEntry.retention_closed_at.is_(None),
-            CreditLedgerEntry.settled_at < settled_before,
+            or_(
+                and_(
+                    CreditLedgerEntry.status == LedgerStatus.RESERVED,
+                    CreditLedgerEntry.held_credits > 0,
+                ),
+                and_(
+                    CreditLedgerEntry.status == LedgerStatus.SETTLED,
+                    CreditLedgerEntry.retained_credits.is_not(None),
+                    CreditLedgerEntry.retention_closed_at.is_(None),
+                ),
+            )
         )
     )
     return list(found.scalars().all())
 
 
+def take_legacy_hold(entry: CreditLedgerEntry, at: datetime) -> Decimal:
+    """Empty what `entry` still holds from before §32.155, and say how much that was.
+
+    The caller holds the row locked and returns the amount to the ledger it was taken from.
+    An open action gives up its whole hold, because its settlement now takes the whole
+    charge; a settled turn gives up what its post-turn work had not used.
+    """
+    if entry.status is LedgerStatus.RESERVED:
+        held, entry.held_credits = entry.held_credits, Decimal(0)
+        return held
+    if entry.status is LedgerStatus.SETTLED and entry.retention_closed_at is None:
+        entry.retention_closed_at = at
+        return max(
+            Decimal(0),
+            (entry.retained_credits or Decimal(0))
+            - (entry.retention_charged_credits or Decimal(0)),
+        )
+    return Decimal(0)
+
+
+async def close_unanswered(session: AsyncSession, reservation_id: uuid.UUID, at: datetime) -> None:
+    """Release an admission a release before §32.155 left waiting for its hold, which the
+    bucket never gave it: nothing was taken, so nothing is returned."""
+    await session.execute(
+        update(CreditLedgerEntry)
+        .where(
+            CreditLedgerEntry.reservation_id == reservation_id,
+            CreditLedgerEntry.status == LedgerStatus.PENDING,
+        )
+        .values(status=LedgerStatus.RELEASED, held_credits=Decimal(0), settled_at=at)
+    )
+
+
 async def stranded(session: AsyncSession, *, reserved_before: datetime) -> list[uuid.UUID]:
-    """Holds still open past the concurrency lease — left by a process that died (§18.5).
+    """Actions still open past the concurrency lease — left by a process that died (§18.5).
 
     Nothing this product runs lives that long (`metering_concurrency_lease_seconds`), so an
-    action still held then will never be closed by the work that opened it.
+    action still open then will never be closed by the work that opened it.
     """
     found = await session.execute(
         select(CreditLedgerEntry.reservation_id).where(
@@ -845,12 +682,9 @@ async def stranded(session: AsyncSession, *, reserved_before: datetime) -> list[
 async def in_flight(
     session: AsyncSession, user_id: uuid.UUID, *, uploads: bool, since: datetime
 ) -> int:
-    """How many of this student's uploads, or of their other actions, are still held, counting
-    only those taken after `since` — a hold left behind by a dead process stops counting at its
-    lease (§18.5).
-
-    A `pending` row counts: its admission has already passed this check and is about to
-    hold, so excluding it would let two admissions in flight both see room for one more.
+    """How many of this student's uploads, or of their other actions, are still running,
+    counting only those admitted after `since` — one left behind by a dead process stops
+    counting at its lease (§18.5).
     """
     count = await session.scalar(
         select(func.count())
@@ -860,7 +694,7 @@ async def in_flight(
             CreditLedgerEntry.action == Action.ATTACHMENT_PROCESSING
             if uploads
             else CreditLedgerEntry.action != Action.ATTACHMENT_PROCESSING,
-            CreditLedgerEntry.status.in_((LedgerStatus.PENDING, LedgerStatus.RESERVED)),
+            CreditLedgerEntry.status == LedgerStatus.RESERVED,
             CreditLedgerEntry.created_at >= since,
         )
     )
@@ -875,8 +709,8 @@ async def cost_since(session: AsyncSession, user_id: uuid.UUID, *, since: dateti
     Eulen line on a purchased-credit action is still Eulen's money.
 
     Two costs have no line and count all the same: `unaccounted_credits`, the bound on calls
-    nobody saw the end of, and an overrun on a purchased-credit action, which a balance that
-    was already too small cannot have paid for.
+    nobody saw the end of, and `uncovered_credits`, what a purchased-credit action cost beyond
+    the credits its student had left.
 
     `ceiling_costs` reads the same costs apart by when each leaves the period. Both are built
     from `_counted_line`, `_counted_action` and `_unlined_cost`, so the total a student is
@@ -967,11 +801,11 @@ def _counted_action(user_id: uuid.UUID, since: datetime) -> ColumnElement[bool]:
 
 def _unlined_cost() -> ColumnElement[Decimal]:
     """The cost on an action's row that no line carries: what its unanswered calls could have
-    cost, and an overrun on a purchased-credit action."""
+    cost, and what a purchased-credit action's charge could not be covered by."""
     return func.coalesce(CreditLedgerEntry.unaccounted_credits, 0) + case(
         (
             CreditLedgerEntry.from_overage.is_(True),
-            func.coalesce(CreditLedgerEntry.overrun_credits, 0),
+            func.coalesce(CreditLedgerEntry.uncovered_credits, 0),
         ),
         else_=0,
     )
@@ -985,90 +819,19 @@ def _borne_by_eulen() -> ColumnElement[bool]:
     )
 
 
-@dataclass(frozen=True, slots=True)
-class OpenCost:
-    """What one unfinished action can still cost (§32.108)."""
+async def exposed(session: AsyncSession, user_id: uuid.UUID) -> Decimal:
+    """What this student's calls now in flight can cost at most (§32.108).
 
-    held: Decimal = Decimal(0)
-    recorded: Decimal = Decimal(0)
-    exposed: Decimal = Decimal(0)
-    from_overage: bool = False
-
-    @property
-    def committed(self) -> Decimal:
-        """The larger of what it still holds and what its calls in flight can cost.
-
-        **The larger, not the sum**, because a hold pays for the action's calls: adding the two
-        would count the same call twice. An action that holds at its bound (an upload's pages)
-        is covered by its hold, and one that holds a prediction (a turn) by its calls in
-        flight. What purchased credits hold is the student's own money, so it counts for
-        nothing; a call Eulen pays for on such an action still counts, as an exposure.
-        """
-        unspent = Decimal(0) if self.from_overage else max(Decimal(0), self.held - self.recorded)
-        return max(unspent, self.exposed)
-
-
-async def open_costs(session: AsyncSession, user_id: uuid.UUID) -> dict[uuid.UUID, OpenCost]:
-    """Every action of this student's that can still cost something, by reservation.
-
-    An action already settled appears only while a call of its own is in flight — a turn's
-    memory judge — and a dead process's rows count until the sweep closes them: unaccounted
-    money is not less owed for being unwatched, so nothing here filters by age.
+    Every call, whatever its action's state: a settled turn's memory judge is counted while
+    it runs, and a dead process's calls count until the sweep closes them — unaccounted money
+    is not less owed for being unwatched, so nothing here filters by age.
     """
-    # A top-up joins the hold as it lands. Until then it is counted here, so that a second
-    # admission cannot spend the same room.
-    landing = (
-        select(func.coalesce(func.sum(-BalanceMovement.amount), 0))
-        .where(
-            BalanceMovement.reservation_id == CreditLedgerEntry.reservation_id,
-            BalanceMovement.kind == MovementKind.TOP_UP,
-            BalanceMovement.state == MovementState.PENDING,
+    total = await session.scalar(
+        select(func.coalesce(func.sum(CallExposure.credits), 0)).where(
+            CallExposure.user_id == user_id
         )
-        .correlate(CreditLedgerEntry)
-        .scalar_subquery()
     )
-    rows = (
-        await session.execute(
-            select(
-                CreditLedgerEntry.reservation_id,
-                CreditLedgerEntry.held_credits + landing,
-                CreditLedgerEntry.from_overage,
-            ).where(
-                CreditLedgerEntry.user_id == user_id,
-                CreditLedgerEntry.status.in_((LedgerStatus.PENDING, LedgerStatus.RESERVED)),
-            )
-        )
-    ).all()
-    exposed = {
-        reservation: Decimal(total)
-        for reservation, total in await session.execute(
-            select(CallExposure.reservation_id, func.sum(CallExposure.credits))
-            .where(CallExposure.user_id == user_id)
-            .group_by(CallExposure.reservation_id)
-        )
-    }
-    recorded: dict[uuid.UUID, Decimal] = {}
-    if rows:
-        recorded = {
-            reservation: Decimal(total)
-            for reservation, total in await session.execute(
-                select(LedgerLine.reservation_id, func.sum(LedgerLine.credits))
-                .where(LedgerLine.reservation_id.in_([row[0] for row in rows]))
-                .group_by(LedgerLine.reservation_id)
-            )
-        }
-    costs = {
-        reservation: OpenCost(
-            held=held,
-            recorded=recorded.get(reservation, Decimal(0)),
-            exposed=exposed.get(reservation, Decimal(0)),
-            from_overage=from_overage,
-        )
-        for reservation, held, from_overage in rows
-    }
-    for reservation, total in exposed.items():
-        costs.setdefault(reservation, OpenCost(exposed=total))
-    return costs
+    return Decimal(total or 0)
 
 
 async def open_exposure(
@@ -1119,8 +882,8 @@ async def expire_exposures(session: AsyncSession, *, opened_before: datetime) ->
     """Turn exposures a dead process left on closed actions into recorded unknowns (§32.108).
 
     A call can outlive its action's close: post-turn work, whose turn has settled, and a call an
-    earlier attempt left when it died, which whoever closes the action knows nothing of. No hold
-    leads the stranded-hold sweep to it. What it could have cost moves to the action's
+    earlier attempt left when it died, which whoever closes the action knows nothing of. No open
+    action leads the stranded sweep to it. What it could have cost moves to the action's
     `unaccounted_credits`, and only on a closed action: an open one is still somebody's, and is
     the sweep's to close.
     """
@@ -1133,7 +896,7 @@ async def expire_exposures(session: AsyncSession, *, opened_before: datetime) ->
             )
             .where(
                 CallExposure.created_at < opened_before,
-                CreditLedgerEntry.status.not_in((LedgerStatus.PENDING, LedgerStatus.RESERVED)),
+                CreditLedgerEntry.status != LedgerStatus.RESERVED,
             )
             .with_for_update(of=CallExposure, skip_locked=True)
         )
@@ -1154,16 +917,16 @@ class ChatTurns:
     finished: bool
     """A turn was answered, or stopped once its work had begun, and charged: the session is
     used. A turn that failed on Eulen's or the provider's side, or was stopped before any
-    work, was released whole (§18.5) and is not one."""
+    work, was released (§18.5) and is not one."""
 
     running: bool
-    """A turn is held and has not finished, so a second one cannot start beside it."""
+    """A turn has started and has not finished, so a second one cannot start beside it."""
 
 
 async def chat_turns(session: AsyncSession, user_id: uuid.UUID, *, since: datetime) -> ChatTurns:
     """Whether this account has ever finished a chat turn, and whether one is running now.
 
-    A turn counts as running only if it was taken after `since`: a hold left behind by a dead
+    A turn counts as running only if it was admitted after `since`: one left behind by a dead
     process stops counting at its lease, as it does for `in_flight`.
     """
     statuses = set(
@@ -1176,9 +939,7 @@ async def chat_turns(session: AsyncSession, user_id: uuid.UUID, *, since: dateti
                     or_(
                         CreditLedgerEntry.status == LedgerStatus.SETTLED,
                         and_(
-                            CreditLedgerEntry.status.in_(
-                                (LedgerStatus.PENDING, LedgerStatus.RESERVED)
-                            ),
+                            CreditLedgerEntry.status == LedgerStatus.RESERVED,
                             CreditLedgerEntry.created_at >= since,
                         ),
                     ),
@@ -1243,34 +1004,30 @@ __all__ = [
     "ComputePurpose",
     "Line",
     "ModelCall",
-    "OpenCost",
     "Purpose",
     "Reservation",
-    "RetentionCharge",
     "Settlement",
     "TurnDimensions",
     "absorb_lines",
     "absorbed_since",
-    "admit",
-    "charge_retention",
     "chat_turns",
     "close_exposures",
-    "close_retention",
+    "close_unanswered",
     "entry_for",
     "expire_exposures",
-    "extend_hold",
+    "exposed",
     "in_flight",
+    "legacy_holds",
     "lock_account",
-    "open_costs",
     "open_exposure",
     "open_reservation",
+    "record_uncovered",
     "release",
     "reservation_for",
     "reservation_of",
-    "retentions_due",
     "settle",
     "stranded",
     "take_exposures",
-    "void_reservation",
+    "take_legacy_hold",
     "write_lines",
 ]

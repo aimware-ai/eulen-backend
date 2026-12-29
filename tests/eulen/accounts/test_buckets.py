@@ -1,12 +1,18 @@
-"""The token-bucket enforcement algorithm, against real Redis and real Postgres
-(§18.4, §18.7, §18.8, §29.2).
+"""The token buckets, against real Redis and real Postgres (§18.4, §18.7, §18.8, §29.2,
+§32.155).
 
-**§29.2 lists the concurrency test as one that is not optional**, and it is the reason
-this module needs a real broker rather than a fake: the property under test is that
-refill, check and deduct happen atomically, and an in-memory double would be testing the
-double's atomicity rather than the Lua script's. Two concurrent requests both reading a
-balance of 5, both deciding 4 is affordable, and both deducting is the one real objection
-to a token bucket — so it is asserted, not reasoned about.
+Two Lua scripts and nothing else touch a balance. `_READ` refills both windows of a pool to
+the present and answers with them and the purchased-credit balance, taking nothing: it is
+what an admission decides from and what a student is shown. `_ADJUST` moves one signed
+amount, exactly once per named operation, with no floor. Both need a real broker rather
+than a fake, because the properties under test are the scripts' own: that a read takes
+nothing, that a move lands once however often and however concurrently it is delivered,
+and that neither ever rewinds a bucket's clock.
+
+**§29.2 lists the concurrency test as one that is not optional.** A read deducts nothing,
+so what closes the read-then-write gap is no longer one script: admissions for a student
+are taken one at a time and bounded in number (`test_admission.py`), and every charge that
+follows lands exactly once (here).
 
 The Postgres mirror is exercised for the property §4.4 actually asks of it: a Redis flush
 must degrade to a re-read, **never** to granted usage.
@@ -23,9 +29,10 @@ import pytest
 from sqlalchemy import select
 
 from eulen.accounts.buckets import (
+    AdjustResult,
+    Balances,
     BucketEngine,
     Capacities,
-    Outcome,
     PoolState,
     ensure_overage,
     overage_purchases_blocked,
@@ -75,7 +82,103 @@ async def _forget(redis: RedisConnection, user_id: uuid.UUID) -> None:
     await redis.client.delete(*keys)
 
 
-# ------------------------------------------------------------------- admission ---
+async def _read(
+    engine: BucketEngine,
+    database: Database,
+    account: uuid.UUID,
+    limits: Capacities,
+    *,
+    at: datetime,
+    pool: Pool = Pool.GENERAL,
+) -> Balances:
+    async with database.session() as session:
+        return await engine.read(session, account, pool=pool, capacities=limits, now=at)
+
+
+async def _land(
+    engine: BucketEngine,
+    database: Database,
+    account: uuid.UUID,
+    limits: Capacities,
+    amount: str,
+    *,
+    at: datetime,
+    to_overage: bool = False,
+    pool: Pool = Pool.GENERAL,
+    op_id: str | None = None,
+    mirrored: bool = True,
+) -> AdjustResult:
+    """One signed move, landed and written back — the sequence `movements.apply` runs.
+
+    `adjust` answers with the state the move left behind and changes nothing in Postgres;
+    the mirror only learns about it when the caller writes back the rows it held across
+    the script. `mirrored=False` leaves that write out, which is what a process that died
+    between the script and its commit leaves behind.
+    """
+    async with database.session() as session:
+        rows = (
+            await engine.lock_mirror(session, account, pool=pool, capacities=limits, now=at)
+            if mirrored
+            else None
+        )
+        result = await engine.adjust(
+            session,
+            account,
+            pool=pool,
+            amount=Decimal(amount),
+            capacities=limits,
+            to_overage=to_overage,
+            now=at,
+            op_id=op_id or f"test:{uuid.uuid4()}",
+        )
+        if rows is not None:
+            write_back(
+                rows,
+                to_overage=to_overage,
+                state=result.state,
+                overage=result.overage,
+                capacities=limits,
+            )
+    return result
+
+
+async def _persist(
+    engine: BucketEngine,
+    database: Database,
+    account: uuid.UUID,
+    pool: Pool,
+    limits: Capacities,
+    *,
+    state: PoolState,
+    overage: Decimal,
+    at: datetime,
+) -> None:
+    """Write a state a call left behind into the mirror, as that call's write-back does."""
+    async with database.session() as session:
+        rows = await engine.lock_mirror(session, account, pool=pool, capacities=limits, now=at)
+        write_back(rows, to_overage=False, state=state, overage=overage, capacities=limits)
+
+
+async def _mirrored_overage(database: Database, user_id: uuid.UUID) -> Decimal:
+    async with database.session() as session:
+        found = await session.execute(
+            select(OverageBalance.balance).where(OverageBalance.user_id == user_id)
+        )
+        return found.scalar_one()
+
+
+async def _mirrored_windows(database: Database, user_id: uuid.UUID) -> dict[Window, CreditBucket]:
+    async with database.session() as session:
+        rows = (
+            (await session.execute(select(CreditBucket).where(CreditBucket.user_id == user_id)))
+            .scalars()
+            .all()
+        )
+        session.expunge_all()
+    return {row.window: row for row in rows}
+
+
+# ------------------------------------------------------------------- the read ---
 
 
 async def test_a_fresh_account_starts_with_a_full_bucket(
@@ -84,79 +187,136 @@ async def test_a_fresh_account_starts_with_a_full_bucket(
     """A token bucket that started empty would refuse a student's first message for five
     hours."""
     now = datetime.now(UTC)
-    async with database.session() as session:
-        state = await engine.read(
-            session, account, pool=Pool.GENERAL, capacities=capacities("100", "325"), now=now
-        )
-    assert state.state.remaining[Window.FIVE_HOURS] == Decimal("100")
-    assert state.state.remaining[Window.FIVE_DAYS] == Decimal("325")
+    read = await _read(engine, database, account, capacities("100", "325"), at=now)
+
+    assert read.state.pool is Pool.GENERAL
+    assert read.state.remaining == {
+        Window.FIVE_HOURS: Decimal("100"),
+        Window.FIVE_DAYS: Decimal("325"),
+    }
+    assert read.state.capacity == {
+        Window.FIVE_HOURS: Decimal("100"),
+        Window.FIVE_DAYS: Decimal("325"),
+    }
+    assert read.overage_remaining == Decimal("0")
+    assert not read.state.exhausted
 
 
-async def test_a_spend_debits_both_windows(
+async def test_a_read_takes_nothing_however_often_it_is_asked(
     engine: BucketEngine, database: Database, account: uuid.UUID
 ) -> None:
-    """§18.4: a request's credit-weighted cost is checked against **both** windows and
-    deducted from both on success."""
+    """§32.155: the read an admission decides from deducts nothing, so asking is free and the
+    number a student is shown is the number that is checked."""
+    now = datetime.now(UTC).replace(microsecond=0)
+    limits = capacities("100", "325")
+    await _land(engine, database, account, limits, "-40", at=now)
+    await _land(engine, database, account, limits, "25", at=now, to_overage=True)
+
+    reads = [await _read(engine, database, account, limits, at=now) for _ in range(5)]
+
+    assert {read.state.remaining[Window.FIVE_HOURS] for read in reads} == {Decimal("60")}
+    assert {read.state.remaining[Window.FIVE_DAYS] for read in reads} == {Decimal("285")}
+    assert {read.overage_remaining for read in reads} == {Decimal("25")}
+    assert {read.state.refilled_to[Window.FIVE_HOURS] for read in reads} == {now}
+
+
+async def test_a_charge_debits_both_windows(
+    engine: BucketEngine, database: Database, account: uuid.UUID
+) -> None:
+    """§18.4: an action's cost is deducted from **both** windows once it has finished."""
     now = datetime.now(UTC)
-    async with database.session() as session:
-        result = await engine.spend(
-            session,
-            account,
-            pool=Pool.GENERAL,
-            cost=Decimal("10"),
-            capacities=capacities("100", "325"),
-            now=now,
-        )
-    assert result.outcome is Outcome.ALLOWED_FROM_WINDOW
+    result = await _land(engine, database, account, capacities("100", "325"), "-10", at=now)
+
+    assert result.already_applied is False
     assert result.state.remaining[Window.FIVE_HOURS] == Decimal("90")
     assert result.state.remaining[Window.FIVE_DAYS] == Decimal("315")
+
+
+async def test_a_charge_has_no_floor_and_the_deficit_is_repaid_by_refill(
+    engine: BucketEngine, database: Database, account: uuid.UUID
+) -> None:
+    """§18.5: an action that cost more than a window had left takes it below zero, and a read
+    reports the deficit as it is — never floored, never forgiven — while the ordinary refill
+    brings it back through zero. `resets` names the first instant something is left again,
+    and a read at that instant finds it."""
+    base = datetime.now(UTC).replace(microsecond=0)
+    limits = capacities("100", "1000")
+    charged = await _land(engine, database, account, limits, "-150", at=base)
+
+    at_once = await _read(engine, database, account, limits, at=base)
+    an_hour_on = await _read(engine, database, account, limits, at=base + timedelta(hours=1))
+    resets = an_hour_on.state.resets(limits)
+    # Fifty credits and the smallest amount there is, at a hundred credits per five hours,
+    # counted from the instant the balance is accurate at; up to the millisecond, and one more.
+    expected = base + timedelta(hours=2, minutes=30, milliseconds=2)
+    just_before = await _read(engine, database, account, limits, at=expected - timedelta(seconds=1))
+    at_the_reset = await _read(engine, database, account, limits, at=expected)
+
+    assert charged.state.remaining[Window.FIVE_HOURS] == Decimal("-50")
+    assert at_once.state.remaining[Window.FIVE_HOURS] == Decimal("-50")
+    assert at_once.state.remaining[Window.FIVE_DAYS] == Decimal("850")
+    assert at_once.state.exhausted
+    assert at_once.state.resets(limits) == {Window.FIVE_HOURS: expected}
+    assert an_hour_on.state.remaining[Window.FIVE_HOURS] == Decimal("-30")
+    assert resets == {Window.FIVE_HOURS: expected}
+    assert just_before.state.exhausted
+    assert not at_the_reset.state.exhausted
+    assert at_the_reset.state.resets(limits) == {}
 
 
 # --------------------------------------------------- §29.2's concurrency test ---
 
 
-async def test_concurrent_requests_cannot_overdraw_a_bucket(
+async def test_concurrent_charges_each_land_exactly_once(
     engine: BucketEngine, database: Database, account: uuid.UUID
 ) -> None:
-    """§29.2's non-optional test, and the whole reason the deduct is a Lua script.
+    """Twenty concurrent charges of 10 against a 100-credit window: every one lands, none
+    twice and none lost, so the balance is exactly minus one hundred. A read-then-write
+    implementation loses updates under load, which is why the move is one script and why
+    this is asserted with genuine concurrency rather than in sequence.
 
-    Twenty concurrent spends of 10 credits against a 100-credit window: exactly ten may
-    be admitted, and the balance must land on exactly zero. A read-then-write
-    implementation passes this intermittently and fails it under load, which is why it
-    is asserted with genuine concurrency rather than in sequence.
-
-    The bucket is warmed with a zero-cost read first, so the burst exercises the deduct
-    rather than the cold seed. Cold seeds racing each other are a real path too — see
+    The bucket is warmed with a read first, so the burst exercises the move rather than
+    the cold seed. Cold seeds racing each other are a real path too — see
     `test_a_new_accounts_first_requests_arriving_together_both_succeed`.
     """
     limits = capacities("100", "100")
     now = datetime.now(UTC)
-    async with database.session() as session:
-        await engine.read(session, account, pool=Pool.GENERAL, capacities=limits, now=now)
+    await _read(engine, database, account, limits, at=now)
 
-    async def attempt() -> Outcome:
-        async with database.session() as session:
-            result = await engine.spend(
-                session,
-                account,
-                pool=Pool.GENERAL,
-                cost=Decimal("10"),
-                capacities=limits,
-                now=now,
-            )
-            return result.outcome
+    results = await asyncio.gather(
+        *(_land(engine, database, account, limits, "-10", at=now) for _ in range(20))
+    )
 
-    outcomes = await asyncio.gather(*(attempt() for _ in range(20)))
+    assert not any(result.already_applied for result in results)
+    final = await _read(engine, database, account, limits, at=now)
+    assert final.state.remaining[Window.FIVE_HOURS] == Decimal("-100")
+    assert final.state.remaining[Window.FIVE_DAYS] == Decimal("-100")
+    mirror = await _mirrored_windows(database, account)
+    assert mirror[Window.FIVE_HOURS].balance == Decimal("-100")
+    assert mirror[Window.FIVE_DAYS].balance == Decimal("-100")
 
-    admitted = sum(1 for outcome in outcomes if outcome is Outcome.ALLOWED_FROM_WINDOW)
-    blocked = sum(1 for outcome in outcomes if outcome is Outcome.BLOCKED)
-    assert admitted == 10
-    assert blocked == 10
 
-    async with database.session() as session:
-        final = await engine.read(session, account, pool=Pool.GENERAL, capacities=limits, now=now)
-    assert final.state.remaining[Window.FIVE_HOURS] == Decimal("0")
-    assert final.state.remaining[Window.FIVE_DAYS] == Decimal("0")
+async def test_one_operation_delivered_many_times_at_once_moves_its_amount_once(
+    engine: BucketEngine, database: Database, account: uuid.UUID
+) -> None:
+    """The operation's name is what makes a move exactly-once: twenty concurrent deliveries
+    of one charge take it once, and the other nineteen are told it had already landed."""
+    limits = capacities("100", "100")
+    now = datetime.now(UTC)
+    await _read(engine, database, account, limits, at=now)
+
+    results = await asyncio.gather(
+        *(
+            _land(engine, database, account, limits, "-10", at=now, op_id="settle:delivered-often")
+            for _ in range(20)
+        )
+    )
+
+    assert sum(1 for result in results if not result.already_applied) == 1
+    assert {result.state.remaining[Window.FIVE_HOURS] for result in results} == {Decimal("90")}
+    final = await _read(engine, database, account, limits, at=now)
+    assert final.state.remaining[Window.FIVE_HOURS] == Decimal("90")
+    assert final.state.remaining[Window.FIVE_DAYS] == Decimal("90")
 
 
 async def test_a_new_accounts_first_requests_arriving_together_both_succeed(
@@ -173,18 +333,6 @@ async def test_a_new_accounts_first_requests_arriving_together_both_succeed(
     limits = capacities("100", "325")
     now = datetime.now(UTC)
 
-    async def second_request() -> Outcome:
-        async with database.session() as session:
-            result = await engine.spend(
-                session,
-                account,
-                pool=Pool.GENERAL,
-                cost=Decimal("10"),
-                capacities=limits,
-                now=now,
-            )
-            return result.outcome
-
     async with database.session() as first:
         first.add(
             CreditBucket(
@@ -198,11 +346,12 @@ async def test_a_new_accounts_first_requests_arriving_together_both_succeed(
         )
         first.add(OverageBalance(user_id=account, balance=Decimal(0)))
         await first.flush()
-        racing = asyncio.create_task(second_request())
+        racing = asyncio.create_task(_read(engine, database, account, limits, at=now))
         await until_waiting_on_a_lock(database)
-    outcome = await racing
+    read = await racing
 
-    assert outcome is Outcome.ALLOWED_FROM_WINDOW
+    assert read.state.remaining[Window.FIVE_HOURS] == Decimal("100")
+    assert read.state.remaining[Window.FIVE_DAYS] == Decimal("325")
     async with database.session() as session:
         buckets = (
             (await session.execute(select(CreditBucket).where(CreditBucket.user_id == account)))
@@ -226,17 +375,12 @@ async def test_the_five_hour_window_can_bind_first(
     engine: BucketEngine, database: Database, account: uuid.UUID
 ) -> None:
     now = datetime.now(UTC)
-    async with database.session() as session:
-        result = await engine.spend(
-            session,
-            account,
-            pool=Pool.GENERAL,
-            cost=Decimal("50"),
-            capacities=capacities("10", "1000"),
-            now=now,
-        )
-    assert result.outcome is Outcome.BLOCKED
+    limits = capacities("10", "1000")
+    result = await _land(engine, database, account, limits, "-10", at=now)
+
     assert result.state.binding_window is Window.FIVE_HOURS
+    assert result.state.exhausted
+    assert set(result.state.resets(limits)) == {Window.FIVE_HOURS}
 
 
 async def test_the_five_day_window_can_bind_first(
@@ -244,45 +388,22 @@ async def test_the_five_day_window_can_bind_first(
 ) -> None:
     """The case an absolute comparison would miss: the 5-day bucket is 3.25x the 5-hour
     one, so "least remaining credits" is almost always the 5-hour window even when the
-    5-day budget is the one about to run out. The comparison is by fraction of
-    capacity."""
+    5-day budget is the one that has run out. The comparison is by fraction of capacity,
+    and a spent 5-day window stops the pool while the 5-hour one is full."""
     now = datetime.now(UTC)
     limits = capacities("100", "325")
-    async with database.session() as session:
-        # Spend the 5-day budget down while the 5-hour window keeps refilling.
-        for step in range(3):
-            await engine.spend(
-                session,
-                account,
-                pool=Pool.GENERAL,
-                cost=Decimal("100"),
-                capacities=limits,
-                now=now + timedelta(hours=5 * (step + 1)),
-            )
-        later = now + timedelta(hours=20)
-        result = await engine.spend(
-            session, account, pool=Pool.GENERAL, cost=Decimal("100"), capacities=limits, now=later
+    # Spend the 5-day budget down while the 5-hour window keeps refilling.
+    for step in range(4):
+        await _land(
+            engine, database, account, limits, "-100", at=now + timedelta(hours=5 * (step + 1))
         )
+    later = await _read(engine, database, account, limits, at=now + timedelta(hours=25))
 
-    assert result.outcome is Outcome.BLOCKED
-    assert result.state.binding_window is Window.FIVE_DAYS
-
-
-async def test_both_windows_must_afford_a_request(
-    engine: BucketEngine, database: Database, account: uuid.UUID
-) -> None:
-    """§18.4: admitted only if both have sufficient balance."""
-    now = datetime.now(UTC)
-    async with database.session() as session:
-        result = await engine.spend(
-            session,
-            account,
-            pool=Pool.GENERAL,
-            cost=Decimal("500"),
-            capacities=capacities("1000", "100"),
-            now=now,
-        )
-    assert result.outcome is Outcome.BLOCKED
+    assert later.state.remaining[Window.FIVE_HOURS] == Decimal("100")
+    assert later.state.remaining[Window.FIVE_DAYS] < 0
+    assert later.state.binding_window is Window.FIVE_DAYS
+    assert later.state.exhausted
+    assert set(later.state.resets(limits)) == {Window.FIVE_DAYS}
 
 
 # ----------------------------------------------------------------- two pools ---
@@ -297,19 +418,12 @@ async def test_the_pools_are_independent_budgets(
     general = capacities("100", "325")
     search = capacities("32", "104")
 
-    async with database.session() as session:
-        exhausted = await engine.spend(
-            session, account, pool=Pool.WEB_SEARCH, cost=Decimal("32"), capacities=search, now=now
-        )
-        blocked = await engine.spend(
-            session, account, pool=Pool.WEB_SEARCH, cost=Decimal("32"), capacities=search, now=now
-        )
-        unaffected = await engine.read(
-            session, account, pool=Pool.GENERAL, capacities=general, now=now
-        )
+    spent = await _land(engine, database, account, search, "-32", at=now, pool=Pool.WEB_SEARCH)
+    unaffected = await _read(engine, database, account, general, at=now)
 
-    assert exhausted.outcome is Outcome.ALLOWED_FROM_WINDOW
-    assert blocked.outcome is Outcome.BLOCKED
+    assert spent.state.pool is Pool.WEB_SEARCH
+    assert spent.state.exhausted
+    assert not unaffected.state.exhausted
     assert unaffected.state.remaining[Window.FIVE_HOURS] == Decimal("100")
 
 
@@ -317,18 +431,11 @@ async def test_spending_the_general_pool_leaves_the_search_quota_alone(
     engine: BucketEngine, database: Database, account: uuid.UUID
 ) -> None:
     now = datetime.now(UTC)
-    async with database.session() as session:
-        await engine.spend(
-            session,
-            account,
-            pool=Pool.GENERAL,
-            cost=Decimal("100"),
-            capacities=capacities("100", "325"),
-            now=now,
-        )
-        search = await engine.read(
-            session, account, pool=Pool.WEB_SEARCH, capacities=capacities("32", "104"), now=now
-        )
+    await _land(engine, database, account, capacities("100", "325"), "-100", at=now)
+    search = await _read(
+        engine, database, account, capacities("32", "104"), at=now, pool=Pool.WEB_SEARCH
+    )
+
     assert search.state.remaining[Window.FIVE_HOURS] == Decimal("32")
 
 
@@ -343,187 +450,86 @@ async def test_refill_is_continuous_rather_than_a_reset(
     effect by construction."""
     now = datetime.now(UTC)
     limits = capacities("100", "1000")
-    async with database.session() as session:
-        await engine.spend(
-            session, account, pool=Pool.GENERAL, cost=Decimal("100"), capacities=limits, now=now
-        )
-        halfway = await engine.read(
-            session,
-            account,
-            pool=Pool.GENERAL,
-            capacities=limits,
-            now=now + timedelta(hours=2, minutes=30),
-        )
-        full = await engine.read(
-            session, account, pool=Pool.GENERAL, capacities=limits, now=now + timedelta(hours=10)
-        )
+    await _land(engine, database, account, limits, "-100", at=now)
+    halfway = await _read(
+        engine, database, account, limits, at=now + timedelta(hours=2, minutes=30)
+    )
+    full = await _read(engine, database, account, limits, at=now + timedelta(hours=10))
 
     assert Decimal("45") < halfway.state.remaining[Window.FIVE_HOURS] < Decimal("55")
     assert full.state.remaining[Window.FIVE_HOURS] == Decimal("100")
 
 
-async def test_the_reset_instant_is_exact(
+async def test_a_window_spent_to_exactly_zero_has_something_again_within_milliseconds(
     engine: BucketEngine, database: Database, account: uuid.UUID
 ) -> None:
     """§18.8: the reset instant is computable exactly, because a token bucket's refill
     rate is known. This is what lets a block say *when* rather than "try again later" —
-    the single sharpest complaint across the whole competitive research."""
-    now = datetime.now(UTC)
+    the single sharpest complaint across the whole competitive research. A window taken to
+    exactly zero owes only the smallest amount there is."""
+    base = datetime.now(UTC).replace(microsecond=0)
     limits = capacities("100", "1000")
-    async with database.session() as session:
-        await engine.spend(
-            session, account, pool=Pool.GENERAL, cost=Decimal("100"), capacities=limits, now=now
-        )
-        blocked = await engine.spend(
-            session, account, pool=Pool.GENERAL, cost=Decimal("50"), capacities=limits, now=now
-        )
+    spent = await _land(engine, database, account, limits, "-100", at=base)
 
-    reset = blocked.state.reset_at(Decimal("50"), limits)
-    assert reset is not None
-    # Half the 5-hour capacity refills in half the window, to the second.
-    assert abs((reset - (now + timedelta(hours=2, minutes=30))).total_seconds()) < 2
+    resets = spent.state.resets(limits)
+    reopened = await _read(engine, database, account, limits, at=resets[Window.FIVE_HOURS] or base)
 
-
-async def test_an_action_larger_than_the_window_has_no_reset_instant(
-    engine: BucketEngine, database: Database, account: uuid.UUID
-) -> None:
-    """A Deep Research run against an Idle allowance never becomes affordable by waiting.
-    Reporting a reset instant for it would be a promise the refill cannot keep — that
-    case is a tier gate, not a usage block, and the caller says so."""
-    now = datetime.now(UTC)
-    limits = capacities("100", "1000")
-    async with database.session() as session:
-        blocked = await engine.spend(
-            session, account, pool=Pool.GENERAL, cost=Decimal("5000"), capacities=limits, now=now
-        )
-    assert blocked.outcome is Outcome.BLOCKED
-    assert blocked.state.reset_at(Decimal("5000"), limits) is None
+    assert spent.state.exhausted
+    assert resets == {Window.FIVE_HOURS: base + timedelta(milliseconds=2)}
+    assert not reopened.state.exhausted
 
 
 # ------------------------------------------------------------------ overage ---
 
 
-async def test_overage_is_drawn_only_after_both_windows_are_exhausted(
-    engine: BucketEngine, database: Database, redis: RedisConnection, account: uuid.UUID
+async def test_a_move_lands_on_the_ledger_it_names_and_on_no_other(
+    engine: BucketEngine, database: Database, account: uuid.UUID
 ) -> None:
-    """§18.7's check order: 5h bucket → 5d bucket → overage ledger."""
-    now = datetime.now(UTC)
+    """§18.7: which ledger pays is decided as an action is admitted, and its charge then
+    lands there whole. A charge to purchased credits leaves both windows as they were, so
+    spending them never delays a window's own refill; a charge to the windows leaves the
+    purchased credits alone."""
+    now = datetime.now(UTC).replace(microsecond=0)
     limits = capacities("100", "100")
+    await _land(engine, database, account, limits, "500", at=now, to_overage=True)
+    await _land(engine, database, account, limits, "-100", at=now)
 
-    async with database.session() as session:
-        await engine.read(session, account, pool=Pool.GENERAL, capacities=limits, now=now)
-        balance = (
-            (await session.execute(select(OverageBalance).where(OverageBalance.user_id == account)))
-            .scalars()
-            .one()
-        )
-        balance.balance = Decimal("500")
-    await _forget(redis, account)
+    from_overage = await _land(engine, database, account, limits, "-100", at=now, to_overage=True)
+    after = await _read(engine, database, account, limits, at=now)
 
-    async with database.session() as session:
-        from_window = await engine.spend(
-            session, account, pool=Pool.GENERAL, cost=Decimal("100"), capacities=limits, now=now
-        )
-        from_overage = await engine.spend(
-            session, account, pool=Pool.GENERAL, cost=Decimal("100"), capacities=limits, now=now
-        )
-
-    assert from_window.outcome is Outcome.ALLOWED_FROM_WINDOW
-    assert from_overage.outcome is Outcome.ALLOWED_FROM_OVERAGE
-    assert from_overage.overage_remaining == Decimal("400")
-    # The exhausted window is left untouched: spending purchased credits must not push a
-    # bucket negative and delay its own refill.
-    assert from_overage.state.remaining[Window.FIVE_HOURS] == Decimal("0")
+    assert from_overage.overage == Decimal("400")
+    assert after.overage_remaining == Decimal("400")
+    assert after.state.remaining[Window.FIVE_HOURS] == Decimal("0")
+    assert after.state.remaining[Window.FIVE_DAYS] == Decimal("0")
+    mirror = await _mirrored_windows(database, account)
+    assert mirror[Window.FIVE_HOURS].balance == Decimal("0")
+    assert await _mirrored_overage(database, account) == Decimal("400")
 
 
 async def test_the_overage_ledger_is_shared_by_both_pools(
-    engine: BucketEngine, database: Database, redis: RedisConnection, account: uuid.UUID
+    engine: BucketEngine, database: Database, account: uuid.UUID
 ) -> None:
     """§18.7 describes one ledger and nothing splits it per pool: a student who has
     bought credits keeps searching against them exactly as they keep messaging."""
     now = datetime.now(UTC)
+    general = capacities("100", "325")
     search = capacities("0", "0")
+    await _land(engine, database, account, general, "100", at=now, to_overage=True)
 
-    async with database.session() as session:
-        await engine.read(session, account, pool=Pool.WEB_SEARCH, capacities=search, now=now)
-        balance = (
-            (await session.execute(select(OverageBalance).where(OverageBalance.user_id == account)))
-            .scalars()
-            .one()
-        )
-        balance.balance = Decimal("100")
-    await _forget(redis, account)
+    seen_by_search = await _read(engine, database, account, search, at=now, pool=Pool.WEB_SEARCH)
+    charged = await _land(
+        engine, database, account, search, "-32", at=now, to_overage=True, pool=Pool.WEB_SEARCH
+    )
+    seen_by_general = await _read(engine, database, account, general, at=now)
 
-    async with database.session() as session:
-        result = await engine.spend(
-            session, account, pool=Pool.WEB_SEARCH, cost=Decimal("32"), capacities=search, now=now
-        )
-    assert result.outcome is Outcome.ALLOWED_FROM_OVERAGE
-
-
-async def _mirrored_overage(database: Database, user_id: uuid.UUID) -> Decimal:
-    async with database.session() as session:
-        found = await session.execute(
-            select(OverageBalance.balance).where(OverageBalance.user_id == user_id)
-        )
-        return found.scalar_one()
-
-
-async def _move(
-    engine: BucketEngine,
-    database: Database,
-    account: uuid.UUID,
-    limits: Capacities,
-    amount: Decimal,
-    *,
-    to_overage: bool,
-    at: datetime,
-    op_id: str,
-    pool: Pool = Pool.GENERAL,
-) -> Decimal:
-    """One signed move, landed and written back — the sequence `movements.apply` runs.
-
-    `adjust` answers with the state the move left behind and changes nothing in Postgres;
-    the mirror only learns about it when the caller writes back the rows it held across
-    the script. Returns the purchased-credit balance the move left.
-    """
-    async with database.session() as session:
-        rows = await engine.lock_mirror(session, account, pool=pool, capacities=limits, now=at)
-        result = await engine.adjust(
-            session,
-            account,
-            pool=pool,
-            amount=amount,
-            capacities=limits,
-            to_overage=to_overage,
-            now=at,
-            op_id=op_id,
-        )
-        write_back(
-            rows,
-            to_overage=to_overage,
-            state=result.state,
-            overage=result.overage,
-            capacities=limits,
-        )
-    return result.overage
-
-
-async def _persist(
-    engine: BucketEngine,
-    database: Database,
-    account: uuid.UUID,
-    pool: Pool,
-    limits: Capacities,
-    *,
-    state: PoolState,
-    overage: Decimal,
-    at: datetime,
-) -> None:
-    """Write a state a call left behind into the mirror, as that call's write-back does."""
-    async with database.session() as session:
-        rows = await engine.lock_mirror(session, account, pool=pool, capacities=limits, now=at)
-        write_back(rows, to_overage=False, state=state, overage=overage, capacities=limits)
+    assert seen_by_search.overage_remaining == Decimal("100")
+    assert seen_by_search.state.exhausted
+    assert seen_by_search.state.resets(search) == {
+        Window.FIVE_HOURS: None,
+        Window.FIVE_DAYS: None,
+    }
+    assert charged.overage == Decimal("68")
+    assert seen_by_general.overage_remaining == Decimal("68")
 
 
 async def test_a_grant_on_a_cold_key_seeds_from_the_mirror_and_writes_both(
@@ -533,31 +539,24 @@ async def test_a_grant_on_a_cold_key_seeds_from_the_mirror_and_writes_both(
     key and the mirror agree afterwards."""
     now = datetime.now(UTC)
     limits = capacities("100", "1000")
-    granted = await _move(
-        engine,
-        database,
-        account,
-        limits,
-        Decimal("300"),
-        to_overage=True,
-        at=now,
-        op_id="grant:cs_cold",
+    granted = await _land(
+        engine, database, account, limits, "300", at=now, to_overage=True, op_id="grant:cs_cold"
     )
-    assert granted == Decimal("300")
+    assert granted.overage == Decimal("300")
 
     # A second move of zero is not a read that could skip: zero is a real amount, the key
     # is warm now, and the balance a move leaves is the one the next move starts from.
-    again = await _move(
+    again = await _land(
         engine,
         database,
         account,
         limits,
-        Decimal("0"),
-        to_overage=True,
+        "0",
         at=now,
+        to_overage=True,
         op_id="grant:cs_cold_followup",
     )
-    assert again == Decimal("300")
+    assert again.overage == Decimal("300")
 
     assert await _mirrored_overage(database, account) == Decimal("300")
     live = await redis.client.get(namespaced_key(KeyRole.CREDIT_BUCKET, str(account), "overage"))
@@ -568,93 +567,61 @@ async def test_a_grant_on_a_cold_key_seeds_from_the_mirror_and_writes_both(
 async def test_a_grant_on_a_warm_key_adds_to_the_live_balance_not_the_mirror(
     engine: BucketEngine, database: Database, account: uuid.UUID
 ) -> None:
-    """The defect this path exists for: spending moved the live key while the mirror lagged,
-    so a grant computed from the mirror would resurrect credits already spent — and a grant
-    written only to the mirror would be erased by the next settle."""
+    """The defect this path exists for: a move reached the live key and its mirror write
+    did not happen, so a grant computed from the mirror would resurrect credits already
+    spent — and a grant written only to the mirror would be erased by the next charge."""
     now = datetime.now(UTC)
     limits = capacities("0", "0")
-    await _move(
-        engine,
-        database,
-        account,
-        limits,
-        Decimal("500"),
-        to_overage=True,
-        at=now,
-        op_id="grant:cs_warm",
+    await _land(
+        engine, database, account, limits, "500", at=now, to_overage=True, op_id="grant:cs_warm"
     )
-    async with database.session() as session:
-        spent = await engine.spend(
-            session, account, pool=Pool.GENERAL, cost=Decimal("200"), capacities=limits, now=now
-        )
-    assert spent.overage_remaining == Decimal("300")
-    # An admission spend writes nothing back yet, which is the direction §4.4 calls
-    # dangerous and is closed by the spend-family movements. Until it is, the mirror is
-    # behind the live key here — and the next move must still take the live number.
-    assert await _mirrored_overage(database, account) == Decimal("500")  # not yet mirrored
+    # As a process that died between the script and its commit leaves things: the live
+    # key moved, the mirror behind it.
+    spent = await _land(
+        engine, database, account, limits, "-200", at=now, to_overage=True, mirrored=False
+    )
+    assert spent.overage == Decimal("300")
+    assert await _mirrored_overage(database, account) == Decimal("500")
 
-    moved = await _move(
-        engine,
-        database,
-        account,
-        limits,
-        Decimal("100"),
-        to_overage=True,
-        at=now,
-        op_id="grant:cs_warm_2",
+    moved = await _land(
+        engine, database, account, limits, "100", at=now, to_overage=True, op_id="grant:cs_warm_2"
     )
-    assert moved == Decimal("400")
+    assert moved.overage == Decimal("400")
     assert await _mirrored_overage(database, account) == Decimal("400")
 
 
-async def test_a_clawback_may_go_negative_and_a_negative_balance_pays_for_nothing(
+async def test_purchased_credits_may_go_negative_and_the_next_purchase_settles_it(
     engine: BucketEngine, database: Database, account: uuid.UUID
 ) -> None:
-    """Credits a refunded payment bought and the student already spent are a debt the next
-    purchase settles — never forgiven, never spendable."""
+    """Credits a refunded payment bought and the student already spent, and a charge that
+    cost more than was left, are a debt the next purchase settles — never forgiven. The read
+    reports the debt as it is, and what a negative balance may start is the admission's to
+    refuse (`test_admission.py`)."""
     now = datetime.now(UTC)
     limits = capacities("0", "0")
-    assert await _move(
+    granted = await _land(
+        engine, database, account, limits, "100", at=now, to_overage=True, op_id="grant:cs_claw"
+    )
+    await _land(engine, database, account, limits, "-80", at=now, to_overage=True)
+    clawed = await _land(
         engine,
         database,
         account,
         limits,
-        Decimal("100"),
-        to_overage=True,
+        "-100",
         at=now,
-        op_id="grant:cs_claw",
-    ) == Decimal("100")
-    async with database.session() as session:
-        await engine.spend(
-            session, account, pool=Pool.GENERAL, cost=Decimal("80"), capacities=limits, now=now
-        )
-    assert await _move(
-        engine,
-        database,
-        account,
-        limits,
-        Decimal("-100"),
         to_overage=True,
-        at=now,
         op_id="refund:pi_claw:100.000000",
-    ) == Decimal("-80")
+    )
+    read = await _read(engine, database, account, limits, at=now)
+    repaid = await _land(
+        engine, database, account, limits, "100", at=now, to_overage=True, op_id="grant:cs_claw_2"
+    )
 
-    async with database.session() as session:
-        refused = await engine.spend(
-            session, account, pool=Pool.GENERAL, cost=Decimal("1"), capacities=limits, now=now
-        )
-    assert refused.outcome not in (Outcome.ALLOWED_FROM_WINDOW, Outcome.ALLOWED_FROM_OVERAGE)
-
-    assert await _move(
-        engine,
-        database,
-        account,
-        limits,
-        Decimal("100"),
-        to_overage=True,
-        at=now,
-        op_id="grant:cs_claw_2",
-    ) == Decimal("20")
+    assert granted.overage == Decimal("100")
+    assert clawed.overage == Decimal("-80")
+    assert read.overage_remaining == Decimal("-80")
+    assert repaid.overage == Decimal("20")
 
 
 async def test_only_a_lost_dispute_blocks_purchases(database: Database, account: uuid.UUID) -> None:
@@ -675,39 +642,31 @@ async def test_only_a_lost_dispute_blocks_purchases(database: Database, account:
 # ------------------------------------------------------- the Postgres mirror ---
 
 
+@pytest.mark.parametrize(("charge", "left"), [("-100", "0"), ("-150", "-50")])
 async def test_a_lost_redis_key_re_reads_from_postgres_rather_than_granting_usage(
-    engine: BucketEngine, database: Database, redis: RedisConnection, account: uuid.UUID
+    engine: BucketEngine,
+    database: Database,
+    redis: RedisConnection,
+    account: uuid.UUID,
+    charge: str,
+    left: str,
 ) -> None:
     """§4.4's rule, and the direction that matters: **a Redis flush must degrade to a
     re-read, never to granted usage.**
 
-    A bucket is spent to zero, mirrored, and its Redis keys are dropped. The re-seeded
-    balance must come back from Postgres at zero — not full.
+    A bucket is spent to zero, or below it, and its Redis keys are dropped. The re-seeded
+    balance must come back from Postgres as it was left — not full, and a deficit not
+    forgiven.
     """
-    now = datetime.now(UTC)
+    now = datetime.now(UTC).replace(microsecond=0)
     limits = capacities("100", "1000")
-    async with database.session() as session:
-        spent = await engine.spend(
-            session, account, pool=Pool.GENERAL, cost=Decimal("100"), capacities=limits, now=now
-        )
-    await _persist(
-        engine,
-        database,
-        account,
-        Pool.GENERAL,
-        limits,
-        state=spent.state,
-        overage=spent.overage_remaining,
-        at=now,
-    )
+    await _land(engine, database, account, limits, charge, at=now)
 
     await _forget(redis, account)
 
-    async with database.session() as session:
-        recovered = await engine.read(
-            session, account, pool=Pool.GENERAL, capacities=limits, now=now
-        )
-    assert recovered.state.remaining[Window.FIVE_HOURS] == Decimal("0")
+    recovered = await _read(engine, database, account, limits, at=now)
+    assert recovered.state.remaining[Window.FIVE_HOURS] == Decimal(left)
+    assert recovered.state.exhausted
 
 
 async def test_the_mirror_writes_both_pools_to_their_own_tables(
@@ -720,16 +679,15 @@ async def test_the_mirror_writes_both_pools_to_their_own_tables(
     search = capacities("32", "104")
 
     for pool, limits in ((Pool.GENERAL, general), (Pool.WEB_SEARCH, search)):
-        async with database.session() as session:
-            state = await engine.read(session, account, pool=pool, capacities=limits, now=now)
+        read = await _read(engine, database, account, limits, at=now, pool=pool)
         await _persist(
             engine,
             database,
             account,
             pool,
             limits,
-            state=state.state,
-            overage=state.overage_remaining,
+            state=read.state,
+            overage=read.overage_remaining,
             at=now,
         )
 
@@ -758,23 +716,11 @@ async def test_a_tier_change_clamps_the_balance_rather_than_re_granting_it(
     way to mint credits. Clamping means an upgrade gives a higher ceiling and a faster
     refill, which is what a higher tier actually is."""
     now = datetime.now(UTC)
-    async with database.session() as session:
-        await engine.spend(
-            session,
-            account,
-            pool=Pool.GENERAL,
-            cost=Decimal("100"),
-            capacities=capacities("1000", "3250"),
-            now=now,
-        )
-        # Upgrading raises the ceiling; the balance carried forward is what was left.
-        upgraded = await engine.read(
-            session, account, pool=Pool.GENERAL, capacities=capacities("2000", "6500"), now=now
-        )
-        # Downgrading clamps it to the new, smaller ceiling.
-        downgraded = await engine.read(
-            session, account, pool=Pool.GENERAL, capacities=capacities("50", "160"), now=now
-        )
+    await _land(engine, database, account, capacities("1000", "3250"), "-100", at=now)
+    # Upgrading raises the ceiling; the balance carried forward is what was left.
+    upgraded = await _read(engine, database, account, capacities("2000", "6500"), at=now)
+    # Downgrading clamps it to the new, smaller ceiling.
+    downgraded = await _read(engine, database, account, capacities("50", "160"), at=now)
 
     assert upgraded.state.remaining[Window.FIVE_HOURS] == Decimal("900")
     assert downgraded.state.remaining[Window.FIVE_HOURS] == Decimal("50")
@@ -794,16 +740,9 @@ async def test_a_stale_clock_never_rewinds_the_refill_instant(
     stale = base - timedelta(minutes=30)
     limits = capacities("100", "100")
 
-    async with database.session() as session:
-        seeded = await engine.spend(
-            session, account, pool=Pool.GENERAL, cost=Decimal("10"), capacities=limits, now=future
-        )
-        rewound = await engine.spend(
-            session, account, pool=Pool.GENERAL, cost=Decimal("10"), capacities=limits, now=stale
-        )
-        settled = await engine.read(
-            session, account, pool=Pool.GENERAL, capacities=limits, now=future
-        )
+    seeded = await _land(engine, database, account, limits, "-10", at=future)
+    rewound = await _land(engine, database, account, limits, "-10", at=stale)
+    settled = await _read(engine, database, account, limits, at=future)
 
     assert seeded.state.refilled_to[Window.FIVE_HOURS] == future
     assert rewound.state.refilled_to[Window.FIVE_HOURS] == future
@@ -813,33 +752,30 @@ async def test_a_stale_clock_never_rewinds_the_refill_instant(
     assert settled.state.refilled_to[Window.FIVE_HOURS] == future
 
 
-async def test_the_refusal_path_also_keeps_the_instant_monotone(
+async def test_a_read_under_a_stale_clock_still_answers_and_rewinds_nothing(
     engine: BucketEngine, database: Database, account: uuid.UUID
 ) -> None:
-    """The write-back runs on the refusal too — a refused request still refilled the
-    bucket — so a blocked call under a stale clock must not rewind it either."""
+    """A read writes both buckets back, so it is held to the rule a move is: a read under
+    a clock behind the bucket's own refills nothing, answers with the instant the balance
+    is really accurate at, and leaves that instant where it was."""
     base = datetime.now(UTC).replace(microsecond=0)
     future = base + timedelta(hours=1)
-    limits = capacities("100", "100")
+    limits = capacities("100", "325")
 
-    async with database.session() as session:
-        await engine.spend(
-            session, account, pool=Pool.GENERAL, cost=Decimal("10"), capacities=limits, now=future
-        )
-        blocked = await engine.spend(
-            session, account, pool=Pool.GENERAL, cost=Decimal("500"), capacities=limits, now=base
-        )
-        settled = await engine.read(
-            session, account, pool=Pool.GENERAL, capacities=limits, now=future
-        )
+    await _land(engine, database, account, limits, "-10", at=future)
+    stale = await _read(engine, database, account, limits, at=base)
+    settled = await _read(engine, database, account, limits, at=future)
 
-    assert blocked.outcome is Outcome.BLOCKED
-    assert blocked.state.refilled_to[Window.FIVE_HOURS] == future
+    assert stale.state.remaining[Window.FIVE_HOURS] == Decimal("90")
+    assert stale.state.refilled_to[Window.FIVE_HOURS] == future
+    assert stale.state.refilled_to[Window.FIVE_DAYS] == future
     assert settled.state.remaining[Window.FIVE_HOURS] == Decimal("90")
+    assert settled.state.refilled_to[Window.FIVE_HOURS] == future
 
 
+@pytest.mark.parametrize("call", ["read", "charge"])
 async def test_a_stale_seeded_call_refills_only_from_the_seed_instant(
-    engine: BucketEngine, database: Database, account: uuid.UUID
+    engine: BucketEngine, database: Database, account: uuid.UUID, call: str
 ) -> None:
     """A cold key seeded from a mirror row whose instant leads a stale clock: the seed's
     instant is the one that counts — no negative refill, and no rewind."""
@@ -868,18 +804,21 @@ async def test_a_stale_seeded_call_refills_only_from_the_seed_instant(
                 refill_per_second=limits.refill_per_second(Window.FIVE_DAYS),
             )
         )
-        session.add(OverageBalance(user_id=account, balance=Decimal(0)))
+        session.add(OverageBalance(user_id=account, balance=Decimal("7")))
         await session.flush()
 
-    async with database.session() as session:
-        seeded = await engine.spend(
-            session, account, pool=Pool.GENERAL, cost=Decimal("10"), capacities=limits, now=base
-        )
+    if call == "read":
+        read = await _read(engine, database, account, limits, at=base)
+        state, overage, taken = read.state, read.overage_remaining, Decimal(0)
+    else:
+        charged = await _land(engine, database, account, limits, "-10", at=base)
+        state, overage, taken = charged.state, charged.overage, Decimal(10)
 
-    assert seeded.state.remaining[Window.FIVE_HOURS] == Decimal("30")
-    assert seeded.state.remaining[Window.FIVE_DAYS] == Decimal("190")
-    assert seeded.state.refilled_to[Window.FIVE_HOURS] == seed_instant
-    assert seeded.state.refilled_to[Window.FIVE_DAYS] == seed_instant
+    assert state.remaining[Window.FIVE_HOURS] == Decimal("40") - taken
+    assert state.remaining[Window.FIVE_DAYS] == Decimal("200") - taken
+    assert state.refilled_to[Window.FIVE_HOURS] == seed_instant
+    assert state.refilled_to[Window.FIVE_DAYS] == seed_instant
+    assert overage == Decimal("7")
 
 
 async def test_a_write_back_with_a_stale_instant_never_makes_the_row_lie(
@@ -892,64 +831,45 @@ async def test_a_write_back_with_a_stale_instant_never_makes_the_row_lie(
     future = base + timedelta(hours=1)
     limits = capacities("100", "325")
 
-    async with database.session() as session:
-        spent = await engine.spend(
-            session, account, pool=Pool.GENERAL, cost=Decimal("10"), capacities=limits, now=future
-        )
+    charged = await _land(engine, database, account, limits, "-10", at=future, mirrored=False)
     await _persist(
         engine,
         database,
         account,
         Pool.GENERAL,
         limits,
-        state=spent.state,
-        overage=spent.overage_remaining,
+        state=charged.state,
+        overage=charged.overage,
         at=base,
     )
 
-    async with database.session() as session:
-        rows = (
-            (await session.execute(select(CreditBucket).where(CreditBucket.user_id == account)))
-            .scalars()
-            .all()
-        )
-    by_window = {row.window: row for row in rows}
+    by_window = await _mirrored_windows(database, account)
     assert by_window[Window.FIVE_HOURS].last_refill_at == future
     assert by_window[Window.FIVE_DAYS].last_refill_at == future
     assert by_window[Window.FIVE_HOURS].balance == Decimal("90")
 
 
-async def test_concurrent_spenders_with_skewed_clocks_mint_nothing(
+async def test_concurrent_charges_with_skewed_clocks_mint_nothing(
     engine: BucketEngine, database: Database, account: uuid.UUID
 ) -> None:
-    """Twenty concurrent spends of 10 against a 100-credit bucket, half of them under a
-    clock an hour behind: whichever order they interleave, exactly ten fit and nothing
-    is minted. A rewinding write-back lets a stale spend refill what an earlier one
-    spent, and admits more than the bucket ever held."""
+    """Twenty concurrent charges of 10 against a 100-credit bucket, half of them under a
+    clock an hour behind: whichever order they interleave, all two hundred credits are
+    taken and nothing is minted. A rewinding write-back lets a stale charge refill what an
+    earlier one took."""
     base = datetime.now(UTC).replace(microsecond=0)
     future = base + timedelta(hours=1)
     limits = capacities("100", "100")
+    await _read(engine, database, account, limits, at=future)
 
-    async with database.session() as session:
-        await engine.read(session, account, pool=Pool.GENERAL, capacities=limits, now=future)
-
-    async def attempt(at: datetime) -> Outcome:
-        async with database.session() as session:
-            result = await engine.spend(
-                session, account, pool=Pool.GENERAL, cost=Decimal("10"), capacities=limits, now=at
-            )
-            return result.outcome
-
-    outcomes = await asyncio.gather(*(attempt(future if i % 2 else base) for i in range(20)))
-
-    admitted = sum(1 for outcome in outcomes if outcome is Outcome.ALLOWED_FROM_WINDOW)
-    assert admitted == 10
-
-    async with database.session() as session:
-        final = await engine.read(
-            session, account, pool=Pool.GENERAL, capacities=limits, now=future
+    await asyncio.gather(
+        *(
+            _land(engine, database, account, limits, "-10", at=future if i % 2 else base)
+            for i in range(20)
         )
-    assert final.state.remaining[Window.FIVE_HOURS] == Decimal("0")
+    )
+
+    final = await _read(engine, database, account, limits, at=future)
+    assert final.state.remaining[Window.FIVE_HOURS] == Decimal("-100")
     assert final.state.refilled_to[Window.FIVE_HOURS] == future
 
 
@@ -962,75 +882,44 @@ async def test_adjust_never_rewinds_the_instant_it_found(
     future = base + timedelta(hours=1)
     limits = capacities("100", "325")
 
-    async with database.session() as session:
-        await engine.read(session, account, pool=Pool.GENERAL, capacities=limits, now=future)
-        await engine.adjust(
-            session,
-            account,
-            pool=Pool.GENERAL,
-            amount=Decimal("-30"),
-            capacities=limits,
-            to_overage=False,
-            now=base,
-            op_id="close:test_rewind",
-        )
-        settled = await engine.read(
-            session, account, pool=Pool.GENERAL, capacities=limits, now=future
-        )
+    await _read(engine, database, account, limits, at=future)
+    await _land(engine, database, account, limits, "-30", at=base, op_id="late:test_rewind:0")
+    settled = await _read(engine, database, account, limits, at=future)
 
     assert settled.state.remaining[Window.FIVE_HOURS] == Decimal("70")
     assert settled.state.refilled_to[Window.FIVE_HOURS] == future
 
 
-async def test_an_overrun_debit_is_not_absorbed_by_the_capacity_clamp(
+async def test_a_charge_is_not_absorbed_by_the_capacity_clamp(
     engine: BucketEngine, database: Database, account: uuid.UUID
 ) -> None:
     """The reason `_ADJUST` refills before it applies: a debit taken near capacity at a
     later instant used to land at the stored instant, and the clamp then re-minted it as
-    the bucket refilled — an action's overrun charge, or a post-turn debit, silently
-    handed back to the student."""
+    the bucket refilled — an action's charge, or a post-turn debit, silently handed back
+    to the student."""
     base = datetime.now(UTC).replace(microsecond=0)
     later = base + timedelta(hours=2, minutes=30)
     limits = capacities("10", "10")
 
-    async with database.session() as session:
-        await engine.spend(
-            session, account, pool=Pool.GENERAL, cost=Decimal("2"), capacities=limits, now=base
-        )
-        # Half the 5-hour window later the accrual reaches capacity — and is capped
-        # there, so the debit below cannot be re-minted by that clamp.
-        await engine.adjust(
-            session,
-            account,
-            pool=Pool.GENERAL,
-            amount=Decimal("-3"),
-            capacities=limits,
-            to_overage=False,
-            now=later,
-            op_id="close:test_overrun",
-        )
-        settled = await engine.read(
-            session, account, pool=Pool.GENERAL, capacities=limits, now=later
-        )
+    await _land(engine, database, account, limits, "-2", at=base)
+    # Half the 5-hour window later the accrual reaches capacity — and is capped there, so
+    # the debit below cannot be re-minted by that clamp.
+    await _land(engine, database, account, limits, "-3", at=later, op_id="settle:test_clamp")
+    settled = await _read(engine, database, account, limits, at=later)
 
     assert settled.state.remaining[Window.FIVE_HOURS] == Decimal("7")
 
 
-async def test_the_read_path_still_answers_with_zero_cost_under_stale_clocks(
+async def test_a_return_is_capped_at_the_windows_capacity(
     engine: BucketEngine, database: Database, account: uuid.UUID
 ) -> None:
-    """`read` is a spend of zero, so it shares the write-back: a zero-cost read under a
-    stale clock still answers, and still does not rewind the bucket."""
-    base = datetime.now(UTC).replace(microsecond=0)
-    future = base + timedelta(hours=1)
+    """Only a positive move is capped: what an older release held and hands back
+    (`CreditService.return_legacy_holds`) never leaves a window above what the plan gives."""
+    now = datetime.now(UTC).replace(microsecond=0)
     limits = capacities("100", "325")
+    await _land(engine, database, account, limits, "-10", at=now)
 
-    async with database.session() as session:
-        await engine.spend(
-            session, account, pool=Pool.GENERAL, cost=Decimal("10"), capacities=limits, now=future
-        )
-        read = await engine.read(session, account, pool=Pool.GENERAL, capacities=limits, now=base)
+    returned = await _land(engine, database, account, limits, "25", at=now)
 
-    assert read.outcome is Outcome.ALLOWED_FROM_WINDOW
-    assert read.state.remaining[Window.FIVE_HOURS] == Decimal("90")
-    assert read.state.refilled_to[Window.FIVE_HOURS] == future
+    assert returned.state.remaining[Window.FIVE_HOURS] == Decimal("100")
+    assert returned.state.remaining[Window.FIVE_DAYS] == Decimal("325")

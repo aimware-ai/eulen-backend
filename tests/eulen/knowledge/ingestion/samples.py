@@ -4,7 +4,7 @@ and the libraries the product itself ships (`test_decoders.py` pushes each throu
 Recordings are assembled byte by byte because no encoder is a dependency: what a recording has to
 carry for the product is a header a container parser can read a duration from, which is a few
 dozen bytes in each of the five containers. That is also all the pipeline reads of one before it
-hands the bytes to the provider — the duration sizes the hold (`Pipeline.billing_bound`).
+hands the bytes to the provider — the duration bounds its cost (`Pipeline.billing_bound`).
 """
 
 from __future__ import annotations

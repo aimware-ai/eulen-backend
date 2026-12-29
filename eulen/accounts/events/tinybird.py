@@ -305,13 +305,13 @@ class CostEvent:
     """Whether the measure is a local estimate — a stream stopped before its usage block."""
 
     post_turn: bool = False
-    """Whether this row is work the turn caused after answering, which its retention pays
-    for (§11.3): the memory judge, the title, the memory embedding.
+    """Whether this row is work the turn caused after answering, charged to the turn as it
+    lands (§11.3): the memory judge, the title, the memory embedding.
 
     **Carried because no column can stand in for it.** The purpose names the memory judge and
     the title; the embedding shares `embedding` with an upload's chunks, which belong to
-    their turn. A reader summing a turn's retention therefore needs this flag, and every row
-    that is not post-turn work answers `false` — the identity of a sum over it."""
+    their turn. A reader summing a turn's post-turn work therefore needs this flag, and every
+    row that is not post-turn work answers `false` — the identity of a sum over it."""
 
     activity: Activity = Activity.PRODUCT
     """§32.72's second dimension: which piece of work this spend belongs to.
@@ -599,7 +599,7 @@ class AuxiliaryShare:
     **Three buckets, because the product draws two distinctions and the report has to keep
     both.** A turn's cost is its answer, the auxiliary calls §9.4 rule 2 enumerates
     (routing, remembering, compacting, titling, suggesting a skill), and the post-turn work
-    those purposes cannot name — the memory embeddings, charged to the turn's retention
+    those purposes cannot name — the memory embeddings, charged to the turn as they land
     (§11.3). The first distinction is a purpose taxonomy; the second is the `post_turn` flag,
     because an embedding carries `embedding`, a ComputePurpose that never creates a
     generation row. Folding the embeddings into `auxiliary_cost_usd` would report them under
@@ -708,7 +708,7 @@ class CostLedgerStream:
         Nothing in a student's turn reads this — an append never fails one (§25.2, `record`).
         It exists for a harness that measures a run by reading this stream: a row that never
         arrived is a call the measurement did not see, and a calibration derived from a
-        partial stream is a hold sized below what the traffic costs.
+        partial stream is a prediction below what the traffic costs.
         """
         return self._lost_events
 
@@ -1018,7 +1018,7 @@ class CostLedgerStream:
 
         **A turn is a message, not every reservation in the window.** `turns` counts
         reservations whose `action` is one the caller names as a turn, because the work this
-        share measures is the post-turn retention only a message's turn is given (§11.3) — a
+        share measures is the post-turn work only a message's turn causes (§11.3) — a
         memory-panel embedding or a library indexing run opens a reservation of its own, and is
         neither a turn nor the overhead of one. Counting them would make the share fall as
         traffic unrelated to conversations grew. Post-turn rows carry their turn's action
@@ -1028,8 +1028,8 @@ class CostLedgerStream:
         **Three buckets, from one expression, so no row is counted twice.** `auxiliary` is a
         purpose taxonomy — the five purposes §9.4 rule 2 enumerates — and no embedding carries
         one: an embedding is `embedding`, a ComputePurpose. So a row is auxiliary by purpose
-        first; what is left is post-turn work (the memory embeddings §11.3 says the retention
-        pays for) or the answer itself. The bucket is written once and interpolated into every
+        first; what is left is post-turn work (the memory embeddings §11.3 charges to the
+        turn) or the answer itself. The bucket is written once and interpolated into every
         aggregate, which is what keeps the three sums a partition rather than three
         independent guesses at one.
 

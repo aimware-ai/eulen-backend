@@ -43,6 +43,7 @@ import asyncio
 import time
 import uuid
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any, Final
 
 import httpx2
@@ -51,7 +52,7 @@ from config import Environment, load_settings
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
 from eulen.accounts.events.tinybird import build_cost_ledger_stream
-from eulen.accounts.metering import Action
+from eulen.accounts.metering import Action, Attribution
 from eulen.accounts.models import Language, User
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
 from eulen.accounts.subscriptions import resolve as resolve_subscription
@@ -228,9 +229,7 @@ async def _classify(
         parent=None,
         idempotency_key=None,
     )
-    async with inference.metered.turn(
-        subscription, action=Action.REASONING_MESSAGE, reasoning_level=prepared.dial
-    ) as turn:
+    async with inference.metered.turn(subscription, action=Action.REASONING_MESSAGE) as turn:
         started = time.monotonic()
         decision = await runner.classify(turn, prepared, subscription, _no_queue)
         latency_ms = int((time.monotonic() - started) * 1000)
@@ -247,7 +246,9 @@ async def _classify(
             for recorded in turn.recorded
             if recorded.call.purpose.value == "router"
         ]
-        charged = str(turn.spent_credits())
+        student = [made for made in turn.recorded if made.attribution is Attribution.STUDENT]
+        priced = inference.metered.credits.price_calls(turn.reservation, student)
+        charged = str(sum((line.credits for line in priced), Decimal(0)))
     return {
         "kind": "decision",
         "schema": data.SCHEMA,

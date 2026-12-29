@@ -1,13 +1,13 @@
-"""`UploadMetering`'s fixed points: the one-page hold, the file's bound, the names its costs are
-filed under, what a run that stops part-way leaves on the ledger, and the startup refusal beside
-a billed engine the catalog cannot price (§18.3, §18.5, §18.9).
+"""`UploadMetering`'s fixed points: the file's bound, what is asked of the cost ceiling before
+anything is billed, the names its costs are filed under, what a run that stops part-way leaves
+on the ledger, and the startup refusal beside a billed engine the catalog cannot price (§18.3,
+§18.5, §18.9).
 """
 
 from __future__ import annotations
 
 import uuid
 from collections.abc import Sequence
-from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -19,6 +19,7 @@ from config import Environment, load_settings
 from eulen.accounts.credits import AudioUse, CreditService, Recorded, VendorUse
 from eulen.accounts.ledger import ComputePurpose, ModelCall, Reservation
 from eulen.accounts.metering import Action, Pool
+from eulen.accounts.pricing.bounds import input_bound
 from eulen.accounts.pricing.catalog import UnpricedVendorError, default_catalog
 from eulen.accounts.pricing.meter import Meter
 from eulen.accounts.pricing.units import charge_credits
@@ -26,11 +27,12 @@ from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import Subscription
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage, StoragePrefix, sha256_digest
+from eulen.inference.tokens import count_text
 from eulen.knowledge.ingestion.azure_ocr import AZURE_DOCUMENT_INTELLIGENCE_ENGINE
 from eulen.knowledge.ingestion.checkpoint import resumable
 from eulen.knowledge.ingestion.deepseek_ocr import DEEPSEEK_OCR_ENGINE
 from eulen.knowledge.ingestion.grobid import GrobidClient
-from eulen.knowledge.ingestion.metering import UploadMetering, one_page_hold
+from eulen.knowledge.ingestion.metering import UploadMetering
 from eulen.knowledge.ingestion.parsers import DocumentParseError
 from eulen.knowledge.ingestion.pipeline import BillingBound, Extraction, Pipeline
 from eulen.knowledge.ingestion.registry import IngestionRoute
@@ -45,25 +47,30 @@ NOW = datetime(2026, 10, 1, tzinfo=UTC)
 EMBEDDER = "qwen/qwen3-embedding-4b"
 
 
-class OpenFuse:
-    """No account has reached its daily ceiling."""
+class Fuse:
+    """Whether an account has reached its daily ceiling: none has, unless a test says so."""
+
+    def __init__(self) -> None:
+        self.reached: set[str] = set()
 
     async def closed(self, account: str, at: datetime) -> bool:
-        return False
+        return account in self.reached
 
 
 class Credits:
     """What the upload meter asks of the credit service, over the real catalog — or a catalog
-    that prices no vendor at all — remembering what it was told to write and to hold."""
+    that prices no vendor at all — remembering what it was told to write and what it was asked
+    to fit under the cost ceiling."""
 
     settings = SimpleNamespace(inference_max_retries=1)
-    fuse = OpenFuse()
 
-    def __init__(self, *, prices_vendors: bool = True) -> None:
+    def __init__(self, *, prices_vendors: bool = True, room: Decimal | None = None) -> None:
         self.calls: list[Recorded] = []
         self.vendor: list[VendorUse] = []
         self.audio: list[AudioUse] = []
-        self.steps: list[str] = []
+        self.asked: list[Decimal] = []
+        self.fuse = Fuse()
+        self._room = room
         self.meter = Meter(
             default_catalog(),
             provider="deepseek",
@@ -81,17 +88,16 @@ class Credits:
     def model_account(self, model: str) -> str:
         return model
 
-    async def top_up(
+    async def within_ceiling(
         self,
         subscription: Subscription,
         *,
         reservation: Reservation,
-        amount: Decimal,
-        step: str,
+        more: Decimal,
         now: datetime,
-    ) -> Reservation:
-        self.steps.append(step)
-        return replace(reservation, credits=reservation.credits + amount)
+    ) -> bool:
+        self.asked.append(more)
+        return self._room is None or more <= self._room
 
     async def record_work(
         self,
@@ -116,14 +122,6 @@ def meter(
         ocr_engine=ocr_engine,
         transcription_model="openai/whisper-large-v3-turbo",
     )
-
-
-def test_an_upload_holds_one_billed_page_before_its_bytes_exist() -> None:
-    service = cast("CreditService", Credits())
-    assert one_page_hold(service, AZURE_DOCUMENT_INTELLIGENCE_ENGINE, NOW) == Decimal(10)
-    # A local engine bills nothing per page; an upload still holds its embeddings' credit.
-    assert one_page_hold(service, "rapidocr", NOW) == Decimal(1)
-    assert one_page_hold(service, None, NOW) == Decimal(1)
 
 
 def test_a_files_bound_prices_every_page_and_second_it_could_be_billed() -> None:
@@ -153,7 +151,6 @@ def _reservation() -> Reservation:
         user_id=uuid.uuid4(),
         action=Action.ATTACHMENT_PROCESSING,
         pool=Pool.GENERAL,
-        credits=Decimal(1),
         from_overage=False,
     )
 
@@ -358,16 +355,57 @@ async def test_a_retried_embedding_is_filed_under_the_name_of_the_one_it_repeats
     assert len(set(names)) == 2
 
 
-async def test_every_run_of_an_upload_holds_the_same_for_it() -> None:
-    """A top-up is named by what it brings the hold to, so a retry that asks for the same finds
-    the one already taken; one that asked for more each time would hold twice for one file."""
-    ledger = Credits()
+SUBSCRIPTION = cast("Subscription", SimpleNamespace())
+
+
+async def test_a_reading_is_bought_only_when_it_fits_under_the_cost_ceiling() -> None:
+    """Nothing is taken for a file before it is read (§18.5): what is asked is whether the most
+    it can cost fits under the student's cost ceiling (§32.108), and work that does not is not
+    bought."""
+    ledger = Credits(room=Decimal(100))
+    upload = meter(AZURE_DOCUMENT_INTELLIGENCE_ENGINE, ledger)
     reservation = _reservation()
 
-    for _ in range(2):
-        assert await meter(AZURE_DOCUMENT_INTELLIGENCE_ENGINE, ledger).hold_embedding(
-            cast("Subscription", SimpleNamespace()), reservation, _read(pages=4), EMBEDDER
-        )
+    assert await upload.fits(SUBSCRIPTION, reservation, Decimal(100))
+    assert not await upload.fits(SUBSCRIPTION, reservation, Decimal(120))
+    assert ledger.asked == [Decimal(100), Decimal(120)]
 
-    first, again = ledger.steps
-    assert first == again
+
+async def test_a_reading_with_no_action_is_asked_of_nobody() -> None:
+    """A test driving the pipeline alone bills nobody, so there is no ceiling to ask."""
+    ledger = Credits(room=Decimal(0))
+    upload = meter(AZURE_DOCUMENT_INTELLIGENCE_ENGINE, ledger)
+
+    assert await upload.fits(None, _reservation(), Decimal(120))
+    assert await upload.fits(SUBSCRIPTION, None, Decimal(120))
+    assert await upload.embeds(None, None, _read(pages=4), EMBEDDER)
+    assert ledger.asked == []
+
+
+async def test_embedding_asks_the_ceiling_for_every_attempt_it_may_be_billed_for() -> None:
+    """Every attempt may be recorded (§32.110), so the chunks' tokens are counted once for each
+    attempt the client may make — and a file whose embeddings do not fit is indexed lexically."""
+    read = _read(pages=4)
+    tokens = input_bound(sum(count_text(chunk.text) for chunk in read.chunks))
+    attempts = Credits.settings.inference_max_retries + 1
+    price = default_catalog().model_price(Credits().meter.key(EMBEDDER), datetime.now(UTC))
+    needed = charge_credits(price.cost_usd(input_tokens=tokens * attempts))
+
+    fitting = Credits(room=needed)
+    assert await meter(None, fitting).embeds(SUBSCRIPTION, _reservation(), read, EMBEDDER)
+    assert fitting.asked == [needed]
+
+    short = Credits(room=needed / 2)
+    assert not await meter(None, short).embeds(SUBSCRIPTION, _reservation(), read, EMBEDDER)
+
+
+async def test_embedding_is_not_bought_from_a_provider_past_its_daily_ceiling() -> None:
+    """`eulen.accounts.fuse`: the upload is indexed lexically, and the cost ceiling is not asked
+    about a call that will not be made."""
+    ledger = Credits()
+    ledger.fuse.reached.add(ledger.model_account(EMBEDDER))
+
+    assert not await meter(None, ledger).embeds(
+        SUBSCRIPTION, _reservation(), _read(pages=4), EMBEDDER
+    )
+    assert ledger.asked == []

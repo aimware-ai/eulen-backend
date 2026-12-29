@@ -164,10 +164,10 @@ class LadderMeter(Protocol):
     """How one fetch pays for the billed rungs it reaches (§18.5, §18.6).
 
     The ladder asks before each billed rung and reports what the rung consumed after it,
-    in the vendor's own unit. Asking first is what keeps a search's hold equal to one
-    discovery call rather than every read it might need: each billed read is held just
-    before it is made, and a read the student's window cannot hold is never made — the
-    ladder stops beneath it, which is the degradation §10.11 already has for an absent rung.
+    in the vendor's own unit. Nothing is taken for a read before it is made: each billed
+    read is asked for just before it, and a read the student's cost ceiling has no room for
+    is never made — the ladder stops beneath it, which is the degradation §10.11 already has
+    for an absent rung.
     """
 
     async def approve(self, vendor: Vendor, bound: int) -> bool:

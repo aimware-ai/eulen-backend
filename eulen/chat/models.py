@@ -523,7 +523,7 @@ class Generation(Base, UserScopedMixin):
     """§4.2's `generations`: one model invocation, reattachable (§7.5).
 
     Created **before** the provider call (§7.2), so a client that dropped its connection
-    can find the generation it has already been charged a reservation for, and so a
+    can find the generation it has already been admitted for, and so a
     process that died mid-turn leaves a row saying what was in flight.
     """
 
@@ -580,7 +580,7 @@ class Generation(Base, UserScopedMixin):
 
     **Written when the turn is admitted, and what it then runs at.** A chat turn's effort is
     its level under its own name (§32.103), so for a turn the product runs this is the level
-    its hold was sized at, and the worker reads it back rather than the student's dial or
+    it was admitted at, and the worker reads it back rather than the student's dial or
     plan (`chat.conductor._run_within`) — `council_sessions.reasoning_effort`'s rule. An
     evaluation harness that pins the wire effort (`tools/thinking_effort.py`) records its pin
     here and runs its turns in-process, never through the worker.
@@ -656,7 +656,7 @@ class Generation(Base, UserScopedMixin):
     **What lets an auxiliary call be attributed to the turn that triggered it after that
     turn has settled** (§9.4 rule 2, §18.9). The memory judge and the titler run
     asynchronously off the response path (§11.3), by which point the reservation is
-    settled — so they charge their exact cost to the retention the turn kept back,
+    settled — so they charge their exact cost to the turn as they land,
     carrying *this* id, rather than opening a second action a student would see as a
     second charge (§18.6).
 
@@ -669,7 +669,7 @@ class Generation(Base, UserScopedMixin):
 
     A retried `POST` carrying a key that already exists returns the existing generation
     rather than opening a second one — so a flaky connection costs a reattachment, never
-    a second reservation against the student's window (§18.5).
+    a second charge against the student's window (§18.5).
     """
 
     interrupted_by_user_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
@@ -911,15 +911,15 @@ class TurnRequest(Base):
     """When it left `pending` for a terminal state other than running's own end."""
 
     resume_at: Mapped[datetime | None] = mapped_column(default=None)
-    """When a pending submission its author's usage window could not hold may start, or null
+    """When a pending submission its author's spent usage window refused may start, or null
     (`users.auto_resume`, founder decision 2026-12-13).
 
-    Set when the request's turn came and the window was full, to the instant the window can hold
-    it again (`Admission.reset_at`). The queue passes over it while the window is full, and the
-    stalled-turn sweep starts it within a minute of there being room: at that instant, or sooner
-    where a new plan or bought credits make it. Its author's later submissions wait behind it, so
-    their order holds; other participants' turns in a shared thread go ahead. Still `pending`: its
-    author may reword or withdraw it while it waits, never charged."""
+    Set when the request's turn came and a window was spent, to the instant the window has
+    something left again (`Admission.reset_at`). The queue passes over it while the window is
+    spent, and the stalled-turn sweep starts it within a minute of there being room: at that
+    instant, or sooner where a new plan or bought credits make it. Its author's later submissions
+    wait behind it, so their order holds; other participants' turns in a shared thread go ahead.
+    Still `pending`: its author may reword or withdraw it while it waits, never charged."""
 
     updated_at: Mapped[datetime] = mapped_column(
         server_default=func.now(), onupdate=func.now(), nullable=False

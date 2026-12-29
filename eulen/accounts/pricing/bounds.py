@@ -1,7 +1,7 @@
 """The hard bound on what one model call can cost (§18.5).
 
 **Every call carries `max_tokens`, so every call has a ceiling.** Settlement charges what a
-call actually cost, and a hold is taken before it runs; neither is safe unless the most a
+call actually cost, and the cost ceiling is asked before it runs; neither is safe unless the most a
 call can cost is a number known beforehand. The output side is bounded here, per reasoning
 level, from configuration measured against the largest outputs this product has produced
 (`config.base.inference_max_output_tokens`). The input side is bounded by the prompt

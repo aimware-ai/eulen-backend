@@ -6,15 +6,15 @@ semantically retrievable, and the student asked for the passage to be in their L
 same rule that charges an upload's embeddings charges these (`Action.LIBRARY_INDEXING`).
 
 **Saved first, embedded after.** The caller commits what it writes and then has it embedded, so
-no transaction is open while the provider works, and nothing is held or charged for a write that
+no transaction is open while the provider works, and nothing is charged for a write that
 failed. What lacks a vector is read from the database, not handed over: a run stopped before it
-stored any leaves them to the next that meets the same items. The hold is the chunks' own token
-count bounded by `eulen.accounts.pricing.bounds`, and it is settled only once a vector has been
-stored: where the provider failed, or everything was erased meanwhile, it is released in full
-with what it had cost recorded as Eulen's.
+stored any leaves them to the next that meets the same items. The action is admitted with room
+under the cost ceiling for the chunks' own token count bounded by `eulen.accounts.pricing.bounds`,
+and it is settled only once a vector has been stored: where the provider failed, or everything
+was erased meanwhile, it is released, with what it had cost recorded as Eulen's.
 
-**A window that cannot hold it degrades, never refuses** (§11.6, §32.44). Adding a passage to
-the Library costs nothing; only its vector does. A refused hold, a hold nobody could answer, or a
+**A spent window degrades, never refuses** (§11.6, §32.44). Adding a passage to the Library
+costs nothing; only its vector does. A refused admission, one nobody could answer, or a
 provider that fails leaves the chunks lexically rankable — the same degradation an upload's
 embedding has.
 """
@@ -26,14 +26,13 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import Decimal
 
 from sqlalchemy import select
 
 from eulen.accounts.credits import CreditService, Recorded
 from eulen.accounts.metering import Action
 from eulen.accounts.pricing.bounds import input_bound
-from eulen.accounts.pricing.units import charge_credits, hold_credits, usd_of
+from eulen.accounts.pricing.units import charge_credits
 from eulen.accounts.subscriptions import Subscription
 from eulen.data.engine import Database
 from eulen.data.redis import BROKER_UNAVAILABLE
@@ -69,22 +68,20 @@ class LibraryIndexer:
         now = datetime.now(UTC)
         if await self.credits.fuse.closed(self.credits.model_account(self.embedding_model), now):
             # The provider's account is over its daily ceiling (`eulen.accounts.fuse`): the
-            # chunks stay lexically rankable, as they do for a window that cannot hold them.
+            # chunks stay lexically rankable, as they do for a window with nothing left.
             return
         price = self.credits.meter.model_price(self.embedding_model, now)
         tokens = input_bound(sum(chunk.token_count or 0 for chunk in chunks))
-        needed = max(
-            Decimal(1), hold_credits(usd_of(charge_credits(price.cost_usd(input_tokens=tokens))))
-        )
+        needed = charge_credits(price.cost_usd(input_tokens=tokens))
         try:
             admission = await self.credits.reserve(
-                subscription, action=Action.LIBRARY_INDEXING, now=now, hold=needed
+                subscription, action=Action.LIBRARY_INDEXING, now=now, room=needed
             )
         except BROKER_UNAVAILABLE:
-            logger.warning("No hold could be taken for Library indexing; indexed lexically only")
+            logger.warning("Library indexing could not be admitted; indexed lexically only")
             return
         if admission.reservation is None:
-            logger.info("The window cannot hold this Library indexing; indexed lexically only")
+            logger.info("Library indexing was not admitted; indexed lexically only")
             return
         calls: tuple[Recorded, ...] = ()
         stored = False

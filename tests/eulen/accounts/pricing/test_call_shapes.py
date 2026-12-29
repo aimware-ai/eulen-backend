@@ -9,14 +9,13 @@ from typing import Any
 
 import pytest
 
-from config import Environment, load_settings
+from eulen.accounts.pricing import holds
 from eulen.accounts.pricing.bounds import OUTPUT_TOLERANCE, output_bound
 from eulen.accounts.pricing.catalog import ModelKey, ModelPrice, default_catalog
 from eulen.accounts.pricing.holds import (
     CALL_SHAPES_DIRECTORY,
     CalibrationError,
     CallShapes,
-    HoldPolicy,
     call_shapes_for,
     parse_call_shapes,
 )
@@ -26,10 +25,6 @@ SERVED = ModelKey(provider="deepseek", model="deepseek-flash", service_tier="sta
 
 def price() -> ModelPrice:
     return default_catalog().model_price(SERVED, datetime(2026, 11, 8, tzinfo=UTC))
-
-
-def policy() -> HoldPolicy:
-    return HoldPolicy(load_settings(Environment.TEST))
 
 
 def document(**overrides: Any) -> dict[str, Any]:
@@ -93,73 +88,42 @@ def test_a_committed_record_exists_for_the_served_model() -> None:
     ],
 )
 def test_what_was_measured_is_predicted_far_below_its_cap(purpose: str, level: str) -> None:
-    predicted = policy().predicted_output(price(), purpose, level, cap=96_000)
+    predicted = holds.predicted_output(price(), purpose, level, cap=96_000)
 
     assert 0 < predicted < 96_000 / 2
 
 
-def test_a_whole_measured_session_is_predicted_at_its_own_percentile() -> None:
-    """24 Council sessions were measured at `high`, fewer than the 66 at which the held quantile
-    stops being the costliest, so the hold is the costliest of them, and it is well below what
-    adding each call's own held quantile comes to."""
-    session = policy().predicted_session(price(), "council:4", "high")
+def test_a_record_that_still_names_whole_sessions_loads() -> None:
+    """Whole Council sessions sized the hold a session took until §32.155. Nothing reads them
+    now, so a record written with them is read without them rather than refused."""
+    carried = parse_call_shapes(document(sessions={"council:4": {"high": [[1, 2, 3]]}}))
 
-    assert session is not None
-    assert Decimal("0.2") < session < Decimal("0.26")
-
-
-def test_a_session_measured_at_nothing_like_this_is_not_predicted() -> None:
-    assert policy().predicted_session(price(), "council:5", "high") is None
-
-
-def test_every_level_a_student_can_choose_has_measured_council_sessions() -> None:
-    """The level is the student's own default, so no level may fall back to a sum of calls."""
-    for level in ("none", "low", "high", "max"):
-        assert policy().predicted_session(price(), "council:4", level) is not None
-
-
-def test_a_record_with_no_sessions_still_loads() -> None:
-    assert parse_call_shapes(document()).sessions == {}
-
-
-@pytest.mark.parametrize(
-    "broken",
-    [
-        {"sessions": []},
-        {"sessions": {"council:4": []}},
-        {"sessions": {"council:4": {"high": []}}},
-        {"sessions": {"council:4": {"high": [[1, 2]]}}},
-    ],
-)
-def test_a_malformed_session_is_refused(broken: dict[str, Any]) -> None:
-    with pytest.raises(CalibrationError):
-        parse_call_shapes(document(**broken))
+    assert carried == parse_call_shapes(document())
+    assert not hasattr(carried, "sessions")
 
 
 def test_a_prediction_never_exceeds_what_the_call_may_write() -> None:
-    assert policy().predicted_output(price(), "chat", "high", cap=500) == 500
+    assert holds.predicted_output(price(), "chat", "high", cap=500) == 500
 
 
 def test_an_unmeasured_purpose_is_predicted_from_a_chat_answer_at_its_level() -> None:
-    answer = policy().predicted_output(price(), "chat", "max", cap=96_000)
+    answer = holds.predicted_output(price(), "chat", "max", cap=96_000)
 
-    assert (
-        policy().predicted_output(price(), "a_purpose_never_measured", "max", cap=96_000) == answer
-    )
+    assert holds.predicted_output(price(), "a_purpose_never_measured", "max", cap=96_000) == answer
 
 
 def test_a_model_with_no_record_is_predicted_at_its_cap() -> None:
     unknown = dataclasses.replace(price(), key=ModelKey("nobody", "nothing", "standard"))
 
-    assert policy().predicted_output(unknown, "chat", "high", cap=96_000) == 96_000
+    assert holds.predicted_output(unknown, "chat", "high", cap=96_000) == 96_000
 
 
 def test_a_reports_size_is_predicted_from_measured_syntheses() -> None:
-    predicted = policy().predicted_input(price(), "deep_research_synthesis", "high")
+    predicted = holds.predicted_input(price(), "deep_research_synthesis", "high")
 
     assert predicted is not None
     assert predicted < 262_144 / 4
-    assert policy().predicted_input(price(), "chat", "high") is None
+    assert holds.predicted_input(price(), "chat", "high") is None
 
 
 def test_the_ceiling_allows_for_a_route_writing_past_its_cap() -> None:

@@ -9,7 +9,7 @@ process and there is no "try uploading it anyway" state to design
 endpoint is a client that can be wrong — but they are not a state the product has to explain.
 
 **The bytes never cross this process** (§4.3). `POST /v1/attachments` validates what it can
-see, reserves the credit, opens the row, and returns a short-lived presigned `PUT`; the client
+see, admits the upload, opens the row, and returns a short-lived presigned `PUT`; the client
 uploads straight to the bucket. Streaming a 200 MB lecture recording through a request handler
 would occupy an API worker for the whole transfer and put a student's slowest link on the
 busiest process in the product.
@@ -21,10 +21,10 @@ because it never sees them; magic-byte re-validation and the digest check happen
 ingestion job, on what actually landed, which is the only point at which either claim meets
 the thing it describes (§7.6).
 
-**Reserve before work, refund on failure** (§18.5, §29.2). The attachment-processing weight is
-debited here, where the student is present and a `window_exhausted` refusal can name its
-binding window and reset instant (§18.8); the ingestion job closes the reservation on success
-and returns it in full on every failure path. A failed ingestion never leaves a student
+**Admitted before work, charged nothing on failure** (§18.5, §29.2). The upload is admitted
+here, where the student is present and a `window_exhausted` refusal can name its
+binding window and reset instant (§18.8); the ingestion job charges what the reading cost on
+success and nothing on every failure path. A failed ingestion never leaves a student
 charged.
 
 **A file the student already has is answered, not read again** (§32.22): a repeat `POST` of the
@@ -54,7 +54,7 @@ from eulen.accounts.dependencies import (
     ConsumingPrincipalDep,
     IdempotencyKey,
     PrincipalDep,
-    hold_for_worker,
+    admit_for_worker,
 )
 from eulen.accounts.dependencies import runtime_of as accounts_runtime_of
 from eulen.accounts.metering import Action
@@ -66,7 +66,6 @@ from eulen.chat.runtime import runtime_of
 from eulen.data.locks import lock_content_address
 from eulen.data.objects import StoragePrefix, content_addressed_key
 from eulen.data.redis import BROKER_UNAVAILABLE
-from eulen.knowledge.ingestion.metering import one_page_hold
 from eulen.knowledge.ingestion.registry import (
     AUDIO_MAX_BYTES,
     DOCUMENT_MAX_BYTES,
@@ -281,18 +280,9 @@ async def create_attachment(
             allowance=accounts.settings.storage_allowance_bytes,
         )
 
-    # One page's bound: the bytes do not exist yet, and the job tops the hold up to the
-    # file's own bound before anything is billed (`eulen/knowledge/ingestion/metering.py`).
-    async with hold_for_worker(
-        request,
-        principal.entitlements.subscription,
-        action=Action.ATTACHMENT_PROCESSING,
-        bound=one_page_hold(
-            accounts.credits,
-            runtime.require_ingestion().pipeline.ocr_engine_name,
-            datetime.now(UTC),
-        ),
-    ) as hold:
+    async with admit_for_worker(
+        request, principal.entitlements.subscription, action=Action.ATTACHMENT_PROCESSING
+    ) as admitted:
         async with runtime.database.session() as session:
             # Asked again: a request for the same bytes may have committed since the read above,
             # and the answer then is its row, not a second reading of a file the student has.
@@ -321,13 +311,13 @@ async def create_attachment(
                 await session.flush()
                 answer = _response(attachment)
         if unread:
-            hold.taken = await _enqueue(
+            admitted.taken = await _enqueue(
                 request,
                 attachment_id=answer.id,
-                reservation_id=hold.reservation_id,
+                reservation_id=admitted.reservation_id,
                 language=principal.user.preferred_language.value,
             )
-            if not hold.taken:
+            if not admitted.taken:
                 # Failed rather than pending, with nothing to upload to: the response says what
                 # the row now says.
                 return answer.model_copy(
@@ -402,10 +392,10 @@ async def _answered(
 
     **A failed upload is retried by uploading it again, not returned.** Returning the dead row would
     make every failure permanent: a transient one (`not_dispatched` after a broker blip,
-    `insufficient_credits` before a window refilled, `interrupted`, `upload_not_received` on a slow
-    link) would leave a student unable to ever ingest those exact bytes, and the file is the one
-    thing they cannot change. The row, and so the document id it aliases, is reused: one upload, one
-    document.
+    `insufficient_credits` while the cost ceiling had no room, `interrupted`, `upload_not_received`
+    on a slow link) would leave a student unable to ever ingest those exact bytes, and the file is
+    the one thing they cannot change. The row, and so the document id it aliases, is reused: one
+    upload, one document.
 
     Serialised on the content address (`data/locks.py`): a `None` is followed by a write, so two
     requests for one file must not both read it before either writes.
@@ -454,7 +444,7 @@ async def _enqueue(
     the attachment's own state, `GET /v1/attachments/{id}`, which is the visible state §7.7
     requires. **But it does not leave the row `pending` either.** Nothing sweeps a pending
     attachment back into the queue, so "pending" would mean an upload that never ingests. It is
-    failed as `not_dispatched`, and its hold goes back with the request (`hold_for_worker`).
+    failed as `not_dispatched`, and its action is closed with the request (`admit_for_worker`).
     """
     runtime = runtime_of(request)
     if runtime.queue is not None and runtime.queue_of is not None:

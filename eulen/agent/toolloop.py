@@ -87,8 +87,14 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Final
 
 from eulen.accounts.ledger import Purpose
-from eulen.inference.client import Completion, InferenceRequest, answer_of, answered, truncated
-from eulen.inference.metered import HoldExhaustedError
+from eulen.inference.client import (
+    Completion,
+    CostCeilingReachedError,
+    InferenceRequest,
+    answer_of,
+    answered,
+    truncated,
+)
 from eulen.inference.metered import Turn as MeteredTurn
 from eulen.inference.tools import ToolDefinition, ToolRegistry, select_tools
 from eulen.inference.wire import Message as WireMessage
@@ -299,7 +305,7 @@ async def run_tool_loop(
             # The loop's own answer, and the only place a completion *is* one: an empty or
             # output-bound-truncated final would otherwise be returned as the run's result
             # (`answer_of` refuses both, as `WireContractViolationError`, so a caller's
-            # existing `except InferenceError` retries or refunds the run honestly).
+            # existing `except InferenceError` retries or releases the run honestly).
             answer_of(completion)
             return ToolLoopResult(final=completion, tool_calls_made=calls_made, messages=appended)
 
@@ -340,8 +346,8 @@ CONTINUATIONS: Final = 2
 
 The answer is a deliverable nobody has read yet, so a cut-off one fails the step
 (`answer_of`, founder, 2026-10-17). Carrying it on from where it stopped turns most of those
-into a whole answer for one more call each, held like every other step of the run
-(`Turn.enable_steps`), rather than throwing the paid-for text away. Two, because an answer that
+into a whole answer for one more call each, charged like every other step of the run, rather
+than throwing the paid-for text away. Two, because an answer that
 needs more than three output bounds is not one a single step should be writing; past that it
 fails as before."""
 
@@ -486,7 +492,7 @@ async def _run_admitted(
             )
             if len(texts) != len(members):
                 raise ValueError("A group execution must answer every call it was given.")
-        except (StopRequestedError, HoldExhaustedError):
+        except (StopRequestedError, CostCeilingReachedError):
             raise
         except TimeoutError:
             texts = [TOOL_TIMEOUT_NOTICE] * len(members)
@@ -511,7 +517,7 @@ async def _run_one(call: _Admitted, default_timeout_seconds: float) -> str:
     )
     try:
         return await asyncio.wait_for(execution.run(call.arguments), timeout=timeout)
-    except (StopRequestedError, HoldExhaustedError):
+    except (StopRequestedError, CostCeilingReachedError):
         raise
     except TimeoutError:
         return TOOL_TIMEOUT_NOTICE

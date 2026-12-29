@@ -152,7 +152,6 @@ class Queue:
             user_id=author,
             action=Action.REASONING_MESSAGE,
             pool=Pool.GENERAL,
-            credits=Decimal(1),
             from_overage=False,
         )
         return Admission(reservation=reservation, refusal=None, usage=NOTHING_LEFT)
@@ -584,7 +583,7 @@ async def test_what_follows_an_answer_is_dispatched_once_however_often_its_turn_
 async def test_the_sweep_leaves_an_ended_turn_to_a_worker_that_still_beats(
     queue: Queue, answered: Generation
 ) -> None:
-    """It ends before its hold is settled, and the next turn must not be sized against that."""
+    """It ends before its action is settled, and the next turn must not start beside that."""
     queue.redis_keys[conductor._heartbeat_key(answered.id)] = "1"
 
     assert await conductor.sweep(queue.runtime, NOW) == 0

@@ -9,10 +9,10 @@ Eulen already holds — the same reasoning §32.70 applied to diagrams.
 
 **Billed per second of audio, and charged per second of audio** (§18.3, §18.6). The provider
 prices a transcription model by input seconds, so the model has a `transcription` entry in
-`eulen/accounts/pricing/catalog.toml`, the upload's hold is topped up to the recording's own
-duration before it is sent (`Pipeline.billing_bound`), and the student is charged the duration the
-provider reports it billed, rounded up to the second. A transcription whose duration is not
-reported is refused rather than served for free.
+`eulen/accounts/pricing/catalog.toml`, the recording's own duration is cleared against the
+cost ceiling before it is sent (`Pipeline.billing_bound`), and the student is charged the
+duration the provider reports it billed, rounded up to the second. A transcription whose duration
+is not reported is refused rather than served for free.
 
 **A transcription is not a `Purpose`** (§9.4, §32.72). §9.4's enum classifies request-path
 model calls; a transcription's ledger line is its own kind (`LineKind.TRANSCRIPTION`), filed
@@ -79,7 +79,7 @@ def recording_seconds(data: bytes) -> int:
     the rest of a tag once for each entry in it, so a small file built for it takes hours.
 
     Raises `DocumentParseError` for a container whose length cannot be read, as the
-    pipeline's bound does before anything is held (`Pipeline.billing_bound`).
+    pipeline's bound does before anything is billed (`Pipeline.billing_bound`).
     """
     import mutagen
     from mutagen.mp3 import MPEGInfo
@@ -291,7 +291,7 @@ class TranscriptionEngine:
 
         # A transcription whose duration is not reported cannot be charged, and a billed call
         # nobody can charge for is exactly what §18.3 refuses (`eulen.accounts.pricing`):
-        # refused as a parse failure, which releases the student's hold, rather than served
+        # refused as a parse failure, which releases the student's action, rather than served
         # for free. It may still have been billed, so it is on the record as an estimate.
         duration = getattr(response, "duration", None)
         if not isinstance(duration, (int, float)) or duration < 0:

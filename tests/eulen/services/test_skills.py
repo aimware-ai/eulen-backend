@@ -17,7 +17,6 @@ from eulen.accounts.copy import LocalisedText
 from eulen.accounts.errors import ApiError, ErrorCode
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.models import Language
-from eulen.accounts.pricing import holds
 from eulen.accounts.reasoning import ReasoningLevels
 from eulen.inference.client import CostCeilingReachedError, InferenceError
 from eulen.inference.prompt import region_a
@@ -449,16 +448,16 @@ def test_normalisation_unifies_arabic_letter_forms_and_marks() -> None:
 
 
 def test_the_worst_case_is_measured_in_tokens_not_characters() -> None:
-    """A hold and a floor count tokens; the longest body in characters is not the costliest."""
+    """A cost and a floor count tokens; the longest body in characters is not the costliest."""
     assert count_text(skills.fold(skills.worst_case(()), "")) == skills.WORST_CASE_TOKENS
     assert max(count_text(skill.body) for skill in LIBRARY) <= skills.WORST_CASE_TOKENS
 
 
-def test_a_chat_turns_hold_carries_exactly_the_librarys_worst_case() -> None:
-    """The kernel cannot read the library above it, so it states the figure a chat turn's hold
-    adds (`TURN_SKILL_TOKENS`). Held equal here: a skill whose text moves the worst case fails
-    until the hold follows it."""
-    assert holds.TURN_SKILL_TOKENS == skills.CHAT_WORST_CASE_TOKENS
+def test_a_chat_answers_worst_case_is_the_figure_the_module_states() -> None:
+    """The module's own account of what its text costs says a chat answer carries at most 750
+    tokens of skill text. Held equal here: a skill whose text moves it fails until the
+    docstring follows."""
+    assert count_text(skills.fold(skills.worst_case((), chat=True), "")) == 750
 
 
 def test_combining_keeps_the_students_choice_and_fills_free_categories() -> None:

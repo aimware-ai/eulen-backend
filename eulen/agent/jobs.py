@@ -13,7 +13,7 @@ Every job here is idempotent, as §24.3 requires, and **resumable**: `deep_resea
 job is a no-op for a run that is finished, is left to the executor that holds it for one that
 is being worked, and continues one an earlier attempt left part-way. The attempt number decides
 what a failure means: before the last attempt it hands the run back and the job is retried (and
-resumes); on the last it fails the run and refunds it.
+resumes); on the last it fails the run and releases its action, charging nothing.
 """
 
 from __future__ import annotations

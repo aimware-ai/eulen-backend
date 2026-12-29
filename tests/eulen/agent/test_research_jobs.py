@@ -9,7 +9,7 @@ database-backed rungs.
 Three properties carry the module:
 
 - **Settlement always happens, from real usage** (§18.5, §18.6) — on completion, on
-  cancellation and on failure — and a refund returns credits to the ledger they came from.
+  cancellation and on failure — and a charge is taken from the ledger that let the run start.
 - **§10.12's citation guarantee holds for a whole run's report**: a verified quote is stored
   as a citation, and a fabricated one never reaches the student.
 - **Every job is idempotent** (§24.3): a redelivered job for a finished run is a no-op.
@@ -593,7 +593,7 @@ async def test_a_failed_plan_is_survived_and_the_question_itself_is_researched(
     assert run.plan == {"angles": ["How does mitosis separate chromosomes?"]}
 
 
-async def test_a_provider_failure_fails_the_run_and_releases_its_hold(
+async def test_a_provider_failure_fails_the_run_and_charges_nothing(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
@@ -613,8 +613,8 @@ async def test_a_provider_failure_fails_the_run_and_releases_its_hold(
     assert run.status is DeepResearchStatus.FAILED
     assert run.stop_reason is DeepResearchStopReason.FAILED
     assert await _assistant_messages(bounded, thread_id) == []
-    # A provider failure is Eulen's side (§20.5): the whole hold goes back, and what the run
-    # had already cost is recorded as Eulen's rather than charged.
+    # A provider failure is Eulen's side (§20.5): nothing is charged, and what the run had
+    # already cost is recorded as Eulen's.
     assert await _ledger_status(bounded, run.reservation_id) is LedgerStatus.RELEASED
 
 
@@ -663,7 +663,7 @@ async def test_a_run_whose_reservation_is_already_closed_is_not_run_unpaid(
     assert (await _run(bounded, run_id)).status is DeepResearchStatus.FAILED
 
 
-async def test_an_overage_funded_run_refunds_to_the_overage_it_came_from(
+async def test_an_overage_funded_run_is_charged_to_the_overage_that_let_it_start(
     api: httpx2.AsyncClient,
     api_app: FastAPI,
     identity: StubIdentityProvider,
@@ -672,13 +672,12 @@ async def test_an_overage_funded_run_refunds_to_the_overage_it_came_from(
     provider: Provider,
     redis: RedisConnection,
 ) -> None:
-    """The regression: the job rebuilt its reservation with `from_overage=False`, so the
-    unused part of a run paid for with purchased credits was refunded into the rolling
-    window — a purchase silently converted into an allowance (`ledger.Reservation`).
+    """The regression: the job rebuilt its reservation with `from_overage=False`, so a run
+    purchased credits had let start was settled against the rolling windows — one kind of
+    credit silently converted into the other (`ledger.Reservation`).
 
-    Both windows are empty and the student holds purchased credits, so the reservation is
-    drawn from overage; after settlement the windows are still empty and the difference is
-    back in the overage balance.
+    Both windows are below zero and the student has purchased credits, so the run starts on
+    those (§18.7); its whole charge is taken from them, and the windows are left as they were.
     """
     user_id = await _student(api, identity, subscribe)
     now = datetime.now(UTC)
@@ -691,7 +690,7 @@ async def test_an_overage_funded_run_refunds_to_the_overage_it_came_from(
             .all()
         )
         for bucket in buckets:
-            bucket.balance = Decimal(0)
+            bucket.balance = Decimal(-100)
             bucket.last_refill_at = now
         overage = (
             await session.execute(select(OverageBalance).where(OverageBalance.user_id == user_id))
@@ -731,13 +730,12 @@ async def test_an_overage_funded_run_refunds_to_the_overage_it_came_from(
         )
     assert entry.status is LedgerStatus.SETTLED
     assert entry.charged_credits is not None
-    # §18.6's charge: exactly what the run's calls cost, below what it held.
+    # §18.6's charge: exactly what the run's calls cost, taken from what let it start ...
     charged = entry.charged_credits
-    assert charged < entry.held_credits
-    # Everything not charged went back to what paid for it ...
+    assert charged > 0
     assert usage.overage_credits == purchased - charged
-    # ... and none of it to the windows, which hold only what refilled meanwhile.
-    assert usage.general.remaining_5h < Decimal(1)
+    # ... and none of it from the windows, which have only refilled meanwhile.
+    assert Decimal(-100) <= usage.general.remaining_5h < 0
 
 
 async def _subscription(runtime: AgentRuntime, user_id: uuid.UUID) -> Subscription:

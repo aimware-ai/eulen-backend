@@ -411,8 +411,8 @@ def _split_oversized(block: ParsedBlock, limit: int) -> tuple[_Piece, ...]:
     **A piece is the block's words without their outer whitespace**, on both paths. Padding
     is not part of the block's words, it is what the extractor left around them — and a piece
     that kept it would be counted at its padded length while reading as its words, which is
-    how a block whose words fit the limit could still open a chunk past the size
-    `largest_chunk_characters` promises.
+    how a block whose words fit the limit could still open a chunk past the size a chunk
+    can at most be.
 
     **A preformatted block and a table are the exception to both of those**, and on purpose:
     each is cut at line ends into exact slices and keeps its indentation, because its
@@ -645,33 +645,6 @@ def _chunks_from(
     return chunks
 
 
-def largest_chunk_characters(
-    target: int = DEFAULT_CHARACTERS, overlap: int = DEFAULT_OVERLAP
-) -> int:
-    """The longest chunk `chunk` can produce, in characters — a true ceiling.
-
-    `target` is what a group aims at, not what it is cut to fit (`_pack`), so the arithmetic
-    has three terms. **`target`** is the longest a group can be when every append was checked
-    against it. **`overlap` + 2** is the one append that is not: a group opened by a carry is
-    full before the carried piece's separator is paid, so it can run `overlap` (the carry is
-    never longer, whole tail or closing fragment) plus the widest separator past what remains
-    of the target. **`3 * (MINIMUM_CHARACTERS - 1)`** is the fold: a trailing group of fewer
-    than `MINIMUM_CHARACTERS` characters joins its predecessor with a separator before each
-    of its pieces, and `n` pieces carrying under `MINIMUM_CHARACTERS` characters between them
-    add at most `2n + (MINIMUM_CHARACTERS - 1)` with `n <= MINIMUM_CHARACTERS - 1`.
-
-    At the shipped defaults that is 1,909 characters, and a document can reach it: a block
-    whose residue splits out at exactly `overlap` characters carries whole into a full group,
-    and a trailing run of distinct one-character blocks folds into it.
-
-    The caller that bounds a prompt with this number must not treat it as a token count.
-    Characters and tokens are not the same unit, and the setting is named
-    `ingestion_chunk_characters` for a reason; `passages.token_ceiling` is what turns a
-    character bound into the token bound a hold needs.
-    """
-    return target + max(overlap, 0) + 2 + 3 * (MINIMUM_CHARACTERS - 1)
-
-
 def chunk(
     document: ParsedDocument,
     *,
@@ -740,6 +713,5 @@ __all__ = [
     "MINIMUM_CHARACTERS",
     "Chunk",
     "chunk",
-    "largest_chunk_characters",
     "union",
 ]
