@@ -181,7 +181,16 @@ def test_a_word_that_only_holds_a_languages_name_names_nothing() -> None:
     ):
         assert not script_guard.belongs(words, ""), words
 
-    for words in ("وباليابانية أيضًا", "اشرحها للصينيين", "ما هي لغة الصين؟", "اكتبها بالماندرين"):
+    for words in (
+        "وباليابانية أيضًا",
+        "اشرحها للصينيين",
+        "ما هي لغة الصين؟",
+        "اكتبها بالماندرين",
+        "ترجم لي كلمة ماء بالصينيه",
+        "اكتب مثالاً صينياً",
+        "ما معناها في اللغة الماندرينية؟",
+        "بالكانتونية",
+    ):
         assert script_guard.belongs(words, ""), words
 
 
@@ -195,6 +204,9 @@ def test_who_sent_a_message_in_a_shared_thread_is_not_something_they_wrote() -> 
 
     assert script_guard.asked(messages) == "اشرح لي الدرس\nand the second part"
     assert screens_of(messages) is not None
+    # Only the mark at a message's head: a line a person typed in that form is theirs.
+    typed = Message.user("see below\n[from the Chinese textbook]\nexplain it")
+    assert script_guard.asked((typed,)) == typed.content
 
 
 def test_what_eulen_puts_beside_the_person_s_words_does_not_name_a_language_for_them() -> None:
@@ -430,15 +442,56 @@ async def test_a_reply_that_is_not_a_repair_leaves_the_passage_as_written() -> N
 
 
 async def test_a_word_put_where_chinese_stood_against_the_text_before_it_stands_apart() -> None:
-    """The model writes its Chinese word against the word before it, as Chinese is written,
-    and both recorded Arabic slips are so. The word that replaces it is set apart by a space,
-    unless the text before ends in a particle Arabic joins to its word."""
-    assert await repaired("تقريبًا واضح.", text="الفرق約 واضح.") == "الفرق تقريبًا واضح."
-    assert await repaired("about 5 kg.", text="The result is約5 kg.") == "The result is about 5 kg."
-    for reply in ("حوالي 5 كجم.", "بحوالي 5 كجم.", "تقدر الكتلة بحوالي 5 كجم."):
-        assert await repaired(reply, text="تقدر الكتلة ب約 5 كجم.") == (
-            "تقدر الكتلة بحوالي 5 كجم."
-        ), reply
+    """The model writes its Chinese word against the text before it, as Chinese is written,
+    and the recorded Arabic slips are so. What replaces it is set apart by a space, whatever
+    that text ends in: a word, a vowel mark, a closing mark, a formula."""
+    for text, reply, whole in (
+        ("الفرق約 واضح.", "تقريبًا واضح.", "الفرق تقريبًا واضح."),
+        ("The result is約5 kg.", "about 5 kg.", "The result is about 5 kg."),
+        ("نلاحظ أنّ約 نصف الطلاب.", "حوالي نصف الطلاب.", "نلاحظ أنّ حوالي نصف الطلاب."),
+        ("الناتج \\(x\\)約 5 فقط.", "حوالي 5 فقط.", "الناتج \\(x\\) حوالي 5 فقط."),
+        ("بنسبة 50%約 فقط.", "تقريبًا فقط.", "بنسبة 50% تقريبًا فقط."),
+        ("**الناتج**約 5 فقط.", "حوالي 5 فقط.", "**الناتج** حوالي 5 فقط."),
+        ('He said "yes"所以她 left.', "so she left.", 'He said "yes" so she left.'),
+        ("الفرق約 واضح.", "(تقريبًا) واضح.", "الفرق (تقريبًا) واضح."),
+    ):
+        assert await repaired(reply, text=text) == whole, text
+
+
+async def test_a_word_written_against_an_opening_mark_or_a_particle_stays_against_it() -> None:
+    """An opening bracket or quote, emphasis that opens, and the article and particles Arabic
+    joins to a word, with or without the stroke that lengthens them: the word that replaces
+    the Chinese is written against these, as the Chinese was."""
+    for text, reply, whole in (
+        ("It is (約 5 kg).", "about 5 kg).", "It is (about 5 kg)."),
+        ("It is **約** 5 kg.", "about** 5 kg.", "It is **about** 5 kg."),
+        ('He said "所以她 left" twice.', 'so she left" twice.', 'He said "so she left" twice.'),
+        ("حضر (ال研究者) اليوم.", "باحثون) اليوم.", "حضر (الباحثون) اليوم."),
+        ("قال «ال研究者» ذلك.", "باحثون» ذلك.", "قال «الباحثون» ذلك."),
+        ("تقدر الكتلة ب約 5 كجم.", "حوالي 5 كجم.", "تقدر الكتلة بحوالي 5 كجم."),
+        ("تقدر الكتلة بـ約 5 كجم.", "حوالي 5 كجم.", "تقدر الكتلة بـحوالي 5 كجم."),
+        ("تقدر الكتلة ب約 5 كجم.", "تقدر الكتلة بحوالي 5 كجم.", "تقدر الكتلة بحوالي 5 كجم."),
+        ("تقدر الكتلة بـ約 5 كجم.", "تقدر الكتلة بحوالي 5 كجم.", "تقدر الكتلة بـحوالي 5 كجم."),
+        ("The value約, as shown.", ", roughly, as shown.", "The value, roughly, as shown."),
+    ):
+        assert await repaired(reply, text=text) == whole, text
+
+
+async def test_a_reply_that_may_or_may_not_say_a_particle_again_is_not_a_repair() -> None:
+    """After `ب`, a reply that begins with `ب` either says the particle again (`بحوالي`) or is
+    a word that begins so (`بناء`). Taking one for the other doubles the particle or loses
+    it, so neither is kept. A reply that says a word before the particle again is clear."""
+    for text, reply in (
+        ("تقدر الكتلة ب約 5 كجم.", "بحوالي 5 كجم."),
+        ("نهتم ب建设 المدارس.", "بناء المدارس."),
+        ("يسبب ال炎症 في المفصل.", "التهاب في المفصل."),
+        ("هذا الـ研究者 حضر.", "الباحث حضر."),
+    ):
+        assert await repaired(reply, text=text) == text, text
+
+    assert await repaired("نهتم ببناء المدارس.", text="نهتم ب建设 المدارس.") == (
+        "نهتم ببناء المدارس."
+    )
 
 
 async def test_words_said_again_before_the_passage_are_taken_off_from_any_of_them_on() -> None:
@@ -463,6 +516,8 @@ async def test_a_comment_or_a_refusal_short_enough_to_be_a_translation_is_not_on
         ("So 所以她 left.", "I cannot do that. left."),
         ("Then 所以她 left the city.", "Sure! So she left the city."),
         ("ثم 所以她 غادرت المدينة.", "بالتأكيد غادرت المدينة."),
+        ("It is 約 right.", "Note: translated right."),
+        ("It is 約 right.", "Here\u2019s right."),
     ):
         assert await repaired(reply, text=text) == text, reply
 

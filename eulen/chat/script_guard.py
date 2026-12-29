@@ -77,8 +77,10 @@ Chinese is still there, in order and word for word, and what stands where each s
 Chinese stood could be a translation of it (`_Gap.fits`): no longer than one, with words where
 stray characters stood and none where only punctuation did, breaking no line and ending no
 sentence the Chinese did not, and not opening the way a comment or a refusal does. A reply that
-begins by saying the words before the passage again has them taken off, and a word put where
-the model wrote its Chinese against the text before it is set apart by a space. Anything else,
+begins by saying the words before the passage again has them taken off. The model writes its
+Chinese against the text before it, so what replaces it is set apart by a space, unless that
+text ends in a space, a mark the next word is written against, or an article or particle
+Arabic joins to its word (`_joined`). Anything else,
 a comment, a refusal, a reworded sentence, the markers repeated, a word left out, is not a
 repair, and the passage stands as written. The check reads the shape of a reply and not its
 meaning: a wrong word of the right length passes it. How often the served model's rewrite
@@ -124,37 +126,45 @@ _SENTENCE_END_WITHIN: Final = re.compile(r"[.!?؟…](?=\s)")
 """A sentence that ends inside a text, with more behind it."""
 
 _NAMES_THE_SCRIPT: Final = re.compile(
-    r"\b(?:chinese|mandarin|cantonese|japanese|kanji|hanzi|pinyin)\b"
-    r"|(?<![\u0621-\u064a])[وفبلك]{0,2}(?:ال|لل)?"
-    r"(?:صيني|ياباني|ماندرين|مندرين|ماندارين|كانجي)(?:ة|تين|تان|ين|ون|ات)?(?![\u0621-\u064a])"
+    r"\b(?:chinese|mandarin|cantonese|japanese|kanji|hanzi|hanja|pinyin)\b"
+    r"|(?<![\u0621-\u064a])[وفبلك]{0,2}(?:ال|لل)?ـ?"
+    r"(?:(?:صين|يابان|كانتون|كانج)ي|ماندرين|مندرين|ماندارين)[ةهاتينو\u064b-\u0652]{0,4}"
+    r"(?![\u0621-\u064a])"
     r"|لغة (?:الصين|اليابان)",
     re.IGNORECASE,
 )
 """A person naming a language written in these characters, in English or Arabic: what they ask
 for may be written in it. A whole word, with the article and the particles Arabic joins to it
-and no other letters around it: `توصيني` and `التحصينية` name nothing. The name is matched
-wherever it stands, as a subject too ("the Chinese economy"): leaving a rare slip in such a
+and the endings its adjective takes, however they are typed (`بالصينيه`, `صينياً`), and no
+other letters around it: `توصيني` and `التحصينية` name nothing. The name is matched wherever
+it stands, as a subject too ("the Chinese economy"): leaving a rare slip in such a
 conversation is the smaller error than translating Chinese a person asked for."""
 
-_SENDER: Final = re.compile(r"^\[from [^\n]*\]\n", re.MULTILINE)
-"""The mark a shared thread puts before each member's message
+_SENDER: Final = re.compile(r"\A\[from [^\n]*\]\n")
+"""The mark a shared thread puts at the head of each member's message
 (`eulen.inference.context.attributed`): who sent it, which is not something they wrote."""
 
 _COMMENT: Final = re.compile(
-    r"(?:sure|certainly|of course|here(?:'s| is)|i(?:'m| am) sorry|sorry|i apologi[sz]e"
-    r"|i can(?:not|'t)|as an ai|note:"
+    r"note:|(?:sure|certainly|of course|here(?:['’]s| is)|i(?:['’]m| am) sorry|sorry"
+    r"|i apologi[sz]e|i can(?:not|['’]t)|as an ai"
     r"|بالتأكيد|بالطبع|إليك|عذرًا|عذرا|أعتذر|آسف)\b",
     re.IGNORECASE,
 )
 """How a model's comment on its task, or its refusal of it, opens. What stands where Chinese
 stood and opens like this is not taken for a translation of it."""
 
-_PROCLITIC: Final = re.compile(r"(?:^|\s)(?:[وف]?(?:ال|بال|كال|لل|[بلك])|[وف])$")
-"""Text that ends in an Arabic article or particle written apart from its word: the word that
+_PROCLITIC: Final = re.compile(r"(?<![\u0621-\u0652])(?:[وف]?(?:ال|بال|كال|لل|[بلك])|[وف])ـ?$")
+"""Text that ends in an Arabic article or particle written apart from its word, after a space,
+a bracket or a mark, with or without the stroke that lengthens it (`بـ`): the word that
 follows is joined to it, with no space."""
 
-_SPACED_AFTER: Final = re.compile(r"[\w،,;:.!?؟)\]»”]$")
-"""Text that ends in a word or a closing mark: a word that follows stands apart from it."""
+_WRITTEN_AGAINST: Final = re.compile(r"(?:[(\[{«“\u2018/-]|\\[(\[]|(?:^|\s)[*_`\"'$]+)$")
+"""Text that ends in a mark the next word is written against: an opening bracket or quote, a
+hyphen or a stroke, or a mark of emphasis, a quote or a formula's sign that opens, having a
+space before it. The same mark after a word closes, and the next word stands apart from it."""
+
+_CLOSES: Final = re.compile(r"[.,;:!?،؛؟)\]}»”…%]")
+"""A mark written against the text before it."""
 
 CHINESE_MATERIAL_CHARACTERS: Final = 40
 """How many Chinese characters make the material of a call Chinese (`belongs`). A quoted term, a
@@ -251,8 +261,9 @@ def shown(messages: Sequence[Message], *, answers: bool = False) -> str:
 def asked(messages: Sequence[Message]) -> str:
     """What the people in a conversation wrote themselves: its user messages, without the mark
     a shared thread puts before each to say who sent it."""
-    written = "\n".join(message.content for message in messages if message.role is WireRole.USER)
-    return _SENDER.sub("", written)
+    return "\n".join(
+        _SENDER.sub("", message.content) for message in messages if message.role is WireRole.USER
+    )
 
 
 def belongs(person: str, material: str) -> bool:
@@ -450,13 +461,13 @@ def _repair(passage: str, again: str | None, before: str, screen: Screen) -> str
     A repair changed nothing but the stray Chinese: every other part of the passage is in it,
     in order and as written, and what stands where each stretch of Chinese stood could be a
     translation of it (`_Gap.fits`). The passage starts mid-sentence, at the stray word, so a
-    reply that begins by saying the words before it again has them taken off, and the rest is
-    set apart from those words by a space where the model's Chinese was not (`_joined`).
+    reply that begins by saying the words before it again has them taken off where that can
+    be told (`_carried_on`), and the rest is set apart from those words by a space where the
+    model's Chinese was not (`_joined`).
     """
     if again is None:
         return None
-    again = _carried_on(again.strip(), before)
-    body = again.strip()
+    body = _carried_on(again.strip(), before)
     if not body or _MARKER_LOOKALIKE.search(body) or screen.stray(body) is not None:
         return None
     at = 0
@@ -465,7 +476,7 @@ def _repair(passage: str, again: str | None, before: str, screen: Screen) -> str
         if found < 0 or not gap.fits(body[at:found]):
             return None
         at = found + len(kept)
-    return _joined(before, again)
+    return _joined(before, body)
 
 
 def _stretches(passage: str, screen: Screen) -> list[tuple[_Gap, str]]:
@@ -501,34 +512,44 @@ def _stretches(passage: str, screen: Screen) -> list[tuple[_Gap, str]]:
     return joined
 
 
-def _carried_on(again: str, before: str) -> str:
+def _carried_on(again: str, before: str) -> str | None:
     """`again` without the words it begins by saying again: the end of the sentence `before`
-    stops in the middle of, from any of its words on. The space the model wrote behind them
-    stays, to say that the passage stands apart from them."""
+    stops in the middle of, from any of its words on.
+
+    `None` where that cannot be told. After a particle Arabic joins to its word, a reply that
+    begins with the particle's letters and says no word before it again may be saying the
+    particle again (`ب` then `بحوالي`) or be a word that begins so (`ب` then `بناء`), and
+    taking the one for the other loses a word or doubles it.
+    """
     opening = _unfinished(before)
     joins = _PROCLITIC.search(before) is not None
-    for start in (0, *(space.end() for space in re.finditer(r"\s+", opening))):
-        said = opening[start:]
-        if said and again.startswith(said):
-            rest = again[len(said) :]
-            # "The" before "Therefore" is the start of another word, not the sentence said
-            # again, unless what was said ends in a particle its word is joined to.
-            if joins or not (said[-1].isalnum() and rest[:1].isalnum()):
-                return rest
+    starts = (0, *(space.end() for space in re.finditer(r"\s+", opening)))
+    for start in starts:
+        said = opening[start:].rstrip("ـ") if joins else opening[start:]
+        if not said or not again.startswith(said):
+            continue
+        rest = again[len(said) :]
+        if joins:
+            return rest.strip() if start != starts[-1] else None
+        # "The" before "Therefore" is the start of another word, not the sentence said again.
+        if not (said[-1].isalnum() and rest[:1].isalnum()):
+            return rest.strip()
     return again
 
 
-def _joined(before: str, again: str) -> str:
-    """`again` as it follows `before`. The model wrote its Chinese word against the text before
-    it, as Chinese is written. A word in its place stands apart, unless the text before ends
-    in an article or a particle Arabic joins to its word, or in an opening mark."""
-    body = again.strip()
-    if not before or before[-1].isspace():
-        return body
-    apart = again[:1].isspace() or (
-        body[:1].isalnum() and _SPACED_AFTER.search(before) and not _PROCLITIC.search(before)
+def _joined(before: str, body: str) -> str:
+    """`body` as it follows `before`. The model wrote its Chinese word against the text before
+    it, as Chinese is written. What replaces it stands apart, unless that text ends in a
+    space, in a mark the next word is written against, or in an article or a particle Arabic
+    joins to its word, or `body` itself begins with a closing mark."""
+    against = (
+        not before
+        or before[-1].isspace()
+        or _WRITTEN_AGAINST.search(before)
+        or _PROCLITIC.search(before)
+        or _CLOSES.match(body)
     )
-    return f" {body}" if apart else body
+    return body if against else f" {body}"
 
 
 def _unfinished(text: str) -> str:

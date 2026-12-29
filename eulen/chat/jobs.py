@@ -684,7 +684,8 @@ async def generate_title(ctx: dict[str, Any], message_id: str) -> str:
     # person wrote (§32.154): the thread stays untitled, as it does for an empty answer.
     if title is None or script_guard.strays(
         title,
-        person=script_guard.asked(request.messages),
+        # Without the last message, which is the instruction to name the conversation.
+        person=script_guard.asked(request.messages[:-1]),
         given=script_guard.shown(request.messages, answers=True),
     ):
         return "unusable"
