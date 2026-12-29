@@ -178,18 +178,26 @@ def test_a_word_that_only_holds_a_languages_name_names_nothing() -> None:
         "ما هي الجرعة التحصينية؟",
         "كتاب الدكتور الحصيني",
         "The temples of Thanjavur",
+        "يعيش في كانتونين",
     ):
         assert not script_guard.belongs(words, ""), words
 
+
+def test_a_languages_name_is_told_however_its_arabic_adjective_is_typed() -> None:
+    """With the article and the particles joined to it, and the endings the adjective takes
+    as people type them: `ه` for `ة`, `ى` for `ي`, the accusative's alef."""
     for words in (
         "وباليابانية أيضًا",
         "اشرحها للصينيين",
         "ما هي لغة الصين؟",
         "اكتبها بالماندرين",
         "ترجم لي كلمة ماء بالصينيه",
+        "اكتبها باليابانيه",
         "اكتب مثالاً صينياً",
+        "اكتبها بالصينى",
         "ما معناها في اللغة الماندرينية؟",
         "بالكانتونية",
+        "Write it in hanja",
     ):
         assert script_guard.belongs(words, ""), words
 
@@ -473,6 +481,13 @@ async def test_a_word_written_against_an_opening_mark_or_a_particle_stays_agains
         ("تقدر الكتلة ب約 5 كجم.", "تقدر الكتلة بحوالي 5 كجم.", "تقدر الكتلة بحوالي 5 كجم."),
         ("تقدر الكتلة بـ約 5 كجم.", "تقدر الكتلة بحوالي 5 كجم.", "تقدر الكتلة بـحوالي 5 كجم."),
         ("The value約, as shown.", ", roughly, as shown.", "The value, roughly, as shown."),
+        ("the student的 book is here.", "'s book is here.", "the student's book is here."),
+        ("It is (**約** 5 kg).", "about** 5 kg).", "It is (**about** 5 kg)."),
+        ("تقدر الكتلة بِ約 5 كجم.", "حوالي 5 كجم.", "تقدر الكتلة بِحوالي 5 كجم."),
+        ("تقدر الكتلة بـ約 5 كجم.", "تقدر الكتلة بـحوالي 5 كجم.", "تقدر الكتلة بـحوالي 5 كجم."),
+        ("حضر (ال研究者) اليوم.", "(الباحثون) اليوم.", "حضر (الباحثون) اليوم."),
+        ("حضر الطلاب وال研究者 اليوم.", "باحثون اليوم.", "حضر الطلاب والباحثون اليوم."),
+        ("قدمت الشكر لل研究者 أمس.", "باحثين أمس.", "قدمت الشكر للباحثين أمس."),
     ):
         assert await repaired(reply, text=text) == whole, text
 
@@ -486,6 +501,12 @@ async def test_a_reply_that_may_or_may_not_say_a_particle_again_is_not_a_repair(
         ("نهتم ب建设 المدارس.", "بناء المدارس."),
         ("يسبب ال炎症 في المفصل.", "التهاب في المفصل."),
         ("هذا الـ研究者 حضر.", "الباحث حضر."),
+        # Whatever stands before the particle, and where only its last letters come again.
+        ("حضر (ال研究者) اليوم.", "الباحثون) اليوم."),
+        ("نهتم (ب建设 المدارس) كثيرا.", "ببناء المدارس) كثيرا."),
+        ("حضر الطلاب وال研究者 اليوم.", "الباحثون اليوم."),
+        ("مررت بال研究者 أمس.", "الباحثين أمس."),
+        ("قدمت الشكر لل研究者 أمس.", "الباحثين أمس."),
     ):
         assert await repaired(reply, text=text) == text, text
 

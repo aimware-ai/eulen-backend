@@ -127,17 +127,18 @@ _SENTENCE_END_WITHIN: Final = re.compile(r"[.!?؟…](?=\s)")
 
 _NAMES_THE_SCRIPT: Final = re.compile(
     r"\b(?:chinese|mandarin|cantonese|japanese|kanji|hanzi|hanja|pinyin)\b"
-    r"|(?<![\u0621-\u064a])[وفبلك]{0,2}(?:ال|لل)?ـ?"
-    r"(?:(?:صين|يابان|كانتون|كانج)ي|ماندرين|مندرين|ماندارين)[ةهاتينو\u064b-\u0652]{0,4}"
+    r"|(?<![\u0621-\u064a])[وفبلك]{0,2}ـ?(?:ال|لل)?ـ?"
+    r"(?:(?:صين|يابان|كانتون|كانج)[يى]|(?:ماندرين|مندرين|ماندارين)[يى]?)"
+    r"[\u064b-\u0652]*(?:ة|ه|ا|ات|تين|تان|ين|ون)?[\u064b-\u0652]*"
     r"(?![\u0621-\u064a])"
     r"|لغة (?:الصين|اليابان)",
     re.IGNORECASE,
 )
 """A person naming a language written in these characters, in English or Arabic: what they ask
 for may be written in it. A whole word, with the article and the particles Arabic joins to it
-and the endings its adjective takes, however they are typed (`بالصينيه`, `صينياً`), and no
-other letters around it: `توصيني` and `التحصينية` name nothing. The name is matched wherever
-it stands, as a subject too ("the Chinese economy"): leaving a rare slip in such a
+and the endings its adjective takes, however they are typed (`بالصينيه`, `صينياً`, `بالصينى`),
+and no other letters around it: `توصيني` and `التحصينية` name nothing. The name is matched
+wherever it stands, as a subject too ("the Chinese economy"): leaving a rare slip in such a
 conversation is the smaller error than translating Chinese a person asked for."""
 
 _SENDER: Final = re.compile(r"\A\[from [^\n]*\]\n")
@@ -153,18 +154,27 @@ _COMMENT: Final = re.compile(
 """How a model's comment on its task, or its refusal of it, opens. What stands where Chinese
 stood and opens like this is not taken for a translation of it."""
 
-_PROCLITIC: Final = re.compile(r"(?<![\u0621-\u0652])(?:[وف]?(?:ال|بال|كال|لل|[بلك])|[وف])ـ?$")
-"""Text that ends in an Arabic article or particle written apart from its word, after a space,
-a bracket or a mark, with or without the stroke that lengthens it (`بـ`): the word that
-follows is joined to it, with no space."""
+_VOWELS: Final = "[\u064b-\u0652]*"
+"""The vowel marks Arabic may write after a letter."""
 
-_WRITTEN_AGAINST: Final = re.compile(r"(?:[(\[{«“\u2018/-]|\\[(\[]|(?:^|\s)[*_`\"'$]+)$")
+_PROCLITIC: Final = re.compile(
+    r"(?<![\u0621-\u0652])(?:(?:[وف]V)?(?:(?:[بك]V)?اVلV|لVلV|[بلك]V)|[وف]V)ـ?$".replace(
+        "V", _VOWELS
+    )
+)
+"""Text that ends in an Arabic article or particle written apart from its word, after a space,
+a bracket or a mark, with or without its vowel marks and the stroke that lengthens it (`بـ`):
+the word that follows is joined to it, with no space."""
+
+_WRITTEN_AGAINST: Final = re.compile(r"(?:[(\[{«“\u2018/-]|(?:^|[\s(\[{«“|>])[*_`\"'$]+)$")
 """Text that ends in a mark the next word is written against: an opening bracket or quote, a
 hyphen or a stroke, or a mark of emphasis, a quote or a formula's sign that opens, having a
-space before it. The same mark after a word closes, and the next word stands apart from it."""
+space, an opening bracket or nothing before it. The same mark after a word closes, and the
+next word stands apart from it."""
 
-_CLOSES: Final = re.compile(r"[.,;:!?،؛؟)\]}»”…%]")
-"""A mark written against the text before it."""
+_CLOSES: Final = re.compile(r"[.,;:!?،؛؟)\]}»”…%]|['\u2019](?:s|t|d|m|re|ve|ll)\b")
+"""What is written against the text before it: a closing mark, or an English ending that
+begins with an apostrophe."""
 
 CHINESE_MATERIAL_CHARACTERS: Final = 40
 """How many Chinese characters make the material of a call Chinese (`belongs`). A quoted term, a
@@ -514,27 +524,51 @@ def _stretches(passage: str, screen: Screen) -> list[tuple[_Gap, str]]:
 
 def _carried_on(again: str, before: str) -> str | None:
     """`again` without the words it begins by saying again: the end of the sentence `before`
-    stops in the middle of, from any of its words on.
-
-    `None` where that cannot be told. After a particle Arabic joins to its word, a reply that
-    begins with the particle's letters and says no word before it again may be saying the
-    particle again (`ب` then `بحوالي`) or be a word that begins so (`ب` then `بناء`), and
-    taking the one for the other loses a word or doubles it.
-    """
+    stops in the middle of, from any of its words on. `None` where that cannot be told
+    (`_after_particle`)."""
     opening = _unfinished(before)
-    joins = _PROCLITIC.search(before) is not None
     starts = (0, *(space.end() for space in re.finditer(r"\s+", opening)))
+    particle = _PROCLITIC.search(before)
+    if particle is not None:
+        head = opening[: len(opening) - len(particle.group())]
+        return _after_particle(
+            again, particle.group(), [head[start:] for start in starts if start < len(head)]
+        )
     for start in starts:
-        said = opening[start:].rstrip("ـ") if joins else opening[start:]
-        if not said or not again.startswith(said):
-            continue
-        rest = again[len(said) :]
-        if joins:
-            return rest.strip() if start != starts[-1] else None
-        # "The" before "Therefore" is the start of another word, not the sentence said again.
-        if not (said[-1].isalnum() and rest[:1].isalnum()):
-            return rest.strip()
+        said = opening[start:]
+        if said and again.startswith(said):
+            rest = again[len(said) :]
+            # "The" before "Therefore" is the start of another word, not the sentence said
+            # again.
+            if not (said[-1].isalnum() and rest[:1].isalnum()):
+                return rest.strip()
     return again
+
+
+def _after_particle(again: str, particle: str, heads: Sequence[str]) -> str | None:
+    """`again` as what follows `particle`, an article or particle Arabic joins to its word and
+    the text before the passage ends in. `heads` are the ends of that text before the
+    particle, longest first.
+
+    A reply that says one of them again says the particle again with it, and both are taken
+    off. Any other reply that begins with the particle's letters, or the last of them (`ال`
+    after `وال`), may be saying them again or be a word that begins so (`ب` then `بحوالي`,
+    `ب` then `بناء`): that cannot be told, and taking one for the other doubles a particle
+    or loses it, so it is `None`.
+    """
+    letters = re.sub("[ـ\u064b-\u0652]", "", particle)
+    said = next((head for head in heads if again.startswith(head)), None)
+    rest = again if said is None else again[len(said) :]
+    if said is not None:
+        whole = re.match("".join(f"{letter}[ـ\u064b-\u0652]*" for letter in letters), rest)
+        if whole is not None:
+            return rest[whole.end() :].strip()
+    bare = re.sub("[ـ\u064b-\u0652]", "", rest[: 4 * len(letters)])
+    # `لل` is `ل` and the article, which a reply says again as `ال`.
+    ends = [letters[cut:] for cut in range(len(letters))] + ["ال"] * letters.endswith("لل")
+    if any(bare.startswith(end) for end in ends):
+        return None
+    return rest.strip()
 
 
 def _joined(before: str, body: str) -> str:
