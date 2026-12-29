@@ -385,7 +385,7 @@ async def test_a_read_the_cost_ceiling_has_no_room_for_is_never_billed(
     student's cost ceiling has no room for is never made — the ladder stops beneath it.
 
     The hosted rung asks for a bound no ceiling could fit, so `approve` refuses it
-    (`within_ceiling`). The read falls back to the free rung and the student is
+    (`CreditService.open_call`). The read falls back to the free rung and the student is
     charged only for the discovery call that actually happened.
     """
     from eulen.accounts import subscriptions

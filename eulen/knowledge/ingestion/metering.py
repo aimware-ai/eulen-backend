@@ -49,6 +49,17 @@ from eulen.knowledge.ingestion.transcribe import TRANSCRIPTION_ENGINE
 READING: Final = "reading"
 """The name a file's whole reading is bought under, whichever run of the upload buys it."""
 
+_EMBEDDING: Final = "embedding"
+
+
+def _clearance(reservation: Reservation, work: str) -> uuid.UUID:
+    """The name of the clearance an upload is given for its reading or its embedding (`fits`).
+
+    The same from every process that runs the upload, so the one that writes what the work
+    cost closes what another opened, and a run resumed after one that died asks in its place.
+    """
+    return uuid.uuid5(reservation.id, work)
+
 
 def _units(billed: int, estimated: int, name: str) -> Iterator[tuple[int, str, bool]]:
     """What a reading was billed for, under `name`, then what it may have been billed for without
@@ -158,7 +169,7 @@ class UploadMetering:
         attempts = self.credits.settings.inference_max_retries + 1
         tokens = input_bound(sum(count_text(chunk.text) for chunk in extraction.chunks))
         embedding = charge_credits(price.cost_usd(input_tokens=tokens * attempts))
-        return await self.fits(subscription, reservation, embedding)
+        return await self.fits(subscription, reservation, embedding, work=_EMBEDDING)
 
     async def paused(self, reservation: Reservation | None, bound: BillingBound) -> bool:
         """Whether a billed engine this file needs has reached its account's daily spend
@@ -180,21 +191,51 @@ class UploadMetering:
             and await fuse.closed(self.credits.model_account(self.transcription_model), now)
         )
 
+    async def still_to_buy(self, reservation: Reservation | None, bound: BillingBound) -> Decimal:
+        """What reading a file at `bound` can still cost: its bound, less what an earlier run
+        of the same upload bought and kept.
+
+        A scan resumed from its kept pages (`checkpoint.ResumableEngine`) reads only the rest,
+        and the pages it kept are on the ledger already, where the cost ceiling counts them.
+        Asking for the whole file again would count them twice.
+        """
+        needed = self.bound_credits(bound)
+        resumes = self.ocr_engine is not None and _keeps_pages(self.ocr_engine)
+        if reservation is None or not bound.ocr_pages or not resumes or needed <= 0:
+            return needed
+        async with self.database.session() as session:
+            kept = await self.credits.student_spend(session, reservation.id)
+        return max(needed - kept, Decimal(0))
+
     async def fits(
         self,
         subscription: Subscription | None,
         reservation: Reservation | None,
         needed: Decimal,
+        *,
+        work: str = READING,
     ) -> bool:
-        """Whether `needed` more credits of work fit under the student's cost ceiling (§32.108).
+        """Whether `needed` credits of `work` fit under the student's cost ceiling (§32.108).
 
-        Without an action — a test driving the pipeline alone — there is nobody to ask for.
+        Cleared as a model call is (`CreditService.open_call`), so work that has been approved
+        and not yet billed is counted against whatever asks next. The clearance is named by the
+        upload and the work (`_clearance`): the write of what the work cost closes it, from
+        whichever process makes it, and so does the upload's close.
+
+        Without an action — a test driving the pipeline alone — there is nobody to ask for, and
+        work that bills nothing has nothing to fit.
         """
-        if subscription is None or reservation is None:
+        if subscription is None or reservation is None or needed <= 0:
             return True
-        return await self.credits.within_ceiling(
-            subscription, reservation=reservation, more=needed, now=datetime.now(UTC)
+        clearance = await self.credits.open_call(
+            subscription,
+            reservation_id=reservation.id,
+            bound=needed,
+            absorbed=False,
+            now=datetime.now(UTC),
+            exposure=_clearance(reservation, work),
         )
+        return clearance.allowed
 
     async def record_extraction(
         self, reservation: Reservation | None, extraction: Extraction
@@ -209,6 +250,7 @@ class UploadMetering:
         whole = billed == len(extraction.ocr_pages) or not _keeps_pages(engine)
         await self._write(
             reservation,
+            work=READING,
             vendor=_pages(
                 engine,
                 billed,
@@ -235,11 +277,11 @@ class UploadMetering:
         billed, estimated, name = failure.billed_units, failure.estimated_units, uuid.uuid4().hex
         if failure.engine == TRANSCRIPTION_ENGINE:
             seconds = _seconds(self.transcription_model, billed, estimated, name)
-            await self._write(reservation, audio=seconds)
+            await self._write(reservation, work=READING, audio=seconds)
         else:
             lost = not _keeps_pages(failure.engine)
             pages = _pages(failure.engine, billed, estimated, name, lost=lost)
-            await self._write(reservation, vendor=pages)
+            await self._write(reservation, work=READING, vendor=pages)
 
     async def record_calls(
         self, reservation: Reservation | None, calls: Sequence[ModelCall]
@@ -248,6 +290,7 @@ class UploadMetering:
         place = count()
         await self._write(
             reservation,
+            work=_EMBEDDING,
             calls=[
                 Recorded(
                     call=call
@@ -262,13 +305,21 @@ class UploadMetering:
         self,
         reservation: Reservation | None,
         *,
+        work: str,
         calls: Sequence[Recorded] = (),
         vendor: Sequence[VendorUse] = (),
         audio: Sequence[AudioUse] = (),
     ) -> None:
-        if reservation is not None and (calls or vendor or audio):
+        """Write what `work` cost, which closes the clearance it was given (`fits`). Written
+        where it cost nothing too: the clearance is then all there is to close."""
+        if reservation is not None:
             await self.credits.record_work(
-                reservation.id, calls=calls, vendor=vendor, audio=audio, at=datetime.now(UTC)
+                reservation.id,
+                calls=calls,
+                vendor=vendor,
+                audio=audio,
+                at=datetime.now(UTC),
+                resolved=(_clearance(reservation, work),),
             )
 
     async def close(
@@ -286,11 +337,16 @@ class UploadMetering:
         cannot charge twice.
         """
         now = datetime.now(UTC)
+        cleared = [_clearance(reservation, work) for work in (READING, _EMBEDDING)]
         async with self.database.session() as session:
             if succeeded:
-                await self.credits.settle(session, subscription, reservation=reservation, at=now)
+                await self.credits.settle(
+                    session, subscription, reservation=reservation, at=now, resolved=cleared
+                )
             else:
-                await self.credits.release(session, subscription, reservation=reservation, at=now)
+                await self.credits.release(
+                    session, subscription, reservation=reservation, at=now, resolved=cleared
+                )
 
 
 __all__ = ["UploadMetering"]

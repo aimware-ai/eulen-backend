@@ -65,7 +65,7 @@ from eulen.accounts.pricing.readiness import UnpricedConfigurationError
 from eulen.accounts.pricing.units import MICRO_CREDIT, charge_credits
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
-from eulen.data.engine import Database
+from eulen.data.engine import AFTER_COMMIT, Database
 from eulen.data.redis import RedisConnection
 
 pytestmark = pytest.mark.usefixtures("database", "redis")
@@ -943,6 +943,43 @@ async def test_a_turn_is_charged_exactly_what_its_calls_cost(
     )
     entry = await _entry(database, admission.reservation.id)
     assert (entry.status, entry.charged_credits) == (LedgerStatus.SETTLED, expected)
+
+
+async def test_a_charge_that_has_not_landed_yet_already_stops_the_next_message(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    """§32.155: a charge is recorded when its action settles and reaches the live balance
+    after the commit, or at the next sweep where the process died in between. Admission, and
+    the balance a student is shown, count it from the moment it is recorded, so the gap is
+    not one a student starts another message in."""
+    subscription = plan(student)
+    now = datetime.now(UTC).replace(microsecond=0)
+    answer = call(10_000, 5_000, at=now)
+    charge = credits_of(metering, answer)
+    assert charge > Decimal(1)
+    window = capacities_for(metering.settings, Tier.PLUS, Pool.GENERAL).five_hour
+    await drain(metering, database, subscription, str(window - 1), at=now)
+    admission = await metering.reserve(subscription, action=Action.REASONING_MESSAGE, now=now)
+    assert admission.reservation is not None
+    async with database.session() as session:
+        await metering.settle(
+            session,
+            subscription,
+            reservation=admission.reservation,
+            calls=(Recorded(call=answer),),
+            at=now,
+        )
+        session.info.pop(AFTER_COMMIT, None)  # the process died before the charge landed
+
+    refused = await metering.reserve(subscription, action=Action.REASONING_MESSAGE, now=now)
+    assert refused.refusal is Refusal.WINDOW_EXHAUSTED
+    assert refused.usage.general.remaining_5h == Decimal(1) - charge
+
+    # Landed by the sweep, it is counted once: the balance reads as it did.
+    assert await metering.movements.sweep(now) == 1
+    again = await metering.reserve(subscription, action=Action.REASONING_MESSAGE, now=now)
+    assert again.refusal is Refusal.WINDOW_EXHAUSTED
+    assert again.usage.general.remaining_5h == Decimal(1) - charge
 
 
 async def test_a_settlement_delivered_twice_charges_once(

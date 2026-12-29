@@ -149,6 +149,38 @@ class Movements:
         queue_after_commit(session, apply_now)
         return recorded
 
+    async def unlanded(
+        self, session: AsyncSession, user_id: uuid.UUID, *, pool: Pool
+    ) -> tuple[Decimal, Decimal]:
+        """What this student's recorded effects have still to move: `pool`'s two windows, and
+        their purchased credits.
+
+        An effect lands once the transaction that recorded it has committed, and waits for the
+        sweep where the process died in between. Until then the live balance does not show
+        it, and an admission that read the balance alone would start a student on credits
+        already spent (§32.155).
+
+        **Read before the balance, and locked for the reader's transaction.** An apply under
+        way holds its row, so this waits for it and the balance read afterwards includes it;
+        one that has not started waits for the reader. No amount is seen twice or missed.
+        """
+        owed = await session.execute(
+            select(BalanceMovement.pool, BalanceMovement.from_overage, BalanceMovement.amount)
+            .where(
+                BalanceMovement.user_id == user_id,
+                BalanceMovement.state == MovementState.PENDING,
+                BalanceMovement.kind == MovementKind.ADJUST,
+            )
+            .with_for_update(read=True)
+        )
+        windows = purchased = Decimal(0)
+        for of_pool, from_overage, amount in owed.tuples():
+            if from_overage:
+                purchased += amount
+            elif of_pool is pool:
+                windows += amount
+        return windows, purchased
+
     async def apply(self, op_id: str) -> bool:
         """Bring one recorded effect to rest, exactly once, reporting whether this call was
         the one that moved it.

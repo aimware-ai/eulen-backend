@@ -128,13 +128,3 @@ def test_a_window_the_plan_gives_no_capacity_never_resets() -> None:
         Window.FIVE_DAYS: None,
     }
     assert state("0", "0", limits=none).exhausted
-
-
-def test_the_binding_window_is_the_one_with_the_least_headroom_by_fraction() -> None:
-    """The 5-day bucket is larger than the 5-hour one, so an absolute comparison would name
-    the 5-hour window almost always, including when the 5-day budget is the one running out."""
-    assert state("100", "101").binding_window is Window.FIVE_DAYS
-    assert state("50", "400").binding_window is Window.FIVE_HOURS
-    assert state("124", "405").binding_window is Window.FIVE_HOURS
-    assert state("5", "-20").binding_window is Window.FIVE_DAYS
-    assert state("-5", "-5").binding_window is Window.FIVE_HOURS

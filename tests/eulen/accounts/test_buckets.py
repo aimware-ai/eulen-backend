@@ -378,7 +378,6 @@ async def test_the_five_hour_window_can_bind_first(
     limits = capacities("10", "1000")
     result = await _land(engine, database, account, limits, "-10", at=now)
 
-    assert result.state.binding_window is Window.FIVE_HOURS
     assert result.state.exhausted
     assert set(result.state.resets(limits)) == {Window.FIVE_HOURS}
 
@@ -386,10 +385,8 @@ async def test_the_five_hour_window_can_bind_first(
 async def test_the_five_day_window_can_bind_first(
     engine: BucketEngine, database: Database, account: uuid.UUID
 ) -> None:
-    """The case an absolute comparison would miss: the 5-day bucket is 3.25x the 5-hour
-    one, so "least remaining credits" is almost always the 5-hour window even when the
-    5-day budget is the one that has run out. The comparison is by fraction of capacity,
-    and a spent 5-day window stops the pool while the 5-hour one is full."""
+    """The 5-day bucket is 3.25x the 5-hour one, and it can still be the one that has run
+    out: a spent 5-day window stops the pool while the 5-hour one is full."""
     now = datetime.now(UTC)
     limits = capacities("100", "325")
     # Spend the 5-day budget down while the 5-hour window keeps refilling.
@@ -401,7 +398,6 @@ async def test_the_five_day_window_can_bind_first(
 
     assert later.state.remaining[Window.FIVE_HOURS] == Decimal("100")
     assert later.state.remaining[Window.FIVE_DAYS] < 0
-    assert later.state.binding_window is Window.FIVE_DAYS
     assert later.state.exhausted
     assert set(later.state.resets(limits)) == {Window.FIVE_DAYS}
 

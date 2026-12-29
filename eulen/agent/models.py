@@ -635,7 +635,8 @@ class TaskRunFailure(StrEnum):
     read the page was unavailable (§14.3). A fact about Eulen, never about the page."""
 
     WINDOW_FULL = "window_full"
-    """The student's usage window was spent, so this occurrence was skipped (§18.8)."""
+    """The student's usage could not cover this occurrence, so it was skipped: a window with
+    nothing left (§18.8), or no room under the 31-day cost ceiling (§32.107)."""
 
     ALLOWANCE_EXHAUSTED = "allowance_exhausted"
     """A monitoring check skipped because what Eulen absorbs for this account's unfinished work

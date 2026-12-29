@@ -3125,10 +3125,12 @@ async def test_a_research_occurrence_the_account_cannot_run_records_why_and_open
 # ------------------------------------- frontend-driven enhancements (2026-12-09) ---
 
 
-def _window_full(monkeypatch: pytest.MonkeyPatch) -> None:
+def _window_full(
+    monkeypatch: pytest.MonkeyPatch, refusal: Refusal = Refusal.WINDOW_EXHAUSTED
+) -> None:
     """Every action a run asks for refused as a spent window: the real admission is taken and
     released at once, and handed back as the refusal the credit service gives a spent window,
-    with no instant to wait for."""
+    with no instant to wait for. Or as another `refusal` it gives."""
     real = tasks._admit
 
     async def refused(
@@ -3143,7 +3145,7 @@ def _window_full(monkeypatch: pytest.MonkeyPatch) -> None:
             await collaborators.credits.release(
                 session, subscription, reservation=admitted.reservation, at=datetime.now(UTC)
             )
-        return replace(admitted, reservation=None, refusal=Refusal.WINDOW_EXHAUSTED)
+        return replace(admitted, reservation=None, refusal=refusal)
 
     monkeypatch.setattr(tasks, "_admit", refused)
 
@@ -3435,6 +3437,34 @@ async def test_a_deadline_prep_a_spent_window_refuses_is_skipped_not_an_internal
     [notified] = await _notifications(agent, user_id)
     assert notified.payload["degraded"] is True
     assert (await _task_row(agent, task_id)).status is TaskStatus.COMPLETED
+
+
+async def test_a_deadline_prep_the_cost_ceiling_refuses_is_not_blamed_on_a_window(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    provider: Provider,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run the 31-day cost ceiling has no room for is skipped as one a spent window refuses
+    is, and its record names the refusal it was given: no window was spent, and none is
+    waited for."""
+    await _student(api, identity, subscribe)
+    task_id, thread_id = await _task(api, **_deadline_prep())
+    provider.say(AGENT_TASK, answer("Tonight: five practice questions."))
+    _window_full(monkeypatch, Refusal.COST_CEILING)
+
+    assert await _run_next(agent, task_id, _collaborators(agent)) == "ok"
+
+    run = (await _runs(agent, task_id))[0]
+    assert run.failure_code == TaskRunFailure.WINDOW_FULL
+    assert run.failure_reason is not None
+    assert "usage window" not in run.failure_reason
+    assert Refusal.COST_CEILING.value in run.failure_reason
+    assert run.credits_settled == 0
+    assert provider.bodies(AGENT_TASK) == []
+    assert await _thread_messages(agent, thread_id) == []
 
 
 async def test_a_redelivered_check_that_did_not_happen_does_not_count_toward_the_self_pause(

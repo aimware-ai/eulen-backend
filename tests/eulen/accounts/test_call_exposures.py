@@ -36,6 +36,7 @@ from eulen.data.engine import Database
 from tests.eulen.accounts.test_cost_ceiling import cap, spent
 from tests.eulen.accounts.test_credits import (
     CHAT_MODEL,
+    grant,
     metering,
     metering_settings,
     plan,
@@ -302,11 +303,14 @@ async def test_a_call_in_flight_stops_an_admission_it_would_not_leave_room_for(
     assert needing_none.reservation is not None  # one credit is left, and each call is cleared
 
 
-async def test_what_purchased_credits_pay_needs_no_room(
+async def test_what_purchased_credits_cover_needs_no_room(
     metering: CreditService, database: Database, student: uuid.UUID
 ) -> None:
+    """A call the student's purchased credits cover leaves though the ceiling is reached, and
+    is written all the same: the next call sees what those credits are already owed."""
     now = datetime.now(UTC)
     subscription = plan(student)
+    await grant(metering, database, student, "500")
     await spent(database, student, cap(metering, Tier.PLUS, now), at=now)
     reservation = uuid.uuid4()
     async with database.session() as session:
@@ -315,12 +319,18 @@ async def test_what_purchased_credits_pay_needs_no_room(
     clearance = await metering.open_call(
         subscription, reservation_id=reservation, bound=Decimal(500), absorbed=False, now=now
     )
+    beyond = await metering.open_call(
+        subscription, reservation_id=reservation, bound=Decimal(1), absorbed=False, now=now
+    )
     absorbed = await metering.open_call(
         subscription, reservation_id=reservation, bound=Decimal(500), absorbed=True, now=now
     )
 
-    assert (clearance.allowed, clearance.exposure) == (True, None)
+    assert clearance.allowed
+    assert clearance.exposure is not None
+    assert beyond.allowed is False, "the credits are owed to the call already cleared"
     assert absorbed.allowed is False, "a correction on a paid-for action is still Eulen's money"
+    assert await committed(database, student, now) == cap(metering, Tier.PLUS, now)
 
 
 # ---------------------------------------------------------- what closes an exposure ---

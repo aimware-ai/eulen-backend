@@ -89,7 +89,6 @@ from typing import Any, Final
 from eulen.accounts.ledger import Purpose
 from eulen.inference.client import (
     Completion,
-    CostCeilingReachedError,
     InferenceRequest,
     answer_of,
     answered,
@@ -492,7 +491,7 @@ async def _run_admitted(
             )
             if len(texts) != len(members):
                 raise ValueError("A group execution must answer every call it was given.")
-        except (StopRequestedError, CostCeilingReachedError):
+        except StopRequestedError:
             raise
         except TimeoutError:
             texts = [TOOL_TIMEOUT_NOTICE] * len(members)
@@ -517,7 +516,7 @@ async def _run_one(call: _Admitted, default_timeout_seconds: float) -> str:
     )
     try:
         return await asyncio.wait_for(execution.run(call.arguments), timeout=timeout)
-    except (StopRequestedError, CostCeilingReachedError):
+    except StopRequestedError:
         raise
     except TimeoutError:
         return TOOL_TIMEOUT_NOTICE

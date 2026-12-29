@@ -1258,6 +1258,41 @@ async def test_a_panel_embedding_cut_short_closes_its_action(
     assert entry.status is LedgerStatus.RELEASED
 
 
+async def test_a_panel_embedding_the_ceiling_refuses_is_not_bought(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    subscribe: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§32.108: no billed call leaves unchecked. The fact the student wrote in the panel is
+    embedded as an action of its own, and its one call is cleared against the cost ceiling
+    like any other; refused, the call is not made and the action is released."""
+    runtime = install(api_app, _transport("unused"))
+    await _sign_in(api, identity)
+    await _on_plus(api, subscribe)
+    memory_id = await _remembered(api)
+    embedded: list[str] = []
+
+    async def embed(text: str) -> Embedded:
+        embedded.append(text)
+        return Embedded(vectors=([0.1] * EMBEDDING_DIMENSIONS,), calls=(_embedding_call(text),))
+
+    async def refused(*_: object, **__: object) -> CallClearance:
+        return CallClearance(allowed=False)
+
+    monkeypatch.setattr(CreditService, "open_compute_call", refused)
+
+    outcome = await jobs.embed_memory(
+        _ctx(_with_embedder(runtime, embed)), str(memory_id), panel=True
+    )
+
+    assert outcome == "refused"
+    assert embedded == []
+    [entry] = await _panel_entries(runtime)
+    assert entry.status is LedgerStatus.RELEASED
+
+
 async def test_a_fact_deleted_before_the_job_ran_is_not_an_error(api_app: FastAPI) -> None:
     """A student pressing delete between enqueue and execution (§4.6's hard delete)."""
     runtime = install(api_app, _transport("unused"))

@@ -412,7 +412,7 @@ async def test_what_purchased_credits_could_not_cover_is_written_on_the_action_a
     database: Database, student: uuid.UUID
 ) -> None:
     """§32.155: a charge takes purchased credits below zero by some amount, and that amount is
-    Eulen's money until the student buys again. The 31-day ceiling counts it, where the part
+    money Eulen paid. The 31-day ceiling counts it, where the part
     the credits did pay for is the student's own and is not counted."""
     reservation = await _open(database, student, from_overage=True)
     since = NOW - timedelta(days=31)

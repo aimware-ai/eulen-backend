@@ -170,6 +170,9 @@ class Queue:
     def level_of(self, _user: User, _subscription: object) -> str:
         return "medium"
 
+    def answer_room(self, _level: str, _at: datetime) -> Decimal:
+        return Decimal(0)
+
     async def ensure_fits(self, _user: User, _content: str) -> None:
         return None
 

@@ -53,6 +53,7 @@ from config.base import AppSettings
 from config.production import ProductionSettings
 from eulen.accounts import errors, ledger
 from eulen.accounts.buckets import (
+    Balances,
     BucketEngine,
     Capacities,
     PoolState,
@@ -513,21 +514,11 @@ class CreditService:
     async def usage(
         self, session: AsyncSession, subscription: Subscription, now: datetime
     ) -> Usage:
-        """Both pools' remaining budget, without spending anything (§18.8)."""
-        general = await self._engine.read(
-            session,
-            subscription.user_id,
-            pool=Pool.GENERAL,
-            capacities=self._capacities(subscription, Pool.GENERAL),
-            now=now,
-        )
-        web_search = await self._engine.read(
-            session,
-            subscription.user_id,
-            pool=Pool.WEB_SEARCH,
-            capacities=self._capacities(subscription, Pool.WEB_SEARCH),
-            now=now,
-        )
+        """Both pools' remaining budget, without spending anything (§18.8). What admission
+        decides on (`_balances`), so a student is never shown a balance that would start a
+        message while being refused one."""
+        general = await self._balances(session, subscription, Pool.GENERAL, now)
+        web_search = await self._balances(session, subscription, Pool.WEB_SEARCH, now)
         return Usage(
             general=_budget(general.state),
             web_search=_budget(web_search.state),
@@ -548,20 +539,53 @@ class CreditService:
         refused = await self._refused_by_cost(session, subscription, Action.REASONING_MESSAGE, now)
         if refused is Refusal.TOO_MANY_ACTIONS:
             return None
-        capacities = self._capacities(subscription, Pool.GENERAL)
-        balances = await self._engine.read(
-            session, subscription.user_id, pool=Pool.GENERAL, capacities=capacities, now=now
-        )
-        if balances.overage_remaining >= MICRO_CREDIT:
-            return None
+        balances = await self._balances(session, subscription, Pool.GENERAL, now)
         if refused is not None:
+            unspoken = balances.overage_remaining - await ledger.owed_to_purchases(
+                session, subscription.user_id
+            )
+            if unspoken >= MICRO_CREDIT:
+                return None
             return await self._cost_refusal(
                 session, subscription, refused, pool=Pool.GENERAL, now=now
             )
-        if not balances.state.exhausted:
+        if not balances.state.exhausted or balances.overage_remaining >= MICRO_CREDIT:
             return None
         return await self._window_refusal(
-            session, subscription, balances.state, capacities, pool=Pool.GENERAL, now=now
+            session,
+            subscription,
+            balances.state,
+            self._capacities(subscription, Pool.GENERAL),
+            pool=Pool.GENERAL,
+            now=now,
+        )
+
+    async def _balances(
+        self, session: AsyncSession, subscription: Subscription, pool: Pool, now: datetime
+    ) -> Balances:
+        """`pool`'s balances as they stand once everything recorded against them has landed.
+
+        What decides whether an action starts. A charge is recorded when its action settles
+        and reaches the live balance a moment later, or at the next sweep where the process
+        died in between (`Movements.unlanded`); a student whose last message took a window
+        below zero does not start another in that gap.
+        """
+        windows, purchased = await self._movements.unlanded(
+            session, subscription.user_id, pool=pool
+        )
+        balances = await self._engine.read(
+            session,
+            subscription.user_id,
+            pool=pool,
+            capacities=self._capacities(subscription, pool),
+            now=now,
+        )
+        if not windows and not purchased:
+            return balances
+        remaining = {window: left + windows for window, left in balances.state.remaining.items()}
+        return Balances(
+            state=replace(balances.state, remaining=remaining),
+            overage_remaining=balances.overage_remaining + purchased,
         )
 
     # --------------------------------------------------------------- admission ---
@@ -668,20 +692,22 @@ class CreditService:
                     pool=pool,
                 )
             # Under the admission lock, so two admissions cannot both see the same room.
-            balances = await self._engine.read(
-                session, subscription.user_id, pool=pool, capacities=capacities, now=now
-            )
-            purchased = balances.overage_remaining >= MICRO_CREDIT
+            balances = await self._balances(session, subscription, pool, now)
             refused = await self._refused_by_cost(session, subscription, action, now, room=room)
-            if refused is not None and not (refused in _OVERAGE_PAYS_PAST and purchased):
-                return await self._cost_refusal(
-                    session, subscription, refused, pool=pool, room=room, now=now
+            if refused is not None:
+                # Past the cost gate only what the student bought pays, and only as far as it
+                # goes: the action needs its room in credits nothing else is owed.
+                unspoken = balances.overage_remaining - await ledger.owed_to_purchases(
+                    session, subscription.user_id
                 )
+                if refused not in _OVERAGE_PAYS_PAST or unspoken < max(room, MICRO_CREDIT):
+                    return await self._cost_refusal(
+                        session, subscription, refused, pool=pool, room=room, now=now
+                    )
             # §18.7's order: the windows while both have something left, then what the
-            # student bought. Past the cost gate only what they bought pays: it is theirs to
-            # spend, and the windows are what the gate ruled out.
+            # student bought.
             from_overage = refused is not None or balances.state.exhausted
-            if from_overage and not purchased:
+            if from_overage and balances.overage_remaining < MICRO_CREDIT:
                 return await self._window_refusal(
                     session, subscription, balances.state, capacities, pool=pool, now=now
                 )
@@ -817,20 +843,28 @@ class CreditService:
         flight is visible to the next call the moment this one is cleared, so concurrent
         calls cannot both see the same room (§32.108). Closed by whoever records how this call
         ended, or by the sweep where its process died (`release_stranded`). `exposure` names it
-        beforehand, for a caller that has to close it even where this never answers.
+        beforehand, for a caller that has to close it even where this never answers. A name
+        already in flight is the same work asked for again, by a run resumed after the one that
+        asked first died, and is replaced rather than counted beside itself.
 
-        A call the student's purchased credits pay for is theirs to make, and is not counted:
-        what those credits turn out not to cover is, once its charge lands
-        (`CreditLedgerEntry.uncovered_credits`).
+        A call the student's purchased credits pay for is theirs to make past the ceiling,
+        as far as those credits go (`_beyond_ceiling`). It is written all the same, so the
+        next call sees what the credits are already owed.
+
+        Also how work that is not a model call is cleared where its worst cost is known before
+        it is bought: the pages of a scan, the seconds of a recording, a billed read.
         """
         if not self._ceiling_applies():
             return CallClearance(allowed=True)
         async with self._database.session() as session:
             await lock_admission(session, subscription.user_id)
             entry = await ledger.entry_for(session, reservation_id)
-            if entry is not None and entry.from_overage and not absorbed:
-                return CallClearance(allowed=True)
-            if await self._beyond_ceiling(session, subscription, bound + leaving, now):
+            if exposure is not None:
+                await ledger.close_exposures(session, (exposure,))
+            purchased = entry is not None and entry.from_overage and not absorbed
+            if await self._beyond_ceiling(
+                session, subscription, bound + leaving, now, purchased=purchased
+            ):
                 return CallClearance(allowed=False)
             return CallClearance(
                 allowed=True,
@@ -913,40 +947,55 @@ class CreditService:
                     session, entry, () if billed else (exposure,), (exposure,) if billed else ()
                 )
 
-    async def within_ceiling(
+    async def _beyond_ceiling(
         self,
+        session: AsyncSession,
         subscription: Subscription,
-        *,
-        reservation: Reservation,
         more: Decimal,
         now: datetime,
-    ) -> bool:
-        """Whether `more` credits of work an action is about to buy fit under the ceiling.
-
-        For work that is not a model call and whose worst cost is known before it is bought:
-        the pages of a scan, the seconds of a recording, a search. A model call is cleared by
-        `open_call`, which also counts it while it is in flight; this counts nothing, because
-        what such work bills is on the ledger as it is billed (`record_work`).
-
-        Purchased credits pay past the ceiling (§32.107), so an action they pay for always fits.
-        """
-        if reservation.from_overage or not self._ceiling_applies():
-            return True
-        async with self._database.apart() as session:
-            return not await self._beyond_ceiling(session, subscription, more, now)
-
-    async def _beyond_ceiling(
-        self, session: AsyncSession, subscription: Subscription, more: Decimal, now: datetime
+        *,
+        purchased: bool = False,
     ) -> bool:
         """Whether `more` would take this student past their ceiling (§32.107).
 
-        What they really cost, plus what their calls in flight can still cost, plus `more`.
+        What they really cost, plus what their work under way can still cost Eulen, plus
+        `more`. `purchased` says the student's purchased credits pay for `more`: it is then
+        theirs to spend past the ceiling as far as the credits they have left cover it and
+        everything else those credits are owed, and counts here only beyond that (§32.155).
         """
+        uncovered = await self._uncovered(
+            session, subscription, now, more=more if purchased else Decimal(0)
+        )
+        if purchased and not uncovered:
+            return False
         spent = await ledger.cost_since(
             session, subscription.user_id, since=self._ceiling_start(subscription, now)
         )
         exposed = await ledger.exposed(session, subscription.user_id)
-        return spent + exposed + more > self._ceiling_credits(subscription, now)
+        counted = uncovered if purchased else uncovered + more
+        return spent + exposed + counted > self._ceiling_credits(subscription, now)
+
+    async def _uncovered(
+        self,
+        session: AsyncSession,
+        subscription: Subscription,
+        now: datetime,
+        *,
+        more: Decimal = Decimal(0),
+    ) -> Decimal:
+        """What the student's purchased credits are owed beyond what is left of them (§32.155).
+
+        Nothing is taken from purchased credits before the work, so an action they pay for
+        can cost more than they hold. The difference is Eulen's to bear, and is counted under
+        the ceiling from the moment it can exist rather than once the charge has landed
+        (`CreditLedgerEntry.uncovered_credits`). The balance is read only where something is
+        owed.
+        """
+        owed = await ledger.owed_to_purchases(session, subscription.user_id) + more
+        if owed <= 0:
+            return Decimal(0)
+        balances = await self._balances(session, subscription, Pool.GENERAL, now)
+        return max(owed - max(balances.overage_remaining, Decimal(0)), Decimal(0))
 
     async def _refused_by_cost(
         self,
@@ -978,12 +1027,7 @@ class CreditService:
         self, session: AsyncSession, subscription: Subscription, room: Decimal, now: datetime
     ) -> bool:
         """Whether nothing is left under the ceiling, or less than `room`."""
-        spent = await ledger.cost_since(
-            session, subscription.user_id, since=self._ceiling_start(subscription, now)
-        )
-        exposed = await ledger.exposed(session, subscription.user_id)
-        left = self._ceiling_credits(subscription, now) - spent - exposed
-        return left < max(room, MICRO_CREDIT)
+        return await self._beyond_ceiling(session, subscription, max(room, MICRO_CREDIT), now)
 
     async def _outside_free_session(
         self, session: AsyncSession, subscription: Subscription, action: Action, now: datetime
@@ -1023,7 +1067,9 @@ class CreditService:
         costs = await ledger.ceiling_costs(
             session, subscription.user_id, since=now - CEILING_PERIOD
         )
-        exposed = await ledger.exposed(session, subscription.user_id)
+        exposed = await ledger.exposed(session, subscription.user_id) + await self._uncovered(
+            session, subscription, now
+        )
         needed = max(room, MICRO_CREDIT)
         excess = costs.total + exposed + needed - self._ceiling_credits(subscription, now)
         if excess <= 0:
@@ -1048,14 +1094,7 @@ class CreditService:
         self, session: AsyncSession, subscription: Subscription, spent: Pool, now: datetime
     ) -> Budget:
         other = Pool.WEB_SEARCH if spent is Pool.GENERAL else Pool.GENERAL
-        result = await self._engine.read(
-            session,
-            subscription.user_id,
-            pool=other,
-            capacities=self._capacities(subscription, other),
-            now=now,
-        )
-        return _budget(result.state)
+        return _budget((await self._balances(session, subscription, other, now)).state)
 
     # ----------------------------------------------------------------- pricing ---
 
@@ -1490,14 +1529,21 @@ class CreditService:
         action that closes before the sweep reaches it does it for itself (`settle`,
         `release`): once closed, its row reads like one the release before closed and
         refunded, and nothing could tell that its hold was still out.
+
+        A retention is returned once, under one name. A hold is returned under a name of its
+        own each time one is found: a worker of the release before, still running the action,
+        can add to a hold this has already emptied, and what it adds is as much the
+        student's. The row is emptied in the transaction that records the return, so no
+        amount is returned twice.
         """
-        kept = "hold" if entry.status is LedgerStatus.RESERVED else "retention"
+        held = entry.status is LedgerStatus.RESERVED
         amount = ledger.take_legacy_hold(entry, at)
         if amount <= 0:
             return False
+        once = f":{uuid.uuid4().hex[:12]}" if held else ""
         await self._movements.queue(
             session,
-            op_id=f"legacy:{kept}:{entry.reservation_id}",
+            op_id=f"legacy:{'hold' if held else 'retention'}:{entry.reservation_id}{once}",
             user_id=entry.user_id,
             pool=entry.pool,
             amount=amount,
@@ -1566,6 +1612,7 @@ class CreditService:
         vendor: Sequence[VendorUse] = (),
         audio: Sequence[AudioUse] = (),
         at: datetime,
+        resolved: Collection[uuid.UUID] = (),
     ) -> None:
         """Write what one attempt at an action bought, the moment it bought it.
 
@@ -1573,10 +1620,17 @@ class CreditService:
         purchase is named by its `step_key`, and one that meets its own name was bought again
         because the earlier attempt's result was lost. The student needed it once and is charged
         for it once; the second is Eulen's, at what it cost. So this is called once for each
-        purchase, never again for one already written.
+        purchase, never again for one already written. `resolved` is the clearance the work was
+        given (`open_call`), closed with the cost that replaces it.
         """
         await self._record(
-            reservation_id, calls=calls, vendor=vendor, audio=audio, at=at, bought_again=True
+            reservation_id,
+            calls=calls,
+            vendor=vendor,
+            audio=audio,
+            resolved=resolved,
+            at=at,
+            bought_again=True,
         )
 
     async def _record(

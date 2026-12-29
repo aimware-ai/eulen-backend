@@ -465,24 +465,6 @@ class PoolState:
     settle would otherwise use to rewind the row."""
 
     @property
-    def binding_window(self) -> Window:
-        """The window with the least headroom — the one that runs out first.
-
-        Compared as a fraction of capacity rather than in absolute credits, because the
-        5-day bucket is 3.25x the 5-hour one: an absolute comparison would name the
-        5-hour window as binding almost always, including when the 5-day budget is the
-        one actually about to run out.
-        """
-        five_hour, five_day = Window.FIVE_HOURS, Window.FIVE_DAYS
-        return five_hour if self._fraction(five_hour) <= self._fraction(five_day) else five_day
-
-    def _fraction(self, window: Window) -> Decimal:
-        capacity = self.capacity[window]
-        if capacity <= 0:
-            return Decimal(0)
-        return self.remaining[window] / capacity
-
-    @property
     def exhausted(self) -> bool:
         """Whether a window has nothing left, so that nothing starts from this pool (§18.5).
 

@@ -26,6 +26,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from eulen.accounts.credits import CallClearance
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.knowledge.external import websearch
 from eulen.knowledge.external.boundary import ExtractedDocument, RawResponse
@@ -386,20 +387,31 @@ class _Fuse:
 @dataclass
 class _Credits:
     """The two things a billed read is asked of: its vendor's daily ceiling, and the room the
-    student's cost ceiling has left — remembering what the ceiling was asked for."""
+    student's cost ceiling has left — remembering what the ceiling was asked for, and counting
+    what it cleared against whatever asks next, as the real one does."""
 
     room: Decimal
     fuse: _Fuse = field(default_factory=_Fuse)
     asked: list[Decimal] = field(default_factory=list)
+    flying: list[Decimal] = field(default_factory=list)
 
     def vendor_credits(self, vendor: object, units: int, at: datetime) -> Decimal:
         return Decimal(units)
 
-    async def within_ceiling(
-        self, subscription: object, *, reservation: object, more: Decimal, now: datetime
-    ) -> bool:
-        self.asked.append(more)
-        return more <= self.room
+    async def open_call(
+        self,
+        subscription: object,
+        *,
+        reservation_id: uuid.UUID,
+        bound: Decimal,
+        absorbed: bool,
+        now: datetime,
+    ) -> CallClearance:
+        self.asked.append(bound)
+        if sum(self.flying) + bound > self.room:
+            return CallClearance(allowed=False)
+        self.flying.append(bound)
+        return CallClearance(allowed=True, exposure=uuid.uuid4())
 
 
 def _meter(ceiling: _Credits, monkeypatch: pytest.MonkeyPatch) -> websearch.SearchMeter:
@@ -419,16 +431,16 @@ def _meter(ceiling: _Credits, monkeypatch: pytest.MonkeyPatch) -> websearch.Sear
         credits=ceiling,  # type: ignore[arg-type]
         database=_Database(),  # type: ignore[arg-type]
         request=request,
-        reservation=object(),  # type: ignore[arg-type]
+        reservation=SimpleNamespace(id=uuid.uuid4()),  # type: ignore[arg-type]
     )
 
 
-async def test_a_billed_read_is_approved_at_its_bound_and_takes_nothing(
+async def test_a_billed_read_is_cleared_at_its_bound_and_counted_until_the_search_closes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Nothing is taken for a read before it is made (§18.5): approving one asks whether its
-    bound fits under the student's cost ceiling and leaves the search's action as it was, so
-    reads asking at once need no lock between them."""
+    """Nothing is taken for a read before it is made (§18.5), but one that is approved counts
+    against the next (§32.108): two reads asking at once for room only one fits in are not
+    both made, and the search keeps the clearance to close with what the read cost."""
     ceiling = _Credits(room=Decimal(5))
     meter = _meter(ceiling, monkeypatch)
     action = meter.reservation
@@ -437,8 +449,9 @@ async def test_a_billed_read_is_approved_at_its_bound_and_takes_nothing(
         meter.approve(Vendor.FIRECRAWL, 5), meter.approve(Vendor.FIRECRAWL, 5)
     )
 
-    assert list(approved) == [True, True]
+    assert sorted(approved) == [False, True]
     assert ceiling.asked == [Decimal(5), Decimal(5)]
+    assert len(meter.cleared) == 1
     assert meter.reservation is action
     assert meter.uses == []
 

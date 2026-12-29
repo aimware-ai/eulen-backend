@@ -122,6 +122,16 @@ async def test_the_sweep_returns_older_holds_releases_stranded_actions_and_resch
     again = await sweep_holds({CONTEXT_METERING: metering, CONTEXT_DATABASE: database})
     assert again == "legacy_holds_returned=0 actions_released=0 movements_applied=0"
 
+    # A worker of the release before, still running the older action, adds to the hold the
+    # sweep has emptied. What it added is returned as the first hold was.
+    await held_before(database, older.reservation.id, held_credits=Decimal(7))
+    await drain(metering, database, subscription, "7", at=now)
+    topped = await sweep_holds({CONTEXT_METERING: metering, CONTEXT_DATABASE: database})
+    assert topped == "legacy_holds_returned=1 actions_released=0 movements_applied=0"
+    async with database.session() as session:
+        usage = await metering.usage(session, subscription, now)
+    assert usage.general.remaining_5h == window
+
 
 async def test_the_sweep_lands_a_movement_a_killed_process_left_owed(
     metering: CreditService, database: Database, student: uuid.UUID

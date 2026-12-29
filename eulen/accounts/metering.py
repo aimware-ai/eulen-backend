@@ -667,10 +667,11 @@ class CreditLedgerEntry(Base, UserScopedMixin):
     )
     """What a purchased-credit action's charge took those credits below zero by, or null.
 
-    Eulen's money until the student buys again, so the 31-day ceiling counts it
-    (`ledger.cost_since`). Written by the movement that landed the charge. Stored in
-    `overrun_credits`, where releases before §32.155 kept how far a charge exceeded its hold:
-    on a purchased-credit action that was the same cost, counted the same way."""
+    Money Eulen paid, so the 31-day ceiling counts it for 31 days as it counts any cost
+    (`ledger.cost_since`), whether or not the student buys again in that time. Written by
+    the movement that landed the charge. Stored in `overrun_credits`, where releases before
+    §32.155 kept how far a charge exceeded its hold: on a purchased-credit action that was
+    the same cost, counted the same way."""
 
     real_cost_usd: Mapped[Decimal | None] = mapped_column(_dollars(), default=None)
     """The student's cost in dollars: the sum of their lines, at catalogued prices."""

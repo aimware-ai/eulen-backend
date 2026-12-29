@@ -741,8 +741,12 @@ async def _start(
             if parent is None:
                 return errors.not_found()
 
+    now = datetime.now(UTC)
     admission = await runtime.metered.credits.reserve(
-        subscription, action=Action.REASONING_MESSAGE, now=datetime.now(UTC)
+        subscription,
+        action=Action.REASONING_MESSAGE,
+        now=now,
+        room=runtime.runner.answer_room(level, now),
     )
     if admission.reservation is None:
         if admission.waits_for_reset and admission.reset_at is not None and author.auto_resume:

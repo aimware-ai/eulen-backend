@@ -408,7 +408,7 @@ class UploadIngestor:
         if await self.metering.paused(reservation, bound):
             return await self._fail(subject, IngestErrorReason.ROUTE_UNAVAILABLE)
         if not await self.metering.fits(
-            subscription, reservation, self.metering.bound_credits(bound)
+            subscription, reservation, await self.metering.still_to_buy(reservation, bound)
         ):
             return await self._fail(subject, IngestErrorReason.INSUFFICIENT_CREDITS)
 
@@ -759,8 +759,8 @@ class UploadJob:
         and resumes under the same action, and one that timed out is closed by the stalled-row
         sweep and the stranded-action sweep, which both exist for exactly that.
         """
-        held = await self._held(subject_id, reservation_id)
-        if held is None:
+        payer = await self._payer(subject_id, reservation_id)
+        if payer is None:
             # The action is closed or was never opened. Running on would ingest a file for
             # nobody to pay for, so it does not: it ends the upload honestly, unless the upload
             # is already done (a redelivered job).
@@ -771,7 +771,7 @@ class UploadJob:
             )
             return "failed" if wrote else "ready"
 
-        subscription, reservation = held
+        subscription, reservation = payer
         async with self.database.session() as session:
             may_use = await admitted(session, subscription.user_id)
         if not may_use:
@@ -813,7 +813,7 @@ class UploadJob:
         await self.ingestor.storage.delete(staged_key(subject_id))
         return "ready"
 
-    async def _held(
+    async def _payer(
         self, subject_id: uuid.UUID, reservation_id: uuid.UUID
     ) -> tuple[Subscription, Reservation] | None:
         """The upload's open action and its payer, or `None` where there is none to charge."""

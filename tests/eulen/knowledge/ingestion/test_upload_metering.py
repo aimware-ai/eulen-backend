@@ -7,7 +7,8 @@ on the ledger, and the startup refusal beside a billed engine the catalog cannot
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
@@ -16,7 +17,7 @@ from typing import Any, cast
 import pytest
 
 from config import Environment, load_settings
-from eulen.accounts.credits import AudioUse, CreditService, Recorded, VendorUse
+from eulen.accounts.credits import AudioUse, CallClearance, CreditService, Recorded, VendorUse
 from eulen.accounts.ledger import ComputePurpose, ModelCall, Reservation
 from eulen.accounts.metering import Action, Pool
 from eulen.accounts.pricing.bounds import input_bound
@@ -60,7 +61,7 @@ class Fuse:
 class Credits:
     """What the upload meter asks of the credit service, over the real catalog — or a catalog
     that prices no vendor at all — remembering what it was told to write and what it was asked
-    to fit under the cost ceiling."""
+    to fit under the cost ceiling, where what it cleared counts until its cost is written."""
 
     settings = SimpleNamespace(inference_max_retries=1)
 
@@ -69,6 +70,8 @@ class Credits:
         self.vendor: list[VendorUse] = []
         self.audio: list[AudioUse] = []
         self.asked: list[Decimal] = []
+        self.flying: dict[uuid.UUID, Decimal] = {}
+        self.spent = Decimal(0)
         self.fuse = Fuse()
         self._room = room
         self.meter = Meter(
@@ -88,16 +91,25 @@ class Credits:
     def model_account(self, model: str) -> str:
         return model
 
-    async def within_ceiling(
+    async def open_call(
         self,
         subscription: Subscription,
         *,
-        reservation: Reservation,
-        more: Decimal,
+        reservation_id: uuid.UUID,
+        bound: Decimal,
+        absorbed: bool,
         now: datetime,
-    ) -> bool:
-        self.asked.append(more)
-        return self._room is None or more <= self._room
+        exposure: uuid.UUID,
+    ) -> CallClearance:
+        self.asked.append(bound)
+        self.flying.pop(exposure, None)
+        if self._room is not None and sum(self.flying.values()) + bound > self._room:
+            return CallClearance(allowed=False)
+        self.flying[exposure] = bound
+        return CallClearance(allowed=True, exposure=exposure)
+
+    async def student_spend(self, session: object, reservation_id: uuid.UUID) -> Decimal:
+        return self.spent
 
     async def record_work(
         self,
@@ -107,10 +119,21 @@ class Credits:
         vendor: Sequence[VendorUse] = (),
         audio: Sequence[AudioUse] = (),
         at: datetime,
+        resolved: Sequence[uuid.UUID] = (),
     ) -> None:
         self.calls.extend(calls)
         self.vendor.extend(vendor)
         self.audio.extend(audio)
+        for exposure in resolved:
+            self.flying.pop(exposure, None)
+
+
+class Sessions:
+    """A database nothing is read from: what a session is asked, the credit service answers."""
+
+    @asynccontextmanager
+    async def session(self) -> AsyncIterator[None]:
+        yield None
 
 
 def meter(
@@ -118,7 +141,7 @@ def meter(
 ) -> UploadMetering:
     return UploadMetering(
         credits=cast("CreditService", ledger or Credits(prices_vendors=prices_vendors)),
-        database=cast("Database", None),
+        database=cast("Database", Sessions()),
         ocr_engine=ocr_engine,
         transcription_model="openai/whisper-large-v3-turbo",
     )
@@ -366,9 +389,66 @@ async def test_a_reading_is_bought_only_when_it_fits_under_the_cost_ceiling() ->
     upload = meter(AZURE_DOCUMENT_INTELLIGENCE_ENGINE, ledger)
     reservation = _reservation()
 
-    assert await upload.fits(SUBSCRIPTION, reservation, Decimal(100))
     assert not await upload.fits(SUBSCRIPTION, reservation, Decimal(120))
-    assert ledger.asked == [Decimal(100), Decimal(120)]
+    assert await upload.fits(SUBSCRIPTION, reservation, Decimal(100))
+    assert ledger.asked == [Decimal(120), Decimal(100)]
+
+
+async def test_work_that_was_cleared_counts_until_its_cost_is_written() -> None:
+    """§32.108: a reading approved and not yet billed is spoken for, so another upload's does
+    not fit beside it. Writing what it cost closes the clearance, and work that bills nothing
+    asks nobody."""
+    ledger = Credits(room=Decimal(100))
+    upload = meter(AZURE_DOCUMENT_INTELLIGENCE_ENGINE, ledger)
+    first, second = _reservation(), _reservation()
+
+    assert await upload.fits(SUBSCRIPTION, first, Decimal(0))
+    assert ledger.asked == []
+    assert await upload.fits(SUBSCRIPTION, first, Decimal(100))
+    assert not await upload.fits(SUBSCRIPTION, second, Decimal(1))
+
+    await upload.record_extraction(first, _read(pages=4))
+
+    assert ledger.flying == {}
+    assert await upload.fits(SUBSCRIPTION, second, Decimal(100))
+
+
+async def test_a_run_resumed_in_another_process_asks_in_place_of_the_one_that_died() -> None:
+    """A clearance is named by the upload and the work, not kept in the process that asked:
+    the run that takes over asks for the same reading in its place rather than beside it, and
+    its write of what the reading cost closes it."""
+    ledger = Credits(room=Decimal(100))
+    reservation = _reservation()
+    assert await meter(AZURE_DOCUMENT_INTELLIGENCE_ENGINE, ledger).fits(
+        SUBSCRIPTION, reservation, Decimal(100)
+    )
+
+    resumed = meter(AZURE_DOCUMENT_INTELLIGENCE_ENGINE, ledger)
+    assert await resumed.fits(SUBSCRIPTION, reservation, Decimal(100))
+    assert list(ledger.flying.values()) == [Decimal(100)]
+
+    await resumed.record_extraction(reservation, _read(pages=4))
+    assert ledger.flying == {}
+
+
+async def test_a_resumed_scan_asks_only_for_the_pages_it_has_yet_to_buy() -> None:
+    """The pages an earlier run bought and kept are on the ledger, where the ceiling counts
+    them already, and they are not read again. An engine that keeps no pages reads the file
+    from its first page, a recording is transcribed whole, and both ask for all of it."""
+    ledger = Credits()
+    ledger.spent = Decimal(40)
+    scan = BillingBound(ocr_pages=12, audio_seconds=0)
+    recording = BillingBound(ocr_pages=0, audio_seconds=3_600)
+    keeps, reservation = meter(AZURE_DOCUMENT_INTELLIGENCE_ENGINE, ledger), _reservation()
+
+    assert await keeps.still_to_buy(reservation, scan) == Decimal(80)
+    assert await keeps.still_to_buy(None, scan) == Decimal(120)
+    assert await keeps.still_to_buy(reservation, recording) == keeps.bound_credits(recording)
+    forgets = meter(DEEPSEEK_OCR_ENGINE, ledger)
+    assert await forgets.still_to_buy(reservation, scan) == forgets.bound_credits(scan) > 0
+
+    ledger.spent = Decimal(500)
+    assert await keeps.still_to_buy(reservation, scan) == 0
 
 
 async def test_a_reading_with_no_action_is_asked_of_nobody() -> None:

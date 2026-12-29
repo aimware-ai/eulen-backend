@@ -24,6 +24,7 @@ from eulen.accounts.cost_ceiling import CEILING_PERIOD, ceiling_breakdown
 from eulen.accounts.credits import (
     CEILING_RESOLUTION,
     Admission,
+    CallClearance,
     CreditService,
     Recorded,
     Refusal,
@@ -301,33 +302,98 @@ async def test_what_purchased_credits_paid_for_does_not_count(
     assert (await start(metering, plan(student), now)).refusal is None
 
 
-async def test_work_priced_before_it_is_bought_is_asked_for_against_the_ceiling(
+async def cleared(
+    metering: CreditService,
+    subscription: Subscription,
+    action: Reservation,
+    bound: str,
+    now: datetime,
+) -> CallClearance:
+    """Ask for `bound` credits of work on `action`, as each billed call does before it leaves."""
+    return await metering.open_call(
+        subscription, reservation_id=action.id, bound=Decimal(bound), absorbed=False, now=now
+    )
+
+
+async def test_work_priced_before_it_is_bought_is_cleared_against_the_ceiling(
     metering: CreditService, database: Database, student: uuid.UUID
 ) -> None:
-    """The pages of a scan, the seconds of a recording, a search: their worst cost is known
-    before they are bought, so an action asks whether it fits, and nothing is counted for the
-    asking. What purchased credits pay for always fits (§32.107)."""
+    """The pages of a scan, the seconds of a recording, a billed read: their worst cost is
+    known before they are bought, so the action clears it as it clears a model call, and what
+    was cleared counts against whatever asks next until its cost is written (§32.108)."""
     now = datetime.now(UTC)
     subscription = plan(student)
     reservation = await started(metering, subscription, now)
     await spent(database, student, cap(metering, Tier.PLUS, now) - Decimal(15), at=now)
 
-    async def fits(more: str, action: Reservation = reservation) -> bool:
-        return await metering.within_ceiling(
-            subscription, reservation=action, more=Decimal(more), now=now
-        )
+    assert not (await cleared(metering, subscription, reservation, "16", now)).allowed
+    first = await cleared(metering, subscription, reservation, "15", now)
+    assert first.allowed
+    assert first.exposure is not None
+    # Approved and not yet billed: the room is spoken for, so nothing else fits beside it.
+    assert not (await cleared(metering, subscription, reservation, "1", now)).allowed
+    await metering.conclude_call(
+        reservation_id=reservation.id, exposure=first.exposure, billed=False
+    )
+    assert (await cleared(metering, subscription, reservation, "15", now)).allowed
 
-    assert not await fits("16")
-    assert await fits("15")
-    assert await fits("15")  # asked twice, counted never
-    await grant(metering, database, student, "1")
-    bought = await started(metering, subscription, now)
-    assert bought.from_overage is False  # something is still left under the ceiling
-    await spent(database, student, Decimal(15), at=now)
+
+async def test_purchased_credits_pay_past_the_ceiling_only_as_far_as_they_go(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    """§32.155: nothing is taken from purchased credits before the work, so the credits a
+    student has left are compared with everything they are already owed. A call they cover
+    leaves though the ceiling is reached; one they do not cover is Eulen's to pay, and the
+    ceiling has no room for it."""
+    now = datetime.now(UTC)
+    subscription = plan(student)
+    await grant(metering, database, student, "4")
+    await spent(database, student, cap(metering, Tier.PLUS, now), at=now)
     paid = await started(metering, subscription, now)
     assert paid.from_overage
-    assert await fits("10000", paid)
-    assert not await fits("1", bought)
+
+    assert not (await cleared(metering, subscription, paid, "5", now)).allowed
+    assert (await cleared(metering, subscription, paid, "3", now)).allowed
+    assert not (await cleared(metering, subscription, paid, "2", now)).allowed  # 3 are owed
+    assert (await cleared(metering, subscription, paid, "1", now)).allowed
+
+
+async def test_what_purchased_credits_cannot_cover_takes_room_under_the_ceiling_at_once(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    """§32.155: with the windows spent and room left under the ceiling, an action paid from
+    one purchased credit may cost more than that credit. The rest is counted under the ceiling
+    from the moment it is cleared, not once the charge has landed."""
+    now = datetime.now(UTC)
+    subscription = plan(student)
+    await drain(metering, database, subscription, str(metering.settings.credits_plus_5h), at=now)
+    await grant(metering, database, student, "1")
+    await spent(database, student, cap(metering, Tier.PLUS, now) - Decimal(20), at=now)
+    paid = await started(metering, subscription, now)
+    assert paid.from_overage
+
+    assert (await cleared(metering, subscription, paid, "15", now)).allowed  # 14 uncovered
+    assert not (await cleared(metering, subscription, paid, "7", now)).allowed  # 21 would be
+    assert (await cleared(metering, subscription, paid, "6", now)).allowed  # 20 exactly
+
+
+async def test_past_the_ceiling_an_action_needs_its_room_in_credits_not_already_owed(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    """§32.155: an action the ceiling refuses starts on purchased credits only where they can
+    pay for the room it asks, after what the student's other work is owed from them."""
+    now = datetime.now(UTC)
+    subscription = plan(student)
+    await grant(metering, database, student, "10")
+    await spent(database, student, cap(metering, Tier.PLUS, now), at=now)
+
+    assert (await start(metering, subscription, now, room="11")).refusal is Refusal.COST_CEILING
+    first = await start(metering, subscription, now, room="10")
+    assert first.reservation is not None
+    assert first.reservation.from_overage
+    assert (await cleared(metering, subscription, first.reservation, "8", now)).allowed
+    assert (await start(metering, subscription, now, room="3")).refusal is Refusal.COST_CEILING
+    assert (await start(metering, subscription, now, room="2")).refusal is None
 
 
 async def test_an_action_worth_nothing_without_its_last_call_is_left_room_for_it(
@@ -622,8 +688,8 @@ async def test_purchased_credits_pay_past_the_ceiling_and_leave_the_windows_alon
 ) -> None:
     """§32.107: an action the ceiling refuses may still be paid from purchased credits — from
     them alone, though the windows have plenty. The windows are the allowance the ceiling
-    withheld, so its charge is not taken from them, and its calls need no room under a
-    ceiling that has none."""
+    withheld, so its charge is not taken from them, and a call those credits cover needs no
+    room under a ceiling that has none."""
     now = datetime.now(UTC)
     subscription = plan(student)
     answer = call(10_000, 5_000, at=now)
@@ -644,7 +710,8 @@ async def test_purchased_credits_pay_past_the_ceiling_and_leave_the_windows_alon
         absorbed=False,
         now=now,
     )
-    assert (clearance.allowed, clearance.exposure) == (True, None)
+    assert clearance.allowed
+    assert clearance.exposure is not None
     async with database.session() as session:
         await metering.settle(
             session,
@@ -652,6 +719,7 @@ async def test_purchased_credits_pay_past_the_ceiling_and_leave_the_windows_alon
             reservation=admitted.reservation,
             calls=(Recorded(call=answer),),
             at=now,
+            resolved=(clearance.exposure,),
         )
     after = await usage_of(metering, database, subscription, now)
     assert after[:2] == before[:2]

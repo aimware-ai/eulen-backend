@@ -820,18 +820,61 @@ def _borne_by_eulen() -> ColumnElement[bool]:
 
 
 async def exposed(session: AsyncSession, user_id: uuid.UUID) -> Decimal:
-    """What this student's calls now in flight can cost at most (§32.108).
+    """What this student's calls now in flight can cost Eulen at most (§32.108).
 
     Every call, whatever its action's state: a settled turn's memory judge is counted while
     it runs, and a dead process's calls count until the sweep closes them — unaccounted money
-    is not less owed for being unwatched, so nothing here filters by age.
+    is not less owed for being unwatched, so nothing here filters by age. A call on an action
+    the student's purchased credits pay for is theirs to pay, and is `owed_to_purchases`'s.
     """
     total = await session.scalar(
         select(func.coalesce(func.sum(CallExposure.credits), 0)).where(
-            CallExposure.user_id == user_id
+            CallExposure.user_id == user_id, ~_on_a_purchased_action()
         )
     )
     return Decimal(total or 0)
+
+
+async def owed_to_purchases(session: AsyncSession, user_id: uuid.UUID) -> Decimal:
+    """What this student's purchased credits have still to be charged, at most (§32.155).
+
+    Nothing is taken from them before the work, so what they will be asked for is read here:
+    the student lines of each open action they pay for, charged when it settles, and every
+    call in flight on such an action at its bound. Whatever of this the credits the student
+    has left cannot cover is Eulen's to bear, which is why the ceiling asks
+    (`CreditService._beyond_ceiling`).
+    """
+    lines = await session.scalar(
+        select(func.coalesce(func.sum(LedgerLine.credits), 0))
+        .join(
+            CreditLedgerEntry,
+            CreditLedgerEntry.reservation_id == LedgerLine.reservation_id,
+        )
+        .where(
+            CreditLedgerEntry.user_id == user_id,
+            CreditLedgerEntry.from_overage.is_(True),
+            CreditLedgerEntry.status == LedgerStatus.RESERVED,
+            LedgerLine.attribution == Attribution.STUDENT,
+        )
+    )
+    flying = await session.scalar(
+        select(func.coalesce(func.sum(CallExposure.credits), 0)).where(
+            CallExposure.user_id == user_id, _on_a_purchased_action()
+        )
+    )
+    return Decimal(lines or 0) + Decimal(flying or 0)
+
+
+def _on_a_purchased_action() -> ColumnElement[bool]:
+    """A call in flight whose action the student's purchased credits pay for."""
+    return (
+        select(CreditLedgerEntry.id)
+        .where(
+            CreditLedgerEntry.reservation_id == CallExposure.reservation_id,
+            CreditLedgerEntry.from_overage.is_(True),
+        )
+        .exists()
+    )
 
 
 async def open_exposure(
@@ -1021,6 +1064,7 @@ __all__ = [
     "lock_account",
     "open_exposure",
     "open_reservation",
+    "owed_to_purchases",
     "record_uncovered",
     "release",
     "reservation_for",

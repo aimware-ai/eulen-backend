@@ -809,7 +809,7 @@ class WebSearchSource:
                                 request=request,
                                 reservation=reservation,
                             )
-                        elif not await self._approved(meter, provider):
+                        if not await self._approved(meter, provider):
                             continue
                         results = await self._discover(provider, request, meter, deadline)
                 except Exception:
@@ -848,7 +848,7 @@ class WebSearchSource:
             # the provider's, the student is not charged for it (§20.5): it is released, and
             # what it had cost is recorded as Eulen's.
             if meter is not None:
-                await self._settle(request, meter.reservation, meter.uses, performed=performed)
+                await self._settle(request, meter, performed=performed)
 
         if meter is None:
             return self._not_checked(
@@ -915,8 +915,8 @@ class WebSearchSource:
         )
         if admission.reservation is None:
             logger.info(
-                "Web-search quota is spent for this window; the rung is skipped",
-                extra={"retrieval_source": self.kind.value},
+                "This web search was not admitted; the rung is skipped",
+                extra={"retrieval_source": self.kind.value, "refusal": str(admission.refusal)},
             )
         return admission.reservation
 
@@ -927,40 +927,36 @@ class WebSearchSource:
         return Decimal(0) if vendor is None else self._credits.vendor_credits(vendor, 1, at)
 
     async def _approved(self, meter: SearchMeter, provider: WebSearch) -> bool:
-        """Whether the search may make one call to a fallback `provider`."""
+        """Whether the search may make one call to `provider`."""
         vendor = billed_as(provider.name)
         return vendor is None or await meter.approve(vendor, 1)
 
-    async def _settle(
-        self,
-        request: SourceRequest,
-        reservation: Reservation,
-        uses: Sequence[VendorUse],
-        *,
-        performed: bool,
-    ) -> None:
-        """Charge the search exactly, or release it (§18.5, §18.6)."""
+    async def _settle(self, request: SourceRequest, meter: SearchMeter, *, performed: bool) -> None:
+        """Charge the search exactly, or release it (§18.5, §18.6). Either way the clearances
+        its calls were given close with it: what they cost is what `meter.uses` says."""
         user_id = principal(request)
         if user_id is None:  # pragma: no cover — a metered search always has its student
             return
         try:
             async with self._database.session() as session:
                 subscription = await subscriptions.resolve(session, user_id)
-                if performed and uses:
+                if performed and meter.uses:
                     await self._credits.settle(
                         session,
                         subscription,
-                        reservation=reservation,
-                        vendor=uses,
+                        reservation=meter.reservation,
+                        vendor=meter.uses,
                         at=datetime.now(UTC),
+                        resolved=meter.cleared,
                     )
                 else:
                     await self._credits.release(
                         session,
                         subscription,
-                        reservation=reservation,
-                        vendor=uses,
+                        reservation=meter.reservation,
+                        vendor=meter.uses,
                         at=datetime.now(UTC),
+                        resolved=meter.cleared,
                     )
         except Exception:
             # Metering must not fail a turn that has already run, which is the same posture
@@ -1224,12 +1220,13 @@ class SearchMeter:
     """One search's billed calls, each asked for before it is made, and everything it consumed
     (§18.5, §18.6) — the `LadderMeter` the fetch ladder asks before each billed rung.
 
-    Nothing is taken for a read before it is made. It is asked for at its bound —
-    `FirecrawlClient.scrape_credit_bound` credits, `FetchLadder.browser_bound` minutes — and
-    one the student's 31-day cost ceiling has no room for, or whose vendor account has
-    reached its daily ceiling, is never made: the ladder stops beneath it. What each call
-    consumed is recorded as it happens, so a search that raises halfway is still charged, or
-    released, for exactly what it reached.
+    Nothing is taken for a call before it is made. It is cleared at its bound —
+    `FirecrawlClient.scrape_credit_bound` credits, `FetchLadder.browser_bound` minutes — as a
+    model call is (`CreditService.open_call`), so one that is approved counts against whatever
+    is asked next until the search closes. One the student's 31-day cost ceiling has no room
+    for, or whose vendor account has reached its daily ceiling, is never made: the ladder
+    stops beneath it. What each call consumed is recorded as it happens, so a search that
+    raises halfway is still charged, or released, for exactly what it reached.
     """
 
     credits: CreditService
@@ -1237,6 +1234,7 @@ class SearchMeter:
     request: SourceRequest
     reservation: Reservation
     uses: list[VendorUse] = field(default_factory=list)
+    cleared: list[uuid.UUID] = field(default_factory=list)
 
     async def approve(self, vendor: Vendor, bound: int) -> bool:
         user_id = principal(self.request)
@@ -1252,18 +1250,21 @@ class SearchMeter:
             return False
         async with self.database.session() as session:
             subscription = await subscriptions.resolve(session, user_id)
-        if not await self.credits.within_ceiling(
+        clearance = await self.credits.open_call(
             subscription,
-            reservation=self.reservation,
-            more=self.credits.vendor_credits(vendor, bound, now),
+            reservation_id=self.reservation.id,
+            bound=self.credits.vendor_credits(vendor, bound, now),
+            absorbed=False,
             now=now,
-        ):
+        )
+        if clearance.exposure is not None:
+            self.cleared.append(clearance.exposure)
+        if not clearance.allowed:
             logger.info(
                 "The cost ceiling has no room for another billed read; the ladder stops beneath it",
                 extra={"provider_vendor": vendor.value},
             )
-            return False
-        return True
+        return clearance.allowed
 
     def record(self, vendor: Vendor, units: int, *, estimated: bool = False) -> None:
         if units > 0:

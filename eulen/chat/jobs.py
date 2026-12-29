@@ -884,28 +884,53 @@ async def _embed_for_the_panel(
         logger.info("This fact's embedding was not admitted; it ranks without a vector")
         return "refused"
 
-    outcome = "unavailable"
+    outcome = "refused"
     calls: tuple[Recorded, ...] = ()
+    cleared: tuple[uuid.UUID, ...] = ()
     try:
-        embedded = await runtime.embed(content)
-        calls = tuple(Recorded(call=call) for call in embedded.calls)
-        if embedded.vectors:
-            async with runtime.database.session() as session:
-                stored = await _embeddable(session, user_id, identifier, content)
-                if stored is not None:
-                    await memory_service.apply_embedding(
-                        session, stored, embedded.vectors[0], model=model
-                    )
-            outcome = "superseded" if stored is None else "embedded"
+        # Cleared against the cost ceiling as the post-turn embedding is (`_post_turn_vector`,
+        # §32.108): small as it is, no billed call leaves unchecked.
+        clearance = await metering.open_compute_call(
+            user_id=user_id,
+            reservation_id=reservation.id,
+            model=model,
+            estimated_input_tokens=count_text(content) * embedding_attempts(runtime.settings),
+            now=now,
+        )
+        if clearance.allowed:
+            cleared = () if clearance.exposure is None else (clearance.exposure,)
+            outcome = "unavailable"
+            embedded = await runtime.embed(content)
+            calls = tuple(Recorded(call=call) for call in embedded.calls)
+            if embedded.vectors:
+                async with runtime.database.session() as session:
+                    stored = await _embeddable(session, user_id, identifier, content)
+                    if stored is not None:
+                        await memory_service.apply_embedding(
+                            session, stored, embedded.vectors[0], model=model
+                        )
+                outcome = "superseded" if stored is None else "embedded"
+        else:
+            logger.info("No clearance for this fact's embedding; it ranks without a vector")
     finally:
         async with runtime.database.session() as session:
             subscription = await resolve_subscription(session, user_id)
             if outcome == "embedded":
                 await metering.settle(
-                    session, subscription, reservation=reservation, calls=calls, at=now
+                    session,
+                    subscription,
+                    reservation=reservation,
+                    calls=calls,
+                    at=now,
+                    resolved=cleared,
                 )
             else:
                 await metering.release(
-                    session, subscription, reservation=reservation, calls=calls, at=now
+                    session,
+                    subscription,
+                    reservation=reservation,
+                    calls=calls,
+                    at=now,
+                    resolved=cleared,
                 )
     return outcome

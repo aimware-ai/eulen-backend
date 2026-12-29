@@ -124,6 +124,7 @@ from eulen.inference.client import (
 )
 from eulen.inference.context import Moment, clock_message
 from eulen.inference.metered import Turn as MeteredTurn
+from eulen.inference.metered import predicted_cost
 from eulen.inference.prompt import region_a
 from eulen.inference.reasoning import ReasoningLevels, effort_for
 from eulen.inference.structured import StructuredOutput
@@ -1826,7 +1827,7 @@ async def _run_monitoring(
         return _RunOutcome(
             surfaced=False,
             credits_settled=Decimal(0),
-            failure_reason="This check was skipped: the usage window had nothing left.",
+            failure_reason=f"This check was skipped: {_unadmitted(admission)}",
             failure_code=TaskRunFailure.WINDOW_FULL,
             retry_at=_window_reopens(admission),
         )
@@ -2132,9 +2133,22 @@ async def _run_deadline_prep(
         )
     )
     # Admitted before retrieval, so what the retrieval rungs spend is charged to this task too
-    # (§18.9).
+    # (§18.9) — and only where the cost ceiling has room for the writing call, without which
+    # what retrieval bought is worth nothing.
     selection = _selection(collaborators, chosen, instruction, language)
-    admission = await _admit(collaborators, subscription)
+    levels = collaborators.client.levels
+    admission = await _admit(
+        collaborators,
+        subscription,
+        room=predicted_cost(
+            collaborators.credits,
+            collaborators.client,
+            input_tokens=count_text(framed),
+            purpose=Purpose.AGENT_TASK,
+            effort=effort_for(Purpose.AGENT_TASK, levels.internal, levels),
+            at=datetime.now(UTC),
+        ),
+    )
     if admission.reservation is None:
         # Skipped, as a monitoring check a spent window refuses is skipped (`_run_monitoring`):
         # nothing ran, and the student is told why. Raised, the refusal was recorded as "an
@@ -2146,7 +2160,7 @@ async def _run_deadline_prep(
         return _RunOutcome(
             surfaced=False,
             credits_settled=Decimal(0),
-            failure_reason="This run was skipped: the usage window had nothing left.",
+            failure_reason=f"This run was skipped: {_unadmitted(admission)}",
             failure_code=TaskRunFailure.WINDOW_FULL,
             retry_at=_window_reopens(admission),
         )
@@ -2415,11 +2429,20 @@ def _window_reopens(admission: Admission) -> datetime | None:
     return None
 
 
+def _unadmitted(admission: Admission) -> str:
+    """Why an occurrence was not admitted, for the developer reading `task_runs.failure_reason`.
+    The student is told by `TaskRunFailure.WINDOW_FULL`, which covers both."""
+    if admission.refusal is Refusal.WINDOW_EXHAUSTED:
+        return "the usage window had nothing left."
+    return f"the account's usage could not cover it ({admission.refusal})."
+
+
 async def _admit(
     collaborators: TaskCollaborators, subscription: Subscription, *, room: Decimal = Decimal(0)
 ) -> Admission:
-    """Admit one agent-task action; the admission says whether it was. `room` is what work
-    that is not a model call can need under the cost ceiling (`CreditService.reserve`). Raises
+    """Admit one agent-task action; the admission says whether it was. `room` is what the work
+    the occurrence is worth nothing without can need under the cost ceiling
+    (`CreditService.reserve`). Raises
     `_AccountBusyError` where the account has no room for another action at all."""
     admission = await collaborators.credits.reserve(
         subscription, action=Action.AGENT_TASK, now=datetime.now(UTC), room=room
