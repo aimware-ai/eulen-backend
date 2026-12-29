@@ -53,10 +53,15 @@ def test_the_deployed_set_carries_only_its_dated_exception() -> None:
     assert re.search(r"Review it by 20\d\d-\d\d-\d\d", text), "no review date"
 
 
-def test_nothing_installed_names_the_module_the_accepted_advisory_is_in() -> None:
+def test_no_source_of_eulens_or_of_a_package_declaring_pillow_names_image_math() -> None:
     """The exception holds only while this does. The division is inside `PIL.ImageMath`, which
-    runs when something evaluates an expression with it and at no other time: no module of
-    Eulen's names it, and neither does any installed package that asks for Pillow."""
+    runs when something evaluates an expression with it and at no other time.
+
+    What is read: Eulen's own Python files, and those of every installed distribution that
+    declares Pillow, under an extra or not. What is not seen: a package that uses Pillow without
+    declaring it, a compiled module, and a name built at run time. The search is for the bytes,
+    so a comment that names the module fails this too, on purpose: it is then read by a person.
+    """
     ours = [
         path
         for directory in ("eulen", "config", "tools", "economics", "vendors")
@@ -70,12 +75,8 @@ def test_nothing_installed_names_the_module_the_accepted_advisory_is_in() -> Non
         if file.suffix == ".py"
     ]
 
-    assert theirs, "no installed package asks for Pillow, so none was read"
-    assert [
-        str(path)
-        for path in ours + theirs
-        if "ImageMath" in path.read_text(encoding="utf-8", errors="replace")
-    ] == []
+    assert theirs, "no installed package declares Pillow, so none was read"
+    assert [str(path) for path in ours + theirs if b"ImageMath" in path.read_bytes()] == []
 
 
 def test_the_deployed_set_is_what_the_images_install() -> None:
@@ -157,6 +158,17 @@ def test_the_resolved_advisories_stay_so() -> None:
     assert "diskcache" not in versions
     assert "orjson" not in versions
     assert tuple(int(part) for part in versions["ragas"].split(".")[:3]) >= (0, 4, 4)
+
+
+def test_the_exclusion_of_orjson_is_dated() -> None:
+    """The update bot cannot see a package the lock does not hold, so nothing would prompt the
+    exclusion's removal. It carries what the four ignores it replaced carried (§32.119): a review
+    date and the condition that ends it, written beside it."""
+    text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    note = re.sub(r"\n# ?", " ", text[: text.index("exclude-dependencies = ")])
+
+    assert re.search(r"Review `orjson`'s exclusion by 20\d\d-\d\d-\d\d", note), "no review date"
+    assert "remove it as soon as `orjson` publishes a fixed release" in note, "no end"
 
 
 def test_the_update_bot_is_told_of_every_version_this_project_rules_out() -> None:
