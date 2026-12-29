@@ -19,7 +19,9 @@ closing sentence a take and a review write for the student's trail (`council_tra
 input tokens to each take (`CONCLUSION_INSTRUCTION`) and 57 to each review
 (`REVIEW_NOTE_INSTRUCTION`) — 440 a session at the default panel, measured with
 `inference.tokens.count_text` — and one sentence of output to each, never a separate call. It
-is cut from what is stored, so the reviews and the synthesis do not reread it.
+is cut from what is stored, so the reviews and the synthesis do not reread it. Where a call's
+text holds Chinese characters it was not given, at most four short calls write those passages
+again (`chat.script_guard`): 1 of 213 recorded Council answers.
 
 **KV cache effect:** this is §32.32's whole point. **Panelists differ by a trailing
 message, never by system prompt** — every take request replays the identical
@@ -74,6 +76,13 @@ was paid for and not kept is made again at Eulen's cost (`_lost`). The stored
 whatever the student's dial says by the time the session starts. When one call of a concurrent
 stage fails, its siblings are cancelled rather than left running unrecorded.
 
+**Chinese characters a call was not given are written again before its text is kept**
+(`_written`, `chat.script_guard`, §32.154): a take, a review and the synthesis are each checked
+whole against what that call was sent, so a slip reaches neither the trail, the calls that read
+it, nor the answer. A session whose question holds Chinese characters is not checked. The
+rewriting call is the session's own cost, under the stage's purpose; a session resumed after one
+counts it among the calls made before the claim and not kept (`_lost`), which are Eulen's.
+
 **The answer streams once delivered.** The synthesis is never streamed as it is written: after
 the transaction that delivers it, it is published on the session's stream as `delta`s, then
 `done` with the message's id, as a Deep Research report is (`trail.stream_delivered`).
@@ -117,6 +126,7 @@ from eulen.agent.council_trail import CouncilTrailKind
 from eulen.agent.models import CouncilSession, CouncilStage, CouncilStatus, CouncilTake
 from eulen.agent.runs import Outcome
 from eulen.agent.toolloop import StopRequestedError
+from eulen.chat import script_guard
 from eulen.chat import service as chat_service
 from eulen.chat.models import Thread
 from eulen.chat.streaming import (
@@ -1030,10 +1040,27 @@ class _Execution:
             done_rows = await self._rows()
         return done_rows[(CouncilStage.SYNTHESIS, 0)]
 
+    async def _written(self, request: InferenceRequest) -> tuple[str, str | None]:
+        """What one call of the deliberation wrote, and the provider's id for it.
+
+        Chinese characters the call was not given are written again before the text is kept
+        (`script_guard.Guard`, §32.154), so a slip reaches neither the trail, the calls that read
+        this one, nor the answer. The rewriting call is the session's own, under the stage's
+        purpose."""
+        completion = await self.turn.complete(request)
+        guard = script_guard.Guard(
+            script_guard.shown(request.messages),
+            request.purpose,
+            self.turn.complete,
+            self.turn.levels,
+            person=self.claimed.question,
+        )
+        return await guard.text(answer_of(completion)), completion.provider_request_id
+
     async def _take(self, index: int, effort: str) -> None:
         """One independent panelist's first-pass answer (§13.2 step 2, §13.3)."""
         await self.guard.check()
-        completion = await self.turn.complete(
+        text, provider_request_id = await self._written(
             InferenceRequest(
                 messages=(*self.prefix, WireMessage.user(take_message(index))),
                 purpose=Purpose.COUNCIL_TAKE,
@@ -1041,11 +1068,7 @@ class _Execution:
             )
         )
         await self._store(
-            CouncilStage.TAKE,
-            index,
-            _panelist_label(index),
-            answer_of(completion),
-            completion.provider_request_id,
+            CouncilStage.TAKE, index, _panelist_label(index), text, provider_request_id
         )
 
     async def _review(self, index: int, effort: str, takes: list[str]) -> None:
@@ -1056,7 +1079,7 @@ class _Execution:
             for position, content in enumerate(takes)
             if position != index
         )
-        completion = await self.turn.complete(
+        text, provider_request_id = await self._written(
             InferenceRequest(
                 messages=(*self.prefix, WireMessage.user(review_message(others))),
                 purpose=Purpose.COUNCIL_REVIEW,
@@ -1064,11 +1087,7 @@ class _Execution:
             )
         )
         await self._store(
-            CouncilStage.REVIEW,
-            index,
-            _panelist_label(index),
-            answer_of(completion),
-            completion.provider_request_id,
+            CouncilStage.REVIEW, index, _panelist_label(index), text, provider_request_id
         )
 
     async def _synthesise(self, effort: str, takes: list[str], reviews: list[str]) -> None:
@@ -1080,7 +1099,7 @@ class _Execution:
                 "\n\n".join(f"Review: {content}" for content in reviews),
             )
         )
-        completion = await self.turn.complete(
+        text, provider_request_id = await self._written(
             InferenceRequest(
                 messages=(
                     *self.prefix,
@@ -1090,13 +1109,7 @@ class _Execution:
                 effort=effort,
             )
         )
-        await self._store(
-            CouncilStage.SYNTHESIS,
-            0,
-            None,
-            answer_of(completion),
-            completion.provider_request_id,
-        )
+        await self._store(CouncilStage.SYNTHESIS, 0, None, text, provider_request_id)
 
     # ------------------------------------------------------------------------ endings ---
 

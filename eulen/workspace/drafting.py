@@ -59,7 +59,9 @@ beside its text. Targeting sends the outline and one region instead of the docum
 which is what makes a small edit cost little. One call per draft, charged to the student
 (`WRITER_DRAFT`), plus each followed skill's body (468 to 550 tokens) and, where a skill category
 is free, one selection call before it — region A, the instruction and 276 tokens of menu, at the
-internal level (`services.skills.selection_request`).
+internal level (`services.skills.selection_request`). Where the answer holds Chinese characters
+the call was not given, at most four short calls write those passages again, on the same hold
+(`chat.script_guard`, §32.154); a draft whose instruction holds Chinese characters is not checked.
 
 **KV cache effect:** none on the shared prefix. Region A comes first and is unchanged, and the
 request is one trailing user message.
@@ -89,6 +91,7 @@ from eulen.accounts.metering import Action
 from eulen.accounts.models import Language
 from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
+from eulen.chat import script_guard
 from eulen.data.engine import Database
 from eulen.inference.audience import Audience, briefed
 from eulen.inference.client import InferenceRequest
@@ -701,7 +704,15 @@ async def _answered[T](
                 passages=passages,
             )
             result = await turn.parse(request, parser)
-            proposed = _proposed(current, target, result.value)
+            # Only the answer is checked: the rest of the document is the person's own.
+            answer = await script_guard.Guard(
+                script_guard.shown(request.messages),
+                request.purpose,
+                turn.complete,
+                levels,
+                person=instruction,
+            ).value(result.value)
+            proposed = _proposed(current, target, answer)
             if passages:
                 proposed = await asyncio.to_thread(writer_sources.cited, proposed, passages)
             return await store(proposed, applied)

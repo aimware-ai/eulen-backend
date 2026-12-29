@@ -74,7 +74,6 @@ from collections.abc import (
 )
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from functools import partial
 from typing import Any, Final, cast
 
 from sqlalchemy import update
@@ -1642,6 +1641,15 @@ class TurnRunner:
                 extra={"generation_id": str(prepared.generation_id)},
             )
             return replace(prepared, compaction=None)
+        # The summary stands in for the messages it covers on every later turn, so Chinese
+        # characters none of them holds are written again before it is kept (§32.154).
+        summary = await script_guard.Guard(
+            script_guard.shown(request.messages, answers=True),
+            request.purpose,
+            metered.complete,
+            metered.levels,
+            person=script_guard.asked(request.messages),
+        ).text(summary)
         if self._summaries is not None:
             await self._summaries.set(pending.span, summary)
         return replace(prepared, summary=summary, summarised_prefix=pending.covers, compaction=None)
@@ -2063,7 +2071,7 @@ class TurnRunner:
         if screens is None:
             return corrected
         return screens.answer.passed(corrected) + await script_guard.restored(
-            screens.answer, partial(self._rewritten, metered, prepared)
+            screens.answer, self._rewriter(metered, prepared)
         )
 
     async def _restored(
@@ -2072,7 +2080,7 @@ class TurnRunner:
         """What `screens` held back once the stream has ended, as the events that release it:
         the thinking's rest, then the answer's, each with its stray Chinese written again
         (`script_guard.restored`)."""
-        rewrite = partial(self._rewritten, metered, prepared)
+        rewrite = self._rewriter(metered, prepared)
         thinking = await script_guard.restored(screens.thinking, rewrite)
         answer = await script_guard.restored(screens.answer, rewrite)
         if screens.thinking.held or screens.answer.held:
@@ -2089,25 +2097,12 @@ class TurnRunner:
             *([ContentDelta(answer)] if answer else []),
         ]
 
-    async def _rewritten(
-        self, metered: MeteredTurn, prepared: Prepared, before: str, passage: str
-    ) -> str | None:
-        """`passage` of this turn's answer written again without its stray Chinese, given the
-        answer's text `before` it, or `None` where the call did not answer
-        (`script_guard.build_request`). The turn's own cost, like its other calls (§18.9)."""
-        request = script_guard.build_request(
-            prepared.content, before, passage, self._metered.client.levels
+    def _rewriter(self, metered: MeteredTurn, prepared: Prepared) -> script_guard.Rewrite:
+        """The call that writes a passage of this turn's answer again without its stray Chinese
+        (`script_guard.rewriter`). The turn's own cost, like its other calls (§18.9)."""
+        return script_guard.rewriter(
+            metered.complete, prepared.content, self._metered.client.levels
         )
-        try:
-            return answer_of(await metered.complete(request))
-        except InferenceError:
-            logger.warning(
-                "A passage holding Chinese characters could not be written again; "
-                "it stands as written",
-                exc_info=True,
-                extra={"generation_id": str(prepared.generation_id)},
-            )
-            return None
 
     # ------------------------------------------------------------------ persistence ---
 

@@ -35,7 +35,9 @@ rides in `response_format`, or in a trailing user message on the structured-call
 **Token effect:** measured with `inference/tokens.py`: 213 tokens of instruction, and 242 with an
 assignment and a rubric, around the document and the rubric, which dominate. A second reading adds
 63 and the earlier one, about 55 for each criterion. One call for each reading, charged to the
-student (`WRITER_DRAFT`).
+student (`WRITER_DRAFT`). Where the reading holds Chinese characters the call was not given, at
+most four short calls write those passages again, on the same hold (`chat.script_guard`,
+§32.154); a reading of a document that holds Chinese characters itself is not checked.
 
 **KV cache effect:** none on the shared prefix. Region A comes first and is unchanged, and the
 request is one trailing user message.
@@ -63,6 +65,7 @@ from eulen.accounts.metering import Action
 from eulen.accounts.models import Language
 from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
+from eulen.chat import script_guard
 from eulen.data.engine import Database
 from eulen.inference.audience import Audience, briefed
 from eulen.inference.client import InferenceRequest
@@ -240,7 +243,14 @@ async def give(
         if admission.reservation is None:
             raise refusal_error(admission)
         async with metered.adopt(subscription, admission.reservation) as turn:
-            answer = (await turn.parse(request, GeneratedFeedback)).value
+            answer = await script_guard.Guard(
+                script_guard.shown(request.messages),
+                request.purpose,
+                turn.complete,
+                turn.levels,
+                # The document is the person's own writing, as the assignment's words are.
+                person=f"{instructions or ''}\n{text}",
+            ).value((await turn.parse(request, GeneratedFeedback)).value)
             said = await asyncio.to_thread(_checked, answer, text, before)
             async with database.session() as session:
                 await session.execute(

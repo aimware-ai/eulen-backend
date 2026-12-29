@@ -43,7 +43,7 @@ from eulen.accounts.pricing.units import hold_credits
 from eulen.accounts.service import load_reference_names
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
-from eulen.chat import conductor, follow_ups, service, streaming, titles, work
+from eulen.chat import conductor, follow_ups, script_guard, service, streaming, titles, work
 from eulen.chat.models import ANSWERED, Generation, MessageRole, Thread
 from eulen.chat.models import Message as MessageRow
 from eulen.chat.runtime import ChatRuntime, memory_lexing
@@ -583,11 +583,22 @@ async def maintain_work_record(ctx: dict[str, Any], message_id: str) -> str:
             dimensions=_dimensions(path, language),
         ) as attributed:
             result = await attributed.parse(request, work.WorkUpdate)
+            # The record is read on every later turn of the work, so Chinese characters the
+            # messages do not hold are written again before it is kept (§32.154).
+            changes = await script_guard.Guard(
+                script_guard.shown(request.messages),
+                request.purpose,
+                attributed.complete,
+                attributed.levels,
+                person="\n".join(
+                    item.text for item in shown_now if item.row.role is MessageRole.USER
+                ),
+            ).value(result.value)
     except InferenceError:
         logger.warning("The work record could not be refreshed; it stays as it was", exc_info=True)
         return "failed"
 
-    applied = work.apply(record, result.value, shown_now)
+    applied = work.apply(record, changes, shown_now)
     async with runtime.database.session() as session:
         await work.store(session, claimed, applied.record)
     logger.info(
@@ -669,7 +680,13 @@ async def generate_title(ctx: dict[str, Any], message_id: str) -> str:
         return "failed"
 
     title = titles.clean(named)
-    if title is None:
+    # A title in Chinese characters the conversation does not hold names it after nothing the
+    # person wrote (§32.154): the thread stays untitled, as it does for an empty answer.
+    if title is None or script_guard.strays(
+        title,
+        person=script_guard.asked(request.messages),
+        given=script_guard.shown(request.messages, answers=True),
+    ):
         return "unusable"
 
     async with runtime.database.session() as session:
@@ -743,7 +760,17 @@ async def generate_follow_ups(ctx: dict[str, Any], message_id: str) -> str:
         )
         return "failed"
 
-    questions = follow_ups.clean(result.value.questions, asked=asked)
+    # A question in Chinese characters neither the question asked nor its answer holds is not
+    # one to put beneath that answer (§32.154).
+    given = script_guard.shown(request.messages)
+    questions = follow_ups.clean(
+        [
+            proposed
+            for proposed in result.value.questions
+            if not script_guard.strays(proposed, person=asked, given=given)
+        ],
+        asked=asked,
+    )
     if not questions:
         return "none"
     async with runtime.database.session() as session:

@@ -46,7 +46,9 @@ tokens and the facts are capped at `MAX_COURSES` course names, `MAX_TOPICS` titl
 `MAX_TASK_RESULTS` results, so
 a recap request is a few hundred input tokens regardless of how heavy the student's week
 was. One call per eligible student per week, and only in weeks with something to report —
-§18.9 Group A's own "and only in weeks with something real to report".
+§18.9 Group A's own "and only in weeks with something real to report". Where the paragraph
+holds Chinese characters the facts do not, at most four short calls write those passages again
+before it is stored, platform cost like the phrasing (`chat.script_guard`, §32.154).
 
 **KV cache effect:** None to preserve and none destroyed. The request shares no prefix
 with a conversation — it is a standalone call on a scheduled job with no thread behind it

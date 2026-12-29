@@ -58,7 +58,9 @@ One call per generated set; for a source longer than the context budget, one per
 tokens more each) and the choice, 77 tokens around the cards it chooses from with a schema of 118.
 Plus, on each call that writes cards, each followed skill's body (468 to 550 tokens) and, where it
 runs, the selection call — region A, the title and 276 tokens of menu. Questions already asked
-cost what they say, about 20 tokens each.
+cost what they say, about 20 tokens each. Where an answer holds Chinese characters its call was
+not given, at most four short calls write those passages again, on the same hold
+(`chat.script_guard`, §32.154).
 
 **KV cache effect:** none on the shared prefix. Region A comes first and is unchanged, and each
 request is one trailing user message.
@@ -87,6 +89,7 @@ from eulen.accounts.metering import Action
 from eulen.accounts.models import Language, Role
 from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
+from eulen.chat import script_guard
 from eulen.chat import service as chat_service
 from eulen.chat.models import Message, MessageRole, Thread
 from eulen.data.engine import Database
@@ -510,6 +513,23 @@ async def _all[T](calls: Sequence[Coroutine[Any, Any, T]]) -> list[T]:
     return [task.result() for task in tasks]
 
 
+async def _answered[T: BaseModel](
+    turn: MeteredTurn, request: InferenceRequest, model: type[T]
+) -> T:
+    """`request`'s structured answer, with Chinese characters the call was not given written
+    again by calls on the same hold (`chat.script_guard.Guard`, §32.154). Nobody typed a request
+    for a set, so every set is checked; a term the source itself holds is in what the call was
+    given."""
+    answer = (await turn.parse(request, model)).value
+    return await script_guard.Guard(
+        script_guard.shown(request.messages),
+        request.purpose,
+        turn.complete,
+        turn.levels,
+        person="",
+    ).value(answer)
+
+
 async def _written(
     turn: MeteredTurn, requests: Sequence[InferenceRequest], *, count: int, language: Language
 ) -> GeneratedSet:
@@ -519,9 +539,7 @@ async def _written(
     earlier one asked, word for word, is dropped here, and one call over the rest chooses the set
     and names it, which is the judgement of what matters across the whole source that no section
     could make alone. The cards kept are in the source's order."""
-    drafts = [
-        answer.value for answer in await _all([turn.parse(call, GeneratedSet) for call in requests])
-    ]
+    drafts = await _all([_answered(turn, call, GeneratedSet) for call in requests])
     if len(drafts) == 1:
         return drafts[0].model_copy(update={"cards": drafts[0].cards[:count]})
     distinct: dict[str, GeneratedCard] = {}
@@ -529,16 +547,17 @@ async def _written(
         for card in draft.cards:
             distinct.setdefault(" ".join(card.prompt.casefold().split()), card)
     candidates = list(distinct.values())
-    answer = await turn.parse(
+    answer = await _answered(
+        turn,
         _choice_request(candidates, count=count, language=language, levels=turn.levels),
         ChosenCards,
     )
     numbered = range(1, len(candidates) + 1)
-    kept = [number for number in dict.fromkeys(answer.value.keep) if number in numbered][:count]
+    kept = [number for number in dict.fromkeys(answer.keep) if number in numbered][:count]
     if not kept:
         raise GenerationRefusedError("the assistant chose none of the cards it wrote.")
     return GeneratedSet(
-        title=answer.value.title, cards=[candidates[number - 1] for number in sorted(kept)]
+        title=answer.title, cards=[candidates[number - 1] for number in sorted(kept)]
     )
 
 

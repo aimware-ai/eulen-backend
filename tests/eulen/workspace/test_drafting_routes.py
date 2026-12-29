@@ -37,6 +37,7 @@ from eulen.accounts.metering import (
 )
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.accounts.subscriptions import resolve as resolve_subscription
+from eulen.chat import script_guard
 from eulen.services import skills as skill_library
 from eulen.workspace import drafting, writer
 from eulen.workspace.models import DocumentEditRequest, EditRequestStatus
@@ -185,6 +186,52 @@ async def test_a_draft_becomes_an_assistant_revision_and_is_charged_once(
     assert entry.charged_credits is not None and entry.charged_credits > 0
     lines = await _lines(workspace, entry.reservation_id)
     assert lines and all(line.attribution is Attribution.STUDENT for line in lines)
+
+
+async def test_chinese_the_draft_was_not_given_is_written_again_before_it_is_stored(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    workspace: WorkspaceRuntime,
+    answering: Provider,
+) -> None:
+    """§32.154: a word the model slipped into a draft does not reach the document. The call that
+    writes it again is made inside the draft's hold, and is the student's cost like the draft."""
+    document_id = await _create(api)
+    answering.say(
+        PURPOSE,
+        _drafted([{"type": "paragraph", "runs": [{"text": "Cells 所以 divide."}]}]),
+        answer("therefore divide."),
+    )
+
+    drafted = await _draft(api, document_id)
+
+    assert drafted.status_code == status.HTTP_200_OK, drafted.text
+    [block] = drafted.json()["content"]["blocks"]
+    assert [run["text"] for run in block["runs"]] == ["Cells therefore divide."]
+    _, again = answering.bodies(PURPOSE)
+    assert again["messages"][0]["content"] == script_guard.REWRITE_INSTRUCTION
+    assert "Say it in one sentence." in again["messages"][1]["content"]
+    [entry] = await _actions(workspace, student)
+    assert entry.status is LedgerStatus.SETTLED
+    lines = await _lines(workspace, entry.reservation_id)
+    assert len(lines) >= 2 and all(line.attribution is Attribution.STUDENT for line in lines)
+
+
+async def test_a_term_the_document_itself_holds_is_kept_in_a_draft(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    answering: Provider,
+) -> None:
+    content = {"blocks": [{"type": "paragraph", "runs": [{"text": "The 回潮 step follows."}]}]}
+    document_id = await _create(api, content=content)
+    answering.say(PURPOSE, _drafted([{"type": "paragraph", "runs": [{"text": "回潮 follows."}]}]))
+
+    drafted = await _draft(api, document_id)
+
+    assert drafted.status_code == status.HTTP_200_OK, drafted.text
+    [block] = drafted.json()["content"]["blocks"]
+    assert [run["text"] for run in block["runs"]] == ["回潮 follows."]
+    assert len(answering.bodies(PURPOSE)) == 1
 
 
 # ---------------------------------------------------------------------------- a targeted edit ---

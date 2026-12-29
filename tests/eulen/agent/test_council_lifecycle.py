@@ -40,6 +40,7 @@ from eulen.agent.models import (
     StudyGroup,
     StudyGroupMember,
 )
+from eulen.chat import script_guard
 from eulen.chat.models import Message, Thread
 from eulen.chat.streaming import EventKind
 from eulen.data.engine import Database
@@ -889,3 +890,37 @@ async def test_a_selection_the_provider_cannot_answer_leaves_the_session_to_run_
     assert outcome.status == "completed"
     assert (await _row(world, session_id)).applied_skills == []
     assert all(question == QUESTION for question in _questions(world))
+
+
+async def test_chinese_the_synthesis_was_not_given_is_written_again_before_the_answer_is_kept(
+    world: World,
+) -> None:
+    """§32.154: a word the model slipped into the synthesis reaches neither the stored answer,
+    the thread nor the stream. The call that writes it again is the session's own, under the
+    stage's purpose, and the student's cost like the call it repairs."""
+    count = world.settings.council_panelist_count
+    world.client.say(TAKE, *(Say(f"take {i}") for i in range(count)))
+    world.client.say(REVIEW, Say("a review"))
+    world.client.say(
+        SYNTHESIS,
+        Say("Dark matter is 所以 unproven. It may yet be a particle."),
+        Say("therefore unproven."),
+    )
+    session_id = await _start(world)
+
+    outcome = await council.execute(session_id, _collaborators(world))
+
+    assert outcome.status == "completed"
+    answer = "Dark matter is therefore unproven. It may yet be a particle."
+    row = await _row(world, session_id)
+    assert (await _takes(world, session_id))[-1].content == answer
+    async with world.database.session() as session:
+        message = await session.get(Message, row.message_id)
+        assert message is not None and message.content == answer
+    assert "所以" not in str([event.data for _, event in world.stream.published])
+    _, again = world.client.calls(SYNTHESIS)
+    assert again.messages[0].content == script_guard.REWRITE_INSTRUCTION
+    assert QUESTION in again.messages[1].content
+    assert "[[PASSAGE]]\n所以 unproven.\n[[END PASSAGE]]" in again.messages[1].content
+    written = [line for line in await _lines(world, row) if line.purpose == SYNTHESIS]
+    assert [line.attribution for line in written] == [Attribution.STUDENT] * 2
