@@ -111,6 +111,9 @@ EXPECTED_TABLES = {
     "exams",
     "subscriptions",
     "entitlement_snapshots",
+    # §19.7: the plans staff gave it free, and each renewal staff had stopped.
+    "plan_grants",
+    "plan_renewal_stops",
     "institution_seats",
     # §19.6: the student lists it downloaded as an institution's admin, and the designations
     # that made it one or ended that.

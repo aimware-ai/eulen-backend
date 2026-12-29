@@ -108,7 +108,7 @@ from eulen.accounts.models import (
     User,
     UserIdentity,
 )
-from eulen.accounts.subscriptions import EntitlementSnapshot, Subscription
+from eulen.accounts.subscriptions import EntitlementSnapshot, PlanGrant, Subscription
 from eulen.analytics.models import AccountExport, AccountExportStatus
 from eulen.chat.attachments import Attachment, MessageAttachment
 from eulen.chat.models import (
@@ -568,6 +568,13 @@ def extracts(
             "entitlement_snapshots",
             select(EntitlementSnapshot).where(EntitlementSnapshot.user_id == subject_user_id),
         ),
+        # §19.7: each plan staff gave the account free, by whom and why, and how it ended.
+        (
+            "plan_grants",
+            select(PlanGrant)
+            .where(PlanGrant.user_id == subject_user_id)
+            .order_by(PlanGrant.created_at),
+        ),
         # The seat the account holds. Scoped by `redeemed_by_user_id` rather than by a `user_id`
         # it does not have, because a seat is the institution's row until a student redeems it.
         (
@@ -608,6 +615,7 @@ def extracts(
         contributed.take("overage_purchases"),
         contributed.take("seat_fallback_consents"),
         contributed.take("seat_fallback_charges"),
+        contributed.take("plan_renewal_stops"),
         ("threads", select(Thread).where(Thread.user_id == subject_user_id)),
         ("messages", select(Message).where(subjects_messages).order_by(Message.created_at)),
         (

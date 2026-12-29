@@ -440,6 +440,9 @@ class User(Base):
             "study_reminder_time",
             postgresql_where=text("study_reminder_time IS NOT NULL"),
         ),
+        # Finding an account by its address, whatever its case: staff looking one up (§19.7) and
+        # an institution's admin being named (`institutions._account_for`).
+        Index("ix_users_email_lower", text("lower(email)")),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)

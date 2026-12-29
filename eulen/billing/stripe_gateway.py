@@ -898,12 +898,48 @@ class StripeGateway:
                 return _attempt(subscription)
         return None
 
+    async def live_subscriptions(self, customer_id: str) -> tuple[str, ...]:
+        """The customer's subscriptions that are charging, or will charge again, by id (§19.7).
+
+        Asked before staff give an account a free plan: a subscription Stripe still runs that
+        this backend's row does not show as in force would keep charging a card beside the free
+        plan. **Live** is every status but three. `canceled` and `incomplete_expired` never
+        charge again, and `incomplete` is a checkout not yet paid for, which replaces the grant
+        if it completes. `past_due`, `unpaid` and `paused` all still stand at Stripe and can
+        charge once a payment clears, so they count, as `active` and `trialing` do — and so does
+        a status this code has never heard of.
+
+        Listed without a status filter, which is Stripe's "everything not cancelled". A customer
+        Stripe no longer has is no subscriptions. Raises `StripeUnavailableError` where Stripe
+        cannot say — unreachable, refusing, or holding more subscriptions than one page, which
+        no customer of Eulen's has — and `StripeNotConfiguredError` where this deployment has no
+        Stripe key: "none" is only ever said by Stripe.
+        """
+        try:
+            listed = await self._require().v1.subscriptions.list_async(
+                cast(Any, {"customer": customer_id, "limit": 100})
+            )
+        except stripe.InvalidRequestError as error:
+            if error.code == "resource_missing":
+                return ()
+            raise StripeUnavailableError(type(error).__name__) from error
+        except stripe.StripeError as error:
+            raise StripeUnavailableError(type(error).__name__) from error
+        if listed.has_more:
+            raise StripeUnavailableError("TooManySubscriptions")
+        return tuple(
+            subscription.id
+            for subscription in listed.data
+            if subscription.status not in ("canceled", "incomplete", "incomplete_expired")
+        )
+
     async def end_at_period_end(self, subscription_id: str, *, idempotency_key: str) -> bool:
         """Set a subscription to end when its paid period does.
 
-        Two callers: a seat fallback once it has become redundant (§32.101) — a renewal
+        Three callers: a seat fallback once it has become redundant (§32.101) — a renewal
         outlasting it, another plan or seat covering the student, or their consent withdrawn —
-        and the plan of an account that was deleted (`billing.departures`). Either way the
+        the plan of an account that was deleted (`billing.departures`), and a card plan whose
+        renewal staff were asked to stop (§19.7). In each the
         student keeps the period they paid for and nothing is refunded or prorated (founder,
         2026-10-22). A subscription that is gone or already over is `True`: there is nothing
         left to end, and asking again forever would not change that. `False` where Stripe could

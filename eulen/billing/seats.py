@@ -678,7 +678,8 @@ class SeatLifecycle:
         - **its seat was renewed past it** — and, while the fallback is the account's plan,
           past that plan's own period end too, so a short renewal that would itself run out
           before the fallback's month is not swapped for a pause nobody was told about;
-        - **something else covers the student** — a plan of their own, or a seat;
+        - **something else covers the student** — a plan of their own, a seat, or a plan
+          staff gave free (§19.7);
         - **they withdrew their consent** while the fallback was their plan.
         """
         on_this = and_(
@@ -704,6 +705,7 @@ class SeatLifecycle:
             not_on_this,
             or_(
                 Subscription.status == SubscriptionStatus.INSTITUTIONAL,
+                Subscription.status == SubscriptionStatus.GRANTED,
                 Subscription.status.in_(PAYING_STATUSES),
             ),
         )

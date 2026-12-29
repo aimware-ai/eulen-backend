@@ -1,4 +1,5 @@
-"""Scheduled accounts maintenance: the hold sweep, and the watch on the identity provider's keys.
+"""Scheduled accounts maintenance: the hold sweep, the watch on the identity provider's keys, and
+the end of granted plans whose date has passed.
 
 **The hold sweep (§11.3, §18.5, §24.4)** closes what metered work leaves open. Three kinds of
 open state outlive the work that made them, and all three are credits a student cannot spend
@@ -29,10 +30,14 @@ document that is public by definition. A failure is raised to ARQ, which is how 
 job here reports one (§24.3); the provider's own alarms are the other half, and neither depends on
 the other being configured.
 
+**The grant sweep (§19.7, §24.4)** ends each plan staff gave free once the date it was given
+until has passed (`grants.sweep`). A job of its own, not a step of the seat sweep: that one is
+billing's and waits on Stripe, and a grant's end needs only the database.
+
 **Every job schedules its successor before it does any work** (§24.4), for the reason
 `security/jobs.py` records: a job that exhausted its retries must cost one skipped run,
 never the schedule. **Idempotent**: the sweep's closures lock the action's row and act only on
-the state they expect, and the watch only reads.
+the state they expect, the watch only reads, and a grant is ended under its plan's lock, once.
 """
 
 from __future__ import annotations
@@ -46,6 +51,7 @@ import httpx2
 import jwt
 
 from config.base import AppSettings
+from eulen.accounts import grants
 from eulen.accounts.credits import CreditService
 from eulen.accounts.identity import SIGNING_ALGORITHMS
 from eulen.data.engine import Database
@@ -87,6 +93,14 @@ Its design is one key per state — `pending`, `active`, `retiring` — so a fou
 meant to be dropped and was not (`vendors/supabase_auth/rotation/__init__.py`). The number lives
 here as well as there because the backend cannot import the provider's package, and the two are
 only ever compared through the document the provider publishes."""
+
+SWEEP_GRANTS: Final = "sweep_expired_grants"
+"""The grant sweep's name — the ARQ registry, `due_work.kind`, and the recurring row's
+`reference`."""
+
+GRANT_SWEEP_INTERVAL: Final = timedelta(minutes=15)
+"""How often expired grants are ended: a granted plan outlives its date by a quarter of an hour
+at most, which is what a seat's end is held to (`billing.jobs.SEAT_SWEEP_INTERVAL`)."""
 
 _PRIVATE_MEMBERS: Final = frozenset({"d", "p", "q", "dp", "dq", "qi", "k"})
 """JWK members that exist only in private or symmetric keys (RFC 7518 §6): a published key set
@@ -216,20 +230,39 @@ async def watch_identity_provider(ctx: dict[str, Any]) -> str:
     return f"{published} keys published"
 
 
+async def sweep_expired_grants(ctx: dict[str, Any]) -> int:
+    """End every granted plan whose date has passed, and reschedule (§19.7). How many it ended.
+
+    Raises `grants.GrantSweepError` where an account's grant could not be ended: every other
+    account was still tried, and the failure reaches ARQ as every scheduled job's does."""
+    database: Database = ctx[CONTEXT_DATABASE]
+    now = datetime.now(UTC)
+    async with database.session() as session:
+        await DueWorkRepository(session).ensure_scheduled(
+            SWEEP_GRANTS, now + GRANT_SWEEP_INTERVAL, reference=SWEEP_GRANTS
+        )
+    ended = await grants.sweep(database, now)
+    if ended:
+        logger.info("Expired grants ended", extra={"ended_count": ended})
+    return ended
+
+
 async def ensure_accounts_schedules(database: Database, now: datetime) -> None:
     """Make sure each accounts job has a pending row (§24.4).
 
     The hold sweep is due immediately, so a restart after an incident returns what the incident
     stranded at once; the identity watch is due immediately for the mirror reason, so a deploy that
     broke the provider's keys is noticed on the dispatcher's first poll rather than a quarter of an
-    hour later."""
-    for kind in (SWEEP_HOLDS, WATCH_IDENTITY):
+    hour later; and the grant sweep is, so a grant that expired while nothing ran ends at once."""
+    for kind in (SWEEP_HOLDS, WATCH_IDENTITY, SWEEP_GRANTS):
         await ensure_system_schedule(database, kind, now)
 
 
 __all__ = [
     "CONTEXT_METERING",
+    "GRANT_SWEEP_INTERVAL",
     "MAX_PUBLISHED_KEYS",
+    "SWEEP_GRANTS",
     "SWEEP_HOLDS",
     "SWEEP_INTERVAL",
     "WATCH_IDENTITY",
@@ -237,6 +270,7 @@ __all__ = [
     "IdentityWatchError",
     "ensure_accounts_schedules",
     "inspect_key_set",
+    "sweep_expired_grants",
     "sweep_holds",
     "watch_identity_provider",
 ]

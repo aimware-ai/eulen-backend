@@ -242,6 +242,7 @@ _ENTITLED_STATUSES: Final[frozenset[SubscriptionStatus]] = frozenset(
         SubscriptionStatus.ACTIVE,
         SubscriptionStatus.PAST_DUE,
         SubscriptionStatus.INSTITUTIONAL,
+        SubscriptionStatus.GRANTED,
     }
 )
 """Statuses that still carry their tier's entitlements.
@@ -249,7 +250,8 @@ _ENTITLED_STATUSES: Final[frozenset[SubscriptionStatus]] = frozenset(
 `past_due` is here and `paused` is not — see this module's docstring. `institutional` is
 here because §19.6 is explicit that a seat *is* a full Plus, Pro or Max subscription and
 every entitlement applies to an institutional student exactly as it does to anyone else
-on that tier.
+on that tier. `granted` is here for the same reason: a plan staff gave free is that plan,
+with its features and its limits, and only who pays differs (§19.7).
 """
 
 

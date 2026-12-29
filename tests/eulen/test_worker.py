@@ -43,7 +43,7 @@ from config import Environment, get_settings, load_settings
 from config.base import AppSettings, ServiceRole
 from eulen import worker as worker_module
 from eulen.accounts.credits import admitted_work_ceiling
-from eulen.accounts.jobs import sweep_holds, watch_identity_provider
+from eulen.accounts.jobs import sweep_expired_grants, sweep_holds, watch_identity_provider
 from eulen.agent.jobs import run_council, run_deep_research
 from eulen.agent.pictures import ingest_provider_picture
 from eulen.agent.recovery import sweep_agent_runs
@@ -263,6 +263,9 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
     stops existing whether or not the vendor answers (`eulen/workspace/jobs.py`). The departure
     sweep does the same for a deleted account's own plan: the deletion asks Stripe to end it, and
     this asks again until Stripe has confirmed it will (`eulen/billing/departures.py`).
+
+    §19.7's grant sweep ends each plan staff gave free once its date has passed
+    (`eulen/accounts/grants.py`).
     """
     assert set(QUEUE_FUNCTIONS[JobQueue.SCHEDULED]) == {
         refresh_disposable_domains,
@@ -286,6 +289,7 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
         sweep_agent_runs,
         reconcile_cost_ledger,
         watch_identity_provider,
+        sweep_expired_grants,
     }
 
 

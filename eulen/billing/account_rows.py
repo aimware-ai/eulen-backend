@@ -17,7 +17,12 @@ from typing import Any
 from sqlalchemy import Select, select
 
 from eulen.accounts.institutions import InstitutionSeat
-from eulen.billing.models import OveragePurchase, SeatFallbackCharge, SeatFallbackConsent
+from eulen.billing.models import (
+    OveragePurchase,
+    PlanRenewalStop,
+    SeatFallbackCharge,
+    SeatFallbackConsent,
+)
 
 
 class BillingAccountRows:
@@ -41,6 +46,10 @@ class BillingAccountRows:
                     .scalar_subquery()
                 )
             ),
+            # §19.7: each time staff had Stripe stop the account's card plan from renewing.
+            "plan_renewal_stops": select(PlanRenewalStop)
+            .where(PlanRenewalStop.user_id == subject_user_id)
+            .order_by(PlanRenewalStop.created_at),
         }
 
     def storage_keys(self, subject_user_id: uuid.UUID) -> dict[str, Select[Any]]:

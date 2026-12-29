@@ -32,6 +32,8 @@ One codebase, three always-on roles and one run-and-release image (`Procfile`, �
 | `worker-scheduled`, `worker-interactive`, `worker-post-turn`, `worker-long-running` (+ the `long_running_agent` pool) | `eulen/worker.py <queue>` | every runtime, in `on_startup`, except that the ingestion runtime is built only where an ingestion job is served (WP-R) | startup check; registers `queue_functions` of the enabled manifests, held by `require_registered` (§5.2, §5.4) |
 | `ingest` | `python -m eulen.knowledge.ingest` | the book-library batch pipeline | — (a batch tool inside the knowledge block) |
 
+The `Procfile`'s `console` entry is not a role of this system. It is the staff console (`eulen/console`), a separate service that reads no registry, builds no runtime and reaches the product only over `api`'s signed operator surface (§4.1, contract 5).
+
 **Each process builds the whole system.** Every runtime is constructed in the `api` lifespan and in the worker's `on_startup`, whatever that process serves. Importing the entry point costs 4.5–4.8 s and 211–217 MiB in every role: `eulen.scheduler` loads 254 `eulen` modules and `eulen.main` loads 279. That is why the registry can be imported by all three roles for about 25 modules and 6 MiB (measured during Phase 0). Per-block startup hooks that build only what a role serves are Phase 1 work (§8.2, WP-R).
 
 **WP-R, measured (2026-10-30).** In each worker role, one builder was almost the whole startup cost (no other builder took more than 0.2 s): `build_ingestion_runtime`, whose structural-parser availability probe imports docling, torch and transformers. Only the long-running queue's two ingestion jobs use it. The founder ruled (a): a worker builds the runtime only if it serves one of `eulen.worker.PIPELINE_JOBS`. Readers go through `ChatRuntime.require_ingestion()` and `WorkspaceJobs.require_ingestor()`, which raise a named error where the runtime was not built, never a silent `None`. The §32.44 probe is unchanged wherever the runtime is built. Each role was measured in a fresh process, TEST profile, imports excluded:
@@ -236,11 +238,11 @@ A twelfth package, `eulen/services/`, holds the code two or more blocks need and
 
 ### 4.1 What is enforced
 
-`[tool.importlinter]` in `pyproject.toml` holds 21 contracts, run as `lint-imports` in CI's lint job and in pre-commit:
+`[tool.importlinter]` in `pyproject.toml` holds 22 contracts, run as `lint-imports` in CI's lint job and in pre-commit:
 
 1. **`config`** (forbidden): `config/` imports nothing from `eulen/`.
 2. **`layers`** (layers, exhaustive over `eulen/`). From the top:
-   - `main | scheduler`
+   - `main | scheduler | console`
    - `worker`
    - `registry`
    - `agent | workspace | retention | billing | analytics`, independent of one another
@@ -258,10 +260,11 @@ A twelfth package, `eulen/services/`, holds the code two or more blocks need and
    "Exhaustive" means a new top-level package or module fails until it is placed.
 3. **Fourteen surface contracts** (protected), one per package. Another package may import only that package's frozen public modules (§3.2). The process roles and the registry are allowed to import everything. **Every surface but the tier's names each entry's consumers** (`"eulen.agent.** -> eulen.chat.conductor"`, FD3(b)). A consumer that is a module, or a package's own `__init__`, is named exactly (`"eulen.blocks -> eulen.data.engine"`), because `X.**` matches only `X`'s descendants. An `eulen.** -> X` entry is also matched by `X`'s own package, so it can never go unmatched. A scoped entry can, and it does when its consumer leaves; a package it does not name breaks the contract. Both directions were mutation-checked each time the form was adopted: for chat, knowledge and memory in WP-S2z, and for the kernel on 2026-11-03.
 4. **Five extension-point contracts** (independence): academic providers, retrieval sources, reference-manager vendors, document engines, export renderers.
+5. **`console`** (forbidden): the staff console (`eulen/console`) is a separate service run from this tree, not a process role of the API (founder, 2026-12-28). It imports the kernel's `observability` and `security` and nothing else in `eulen/`, directly or indirectly: no entry point, registry, block, tier, or kernel package that opens a connection. It is an allowed importer of those two surfaces only.
 
 `TYPE_CHECKING` imports count. The contracts see every module in `eulen/` and `config/`, the 55 migrations included, and the one exception is `env.py` (§2.5). So the `layers` contract alone holds the two cross-cutting packages. It does so more strictly than `tests/eulen/test_package_layout.py`'s older AST check did, indirect imports included, and D8 removed that check (§7).
 
-Both directions were checked when the contracts were written: all 20 hold on `main`, and removing one baseline entry or one public module breaks the contract it belongs to. Phase 1 added the fourteenth surface (`services`, WP-P), so `lint-imports` now runs 21. Since D6, the `layers` contract holds with an empty `ignore_imports` list, and so do the five extension-point contracts. A new upward import therefore fails with nothing to hide behind.
+Both directions were checked when the contracts were written: all 20 hold on `main`, and removing one baseline entry or one public module breaks the contract it belongs to. Phase 1 added the fourteenth surface (`services`, WP-P), so `lint-imports` ran 21, and the staff console's contract makes 22. Since D6, the `layers` contract holds with an empty `ignore_imports` list, and so do the five extension-point contracts. A new upward import therefore fails with nothing to hide behind.
 
 ### 4.2 Changing them in Phase 1
 

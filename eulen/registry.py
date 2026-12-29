@@ -26,7 +26,12 @@ from eulen.accounts.capabilities import router as capabilities_router
 from eulen.accounts.catalogue_router import router as catalogue_router
 from eulen.accounts.exams_router import router as exams_router
 from eulen.accounts.institution_admin import router as institution_router
-from eulen.accounts.jobs import ensure_accounts_schedules, sweep_holds, watch_identity_provider
+from eulen.accounts.jobs import (
+    ensure_accounts_schedules,
+    sweep_expired_grants,
+    sweep_holds,
+    watch_identity_provider,
+)
 from eulen.accounts.router import router as session_router
 from eulen.accounts.send_email_hook import ACCOUNT_EMAIL_EXTENSION
 from eulen.accounts.send_email_hook import router as account_email_router
@@ -67,6 +72,7 @@ KERNEL: Final = BlockManifest(
         QueuedJob(refresh_disposable_domains, JobQueue.SCHEDULED),
         QueuedJob(sweep_holds, JobQueue.SCHEDULED),
         QueuedJob(watch_identity_provider, JobQueue.SCHEDULED),
+        QueuedJob(sweep_expired_grants, JobQueue.SCHEDULED),
     ),
     schedules=(
         # §5.1's disposable-domain refresh, due immediately, so a fresh deployment's first signup
@@ -75,7 +81,8 @@ KERNEL: Final = BlockManifest(
         # §18.5's hold sweep, due immediately: it returns expired turn retentions and releases the
         # holds a dead process stranded, so a restart after an incident gives students back the
         # credits the incident locked. The identity-provider watch is seeded beside it, due
-        # immediately too, so a deploy that broke the provider's keys is seen on the first poll.
+        # immediately too, so a deploy that broke the provider's keys is seen on the first poll,
+        # and so is §19.7's sweep of the granted plans whose date has passed.
         ensure_accounts_schedules,
     ),
     prompts=(

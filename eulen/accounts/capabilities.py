@@ -218,7 +218,7 @@ class PlanResponse(BaseModel):
 
 
 class Payer(StrEnum):
-    """Who pays for the plan the account is on (§19.2, §19.6)."""
+    """Who pays for the plan the account is on (§19.2, §19.6, §19.7)."""
 
     CARD = "card"
     """The student's own card, through a Stripe subscription in a paying status."""
@@ -226,28 +226,33 @@ class Payer(StrEnum):
     INSTITUTION = "institution"
     """An institution's seat (§19.6)."""
 
+    GRANT = "grant"
+    """Nobody: the plan was given free by Eulen's staff (§19.7). The account's `status` is
+    `granted`, and the plan is the paid plan in everything it permits."""
+
     NONE = "none"
     """Nobody: Idle, or a plan that is paused."""
 
 
 class AccountBillingResponse(BaseModel):
-    """The account's own billing facts, as the plan surface states them (§19.2, §19.6).
+    """The account's own billing facts, as the plan surface states them (§19.2, §19.6, §19.7).
 
-    Each is read from the account's `subscriptions` row, which Stripe's webhooks and the seat
-    lifecycle write; nothing here is computed from a price or a clock. Like the rest of this
-    endpoint it authorizes nothing.
+    Each is read from the account's `subscriptions` row, which Stripe's webhooks, the seat
+    lifecycle and a staff grant write; nothing here is computed from a price or a clock. Like
+    the rest of this endpoint it authorizes nothing.
     """
 
     model_config = ConfigDict(frozen=True)
 
     interval: BillingInterval | None
     """The plan's billing interval — kept on a paused plan, so a resume can offer the one it
-    had — or null on a plan that was never billed."""
+    had — or null on a plan that was never billed, and on a granted plan, which is not billed."""
 
     current_period_end: datetime | None
     """When the paid period ends, as Stripe reports it; on a seat, the seat's paid-through date;
-    on a paused plan, when its last period ended. Null on a plan that was never paid for, or
-    before Stripe has reported a period."""
+    on a granted plan, when the grant ends; on a paused plan, when its last period ended. Null
+    on a plan that was never paid for, on a grant with no end, or before Stripe has reported a
+    period."""
 
     ends_at_period_end: bool
     """Whether a card plan is set to end at `current_period_end` instead of renewing — a
@@ -350,6 +355,9 @@ class CapabilitiesResponse(PlansResponse):
     (§32.58)."""
 
     status: SubscriptionStatus
+    """The plan's own status (§4.2). `granted` is a plan Eulen's staff gave free (§19.7):
+    entitled as `active` is, and paid by nobody (`account.payer` is `grant`)."""
+
     dormant: bool
     """Whether entitlements are paused rather than absent (§19.5). What lets a client say
     "your tasks are paused, not gone" instead of showing a Max subscriber an empty
@@ -664,18 +672,25 @@ def _limits(settings: AppSettings, tier: Tier) -> tuple[PoolLimits, ...]:
     return tuple(limits)
 
 
+def payer_of(subscription: Subscription) -> Payer:
+    """Who pays for the plan on this row: the one decision the account's own plan surface and
+    the staff's view of it (`billing.account_admin`) both state."""
+    if personal_plan_in_force(subscription):
+        return Payer.CARD
+    if subscription.status is SubscriptionStatus.INSTITUTIONAL:
+        return Payer.INSTITUTION
+    if subscription.status is SubscriptionStatus.GRANTED:
+        return Payer.GRANT
+    return Payer.NONE
+
+
 async def _account(request: Request, subscription: Subscription) -> AccountBillingResponse:
     """The account's billing facts, from its `subscriptions` row (§19.2, §19.6).
 
     Reads the database only for a seat, whose institution's name is on another table; every
     other answer is on the row the principal already carries.
     """
-    if personal_plan_in_force(subscription):
-        payer = Payer.CARD
-    elif subscription.status is SubscriptionStatus.INSTITUTIONAL:
-        payer = Payer.INSTITUTION
-    else:
-        payer = Payer.NONE
+    payer = payer_of(subscription)
 
     institution_name: str | None = None
     seat_id = subscription.institution_seat_id
