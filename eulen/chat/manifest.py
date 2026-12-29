@@ -56,6 +56,7 @@ MANIFEST: Final = BlockManifest(
         "eulen/chat/compaction.py",
         "eulen/chat/follow_ups.py",
         "eulen/chat/recall.py",
+        "eulen/chat/script_guard.py",
         "eulen/chat/titles.py",
         "eulen/chat/work.py",
         "eulen/chat/workspace_reads.py",
