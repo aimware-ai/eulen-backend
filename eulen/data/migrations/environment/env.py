@@ -60,7 +60,7 @@ from eulen.accounts.models import (
     User,
     UserIdentity,
 )
-from eulen.accounts.subscriptions import EntitlementSnapshot, Subscription
+from eulen.accounts.subscriptions import EntitlementSnapshot, PlanGrant, Subscription
 from eulen.agent.models import (
     CouncilSession,
     CouncilTake,
@@ -79,6 +79,7 @@ from eulen.agent.models import (
 from eulen.analytics.models import AccountErasure, AccountExport
 from eulen.billing.models import (
     OveragePurchase,
+    PlanRenewalStop,
     SeatFallbackCharge,
     SeatFallbackConsent,
     StripeEvent,
@@ -210,6 +211,8 @@ MAPPED_MODELS = (
     OverageBalance,
     OveragePurchase,
     PendingMemoryEvent,
+    PlanGrant,
+    PlanRenewalStop,
     ProfilePicture,
     PictureModeration,
     PageRead,

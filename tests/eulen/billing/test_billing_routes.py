@@ -39,6 +39,7 @@ from fastapi import FastAPI
 from sqlalchemy import select
 
 from config.base import AppSettings
+from eulen.accounts import grants
 from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
 from eulen.accounts.errors import ErrorCode
 from eulen.accounts.events.outbox import EventType, OutboundEvent
@@ -52,6 +53,7 @@ from eulen.accounts.institutions import (
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import (
     BillingInterval,
+    GrantEndCause,
     SubscriptionStatus,
     Tier,
     TransitionReason,
@@ -298,6 +300,21 @@ async def _no_inherited_address_windows(api_settings: AppSettings) -> None:
             await connection.client.delete(key)
     finally:
         await connection.close()
+
+
+async def _granted(database: Database, user_id: uuid.UUID) -> None:
+    """Put the account on Max, given free by staff with no end date (§19.7)."""
+    async with database.session() as session:
+        await grants.grant(
+            session,
+            user_id,
+            tier=Tier.MAX,
+            expires_at=None,
+            operator="staff@eulen.example",
+            reason="Ticket T-88",
+            stripe_customer_asked=None,
+            now=datetime.now(UTC),
+        )
 
 
 def _from(host: int, token: str = TOKEN) -> dict[str, str]:
@@ -581,6 +598,28 @@ async def test_checkout_needs_authentication(
 
     assert response.status_code == 401
     assert gateway.checkouts == []
+
+
+async def test_an_account_on_a_granted_plan_may_buy_one_of_its_own(
+    api: httpx2.AsyncClient, database: Database, gateway: RecordingGateway, student: uuid.UUID
+) -> None:
+    """§19.7: a plan staff gave free is nobody's purchase, so checkout is open to the account
+    as it is to one on Idle. The grant stands until the plan it buys starts."""
+    await _granted(database, student)
+
+    response = await api.post(
+        "/v1/billing/checkout",
+        headers=bearer(TOKEN),
+        json={"tier": Tier.PLUS.value, "interval": BillingInterval.MONTH.value},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["checkout_url"] == CHECKOUT_URL
+    assert gateway.checkouts[0]["price_id"] == PLUS_MONTH
+    async with database.session() as session:
+        subscription = await resolve(session, student)
+        assert await grants.open_grant(session, student) is not None
+    assert (subscription.tier, subscription.status) == (Tier.MAX, SubscriptionStatus.GRANTED)
 
 
 # --------------------------------------------------------- POST /v1/billing/portal ---
@@ -880,6 +919,31 @@ async def test_a_valid_key_becomes_a_full_subscription(
     assert subscription.status is SubscriptionStatus.INSTITUTIONAL
     assert subscription.billing_interval is BillingInterval.YEAR
     assert subscription.institution_seat_id is not None
+
+
+async def test_a_key_redeemed_on_a_granted_plan_takes_its_place(
+    api: httpx2.AsyncClient,
+    database: Database,
+    student: uuid.UUID,
+    keys: tuple[uuid.UUID, tuple[str, ...]],
+) -> None:
+    """§19.7: a granted plan does not block an institution's key. The seat becomes the plan,
+    at the seat's tier, and the grant is closed as replaced by it."""
+    _, minted = keys
+    await _granted(database, student)
+
+    response = await api.post("/v1/billing/redeem-key", headers=_from(48), json={"key": minted[0]})
+
+    assert response.status_code == 200, response.text
+    async with database.session() as session:
+        subscription = await resolve(session, student)
+        assert await grants.open_grant(session, student) is None
+        [closed] = await grants.history(session, student)
+    assert (subscription.tier, subscription.status) == (
+        Tier.PLUS,
+        SubscriptionStatus.INSTITUTIONAL,
+    )
+    assert (closed.end_cause, closed.ended_by) == (GrantEndCause.REPLACED.value, None)
 
 
 async def test_redeeming_claims_the_seat_for_the_student(

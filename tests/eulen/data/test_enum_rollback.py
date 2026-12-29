@@ -302,6 +302,38 @@ async def test_the_operators_picture_history_shows_an_act_this_release_does_not_
     assert (act["operator"], act["evidence"]) == (OPERATOR, EVIDENCE)
 
 
+async def test_the_staff_view_of_an_account_shows_a_plan_change_this_release_does_not_know(
+    rolled_back_settings: AppSettings,
+) -> None:
+    """§19.7's overview carries the plan's history, and a row a later release wrote is in it:
+    each value it does not know as `unknown`, with what was stored beside it."""
+    database = Database(rolled_back_settings)
+    try:
+        user_id = await _account(database)
+        await _future_history(database, user_id)
+    finally:
+        await database.dispose()
+
+    response = await _signed_get(rolled_back_settings, f"/internal/v1/admin/accounts/{user_id}")
+
+    assert response.status_code == 200, response.text
+    (change,) = response.json()["plan_history"]
+    assert (change["from_tier"], change["unknown_from_tier"]) == ("plus", None)
+    assert (change["to_tier"], change["unknown_to_tier"]) == (
+        "unknown",
+        FUTURE["subscription_tier"],
+    )
+    assert (change["from_status"], change["unknown_from_status"]) == ("active", None)
+    assert (change["to_status"], change["unknown_to_status"]) == (
+        "unknown",
+        FUTURE["subscription_status"],
+    )
+    assert (change["reason"], change["unknown_reason"]) == (
+        "unknown",
+        FUTURE["entitlement_transition_reason"],
+    )
+
+
 async def test_the_export_carries_a_tolerant_columns_unknown_value_as_stored(
     rolled_back_settings: AppSettings,
 ) -> None:

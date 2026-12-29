@@ -12,7 +12,8 @@ procedure is this document's, and it is written against the code as it exists.
 ## 1. What runs, and where
 
 §30.1's four process roles from one codebase (§32.1), with the worker split into one
-entry per queue class — seven entries, declared in `Procfile` — and the diagram browser:
+entry per queue class — seven entries, declared in `Procfile` — and the diagram browser. The
+staff console is an eighth `Procfile` entry and a separate service, not one of the roles:
 
 | Process | Command | What it is | Replicas |
 |---|---|---|---|
@@ -24,6 +25,7 @@ entry per queue class — seven entries, declared in `Procfile` — and the diag
 | `worker-scheduled` | `python -m eulen.worker scheduled` | Everything the dispatcher hands over | 1–2 |
 | `ingest` | `python -m eulen.knowledge.ingest` | The batch book-library image, run-and-release — hours; not a queue worker | On demand |
 | `diagram-browser` | `deploy/diagram-browser/` (its own image) | Draws every diagram a client shows, and Mermaid diagrams and Arabic charts for exports (§16.4.1) — see below | 1, always on, private |
+| `console` | `uvicorn eulen.console.main:create_app --factory` | The staff console behind `admin.eulen.ai`: staff sign-in, and §5's operator procedures forwarded to `api` — see *The staff console* below | 1, always on, private |
 
 **One worker process consumes one queue** (§24.2). The queue is an argument to the entry
 point rather than an environment variable, because it is a fact about which command ran.
@@ -59,6 +61,7 @@ holds that, and that the table names every `Procfile` entry and Dockerfiles that
 | `worker-long-running` | `NIXPACKS` | `Procfile` | none | none | `ALWAYS` | none | no |
 | `worker-scheduled` | `NIXPACKS` | `Procfile` | none | none | `ALWAYS` | none | no |
 | `ingest` | `NIXPACKS` | `Procfile` | none | none | `NEVER` | none | no |
+| `console` | `NIXPACKS` | `Procfile` | none | `/health`, 30 s | `ON_FAILURE`, 3 retries | none | no |
 | `diagram-browser` | `deploy/diagram-browser/Dockerfile` | the image's | none | none | `ALWAYS` | `deploy/diagram-browser/**` | no |
 | `auth` | `vendors/supabase_auth/image/Dockerfile` | the image's | none | `/health`, 30 s | `ON_FAILURE`, 10 retries | `vendors/supabase_auth/**` | yes |
 
@@ -482,6 +485,83 @@ and in exports alike: replace `eulen/services/assets/mermaid.min.js` with the ne
 `FOR UPDATE SKIP LOCKED` statement with a lease; there is no leader election and no lock
 key, and running exactly one replica is not a requirement.
 
+### The staff console
+
+`console` is the service behind the staff dashboard at `https://admin.eulen.ai` (founder,
+2026-12-28). It is a separate service built from this repository (`eulen/console`, whose
+docstring is its contract with the dashboard). It does three things: signs staff in with Google,
+checks every request against a list of staff addresses, and forwards a fixed table of operations
+to `api`'s signed operator surface, `/internal/v1/admin` (§5's institution, announcement, picture
+and standing procedures, and its account lookup, free plans and renewal stops), signing each with
+`ADMIN_API_SECRET` and naming the signed-in address as its `operator`. The table is `OPERATIONS`
+in `eulen/console/forwarding.py`, and `tests/eulen/console/test_api_seam.py` fails if a row names
+a route `api` does not mount. The account export and the events feed are not in the table. Staff
+are not Eulen users: the console never touches a user account or the identity service.
+
+**It holds no database, storage, payment or mail credential, and is given none.** It reads the
+seven variables below and how to log (`LOG_LEVEL`, `SENTRY_DSN`, `SENTRY_RELEASE`,
+`SENTRY_TRACES_SAMPLE_RATE`), and nothing else: not `EULEN_ENV`, and none of the backend's shared
+variables, so do not attach them to it. All seven are required. With one missing, blank or
+malformed the process exits before it listens, and the deploy log names the variable and never
+its value.
+
+| Variable | Value | Where it comes from |
+|---|---|---|
+| `CONSOLE_PUBLIC_URL` | `https://admin.eulen.ai`: lower case, no path, no trailing slash | The dashboard's address. The sign-in redirect, the `Origin` every change must carry and the redirect after sign-in are built from it, never from a request |
+| `CONSOLE_GOOGLE_CLIENT_ID` | The OAuth client's ID | Google Cloud, below |
+| `CONSOLE_GOOGLE_CLIENT_SECRET` | The OAuth client's secret | Google Cloud, below |
+| `CONSOLE_STAFF_EMAILS` | A JSON array: `["staff@example.com","lead@example.com"]` | The founders. One role: every address on it may do everything the console offers. Never empty |
+| `CONSOLE_SESSION_SECRET` | At least 32 bytes: `openssl rand -base64 48` | Generated here, held by `console` alone |
+| `CONSOLE_API_URL` | `http://${{api.RAILWAY_PRIVATE_DOMAIN}}:${{api.PORT}}` | `api`'s private address, as an origin with no path. `${{api.PORT}}` resolves only if `PORT` is set as a variable on `api` (`docs.railway.com/networking/domains/working-with-domains`, read 2026-12-28) |
+| `ADMIN_API_SECRET` | `${{api.ADMIN_API_SECRET}}` | The same value `api` verifies with. A reference, so the two cannot drift |
+
+**It has no public domain.** The dashboard's own server answers at `admin.eulen.ai`: it serves the
+browser application and passes `/api/*`, path unchanged, to `console` over the private network.
+`/health` is for the platform's check and is not passed on. `console` believes the forwarding
+headers of the same private networks `api` does (`Procfile`), so behind that server its answers
+carry `Strict-Transport-Security` when the server sends `X-Forwarded-Proto: https`.
+
+**Creating the Google OAuth client** (once per environment):
+
+1. In Google Cloud's console, under *Google Auth Platform*, configure the consent screen with the
+   audience **Internal** if the staff are all in one Google Workspace organization: Google then
+   refuses every other account before the console sees it. With **External**, the allowlist alone
+   decides, which it does either way.
+2. Create a client of type **Web application**. Authorized redirect URI, exactly:
+   `https://admin.eulen.ai/api/auth/callback`. No authorized JavaScript origin is needed: the
+   browser never talks to Google's token endpoint.
+3. Set the client's ID and secret on `console` and redeploy. The scopes requested are `openid` and
+   `email`, and nothing else is ever read from the account.
+
+**Adding or removing a staff member** is an edit to `CONSOLE_STAFF_EMAILS` and a redeploy.
+Addresses are compared trimmed and without case. The list is read on every request, so a removed
+address is refused on its next request after the deploy, whatever session it holds, with no need
+to rotate anything. The address must be the one the person's Google account signs in with.
+
+**Who did what.** Every operation the console forwards, a read as much as a change, is one `info`
+line from `eulen.console.forwarding`, `An operation was forwarded`, with `staff`, `operation` (the
+method and path, such as `POST /accounts/{id}/standing/suspend`), `target` (the account's,
+institution's or announcement's id, empty for a list or a lookup), `upstream_status` and the
+correlation id the dashboard's response carried in `X-Correlation-ID`. So the log says which staff
+member looked at which account, as well as who changed what. `api` records the same address as
+the `operator` of a change itself. No line holds a request or response body, or the address an
+account lookup searched for.
+
+**When sign-in fails**, the dashboard is returned to with one of two codes, and `console`'s log
+has the reason:
+
+| What staff see | Log line | Check |
+|---|---|---|
+| `?sign_in=not_allowed` | `A sign-in was refused: the Google account is not on the allowlist`, with `account` | The address in `account` against `CONSOLE_STAFF_EMAILS`: a different Google account, an alias, a typo in the list |
+| `?sign_in=failed`, `reason: state_mismatch` | `A sign-in failed` | The sign-in took over ten minutes, the browser blocks cookies, or the dashboard's server is not passing `/api/*` on the same origin |
+| `?sign_in=failed`, `reason: code_refused` | `A sign-in failed` | The client's secret, and that the redirect URI in Google Cloud is `CONSOLE_PUBLIC_URL` + `/api/auth/callback` exactly |
+| `?sign_in=failed`, `reason: google_unreachable` or `keys_unavailable` | `A sign-in failed` | Outbound access from `console` to `oauth2.googleapis.com` and `www.googleapis.com` |
+| `?sign_in=failed`, `reason: InvalidAudienceError` | `A sign-in failed` | `CONSOLE_GOOGLE_CLIENT_ID` is another client's |
+| Google's own error page, `redirect_uri_mismatch` | none: the browser never returned | The authorized redirect URI in Google Cloud |
+| Signed in, then every change answers `csrf_failed` | `A changing request was refused` | `CONSOLE_PUBLIC_URL` is not the address in the browser's bar, character for character |
+| Signed in, then every operation answers `api_refused` | `The Eulen API refused the console's signature`, at `error` | `ADMIN_API_SECRET` differs between `console` and `api`, or the two clocks are over five minutes apart |
+| Signed in, then every operation answers `api_unreachable` | `The Eulen API did not answer an operation` | `CONSOLE_API_URL`, and that `api` is up |
+
 ### Which file types a deployment offers — and how to know
 
 `GET /v1/capabilities/attachments` publishes only the types the answering process has been seen
@@ -713,6 +793,7 @@ to a job that exhausted its retries comes back on the next restart.
 | `sweep_agent_runs` | 1m | Immediately | §12.3, §24.4: dispatches again, under a new deterministic job name, a Deep Research run or Council session that is not finished, has no live lease, is older than `AGENT_RUN_REDISPATCH_SECONDS` (120 s) and has no job of its latest dispatch still queued, running or waiting to retry. Covers a run nobody dispatched (a scheduled research task's, or a broker that was down at that moment) and one the queue gave up on. A scheduled task's occurrence with neither a `due_work` row nor a job in the queue gets a new row (§14.2), one that had begun only once no worker can still be on it (`METERING_CONCURRENCY_LEASE_SECONDS`, 2 h). It never ends a run: the executor the new job starts does that. Logs `redispatched=N`, occurrences included |
 | `reconcile_cost_ledger` | 24h | Next 02:00 UTC | §25.2: the previous UTC day's `ledger_lines` against Tinybird's daily totals. A difference logs at `error` naming each field; an unreadable stream logs at `warning` as **unreconciled**, never as agreed |
 | `watch_identity_provider` | 15m | Immediately | §5.2: fetches the identity provider's JWKS and raises (so ARQ records it and Sentry reports it) when the document is unreachable or unparseable, has no key the verifier accepts, has a key with no `kid` or a duplicated one, holds more than three keys, or carries any private member. Does nothing and says so when `IDENTITY_JWKS_URL` is unset. It does **not** run the provider's rotation — see the identity section |
+| `sweep_expired_grants` | 15m | Immediately | §19.7: ends every plan staff gave free whose end date has passed, each account in its own transaction. The account returns to the seat it holds where its institution still pays for one (`seat_resumed`); otherwise it has Idle's access (`grant_expired`), paused on its seat where that seat's term has passed, so a renewal resumes it, and on Idle where it has none. Nothing it holds is touched and nobody is told. An account whose grant cannot be ended is skipped and logged (`Ending an expired grant failed`, with its `user_id`), every other account is still ended, and the job then fails; the next run tries that account again. It needs only the database, so it runs whether or not Stripe is configured |
 
 **Every one schedules its own successor before it does any work.** The dispatcher deletes
 a row once it has been enqueued, so a job that scheduled at the end would lose its schedule
@@ -1190,6 +1271,67 @@ cannot be put right or waiting would harm someone, harm Eulen or break the law.
 and erased on request like any other. Shutting an account out erases nothing, and does not stop the
 same person signing up with another address.
 
+### Giving an account a plan free, and stopping a card plan's renewal
+
+The founders' rules of 2026-12-28 (architecture §19.7). Staff do both from the staff console (§1,
+"The staff console"), which calls the routes below with the signed-in staff member as `operator`,
+whatever the request said. They are on the same signed administrative surface
+(`ADMIN_API_SECRET`) as the picture and standing routes above, and can be called by hand the same
+way:
+
+```
+GET  /internal/v1/admin/accounts?email=<address>                # accounts with exactly this address
+GET  /internal/v1/admin/accounts/{user_id}                      # the account, its plan, usage and history
+POST /internal/v1/admin/accounts/{user_id}/plan/grant           # {"tier", "expires_at", "operator", "evidence"}
+POST /internal/v1/admin/accounts/{user_id}/plan/grant/revoke    # {"operator", "evidence"}
+POST /internal/v1/admin/accounts/{user_id}/plan/renewal/stop    # {"operator", "evidence"}
+GET  /internal/v1/admin/institutions                            # every institution, newest first
+```
+
+1. **Find the account.** The lookup matches the whole address, whatever its case, and lists every
+   account that has it, deleted ones included (`deleted_at`). Read the account before acting:
+   `plan.payer` says who pays for the plan now (`card`, `institution`, `grant` or `none`).
+2. **Grant** `plus`, `pro` or `max`. `expires_at` is always stated: an instant with an offset, or
+   `null` for a grant that lasts until someone revokes it. `evidence` is the reason on record. The
+   account has exactly the paid plan's features and limits at once, and nothing is charged. Nobody
+   is emailed, so tell the person yourself.
+3. **A grant is refused while anybody pays for the account's plan**, and the answer's `detail` says
+   which (`code`) and what to do (`message`):
+
+   | `code` | Status | What it means |
+   |---|---|---|
+   | `card_plan_in_force` | 409 | The person pays by card: paid, being retried, or already set to end. Stop the renewal (step 5) and grant once the plan has ended, or have them cancel it |
+   | `seat_in_force` | 409 | The account is on a seat its institution still pays for. Grant once the seat's term has ended |
+   | `stripe_subscription_live` | 409 | Stripe still runs a subscription for the account's customer that Eulen does not show as its plan; the message names it. Look at it in Stripe: cancel it if it should not exist, and grant again |
+   | `stripe_unavailable` | 503 | Stripe could not be asked, or this deployment has no Stripe key and the account has a Stripe customer. Nothing was granted. Send it again |
+   | `account_not_found` | 404 | No such account, or the person deleted it. A deleted account can be read and never changed |
+
+   An account that never had a Stripe customer is granted without Stripe being asked.
+4. **Change or end a grant.** A new grant replaces the open one, which is recorded as replaced by
+   you. **Revoke** ends it at once: the account returns to the seat it holds, where its institution
+   still pays for one, and otherwise has Idle's access. An account whose seat's term has passed
+   reads `paused` at the seat's plan, not `idle`: it is waiting for its institution's renewal,
+   which resumes it, as it would have without the grant. Nothing the account holds is deleted. A
+   grant with an end date ends the same way, by itself, within a quarter of an hour of it. A grant also ends when the person buys
+   a plan or redeems an institution's key, which replaces it, and when they delete the account.
+5. **Stop a card plan's renewal.** Stripe ends the plan when its paid period does: the person keeps
+   what they paid for and nothing is refunded. `changed: true` means Stripe answered and the request
+   is recorded under `renewal_stops`. `plan.ends_at_period_end` turns true a moment later, when
+   Stripe's own event arrives. `503 stripe_unavailable` means Stripe did not confirm: nothing was
+   recorded and the plan still renews, so send it again. `409 no_card_plan` means there is no card
+   plan to stop. **A plan an institution pays for is not ended from an account**: its term is
+   changed on the institution (above). To refund, use Stripe.
+
+Every act can be sent again: one that finds nothing to do answers `"changed": false` and records
+nothing. The grants and the renewal stops are in the account's export and go when it is erased.
+
+**If an account reads `paused` on a seat its institution has since renewed.** A grant that ends
+over a seat whose term has passed, in the same instant the institution's renewal is being recorded,
+can leave the holder paused on a seat that is paid for again: each read the other's work a moment
+too early. Nothing is charged and nothing is lost. Grant the account any plan and revoke the grant
+at once: ending a grant puts the account back on a seat that is paid for (step 4). The institution
+does not need to be renewed again, to a later date or at all.
+
 ### Telling every account about a change
 
 The Terms promise an email at least 30 days before a new price (7.1), a material change to Eulen or to
@@ -1428,7 +1570,9 @@ presented — those rows say so.
 | `STRIPE_SECRET_KEY` | `api`, `worker-post-turn` | Roll in Stripe, redeploy, revoke | Checkout and portal refuse with `billing_unavailable`; **nothing is charged** |
 | `STRIPE_WEBHOOK_SECRET` | `api` | **Add** the new endpoint secret in Stripe first, redeploy, then remove the old | A mismatch rejects webhooks; the sweeper (`sweep_stripe_events`) is the backstop |
 | `TRACK_A_SHARED_SECRET` | `api`, `worker-scheduled` | **Coordinate with Track A** — it verifies signatures and authenticates §23.4 reads | Deliveries fail with `http_401`-shaped retries and drain once both sides agree; nothing is lost |
-| `ADMIN_API_SECRET` | `api` | Change and redeploy | §19.6's provisioning and §25.4's export are refused until operators have the new value |
+| `ADMIN_API_SECRET` | `api`, `console` | Change on `api` and redeploy `api` and `console` together: `console`'s is a reference to `api`'s (§1, "The staff console") | §19.6's provisioning and §25.4's export are refused until operators have the new value. Between the two redeploys the staff console answers every operation `api_refused` and changes nothing |
+| `CONSOLE_SESSION_SECRET` | `console` | Generate a new one (`openssl rand -base64 48`), set it, redeploy | **Signs every staff member out**, and ends any sign-in in progress: they sign in again. Nothing else is affected. Rotate it when a session cookie may have been taken; to end one person's access, remove their address instead |
+| `CONSOLE_GOOGLE_CLIENT_SECRET` | `console` | Add a second secret to the OAuth client in Google Cloud, set it on `console`, redeploy, then delete the old one | With a secret Google refuses, nobody can sign in (`reason: code_refused`); staff already signed in keep working until their session ends, at most twelve hours |
 | `OBJECT_STORAGE_*` | `api`, workers, `ingest` | Issue a new R2 token, redeploy, revoke | Uploads and presigned reads fail; existing objects are untouched |
 | `EMAIL_API_KEY` | `api`, workers | Create the new key in Resend, set it, redeploy `api` and the workers, then delete the old key | Notification email is skipped; **the durable row still exists** (§17.4). **Account emails fail closed**: while `api` holds a key Resend refuses, every sign-up confirmation and password reset fails and the student is asked to retry (§32.115) — so the old key is deleted only after the new one is live |
 | `ACCOUNT_EMAIL_HOOK_SECRETS` (`api`) and `GOTRUE_HOOK_SEND_EMAIL_SECRETS` (`auth`) | `api`; the identity service | **One value in two services, rotated so neither ever lacks the other's.** Generate the new secret: `python -c "import base64,secrets;print('v1,whsec_'+base64.b64encode(secrets.token_bytes(32)).decode())"`. 1) Set `api`'s to `<old>\|<new>` and redeploy `api`: it accepts either. 2) Set `auth`'s to `<new>` and redeploy `auth`: it signs with the new one. 3) Set `api`'s to `<new>` and redeploy `api`. Never the other order: an identity service signing with a secret `api` does not hold is a `401` on every account email | Between a wrong step and its correction every sign-up confirmation and password reset fails (GoTrue logs `Hook requires authorization token`); nothing is sent with a wrong signature and nothing is lost but the requests in the gap, which students retry |
@@ -3044,6 +3188,26 @@ why; export it first.
 version ignores them. Do not downgrade past it while a notice is part-way: the record of who was told
 goes with the tables, and the notice would start again from the beginning.
 
+**0111 (plans given by staff)** adds the plan status `granted`, three plan-history reasons, the
+tables `plan_grants` and `plan_renewal_stops`, and an index on `lower(users.email)`. **The previous
+version cannot read `granted`**: `subscriptions.status` is a strict column (below), so every request
+of an account on a granted plan fails until the newer image is restored. **Before rolling the image
+back past this release, revoke every open grant** (§5), and check that
+`SELECT count(*) FROM plan_grants WHERE ended_at IS NULL` answers 0. Give them again once you have
+rolled forward: `plan_grants` keeps who had what, until when and why. The previous version ignores
+both tables. It has no `sweep_expired_grants` job, so the one `due_work` row left behind is
+dispatched once and fails; this release seeds it again when it starts. **Rolling forward can lose
+the same row.** A `worker-scheduled` of the previous version that is still running while this one
+is deployed fails the job it does not know, and the job is what schedules its next run. Railway
+deploys every service at once, so the order cannot be chosen there. Once this release runs
+everywhere, `SELECT 1 FROM due_work WHERE kind = 'sweep_expired_grants'` must return a row. On a
+healthy system the row is missing for a moment every quarter of an hour, between the scheduler
+handing the job over, which deletes it, and the job starting, which writes the next one. So if
+it is not there, ask again after a minute; if it is still not there, restart `scheduler`, which
+seeds the row when it starts. `alembic downgrade` drops both
+tables, and with them who was given a plan and whose renewal was stopped; export them first, or roll
+forward. The status stays in the database either way, because Postgres cannot drop an enum value.
+
 **An institution's history survives a rollback past a new event kind, from this release on.**
 Postgres cannot drop an enum value, so a kind a later release adds to `institution_event_kind` stays
 after its code is rolled back. This release reads such a row as `kind: "unknown"`, with the stored
@@ -3064,8 +3228,10 @@ with this: the Postgres types and labels are unchanged.
   `retrieval_events.state`, `.not_checked_reason`; `generations.purpose`, `.failure_cause`;
   `card_set_attempts.scope`; `study_group_reports.resolution`.
   A response that shows one carries `unknown` with the stored label in an `unknown_…` field beside
-  it: the operator's institution history (`unknown_from_status`, `unknown_to_status`) and picture
-  moderation history (`unknown_action`), and the student's card attempts (`unknown_scope`) and
+  it: the operator's institution history (`unknown_from_status`, `unknown_to_status`), picture
+  moderation history (`unknown_action`) and view of an account's plan history
+  (`unknown_from_tier`, `unknown_to_tier`, `unknown_from_status`, `unknown_to_status`,
+  `unknown_reason`), and the student's card attempts (`unknown_scope`) and
   group reports (`unknown_resolution`). The account export (§25.4)
   carries the label as stored, and the capability-state metric counts it under its label. SQL that
   only filters or sums on these columns never reads a value back and is unaffected.

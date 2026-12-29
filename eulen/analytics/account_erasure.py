@@ -220,6 +220,10 @@ STEPS: Final[tuple[Step, ...]] = (
     Step("profile_pictures", "user_id = :account"),
     Step("picture_moderations", "user_id = :account"),
     Step("account_actions", "user_id = :account"),
+    # What staff did about its plan and why (§19.7). The plan itself, and when each one began and
+    # ended, is the record that stays (`KEPT`).
+    Step("plan_grants", "user_id = :account"),
+    Step("plan_renewal_stops", "user_id = :account"),
     Step("account_notice_deliveries", "user_id = :account"),
     Step("device_signals", "observed_user_id = :account"),
     Step("consents", "user_id = :account"),

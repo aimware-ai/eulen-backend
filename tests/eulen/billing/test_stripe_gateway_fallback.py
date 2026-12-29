@@ -25,6 +25,7 @@ from eulen.billing.stripe_gateway import (
     SETUP_CURRENCY,
     FallbackOutcome,
     StripeGateway,
+    StripeNotConfiguredError,
     StripeUnavailableError,
 )
 from tests.eulen.billing.test_stripe_gateway import gateway, unreachable
@@ -278,6 +279,86 @@ async def test_a_subscription_stripe_was_not_paid_for_is_not_a_plan_carrying_on(
     assert attempt.subscription_id == "sub_fallback_1"
     assert attempt.status == status
     assert attempt.failure == f"status:{status}"
+
+
+# ------------------------------------------------ what still charges a customer ---
+
+
+def listed(*statuses: str, has_more: bool = False) -> SimpleNamespace:
+    """A page of a customer's subscriptions, one per status, as the SDK returns it."""
+    return SimpleNamespace(
+        data=[
+            SimpleNamespace(id=f"sub_{number}_{status}", status=status)
+            for number, status in enumerate(statuses)
+        ],
+        has_more=has_more,
+    )
+
+
+async def test_the_subscriptions_still_charging_a_customer_are_the_ones_named() -> None:
+    """Asked before a free plan is granted (§19.7). Every subscription not cancelled is listed;
+    one that is over, or was never paid for, is not live, and every other status is — a
+    retry, an unpaid invoice or a pause each still stands at Stripe."""
+    subscriptions = Recorder(
+        answer=listed(
+            "active",
+            "trialing",
+            "past_due",
+            "unpaid",
+            "paused",
+            "incomplete",
+            "incomplete_expired",
+            "canceled",
+            "a_status_added_later",
+        )
+    )
+
+    live = await fallback_gateway(subscriptions=subscriptions).live_subscriptions("cus_student")
+
+    assert live == (
+        "sub_0_active",
+        "sub_1_trialing",
+        "sub_2_past_due",
+        "sub_3_unpaid",
+        "sub_4_paused",
+        "sub_8_a_status_added_later",
+    )
+    assert subscriptions.calls == [({"customer": "cus_student", "limit": 100},)]
+
+
+async def test_a_customer_with_nothing_running_or_unknown_to_stripe_has_no_live_subscription() -> (
+    None
+):
+    none = fallback_gateway(subscriptions=Recorder(answer=listed("canceled")))
+    missing = stripe.InvalidRequestError("No such customer.", "customer", code="resource_missing")  # type: ignore[no-untyped-call]
+    gone = fallback_gateway(subscriptions=Recorder(error=missing))
+
+    assert await none.live_subscriptions("cus_student") == ()
+    assert await gone.live_subscriptions("cus_student") == ()
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        Recorder(error=unreachable()),
+        Recorder(error=stripe.InvalidRequestError("Invalid.", "customer")),  # type: ignore[no-untyped-call]
+        Recorder(error=stripe.AuthenticationError("Invalid API key.")),
+        Recorder(answer=listed("canceled", has_more=True)),
+    ],
+    ids=["unreachable", "refused", "bad_key", "more_than_a_page"],
+)
+async def test_live_subscriptions_are_never_guessed_where_stripe_could_not_say(
+    answer: Recorder,
+) -> None:
+    """ "None" is said only by Stripe: a grant decided on a guess could leave a card charged
+    beside a free plan."""
+    with pytest.raises(StripeUnavailableError):
+        await fallback_gateway(subscriptions=answer).live_subscriptions("cus_student")
+
+
+async def test_live_subscriptions_cannot_be_asked_without_a_key() -> None:
+    with pytest.raises(StripeNotConfiguredError):
+        await gateway(secret_key=None).live_subscriptions("cus_student")
 
 
 # ------------------------------------------------------------------ the saved card ---

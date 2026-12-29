@@ -13,12 +13,12 @@ redactors configured separately are two things that can drift apart.
 
 from __future__ import annotations
 
-from config.base import AppSettings
+from config.base import ProcessSettings
 from eulen.observability.logging import build_redactor, configure_logging
 from eulen.observability.sentry import configure_sentry
 
 
-def configure_observability(settings: AppSettings) -> None:
+def configure_observability(settings: ProcessSettings) -> None:
     """Configure logging and error reporting for this process.
 
     Called before anything else in the process emits a log line, so no record escapes

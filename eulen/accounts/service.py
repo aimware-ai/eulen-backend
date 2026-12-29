@@ -41,7 +41,7 @@ from typing import Final, NamedTuple
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts import catalogue, countries
+from eulen.accounts import catalogue, countries, grants
 from eulen.accounts.copy import context_changed
 from eulen.accounts.events.outbox import EventType, Outbox
 from eulen.accounts.models import (
@@ -649,11 +649,14 @@ async def soft_delete(session: AsyncSession, user: User, now: datetime) -> After
     (`AccountDeparture`): an account marked deleted that still held a group's seat, or a
     group whose owner was deleted and which nobody could any longer moderate, is a state a
     failure between the two writes would otherwise leave behind.
+
+    **A plan staff gave the account free ends with it** (`grants.end_for_deletion`, §19.7).
     """
     if user.deleted_at is not None:
         return _nothing
     user.deleted_at = now
     await session.flush()
+    await grants.end_for_deletion(session, user.id, now)
     aftermath = await _departure(session, user.id, now) if _departure is not None else _nothing
     logger.info("Account soft-deleted", extra={"user_id": str(user.id)})
     return aftermath

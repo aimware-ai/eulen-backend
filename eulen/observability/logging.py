@@ -17,7 +17,7 @@ separable without a parser per producer:
 | Field | Why it is on every line |
 |---|---|
 | `correlation_id` | The unit of work the line belongs to (§25.1); `null` outside one |
-| `service_role` | Which of §30.1's four processes emitted it |
+| `service_role` | Which of §30.1's four processes emitted it, or the staff console |
 | `environment` | Which profile is running |
 | `logger` | The module, so a noisy dependency is silenceable without code changes |
 
@@ -37,7 +37,7 @@ from typing import Any, Final
 
 from pydantic import SecretStr
 
-from config.base import AppSettings
+from config.base import ProcessSettings
 from eulen.observability.correlation import current_correlation_id
 from eulen.observability.escaping import escape_unsafe_characters
 from eulen.observability.redaction import Redactor, is_credential_field
@@ -94,7 +94,7 @@ _RESERVED_RECORD_ATTRIBUTES: Final[frozenset[str]] = frozenset(
 a call site as `extra=` and is emitted as a structured field."""
 
 
-def collect_secret_values(settings: AppSettings) -> tuple[str, ...]:
+def collect_secret_values(settings: ProcessSettings) -> tuple[str, ...]:
     """Return the live configured secret values, for scrubbing out of free text.
 
     Read once at configuration time. The settings object is frozen for the life of the
@@ -119,7 +119,7 @@ def collect_secret_values(settings: AppSettings) -> tuple[str, ...]:
     return tuple(values)
 
 
-def build_redactor(settings: AppSettings) -> Redactor:
+def build_redactor(settings: ProcessSettings) -> Redactor:
     """Build the redactor shared by the log formatter and Sentry's `before_send` hook."""
     return Redactor(secret_values=collect_secret_values(settings))
 
@@ -127,7 +127,7 @@ def build_redactor(settings: AppSettings) -> Redactor:
 class JsonFormatter(logging.Formatter):
     """Renders one log record as a single JSON object, redacted and escaped."""
 
-    def __init__(self, redactor: Redactor, settings: AppSettings) -> None:
+    def __init__(self, redactor: Redactor, settings: ProcessSettings) -> None:
         super().__init__()
         self._redactor = redactor
         self._environment = settings.environment.value
@@ -194,7 +194,7 @@ class JsonFormatter(logging.Formatter):
             return f"{record.msg!s} {redacted_args!r}"
 
 
-def configure_logging(settings: AppSettings, redactor: Redactor) -> None:
+def configure_logging(settings: ProcessSettings, redactor: Redactor) -> None:
     """Install the JSON handler on the root logger. Safe to call more than once."""
     handler = logging.StreamHandler(sys.stdout)
     handler.set_name(_HANDLER_NAME)

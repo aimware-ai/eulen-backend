@@ -85,3 +85,11 @@ worker-long-running: python -m eulen.worker long_running
 # manifest exits zero having ingested nothing, which §10.1.1 makes ordinary rather than a
 # failure.
 ingest: python -m eulen.knowledge.ingest
+
+# The staff console: an eighth entry, and not one of the roles above. A separate service behind
+# the staff dashboard at `admin.eulen.ai`, which signs staff in with Google and forwards a fixed
+# table of operations to `api`'s signed operator surface (`eulen/console`). It reads its own
+# settings and none of the backend's (`config/console.py`), installs the runtime dependencies
+# alone (`EULEN_INGEST_GROUP` unset), and has no public domain: the dashboard's server passes
+# `/api/*` to it over the private network, which is why it believes the same proxies as `api`.
+console: uvicorn eulen.console.main:create_app --factory --host 0.0.0.0 --port $PORT --forwarded-allow-ips 127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,169.254.0.0/16,fc00::/7,fe80::/10

@@ -471,6 +471,9 @@ async def test_the_schema_matches_the_tables_the_phases_have_declared(
         # 0110: the notices emailed before a change, and who was sent each (§17.6).
         "account_notices",
         "account_notice_deliveries",
+        # 0111: the plans staff give free, and the card plans staff stop renewing (§19.7).
+        "plan_grants",
+        "plan_renewal_stops",
         # §33.1 item 5's confirmed `visual+text` page-ranking signal, added after the
         # confirmatory run on an independent corpus settled the retrieval question
         # (`eval/pixel/confirmatory-v1/PREREGISTRATION.md`).

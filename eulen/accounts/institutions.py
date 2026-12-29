@@ -1020,15 +1020,38 @@ async def held_seat(
     second key is refused while one is held, a personal plan that ends falls back to it, and
     a renewal's resumed holders are the ones it would still cover.
     """
+    seat = await _redeemed_seat(session, subscription)
+    if seat is None or seat.paid_through <= now:
+        return None
+    return HeldSeat(seat=seat, institution=await institution_of(session, seat))
+
+
+async def lapsed_seat(
+    session: AsyncSession, subscription: Subscription, *, now: datetime
+) -> HeldSeat | None:
+    """The seat this account redeemed, if its term has passed, or `None`: `held_seat`'s other
+    half.
+
+    A renewal resumes the holders it finds paused on such a seat (`renew`), so a plan that ends
+    over one (§19.7) leaves the account paused on it, as the seat sweep does (`pause_ended`).
+    """
+    seat = await _redeemed_seat(session, subscription)
+    if seat is None or seat.paid_through > now:
+        return None
+    return HeldSeat(seat=seat, institution=await institution_of(session, seat))
+
+
+async def _redeemed_seat(
+    session: AsyncSession, subscription: Subscription
+) -> InstitutionSeat | None:
+    """The seat the plan's row names, where this same account redeemed it."""
     seat_id = subscription.institution_seat_id
     if seat_id is None:
         return None
     seat = await session.get(InstitutionSeat, seat_id)
     if seat is None or seat.redeemed_by_user_id != subscription.user_id:
         return None
-    if seat.paid_through <= now:
-        return None
-    return HeldSeat(seat=seat, institution=await institution_of(session, seat))
+    return seat
 
 
 async def covered_otherwise(
@@ -1039,7 +1062,8 @@ async def covered_otherwise(
     now: datetime,
 ) -> bool:
     """Whether the account is covered by something §19.6's fallback must never replace: a plan
-    the student pays for other than the subscription `besides`, or a seat still paid for.
+    the student pays for other than the subscription `besides`, a seat still paid for, or a
+    plan staff gave free (§19.7).
 
     Asked by both authors of a fallback's outcome — the sweep, from Stripe's answer, and the
     webhook for the subscription it created — before either moves the plan. Moving it
@@ -1049,6 +1073,9 @@ async def covered_otherwise(
     sweep ends it at its period end.
     """
     if personal_plan_in_force(subscription) and subscription.stripe_subscription_id != besides:
+        return True
+    if subscription.status is SubscriptionStatus.GRANTED:
+        # Granted in the seconds the charge was in flight, after the seat's term had passed.
         return True
     return (
         subscription.status is SubscriptionStatus.INSTITUTIONAL
