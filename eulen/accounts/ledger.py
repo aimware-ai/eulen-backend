@@ -938,11 +938,20 @@ async def abandon_exposure(
     For a caller that does not hold the action's row. The row is taken here, before the
     call's, as every other write that concludes a call takes them (`CreditService._record`,
     `release`): two that took them in opposite orders could each wait for the other.
+
+    The amount is added by the database, not to the row as this session holds it: a caller
+    that read the row before taking it would write over what another process added since.
     """
-    entry = await entry_for(session, reservation_id, lock=True)
+    await entry_for(session, reservation_id, lock=True)
     lost = await abandon_exposures(session, (identifier,))
-    if entry is not None and lost:
-        entry.unaccounted_credits = (entry.unaccounted_credits or Decimal(0)) + lost
+    if lost:
+        await session.execute(
+            update(CreditLedgerEntry)
+            .where(CreditLedgerEntry.reservation_id == reservation_id)
+            .values(
+                unaccounted_credits=func.coalesce(CreditLedgerEntry.unaccounted_credits, 0) + lost
+            )
+        )
 
 
 async def take_exposures(session: AsyncSession, reservation_id: uuid.UUID) -> Decimal:
