@@ -1795,7 +1795,7 @@ class TurnRunner:
                         effort=self.effort(prepared.dial),
                     )
                     held = grounding.passages
-                    screens = script_guard.screens(prepared.content, assembled.messages)
+                    screens = script_guard.screens(_written(prepared), assembled.messages)
                     marks.generation_started_at = now()
                     async for batch in _racing_batches(
                         metered.stream(request, on_queued=on_queued),
@@ -2067,7 +2067,7 @@ class TurnRunner:
                 extra={"generation_id": str(prepared.generation_id)},
             )
             return None
-        screens = script_guard.screens(prepared.content, assembled.messages)
+        screens = script_guard.screens(_written(prepared), assembled.messages)
         if screens is None:
             return corrected
         return screens.answer.passed(corrected) + await script_guard.restored(
@@ -2384,6 +2384,13 @@ def _span(citation: citation_rules.Citation) -> tuple[uuid.UUID | None, str, int
     outcome, and a second row for it would count it twice.
     """
     return (citation.chunk_id, citation.quote, citation.char_start, citation.char_end)
+
+
+def _written(prepared: Prepared) -> str:
+    """What the people in `prepared`'s conversation wrote themselves: their earlier messages
+    and this one. The profile, the memories and the rest of what a turn is given reach the
+    model in messages of the same role and are not their words (`script_guard.screens`)."""
+    return "\n".join((script_guard.asked(prepared.history), prepared.content))
 
 
 def _check(interrupt: Interrupt | None) -> None:

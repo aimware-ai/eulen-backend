@@ -90,12 +90,20 @@ def slipping(
     return respond
 
 
-async def _turn(api: httpx2.AsyncClient, content: str) -> tuple[str, str]:
-    """Ask `content` in a new thread: the thinking and the answer as they were streamed."""
+async def _thread(api: httpx2.AsyncClient) -> str:
     created = await api.post("/v1/threads", headers=bearer(TOKEN))
     assert created.status_code == status.HTTP_201_CREATED
+    identifier: str = created.json()["id"]
+    return identifier
+
+
+async def _turn(
+    api: httpx2.AsyncClient, content: str, *, thread: str | None = None
+) -> tuple[str, str]:
+    """Ask `content` in `thread`, or in a new one: the thinking and the answer as they were
+    streamed."""
     answered = await api.post(
-        f"/v1/threads/{created.json()['id']}/messages",
+        f"/v1/threads/{thread or await _thread(api)}/messages",
         headers=bearer(TOKEN),
         json={"content": content},
     )
@@ -197,3 +205,48 @@ async def test_chinese_the_person_wrote_is_theirs_and_no_call_is_made(
 
     assert answer == "".join(quoting)
     assert asked == []
+
+
+async def test_a_follow_up_in_a_conversation_written_in_chinese_is_not_screened(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
+) -> None:
+    """The person writes the script, whichever of their messages shows it: "continue" after a
+    question in Chinese is answered as that conversation is, and no call is made."""
+    asked: list[dict[str, Any]] = []
+    chinese = ("熵是系统无序程度的量度。", "它在孤立系统中不会减少。")
+    install(api_app, slipping([], asked, thinking=(), answer=chinese))
+    thread = await _thread(api)
+
+    await _turn(api, "请解释熵", thread=thread)
+    _, answer = await _turn(api, "continue", thread=thread)
+
+    assert answer == "".join(chinese)
+    assert asked == []
+
+
+async def test_a_person_who_asks_for_chinese_gets_it_as_written(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
+) -> None:
+    """A translation asked for in English holds no Chinese in the request. Naming the
+    language is asking for it, so the answer is neither held nor sent to be written again."""
+    asked: list[dict[str, Any]] = []
+    translated = ("In Mandarin, water is 水 ", "and fire is 火.")
+    install(api_app, slipping([], asked, thinking=(), answer=translated))
+
+    _, answer = await _turn(api, "How do I say water and fire in Mandarin?")
+
+    assert answer == "".join(translated)
+    assert asked == []
+
+
+async def test_a_reply_that_is_not_a_repair_leaves_the_answer_as_the_model_wrote_it(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: uuid.UUID
+) -> None:
+    """The rewriting call answered with a comment of its own: nothing of it reaches the
+    answer, which is shown and stored complete, with its word."""
+    install(api_app, slipping(["I cannot help with that request."], [], thinking=()))
+
+    _, answer = await _turn(api, "هل يوجد دليل على ذلك؟")
+
+    assert answer == "".join(ANSWER)
+    assert (await _stored(api_app)).content == answer

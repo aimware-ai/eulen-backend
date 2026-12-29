@@ -35,6 +35,24 @@ class Rewriter:
         return self.answers.pop(0)
 
 
+class Replacing(Rewriter):
+    """A rewriting call that does its job: the passage with one word put for another."""
+
+    def __init__(self, old: str, new: str) -> None:
+        super().__init__()
+        self._old, self._new = old, new
+
+    async def __call__(self, before: str, passage: str) -> str | None:
+        self.asked.append((before, passage))
+        return passage.replace(self._old, self._new)
+
+
+def screens_of(messages: tuple[Message, ...]) -> script_guard.Screens | None:
+    """The screens for a turn that sends `messages`, every user message of which a person
+    wrote."""
+    return script_guard.screens(script_guard.asked(messages), messages)
+
+
 def fed(screen: Screen, text: str, size: int = 3) -> str:
     """What `screen` releases of `text` arriving `size` characters at a time."""
     return "".join(screen.passed(text[at : at + size]) for at in range(0, len(text), size))
@@ -94,13 +112,125 @@ def test_a_file_the_person_attached_is_part_of_what_the_turn_was_given() -> None
     assert "本文研究绿茶" in script_guard.shown((message,))
 
 
+def test_a_file_s_name_is_part_of_what_the_turn_was_given() -> None:
+    """The model is shown each file under its name, so an answer that names the file quotes it."""
+    message = Message(
+        role=WireRole.USER,
+        content="Summarise this file.",
+        attachments=(Attachment(id="a", label="绿茶研究.pdf", text="Green tea and sleep."),),
+    )
+    screens = screens_of((message,))
+    assert screens is not None
+
+    text = "The file 绿茶研究.pdf reports a small effect."
+    assert fed(screens.answer, text) + screens.answer.passed("", ended=True) == text
+
+
+def test_the_radicals_and_the_ideographic_zero_are_chinese_characters_too() -> None:
+    for character in ("\u3007", "\u2f08", "\u2e81", "\U00031350"):
+        assert Screen("").stray(f"a {character} b") == 2
+
+
+# ---------------------------------------------------------------- where the check is off ---
+
+
 def test_a_question_written_in_chinese_is_not_screened() -> None:
-    assert script_guard.screens("请解释熵", (Message.user("请解释熵"),)) is None
-    assert script_guard.screens("Explain entropy", (Message.user("Explain entropy"),)) is not None
+    assert screens_of((Message.user("请解释熵"),)) is None
+    assert screens_of((Message.user("Explain entropy"),)) is not None
+
+
+def test_a_follow_up_in_a_conversation_the_person_wrote_chinese_in_is_not_screened() -> None:
+    """The person writes the script, whichever of their messages shows it: "continue" after a
+    question in Chinese is still that conversation."""
+    messages = (
+        Message.user("请用中文解释一下熵是什么"),
+        Message.assistant("熵是系统无序程度的量度。"),
+        Message.user("continue"),
+    )
+
+    assert screens_of(messages) is None
+
+
+def test_a_person_who_names_a_language_written_in_these_characters_is_not_screened() -> None:
+    """Asked for, in English or Arabic, in this message or an earlier one: what they are
+    given may be written in it."""
+    for asking in (
+        "How do I say water in Mandarin?",
+        "Translate this sentence into Chinese, please.",
+        "ترجم هذه الجملة إلى الصينية",
+        "اكتبها باللغة اليابانية",
+        "What is the kanji for river?",
+    ):
+        follow_up = (Message.user(asking), Message.assistant("…"), Message.user("and fire?"))
+        assert screens_of((Message.user(asking),)) is None, asking
+        assert screens_of(follow_up) is None, asking
+
+    assert screens_of((Message.user("Explain entropy in plain words."),)) is not None
+
+
+def test_what_eulen_puts_beside_the_person_s_words_does_not_name_a_language_for_them() -> None:
+    """The profile and the memories reach the model as messages of the same role as the
+    person's. A course called "Chinese for Beginners" in them is not the person asking for
+    Chinese."""
+    messages = (
+        Message.user("Studies: Chinese for Beginners (I), Physics 101."),
+        Message.user("Explain entropy in plain words."),
+    )
+
+    assert script_guard.screens("Explain entropy in plain words.", messages) is not None
+
+
+def test_material_that_is_itself_chinese_is_not_screened_and_a_quoted_term_still_is() -> None:
+    """A lesson or a paper in Chinese is work Chinese belongs in, whatever language the
+    request was typed in. A source that only quotes a term is not: the term passes, and a
+    slip beside it is still caught."""
+    lesson = (
+        "第一课 你好。我叫王明、我是学生。今天我们学习问候语、早上好、晚上好、再见、谢谢、不客气。"
+        "请跟老师一起读课文。"
+    )
+    assert sum(len(run) for run in script_guard.HAN.findall(lesson)) >= 40
+
+    def about(text: str) -> tuple[Message, ...]:
+        return (
+            Message(
+                role=WireRole.USER,
+                content="Make study notes from this file.",
+                attachments=(Attachment(id="a", label="file.pdf", text=text),),
+            ),
+        )
+
+    assert screens_of(about(lesson)) is None
+    assert script_guard.belongs("", lesson)
+
+    quoting = screens_of(about("The withering step (回潮) comes first."))
+    assert quoting is not None
+    assert quoting.answer.passed("It is called 回潮, ") == "It is called 回潮, "
+    assert quoting.answer.passed("所以 it matters.") == ""
+
+
+def test_a_thread_answered_in_chinese_is_not_screened_and_one_slip_does_not_make_it_so() -> None:
+    """Earlier answers count toward the material: a conversation that has been answered in
+    Chinese goes on being. One word that slipped into an answer is far below the count."""
+    taught = (
+        Message.user("What is the character for water, and how is it used?"),
+        Message.assistant(
+            "水 is water. 我喝水。他们在河边喝水。水很清、也很冷。"
+            "我们每天都要喝很多水、因为水对身体很好。夏天的时候、我们喝得更多。"
+        ),
+        Message.user("use it in another sentence"),
+    )
+    slipped = (
+        Message.user("اشرح الفرق"),
+        Message.assistant("الفرق約 واضح"),
+        Message.user("وضح أكثر"),
+    )
+
+    assert screens_of(taught) is None
+    assert screens_of(slipped) is not None
 
 
 def test_what_arrived_and_was_not_released_is_counted() -> None:
-    screens = script_guard.screens("سؤال", (Message.user("سؤال"),))
+    screens = screens_of((Message.user("سؤال"),))
     assert screens is not None
 
     screens.thinking.passed("نفكر 研究者 هنا")
@@ -199,13 +329,95 @@ async def test_no_more_than_the_bounded_number_of_calls_is_made_for_one_stream()
     screen = Screen("")
     text = "".join(f"جملة {n} 約 هنا. جملة سليمة.\n" for n in range(10))
     released = fed(screen, text, size=50)
-    rewrite = Rewriter(*("تقريبًا هنا.",) * 10)
+    rewrite = Replacing("約", "تقريبًا")
 
     whole = released + await script_guard.restored(screen, rewrite)
 
     assert len(rewrite.asked) == script_guard.MAX_REWRITES
     assert whole.count("約") == 10 - script_guard.MAX_REWRITES
     assert whole.count("جملة سليمة.") == 10
+
+
+# ------------------------------------------------------------ which rewrite is a repair ---
+
+HEAD = "The "
+PASSAGE = "速度 of the body is high [3]. The next sentence is clean."
+"""An answer released up to its stray word, and what was held from there."""
+
+
+async def repaired(reply: str | None, *, given: str = "", text: str = HEAD + PASSAGE) -> str:
+    """The whole answer once `reply` has come back for its one stray passage."""
+    screen = Screen(given)
+    released = fed(screen, text)
+    return released + await script_guard.restored(screen, Rewriter(reply))
+
+
+async def test_a_rewrite_that_changed_only_the_chinese_is_kept() -> None:
+    assert await repaired("speed of the body is high [3].") == (
+        "The speed of the body is high [3]. The next sentence is clean."
+    )
+
+
+async def test_a_reply_that_restates_the_sentence_from_its_start_has_the_start_taken_off() -> None:
+    """The passage starts mid-sentence, at the stray word, because the words before it are on
+    the person's screen already. A reply that begins the sentence again would double them."""
+    assert await repaired("The speed of the body is high [3].") == (
+        "The speed of the body is high [3]. The next sentence is clean."
+    )
+
+
+async def test_a_reply_that_starts_with_a_longer_word_is_not_taken_for_the_sentence_again() -> None:
+    assert await repaired("Internal terms it holds.", text="In 内部 terms it holds.") == (
+        "In Internal terms it holds."
+    )
+
+
+async def test_lines_written_in_chinese_come_back_as_lines() -> None:
+    """A note written wholly in Chinese is put into the question's language line for line;
+    a reply that adds a line of its own is not that."""
+    text = "研究发现增长了12%。\n样本量很小。\nA clean line."
+
+    assert await repaired("The study found a 12% rise.\nThe sample was small.", text=text) == (
+        "The study found a 12% rise.\nThe sample was small.\nA clean line."
+    )
+    assert await repaired("The study found a 12% rise.\nThe sample\nwas small.", text=text) == text
+
+
+async def test_a_reply_that_is_not_a_repair_leaves_the_passage_as_written() -> None:
+    """A comment, a refusal, the markers repeated, the rest of the passage dropped or reworded,
+    a second line where one word stood: none of them changed only the Chinese."""
+    for reply in (
+        "Here is the repaired passage: speed of the body is high [3].",
+        "I'm sorry, I can't help with that.",
+        "[[PASSAGE]]\nspeed of the body is high [3].\n[[END PASSAGE]]",
+        "speed",
+        "s",
+        "speed of the object is large [3].",
+        "speed of the body is high.",
+        "speed\nof the body is high [3].",
+        "speed of the body is high [3]. Let me know if you need anything else.",
+    ):
+        assert await repaired(reply) == HEAD + PASSAGE, reply
+
+
+async def test_a_term_quoted_from_what_was_given_is_kept_by_a_repair() -> None:
+    """Only the stray run may change. A term the source uses is part of what must still be
+    there, with the punctuation around it."""
+    given = "The withering step (回潮) comes first."
+    text = "It is 所以 called 回潮「rehumidification」here."
+
+    assert await repaired(
+        "therefore called 回潮「rehumidification」here.", given=given, text=text
+    ) == ("It is therefore called 回潮「rehumidification」here.")
+    assert await repaired("therefore called rehumidification here.", given=given, text=text) == text
+
+
+async def test_chinese_punctuation_goes_with_the_words_it_stands_among() -> None:
+    text = "Both 速度、加速度 are vectors."
+
+    assert await repaired("speed and acceleration are vectors.", text=text) == (
+        "Both speed and acceleration are vectors."
+    )
 
 
 async def test_a_passage_too_long_to_come_back_whole_is_not_sent() -> None:
@@ -266,13 +478,15 @@ def test_the_request_is_the_instruction_then_the_three_texts_between_their_marke
 
 def test_the_call_reads_the_question_and_the_passage_and_nothing_about_the_person() -> None:
     """No profile, memory, history or source: the two messages hold the instruction and the
-    three texts, each bounded."""
-    request = script_guard.build_request("q" * 5_000, "b" * 5_000, "passage 約", LEVELS)
+    three texts, each bounded. Of a long question, a conversation's messages, the newest end
+    is what is read."""
+    request = script_guard.build_request("q" * 5_000 + "Z", "b" * 5_000, "passage 約", LEVELS)
     system, user = request.messages
 
     assert len(request.messages) == 2
     assert system.content == script_guard.REWRITE_INSTRUCTION
-    assert user.content.count("q") == script_guard.QUESTION_CHARACTERS
+    assert user.content.count("q") == script_guard.QUESTION_CHARACTERS - 1
+    assert user.content.count("Z") == 1
     assert user.content.count("b") == script_guard.BEFORE_CHARACTERS
 
 
