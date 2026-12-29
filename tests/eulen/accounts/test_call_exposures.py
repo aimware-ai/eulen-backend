@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 
 from config.base import AppSettings
 from eulen.accounts import ledger
@@ -33,6 +33,7 @@ from eulen.accounts.metering import (
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.data.engine import Database
+from tests.conftest import until_waiting_on_a_lock
 from tests.eulen.accounts.test_cost_ceiling import cap, spent
 from tests.eulen.accounts.test_credits import (
     CHAT_MODEL,
@@ -441,37 +442,47 @@ async def test_a_clearance_asked_for_again_on_purchased_credits_becomes_eulens(
     assert await committed(database, student, now) == cap(metering, Tier.PLUS, now) + Decimal(60)
 
 
-async def test_the_sweep_records_an_old_call_and_leaves_one_opened_since(
-    metering: CreditService, database: Database, student: uuid.UUID
+async def test_the_sweep_leaves_a_call_asked_for_again_while_it_waited_for_the_action(
+    database: Database, student: uuid.UUID
 ) -> None:
-    """On a closed action, a call older than the cutoff goes onto the action's record and is
-    counted once; one opened since is somebody's, and stays in flight."""
+    """The sweep finds an old call while a writer that holds the action's row is asking for
+    the same name again. It waits for the action's row before it touches the call, and then
+    leaves it: under the old name stands a new call, which is somebody's."""
     now = datetime.now(UTC)
-    reservation = uuid.uuid4()
-    old, fresh = uuid.uuid4(), uuid.uuid4()
+    reservation, name = uuid.uuid4(), uuid.uuid4()
+
+    def call(amount: str, opened_at: datetime) -> CallExposure:
+        return CallExposure(
+            id=name,
+            user_id=student,
+            reservation_id=reservation,
+            credits=Decimal(amount),
+            created_at=opened_at,
+        )
+
     async with database.session() as session:
         session.add(_row(student, reservation, status=LedgerStatus.SETTLED, settled_at=now))
-        for identifier, opened_at in ((old, now - timedelta(hours=3)), (fresh, now)):
-            session.add(
-                CallExposure(
-                    id=identifier,
-                    user_id=student,
-                    reservation_id=reservation,
-                    credits=Decimal(25),
-                    created_at=opened_at,
-                )
-            )
+        session.add(call("25", now - timedelta(hours=3)))
 
-    async with database.session() as session:
-        expired = await ledger.expire_exposures(session, opened_before=now - timedelta(hours=2))
+    async def sweep() -> int:
+        async with database.session() as session:
+            return await ledger.expire_exposures(session, opened_before=now - timedelta(hours=2))
 
-    assert expired == 1
+    async with database.session() as writer:
+        await ledger.entry_for(writer, reservation, lock=True)
+        await writer.execute(delete(CallExposure).where(CallExposure.id == name))
+        writer.add(call("40", now))
+        await writer.flush()
+        sweeping = asyncio.create_task(sweep())
+        await until_waiting_on_a_lock(database)
+
+    assert await sweeping == 0
     assert await exposures(database, student) == 1
     async with database.session() as session:
         entry = await ledger.entry_for(session, reservation)
     assert entry is not None
-    assert entry.unaccounted_credits == Decimal(25)
-    assert await committed(database, student, now) == Decimal(50)
+    assert not entry.unaccounted_credits
+    assert await committed(database, student, now) == Decimal(40)
 
 
 async def test_a_row_taken_is_read_as_it_stands_not_as_the_session_first_saw_it(

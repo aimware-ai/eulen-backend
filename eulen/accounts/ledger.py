@@ -982,9 +982,10 @@ async def expire_exposures(session: AsyncSession, *, opened_before: datetime) ->
     `unaccounted_credits`, and only on a closed action: an open one is still somebody's, and is
     the sweep's to close.
 
-    The candidates are read without taking them. Each action's row is then taken before its
-    call's, as every write that concludes a call takes them, and the call is removed only if
-    it is still the old one: a name asked for again since is a new call.
+    The candidates are read without taking them, in one order, so two sweeps at once take
+    their rows in the same order. Each action's row is then taken before its call's, as
+    every write that concludes a call takes them, and the call is removed only if it is still
+    the old one: a name asked for again since is a new call.
     """
     candidates = (
         await session.execute(
@@ -997,22 +998,19 @@ async def expire_exposures(session: AsyncSession, *, opened_before: datetime) ->
                 CallExposure.created_at < opened_before,
                 CreditLedgerEntry.status != LedgerStatus.RESERVED,
             )
+            .order_by(CallExposure.reservation_id, CallExposure.id)
         )
     ).all()
     expired = 0
     for identifier, reservation_id in candidates:
         await entry_for(session, reservation_id, lock=True)
-        taken = (
-            await session.scalars(
-                delete(CallExposure)
-                .where(CallExposure.id == identifier, CallExposure.created_at < opened_before)
-                .returning(CallExposure.credits)
-            )
-        ).all()
-        if taken:
-            await _keep_unaccounted(
-                session, reservation_id, sum((Decimal(amount) for amount in taken), Decimal(0))
-            )
+        taken = await session.scalar(
+            delete(CallExposure)
+            .where(CallExposure.id == identifier, CallExposure.created_at < opened_before)
+            .returning(CallExposure.credits)
+        )
+        if taken is not None:
+            await _keep_unaccounted(session, reservation_id, Decimal(taken))
             expired += 1
     return expired
 
