@@ -354,9 +354,9 @@ def test_the_api_image_must_install_the_group_it_publishes_from(
 
     `GET /v1/capabilities/attachments` is served by `api`, and `POST /v1/attachments`
     validates against the same answer. An `api` image built without the document-processing
-    group publishes **only text and citation** — no PDF, no images, no Office, no
-    spreadsheets — whatever the workers are able to process, because every other route's
-    parser probes for a library that image never installed.
+    group publishes **only text, citation and spreadsheet files** — no PDF, no Word or
+    PowerPoint, no audio, and no images with this OCR engine — whatever the workers are able to
+    process, because every other route probes for a library that image never installed.
 
     This is why the `Procfile` puts `api` on the `--group ingest` line. Asserting it here
     rather than trusting the recipe: the failure is silent, and its symptom is a composer that

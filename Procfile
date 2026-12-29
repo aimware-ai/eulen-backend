@@ -1,8 +1,8 @@
 # The four process roles one codebase runs as (§30.1), declared from the first deploy so
 # the process split is legible in the deployment manifest rather than discovered later.
 #
-# All seven entries are now live. The remaining commented note is about *which dependency
-# group each image installs*, not about which code exists.
+# Every one of their entries is now live. The remaining commented note is about *which
+# dependency group each image installs*, not about which code exists.
 #
 # `worker-post-turn` went live in Phase 4: it processes verified Stripe webhooks (§19.2),
 # which is the post-turn class's "seconds, must not block the response" contract applied
@@ -22,16 +22,15 @@
 #
 # **Dependency groups per image.** Nixpacks installs the runtime dependencies alone; the
 # `ingest` group (§27's "Document processing" list -- `docling`, `pdfplumber` and
-# the adopted OCR engine's SDK) is what `scheduler`, `worker-interactive`, `worker-post-turn`
-# and `worker-scheduled` never import, and §32.1 puts ingestion in its own image for exactly
-# that reason. What remains heavy in it is `torch`, behind Docling's layout models; the OCR
-# half is now an endpoint and a key, because §10.3.4's gate selected a hosted service and
-# the four local engines it beat moved to `bakeoff`. A service asks for the group with
-# `EULEN_INGEST_GROUP=1`, which `nixpacks.toml`'s install phase turns into
-# `uv sync --frozen --no-dev --group ingest`:
+# the adopted OCR engine's SDK) is what only the services that ask for it below ever import, and
+# §32.1 puts ingestion in its own image for exactly that reason. What remains heavy in it is
+# `torch`, behind Docling's layout models; the OCR half is now an endpoint and a key, because
+# §10.3.4's gate selected a hosted service and the four local engines it beat moved to
+# `bakeoff`. A service asks for the group with `EULEN_INGEST_GROUP=1`, which
+# `nixpacks.toml`'s install phase turns into `uv sync --frozen --no-dev --group ingest`:
 #
 #     EULEN_INGEST_GROUP=1   # api, worker-long-running, ingest
-#     (unset)                # scheduler, worker-interactive, worker-post-turn, worker-scheduled
+#     (unset)                # every other entry, `console` included
 #
 # **`api` asks, and that is a correction rather than a preference.** §32.44 makes
 # availability an *import probe* in the process that answers it, and the process that
@@ -43,7 +42,7 @@
 #
 # The alternative -- publishing from configuration and a declared role rather than from a
 # probe -- is exactly the claim §32.44 refuses, so the group follows the endpoint. One
-# lockfile still governs all of it (§32.2), and the other four never parse an upload: a
+# lockfile still governs all of it (§32.2), and no other service parses an upload: a
 # turn reads what ingestion already extracted. `worker-interactive` and
 # `worker-scheduled` do read the text layer of a PDF fetched from the web, with `pypdfium2` and
 # `pypdf` from the runtime dependencies (§32.82).

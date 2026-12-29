@@ -4,7 +4,7 @@
 `nixpacks.toml` is shared by every Railway service, so both additions are **opt-in** and cannot
 touch a service that did not ask: a build command that ran `python` unconditionally would fail
 every service whose image lacks the ingestion group, and an install command that always named
-`--group ingest` would put Docling, torch and the OCR SDK into four images that never parse an
+`--group ingest` would put Docling, torch and the OCR SDK into every image that never parses an
 upload. What `api` cannot do without the group is start at all in production: its OCR
 extension is `REFUSES`, so an image with no Azure SDK exits in the lifespan rather than serving
 a product with no attachments.

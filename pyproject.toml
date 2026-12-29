@@ -193,14 +193,12 @@ dependencies = [
     # which is what makes correct Arabic glyph shaping and bidi reordering achievable at
     # all (a base-14-font PDF library has no Arabic glyph coverage whatsoever).
     #
-    # **Top-level dependencies, not `ingest`-group ones, and that is a deliberate split
-    # from `docling`'s own transitive `openpyxl`.** `eulen/knowledge/ingestion/plain.py`
-    # already imports `openpyxl` to *read* a spreadsheet upload, on the ingestion image
-    # alone. Export renders asynchronously on the ordinary `worker` process
-    # (`eulen/worker.py`'s `LONG_RUNNING` queue), which never installs the `ingest` group
-    # — so the same library is declared again here, explicitly, as what it actually is on
-    # this path: a runtime dependency of the general application, not an ingestion-image
-    # extra it happened to get for free.
+    # **Top-level dependencies, not `ingest`-group ones, although `docling` brings
+    # `openpyxl` too.** Exports render on `worker-long-running`, which installs the group, but
+    # `eulen/worker.py` is one module for every queue and imports the renderers with it: every
+    # worker loads `python-docx`, `openpyxl` and `python-pptx` as it starts, and the workers
+    # without the group could not start if they were in it. `openpyxl` also *reads* a
+    # spreadsheet upload (`eulen/knowledge/ingestion/plain.py`).
     #
     # Licences, per §28's standing check: `python-docx` MIT, `openpyxl` MIT, `python-pptx`
     # MIT, WeasyPrint BSD-3.
@@ -212,10 +210,10 @@ dependencies = [
     # for PDF is drawn as a one-page PDF and rendered to PNG by `pypdfium2` — PDFium, the
     # rasteriser `eulen/knowledge/ingestion/render.py`'s `render_pages` already uses for page
     # images, which is the function the export calls. Declared here because both paths import
-    # it directly: it previously reached the tree only through `docling`, in the `ingest`
-    # group, which the worker that renders exports never installs. Rasterising through
-    # WeasyPrint rather than a standalone SVG renderer is deliberate — WeasyPrint's
-    # fontconfig matching picks a weight-correct Arabic face, where `resvg` (evaluated
+    # it directly, and because `worker-interactive` and `worker-scheduled`, which do not install
+    # the `ingest` group, read fetched PDFs with it (`eulen/knowledge/external/pdf.py`).
+    # Rasterising through WeasyPrint rather than a standalone SVG renderer is deliberate —
+    # WeasyPrint's fontconfig matching picks a weight-correct Arabic face, where `resvg` (evaluated
     # 2026-09-27) falls back to the first installed face with the glyph, Kufi Black
     # included. Licence: Apache-2.0 or BSD-3-Clause; PDFium itself BSD-3 (§28's standing
     # check).
@@ -432,14 +430,13 @@ ingest = [
     # what refuses an entity-expansion ("billion laughs") bomb inside a workbook. It is
     # optional to openpyxl, so it is declared here, where the reader runs.
     "defusedxml>=0.7.1",
-    # `numpy` is imported by three modules of this group — `ingestion/candidates.py`
+    # `numpy` is imported by two modules of this group — `ingestion/candidates.py`
     # (the OCR bake-off's engine adapters) and `ingestion/ocr.py` (the page-image
     # path) — and it belongs here rather than at top level for the same reason
     # `torch` is pinned to a CPU index and `docling` is a group at all: it arrives
-    # with the ingestion stack, and the `scheduler`, `worker-interactive`, `worker-post-turn`
-    # and `worker-scheduled` processes never import it (`Procfile`). Declaring it at
-    # top level would put a scientific stack into every always-on image to serve a
-    # workload that does not run there. Already present through `docling`.
+    # with the ingestion stack, and the services that do not install the group never import
+    # it (`Procfile`). Declaring it at top level would put a scientific stack into every
+    # always-on image to serve a workload that does not run there. Already present through `docling`.
     # Licence: BSD-3-Clause (§28's standing check).
     "numpy>=2.3",
     # `docling-core` is a distribution of its own, not part of `docling`, and
