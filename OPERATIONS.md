@@ -578,9 +578,10 @@ few hundred bytes of the real format to decode, once, on first use. Both `api` a
 `worker-long-running` log the result at startup as `ingestion_types_offered` and
 `ingestion_types_withdrawn` (a type whose route is served but whose decoder failed — the line to read
 when someone reports that a format is missing). After a deploy, check that the capabilities answer
-lists every type you expect; a missing `image/heic`, `application/pdf` or `.xlsx` means that
-service's image did not install the `ingest` dependency group (it is missing `EULEN_INGEST_GROUP=1`,
-see below) or a native library did not load, and a warning with `decoder_canary` names which check
+lists every type you expect; a missing `application/pdf`, `.docx` or `.pptx` means that service's
+image did not install the `ingest` dependency group (it is missing `EULEN_INGEST_GROUP=1`, see below)
+or a native library did not load. What reads `image/heic` and `.xlsx` is in every image, so one of
+them missing alone is a library that did not load. A warning with `decoder_canary` names which check
 failed. Nothing fails for the student: the type is simply not offered. An `api` without the group
 does not start at all in production — same variable, different symptom, named there.
 
@@ -613,13 +614,13 @@ turns into `uv sync --frozen --no-dev --group ingest`:
 | Service | `EULEN_INGEST_GROUP` | What it gets |
 |---|---|---|
 | `api`, `worker-long-running`, `ingest` | `1` | base + `ingest` (Docling, `pdfplumber`, the OCR SDK) |
-| `scheduler`, `worker-interactive`, `worker-post-turn`, `worker-scheduled` | unset | base only |
+| Every other `NIXPACKS` service, `console` included | unset | base only |
 
 `api` asks because §32.44 makes availability an **import probe** in the process that answers
 it, and `api` is what answers `GET /v1/capabilities/attachments`. An `api` image without the
 group does not start in production: its OCR extension reports itself unavailable and
 `assess_extensions` raises `RequiredExtensionError` before the first request. The two ingestion
-roles ask because they parse uploads; the other four never do, and their images do not carry
+roles ask because they parse uploads; no other service does, and the other images do not carry
 Docling, torch or the OCR SDK. A PDF fetched from the web is not an upload: its text layer is read
 with `pypdfium2` and `pypdf`, which every image has (§32.82). `tests/eulen/test_nixpacks.py` holds
 the install phase, the opt-in guard and the group's contents; CI's **Image install and startup** job
@@ -1033,8 +1034,9 @@ closed it, so none is rediscovered as a defect.
   at all — it hides the item and keeps the file and everything derived from it, so an identical
   re-upload restores it at no cost — and physical erasure is the operator procedure below
   ("A legitimate deletion request").
-- **`pi-heif` and its bundled LGPL-3.0 libraries are accepted** (§28). Reopen only if an image
-  containing them is ever distributed outside Eulen's own infrastructure.
+- **`pi-heif` and its bundled LGPL-3.0 libraries are accepted** (§28), since 2026-12-29 in every
+  backend service's image. Reopen only if an image containing them is ever distributed outside
+  Eulen's own infrastructure.
 - **The GitHub Actions budget stays at $1** (it was $0 with *prevent further usage*, which turned
   the free storage allowance's exhaustion into failed uploads). Workflow artifacts are also stored in
   R2 (`.github/actions/r2-artifact`).

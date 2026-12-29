@@ -646,9 +646,8 @@ idle queue and forgets its `Procfile` line fails the build.
 
 **Three of the processes install more than the runtime dependencies.**
 The document-processing set — `docling`, `pdfplumber` and the adopted OCR engine's
-SDK — is what `scheduler`, `worker-interactive`, `worker-post-turn` and
-`worker-scheduled` never import, and
-§32.1 puts ingestion in its own image for exactly that reason. The weight left
+SDK — is what only those three ever import, and §32.1 puts
+ingestion in its own image for exactly that reason. The weight left
 in it is `torch`, behind Docling's layout models; the OCR half is an endpoint and
 a key, because §10.3.4's acceptance gate selected a hosted service and the four
 local engines it beat moved to the `bakeoff` group.
@@ -660,7 +659,7 @@ A service asks for the group with one Railway variable, `EULEN_INGEST_GROUP=1`, 
 | Service | `EULEN_INGEST_GROUP` |
 |---|---|
 | `api`, `worker-long-running`, `ingest` | `1` |
-| `scheduler`, `worker-interactive`, `worker-post-turn`, `worker-scheduled` | unset |
+| Every other service in the `Procfile`, `console` included | unset |
 
 One lockfile still governs all of it (§32.2). **`api` asks because §32.44 makes
 availability an import probe in the process that answers it** — and the process
@@ -668,12 +667,15 @@ that answers `GET /v1/capabilities/attachments`, and validates
 `POST /v1/attachments` against the same answer, is `api`. Without the group it
 does not merely publish fewer routes: production refuses to start, because hosted
 OCR is an extension it cannot honestly run without (`Unavailable.REFUSES`); a
-test in `tests/eulen/test_extensions.py` holds that refusal. The other
-four never parse an upload: a turn reads what ingestion already extracted.
+test in `tests/eulen/test_extensions.py` holds that refusal.
+No other service parses an upload: a turn reads what ingestion already extracted.
 `worker-interactive` and `worker-scheduled` do read the text layer of a PDF fetched
-from the web, with `pypdfium2` and `pypdf` from the base set (§32.82). `tests/eulen/test_nixpacks.py` holds the install phase, the
+from the web, with `pypdfium2` and `pypdf` from the base set (§32.82), and
+`worker-interactive` shows the model an attached picture, with `pillow` and `pi-heif`
+from the same set. `tests/eulen/test_nixpacks.py` holds the install phase, the
 opt-in guard, that the group contains the OCR SDK and the document parsers while the
-base set does not, and that the base set contains what reads a fetched PDF.
+base set does not, and that the base set contains what reads a fetched PDF and an
+attached picture.
 
 Migrations run as a **release step, never at boot** (§30.4): `api`'s
 pre-deploy command is `alembic upgrade head`, followed by
@@ -688,7 +690,7 @@ Variables the `api` service needs on the first deploy:
 | Variable | Value |
 |---|---|
 | `EULEN_ENV` | `production`, on **every** service — the workers and the scheduler as well as `api`. The profile is never inferred. A checkout without it runs `local`, but a hosted process (`RAILWAY_ENVIRONMENT_ID` set) runs only `production`: it refuses to start without it, and refuses `local` or `test` if named, because those profiles require none of the variables below and serve `/docs` and `/openapi.json`. Nothing in the repository can set it: Railway reads variables from the service |
-| `EULEN_INGEST_GROUP` | `1` on `api`, `worker-long-running` and `ingest`; unset on the other services. `nixpacks.toml`'s install phase reads it and adds the `ingest` dependency group (`uv sync --frozen --no-dev --group ingest`). An `api` without it refuses to start in production, because hosted OCR is an extension it cannot run without (`Unavailable.REFUSES`); the other four never parse an upload and stay on the base set |
+| `EULEN_INGEST_GROUP` | `1` on `api`, `worker-long-running` and `ingest`; unset on the other services. `nixpacks.toml`'s install phase reads it and adds the `ingest` dependency group (`uv sync --frozen --no-dev --group ingest`). An `api` without it refuses to start in production, because hosted OCR is an extension it cannot run without (`Unavailable.REFUSES`); no other service parses an upload, so the rest, `console` included, stay on the base set |
 | `SENTRY_DSN` | The project DSN. Scrubbing is configured unconditionally at initialisation (§21.7), so there is no follow-up step |
 | `SENTRY_RELEASE` | Optional; attaches an error to a specific deploy |
 | `DATABASE_URL`, `REDIS_URL`, `INFERENCE_API_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `TRACK_A_SHARED_SECRET`, `INGESTION_OCR_ENDPOINT`, `INGESTION_OCR_API_KEY` | Required — the process exits during settings construction without them, naming all that are missing in one error. The OCR pair joined the set when the gate chose a hosted engine (§10.3.4): an absent endpoint is not a skipped rung, it is a scanned PDF accepted and then refused. They are required so that a deployment cannot silently be missing one later, whether or not the phase deployed today reads them |

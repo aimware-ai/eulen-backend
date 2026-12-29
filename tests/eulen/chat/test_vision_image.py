@@ -12,6 +12,7 @@ from PIL import Image
 from eulen.chat import attachment_context
 from eulen.chat.attachment_context import VISION_PIXELS, vision_image
 from eulen.chat.attachments import IngestStatus
+from eulen.knowledge.ingestion.decoders import HEIC_CANARY
 from eulen.knowledge.ingestion.render import PageRenderError
 
 _ORIENTATION = 0x0112
@@ -49,6 +50,10 @@ def test_a_phone_capture_is_turned_upright_and_loses_its_metadata() -> None:
     picture = _decoded(vision_image(buffer.getvalue()))
     assert picture.size == (100, 300)
     assert not picture.getexif()
+
+
+def test_an_iphone_photograph_is_shown_to_the_model() -> None:
+    assert _decoded(vision_image(HEIC_CANARY)).size == (64, 32)
 
 
 def test_bytes_that_are_not_an_image_are_refused() -> None:
