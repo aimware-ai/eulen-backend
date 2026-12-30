@@ -135,10 +135,6 @@ class DeepResearchRun(Base, UserScopedMixin):
     """The credit reservation this run was admitted against (§18.5). Not a foreign key,
     for the reason `generations.reservation_id` is not one (§4.2)."""
 
-    credits_settled: Mapped[Decimal | None] = mapped_column(_credits(), default=None)
-    """What the run actually cost, settled against work performed on cancellation
-    (§12.3, §18.5) — never the full reservation for a run stopped early."""
-
     started_at: Mapped[datetime | None] = mapped_column(default=None)
     finished_at: Mapped[datetime | None] = mapped_column(default=None)
 
@@ -325,7 +321,6 @@ class CouncilSession(Base, UserScopedMixin):
     selection call is paid for once."""
 
     reservation_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
-    credits_settled: Mapped[Decimal | None] = mapped_column(_credits(), default=None)
 
     finished_at: Mapped[datetime | None] = mapped_column(default=None)
 
