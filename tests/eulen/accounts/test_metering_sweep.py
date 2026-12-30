@@ -27,8 +27,6 @@ from eulen.data.engine import AFTER_COMMIT, Database
 from eulen.data.scheduling import DueWork
 from eulen.security.jobs import CONTEXT_DATABASE
 from tests.eulen.accounts.test_credits import (
-    drain,
-    held_before,
     metering,
     metering_settings,
     plan,
@@ -61,7 +59,7 @@ async def _age(database: Database, reservation_id: uuid.UUID, *, by: timedelta) 
         )
 
 
-async def test_the_sweep_returns_older_holds_releases_stranded_actions_and_reschedules(
+async def test_the_sweep_releases_stranded_actions_and_reschedules(
     metering: CreditService,
     metering_settings: AppSettings,
     database: Database,
@@ -69,16 +67,10 @@ async def test_the_sweep_returns_older_holds_releases_stranded_actions_and_resch
 ) -> None:
     subscription = await stored_plan(database, student)  # the plan a sweep resolves
     now = datetime.now(UTC)
-    window = Decimal(str(metering_settings.credits_plus_5h))
-    older = await metering.reserve(subscription, action=Action.ATTACHMENT_PROCESSING, now=now)
     stranded = await metering.reserve(subscription, action=Action.ATTACHMENT_PROCESSING, now=now)
     fresh = await metering.reserve(subscription, action=Action.ATTACHMENT_PROCESSING, now=now)
-    assert older.reservation is not None
     assert stranded.reservation is not None
     assert fresh.reservation is not None
-    # An action the release before §32.155 admitted: still open, and holding what it took.
-    await held_before(database, older.reservation.id, held_credits=Decimal(20))
-    await drain(metering, database, subscription, "20", at=now)
     # A call the stranded action had cleared, and that nobody saw the end of.
     clearance = await metering.open_call(
         subscription,
@@ -96,14 +88,9 @@ async def test_the_sweep_returns_older_holds_releases_stranded_actions_and_resch
 
     outcome = await sweep_holds({CONTEXT_METERING: metering, CONTEXT_DATABASE: database})
 
-    # `movements_applied=0`: the sweep's last step is the outbox's backstop, and the movement
-    # the first step queued landed at its own commit.
-    assert outcome == "legacy_holds_returned=1 actions_released=1 movements_applied=0"
-    returned = await _entry(database, older.reservation.id)
-    assert (returned.status, returned.held_credits) == (LedgerStatus.RESERVED, Decimal(0))
-    async with database.session() as session:
-        usage = await metering.usage(session, subscription, now)
-    assert usage.general.remaining_5h == window
+    # `movements_applied=0`: the sweep's last step is the outbox's backstop, and a release
+    # takes nothing from a balance, so it queues no movement.
+    assert outcome == "actions_released=1 movements_applied=0"
     assert (await _entry(database, stranded.reservation.id)).status is LedgerStatus.RELEASED
     assert (await _entry(database, fresh.reservation.id)).status is LedgerStatus.RESERVED
     # The swept action says what it may have spent and cannot measure — the call it had in
@@ -120,17 +107,7 @@ async def test_the_sweep_returns_older_holds_releases_stranded_actions_and_resch
     assert scheduled[0].next_run_at > now
 
     again = await sweep_holds({CONTEXT_METERING: metering, CONTEXT_DATABASE: database})
-    assert again == "legacy_holds_returned=0 actions_released=0 movements_applied=0"
-
-    # A worker of the release before, still running the older action, adds to the hold the
-    # sweep has emptied. What it added is returned as the first hold was.
-    await held_before(database, older.reservation.id, held_credits=Decimal(7))
-    await drain(metering, database, subscription, "7", at=now)
-    topped = await sweep_holds({CONTEXT_METERING: metering, CONTEXT_DATABASE: database})
-    assert topped == "legacy_holds_returned=1 actions_released=0 movements_applied=0"
-    async with database.session() as session:
-        usage = await metering.usage(session, subscription, now)
-    assert usage.general.remaining_5h == window
+    assert again == "actions_released=0 movements_applied=0"
 
 
 async def test_the_sweep_lands_a_movement_a_killed_process_left_owed(
@@ -153,7 +130,7 @@ async def test_the_sweep_lands_a_movement_a_killed_process_left_owed(
 
     outcome = await sweep_holds({CONTEXT_METERING: metering, CONTEXT_DATABASE: database})
 
-    assert outcome == "legacy_holds_returned=0 actions_released=0 movements_applied=1"
+    assert outcome == "actions_released=0 movements_applied=1"
     async with database.session() as session:
         usage = await metering.usage(session, plan(student), now)
     assert usage.overage_credits == Decimal(70)

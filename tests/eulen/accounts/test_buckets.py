@@ -909,8 +909,7 @@ async def test_a_charge_is_not_absorbed_by_the_capacity_clamp(
 async def test_a_return_is_capped_at_the_windows_capacity(
     engine: BucketEngine, database: Database, account: uuid.UUID
 ) -> None:
-    """Only a positive move is capped: what an older release held and hands back
-    (`CreditService.return_legacy_holds`) never leaves a window above what the plan gives."""
+    """Only a positive move is capped: one never leaves a window above what the plan gives."""
     now = datetime.now(UTC).replace(microsecond=0)
     limits = capacities("100", "325")
     await _land(engine, database, account, limits, "-10", at=now)

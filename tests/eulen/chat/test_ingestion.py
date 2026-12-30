@@ -614,7 +614,6 @@ async def test_a_scan_takes_nothing_before_it_is_read_and_is_charged_exactly_wha
     assert result.status is IngestStatus.READY
     assert result.ocr_pages == 2
     assert read.status is LedgerStatus.RESERVED
-    assert read.held_credits == 0
     assert read.charged_credits is None
     assert entry.status is LedgerStatus.SETTLED
     assert entry.charged_credits == 2 * page

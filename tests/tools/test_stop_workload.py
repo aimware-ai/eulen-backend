@@ -28,12 +28,10 @@ from tools.stop_workload import (
 )
 
 
-def test_ledger_export_preserves_mapped_hold_and_settlement() -> None:
-    row = CreditLedgerEntry(held_credits=Decimal("2.5"), charged_credits=Decimal("0.4"))
+def test_ledger_export_names_a_charge_as_the_model_does() -> None:
+    row = CreditLedgerEntry(charged_credits=Decimal("0.4"))
     exported = ledger_record(row)
-    assert exported["held_credits"] == "2.5"
     assert exported["charged_credits"] == "0.4"
-    assert "estimated_credits" not in exported
     assert "settled_credits" not in exported
 
 

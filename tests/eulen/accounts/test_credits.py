@@ -23,7 +23,7 @@ from decimal import Decimal
 
 import httpx2
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import select
 
 from config.base import AppSettings
 from eulen.accounts import credits as credits_module
@@ -269,19 +269,6 @@ async def _purchased(
 ) -> Decimal:
     async with database.session() as session:
         return (await metering.usage(session, subscription, now)).overage_credits
-
-
-async def held_before(
-    database: Database, reservation_id: uuid.UUID, **held: Decimal | bool
-) -> None:
-    """Make an action one that a release before §32.155 left holding credits: the columns
-    that release wrote, set as it set them."""
-    async with database.session() as session:
-        await session.execute(
-            update(CreditLedgerEntry)
-            .where(CreditLedgerEntry.reservation_id == reservation_id)
-            .values(**held)
-        )
 
 
 # ------------------------------------------------------------------- readiness ---
@@ -541,7 +528,6 @@ async def test_every_action_starts_by_the_one_rule_and_nothing_is_taken_for_it(
     assert await movements_of(database, student) == {}
     entry = await _entry(database, admission.reservation.id)
     assert entry.status is LedgerStatus.RESERVED
-    assert entry.held_credits == Decimal(0)
     assert entry.charged_credits is None
     assert entry.credit_usd == Decimal("0.001")
 
@@ -1563,113 +1549,6 @@ async def test_a_page_whose_reading_was_lost_is_never_the_students(
         (Attribution.STUDENT, None, 5),
         (Attribution.PLATFORM, AbsorbedCause.FAILED_ACTION, 3),
     }
-
-
-# ------------------------------------- what a release before §32.155 still holds ---
-
-
-@pytest.mark.parametrize("closing", ["settle", "release"])
-async def test_an_action_admitted_before_the_change_gets_its_hold_back_as_it_closes(
-    metering: CreditService, database: Database, student: uuid.UUID, closing: str
-) -> None:
-    """An action the release before admitted took its hold before its work. Closed by this
-    one before the sweep reaches it, it hands that hold back itself, once: its settlement
-    takes the whole charge as every settlement now does, and a closed row would read like
-    one the older release had already refunded."""
-    subscription = await stored_plan(database, student)
-    now = datetime.now(UTC)
-    answer = call(10_000, 5_000, at=now)
-    window = Decimal(str(metering.settings.credits_plus_5h))
-    admission = await metering.reserve(subscription, action=Action.REASONING_MESSAGE, now=now)
-    assert admission.reservation is not None
-    action = admission.reservation.id
-    await held_before(database, action, held_credits=Decimal(20))
-    await drain(metering, database, subscription, "20", at=now)
-    assert await _remaining_5h(metering, database, subscription, now) == window - 20
-
-    for _ in range(2):  # the closing delivered twice
-        async with database.session() as session:
-            close = metering.settle if closing == "settle" else metering.release
-            await close(
-                session,
-                subscription,
-                reservation=admission.reservation,
-                calls=(Recorded(call=answer),),
-                at=now,
-            )
-    swept = await metering.return_legacy_holds(now)
-
-    charged = credits_of(metering, answer) if closing == "settle" else Decimal(0)
-    assert await _remaining_5h(metering, database, subscription, now) == window - charged
-    assert swept == 0
-    assert (await _entry(database, action)).held_credits == Decimal(0)
-    # A returned hold is named for its action and for the one time it was returned.
-    [returned] = [
-        moved
-        for name, moved in (await movements_of(database, student)).items()
-        if name.startswith(f"legacy:hold:{action}:")
-    ]
-    assert (returned.amount, returned.pool, returned.from_overage, returned.state) == (
-        Decimal(20),
-        Pool.GENERAL,
-        False,
-        MovementState.APPLIED,
-    )
-
-
-async def test_the_sweep_returns_an_older_hold_and_an_older_retention_once_each(
-    metering: CreditService, database: Database, student: uuid.UUID
-) -> None:
-    """What was under way as §32.155 deployed: an open action with its hold, and a settled
-    turn with the post-turn retention it had not used. Each goes back to the ledger it was
-    taken from, once; a hold taken from purchased credits goes back to them."""
-    subscription = await stored_plan(database, student)
-    now = datetime.now(UTC)
-    window = Decimal(str(metering.settings.credits_plus_5h))
-    await grant(metering, database, student, "100")
-    open_action = await metering.reserve(subscription, action=Action.ATTACHMENT_PROCESSING, now=now)
-    bought = await metering.reserve(subscription, action=Action.ATTACHMENT_PROCESSING, now=now)
-    turn = await metering.reserve(subscription, action=Action.REASONING_MESSAGE, now=now)
-    assert open_action.reservation is not None
-    assert bought.reservation is not None
-    assert turn.reservation is not None
-    async with database.session() as session:
-        await metering.settle(session, subscription, reservation=turn.reservation, at=now)
-    await held_before(database, open_action.reservation.id, held_credits=Decimal(20))
-    await held_before(database, bought.reservation.id, held_credits=Decimal(30), from_overage=True)
-    await held_before(
-        database,
-        turn.reservation.id,
-        retained_credits=Decimal(5),
-        retention_charged_credits=Decimal("1.5"),
-    )
-    # What the older release had taken for them: 20 and 3.5 from the windows, 30 purchased.
-    await drain(metering, database, subscription, "23.5", at=now)
-    await grant(metering, database, student, "-30")
-
-    first = await metering.return_legacy_holds(now)
-    second = await metering.return_legacy_holds(now)
-
-    assert (first, second) == (3, 0)
-    assert await _remaining_5h(metering, database, subscription, now) == window
-    assert await _purchased(metering, database, subscription, now) == Decimal(100)
-    movements = await movements_of(database, student)
-    assert {
-        # A hold's return carries a name of its own after its action's; a retention's does not.
-        name.rpartition(":")[0] if name.startswith("legacy:hold:") else name: (
-            moved.amount,
-            moved.from_overage,
-        )
-        for name, moved in movements.items()
-        if name.startswith("legacy:")
-    } == {
-        f"legacy:hold:{open_action.reservation.id}": (Decimal(20), False),
-        f"legacy:hold:{bought.reservation.id}": (Decimal(30), True),
-        f"legacy:retention:{turn.reservation.id}": (Decimal("3.5"), False),
-    }
-    # The actions themselves stay open, and close as any other does.
-    assert (await _entry(database, open_action.reservation.id)).status is LedgerStatus.RESERVED
-    assert (await _entry(database, turn.reservation.id)).retention_closed_at == now
 
 
 # ------------------------------------------------------------ platform-borne cost ---

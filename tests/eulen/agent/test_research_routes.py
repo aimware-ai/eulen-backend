@@ -128,7 +128,6 @@ async def test_a_confirmed_run_is_reserved_and_dispatched_to_the_long_running_qu
     assert entry.action is Action.DEEP_RESEARCH
     assert entry.status is LedgerStatus.RESERVED
     # Nothing is taken to start (§18.5): the run is charged once it has ended.
-    assert entry.held_credits == 0
     assert await _remaining(api) == before
 
     read = await api.get(f"/v1/deep-research/{body['id']}", headers=bearer(TOKEN))
@@ -190,7 +189,7 @@ async def test_plus_starts_a_run_its_window_could_not_pay_for_whole(
     run = await _run(agent, uuid.UUID(response.json()["id"]))
     assert run.reservation_id is not None
     entry = await _ledger(agent, run.reservation_id)
-    assert entry.status is LedgerStatus.RESERVED and entry.held_credits == 0
+    assert entry.status is LedgerStatus.RESERVED
     assert await _remaining(api) == before
 
 

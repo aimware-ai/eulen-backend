@@ -612,47 +612,6 @@ async def record_uncovered(
     await session.flush()
 
 
-async def legacy_holds(session: AsyncSession) -> list[uuid.UUID]:
-    """The actions a release before §32.155 left holding credits: an open one with its hold,
-    a settled turn with its post-turn retention still open."""
-    found = await session.execute(
-        select(CreditLedgerEntry.reservation_id).where(
-            or_(
-                and_(
-                    CreditLedgerEntry.status == LedgerStatus.RESERVED,
-                    CreditLedgerEntry.held_credits > 0,
-                ),
-                and_(
-                    CreditLedgerEntry.status == LedgerStatus.SETTLED,
-                    CreditLedgerEntry.retained_credits.is_not(None),
-                    CreditLedgerEntry.retention_closed_at.is_(None),
-                ),
-            )
-        )
-    )
-    return list(found.scalars().all())
-
-
-def take_legacy_hold(entry: CreditLedgerEntry, at: datetime) -> Decimal:
-    """Empty what `entry` still holds from before §32.155, and say how much that was.
-
-    The caller holds the row locked and returns the amount to the ledger it was taken from.
-    An open action gives up its whole hold, because its settlement now takes the whole
-    charge; a settled turn gives up what its post-turn work had not used.
-    """
-    if entry.status is LedgerStatus.RESERVED:
-        held, entry.held_credits = entry.held_credits, Decimal(0)
-        return held
-    if entry.status is LedgerStatus.SETTLED and entry.retention_closed_at is None:
-        entry.retention_closed_at = at
-        return max(
-            Decimal(0),
-            (entry.retained_credits or Decimal(0))
-            - (entry.retention_charged_credits or Decimal(0)),
-        )
-    return Decimal(0)
-
-
 async def close_unanswered(session: AsyncSession, reservation_id: uuid.UUID, at: datetime) -> None:
     """Release an admission a release before §32.155 left waiting for its hold, which the
     bucket never gave it: nothing was taken, so nothing is returned."""
@@ -662,7 +621,7 @@ async def close_unanswered(session: AsyncSession, reservation_id: uuid.UUID, at:
             CreditLedgerEntry.reservation_id == reservation_id,
             CreditLedgerEntry.status == LedgerStatus.PENDING,
         )
-        .values(status=LedgerStatus.RELEASED, held_credits=Decimal(0), settled_at=at)
+        .values(status=LedgerStatus.RELEASED, settled_at=at)
     )
 
 
@@ -1124,7 +1083,6 @@ __all__ = [
     "expire_exposures",
     "exposed",
     "in_flight",
-    "legacy_holds",
     "lock_account",
     "open_exposure",
     "open_reservation",
@@ -1136,6 +1094,5 @@ __all__ = [
     "settle",
     "stranded",
     "take_exposures",
-    "take_legacy_hold",
     "write_lines",
 ]

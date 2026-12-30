@@ -286,7 +286,6 @@ async def test_an_upload_is_admitted_where_the_student_is_present(
 
     assert len(entries) == 1
     assert entries[0].status is LedgerStatus.RESERVED
-    assert entries[0].held_credits == 0
     assert entries[0].charged_credits is None
 
 
