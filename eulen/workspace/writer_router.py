@@ -802,11 +802,12 @@ async def give_feedback(
     """What the document does well and what to change, criterion by criterion (§16.2).
 
     **The document is not changed**: no revision, no proposal, no new version. Every quotation is
-    the document's own words. A level is guidance, not a mark.
+    the document's own words. A level is guidance, not a mark. It is written in the person's
+    display language, whatever language the document is in.
 
     A document, a spreadsheet or a deck. Feedback asked again with the same instructions and
-    rubric, of a later version, is compared with the last: each criterion carries the level it had
-    and what changed.
+    rubric, of a later version, is compared with the last in the same language: each criterion
+    carries the level it had and what changed.
 
     One `writer_draft` charge. A retry under the same `Idempotency-Key` is handed the same
     feedback; one still being written is `too_many_actions`. A document longer than one reading

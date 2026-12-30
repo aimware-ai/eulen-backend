@@ -698,13 +698,18 @@ happens to one file after another, the service is short of memory.
 
 **System packages, not only Python ones.** PDF export (§16.4) renders on
 `worker-long-running` through WeasyPrint, which shapes text with Pango and HarfBuzz and needs
-a font carrying Arabic. `nixpacks.toml` installs `libpango-1.0-0`, `libpangoft2-1.0-0`,
-`libharfbuzz-subset0` and `fonts-noto-core` into the image; without them the worker cannot
-import WeasyPrint and every PDF export ends `failed` with the render-failed reason, while
-DOCX, XLSX, PPTX, CSV, BibTeX and RIS keep working. CI installs the same list and imports
-WeasyPrint before its suite, which is where the list is verified — **it has not yet been
-verified on a Railway build**, so the first deploy after this change should export one PDF
-and check it opens.
+a font carrying Arabic. The image's Python is Nix's and does not see a library `apt` installs, so
+`nixpacks.toml` takes the libraries from Nix (`nixLibs`: `glib`, `pango`, `harfbuzz`,
+`fontconfig`), which Nixpacks puts on `LD_LIBRARY_PATH`, and only the fonts and `/etc/fonts` from
+`apt` (`fonts-noto-core`, `fontconfig-config`). Never put Ubuntu's `/usr/lib/x86_64-linux-gnu` on
+that path: Nix's Python would load Ubuntu's C library. Without the libraries the worker logs
+`Export render failed` with `cannot load library 'libgobject-2.0-0'` and every PDF export ends
+`failed` with the render-failed reason, and so does a DOCX or PPTX that holds a drawn chart, or a
+DOCX that holds a formula, because WeasyPrint draws those pictures too. Every other export keeps
+working. Production was found so on 2026-12-30: the libraries came from `apt`, and the suite, on a
+runner's own Python, passed. CI's **Deployed image** job builds the image with Nixpacks and
+renders English and Arabic in it (`tools/image_pdf_check.py`). *Still to check:* one PDF exported
+on the first Railway deploy that carries this.
 
 ### Test assets: the two things `uv sync` does not bring
 

@@ -18,6 +18,15 @@ version, asked with the same instructions and rubric, is compared with the one b
 told what it said then and which of the words it quoted are still there, which is found by looking
 and not asked, and the level each criterion had before is read from the earlier row.
 
+**It is written in the language the person reads Eulen in** (founder, 2026-12-30), whatever language
+the document is in: `users.preferred_language`, which every account has and a client keeps in step
+with its display language. So there is no account whose feedback would have to fall back on the
+document's own language, and nothing here detects one. Region A says to reply in the language the
+person writes in, and the only words of theirs in this request are the document's and an English
+instruction, so the request says the language itself, last (`_LANGUAGE`). Feedback given in another
+language is not compared with: its criteria were named in that language, and keeping them would
+bring it back.
+
 **Asked, admitted and charged as a draft is** (`drafting`): one call under `Action.WRITER_DRAFT`,
 a row committed before it so that a retry under its key finds it, and the result written inside the
 action, so a reading that could not be kept is not charged for.
@@ -28,16 +37,18 @@ action, so a reading that could not be kept is not charged for.
 is for (`inference.audience.briefed`): the document's kind and title and its text, fenced, at most
 `MAX_TEXT_CHARACTERS`; the assignment's instructions and the rubric, each fenced, at most
 `MAX_RUBRIC_CHARACTERS` together, where given; for a second reading, the earlier levels, points and
-next steps, each quotation marked as still there or changed; and how to answer (`_ASK`). The schema
-rides in `response_format`, or in a trailing user message on the structured-call fallback
+next steps, each quotation marked as still there or changed; how to answer (`_ASK`, before that
+reading); and, last, the language to answer in (`_LANGUAGE`). The schema rides in
+`response_format`, or in a trailing user message on the structured-call fallback
 (`inference/structured.py`).
 
-**Token effect:** measured with `inference/tokens.py`: 213 tokens of instruction, and 242 with an
-assignment and a rubric, around the document and the rubric, which dominate. A second reading adds
-63 and the earlier one, about 55 for each criterion. One call for each reading, charged to the
-student (`WRITER_DRAFT`). Where the reading holds Chinese characters the call was not given, at
-most four short calls write those passages again, on the same hold (`chat.script_guard`,
-§32.154); a reading of a document Chinese belongs in is not checked (`belongs`).
+**Token effect:** measured with `inference/tokens.py`: 291 tokens of instruction, and 320 with an
+assignment and a rubric, around the document and the rubric, which dominate. The language asked for
+is 76 of them, and 81 for Arabic. A second reading adds 63 and the earlier one, about 55 for each
+criterion. One call for each reading, charged to the student (`WRITER_DRAFT`). Where the reading
+holds Chinese characters the call was not given, at most four short calls write those passages
+again, on the same hold (`chat.script_guard`, §32.154); a reading of a document Chinese belongs in
+is not checked (`belongs`).
 
 **KV cache effect:** none on the shared prefix. Region A comes first and is unchanged, and the
 request is one trailing user message.
@@ -48,7 +59,7 @@ from __future__ import annotations
 import asyncio
 import re
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Annotated, Any, Final
@@ -72,6 +83,7 @@ from eulen.inference.metered import MeteredInference, request_prediction
 from eulen.inference.prompt import region_a
 from eulen.inference.reasoning import ReasoningLevels, effort_for
 from eulen.inference.wire import Message as WireMessage
+from eulen.knowledge.text import query_language
 from eulen.workspace import card_generation, library, writer, writer_content
 from eulen.workspace.card_material import whole
 from eulen.workspace.drafting import STALE_AFTER, DraftInFlightError
@@ -200,7 +212,7 @@ async def give(
             len(instructions or "") + len(rubric or "") > MAX_RUBRIC_CHARACTERS
         ):
             raise FeedbackTooLongError
-        earlier = await _comparable(session, document, instructions, rubric_item_id)
+        earlier = await _comparable(session, document, instructions, rubric_item_id, language)
         revision_id = await writer.latest_revision_id(session, document.id)
     row = await _reserve(
         database,
@@ -334,9 +346,11 @@ async def _comparable(
     document: Document,
     instructions: str | None,
     rubric_item_id: uuid.UUID | None,
+    language: Language,
 ) -> DocumentFeedback | None:
-    """The last reading of an earlier version, asked the same way. Against other instructions the
-    levels would not be of the same things."""
+    """The last reading of an earlier version, asked the same way and written in `language`.
+    Against other instructions the levels would not be of the same things, and in another language
+    the criteria would not have the same names."""
     found = await session.scalars(
         select(DocumentFeedback)
         .where(
@@ -347,9 +361,15 @@ async def _comparable(
             DocumentFeedback.rubric_item_id.is_not_distinct_from(rubric_item_id),
         )
         .order_by(DocumentFeedback.version.desc(), DocumentFeedback.created_at.desc())
-        .limit(1)
+        .limit(LISTED)
     )
-    return found.first()
+    return next((row for row in found if _written_in(result_of(row), language)), None)
+
+
+def _written_in(said: Feedback, language: Language) -> bool:
+    """Whether `said` is in `language`, read off its summary, which quotes least. A row does
+    not record the language it was asked for in."""
+    return query_language(said.summary, fallback=language.value) == language.value
 
 
 async def _reserve(database: Database, wanted: DocumentFeedback) -> DocumentFeedback:
@@ -465,6 +485,21 @@ _AGAIN: Final = (
     "changed since then, or that nothing did. Do not repeat a point that has been dealt with.\n\n"
 )
 
+_LANGUAGES: Final[Mapping[Language, tuple[str, str]]] = {
+    Language.EN: ("English", "English"),
+    Language.AR: ("Arabic", "clear, simple Modern Standard Arabic"),
+}
+"""What the person reads Eulen in, and what to write for them: in Arabic the interface's register,
+not the dialect a conversation mirrors (§22.3)."""
+
+_LANGUAGE: Final = (
+    "They read Eulen in {reads}, so write the feedback in {written}, whatever language the text, "
+    "the assignment or this request is in: the summary, and every reason, comment, next step and "
+    "progress. Name the criteria you choose yourself in it too. One the assignment or rubric "
+    "states keeps its own name, and a quotation stays word for word in the text's own language."
+)
+"""Said last, where nothing after it can be taken for the language to answer in."""
+
 
 def _request(
     *,
@@ -490,10 +525,12 @@ def _request(
     parts.append(_WITHOUT_RUBRIC if instructions is None and rubric is None else _BY_RUBRIC)
     if before is not None:
         parts.append(f"{_AGAIN}{_fenced(_earlier(before, text))}\n\n")
+    reads, written = _LANGUAGES[language]
+    parts.append(_LANGUAGE.format(reads=reads, written=written))
     return InferenceRequest(
         messages=(
             region_a(language),
-            WireMessage.user(briefed(audience, "".join(parts).rstrip())),
+            WireMessage.user(briefed(audience, "".join(parts))),
         ),
         purpose=Purpose.AGENT_TASK,
         effort=effort_for(Purpose.AGENT_TASK, levels.internal, levels),

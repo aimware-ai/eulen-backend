@@ -7,12 +7,14 @@ documented way: `dir="rtl"` on the element and `direction: rtl` in its CSS, exac
 mechanism a browser honours for the same markup.
 
 **WeasyPrint requires Pango and HarfBuzz as system libraries, and an Arabic-capable font**
-— not Python packages, and not present by default on Windows or on a bare Linux image. They
-are declared where each environment installs its system packages: `nixpacks.toml` for the
-deployed image and the test job in `.github/workflows/ci.yml`, which also proves the
-library loads before the suite runs, so the PDF tests cannot quietly skip there. The font
-matters as much as the shaper: without one carrying Arabic glyphs, Pango shapes correctly
-into boxes. `_BASE_STYLE` names Noto, which both environments install.
+— not Python packages, and not present by default on Windows or on a bare Linux image. Each
+environment declares its own. The test job in `.github/workflows/ci.yml` installs them with
+`apt` and proves they load before the suite runs, so the PDF tests cannot quietly skip there.
+The deployed image's Python is Nix's and cannot load what `apt` installs, so `nixpacks.toml`
+takes them from Nix, and CI's `Deployed image` job renders in that image
+(`tools/image_pdf_check.py`). The font matters as much as the shaper: without one carrying
+Arabic glyphs, Pango shapes correctly into boxes. `_BASE_STYLE` names Noto, which both
+environments install.
 
 References are rendered exactly as `docx_export.py` renders them — the same numbering and
 source lines (`references.py`). **A diagram is embedded as the picture `eulen/services/diagrams.py`

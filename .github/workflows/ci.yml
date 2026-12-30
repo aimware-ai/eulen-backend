@@ -842,7 +842,8 @@ jobs:
       # Noto Naskh Arabic, the faces `pdf_export.py` names. The same engine rasterises a
       # DOCX export's charts (§16.4.1). Installed, then *imported* as a step of its own, so a
       # missing library fails the build by name here instead of letting §29.2's Arabic PDF
-      # test skip. The deployed image declares the same packages in `nixpacks.toml`.
+      # test skip. This is the runner's Python with the runner's libraries, so it says nothing of
+      # the deployed image, whose Python is Nix's: `deployed-image`, below, asks that.
       - name: PDF export's system libraries
         run: |
           sudo apt-get update
@@ -1382,6 +1383,49 @@ jobs:
           cat "$RUNNER_TEMP/health.json"
           kill "$pid"
           wait "$pid" || true
+
+  # The image Railway deploys, built and asked for a PDF (§16.4, §29.2, §32.18).
+  #
+  # Every other job runs the runner's own Python. The image's is Nix's, which does not see the
+  # libraries `apt` installs: on 2026-12-30 the suite's PDF tests passed on every run while every
+  # PDF export failed in production. So this builds `nixpacks.toml` with the builder Railway uses,
+  # and renders inside the result, through the image's own entrypoint as a service starts.
+  #
+  # The variables are the ones every Nixpacks service sets (`OPERATIONS.md` §1). The `ingest` group
+  # is left out: the libraries and fonts are the same with it, and it would add torch to the build.
+  # The builder is pinned by version and by the digest of its archive. It reads no secret, runs on
+  # every push and pull request, and `build` depends on it.
+  deployed-image:
+    name: Deployed image
+    needs: type-check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      NIXPACKS_VERSION: "1.41.0"
+      NIXPACKS_SHA256: 0f55de7874507b9cf7502113120bd96f2ab6979f78d10eaf2eb2ade9207b3af6
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Nixpacks
+        run: |
+          archive="$RUNNER_TEMP/nixpacks.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" \
+            "https://github.com/railwayapp/nixpacks/releases/download/v${NIXPACKS_VERSION}/nixpacks-v${NIXPACKS_VERSION}-x86_64-unknown-linux-musl.tar.gz"
+          echo "${NIXPACKS_SHA256}  ${archive}" | sha256sum --check
+          mkdir "$RUNNER_TEMP/nixpacks"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/nixpacks" nixpacks
+
+      - name: Build the image
+        run: |
+          "$RUNNER_TEMP/nixpacks/nixpacks" build . --name eulen-deployed \
+            --env "NIXPACKS_UV_VERSION=${UV_VERSION}" \
+            --env UV_PROJECT_ENVIRONMENT=/opt/venv
+
+      - name: It renders English and Arabic PDFs
+        run: docker run --rm --network none eulen-deployed "python -m tools.image_pdf_check"
 
   # §18.5's hold calibration (`calibrate`, below)
   # reaches the live provider, so it spends money and takes hours, and it never runs because a
@@ -2196,12 +2240,14 @@ jobs:
     # from also excusing a failed audit or a failed workflow scan. A skipped job's result is
     # `skipped`, so the half of the test pair this run did not take is satisfied by neither
     # requirement below and is asked about by neither.
-    needs: [test, test-pull-request, audit, workflow-security, account-email-e2e, image]
+    needs:
+      [test, test-pull-request, audit, workflow-security, account-email-e2e, image, deployed-image]
     if: >-
       always() &&
       (needs.test.result == 'success' || needs.test-pull-request.result == 'success') &&
       needs.account-email-e2e.result == 'success' &&
       needs.image.result == 'success' &&
+      needs.deployed-image.result == 'success' &&
       needs.audit.result != 'failure' && needs.audit.result != 'cancelled' &&
       needs.workflow-security.result != 'failure' &&
       needs.workflow-security.result != 'cancelled'
