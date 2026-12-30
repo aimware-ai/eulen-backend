@@ -334,7 +334,6 @@ async def _settlement(database: Database, generation_id: uuid.UUID) -> dict[str,
             return row
         row.update(
             {
-                "held_credits": str(entry.held_credits),
                 "charged_credits": (
                     None if entry.charged_credits is None else str(entry.charged_credits)
                 ),

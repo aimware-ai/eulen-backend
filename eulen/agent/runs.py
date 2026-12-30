@@ -124,26 +124,26 @@ async def settle_or_release(
     at: datetime,
     turn: MeteredTurn | None = None,
 ) -> None:
-    """Close the hold of a run that is ending without a delivery. The caller holds the row lock.
+    """Close the action of a run that is ending without a delivery. The caller holds the row lock.
 
     `turn` is the work of the executor that is ending the run; where nobody is executing it, its
-    own hold is read. A run that performed work is charged for exactly that (§12.3); one that
-    performed none is charged nothing and its whole hold goes back — a release, as a run that
-    never started has always been.
+    action is read from the ledger. A run that performed work is charged for exactly that
+    (§12.3); one that performed none is charged nothing — a release, as a run that never
+    started has always been.
     """
-    held = turn.reservation if turn is not None else None
-    if held is None and run.reservation_id is not None:
-        held = await reservation_for(session, run.reservation_id)
-    if held is None:
+    action = turn.reservation if turn is not None else None
+    if action is None and run.reservation_id is not None:
+        action = await reservation_for(session, run.reservation_id)
+    if action is None:
         return
     calls = turn.recorded if turn is not None else ()
     resolved = turn.resolved if turn is not None else ()
     unresolved = turn.unresolved if turn is not None else ()
-    if calls or await metering.student_spend(session, held.id) > 0:
+    if calls or await metering.student_spend(session, action.id) > 0:
         await metering.settle(
             session,
             subscription,
-            reservation=held,
+            reservation=action,
             calls=calls,
             at=at,
             resolved=resolved,
@@ -153,7 +153,7 @@ async def settle_or_release(
         await metering.release(
             session,
             subscription,
-            reservation=held,
+            reservation=action,
             at=at,
             resolved=resolved,
             unresolved=unresolved,
@@ -277,7 +277,7 @@ async def dispatch(
     """Hand one run to the long-running queue, and say whether it arrived.
 
     `False` for no queue or an unreachable broker. Whether that matters is the caller's: the
-    request that reserved the run closes it and refunds (`router._abandon_*`), while a task's
+    request that admitted the run closes it, charging nothing (`router._abandon_*`), while a task's
     occurrence leaves it queued for the recovery sweep, which will find it.
     """
     if queue is None:

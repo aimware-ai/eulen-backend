@@ -289,7 +289,7 @@ class Extraction:
 class BillingBound:
     """The most one file can cost to ingest, in each billed unit, before any of it is spent.
 
-    What an upload's hold is topped up to once its bytes exist (§18.5): every page a billed
+    What the cost ceiling is asked for once an upload's bytes exist (§18.5): every page a billed
     OCR engine could be asked to read, and every second of audio a transcription could be
     billed for. Measured locally — a page count, a container's own duration — so taking it
     costs nothing.

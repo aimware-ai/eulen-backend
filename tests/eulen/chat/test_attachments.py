@@ -266,11 +266,11 @@ async def test_an_upload_requires_a_verified_account(
 # --------------------------------------------------------------------------- metering ---
 
 
-async def test_an_upload_reserves_the_attachment_weight(
+async def test_an_upload_is_admitted_where_the_student_is_present(
     api: httpx2.AsyncClient, student: uuid.UUID, database_from: Database
 ) -> None:
-    """§18.5's reservation before work, taken where the student is present so a refusal can
-    name its binding window (§18.8)."""
+    """§18.5's admission before work, made where the student is present so a refusal can
+    name its binding window (§18.8). Nothing is taken for it: it is charged once it is read."""
     await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))
 
     async with database_from.session() as session:
@@ -286,7 +286,8 @@ async def test_an_upload_reserves_the_attachment_weight(
 
     assert len(entries) == 1
     assert entries[0].status is LedgerStatus.RESERVED
-    assert entries[0].held_credits > 0
+    assert entries[0].held_credits == 0
+    assert entries[0].charged_credits is None
 
 
 async def test_a_message_worth_of_files_can_be_sent_at_once(
@@ -323,14 +324,14 @@ async def test_a_refused_type_reserves_nothing(
     assert entries == []
 
 
-async def test_a_reservation_records_where_its_credits_came_from(
+async def test_an_action_records_which_ledger_pays_for_it(
     api: httpx2.AsyncClient, student: uuid.UUID, database_from: Database
 ) -> None:
-    """§18.6's refund destination, made durable.
+    """§18.7's ledger, decided at admission and made durable.
 
-    A **job** closes this reservation, minutes later, and a refund must return credits to the
-    ledger they came from — an overage credit returned to a rolling window would be a purchase
-    silently converted into an allowance.
+    A **job** closes this action, minutes later, and its charge must land on the ledger that
+    let it start — a window's charge taken from purchased credits would spend a purchase the
+    student never needed.
     """
     await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))
 
@@ -394,7 +395,7 @@ async def _fill_storage(
             remaining -= size
 
 
-async def test_an_upload_past_the_storage_allowance_is_refused_before_anything_is_held(
+async def test_an_upload_past_the_storage_allowance_is_refused_before_it_is_admitted(
     api: httpx2.AsyncClient, student: uuid.UUID, database_from: Database
 ) -> None:
     """Storage is billed monthly for as long as a file is kept, so its total is bounded —
@@ -791,11 +792,12 @@ async def test_an_unreachable_broker_fails_the_row_and_returns_the_reservation(
     assert entry.status is LedgerStatus.RELEASED
 
 
-async def test_a_request_that_breaks_after_its_hold_returns_it(
+async def test_a_request_that_breaks_after_its_admission_closes_it(
     api: httpx2.AsyncClient, student: uuid.UUID, queue: RecordingQueue, database_from: Database
 ) -> None:
-    """The hold is a worker's to close only once a worker has the job. Until then every way out
-    of the request returns it: left open, it would take credits for a file nobody will read."""
+    """The action is a worker's to close only once a worker has the job. Until then every way
+    out of the request closes it: left open, it would count as an upload still running for a
+    file nobody will read."""
 
     async def broken(name: str, *arguments: str, _queue_name: str) -> None:
         raise RuntimeError("a defect")

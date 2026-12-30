@@ -39,8 +39,8 @@ followed by what to do with its topics and its assessment where each is there (`
 then, for a student's own task about a course, the questions of at most `MISSED_COUNT` cards they
 last answered wrong in it, between `MISSED_OPEN` and `MISSED_CLOSE` (`_missed_block`), then —
 where the task's thread keeps one — the thread's work record
-(`chat.work.render` with `AGENT_GUIDANCE`, at most `chat.work.WORK_RECORD_TOKENS`), held for with
-the rest of the prompt. Either is prefaced by the instructions of the skills the run follows
+(`chat.work.render` with `AGENT_GUIDANCE`, at most `chat.work.WORK_RECORD_TOKENS`). Either is
+prefaced by the instructions of the skills the run follows
 (`services.skills.fold`, §15.2) — the task's own and any Eulen picks for a category left free, on
 one selection call (`services.skills.selection_request`) made where a category is free. A
 deadline-prep run's flashcards follow the same skills, and are told what the task's earlier sets
@@ -92,8 +92,6 @@ from eulen.accounts.ledger import (
 )
 from eulen.accounts.metering import Action
 from eulen.accounts.models import Language, Role, User
-from eulen.accounts.pricing.bounds import input_bound
-from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
@@ -118,7 +116,7 @@ from eulen.data.scheduling import DueWork
 from eulen.inference.admission import AdmissionController
 from eulen.inference.audience import Audience, audience_of, briefed, course_lines
 from eulen.inference.client import (
-    HoldExhaustedError,
+    CostCeilingReachedError,
     InferenceClient,
     InferenceError,
     InferenceRequest,
@@ -126,13 +124,12 @@ from eulen.inference.client import (
 )
 from eulen.inference.context import Moment, clock_message
 from eulen.inference.metered import Turn as MeteredTurn
-from eulen.inference.metered import predicted_cost, request_prediction
+from eulen.inference.metered import predicted_cost
 from eulen.inference.prompt import region_a
 from eulen.inference.reasoning import ReasoningLevels, effort_for
 from eulen.inference.structured import StructuredOutput
-from eulen.inference.tokens import count_prompt, count_text
+from eulen.inference.tokens import count_text
 from eulen.inference.wire import Message as WireMessage
-from eulen.inference.wire import serialise
 from eulen.knowledge import citations as citation_rules
 from eulen.knowledge import corpus, passages, retrieval
 from eulen.knowledge.external.guard import SSRFRejectedError, admissible_url
@@ -223,7 +220,7 @@ def now() -> datetime:
     "three days from now" is a fact about a pair of instants, and proving the count without
     recomputing it inside the renderer under test needs both halves fixed.
 
-    Only the prompt reads this. Every bookkeeping instant around it — a hold's `at`, a run's
+    Only the prompt reads this. Every bookkeeping instant around it — an admission's `at`, a run's
     `started_at`, a settlement's — reads the process clock directly, so pinning this seam in a
     test moves what the model is told and nothing about what the student is charged.
     """
@@ -245,7 +242,7 @@ the latest two where a full window made a run retry between them."""
 
 EARLIER_CHARACTERS: Final = 4_000
 """The most of one earlier increment a run is shown: enough to hold its questions, and bounded
-because every character is held for and charged on every later run."""
+because every character is charged on every later run."""
 
 
 MISSED_OPEN: Final = "[cards they last answered wrong]"
@@ -1091,8 +1088,8 @@ async def _last_started(
 ) -> tuple[datetime | None, datetime | None]:
     """The latest occurrence of the task that has ever started — the instant it was for, and when
     it began — or two `None`s. Read from the mark `run_scheduled_task` writes first, which
-    `_drop_pending` never withdraws. One the window could not hold is left out: it did nothing,
-    and the student is still owed it."""
+    `_drop_pending` never withdraws. One a spent window kept from starting is left out: it did
+    nothing, and the student is still owed it."""
     found = await session.execute(
         select(func.max(TaskRun.scheduled_instant), func.max(TaskRun.started_at)).where(
             TaskRun.task_id == task_id,
@@ -1184,10 +1181,10 @@ async def _stage_of(
 ) -> _Stage | None:
     """Where `run` stands among its task's preparations, or `None` for a task that has only one.
 
-    Counted from the runs that delivered something, so one the window could not hold is not a
-    preparation the student was given. Their text is what the thread still holds — an increment
-    its owner deleted is gone from here too — and is left out where the thread is `shared`: it
-    was written with the owner's own files."""
+    Counted from the runs that delivered something, so one a spent window kept from starting is
+    not a preparation the student was given. Their text is what the thread still holds — an
+    increment its owner deleted is gone from here too — and is left out where the thread is
+    `shared`: it was written with the owner's own files."""
     if task.kind is not TaskKind.DEADLINE_PREP or task.rrule or task.deadline_at is None:
         return None
     delivered = (
@@ -1613,15 +1610,6 @@ def _selection(
     )
 
 
-def _selection_hold(collaborators: TaskCollaborators, selection: Selection) -> Decimal:
-    """What a run's selection call is predicted to cost, or nothing where none will be made."""
-    if selection.request is None:
-        return Decimal(0)
-    return request_prediction(
-        collaborators.credits, collaborators.client, selection.request, datetime.now(UTC)
-    )
-
-
 async def _applied(turn: MeteredTurn, selection: Selection) -> tuple[Skill, ...]:
     """The skills one run follows: the task's own, then Eulen's pick for any category still free,
     chosen on the run's own turn and charged to it (§15.6, §18.6). Chosen per run, as a chat turn
@@ -1636,7 +1624,7 @@ async def _applied(turn: MeteredTurn, selection: Selection) -> tuple[Skill, ...]
     """
     try:
         return await selection.applied(turn)
-    except HoldExhaustedError:
+    except CostCeilingReachedError:
         logger.warning(
             "Skill selection was refused for credit; the run keeps the task's own skills",
             exc_info=True,
@@ -1681,7 +1669,7 @@ class _RunOutcome:
     research_run_id: uuid.UUID | None = None
     result_excerpt: str | None = None
     retry_at: datetime | None = None
-    """For an occurrence the student's window could not hold, the instant it could
+    """For an occurrence a spent window kept from starting, the instant it can start
     (`Admission.reset_at`) — where the owner keeps auto-resume on, the occurrence is booked again
     for then (`_advance`, founder decision 2026-12-13)."""
 
@@ -1691,7 +1679,7 @@ class _RunOutcome:
         what §14.3's self-pause counts.
 
         `failure_reason` is set for anything that degraded the run — a lost target, a check
-        that did not happen, a window that could not hold it — because all of those are facts
+        that did not happen, a window with nothing left — because all of those are facts
         the student should hear. Only a lost target is a failure *of the thing being watched*:
         a page that throttled Eulen, or a budget that could not afford the check, is Eulen's
         own condition. Counted, three of those would tell a student their page had gone away
@@ -1801,8 +1789,9 @@ async def _run_monitoring(
     """
     # The check fetches down the same ladder as everything else Eulen reads (`monitoring.check`),
     # so the cheap rung answers whenever it can and the hosted rung is reached only on a defined
-    # failure signal. What is held for the student is therefore the *ceiling* — one hosted read's
-    # worst case — and what is charged is what the check actually used, which is usually nothing.
+    # failure signal. What the student's cost ceiling is asked for is therefore the most a check
+    # can cost — one hosted read's worst case — and what is charged is what the check actually
+    # used, which is usually nothing.
     # A deployment with no hosted fetch still checks pages the cheap rung can read.
     firecrawl = collaborators.knowledge.firecrawl
     hosted_ceiling = firecrawl.scrape_credit_bound if firecrawl.is_configured else 0
@@ -1830,18 +1819,17 @@ async def _run_monitoring(
             failure_code=TaskRunFailure.ALLOWANCE_EXHAUSTED,
         )
     # A check that completes is the student's own standing instruction at work, so it is charged
-    # to them at its catalogued price (§18.9) — held before it is made, like every other action.
-    # A hold is positive by contract; a check the cheap rung will read holds the minimum credit
-    # and settles at whatever it actually cost.
-    held = await _hold(collaborators, subscription, max(bound, MINIMUM_HOLD))
-    scrape = held.reservation
+    # to them at its catalogued price (§18.9) — admitted like every other action, with the room
+    # its hosted read can need under the cost ceiling, and settled at whatever it actually cost.
+    admission = await _admit(collaborators, subscription, room=bound)
+    scrape = admission.reservation
     if scrape is None:
         return _RunOutcome(
             surfaced=False,
             credits_settled=Decimal(0),
-            failure_reason="This check was skipped: the usage window could not hold it.",
+            failure_reason=f"This check was skipped: {_unadmitted(admission)}",
             failure_code=TaskRunFailure.WINDOW_FULL,
-            retry_at=_window_reopens(held),
+            retry_at=_window_reopens(admission),
         )
     # §32.73: a scheduled check is background work — nobody is watching a turn — so the ladder
     # takes its hosted pacing slot as `background`, never taking the token a turn needs.
@@ -1860,7 +1848,7 @@ async def _run_monitoring(
         raise
     # What the vendor billed for the hosted reads, whatever they found: a returned document is
     # billed even when it held a block page, and `_close` decides whose cost that is. (The
-    # pacing hold the hosted rung took, and what it gives back, are the ladder's own.) What an
+    # pacing slot the hosted rung took, and what it gives back, are the ladder's own.) What an
     # unanswered attempt may have billed rides beside it as Eulen's estimate.
     use = (
         (
@@ -1880,7 +1868,7 @@ async def _run_monitoring(
         # The task's first successful check establishes what it is watching (§14.3, founder
         # 2026-10-13). Nothing changed — nothing could have — so there is no digest, no
         # notification and no charge; the fingerprint is remembered on the task row so the
-        # next check has something to compare against. The hold is released, and what a hosted
+        # next check has something to compare against. The action is released, and what a hosted
         # read billed is recorded as Eulen's (§18.9), exactly as any other check that
         # delivered nothing.
         settlement = await _close(
@@ -1918,55 +1906,25 @@ async def _run_monitoring(
         )
 
     # A change is put in front of the student before anything is charged, and the digest that
-    # phrases it is charged on the check's own action, topped up by its bound — so a check is
-    # one action, settled once, and a failure anywhere before that releases the whole of it.
-    # Held at the most skill text the digest could follow, with the selection that would choose
-    # it; the digest itself is written with the skills actually chosen.
+    # phrases it is charged on the check's own action — so a check is one action, settled once,
+    # and a failure anywhere before that releases the whole of it.
     selection = _selection(collaborators, chosen, instruction, language)
-    held_request = _digest_request(
-        url=url,
-        excerpt=result.excerpt or "",
-        language=language,
-        skills=selection.held,
-        levels=collaborators.client.levels,
-    )
-    turn: MeteredTurn | None = None
+    turn = _turn(collaborators, subscription, scrape)
     applied: tuple[Skill, ...] = tuple(chosen)
     text: str | None = None
     message_id: uuid.UUID | None = None
     try:
-        extended = await collaborators.credits.top_up(
-            subscription,
-            reservation=scrape,
-            amount=hold_credits(
-                usd_of(
-                    request_prediction(
-                        collaborators.credits,
-                        collaborators.client,
-                        held_request,
-                        datetime.now(UTC),
-                    )
-                    + _selection_hold(collaborators, selection)
-                )
+        applied = await _applied(turn, selection)
+        text = await _phrase(
+            turn,
+            _digest_request(
+                url=url,
+                excerpt=result.excerpt or "",
+                language=language,
+                skills=applied,
+                levels=collaborators.client.levels,
             ),
-            # The digest is this check's one extra step, so a check re-run for any reason
-            # finds the top-up it already took rather than holding for it twice.
-            step="digest",
-            now=datetime.now(UTC),
         )
-        if extended is not None:
-            turn = _turn(collaborators, subscription, extended)
-            applied = await _applied(turn, selection)
-            text = await _phrase(
-                turn,
-                _digest_request(
-                    url=url,
-                    excerpt=result.excerpt or "",
-                    language=language,
-                    skills=applied,
-                    levels=collaborators.client.levels,
-                ),
-            )
         if text and thread_id is not None:
             async with collaborators.database.session() as session:
                 # Delivered, not extended: a thread shared since the task was created must not
@@ -2174,56 +2132,35 @@ async def _run_deadline_prep(
             *((record,) if record is not None else ()),
         )
     )
-    # Held before retrieval, so what the retrieval rungs spend is charged to this task too
-    # (§18.9). The prompt is not assembled yet, so it is bounded by what it can at most
-    # contain: the instruction with the most skill text it could follow, and the passage block
-    # at its most — and the selection call that would choose those skills, where one is made.
+    # Admitted before retrieval, so what the retrieval rungs spend is charged to this task too
+    # (§18.9) — and only where the cost ceiling has room for the writing call, without which
+    # what retrieval bought is worth nothing.
     selection = _selection(collaborators, chosen, instruction, language)
-    held_prompt = skill_library.fold(selection.held, framed)
-    admission = await _hold(
+    levels = collaborators.client.levels
+    admission = await _admit(
         collaborators,
         subscription,
-        predicted_cost(
+        room=predicted_cost(
             collaborators.credits,
             collaborators.client,
+            input_tokens=count_text(framed),
             purpose=Purpose.AGENT_TASK,
-            input_tokens=input_bound(
-                count_prompt(
-                    serialise(
-                        (region_a(language), WireMessage.user(held_prompt)),
-                        attachment_byte_budget=(
-                            collaborators.settings.inference_attachment_byte_budget
-                        ),
-                    ),
-                    effort=None,
-                )
-            )
-            + passages.token_ceiling(
-                top_k=knowledge.top_k,
-                chunk_characters=collaborators.settings.ingestion_chunk_characters,
-                chunk_overlap_characters=collaborators.settings.ingestion_chunk_overlap_characters,
-            ),
-            effort=effort_for(
-                Purpose.AGENT_TASK,
-                collaborators.client.levels.internal,
-                collaborators.client.levels,
-            ),
+            effort=effort_for(Purpose.AGENT_TASK, levels.internal, levels),
             at=datetime.now(UTC),
-        )
-        + _selection_hold(collaborators, selection),
+        ),
     )
     if admission.reservation is None:
-        # Skipped, as a monitoring check the window cannot hold is skipped (`_run_monitoring`):
-        # nothing was held, nothing ran, and the student is told why. Raised, the refusal was
-        # recorded as "an internal error stopped this run", which it was not.
+        # Skipped, as a monitoring check a spent window refuses is skipped (`_run_monitoring`):
+        # nothing ran, and the student is told why. Raised, the refusal was recorded as "an
+        # internal error stopped this run", which it was not.
         logger.info(
-            "A deadline-prep occurrence was skipped: the window could not hold it",
+            "A deadline-prep occurrence was skipped: it was not admitted",
             extra={"scheduled_task_id": str(task_id), "refusal": str(admission.refusal)},
         )
         return _RunOutcome(
             surfaced=False,
             credits_settled=Decimal(0),
-            failure_reason="This run was skipped: the usage window could not hold it.",
+            failure_reason=f"This run was skipped: {_unadmitted(admission)}",
             failure_code=TaskRunFailure.WINDOW_FULL,
             retry_at=_window_reopens(admission),
         )
@@ -2237,7 +2174,7 @@ async def _run_deadline_prep(
     message_id: uuid.UUID | None = None
     applied: tuple[Skill, ...] = tuple(chosen)
     # The increment reaches the thread before anything is charged, and a failure anywhere
-    # before that releases the hold rather than stranding it: a student is charged for an
+    # before that releases the action rather than stranding it: a student is charged for an
     # increment they were given, never for one that was lost between the model and the thread.
     try:
         applied = await _applied(turn, selection)
@@ -2391,8 +2328,8 @@ CARD_COUNT: Final = 10
 """How many flashcards one deadline-prep run asks for (§16.3).
 
 Modest on purpose. The set is an artifact alongside the increment the task posts, not a
-replacement for it, so the second model call it costs is bounded both in output tokens and in
-how much of the run's hold it can consume (`card_generation.MAX_CARDS` is the ceiling)."""
+replacement for it, so the second model call it costs is bounded in output tokens
+(`card_generation.MAX_CARDS` is the ceiling)."""
 
 
 async def _store_cards(
@@ -2411,15 +2348,15 @@ async def _store_cards(
     """Store the flashcards a deadline-prep run also produced (§16.3, §14), following the skills
     the run follows (§15.6).
 
-    **A second structured call, on the run's own hold.** The task has already made the call
-    that wrote its increment and holds the reservation for it; this runs on the same `turn`, so
-    the set's cost is topped up and settled with the rest of the run rather than by a second
-    action, and a run that fails part-way releases one hold rather than stranding two.
+    **A second structured call, on the run's own action.** The task has already made the call
+    that wrote its increment; this runs on the same `turn`, so the set's cost is settled with
+    the rest of the run rather than by a second action, and a run that fails part-way releases
+    one action rather than stranding two.
 
     **Never fails the run, and that is a billing decision as much as a product one.** A task
     whose increment was written has succeeded and the student has been given what they were
     charged for; a set it could not make is a missing extra, so the run settles normally rather
-    than releasing the hold and giving the delivered increment away — and what the missing set
+    than releasing the action and giving the delivered increment away — and what the missing set
     cost is Eulen's (`Turn.absorb_after`). The route makes the opposite trade for the same
     reason — there the set *is* what was asked for, so a refusal there releases it
     (`card_generation.generate`).
@@ -2473,12 +2410,6 @@ async def _store_cards(
         logger.warning("Deadline-prep cards could not be made", exc_info=True)
 
 
-MINIMUM_HOLD: Final = Decimal(1)
-"""The least a metered action holds. A hold is positive by contract
-(`CreditService.reserve`), and a check the cheap rung reads costs the student nothing — so it
-holds one credit and is settled, or released, at its exact cost."""
-
-
 BUSY_RECHECK: Final = timedelta(minutes=1)
 """How soon an occurrence is tried again where the account already runs as many actions as it may
 (§18.5). Nothing tells a scheduled run that one of them ended, and most end within minutes."""
@@ -2490,7 +2421,7 @@ class _AccountBusyError(Exception):
 
 
 def _window_reopens(admission: Admission) -> datetime | None:
-    """The instant a refused hold would fit, where waiting is what it needs: a full window's
+    """The instant a refused action can start, where waiting is what it needs: a spent window's
     `reset_at`. Any other refusal — a plan, a ceiling — is not one waiting for a window, and
     returns `None`."""
     if admission.refusal is Refusal.WINDOW_EXHAUSTED:
@@ -2498,16 +2429,23 @@ def _window_reopens(admission: Admission) -> datetime | None:
     return None
 
 
-async def _hold(
-    collaborators: TaskCollaborators, subscription: Subscription, amount: Decimal
+def _unadmitted(admission: Admission) -> str:
+    """Why an occurrence was not admitted, for the developer reading `task_runs.failure_reason`.
+    The student is told by `TaskRunFailure.WINDOW_FULL`, which covers both."""
+    if admission.refusal is Refusal.WINDOW_EXHAUSTED:
+        return "the usage window had nothing left."
+    return f"the account's usage could not cover it ({admission.refusal})."
+
+
+async def _admit(
+    collaborators: TaskCollaborators, subscription: Subscription, *, room: Decimal = Decimal(0)
 ) -> Admission:
-    """Hold one agent-task action at `amount`; the admission says whether it was. Raises
+    """Admit one agent-task action; the admission says whether it was. `room` is what the work
+    the occurrence is worth nothing without can need under the cost ceiling
+    (`CreditService.reserve`). Raises
     `_AccountBusyError` where the account has no room for another action at all."""
     admission = await collaborators.credits.reserve(
-        subscription,
-        action=Action.AGENT_TASK,
-        now=datetime.now(UTC),
-        hold=hold_credits(usd_of(amount)),
+        subscription, action=Action.AGENT_TASK, now=datetime.now(UTC), room=room
     )
     if admission.refusal is Refusal.TOO_MANY_ACTIONS:
         raise _AccountBusyError
@@ -2613,18 +2551,18 @@ async def _run_parallel_research(
     subscription: Subscription,
 ) -> _RunOutcome:
     """A parallel-research task's own occurrence launches one real Deep Research run
-    (§14.1 item 3), held and charged as `Action.DEEP_RESEARCH` rather than
+    (§14.1 item 3), admitted and charged as `Action.DEEP_RESEARCH` rather than
     `Action.AGENT_TASK` — this is not a second charge for the same shape of work, it is the
     charge for the shape this task actually performs.
 
     **Launching is the occurrence; the research is the run's.** The run is committed with its
-    hold, and the launched run's id is written to the occurrence's row in that same transaction,
-    so a redelivered occurrence finds it (`_recorded`) rather than launching, and holding for,
-    a second run. The run is then handed to the queue under a name fixed by its id
-    (`runs.dispatch`), so a retried dispatch is one job. **If that hand-off fails** — a broker
-    that is down, a worker that dies between the commit and the enqueue — the run stays queued
-    and the recovery sweep (`eulen/agent/recovery.py`) dispatches it: its hold is not stranded
-    and its work is not lost.
+    action, and the launched run's id is written to the occurrence's row in that same transaction,
+    so a redelivered occurrence finds it (`_recorded`) rather than launching a second run. The
+    run is then handed to the queue under a name fixed by its id (`runs.dispatch`), so a retried
+    dispatch is one job. **If that hand-off fails** — a broker that is down, a worker that dies
+    between the commit and the enqueue — the run stays queued and the recovery sweep
+    (`eulen/agent/recovery.py`) dispatches it: its action is not stranded and its work is not
+    lost.
 
     The occurrence therefore surfaces nothing at launch: there is nothing yet to show. The run
     knows which occurrence launched it (`origin`), and when it ends it reports back — the
@@ -2661,7 +2599,7 @@ async def _run_parallel_research(
     except errors.ApiError as refused:
         if refused.code is errors.ErrorCode.TOO_MANY_ACTIONS:
             raise _AccountBusyError from refused
-        # The account cannot run one right now — its plan, or what its windows can hold. The
+        # The account cannot run one right now — its plan, or a window with nothing left. The
         # student's task is fine; this occurrence could not start, and says so.
         logger.info(
             "A scheduled research run could not be started",
@@ -2672,7 +2610,7 @@ async def _run_parallel_research(
             return _RunOutcome(
                 surfaced=False,
                 credits_settled=Decimal(0),
-                failure_reason="This run was skipped: the usage window could not hold it.",
+                failure_reason="This run was skipped: the usage window had nothing left.",
                 failure_code=TaskRunFailure.WINDOW_FULL,
                 retry_at=datetime.fromisoformat(reset_at) if isinstance(reset_at, str) else None,
             )
@@ -2783,7 +2721,7 @@ async def _conclude(
     one transaction; then deliver the notice.
 
     `checked_url` is the page a monitoring occurrence looked at, and `retry_at`, for an occurrence
-    the window could not hold whose owner keeps auto-resume on, is when it is booked again
+    a spent window kept from starting whose owner keeps auto-resume on, is when it is booked again
     (`_advance`).
 
     Apart, each left a window behind it: an occurrence recorded as finished is `already_handled`
@@ -2908,11 +2846,12 @@ async def _advance(
 ) -> _Advanced:
     """Schedule this task's next occurrence, or complete it (§14.2, §14.3's self-pause).
 
-    **An occurrence the window could not hold is booked again when it can** (`retry_at`,
-    `users.auto_resume`, founder decision 2026-12-13): at the instant the window has room, where
-    that comes before the series' own next occurrence — and, for a task with a deadline, before
-    the deadline — so the work continues instead of being lost to a full window. A retry past
-    either is pointless and is not booked; the series continues as it would have.
+    **An occurrence a spent window kept from starting is booked again when it can** (`retry_at`,
+    `users.auto_resume`, founder decision 2026-12-13): at the instant the window has something
+    left, where that comes before the series' own next occurrence — and, for a task with a
+    deadline, before the deadline — so the work continues instead of being lost to a spent
+    window. A retry past either is pointless and is not booked; the series continues as it
+    would have.
 
     The next occurrence follows **both** the one that just ran and the present: the present
     so occurrences missed while nothing ran are skipped rather than fired late in a burst,

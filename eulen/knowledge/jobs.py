@@ -22,11 +22,11 @@ does not control.
 limit, a worker that died, a queue that lost the job: each leaves an attachment or Library
 item `pending` or `processing` with no one left to finish it, and a student watching a spinner
 that will never resolve is the failure §24.3 forbids ("never silence"). A row in a non-terminal
-ingestion state for longer than the hold's lease (`metering_concurrency_lease_seconds`) cannot
+ingestion state for longer than an action's lease (`metering_concurrency_lease_seconds`) cannot
 be alive — the lease is by definition longer than anything this product runs — so it is ended
 as `failed`/`interrupted`. The upload is intact; uploading it again starts a fresh ingestion.
-The credits need no handling here: the stranded-hold sweep releases a hold past the same
-lease (`eulen/accounts/jobs.py`).
+The credits need no handling here: the metering sweep releases an action past the same
+lease, charging nothing (`eulen/accounts/jobs.py`).
 
 **One scheduling mechanism** (§24.4, §32.8), the same as §32.40's retraction sweep: a
 `due_work` row with a `next_run_at`, claimed with `FOR UPDATE SKIP LOCKED`, under a
@@ -202,7 +202,7 @@ class IngestionSweep:
     database: Database
 
     horizon: timedelta
-    """How long an ingestion may sit non-terminal before it is declared dead — the hold's
+    """How long an ingestion may sit non-terminal before it is declared dead — an action's
     lease, so the two sweeps agree about when a job is no longer alive."""
 
     attachments: StalledAttachments

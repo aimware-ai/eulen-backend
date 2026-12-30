@@ -1,7 +1,7 @@
 """The student-upload ingestion flow, written once (§7.6, §7.7, §16.1, §18.5, §24.3, §32.28).
 
-**A chat attachment and a Library upload are one flow over two tables.** They reserve the same
-action, run the same pipeline, are held and charged by the same `UploadMetering`, write the same
+**A chat attachment and a Library upload are one flow over two tables.** They admit the same
+action, run the same pipeline, are charged by the same `UploadMetering`, write the same
 corpus document and fail the same ways. They used to be two hand-copied modules, and the copies
 drifted: the Library door skipped the accepted-type filter, carried a different size cap than
 the one it documented, retained no page images and could not be retried. The only things that
@@ -9,7 +9,7 @@ genuinely differ are which table holds the row and what a student calls the file
 what `UploadStore` is — everything else is here.
 
 ```
-claim → download → verify → bound → hold → extract → embed → store → write → references → ready
+claim → download → verify → bound → clear → extract → embed → store → write → references → ready
 ```
 
 **The digest and the type are both re-derived here, and that is the point of doing it here.** A
@@ -23,11 +23,11 @@ flow writes one, and only from bytes it has verified: a URL that let a client wr
 let one student replace another's file, and an answer of "already stored" would tell anyone who
 knows a file's digest that somebody has it — and hand it to them.
 
-**Held before every billed step, and charged exactly** (§18.5, §18.6): a top-up the student's
-window cannot afford stops there honestly — before extraction as `insufficient_credits`, before
-embedding by leaving the chunks lexically rankable. **A failed upload never leaves a student
-charged**, and what it had already been billed — OCR pages a hosted service read before the one
-that failed — is recorded as Eulen's.
+**Cleared before every billed step, and charged exactly** (§18.5, §18.6, §32.108): work the
+student's cost ceiling has no room for stops there honestly — before extraction as
+`insufficient_credits`, before embedding by leaving the chunks lexically rankable. **A failed
+upload never leaves a student charged**, and what it had already been billed — OCR pages a hosted
+service read before the one that failed — is recorded as Eulen's.
 
 **Idempotent, and safe to run twice** (§24.3). The corpus document's id *is* the upload's id, so
 a re-run is an update: the previous run's chunks are superseded rather than deleted
@@ -103,9 +103,9 @@ UPLOAD_GRACE_SECONDS: Final = 1800.0
 
 Half an hour: a 25 MB file on a 100 kbit/s link takes about half an hour to send, which is as
 slow as a student on the busiest process's slowest link is plausibly asked to be (§4.3). It is
-deliberately well inside `metering_concurrency_lease_seconds`, the bound on how long a hold
-may be kept open — the wait plus the job's own time limit must fit in it, or the stranded-hold
-sweep would release the credits of a job that is still working."""
+deliberately well inside `metering_concurrency_lease_seconds`, the bound on how long an action
+may stay open — the wait plus the job's own time limit must fit in it, or the stranded-action
+sweep would release a job that is still working."""
 
 GROBID_MAXIMUM_PAGES: Final = 300
 """The longest document the reference lane is offered.
@@ -214,16 +214,16 @@ class IngestErrorReason:
 
     NOT_DISPATCHED: Final = "not_dispatched"
     """The ingestion could not be handed to a worker at all, so nothing would ever have run
-    it. Recorded, with the reservation returned, rather than left `pending` holding credits."""
+    it. Recorded, with the action released, rather than left `pending` and counted as running."""
 
     INSUFFICIENT_CREDITS: Final = "insufficient_credits"
-    """The file would cost more to read than the student's window can hold (§18.5). Refused
-    before anything was billed, with the hold returned; a smaller file, or waiting for the
-    window to refill, is the remedy."""
+    """The file would cost more to read than is left under the student's cost ceiling
+    (§32.108). Refused before anything was billed, and charged nothing; a smaller file, or
+    waiting for the ceiling to lift, is the remedy."""
 
     INTERRUPTED: Final = "interrupted"
     """The ingestion stopped before it finished — its worker died, its time ran out, or its
-    hold was gone — and nothing will resume it. The upload is intact: uploading it again starts
+    action was closed — and nothing will resume it. The upload is intact: uploading it again starts
     a fresh ingestion."""
 
 
@@ -363,8 +363,8 @@ class UploadIngestor:
     ) -> UploadOutcome:
         """Ingest one upload, end to end.
 
-        `reservation` is the upload's hold, topped up here before each billed step; without
-        one — a test driving the flow alone — nothing is held or recorded.
+        `reservation` is the upload's action, which each billed step is charged to; without
+        one — a test driving the flow alone — nothing is cleared or recorded.
 
         `fallback_language` is the owner's interface language and is used for **one** thing: the
         label of a document whose own text says nothing about its language (a spreadsheet of
@@ -407,8 +407,8 @@ class UploadIngestor:
             return await self._refuse(subject, failure)
         if await self.metering.paused(reservation, bound):
             return await self._fail(subject, IngestErrorReason.ROUTE_UNAVAILABLE)
-        if not await self.metering.hold(
-            subscription, reservation, self.metering.bound_credits(bound)
+        if not await self.metering.fits(
+            subscription, reservation, await self.metering.still_to_buy(reservation, bound)
         ):
             return await self._fail(subject, IngestErrorReason.INSUFFICIENT_CREDITS)
 
@@ -662,17 +662,16 @@ class UploadIngestor:
     ) -> Sequence[list[float]] | None:
         """A vector for each chunk (§10.4), charged to the student (§18.9), or `None`.
 
-        The student's own upload, so the student's cost: held at the chunks' own token count
-        before it is spent. A window that cannot hold it, or a provider that fails, leaves the
-        chunks lexically rankable — §11.6's degradation applied to §10.5's two arms rather
-        than an ingestion that failed.
+        The student's own upload, so the student's cost. A cost ceiling the embedding does
+        not fit under, or a provider that fails, leaves the chunks lexically rankable —
+        §11.6's degradation applied to §10.5's two arms rather than an ingestion that failed.
         """
         if self.embed is None or self.embedding_model is None or not extraction.chunks:
             return None
-        if not await self.metering.hold_embedding(
+        if not await self.metering.embeds(
             subscription, reservation, extraction, self.embedding_model
         ):
-            logger.info("The window cannot hold this upload's embedding; indexed lexically only")
+            logger.info("This upload's embedding may not be bought now; indexed lexically only")
             return None
         embedded = await self.embed(tuple(chunk.text for chunk in extraction.chunks))
         await self.metering.record_calls(reservation, embedded.calls)
@@ -730,12 +729,12 @@ Requeue = Callable[[int, float], Awaitable[None]]
 
 @dataclass(frozen=True, slots=True)
 class UploadJob:
-    """The queue-facing half of the flow: the hold, the wait for an upload, and the ending.
+    """The queue-facing half of the flow: the action, the wait for an upload, and the ending.
 
-    **The reservation is settled here, not by the request.** `POST` opens the hold where the
+    **The reservation is settled here, not by the request.** `POST` admits the upload where the
     student is present and a refusal can name its binding window (§18.8); the work happens in
-    the job, which tops the hold up before each billed step and closes it — charged exactly
-    what was billed on success, returned in full on failure (§18.5, §18.6, §29.2).
+    the job, which clears each billed step and closes the action — charged exactly
+    what was billed on success, nothing on failure (§18.5, §18.6, §29.2).
     """
 
     ingestor: UploadIngestor
@@ -753,16 +752,16 @@ class UploadJob:
     ) -> str:
         """Run once; return the state the job ended in (`ready`, `failed` or `waiting`).
 
-        A **defect** (an unexpected exception) re-raises so the worker retries with the hold
-        still open — releasing it first would make the retry run with no hold, which is a run
+        A **defect** (an unexpected exception) re-raises so the worker retries with the action
+        still open — releasing it first would make the retry run under none, which is a run
         nobody pays for. Only the final attempt releases it and records `interrupted`. A
         **cancellation** (a deploy, a time limit) leaves both alone: a deploy's job is re-queued
-        and resumes under the same hold, and one that timed out is closed by the stalled-row
-        sweep and the stranded-hold sweep, which both exist for exactly that.
+        and resumes under the same action, and one that timed out is closed by the stalled-row
+        sweep and the stranded-action sweep, which both exist for exactly that.
         """
-        held = await self._held(subject_id, reservation_id)
-        if held is None:
-            # The hold is closed or was never opened. Running on would ingest a file for
+        payer = await self._payer(subject_id, reservation_id)
+        if payer is None:
+            # The action is closed or was never opened. Running on would ingest a file for
             # nobody to pay for, so it does not: it ends the upload honestly, unless the upload
             # is already done (a redelivered job).
             wrote = await self.ingestor.store.mark_failed(subject_id, IngestErrorReason.INTERRUPTED)
@@ -772,7 +771,7 @@ class UploadJob:
             )
             return "failed" if wrote else "ready"
 
-        subscription, reservation = held
+        subscription, reservation = payer
         async with self.database.session() as session:
             may_use = await admitted(session, subscription.user_id)
         if not may_use:
@@ -814,10 +813,10 @@ class UploadJob:
         await self.ingestor.storage.delete(staged_key(subject_id))
         return "ready"
 
-    async def _held(
+    async def _payer(
         self, subject_id: uuid.UUID, reservation_id: uuid.UUID
     ) -> tuple[Subscription, Reservation] | None:
-        """The upload's open hold and its payer, or `None` where there is none to top up."""
+        """The upload's open action and its payer, or `None` where there is none to charge."""
         owner = await self.ingestor.store.owner_of(subject_id)
         if owner is None:
             return None
@@ -830,8 +829,8 @@ class UploadJob:
     async def _close(
         self, subscription: Subscription, reservation: Reservation, *, succeeded: bool
     ) -> None:
-        """Charge or release the hold — idempotent through the ledger, so a retried failure
-        handler cannot refund twice."""
+        """Charge or release the action — idempotent through the ledger, so a retried failure
+        handler cannot close it twice."""
         await self.ingestor.metering.close(subscription, reservation, succeeded=succeeded)
 
 

@@ -37,6 +37,8 @@ from eulen.accounts.metering import (
     CreditLedgerEntry,
     LedgerLine,
     LedgerStatus,
+    Pool,
+    Window,
 )
 from eulen.accounts.models import Language, User
 from eulen.agent import deep_research, runs, study_groups
@@ -58,8 +60,7 @@ from eulen.chat import service as chat_service
 from eulen.chat.models import Message, MessageRole, Thread
 from eulen.chat.streaming import EventKind
 from eulen.data.engine import Database
-from eulen.inference.client import InferenceError, ProviderError
-from eulen.inference.metered import HoldExhaustedError
+from eulen.inference.client import CostCeilingReachedError, InferenceError, ProviderError
 from eulen.inference.prompt import region_a
 from eulen.knowledge import retrieval
 from eulen.knowledge.corpus import Embedded
@@ -265,7 +266,13 @@ async def test_a_run_completes_delivers_once_and_charges_exactly_what_its_calls_
 ) -> None:
     _script_two_rounds(world)
     world.client.script[ROUND_PURPOSE].extend([Say("note three")])
+    before = world.buckets.credits_of(world.user.id)
     run_id = await _start(world)
+    # Starting takes nothing (§18.5): the run is charged once it has ended.
+    assert world.buckets.credits_of(world.user.id) == before
+    started = await _run(world, run_id)
+    assert started.credits_reserved is None
+    assert (await _entry(world, started)).held_credits == 0
 
     outcome = await deep_research.execute(run_id, _collaborators(world))
 
@@ -284,7 +291,7 @@ async def test_a_run_completes_delivers_once_and_charges_exactly_what_its_calls_
     assert entry.status is LedgerStatus.SETTLED
     assert entry.charged_credits == _student_credits(lines)
     assert entry.charged_credits > 0
-    assert entry.charged_credits < entry.held_credits
+    assert before - world.buckets.credits_of(world.user.id) == entry.charged_credits
     # One line per call the provider answered — the plan, six model calls, the report —
     # never zero (lost) and never two (charged twice).
     provider_calls = len(world.client.requests)
@@ -334,7 +341,7 @@ async def test_every_call_is_in_the_ledger_when_it_completes_not_when_the_run_en
     run = await _run(world, run_id)
     entry = await _entry(world, run)
     lines = await _lines(world, run)
-    # The run is not over — its hold is open — but what it spent is already on the ledger:
+    # The run is not over — its action is open — but what it spent is already on the ledger:
     # the plan and the two calls of round one.
     assert entry.status is LedgerStatus.RESERVED
     assert len(lines) == 3
@@ -453,14 +460,13 @@ async def test_a_call_a_replaced_executor_finishes_late_is_eulens_cost(
     assert (await _entry(world, run)).charged_credits == _student_credits(lines)
 
 
-async def test_the_last_attempt_failing_fails_the_run_and_returns_the_whole_hold(
+async def test_the_last_attempt_failing_fails_the_run_and_charges_nothing(
     world: World,
 ) -> None:
     world.client.say("plan", Say(PLAN))
     world.client.say(ROUND_PURPOSE, Call(("mitosis",)), Say("note one"), Fail())
     _index(world).table = {"mitosis": [passage("m1")]}
     run_id = await _start(world)
-    held = (await _entry(world, await _run(world, run_id))).held_credits
     before = world.buckets.credits_of(world.user.id)
 
     with pytest.raises(ProviderError):
@@ -475,7 +481,7 @@ async def test_the_last_attempt_failing_fails_the_run_and_returns_the_whole_hold
     # What it had cost is Eulen's (§20.5), not the student's.
     lines = await _lines(world, run)
     assert lines and all(line.attribution is Attribution.PLATFORM for line in lines)
-    assert world.buckets.credits_of(world.user.id) == before + held
+    assert world.buckets.credits_of(world.user.id) == before
     assert world.stream.kinds(str(run_id))[-1] == EventKind.ERROR.value
 
 
@@ -500,7 +506,7 @@ async def test_a_worker_shutdown_hands_the_run_back_and_the_next_worker_continue
         await deep_research.execute(run_id, collaborators, final_attempt=True)
 
     # Cancelled by its worker is not failed by it: the run is still running, unleased,
-    # nothing refunded, and its first round is kept.
+    # nothing charged, and its first round is kept.
     stopped = await _run(world, run_id)
     assert stopped.status is DeepResearchStatus.RUNNING and stopped.lease_token is None
     assert stopped.batches_completed == 1
@@ -574,7 +580,7 @@ async def test_a_job_redelivered_after_completion_charges_nothing_and_delivers_n
     assert (await _entry(world, await _run(world, run_id))).charged_credits == charged
 
 
-async def test_a_run_whose_hold_was_closed_by_someone_else_is_failed_not_run_unpaid(
+async def test_a_run_whose_action_was_closed_by_someone_else_is_failed_not_run_unpaid(
     world: World,
 ) -> None:
     run_id = await _start(world)
@@ -773,20 +779,18 @@ async def test_a_cancel_of_a_finished_run_changes_nothing(world: World) -> None:
     assert run.status is DeepResearchStatus.COMPLETED and run.cancel_requested_at is None
 
 
-async def test_a_cancel_with_no_executor_alive_closes_the_run_and_returns_the_hold(
+async def test_a_cancel_with_no_executor_alive_closes_the_run_and_charges_nothing(
     world: World,
 ) -> None:
     run_id = await _start(world)
     before = world.buckets.credits_of(world.user.id)
-    held = (await _entry(world, await _run(world, run_id))).held_credits
-    assert world.buckets.credits_of(world.user.id) == before
 
     assert await _cancel(world, run_id) is True
 
     run = await _run(world, run_id)
     assert run.status is DeepResearchStatus.CANCELLED
     assert (await _entry(world, run)).status is LedgerStatus.RELEASED
-    assert world.buckets.credits_of(world.user.id) == before + held
+    assert world.buckets.credits_of(world.user.id) == before
 
 
 async def test_a_run_cancelled_while_its_worker_was_dead_is_closed_by_the_next_one(
@@ -809,9 +813,8 @@ async def test_a_run_cancelled_while_its_worker_was_dead_is_closed_by_the_next_o
 
 
 async def test_a_queued_run_of_an_account_shut_out_is_closed_unstarted(world: World) -> None:
-    """§5.8: nothing works for it, nothing is spent on it, and its hold goes back."""
+    """§5.8: nothing works for it, nothing is spent on it, and it is charged nothing."""
     run_id = await _start(world)
-    held = (await _entry(world, await _run(world, run_id))).held_credits
     before = world.buckets.credits_of(world.user.id)
     async with world.database.session() as session:
         user = await session.get(User, world.user.id)
@@ -821,8 +824,10 @@ async def test_a_queued_run_of_an_account_shut_out_is_closed_unstarted(world: Wo
     assert (await deep_research.execute(run_id, _collaborators(world))).status == "cancelled"
 
     assert world.client.requests == []
-    assert (await _run(world, run_id)).status is DeepResearchStatus.CANCELLED
-    assert world.buckets.credits_of(world.user.id) == before + held
+    run = await _run(world, run_id)
+    assert run.status is DeepResearchStatus.CANCELLED
+    assert (await _entry(world, run)).status is LedgerStatus.RELEASED
+    assert world.buckets.credits_of(world.user.id) == before
 
 
 # ------------------------------------------------------------- stopping, honestly ---
@@ -1211,7 +1216,6 @@ async def test_a_search_ranks_with_its_query_vector_and_the_embedding_is_charged
     entry = await _entry(world, run)
     assert entry.status is LedgerStatus.SETTLED
     assert entry.charged_credits == _student_credits(lines)
-    assert entry.charged_credits <= entry.held_credits
 
 
 async def test_a_search_whose_query_cannot_be_embedded_ranks_lexically_and_costs_nothing_more(
@@ -1357,15 +1361,14 @@ async def test_a_billed_embedding_without_vectors_is_still_settled(world: World)
     assert (await _entry(world, run)).charged_credits == _student_credits(lines)
 
 
-async def test_a_run_whose_checkpoint_this_worker_cannot_read_is_failed_and_its_hold_returned(
+async def test_a_run_whose_checkpoint_this_worker_cannot_read_is_failed_and_its_action_closed(
     world: World,
 ) -> None:
     """A checkpoint from a version of the code this one is not cannot be resumed from, and
-    retrying meets it again: the run ends, the hold goes back, and nothing is left to be
-    dispatched and to fail for as long as the hold lasts."""
+    retrying meets it again: the run ends, its action is closed with nothing charged, and
+    nothing is left to be dispatched and to fail for as long as the action stays open."""
     run_id = await _start(world)
     before = world.buckets.credits_of(world.user.id)
-    held = (await _entry(world, await _run(world, run_id))).held_credits
     async with world.database.session() as session:
         run = await session.get(DeepResearchRun, run_id)
         assert run is not None
@@ -1377,43 +1380,53 @@ async def test_a_run_whose_checkpoint_this_worker_cannot_read_is_failed_and_its_
     run = await _run(world, run_id)
     assert run.status is DeepResearchStatus.FAILED and run.lease_token is None
     assert (await _entry(world, run)).status is LedgerStatus.RELEASED
-    assert world.buckets.credits_of(world.user.id) == before + held
+    assert world.buckets.credits_of(world.user.id) == before
     assert world.client.requests == []
 
 
-# -------------------------------------------------------------------- the hold ---
+# --------------------------------------------------------------- the admission ---
 
 
-async def test_a_resumed_run_sizes_its_steps_against_what_it_has_already_spent(
-    world: World,
-) -> None:
-    """Spend before a restart counts: the resumed executor reads it back from the ledger, so a
-    run cannot spend its hold twice by being restarted."""
+async def test_a_window_spent_while_a_run_works_does_not_end_it(world: World) -> None:
+    """§18.5, §32.155: a run that started researches to its end and is charged what it cost,
+    whatever that leaves in its windows. It is the next one that waits for the refill."""
+
+    async def spend_the_windows() -> None:
+        world.buckets.remaining[(world.user.id, Pool.GENERAL)] = dict.fromkeys(Window, Decimal(0))
+
     world.client.say("plan", Say(PLAN))
-    world.client.say(ROUND_PURPOSE, Call(("mitosis",)), Say("note one"), Fail())
-    _index(world).table = {"mitosis": [passage("m1")]}
+    world.client.say(
+        ROUND_PURPOSE,
+        Call(("mitosis",)),
+        Say("note one", before=spend_the_windows),
+        Call(("nuclei",)),
+        Say("note two"),
+        Say("note three"),
+    )
+    world.client.say(SYNTHESIS_PURPOSE, Say("The report."))
+    _index(world).table = {"mitosis": [passage("m1"), passage("m2")], "nuclei": [passage("n1")]}
     run_id = await _start(world)
-    collaborators = _collaborators(world)
-    first = await deep_research._claim(run_id, collaborators)
-    assert not isinstance(first, runs.Outcome)
-    assert first.carried == 0
-    with pytest.raises(ProviderError):
-        async with world.database.session() as session:
-            run = await session.get(DeepResearchRun, run_id)
-            assert run is not None
-            runs.surrender(run)
-        await deep_research.execute(run_id, collaborators, final_attempt=False)
-    spent = _student_credits(await _lines(world, await _run(world, run_id)))
-    assert spent > 0
 
-    resumed = await deep_research._claim(run_id, collaborators)
+    assert (await deep_research.execute(run_id, _collaborators(world))).status == "completed"
 
-    assert not isinstance(resumed, runs.Outcome)
-    assert resumed.carried == spent
+    run = await _run(world, run_id)
+    assert run.stop_reason is DeepResearchStopReason.BATCH_CEILING
+    assert run.batches_completed == 3
+    assert [message.content for message in await _messages(world)] == ["The report."]
+    entry = await _entry(world, run)
+    assert entry.status is LedgerStatus.SETTLED
+    assert entry.charged_credits == _student_credits(await _lines(world, run))
+    # The whole charge lands, and takes both windows below zero.
+    assert world.buckets.credits_of(world.user.id) == -entry.charged_credits
+
+    with pytest.raises(ApiError) as refused:
+        await _start(world)
+
+    assert refused.value.code is ErrorCode.WINDOW_EXHAUSTED
 
 
-async def test_a_run_that_cannot_be_stored_gives_its_hold_back(world: World) -> None:
-    """The hold is committed on its own, before the run that would name it."""
+async def test_a_run_that_cannot_be_stored_closes_its_admission(world: World) -> None:
+    """The admission is committed on its own, before the run that would name it."""
     before = world.buckets.credits_of(world.user.id)
     world.thread_id = uuid.uuid4()  # its thread is gone by the time the run is written
 
@@ -1467,8 +1480,8 @@ async def _left_with(world: World, room: Decimal) -> uuid.UUID:
 async def test_a_run_that_could_not_write_its_report_is_refused_before_it_spends(
     world: World,
 ) -> None:
-    """Room for what it holds, or for its report alone, is not room for one piece of research
-    and its report: admitted on that, it would spend and have nothing to give."""
+    """Room for its report alone is not room for one piece of research and its report:
+    admitted on that, it would spend and have nothing to give."""
     await leave_room(world, _report_bound(world))
 
     with pytest.raises(ApiError) as refused:
@@ -1489,7 +1502,7 @@ async def test_a_run_stops_researching_while_its_report_still_fits(world: World)
     assert [message.content for message in await _messages(world)] == ["The report."]
 
 
-async def test_a_run_whose_report_no_longer_fits_fails_at_once_and_is_refunded(
+async def test_a_run_whose_report_no_longer_fits_fails_at_once_and_is_charged_nothing(
     world: World,
 ) -> None:
     """The ceiling lifts over days, so an attempt made again would only be refused again."""
@@ -1658,66 +1671,19 @@ async def test_a_resumed_run_whose_stored_vectors_cannot_be_replayed_measures_no
     assert all(record.coverage is None for record in rounds[1:])
 
 
-# ------------------------------------------------------------- the hold runs out ---
+# ----------------------------------------------------- the ceiling ends the research ---
 
 
-async def _exhausted(*_: object) -> None:
-    raise HoldExhaustedError("the hold cannot cover another call")
+async def _no_room() -> None:
+    raise CostCeilingReachedError("this call does not fit under the 31-day ceiling")
 
 
-async def test_a_hold_that_cannot_pay_for_the_first_measurement_ends_the_research(
-    world: World,
-) -> None:
-    world.client.say("plan", Say(PLAN))
-    world.client.say(SYNTHESIS_PURPOSE, Say("The report."))
-    run_id = await _start(world)
-
-    async def unaffordable(text: str) -> Embedded:
-        raise HoldExhaustedError("the hold cannot cover the measurement")
-
-    collaborators = _collaborators(world)
-    collaborators.embed = unaffordable
-
-    assert (await deep_research.execute(run_id, collaborators)).status == "completed"
-
-    run = await _run(world, run_id)
-    assert run.stop_reason is DeepResearchStopReason.CREDIT_CEILING
-    assert run.batches_completed == 0
-    assert world.client.calls(ROUND_PURPOSE) == []  # no round began
-    assert len(await _messages(world)) == 1
-
-
-async def test_a_hold_that_cannot_pay_for_a_rounds_measurement_ends_after_that_round(
-    world: World,
-) -> None:
-    _script_two_rounds(world)
-    run_id = await _start(world)
-    inner = Embedder()
-
-    async def evidence_unaffordable(text: str) -> Embedded:
-        # A stopping measurement of what the round read starts with its title; the
-        # question and the search queries are affordable.
-        if text.startswith("Title "):
-            raise HoldExhaustedError("the hold cannot cover the measurement")
-        return await inner(text)
-
-    collaborators = _collaborators(world)
-    collaborators.embed = evidence_unaffordable
-
-    assert (await deep_research.execute(run_id, collaborators)).status == "completed"
-
-    run = await _run(world, run_id)
-    assert run.stop_reason is DeepResearchStopReason.CREDIT_CEILING
-    assert run.batches_completed == 1
-    assert _index(world).asked == ["mitosis"]
-
-
-async def test_a_hold_that_cannot_pay_for_the_next_round_writes_the_report_from_what_was_found(
+async def test_a_ceiling_with_no_room_for_the_next_round_writes_the_report_from_what_was_found(
     world: World,
 ) -> None:
     world.client.say("plan", Say(PLAN))
     world.client.say(
-        ROUND_PURPOSE, Call(("mitosis",)), Say("note one"), Call(("nuclei",), before=_exhausted)
+        ROUND_PURPOSE, Call(("mitosis",)), Say("note one"), Call(("nuclei",), before=_no_room)
     )
     world.client.say(SYNTHESIS_PURPOSE, Say("The report."))
     _index(world).table = {"mitosis": [passage("m1")], "nuclei": [passage("n1")]}
@@ -1731,34 +1697,11 @@ async def test_a_hold_that_cannot_pay_for_the_next_round_writes_the_report_from_
     assert [message.content for message in await _messages(world)] == ["The report."]
 
 
-async def test_a_hold_that_cannot_pay_for_a_searchs_query_vector_ends_the_research(
-    world: World,
-) -> None:
-    _script_two_rounds(world)
-    run_id = await _start(world)
-    inner = Embedder()
-
-    async def second_search_unaffordable(text: str) -> Embedded:
-        if text == "nuclei":
-            raise HoldExhaustedError("the hold cannot cover the search")
-        return await inner(text)
-
-    collaborators = _collaborators(world)
-    collaborators.embed = second_search_unaffordable
-
-    assert (await deep_research.execute(run_id, collaborators)).status == "completed"
-
-    run = await _run(world, run_id)
-    assert run.stop_reason is DeepResearchStopReason.CREDIT_CEILING
-    assert run.batches_completed == 1
-    assert _index(world).asked == ["mitosis"]
-
-
-async def test_a_run_that_outlives_its_hold_is_failed_and_its_hold_returned(
+async def test_a_run_that_outlives_its_lease_is_failed_and_charged_nothing(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """No action may outlive its hold: one still working when the hold's lifetime ends is a
-    failure, with the hold given back, rather than work done after its credits were returned."""
+    """No action may outlive its lease: one still working when that ends is a failure, charged
+    nothing, rather than work done after the sweep closed its action under it."""
 
     async def slow() -> None:
         await asyncio.sleep(5)
@@ -1766,7 +1709,6 @@ async def test_a_run_that_outlives_its_hold_is_failed_and_its_hold_returned(
     world.client.say("plan", Say(PLAN, before=slow))
     run_id = await _start(world)
     before = world.buckets.credits_of(world.user.id)
-    held = (await _entry(world, await _run(world, run_id))).held_credits
     monkeypatch.setattr(world.credits, "seconds_left", lambda reservation, at: 0.2)
 
     assert (await deep_research.execute(run_id, _collaborators(world))).status == "failed"
@@ -1774,7 +1716,7 @@ async def test_a_run_that_outlives_its_hold_is_failed_and_its_hold_returned(
     run = await _run(world, run_id)
     assert run.status is DeepResearchStatus.FAILED
     assert (await _entry(world, run)).status is LedgerStatus.RELEASED
-    assert world.buckets.credits_of(world.user.id) == before + held
+    assert world.buckets.credits_of(world.user.id) == before
     assert await _messages(world) == []
 
 
@@ -1970,7 +1912,7 @@ class _Undeliverable(RecordingNotifier):
         raise ConnectionError("push is unreachable")
 
 
-async def test_a_task_launched_run_whose_hold_was_closed_reports_its_failure_durably(
+async def test_a_task_launched_run_whose_action_was_closed_reports_its_failure_durably(
     world: World,
 ) -> None:
     """The occurrence that launched it is gone and its push channel is down; the student's
@@ -2008,7 +1950,7 @@ async def test_a_task_launched_run_whose_hold_was_closed_reports_its_failure_dur
     assert world.client.requests == []
 
 
-async def test_an_unreadable_run_whose_hold_was_already_closed_is_failed_without_a_release(
+async def test_an_unreadable_run_whose_action_was_already_closed_is_failed_without_a_release(
     world: World,
 ) -> None:
     run_id = await _start(world)

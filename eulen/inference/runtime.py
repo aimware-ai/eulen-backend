@@ -64,7 +64,7 @@ class InferenceRuntime:
     """The per-process inference collaborators.
 
     `gateway` is the model gateway's client (`build_gateway_client`), which every text
-    embedding is made through; metering is applied by its callers, which hold for and charge
+    embedding is made through; metering is applied by its callers, which clear and charge
     each embedding exactly as they did when embeddings shared the chat model's account.
     """
 

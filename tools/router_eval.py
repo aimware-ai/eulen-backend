@@ -205,9 +205,7 @@ async def _classify(
         parent=parent,
         idempotency_key=None,
     )
-    async with inference.metered.turn(
-        subscription, action=Action.REASONING_MESSAGE, reasoning_level=prepared.dial
-    ) as turn:
+    async with inference.metered.turn(subscription, action=Action.REASONING_MESSAGE) as turn:
         started = time.monotonic()
         decision = await runner.classify(turn, prepared, subscription, _no_queue)
         latency_ms = int((time.monotonic() - started) * 1000)

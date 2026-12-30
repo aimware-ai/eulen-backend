@@ -1,10 +1,11 @@
-"""The ledger: holds, priced lines, and the arithmetic of charging them exactly (§18.5,
-§18.6, §18.9, §25.2).
+"""The ledger: open actions, priced lines, and the arithmetic of charging them exactly
+(§18.5, §18.6, §18.9, §25.2, §32.155).
 
-Against real rows, because the properties that matter are about rows: a line is written
-once however often its job retries; a settlement charges exactly the sum of the student's
-lines and moves the bucket by the difference from the hold; a release hands back the whole
-hold and makes every line it had Eulen's. The bucket half is `test_credits.py`'s.
+Against real rows, because the properties that matter are about rows: an action is opened
+with nothing taken for it; a line is written once however often its job retries; a
+settlement charges exactly the sum of the student's lines; a release charges nothing and
+makes every line it had Eulen's; and what a release before §32.155 left held is found and
+emptied once. The bucket half is `test_credits.py`'s.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from eulen.accounts.metering import (
     AbsorbedCause,
     Action,
     Attribution,
+    CreditLedgerEntry,
     LedgerStatus,
     LineKind,
     Pool,
@@ -50,30 +52,71 @@ async def student(database: Database) -> uuid.UUID:
         return user.id
 
 
-async def _hold(
+async def _open(
     database: Database,
     user_id: uuid.UUID,
-    amount: str,
     *,
     action: Action = Action.REASONING_MESSAGE,
+    from_overage: bool = False,
 ) -> ledger.Reservation:
-    """An action's hold in the state its bucket debit leaves it, which these tests start from.
+    """An action as its admission leaves it: open, with nothing taken for it (§32.155).
 
-    Two phases, because that is what an admission is: the row is written `pending` and only
-    its hold's movement makes it `reserved` (`eulen.accounts.credits.reserve`). The debit
-    itself is `test_credits.py`'s subject; here the ledger is handed an already-held action
-    and asked what its lines, settlement and release do to it.
+    The admission itself is `test_admission.py`'s subject; here the ledger is handed an open
+    action and asked what its lines, settlement and release do to it.
     """
     async with database.session() as session:
-        reservation = await ledger.open_reservation(
+        return await ledger.open_reservation(
             session,
             reservation_id=uuid.uuid4(),
             user_id=user_id,
             action=action,
-            held_credits=Decimal(amount),
+            from_overage=from_overage,
         )
-        await ledger.admit(session, reservation.id, from_overage=False)
-        return reservation
+
+
+async def _older(
+    database: Database,
+    user_id: uuid.UUID,
+    *,
+    status: LedgerStatus,
+    held: str = "0",
+    retained: str | None = None,
+    retention_charged: str | None = None,
+    retention_closed_at: datetime | None = None,
+) -> uuid.UUID:
+    """A row as a release before §32.155 left it, which nothing writes any more: a hold taken
+    before the work, and a settled turn's retention for its post-turn work."""
+    reservation_id = uuid.uuid4()
+    settled = status is LedgerStatus.SETTLED
+    async with database.session() as session:
+        session.add(
+            CreditLedgerEntry(
+                user_id=user_id,
+                reservation_id=reservation_id,
+                action=Action.REASONING_MESSAGE,
+                pool=Pool.GENERAL,
+                status=status,
+                credit_usd=CREDIT_USD,
+                held_credits=Decimal(held),
+                from_overage=False,
+                charged_credits=Decimal(1) if settled else None,
+                settled_at=NOW if settled else None,
+                retained_credits=None if retained is None else Decimal(retained),
+                retention_charged_credits=None
+                if retention_charged is None
+                else Decimal(retention_charged),
+                retention_closed_at=retention_closed_at,
+            )
+        )
+    return reservation_id
+
+
+async def _entry(database: Database, reservation_id: uuid.UUID) -> CreditLedgerEntry:
+    async with database.session() as session:
+        entry = await ledger.entry_for(session, reservation_id)
+        assert entry is not None
+        session.expunge(entry)
+        return entry
 
 
 def _line(
@@ -147,7 +190,6 @@ def test_a_platform_line_names_its_cause_and_only_a_platform_line_does() -> None
         user_id=uuid.uuid4(),
         action=Action.REASONING_MESSAGE,
         pool=Pool.GENERAL,
-        credits=Decimal(3),
         from_overage=False,
     )
     with pytest.raises(ValueError, match="cause"):
@@ -162,38 +204,47 @@ def test_a_model_call_has_its_own_step_key() -> None:
     assert first.step_key != second.step_key
 
 
-# ------------------------------------------------------------------- the hold ---
+# ------------------------------------------------------------- the open action ---
 
 
-async def test_a_hold_records_the_fixed_credit_and_its_pool(
-    database: Database, student: uuid.UUID
+@pytest.mark.parametrize("from_overage", [False, True])
+async def test_an_open_action_records_its_pool_and_its_ledger_and_takes_nothing(
+    database: Database, student: uuid.UUID, from_overage: bool
 ) -> None:
-    reservation = await _hold(database, student, "5", action=Action.WEB_SEARCH_CALL)
+    """§32.155: the row is `reserved` from its first write and holds nothing. Which ledger
+    pays is decided as it is admitted and written with it."""
+    reservation = await _open(
+        database, student, action=Action.WEB_SEARCH_CALL, from_overage=from_overage
+    )
 
-    async with database.session() as session:
-        entry = await ledger.entry_for(session, reservation.id)
-    assert entry is not None
+    entry = await _entry(database, reservation.id)
     assert entry.status is LedgerStatus.RESERVED
     assert entry.credit_usd == CREDIT_USD
     assert entry.pool is Pool.WEB_SEARCH
-    assert entry.held_credits == Decimal(5)
+    assert entry.held_credits == Decimal(0)
+    assert entry.from_overage is from_overage
+    assert entry.charged_credits is None
+    assert entry.settled_at is None
+    assert reservation.pool is Pool.WEB_SEARCH
+    assert reservation.from_overage is from_overage
+    assert reservation.created_at == entry.created_at
 
 
-async def test_a_top_up_adds_to_the_hold_only_while_it_is_open(
+async def test_only_an_open_action_is_read_back_as_one(
     database: Database, student: uuid.UUID
 ) -> None:
-    reservation = await _hold(database, student, "3")
+    """A job that did not admit an action reads it back by id, and a closed or unknown one
+    reads as nothing to charge."""
+    reservation = await _open(database, student)
     async with database.session() as session:
-        extended = await ledger.extend_hold(session, reservation.id, Decimal(4))
-    assert extended.credits == Decimal(7)
+        found = await ledger.reservation_for(session, reservation.id)
+        await ledger.release(session, reservation=reservation, at=NOW)
+        closed = await ledger.reservation_for(session, reservation.id)
+        unknown = await ledger.reservation_for(session, uuid.uuid4())
 
-    async with database.session() as session:
-        await ledger.settle(session, reservation=extended, retained_credits=Decimal(0), at=NOW)
-    async with database.session() as session:
-        with pytest.raises(LookupError):
-            await ledger.extend_hold(session, extended.id, Decimal(1))
-        with pytest.raises(ValueError, match="positive"):
-            await ledger.extend_hold(session, extended.id, Decimal(0))
+    assert found == reservation
+    assert closed is None
+    assert unknown is None
 
 
 # ------------------------------------------------------------------- the lines ---
@@ -202,7 +253,7 @@ async def test_a_top_up_adds_to_the_hold_only_while_it_is_open(
 async def test_a_line_is_written_once_however_often_it_is_delivered(
     database: Database, student: uuid.UUID
 ) -> None:
-    reservation = await _hold(database, student, "3")
+    reservation = await _open(database, student)
     line = _line(reservation, "1.25", step_key="the-answer")
 
     async with database.session() as session:
@@ -217,47 +268,44 @@ async def test_a_line_is_written_once_however_often_it_is_delivered(
 # -------------------------------------------------------------- the settlement ---
 
 
-async def test_a_cheaper_action_returns_the_difference(
+async def test_an_action_is_charged_the_sum_of_its_student_lines(
     database: Database, student: uuid.UUID
 ) -> None:
-    reservation = await _hold(database, student, "5")
+    reservation = await _open(database, student)
     async with database.session() as session:
         await ledger.write_lines(session, [_line(reservation, "1.2"), _line(reservation, "0.3")])
-        settlement = await ledger.settle(
-            session, reservation=reservation, retained_credits=Decimal(0), at=NOW
-        )
+        settlement = await ledger.settle(session, reservation=reservation, at=NOW)
 
     assert settlement is not None
+    assert settlement.reservation_id == reservation.id
     assert settlement.charged_credits == Decimal("1.5")
-    assert settlement.returned_credits == Decimal("3.5")
-    assert settlement.debited_credits == 0
-    assert settlement.overrun_credits == 0
     assert settlement.real_cost_usd == Decimal("1.5") * CREDIT_USD
+    assert settlement.absorbed_usd == 0
+    entry = await _entry(database, reservation.id)
+    assert entry.status is LedgerStatus.SETTLED
+    assert entry.charged_credits == Decimal("1.5")
+    assert entry.settled_at == NOW
+    assert entry.uncovered_credits is None
+    assert entry.usage_input_tokens == 200
+    assert entry.usage_output_tokens == 100
 
 
-async def test_a_dearer_action_is_charged_the_difference_and_it_is_recorded(
+async def test_an_action_that_cost_its_student_nothing_settles_at_zero(
     database: Database, student: uuid.UUID
 ) -> None:
-    reservation = await _hold(database, student, "3")
+    reservation = await _open(database, student)
     async with database.session() as session:
-        await ledger.write_lines(session, [_line(reservation, "4.75")])
-        settlement = await ledger.settle(
-            session, reservation=reservation, retained_credits=Decimal(0), at=NOW
-        )
-        entry = await ledger.entry_for(session, reservation.id)
+        settlement = await ledger.settle(session, reservation=reservation, at=NOW)
 
     assert settlement is not None
-    assert settlement.charged_credits == Decimal("4.75")
-    assert settlement.returned_credits == 0
-    assert settlement.debited_credits == Decimal("1.75")
-    assert settlement.overrun_credits == Decimal("1.75")
-    assert entry is not None and entry.overrun_credits == Decimal("1.75")
+    assert settlement.charged_credits == 0
+    assert (await _entry(database, reservation.id)).status is LedgerStatus.SETTLED
 
 
 async def test_eulens_lines_are_absorbed_not_charged(
     database: Database, student: uuid.UUID
 ) -> None:
-    reservation = await _hold(database, student, "5")
+    reservation = await _open(database, student)
     async with database.session() as session:
         await ledger.write_lines(
             session,
@@ -271,132 +319,226 @@ async def test_eulens_lines_are_absorbed_not_charged(
                 ),
             ],
         )
-        settlement = await ledger.settle(
-            session, reservation=reservation, retained_credits=Decimal(0), at=NOW
-        )
+        settlement = await ledger.settle(session, reservation=reservation, at=NOW)
 
     assert settlement is not None
     assert settlement.charged_credits == Decimal(1)
     assert settlement.absorbed_usd == Decimal(2) * CREDIT_USD
 
 
-async def test_a_retention_is_kept_back_from_the_hold(
-    database: Database, student: uuid.UUID
-) -> None:
-    reservation = await _hold(database, student, "5")
-    other = await _hold(database, student, "1")
-    async with database.session() as session:
-        await ledger.write_lines(session, [_line(reservation, "2")])
-        settlement = await ledger.settle(
-            session, reservation=reservation, retained_credits=Decimal(1), at=NOW
-        )
-
-    assert settlement is not None
-    assert settlement.retained_credits == Decimal(1)
-    assert settlement.returned_credits == Decimal(2)
-    async with database.session() as session:
-        with pytest.raises(ValueError, match="never negative"):
-            await ledger.settle(session, reservation=other, retained_credits=Decimal(-1), at=NOW)
-
-
 async def test_settling_twice_changes_nothing(database: Database, student: uuid.UUID) -> None:
-    reservation = await _hold(database, student, "3")
+    reservation = await _open(database, student)
     async with database.session() as session:
         await ledger.write_lines(session, [_line(reservation, "1")])
-        first = await ledger.settle(
-            session, reservation=reservation, retained_credits=Decimal(0), at=NOW
-        )
+        first = await ledger.settle(session, reservation=reservation, at=NOW)
     async with database.session() as session:
-        second = await ledger.settle(
-            session, reservation=reservation, retained_credits=Decimal(0), at=NOW
-        )
+        await ledger.write_lines(session, [_line(reservation, "3")])
+        second = await ledger.settle(session, reservation=reservation, at=NOW)
 
     assert first is not None
     assert second is None
+    assert (await _entry(database, reservation.id)).charged_credits == Decimal(1)
 
 
 # ------------------------------------------------------------------ the release ---
 
 
-async def test_a_release_returns_the_whole_hold_and_makes_every_line_eulens(
+async def test_a_release_charges_nothing_and_makes_every_line_eulens(
     database: Database, student: uuid.UUID
 ) -> None:
-    reservation = await _hold(database, student, "4")
+    reservation = await _open(database, student)
     async with database.session() as session:
         await ledger.write_lines(session, [_line(reservation, "1.5")])
-        returned = await ledger.release(session, reservation=reservation, at=NOW)
-        entry = await ledger.entry_for(session, reservation.id)
+        closed = await ledger.release(session, reservation=reservation, at=NOW)
     async with database.session() as session:
         absorbed = await ledger.absorbed_since(session, student, since=NOW - timedelta(days=1))
     async with database.session() as session:
         again = await ledger.release(session, reservation=reservation, at=NOW)
 
-    assert returned == Decimal(4)
-    assert again == 0
-    assert entry is not None
+    assert closed is True
+    assert again is False
+    entry = await _entry(database, reservation.id)
     assert entry.status is LedgerStatus.RELEASED
     assert entry.charged_credits == 0
+    assert entry.real_cost_usd == 0
     assert entry.absorbed_usd == Decimal("1.5") * CREDIT_USD
+    assert entry.unaccounted_credits is None
     assert absorbed == Decimal("1.5")
 
 
-# ---------------------------------------------------------------- the retention ---
+async def test_a_settled_action_is_not_released(database: Database, student: uuid.UUID) -> None:
+    reservation = await _open(database, student)
+    async with database.session() as session:
+        await ledger.write_lines(session, [_line(reservation, "1")])
+        await ledger.settle(session, reservation=reservation, at=NOW)
+        released = await ledger.release(session, reservation=reservation, at=NOW)
+
+    assert released is False
+    entry = await _entry(database, reservation.id)
+    assert entry.status is LedgerStatus.SETTLED
+    assert entry.charged_credits == Decimal(1)
 
 
-async def test_post_turn_work_draws_the_retention_first_then_the_source(
+async def test_a_swept_release_records_what_its_calls_in_flight_could_have_cost(
     database: Database, student: uuid.UUID
 ) -> None:
-    reservation = await _hold(database, student, "5")
+    """§24.3.1: nothing is held, so what a dead process may have spent is what each call it
+    had in flight could cost at most, written before the call left."""
+    reservation = await _open(database, student)
+    quiet = await _open(database, student)
     async with database.session() as session:
-        await ledger.settle(session, reservation=reservation, retained_credits=Decimal(1), at=NOW)
+        for bound in ("2.5", "4"):
+            await ledger.open_exposure(
+                session,
+                identifier=uuid.uuid4(),
+                user_id=student,
+                reservation_id=reservation.id,
+                credits_bound=Decimal(bound),
+                absorbed=False,
+            )
     async with database.session() as session:
-        within = await ledger.charge_retention(
-            session, reservation_id=reservation.id, amount=Decimal("0.6")
-        )
-    async with database.session() as session:
-        beyond = await ledger.charge_retention(
-            session, reservation_id=reservation.id, amount=Decimal("0.7")
-        )
+        await ledger.release(session, reservation=reservation, at=NOW, unaccounted=True)
+        await ledger.release(session, reservation=quiet, at=NOW, unaccounted=True)
+        still_exposed = await ledger.exposed(session, student)
 
-    assert within is not None and within.debited_credits == 0
-    assert beyond is not None and beyond.debited_credits == Decimal("0.3")
+    assert (await _entry(database, reservation.id)).unaccounted_credits == Decimal("6.5")
+    assert (await _entry(database, quiet.id)).unaccounted_credits is None
+    assert still_exposed == 0
 
 
-async def test_closing_a_retention_returns_its_remainder_once(
+# --------------------------------------------- what purchased credits did not cover ---
+
+
+async def test_what_purchased_credits_could_not_cover_is_written_on_the_action_and_counted(
     database: Database, student: uuid.UUID
 ) -> None:
-    reservation = await _hold(database, student, "5")
+    """§32.155: a charge takes purchased credits below zero by some amount, and that amount is
+    money Eulen paid. The 31-day ceiling counts it, where the part
+    the credits did pay for is the student's own and is not counted."""
+    reservation = await _open(database, student, from_overage=True)
+    since = NOW - timedelta(days=31)
     async with database.session() as session:
-        await ledger.settle(session, reservation=reservation, retained_credits=Decimal(1), at=NOW)
-        await ledger.charge_retention(
-            session, reservation_id=reservation.id, amount=Decimal("0.25")
-        )
+        await ledger.write_lines(session, [_line(reservation, "5")])
+        await ledger.settle(session, reservation=reservation, at=NOW)
+        paid_by_the_student = await ledger.cost_since(session, student, since=since)
     async with database.session() as session:
-        due = await ledger.retentions_due(session, settled_before=NOW + timedelta(hours=1))
+        await ledger.record_uncovered(session, reservation.id, Decimal("1.25"))
     async with database.session() as session:
-        closed = await ledger.close_retention(session, reservation_id=reservation.id, at=NOW)
+        await ledger.record_uncovered(session, reservation.id, Decimal("0.75"))
     async with database.session() as session:
-        again = await ledger.close_retention(session, reservation_id=reservation.id, at=NOW)
-        after = await ledger.charge_retention(
-            session, reservation_id=reservation.id, amount=Decimal("0.5")
-        )
+        counted = await ledger.cost_since(session, student, since=since)
+        dated = await ledger.ceiling_costs(session, student, since=since)
+        with pytest.raises(LookupError):
+            await ledger.record_uncovered(session, uuid.uuid4(), Decimal(1))
 
-    assert reservation.id in due
-    assert closed is not None and closed.charged_credits == Decimal("0.75")
-    assert again is None
-    # Work landing after the retention closed is still the student's, debited in full.
-    assert after is not None and after.debited_credits == Decimal("0.5")
+    assert paid_by_the_student == 0
+    assert (await _entry(database, reservation.id)).uncovered_credits == Decimal(2)
+    assert counted == Decimal(2)
+    assert dated.total == counted
+    assert dated.dated == ((NOW, Decimal(2)),)
 
 
-async def test_an_unsettled_turn_has_no_retention_to_charge(
+# ------------------------------------------------- what an older release still holds ---
+
+
+async def test_only_actions_an_older_release_left_holding_credits_are_found(
     database: Database, student: uuid.UUID
 ) -> None:
-    reservation = await _hold(database, student, "5")
+    """An open action with a hold, and a settled turn whose retention is still open. Not an
+    action admitted since, which holds nothing; and not one that older release closed itself,
+    whose row keeps the size of the hold it was refunded."""
+    held = await _older(database, student, status=LedgerStatus.RESERVED, held="20")
+    retaining = await _older(
+        database, student, status=LedgerStatus.SETTLED, held="20", retained="3"
+    )
+    await _open(database, student)
+    await _older(
+        database,
+        student,
+        status=LedgerStatus.SETTLED,
+        held="20",
+        retained="3",
+        retention_closed_at=NOW,
+    )
+    await _older(database, student, status=LedgerStatus.SETTLED, held="20")
+    await _older(database, student, status=LedgerStatus.RELEASED, held="20")
+    await _older(database, student, status=LedgerStatus.PENDING, held="20")
+
     async with database.session() as session:
-        charge = await ledger.charge_retention(
-            session, reservation_id=reservation.id, amount=Decimal(1)
-        )
-    assert charge is None
+        found = await ledger.legacy_holds(session)
+
+    assert set(found) == {held, retaining}
+
+
+async def test_an_older_hold_is_given_up_whole_and_a_retention_less_what_it_paid_for(
+    database: Database, student: uuid.UUID
+) -> None:
+    held = await _older(database, student, status=LedgerStatus.RESERVED, held="20")
+    retaining = await _older(
+        database, student, status=LedgerStatus.SETTLED, retained="3", retention_charged="1.25"
+    )
+    overdrawn = await _older(
+        database, student, status=LedgerStatus.SETTLED, retained="1", retention_charged="2"
+    )
+    later = NOW + timedelta(minutes=3)
+
+    async with database.session() as session:
+        amounts = {}
+        for reservation_id in (held, retaining, overdrawn):
+            entry = await ledger.entry_for(session, reservation_id, lock=True)
+            assert entry is not None
+            amounts[reservation_id] = (
+                ledger.take_legacy_hold(entry, later),
+                ledger.take_legacy_hold(entry, later),
+            )
+    async with database.session() as session:
+        left = await ledger.legacy_holds(session)
+
+    assert amounts[held] == (Decimal(20), Decimal(0))
+    assert amounts[retaining] == (Decimal("1.75"), Decimal(0))
+    assert amounts[overdrawn] == (Decimal(0), Decimal(0))
+    assert left == []
+    assert (await _entry(database, held)).held_credits == 0
+    assert (await _entry(database, held)).status is LedgerStatus.RESERVED
+    assert (await _entry(database, retaining)).retention_closed_at == later
+    assert (await _entry(database, overdrawn)).retention_closed_at == later
+
+
+async def test_a_closed_action_and_one_admitted_since_give_up_nothing(
+    database: Database, student: uuid.UUID
+) -> None:
+    released = await _older(database, student, status=LedgerStatus.RELEASED, held="20")
+    waiting = await _older(database, student, status=LedgerStatus.PENDING, held="20")
+    admitted = await _open(database, student)
+
+    async with database.session() as session:
+        amounts = []
+        for reservation_id in (released, waiting, admitted.id):
+            entry = await ledger.entry_for(session, reservation_id, lock=True)
+            assert entry is not None
+            amounts.append(ledger.take_legacy_hold(entry, NOW))
+
+    assert amounts == [Decimal(0), Decimal(0), Decimal(0)]
+    assert (await _entry(database, released)).held_credits == Decimal(20)
+
+
+async def test_an_admission_still_waiting_for_its_hold_is_released_holding_nothing(
+    database: Database, student: uuid.UUID
+) -> None:
+    """The bucket never gave it its hold, so nothing was taken and nothing is returned. Only
+    such a row is closed this way: an action that started is somebody's to close."""
+    waiting = await _older(database, student, status=LedgerStatus.PENDING, held="20")
+    running = await _open(database, student)
+
+    async with database.session() as session:
+        await ledger.close_unanswered(session, waiting, NOW)
+        await ledger.close_unanswered(session, running.id, NOW)
+
+    closed = await _entry(database, waiting)
+    assert closed.status is LedgerStatus.RELEASED
+    assert closed.held_credits == 0
+    assert closed.settled_at == NOW
+    assert (await _entry(database, running.id)).status is LedgerStatus.RESERVED
 
 
 # ---------------------------------------------------------------- the account's lock ---
@@ -420,13 +562,13 @@ async def test_locking_an_account_says_whether_it_is_still_open(
 # ------------------------------------------------------------ in flight, stranded ---
 
 
-async def test_in_flight_counts_open_holds_inside_the_lease(
+async def test_in_flight_counts_open_actions_inside_the_lease(
     database: Database, student: uuid.UUID
 ) -> None:
-    open_one = await _hold(database, student, "1")
-    closed = await _hold(database, student, "1")
+    open_one = await _open(database, student)
+    closed = await _open(database, student)
     uploads = [
-        await _hold(database, student, "1", action=Action.ATTACHMENT_PROCESSING) for _ in range(2)
+        await _open(database, student, action=Action.ATTACHMENT_PROCESSING) for _ in range(2)
     ]
     async with database.session() as session:
         await ledger.release(session, reservation=closed, at=NOW)

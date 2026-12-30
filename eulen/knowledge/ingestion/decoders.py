@@ -173,7 +173,7 @@ def _spreadsheet() -> None:
 
 
 def _audio() -> None:
-    """A recording's duration, which is what the transcription's hold is sized from."""
+    """A recording's duration, which is what the transcription's cost bound is sized from."""
     import mutagen
 
     buffer = io.BytesIO()

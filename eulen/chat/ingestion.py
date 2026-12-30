@@ -9,7 +9,7 @@ share is `knowledge/ingestion/pipeline.py` — the route table, the born-digital
 quality gates and the chunker — and nothing else.
 
 **This module lives in `chat` because `chat` owns `attachments`** (§4.2). The flow itself —
-claim, download, verify, hold, extract, write, settle — is written once in
+claim, download, verify, clear, extract, write, settle — is written once in
 `knowledge/ingestion/upload.py` and shared with the Library door; what is here is the one
 thing that differs, which table holds an attachment's state, and the wrapper that returns it in
 the shape the attachment routes and tests read. The direction is one-way: `chat` reads the

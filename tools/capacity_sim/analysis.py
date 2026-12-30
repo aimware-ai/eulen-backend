@@ -75,7 +75,6 @@ SLOT_PURPOSES: Final = frozenset(
 ENTITLEMENT_CODES: Final = frozenset(
     {
         "window_exhausted",
-        "exceeds_window",
         "too_many_actions",
         "not_entitled",
         "email_unverified",

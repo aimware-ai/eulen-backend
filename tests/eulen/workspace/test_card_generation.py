@@ -286,7 +286,7 @@ async def test_a_choice_that_names_no_card_is_refused() -> None:
 
 
 async def test_a_middle_section_that_fails_stops_the_rest_and_raises_its_own_error() -> None:
-    """The hold is released on what is raised here, so nothing may still be generating."""
+    """The action is released on what is raised here, so nothing may still be generating."""
     turn = _Turn({"alpha": ["One?"], "beta": ["Two?"], "omega": ["Last?"]}, failing="beta")
 
     with pytest.raises(RuntimeError, match="the provider failed"):

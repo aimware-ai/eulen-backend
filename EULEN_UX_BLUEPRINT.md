@@ -1023,6 +1023,10 @@ Adapted from the model already ratified in `CLAUDE.md` §6, rewritten in
 > `[ Add credits ]   [ I'll wait ]`
 
 Hard block, per `AIMWARE_CONCEPT.md` §4.8.3, unless overage credits are available.
+The block is met only when starting something: work that has started runs to its
+end and is charged afterwards, so a window can go below zero, and the time shown is
+when the refill has covered that (`EULEN_BACKEND_ARCHITECTURE.md` §32.155, founder,
+2026-12-29).
 Attachments and text share one pool; web search draws a separate quota
 (`AIMWARE_CONCEPT.md` §4.8.4) — the UI reflects two independent budgets, not one
 combined bar, so a student who's out of web search but not out of messages isn't

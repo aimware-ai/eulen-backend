@@ -18,8 +18,7 @@ every surface that works in the thread (§8.6.1, §32.123).
 **Token effect:** the block is at most `WORK_RECORD_TOKENS` (2,500) by construction (`render` stops
 adding sections at the bound; the objective, the criteria and the next step are capped in tokens
 where they are accepted, so that they alone always fit — at most about 1,070 tokens in any script),
-and a realistic record is 300 to 900 tokens. A chat turn's hold adds the bound
-(`accounts.pricing.holds.TURN_WORK_RECORD_TOKENS`). The maintenance call reads about 900 tokens of
+and a realistic record is 300 to 900 tokens. The maintenance call reads about 900 tokens of
 instruction, the record and at most `WINDOW_TOKENS` (12,000) of messages — the head of the newest
 where it alone is larger — and writes a small JSON update; it is made at most once every
 `REFRESH_MESSAGES` messages of a thread that has an objective, once every `IDLE_REFRESH_MESSAGES` of
@@ -111,8 +110,7 @@ it. A newest message larger than the whole window is shown as its head (`window`
 input is bounded whatever one message holds."""
 
 WORK_RECORD_TOKENS: Final = 2_500
-"""The most the rendered block can cost, as `count_text` counts it — the figure a chat turn's hold
-adds (`accounts.pricing.holds.TURN_WORK_RECORD_TOKENS`, held equal by the tests)."""
+"""The most the rendered block can cost, as `count_text` counts it."""
 
 OBJECTIVE_CHARACTERS: Final = 300
 CRITERION_CHARACTERS: Final = 160

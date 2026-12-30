@@ -375,10 +375,9 @@ def permitted_level(
     highest instead, the nearest level the student may select to the one they chose. The stored
     value itself is never rewritten, so a resume restores it.
 
-    **The one answer both halves of a turn ask for** (`chat.turn.TurnRunner.level_of`): the hold
-    is sized at this level and the turn is sent at it, so a stored preference reaches neither
-    above the plan. `permitted_levels` is the plan's ladder from the bottom, so a level outside
-    it is above all of it.
+    **The one answer a turn asks for** (`chat.turn.TurnRunner.level_of`): the turn is sent at
+    this level, so a stored preference never reaches above the plan. `permitted_levels` is the
+    plan's ladder from the bottom, so a level outside it is above all of it.
     """
     level = levels.resolve(stored)
     permitted = permitted_levels(entitlements, levels)

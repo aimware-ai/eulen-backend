@@ -44,7 +44,6 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
 from typing import Annotated, Final
 
 from fastapi import Depends, Header, Request
@@ -343,49 +342,47 @@ def runtime_of(request: Request) -> AccountsRuntime:
 
 
 @dataclass(slots=True)
-class WorkerHold:
-    """Credits a request holds for work that a worker will do."""
+class WorkerAction:
+    """A metered action a request admitted for work that a worker will do."""
 
     reservation_id: uuid.UUID
     taken: bool = False
-    """Whether a worker has the work, and with it the hold to close."""
+    """Whether a worker has the work, and with it the action to close."""
 
 
 @asynccontextmanager
-async def hold_for_worker(
-    request: Request, subscription: Subscription, *, action: Action, bound: Decimal
-) -> AsyncIterator[WorkerHold]:
-    """Hold `bound` credits for work this request hands to a worker, or refuse it (§18.5, §18.8).
+async def admit_for_worker(
+    request: Request, subscription: Subscription, *, action: Action
+) -> AsyncIterator[WorkerAction]:
+    """Admit `action` for work this request hands to a worker, or refuse it (§18.5, §18.8).
 
     However the request ends without handing the work over — a duplicate it lost the race to, a
-    job no worker received, a failure on the way — the whole hold goes back rather than waiting
-    to be swept as an action nobody finished. A release that fails is logged and left to that
-    sweep: the request's own answer does not depend on it.
+    job no worker received, a failure on the way — the action is closed rather than left to be
+    swept as one nobody finished, counting as running until then. A release that fails is
+    logged and left to that sweep: the request's own answer does not depend on it.
     """
     runtime = runtime_of(request)
-    admission = await runtime.credits.reserve(
-        subscription, action=action, now=datetime.now(UTC), hold=bound
-    )
+    admission = await runtime.credits.reserve(subscription, action=action, now=datetime.now(UTC))
     if admission.reservation is None:
         raise refusal_error(admission)
-    hold = WorkerHold(admission.reservation.id)
+    admitted = WorkerAction(admission.reservation.id)
     try:
-        yield hold
+        yield admitted
     finally:
-        if not hold.taken:
+        if not admitted.taken:
             try:
                 async with runtime.database.session() as session:
                     await runtime.credits.release_by_id(
                         session,
                         subscription,
-                        reservation_id=hold.reservation_id,
+                        reservation_id=admitted.reservation_id,
                         at=datetime.now(UTC),
                     )
             except Exception:
                 logger.warning(
-                    "A hold no worker took could not be released; the sweep will return it",
+                    "An action no worker took could not be released; the sweep will close it",
                     exc_info=True,
-                    extra={"reservation_id": str(hold.reservation_id)},
+                    extra={"reservation_id": str(admitted.reservation_id)},
                 )
 
 

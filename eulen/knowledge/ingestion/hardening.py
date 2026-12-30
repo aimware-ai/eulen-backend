@@ -76,7 +76,7 @@ MAXIMUM_PDF_PAGES: Final = 5_000
 
 A bound on the work a single upload can ask for, applied to the file's own page tree. The
 largest real textbook the corpus has met is under a thousand; a file past five thousand is a
-file built to occupy a worker, and every later stage — the branch, the render, the hold —
+file built to occupy a worker, and every later stage — the branch, the render, the cost bound —
 scales with this number."""
 
 MAXIMUM_OBJECT_WALK: Final = 2_000_000

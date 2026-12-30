@@ -10,7 +10,6 @@ from typing import Any
 
 import pytest
 
-from eulen.accounts.pricing import holds
 from eulen.chat import recall, service
 from eulen.chat.models import Message as MessageRow
 from eulen.chat.models import MessageRole, Thread
@@ -18,7 +17,7 @@ from eulen.chat.recall import RECALL_CLOSE, RECALL_OPEN, RECALL_TOKENS, Cited
 from eulen.chat.turn import Prepared
 from eulen.inference.tokens import count_text
 from eulen.inference.wire import Message
-from eulen.knowledge import passages, retrieval
+from eulen.knowledge import retrieval
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.routing import RoutingDecision
 from eulen.knowledge.scope import Scope, ScopeKind
@@ -340,33 +339,12 @@ async def test_evidence_that_cannot_be_read_costs_the_turn_nothing(
     assert await runner._cited(prepared, RoutingDecision(needs_retrieval=False), held=()) == ()
 
 
-# ------------------------------------------------------------------------ the hold ---
+# ----------------------------------------------------------- what a turn brings back ---
 
 
-def test_the_hold_covers_the_most_that_can_be_brought_back() -> None:
-    """Three passages at twice the usual length, the excerpts, and the framing of both."""
-    framing = count_text(
-        "\n\n".join(
-            (
-                passages.GROUNDING_OPEN,
-                passages.CITATION_INSTRUCTION,
-                passages.DISCLOSURE_INSTRUCTION,
-                passages.GROUNDING_CLOSE,
-                RECALL_OPEN,
-                recall.RECALL_NOTE,
-                RECALL_CLOSE,
-            )
-        )
-    )
-
-    most = RECALL_TOKENS + recall.CITED_PASSAGES * 600 + framing
-
-    assert most <= holds.TURN_CONTEXT_TOKENS <= most * 1.2
-
-
-def test_earlier_conversations_fit_inside_what_the_hold_already_covers() -> None:
+def test_earlier_conversations_cost_no_more_than_the_summarised_span() -> None:
     """The two blocks never share a turn — one needs a summary, the other a conversation too
-    young to have one — so the hold covers the larger, which is the summarised span's."""
+    young to have one — so the most a turn brings back is the summarised span's."""
     across = recall.ACROSS_TOKENS + count_text(
         "\n\n".join((recall.ACROSS_OPEN, recall.ACROSS_NOTE, recall.ACROSS_CLOSE))
     )

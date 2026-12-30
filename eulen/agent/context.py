@@ -35,8 +35,8 @@ boundaries above.
 checks nothing itself: every caller has already proved the run's owner may read that thread
 before it asks — Deep Research and Council both through `chat.service.postable`, since each
 delivers its answer there — so what is returned is only ever what that owner may read. It is
-read **once, at admission**, and kept with the run — the hold is sized against it, so the calls
-must send exactly it.
+read **once, at admission**, and kept with the run, so every call and every resumed attempt
+sends exactly it.
 """
 
 from __future__ import annotations

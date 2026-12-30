@@ -50,19 +50,19 @@ names an "agent", a "panelist", or a model — the deliberation is visible to th
 as their own product feature, never as an implementation detail leaking into the
 answer's voice.
 
-**One hold for the whole session, as predicted** (`opening_hold`, §18.5, §32.108). A Council
-half-run has no answer to give, so it is held whole before its first call, and charged exactly
-what it cost when it finishes. For the same reason it is refused at the start where the
-student's 31-day ceiling could not let all its reviews out at once (`reviews_bound`), and one
-whose room something else took meanwhile fails at once: the ceiling lifts over days. A session
-that fails on Eulen's or the provider's side is released and its calls recorded as Eulen's
-(§20.5).
+**One action for the whole session** (§18.5, §32.155). A session starts while the student's
+windows have something left, runs to its answer, and is charged exactly what it cost when it
+finishes. A Council half-run has no answer to give, so it is refused at the start where the
+student's 31-day ceiling could not let all its reviews out at once (`reviews_bound`, §32.108),
+and one whose room something else took meanwhile fails at once: the ceiling lifts over days. A
+session that fails on Eulen's or the provider's side is charged nothing and its calls recorded
+as Eulen's (§20.5).
 
 ## Durable, resumable, cancellable, and settled once
 
 The same machinery as Deep Research (`runs.py`; see `deep_research.py`): one executor at a
 time under a fenced lease; every call written to the ledger as it completes; the ending —
-completed, cancelled or failed — one transaction that settles or releases the hold, and that
+completed, cancelled or failed — one transaction that settles or releases the action, and that
 delivers the answer when it completes.
 
 **Each take and each review is stored the moment it completes**, under its stage and
@@ -70,7 +70,7 @@ position and with its trail step, in one transaction fenced by the lease, so a s
 interrupted resumes owing only the calls it has not made: the takes that finished are read back,
 not asked again, the review stage starts from them, and the trail already shows them. A call that
 was paid for and not kept is made again at Eulen's cost (`_lost`). The stored
-`reasoning_effort` is the setting the hold was sized for and the setting every call runs at,
+`reasoning_effort` is the setting the session was admitted at and the setting every call runs at,
 whatever the student's dial says by the time the session starts. When one call of a concurrent
 stage fails, its siblings are cancelled rather than left running unrecorded.
 
@@ -107,7 +107,6 @@ from eulen.accounts.ledger import (
 from eulen.accounts.metering import Action, LedgerLine
 from eulen.accounts.models import Language, User
 from eulen.accounts.pricing.bounds import input_bound
-from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.agent import context as agent_context
@@ -138,7 +137,7 @@ from eulen.inference.client import (
     answer_of,
 )
 from eulen.inference.metered import Turn as MeteredTurn
-from eulen.inference.metered import call_bound, predicted_cost, request_prediction
+from eulen.inference.metered import call_bound, request_prediction
 from eulen.inference.prompt import region_a
 from eulen.inference.reasoning import effort_for
 from eulen.inference.structured import StructuredOutput
@@ -276,100 +275,6 @@ def _estimate(messages: tuple[WireMessage, ...], metering: CreditService) -> int
     )
 
 
-def opening_hold(
-    metering: CreditService,
-    client: InferenceClient,
-    *,
-    language: Language,
-    question: str,
-    dial: str,
-    at: datetime,
-    context: Sequence[WireMessage] = (),
-    skills: Sequence[Skill] = (),
-) -> Decimal:
-    """What one Council session holds before its first call: all of it, as predicted (§32.108).
-
-    **The question is held as the calls will send it, at its largest** (§15.6): with the student's
-    `skills` and, for any category they left free, the longest instruction Eulen could add
-    (`services.skills.worst_case`) folded ahead of it — and with the selection call that would add
-    it, where a category is free.
-
-    **From whole sessions where they were measured**, the held quantile of what they cost
-    (`HOLD_QUANTILE`, the costliest session until a level has 66 of them, §32.109). A
-    question or a grounding conversation longer than the measured ones adds what every call
-    rereads. Refunded down to what the session cost, and what a call can cost at worst is checked
-    as it leaves.
-
-    A level no session was measured at is built call by call: takes read the shared prefix and
-    one role, each review the prefix and every other take, the synthesis the prefix and every
-    take and review, each at the size such calls have measurably been.
-    """
-    panelists = metering.settings.council_panelist_count
-    choice = _selection(skills, language, question, context, metering, client)
-    selection = (
-        request_prediction(metering, client, choice.request, at)
-        if choice.request is not None
-        else Decimal(0)
-    )
-    held_question = skill_library.fold(choice.held, question)
-    prefix: tuple[WireMessage, ...] = (
-        region_a(language),
-        *context,
-        WireMessage.user(held_question),
-    )
-    take_effort = effort_for(Purpose.COUNCIL_TAKE, dial, client.levels)
-    synthesis_effort = effort_for(Purpose.COUNCIL_SYNTHESIS, dial, client.levels)
-    measured = metering.predicted_session(f"council:{panelists}", take_effort, at)
-    if measured is not None:
-        usual = metering.predicted_input(Purpose.COUNCIL_TAKE.value, take_effort, at) or 0
-        take_prompt = (*prefix, WireMessage.user(take_message(0)))
-        longer = max(0, _estimate(take_prompt, metering) - usual)
-        calls = 2 * panelists + 1
-        return hold_credits(
-            measured
-            + metering.model_price(at).cost_usd(input_tokens=longer * calls)
-            + usd_of(selection)
-        )
-    written = metering.predicted_output(
-        Purpose.COUNCIL_TAKE.value,
-        take_effort,
-        cap=client.max_output_tokens(take_effort),
-        at=at,
-    )
-
-    total = Decimal(0)
-    for index in range(panelists):
-        total += request_prediction(
-            metering,
-            client,
-            InferenceRequest(
-                messages=(*prefix, WireMessage.user(take_message(index))),
-                purpose=Purpose.COUNCIL_TAKE,
-                effort=take_effort,
-            ),
-            at,
-        )
-    review_prompt = (*prefix, WireMessage.user(review_message("")))
-    total += panelists * predicted_cost(
-        metering,
-        client,
-        input_tokens=_estimate(review_prompt, metering) + (panelists - 1) * written,
-        purpose=Purpose.COUNCIL_REVIEW,
-        effort=take_effort,
-        at=at,
-    )
-    synthesis_prompt = (*prefix, WireMessage.user(SYNTHESIS_INSTRUCTION.format(deliberation="")))
-    total += predicted_cost(
-        metering,
-        client,
-        input_tokens=_estimate(synthesis_prompt, metering) + 2 * panelists * written,
-        purpose=Purpose.COUNCIL_SYNTHESIS,
-        effort=synthesis_effort,
-        at=at,
-    )
-    return hold_credits(usd_of(total + selection))
-
-
 def reviews_bound(
     metering: CreditService,
     client: InferenceClient,
@@ -383,7 +288,11 @@ def reviews_bound(
 ) -> Decimal:
     """The most a session needs at once: its reviews, which are out together, each at the most it
     can cost, once the takes they read are paid for. The room the student's 31-day ceiling must
-    have for a session to start (§32.108), for the question at its largest, as its hold is."""
+    have for a session to start (§32.108).
+
+    **For the question as the calls will send it, at its largest** (§15.6): with the student's
+    `skills` and, for any category they left free, the longest instruction Eulen could add
+    (`services.skills.worst_case`) folded ahead of it."""
     panelists = metering.settings.council_panelist_count
     effort = effort_for(Purpose.COUNCIL_TAKE, dial, client.levels)
     choice = _selection(skills, language, question, context, metering, client)
@@ -441,27 +350,28 @@ async def start(
     idempotency_key: str | None = None,
     skills: Sequence[Skill] = (),
 ) -> CouncilSession:
-    """Reserve and open one Council session in a thread (§13.2, §18.5).
+    """Admit and open one Council session in a thread (§13.2, §18.5).
 
     `skills` are the student's own choice, already checked (§15.6); stored on the session, and
     joined by Eulen's own pick for any category left free when the session first runs.
 
     Max-exclusivity and the general-pool admission are both enforced by
-    `credit_service.reserve` refusing before any reservation is taken — the same
+    `credit_service.reserve` refusing before any action is opened — the same
     "refuses before the block is entered" property `MeteredInference.turn` documents,
     reused manually here for the reason `deep_research.py`'s own docstring gives:
     settlement, not release, is what a run's real cost needs.
 
     The thread's recent messages travel with the question as region C (§13.2, founder
     2026-10-13) — the same context Deep Research carries, under the same boundaries
-    (`eulen/agent/context.py`). They are read once, here, sized into the hold and kept on the
-    session (`council_sessions.context`), so the calls send exactly what was held for. The caller
+    (`eulen/agent/context.py`). They are read once, here, counted in the room the session asks
+    of the ceiling and kept on the session (`council_sessions.context`), so the calls send
+    exactly what was counted. The caller
     has already proved the student may post in that thread (`chat.service.postable`), because the
     answer is delivered there: Council is a mode of Chat (founder, 2026-12-15).
 
     **A retried request with the same `idempotency_key` is the same session** (§26.3): the
-    existing session is returned before any hold is taken, so a double-click convenes one
-    Council and holds one reservation, not two.
+    existing session is returned before anything is admitted, so a double-click convenes one
+    Council and opens one action, not two.
     """
     # A blank key names no request.
     idempotency_key = idempotency_key or None
@@ -489,16 +399,6 @@ async def start(
         subscription,
         action=Action.COUNCIL_DELIBERATION,
         now=moment,
-        hold=opening_hold(
-            credit_service,
-            client,
-            language=user.preferred_language,
-            question=question,
-            dial=dial,
-            at=moment,
-            context=context,
-            skills=skills,
-        ),
         room=reviews_bound(
             credit_service,
             client,
@@ -523,13 +423,12 @@ async def start(
         context=[message_to_json(message) for message in context] if context else None,
         idempotency_key=idempotency_key,
         reservation_id=admission.reservation.id,
-        credits_reserved=admission.reservation.credits,
     )
     session.add(council_session)
     try:
         await session.flush()
     except BaseException:
-        # The hold is committed already, and no session will name it.
+        # The action is committed already, and no session will name it.
         await asyncio.shield(credit_service.abandon(subscription, admission.reservation.id, moment))
         raise
     return council_session
@@ -838,7 +737,7 @@ class _Execution:
     async def run(self, *, final_attempt: bool) -> Outcome:
         try:
             async with self.guard:
-                # No action may outlive its hold (`admitted_work_ceiling`).
+                # No action may outlive its lease (`admitted_work_ceiling`).
                 deadline = asyncio.timeout(
                     self.c.credits.seconds_left(self.claimed.reservation, datetime.now(UTC))
                 )
@@ -849,7 +748,7 @@ class _Execution:
                     if not deadline.expired():
                         raise
                     logger.warning(
-                        "A Council session ran out of its hold's lifetime",
+                        "A Council session ran out of its action's lifetime",
                         extra={"council_session_id": str(self.claimed.session_id)},
                     )
                     return await self._fail()
@@ -1118,7 +1017,7 @@ class _Execution:
         return row
 
     async def _complete(self, answer: str) -> Outcome:
-        """Deliver the answer into the thread, complete the session and settle its hold: one
+        """Deliver the answer into the thread, complete the session and charge it: one
         transaction, unless the student cancelled — read under the row lock the cancel route
         writes it under, so an answer is never delivered after a Cancel was honoured.
 
@@ -1380,7 +1279,6 @@ __all__ = [
     "announce",
     "deliver_undelivered",
     "execute",
-    "opening_hold",
     "request_cancel",
     "review_message",
     "shown_sentence",

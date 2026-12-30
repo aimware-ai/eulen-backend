@@ -39,7 +39,6 @@ from pydantic import BaseModel, Field
 from eulen.accounts.credits import refusal_error
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.models import Language
-from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
 from eulen.chat.models import Message, MessageRole
 from eulen.inference.client import InferenceRequest
@@ -229,13 +228,13 @@ async def review(
     *,
     language: Language,
 ) -> tuple[Proposal, ...]:
-    """What the student could not answer or explain in `messages`, held and charged as one card
-    generation is (§18.5): the student asks for it, and it writes their cards."""
+    """What the student could not answer or explain in `messages`, admitted and charged as one
+    card generation is (§18.5): the student asks for it, and it writes their cards."""
     request = _request(messages, known, language=language, levels=metered.client.levels)
     now = datetime.now(UTC)
     predicted = request_prediction(metered.credits, metered.client, request, now)
     admission = await metered.credits.reserve(
-        subscription, action=GENERATION_ACTION, now=now, hold=hold_credits(usd_of(predicted))
+        subscription, action=GENERATION_ACTION, now=now, room=predicted
     )
     if admission.reservation is None:
         raise refusal_error(admission)

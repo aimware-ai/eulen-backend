@@ -36,11 +36,9 @@ import pytest
 from fastapi import FastAPI, status
 from sqlalchemy import func, select, update
 
-from eulen.accounts.entitlements import capacities_for
-from eulen.accounts.metering import Action, CreditLedgerEntry, LedgerLine, Pool
+from eulen.accounts.metering import CreditLedgerEntry, LedgerLine
 from eulen.accounts.models import Language, User
 from eulen.accounts.subscriptions import Subscription, SubscriptionStatus, Tier
-from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.agent import jobs as agent_jobs
 from eulen.agent.models import DeepResearchRun, DeepResearchStatus, GroupRole
 from eulen.agent.runtime import AgentRuntime
@@ -73,6 +71,7 @@ from eulen.services import skills as skill_library
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.agent.conftest import Provider, RecordingQueue, answer, signed_in_fresh, tool_call
 from tests.eulen.agent.conftest import install as install_agent
+from tests.eulen.chat import windows
 from tests.eulen.chat.conftest import ANSWER, answering, frames, paused, recorded
 from tests.eulen.chat.conftest import install as install_chat
 from tests.eulen.chat.test_turn_attachments import _file
@@ -400,19 +399,10 @@ async def test_every_cost_of_a_shared_turn_lands_on_the_participant_who_asked(
     assert lines and set(lines) == {circle.member_id}
 
 
-async def _fill_window(chatting: ChatRuntime, user_id: uuid.UUID) -> None:
-    """Spend a student's 5-hour window down to less than one credit with holds of their own.
-
-    Two holds that sum to the window, and a message holds a whole number of credits: nothing a
-    turn holds fits."""
-    async with chatting.database.session() as session:
-        plan = await resolve_subscription(session, user_id)
-    window = capacities_for(chatting.metered.credits.settings, plan.tier, Pool.GENERAL).five_hour
-    for hold in (Decimal(40), window - Decimal(40)):
-        held = await chatting.metered.credits.reserve(
-            plan, action=Action.ATTACHMENT_PROCESSING, now=datetime.now(UTC), hold=hold
-        )
-        assert held.reservation is not None
+async def _spend_window(chatting: ChatRuntime, user_id: uuid.UUID) -> None:
+    """Leave a student's 5-hour window in deficit: nothing of theirs starts until the refill
+    has covered it (§18.5)."""
+    await windows.overdraw(chatting.database, chatting.metered.credits, user_id)
 
 
 async def test_a_members_exhausted_window_blocks_them_alone(
@@ -426,7 +416,7 @@ async def test_a_members_exhausted_window_blocks_them_alone(
     same thread is unaffected; the refusal drew nothing from the owner or the group.
 
     The member has turned auto-resume off, so the block is a refusal; with it on, their message
-    waits for their own window instead (`test_a_members_full_window_holds_back_their_message_
+    waits for their own window instead (`test_a_members_spent_window_holds_back_their_message_
     alone`)."""
     circle = await _circle(api, identity, subscribe)
     thread_id = await _shared_thread(api, circle)
@@ -435,7 +425,7 @@ async def test_a_members_exhausted_window_blocks_them_alone(
     )
     assert turned.status_code == status.HTTP_200_OK, turned.text
     owner_before = await _remaining(api, OWNER)
-    await _fill_window(chatting, circle.member_id)
+    await _spend_window(chatting, circle.member_id)
 
     blocked = await _send(api, thread_id, MEMBER)
     owner_turn = await _send(api, thread_id, OWNER)
@@ -449,18 +439,18 @@ async def test_a_members_exhausted_window_blocks_them_alone(
     assert {message["author_user_id"] for message in messages} == {str(circle.owner_id)}
 
 
-async def test_a_members_full_window_holds_back_their_message_alone(
+async def test_a_members_spent_window_holds_back_their_message_alone(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
     chatting: ChatRuntime,
 ) -> None:
-    """Auto-resume, on by default: a member's message their own window cannot hold waits for
-    that window, and the owner's turn sent after it is answered ahead of it — one student's
-    window never stalls a group's thread, and never draws on anyone else's."""
+    """Auto-resume, on by default: a member's message sent while their own window has nothing
+    left waits for that window, and the owner's turn sent after it is answered ahead of it — one
+    student's window never stalls a group's thread, and never draws on anyone else's."""
     circle = await _circle(api, identity, subscribe)
     thread_id = await _shared_thread(api, circle)
-    await _fill_window(chatting, circle.member_id)
+    await _spend_window(chatting, circle.member_id)
 
     waiting = asyncio.create_task(_send(api, thread_id, MEMBER))
 

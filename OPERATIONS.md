@@ -798,9 +798,9 @@ to a job that exhausted its retries comes back on the next restart.
 | `sweep_stalled_turns` | 1m | Immediately | §7.9's repair: closes, free, a turn whose worker went silent or never came, and starts what waited behind it |
 | `sweep_exports` | 5m | In 5m | §16.4's recovery: redispatches an export left `pending` (never dispatched — no queue, a broker outage) past 2 minutes or `processing` (its worker died) past 20, fails one that has killed its worker 5 times with a reason, and marks a `ready` export past its `expires_at` as `expired` and removes its file. Logs `exports_redispatched` / `exports_failed` / `exports_expired`. Rows are kept; only the file goes |
 | `sweep_reference_connections` | 6h | In 6h | §16.1/§4.6: removes (and, for Zotero, revokes at the vendor) the reference-manager connections of accounts that have been deleted — the account-deletion hook does this at the time; this catches accounts deleted before it existed and deletions whose hook failed |
-| `sweep_stalled_ingestions` | 10m | In 10m | §7.7's repair: closes, as `failed` with reason `interrupted`, an attachment or Library upload left `pending`/`processing` past the hold lease (2 h) by a worker that died mid-run, so a spinner never outlives the lease; the student retries by uploading the same file again |
+| `sweep_stalled_ingestions` | 10m | In 10m | §7.7's repair: closes, as `failed` with reason `interrupted`, an attachment or Library upload left `pending`/`processing` past the action lease (2 h) by a worker that died mid-run, so a spinner never outlives the lease; the student retries by uploading the same file again |
 | `sweep_superseded_chunks` | 24h (configurable) | In 24h | §10.3.6's retention: deletes superseded chunks past the horizon that **nothing names**: no answer or Writer document cites them, and no saved passage was taken from them |
-| `sweep_holds` | 5m | Immediately | §18.5–§18.6: returns a settled turn's retention after `AUXILIARY_RETENTION_SECONDS` (30 min), releases a hold a dead process stranded past `METERING_CONCURRENCY_LEASE_SECONDS` (2 h) — its work re-attributed to Eulen — and lands every balance change still owed, such as a refund recorded while Redis was down. Logs `retentions_closed=N holds_released=N movements_applied=N` |
+| `sweep_holds` | 5m | Immediately | §18.5–§18.6. The name is from the holds it once returned; nothing is held now (§32.155). Releases an action a dead process stranded past `METERING_CONCURRENCY_LEASE_SECONDS` (2 h), charging nothing — its work re-attributed to Eulen — and lands every balance change still owed, such as a charge recorded while Redis was down. Until the release before §32.155 has stopped running it also hands back what that release still held. Logs `legacy_holds_returned=N actions_released=N movements_applied=N` |
 | `sweep_agent_runs` | 1m | Immediately | §12.3, §24.4: dispatches again, under a new deterministic job name, a Deep Research run or Council session that is not finished, has no live lease, is older than `AGENT_RUN_REDISPATCH_SECONDS` (120 s) and has no job of its latest dispatch still queued, running or waiting to retry. Covers a run nobody dispatched (a scheduled research task's, or a broker that was down at that moment) and one the queue gave up on. A scheduled task's occurrence with neither a `due_work` row nor a job in the queue gets a new row (§14.2), one that had begun only once no worker can still be on it (`METERING_CONCURRENCY_LEASE_SECONDS`, 2 h). It never ends a run: the executor the new job starts does that. Logs `redispatched=N`, occurrences included |
 | `reconcile_cost_ledger` | 24h | Next 02:00 UTC | §25.2: the previous UTC day's `ledger_lines` against Tinybird's daily totals. A difference logs at `error` naming each field; an unreadable stream logs at `warning` as **unreconciled**, never as agreed |
 | `watch_identity_provider` | 15m | Immediately | §5.2: fetches the identity provider's JWKS and raises (so ARQ records it and Sentry reports it) when the document is unreachable or unparseable, has no key the verifier accepts, has a key with no `kid` or a duplicated one, holds more than three keys, or carries any private member. Does nothing and says so when `IDENTITY_JWKS_URL` is unset. It does **not** run the provider's rotation — see the identity section |
@@ -864,7 +864,6 @@ until it is set a breach is only a line in the log.
 |---|---|---|---|
 | Citation verification failure rate | > 5% | Retrieval or prompt regression (§10.12) | Run `tools.retrieval_eval --tier 1`; compare against the gold set's own floors |
 | Same, **per language** | > 5% on `ar` | An Arabic regression English numbers hide (§22.1) | Same, restricted to `--language ar` |
-| Hold overrun share | Rising | A calibration record no longer describes the model's real turns (§18.5) — charges stay exact, but more actions go briefly negative | Re-measure and re-derive: `tools.economics_calibration measure`, then `derive`; the suite then holds the committed record to `derive --check` |
 | Absorbed cost by `cause` | Rising | Eulen's own error rate rising (§18.9): `citation_regeneration`, `structured_retry` or `failed_action` | The cause names the subsystem; a rising `failed_action` is usually §5's provider incident — or, on `purpose = agent_task`, monitoring checks that cannot read their page (§14.3, §32.78): a restyled or blocking site, or one student's tasks pointed at a page that never reads, which the absorbed budget stops. A rise just after a deploy is research and Council work it interrupted, done again at Eulen's cost (§12.3) |
 | Cost-ledger reconciliation | Any `error` | Tinybird lost appends, or a line was written outside the ledger (§25.2) | `tools.reconcile_invoice` for the month, then compare the day's `ledger_lines` with the stream by `purpose` |
 | Spend fuse (`eulen.accounts.fuse`) | Half: `warning`; four-fifths and the ceiling: `error` | An account spending towards its daily ceiling (§18.11). A trip closes it until 00:00 UTC — the capabilities it serves degrade as if absent | Read the day's `ledger_lines` for the account by `purpose` and `cause`. Growth: raise `SPEND_CEILINGS_USD` for it. A loop or defect: fix it and let the day turn |
@@ -1496,10 +1495,10 @@ names the cause in the product's own vocabulary and never a vendor's. What each 
 
 | `error_reason` | Meaning | Action |
 |---|---|---|
-| `insufficient_credits` | The hold could not be taken | None — the student tops up and uploads the same file again |
+| `insufficient_credits` | The student's 31-day cost ceiling has no room for what reading the file can cost (architecture §18.5) | None — the ceiling lifts as earlier spending passes 31 days, and purchased credits pay past it; the student uploads the same file again |
 | `upload_not_received` | The presigned `PUT` had not landed half an hour after it was issued | None — the student uploads again |
 | `not_dispatched` | The queue was unreachable when the row was created | Check Redis (below); the student uploads again |
-| `interrupted` | A worker died mid-run, or the job was killed at its one-hour ceiling; the sweep closed the row | Look at the `worker-long-running` logs for the attachment id; the hold was released and nothing was charged beyond OCR pages already billed |
+| `interrupted` | A worker died mid-run, or the job was killed at its one-hour ceiling; the sweep closed the row | Look at the `worker-long-running` logs for the attachment id; the action was released and nothing was charged; OCR pages already billed are Eulen's |
 | `digest_mismatch` | The bytes stored are not the bytes declared (a corrupted or substituted `PUT`) | The student uploads again |
 | `type_rejected`, `not_sanitisable`, `parse_failed`, `no_content` | The file itself: not an accepted type or not the declared one; active content that could not be removed, or a container built to hurt its reader (an encrypted or over-limit PDF or archive); unreadable; nothing quotable in it (a picture sent in a chat is shown to the model instead) | Not retryable as the same bytes |
 | `route_unavailable` | No engine here serves the file's type (a client that ignored `GET /v1/capabilities/attachments`) | Check the OCR/transcription configuration |
@@ -1834,11 +1833,12 @@ Idle is one free session per account, one chat turn with its files, then the pay
    a later `effective_from`, run `python -m eulen.accounts.pricing --lock`, and deploy
    *before* it takes effect. Readiness reports a model whose price is about to lapse, and a
    process whose configured model has no price refuses to start.
-2. **Balances may go briefly negative.** A hold is the 97th percentile of a turn
-   (`HOLD_QUANTILE`, §32.109), not its worst case; an action that overruns it is debited the difference. At most three actions
-   are in flight per student, so the overrun is bounded. Files being read are counted apart, ten at
-   once (`METERING_MAX_CONCURRENT_UPLOADS`), and cannot overrun: what each step of reading one can
-   cost is held before it is billed. A negative balance is not a bug.
+2. **Balances go negative, and that is the design** (architecture §32.155). An action starts while
+   both windows of its pool have something left and is charged what it cost once it has finished, so
+   a long one takes a window below zero, and nothing more starts until the refill has covered the
+   deficit. At most three actions run at once per student, and ten files being read
+   (`METERING_MAX_CONCURRENT_UPLOADS`), so that many charges at most land on a window that had
+   something left. A negative balance is not a bug.
 3. **Overage needs four more Stripe webhook events** — `checkout.session.async_payment_succeeded`,
    `charge.refunded`, `charge.dispute.created` and `charge.dispute.closed` — enabled on the
    endpoint beside the existing ones (§6's Stripe secret is unchanged). Without them a
@@ -1849,8 +1849,8 @@ below, the three §25.3 conversation dimensions, and `post_turn` — `provider`,
 `price_version`, `attribution`, `cause`, `estimated`, `audio_seconds`, `thread_depth`,
 `language`, `passage_count`, `post_turn` (`eulen/accounts/events/tinybird.py`). Add them before
 deploying; an append the datasource rejects is lost from the analytical copy, and the nightly
-reconciliation will say so. `post_turn` is what marks a row as work its turn's retention pays
-for — the memory judge, the title and the memory embeddings — because the embedding shares
+reconciliation will say so. `post_turn` is what marks a row as work done after its turn's answer
+and charged to that turn — the memory judge, the title and the memory embeddings — because the embedding shares
 its purpose with an upload's chunks, which belong to the turn that uploaded them. Declare it
 as a boolean or numeric column (`Bool` or `UInt8`) receiving the row's JSON `true`/`false`, the
 shape `estimated` already has: `tools/ledger.py --report overhead` reads it as
@@ -2371,6 +2371,11 @@ it produced is committed here. Every evidence branch written up to 2026-11-12 is
 `archive/2026-11-12-consolidation`, whose `ARCHIVE.md` lists each run, its tip, and whether its
 files reached `main`; `git fetch origin tag archive/2026-11-12-consolidation` retrieves them.
 
+**Nothing is held since 2026-12-29 (architecture §32.155).** The record is still what predictions
+come from: the room an action asks for under the cost ceiling, the absorbed budget, and what a turn
+usually costs. The hold and retention figures below are what each record derived to while holds were
+taken; no balance moves at them now, and the record was not re-measured for the change.
+
 **The measurement in force** is runs `49610273359` and `49628157832`, measured 2026-12-15 on
 DeepSeek-V4.1-Flash-1214. The first measured 107 of the 144 units before the spend fuse paused it;
 the second resumed from its evidence under identical inputs (`measure --resume`, CI
@@ -2378,10 +2383,7 @@ the second resumed from its evidence under identical inputs (`measure --resume`,
 failed unit**. Provider `deepseek`, model `deepseek-flash`, tier `standard`. It derives to holds of
 **13 / 27 / 41 / 66** credits at None / Low / High / Max at DeepSeek's peak price, with post-turn
 retentions of **6 / 11 / 16 / 41**, held per level because the work record's refresh runs at the
-turn's own level (founder, 2026-12-15); a chat turn's hold also adds the longest skill instruction its answer could be
-given (`TURN_SKILL_TOKENS`, 543 input tokens), the most it may bring back from earlier in its
-conversation (`TURN_CONTEXT_TOKENS`, 3,500; architecture §32.120) and its conversation's work record
-(`TURN_WORK_RECORD_TOKENS`, 2,500), which round into the same credits. Holding out each scenario in
+turn's own level (founder, 2026-12-15). Holding out each scenario in
 turn, 13 of 432 turns (3.0%) went over their hold (`eval/reservations/hold_validation.json`).
 The record is stale in `eulen/agent/council.py`, `deep_research.py` and `findings.py` by founder
 decision (2026-12-16): Council as a mode of Chat (#198) changed them after this measurement, and
@@ -2412,17 +2414,17 @@ figure quoted here.
 `INFERENCE_MODEL` × `INFERENCE_SERVICE_TIER` — the price catalog's key — and the record carries
 `inputs`: that configuration's cost-shaping settings and a digest of every declared model-visible
 module. One record per key (`calibration/<provider>/<tier>/<model>.json`); a model with none is
-held at its hard bounds, which is decided (§18.5) and is tens of times a measured turn, so the
-process logs a warning at startup naming it (`eulen.accounts.credits`). A new model, provider or
+served all the same (§18.5): its calls are predicted to write their output caps and nobody is told what
+a turn usually costs, so the process logs a warning at startup naming it (`eulen.accounts.credits`). A new model, provider or
 tier needs a new measurement and a new record.
 
-**A deployment that is not the one the holds were measured on says so at startup.** `CreditService`
+**A deployment that is not the one the record was measured on says so at startup.** `CreditService`
 compares its own configuration with the record's and logs an `error` naming each difference —
 `context_budget_tokens`, an output cap, a retrieval model, the ladder. That is what stands in for
 reaching into a deployed environment: there is no inventory of Railway's variables (no `railway`
 CLI in CI, no token), so the deployment reports itself, and the line is expected in the startup log
 of every process that meters. It is not a refusal: §18.5 serves a model whose configuration moved
-on, held from the record it has.
+on, predicted from the record it has.
 
 **What enforces re-measurement.** Three things read the record's `inputs`, and a change to any
 input makes a record self-consistent and wrong — so `derive --check`, which only compares a record
@@ -2436,8 +2438,6 @@ with its evidence, cannot be the whole gate:
   deferral covers exactly this staleness, below.
 - The startup comparison above covers a *deployment* that differs from the record, which no test can
   reach.
-- §25.3's hold overrun rate stays the net under both: a record that is stale but somehow uncompared
-  still shows up as turns charged beyond their hold.
 
 **A third exit exists, and only while a decision stands behind it.** The same test also reads
 a `deferred_remeasurement.json` beside the evidence, absent while nothing is deferred, through
@@ -3219,6 +3219,10 @@ it is not there, ask again after a minute; if it is still not there, restart `sc
 seeds the row when it starts. `alembic downgrade` drops both
 tables, and with them who was given a plan and whose renewal was stopped; export them first, or roll
 forward. The status stays in the database either way, because Postgres cannot drop an enum value.
+
+**0112 (who pays for a call in flight)** adds `call_exposures.absorbed`, not null and false by
+default. The previous version neither reads nor writes it, and a row it inserts takes the default.
+`alembic downgrade` drops the column and keeps every row.
 
 **An institution's history survives a rollback past a new event kind, from this release on.**
 Postgres cannot drop an enum value, so a kind a later release adds to `institution_event_kind` stays

@@ -125,7 +125,7 @@ class Action(StrEnum):
 
     One action for every level, because the served model decides the levels
     (`accounts.reasoning`) and a closed enum of them would make a model change a migration.
-    The level a turn was held for and sent at is recorded on each of its ledger lines
+    The level a turn was sent at is recorded on each of its ledger lines
     (`LedgerLine.reasoning_level`) and in its analytics dimensions
     (`ledger.TurnDimensions.reasoning_level`). **[DECIDED — founder, 2026-11-07]**"""
 
@@ -161,7 +161,7 @@ class Action(StrEnum):
     No capability gate of its own, and it draws the general pool, exactly as a chat message
     does: what gates it is the *editor's* entitlement (`entitlements.writer`, checked by the
     route) and the student's own window. It is a one-shot structured call, so it is not a
-    message and carries no post-turn retention."""
+    message and causes no post-turn work."""
 
 
 ACTION_POOL: Final[dict[Action, Pool]] = {
@@ -321,11 +321,11 @@ class TokenBucketMixin:
     balance: Mapped[Decimal] = mapped_column(_credits(), nullable=False)
     """Credits available at `last_refill_at`, before any refill since.
 
-    **May be negative.** An action is charged what it cost, and one that cost more than it
-    held is debited the difference after it finishes (§18.6); the balance then refills back
-    through zero at the window's ordinary rate, and nothing is admitted until it can afford
-    a hold again. How far negative is bounded by the per-call output caps and
-    `metering_max_concurrent_actions`.
+    **May be negative.** An action starts while the window has something left and is charged
+    what it cost once it has finished (§18.5, §18.6), whatever that leaves here; the balance
+    then refills back through zero at the window's ordinary rate, and nothing is admitted
+    until it has something again. How far negative is bounded by the 31-day cost ceiling
+    each call is cleared against and by `metering_max_concurrent_actions`.
     """
 
     last_refill_at: Mapped[datetime] = mapped_column(nullable=False)
@@ -395,10 +395,10 @@ class OverageBalance(Base, UserScopedMixin):
     balance: Mapped[Decimal] = mapped_column(_credits(), nullable=False)
     """Purchased credits remaining, consumed at current cost (founder, 2026-09-27).
 
-    **May be negative**, for two reasons and no others: an overage-funded action that cost
-    more than its hold, and a refunded or disputed purchase whose credits were already
-    spent (`billing.service`). A negative balance admits nothing; the next purchase repays
-    it first."""
+    **May be negative**, for two reasons and no others: an action these credits pay for
+    that cost more than was left of them, and a refunded or disputed purchase whose credits
+    were already spent (`billing.service`). A negative balance admits nothing; the next
+    purchase repays it first."""
 
     purchases_blocked_at: Mapped[datetime | None] = mapped_column(default=None)
     """When a lost payment dispute ended this account's ability to buy overage (§18.7).
@@ -422,42 +422,32 @@ class MovementState(StrEnum):
     movement with its own `op_id`."""
 
     REFUSED = "refused"
-    """The effect was asked for and the bucket said no, so nothing moved. Terminal, and only
-    reachable by the movement kinds that carry a decision (§18.7).
+    """The effect was asked for and nothing moved. Terminal, and reachable only by the two
+    movement kinds releases before §32.155 recorded (`MovementKind.HOLD`, `TOP_UP`).
 
-    **A refusal is an answer, not an error.** The admission and top-up movements are the
-    only effects whose outcome is not known when they are recorded: whether the source can
-    afford them is what the script decides. Recording the refusal is what stops the sweeper
-    from asking again — a hold whose window had refilled by the next sweep would otherwise
-    be admitted minutes after its caller was told it could not be, and the retry would
-    succeed against a request that had already been refused."""
+    Those asked the bucket whether a source could afford them, and a refusal was the answer.
+    Nothing asks any more: every movement written now is owed and lands whatever the
+    balances are. One of the older kinds still `pending` when this release deployed comes to
+    rest here, having taken nothing (`Movements.apply`)."""
 
 
 class MovementKind(StrEnum):
-    """What a movement's `amount` asks of the bucket, and therefore how it lands (§18.5).
+    """How a movement's `amount` lands.
 
-    The distinction is whether the effect is **owed** or **asked for**. An owed effect is
-    one a transaction has already authorised — a purchase's grant, a refund's clawback, a
-    settle's return — and it lands unconditionally. An asked-for effect is an admission or a
-    top-up: it is recorded before the work begins, and the bucket decides whether it can be
-    afforded. Only the asked-for kinds can end `refused`.
+    Every movement written now is `ADJUST`. The other two are what releases before §32.155
+    recorded when an action still took credits before its work; their rows are history, and
+    the type keeps their values (§30.4).
     """
 
     ADJUST = "adjust"
-    """A signed move that lands whatever the balances are: the billing layer's grants,
-    refunds and disputes, and a settle's return or overrun. Never refused."""
+    """A signed move that lands whatever the balances are: an action's charge, and the
+    billing layer's grants, refunds and disputes. Never refused."""
 
     HOLD = "hold"
-    """An admission's hold (§18.5). Debits `-amount` from whichever ledger can afford it — or,
-    where the admission named one, from that ledger alone — and is what turns its
-    `credit_ledger` row from `pending` into `reserved`, or into `released`, holding nothing,
-    when it cannot. Like a top-up, it gives back what it took for an action that closed
-    first."""
+    """What an admission took before its work, before §32.155. Recorded by nothing now."""
 
     TOP_UP = "top_up"
-    """A stepped action's next step (§18.5). Debits `-amount` from the ledger the action
-    already draws — never the other one — and adds it to the action's hold, so the refund a
-    settlement makes returns it to the ledger it came from."""
+    """What a stepped action's next step took, before §32.155. Recorded by nothing now."""
 
 
 class BalanceMovement(Base, UserScopedMixin):
@@ -476,10 +466,8 @@ class BalanceMovement(Base, UserScopedMixin):
     instead of crediting a student twice. A fresh UUID per insert would be a table that
     records every attempt at an effect rather than every effect.
 
-    **Zero is a real amount.** A settle whose work cost exactly what it held returns
-    nothing and still has a mirror to refresh; the row records the non-move so the apply
-    refills and writes the bucket back. Silence would leave the mirror at whatever the last
-    non-zero effect happened to leave it at.
+    **Zero is a real amount.** An action that cost its student nothing still has a mirror to
+    refresh; the row records the non-move so the apply refills and writes the bucket back.
     """
 
     __tablename__ = "balance_movements"
@@ -507,20 +495,15 @@ class BalanceMovement(Base, UserScopedMixin):
         default=MovementKind.ADJUST,
         nullable=False,
     )
-    """Whether this effect is owed or asked for (`MovementKind`), which is what decides how
-    the apply lands it — unconditionally, or through the check that can refuse it."""
+    """`MovementKind.ADJUST` on every row written since §32.155."""
 
     reservation_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
-    """The action this effect belongs to, for the kinds that move an action's hold.
+    """The action a charge is for, or null for an effect no action caused — a grant, a
+    refund, a dispute.
 
-    A hold is the row a reservation is opened with, before the bucket has agreed to it, so
-    there is nothing else for it to name; a top-up extends the row its action already has.
-    Null for every effect that is not about one action's hold — a grant, a refund, a dispute,
-    a settle — where the reservation appears in `op_id` and in `reference` instead, because
-    those effects are addressed by an action rather than *of* one.
-
-    A real foreign key rather than a name in `reference`: the apply writes the row this
-    points at, and a hold whose action does not exist is a row that must not be applied."""
+    A real foreign key rather than a name in `reference`: the landing of a charge on the
+    purchased-credit ledger writes on the row this points at what those credits could not
+    cover (`eulen.accounts.movements`)."""
 
     pool: Mapped[Pool | None] = mapped_column(native_enum(Pool, "credit_pool"), nullable=True)
     """Which window pair this effect lands on. Null when it lands on the overage ledger and
@@ -530,22 +513,14 @@ class BalanceMovement(Base, UserScopedMixin):
     pools must not silently rewrite what an already-applied row meant."""
 
     from_overage: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
-    """Whether the effect lands on the purchased-credit ledger instead of the two windows,
-    or null where the bucket decides which ledger the effect draws.
+    """Whether the effect lands on the purchased-credit ledger instead of the two windows.
 
     Decides which keys the script touches and therefore which mirror rows the apply writes
-    back — never both. A spend that drew purchased credits returns there, and a window
-    spend returns to its windows, so a refund never converts one kind of credit into the
-    other (§18.7).
+    back — never both. An action's charge lands on the ledger that let it start, so one kind
+    of credit is never converted into the other (§18.7).
 
-    **Null is one kind's answer, not an absence of one.** An owed effect names its ledger:
-    the transaction that authorised it knows which one. An admission's hold usually does not —
-    §18.7's check order is what picks, taken then and there — so the row says it is yet to be
-    decided and the apply writes the script's answer onto both this row and the action's ledger
-    row. The exception is an admission the cost gate refused, which purchased credits alone may
-    pay for (§32.107): it records `true` and draws nothing else.
-    Nothing else can be booked in the meantime: the action's row is `pending` until then, and
-    a `pending` row is not a hold any refund, settlement or stranded sweep treats as open."""
+    Null only on a `HOLD` row from before §32.155 that was refused before a ledger was
+    chosen for it."""
 
     amount: Mapped[Decimal] = mapped_column(_credits(), nullable=False)
     """The signed effect, in credits. Positive is a grant or a return; negative is a clawback
@@ -557,13 +532,9 @@ class BalanceMovement(Base, UserScopedMixin):
     """The two window capacities the effect was authorised under, or null where the caller
     named no plan.
 
-    **An effect is applied in the unit it was recorded in.** A hold's return is the inverse
-    of the spend that placed it, and a spend is admitted against the capacities of the plan
-    in force at that instant. Applying the return against capacities read anew at apply time
-    is arithmetic in a different unit: under a capacity lower than the one the spend used,
-    the return is clamped and the student loses credits they legitimately held, and the
-    reserve-then-settle round trip no longer nets to the action's charge. Applied against
-    the recorded pair, it always does.
+    **An effect is applied in the unit it was recorded in.** A positive amount is capped at
+    the window's capacity, so one applied against capacities read anew at apply time, after
+    a move to a smaller plan, would be clamped to a ceiling it was never recorded against.
 
     They are also how a plan change reaches the durable record: the apply writes these
     capacities onto the mirror rows beside the balance, so the ledger is re-denominated by
@@ -595,51 +566,32 @@ class BalanceMovement(Base, UserScopedMixin):
 
 
 class LedgerStatus(StrEnum):
-    """Where a metered action is in the hold-then-charge cycle (§18.5, §18.6)."""
+    """Where a metered action is between starting and being charged (§18.5, §18.6)."""
 
     PENDING = "pending"
-    """The action's row exists and the bucket has not yet agreed to the hold.
-
-    **The first phase of an admission, and it exists for one reason: the two stores cannot
-    be written atomically.** The row has to be durable *before* the debit, or a process that
-    dies between them leaves credits gone with no record of why; and the debit has to come
-    after the commit, or a transaction that rolls back leaves the credits gone anyway. So
-    the row is committed first, in this state, and the hold's movement turns it into
-    `reserved` (allowed) or `released` (refused) once the bucket has answered.
-
-    Nothing is held while a row is `pending`, and only its own admission may move it: the
-    movement as it lands, or `CreditService.reserve` closing it when its caller will never
-    have the answer. `settle`, `release`, `extend_hold` and `stranded` all require `reserved`,
-    so a hold that was never granted cannot be refunded by any of them. The row is not left
-    behind by a crash either — its movement is `pending` too, and the sweeper lands it
-    (`eulen.accounts.movements`)."""
+    """An admission waiting for the bucket to agree to its hold, before §32.155. Written by
+    nothing now: an action that may start is `reserved` from its first write."""
 
     RESERVED = "reserved"
-    """Credits are held; the work has not finished. A row resting here after a process
-    died is what the release path exists to find."""
+    """The action has started and has not finished. Nothing is taken for it; the name is
+    the type's (§30.4). A row resting here after a process died is what the release path
+    exists to find."""
 
     SETTLED = "settled"
-    """The work completed and was charged exactly. A chat turn may still hold a retention
-    for its post-turn work (`retained_credits`) until `retention_closed_at`."""
+    """The work completed and was charged exactly. Work it caused afterwards is charged to
+    it as it lands (`CreditService.charge_post_turn`)."""
 
     RELEASED = "released"
-    """Nothing is held and nothing was charged, for one of two reasons.
-
-    The work failed on Eulen's or the provider's side, or never started, and the hold was
-    returned (§18.5); or the admission the row was opened for was refused, or ended before
-    its caller had the answer, so there was never a hold to return
-    (`ledger.void_reservation`). The two are told apart by `held_credits`: such an admission
-    was never granted one and records zero, while a released action keeps the hold it was
-    given and the amount is returned from it."""
+    """Nothing was charged: the work failed on Eulen's or the provider's side, or never
+    started (§18.5)."""
 
 
 class CreditLedgerEntry(Base, UserScopedMixin):
     """§4.2's `credit_ledger`: one row per metered action (§18.6, §25.2).
 
     Append-only in the sense that matters — no row is ever deleted and no row's identity
-    changes — while the settlement columns are filled in when the action completes,
-    because that *is* the hold-then-charge cycle. What the action cost, item by item, is in
-    `ledger_lines`; this row is the action's account: held, charged, overrun, returned.
+    changes — while the settlement columns are filled in when the action completes. What
+    the action cost, item by item, is in `ledger_lines`; this row is the action's account.
     """
 
     __tablename__ = "credit_ledger"
@@ -661,8 +613,8 @@ class CreditLedgerEntry(Base, UserScopedMixin):
 
     reservation_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
     """The handle an action is charged or released by, and the key every call it causes —
-    and every ledger line — is attributed to (§18.6). Minted when the hold is taken, so the
-    caller holds it before any expensive work begins."""
+    and every ledger line — is attributed to (§18.6). Minted as the action is admitted, so
+    the caller has it before any expensive work begins."""
 
     action: Mapped[Action] = mapped_column(native_enum(Action, "credit_action"), nullable=False)
     pool: Mapped[Pool] = mapped_column(native_enum(Pool, "credit_pool"), nullable=False)
@@ -682,40 +634,44 @@ class CreditLedgerEntry(Base, UserScopedMixin):
     credits were weights rather than dollars — left unstated rather than backfilled with a
     unit nobody recorded, so a historical charge is never reinterpreted in a later one."""
 
-    held_credits: Mapped[Decimal] = mapped_column("estimated_credits", _credits(), nullable=False)
-    """What was held before the work began, including every top-up a stepped action took
-    (§18.5). A prediction, and refunded down to the charge.
-
-    Stored in the column the weighted model named `estimated_credits` — which is what a hold
-    is — because §30.4 keeps every migration readable by the previous release, and renaming
-    a column in place is the one change that release cannot survive."""
+    held_credits: Mapped[Decimal] = mapped_column(
+        "estimated_credits", _credits(), default=Decimal(0), nullable=False
+    )
+    """What a release before §32.155 took before the work began. Zero on every row written
+    since: nothing is taken now. `CreditService.return_legacy_holds` hands back what an older
+    row still holds, and reads this to do it; the column goes with that code, in the
+    contract migration a release later (§30.4)."""
 
     from_overage: Mapped[bool] = mapped_column(
         Boolean, server_default=sql_text("false"), nullable=False
     )
-    """Whether purchased credits paid for this action (§18.7).
+    """Whether purchased credits pay for this action (§18.7).
 
-    **Read only once the row is no longer `pending`.** The bucket decides this at admission
-    (§18.7's check order), which is a phase after the row is written, so the apply sets it
-    in the same write that makes the row `reserved` — the column's `false` default is a
-    placeholder for a decision not yet taken, never a claim about a hold that exists.
-
-    **What a refund needs and cannot infer.** A hold is returned to the ledger it came
-    from, and an overage credit returned to a rolling window would be a purchase silently
-    converted into an allowance. From Phase 9 onward a *job* closes holds a *request*
-    opened, so the fact has to survive the queue boundary.
+    Decided as the action is admitted — a window had nothing left, or the cost ceiling was
+    reached, and purchased credits were there — and written with the row. The charge is
+    taken from that ledger and from no other. From Phase 9 onward a *job* closes actions a
+    *request* opened, so the fact has to survive the queue boundary.
     """
 
     charged_credits: Mapped[Decimal | None] = mapped_column(
         "settled_credits", _credits(), default=None
     )
     """What the student was charged: the exact sum of this action's student lines, or null
-    until it settles. Equal to `held - returned + overrun` by construction. Stored in
-    `settled_credits` for the reason `held_credits` keeps its column (§30.4)."""
+    until it settles, with what its post-turn work cost added as that lands. Stored in the
+    column the weighted model named `settled_credits`, because §30.4 keeps every migration
+    readable by the previous release, and renaming a column in place is the one change that
+    release cannot survive."""
 
-    overrun_credits: Mapped[Decimal | None] = mapped_column(_credits(), default=None)
-    """How far the charge exceeded the hold, debited after the work finished (§18.6).
-    Monitored: a persistently non-zero rate means holds are sized too tight (§25.3)."""
+    uncovered_credits: Mapped[Decimal | None] = mapped_column(
+        "overrun_credits", _credits(), default=None
+    )
+    """What a purchased-credit action's charge took those credits below zero by, or null.
+
+    Money Eulen paid, so the 31-day ceiling counts it for 31 days as it counts any cost
+    (`ledger.cost_since`), whether or not the student buys again in that time. Written by
+    the movement that landed the charge. Stored in `overrun_credits`, where releases before
+    §32.155 kept how far a charge exceeded its hold: on a purchased-credit action that was
+    the same cost, counted the same way."""
 
     real_cost_usd: Mapped[Decimal | None] = mapped_column(_dollars(), default=None)
     """The student's cost in dollars: the sum of their lines, at catalogued prices."""
@@ -726,13 +682,12 @@ class CreditLedgerEntry(Base, UserScopedMixin):
     unaccounted_credits: Mapped[Decimal | None] = mapped_column(_credits(), default=None)
     """The most this action can have spent that no line can now price, or null (§24.3.1).
 
-    **The bound on a call whose outcome died with its process.** A hard kill leaves the action's
-    hold to be swept (`release_stranded`), and such an action may have been billed by the
+    **The bound on a call whose outcome died with its process.** A hard kill leaves the action
+    to be swept (`release_stranded`), and such an action may have been billed by the
     provider for a call that never reported — so its lines cannot say what it cost, and the row
     would otherwise assert `absorbed_usd = 0`, which is a *claim* where nothing was measured.
-    What is durable in that case is the hold itself, because `open_reservation` writes it before
-    the work starts and §30.4 keeps it readable forever: the swept release records the hold less
-    whatever the action did manage to record, which is the most it can have spent and no more.
+    What is durable in that case is what each call could cost at most, written before the call
+    left (`CallExposure`): the swept release records the sum for the calls still in flight.
 
     What the work reports late comes out of it (`CreditService._write_late`), because a bound
     beside the measured cost would count it twice. The rest stays: another call may still have
@@ -756,17 +711,14 @@ class CreditLedgerEntry(Base, UserScopedMixin):
     """
 
     settled_at: Mapped[datetime | None] = mapped_column(default=None)
-    """When the action settled or was released. Null while it is still held, and for an
-    admission that never held anything."""
+    """When the action settled or was released. Null while it is still running."""
 
     retained_credits: Mapped[Decimal | None] = mapped_column(_credits(), default=None)
-    """What a settled turn kept back for its post-turn work (§11.3), or null."""
-
     retention_charged_credits: Mapped[Decimal | None] = mapped_column(_credits(), default=None)
-    """What that post-turn work was charged so far, against the retention."""
-
     retention_closed_at: Mapped[datetime | None] = mapped_column(default=None)
-    """When the retention's remainder was returned, or null while it is open."""
+    """What a settled turn kept back for its post-turn work before §32.155, what that work
+    had used of it, and when the rest was returned. Written by nothing now, and read only to
+    return what an older turn still keeps (`held_credits` says the same of itself)."""
 
 
 class CallExposure(Base, UserScopedMixin):
@@ -800,6 +752,14 @@ class CallExposure(Base, UserScopedMixin):
 
     credits: Mapped[Decimal] = mapped_column(_credits(), nullable=False)
     """The most this call can cost: its prompt's bound uncached plus its output cap."""
+
+    absorbed: Mapped[bool] = mapped_column(
+        Boolean, server_default=sql_text("false"), nullable=False
+    )
+    """Whether Eulen pays for this call whoever pays for its action: a failed call asked
+    again, a correction (§18.6). On an action the student's purchased credits pay for, the
+    student's own calls are owed by those credits and this one is not (§32.155), so the
+    ceiling has to tell them apart while both are in flight."""
 
 
 class LedgerLine(Base, UserScopedMixin):
@@ -891,17 +851,16 @@ class LedgerLine(Base, UserScopedMixin):
         Boolean, server_default=sql_text("false"), nullable=False
     )
     """True where this cost is work its turn caused after answering (§11.3) — the memory
-    judge, the title, the memory embedding — which the turn's retention pays for.
+    judge, the title, the memory embedding — charged to the turn as it lands.
 
     **Recorded, not derived.** The judge and the title could be recognised by purpose, but
     the memory embedding cannot: it is embedded with `Purpose.EMBEDDING`, the purpose an
     upload's chunks carry inside their own turn. So the path that charged it says so here
-    (`accounts.ledger.Line.post_turn`), and a turn's retention can be recomputed from its
-    lines alone — the same audit §18.6's exactness rests on for the charge itself.
+    (`accounts.ledger.Line.post_turn`), and what a turn's post-turn work cost can be
+    recomputed from its lines alone — the same audit §18.6's exactness rests on for the
+    charge itself.
 
-    Lines written before migration 0051 read as false. Every one of them was charged before
-    the retention was measured against them, so none is misread as a cost the retention has
-    to cover a second time."""
+    Lines written before migration 0051 read as false."""
 
     price_version: Mapped[str] = mapped_column(nullable=False)
     """The catalog entry this line was priced by (`eulen/accounts/pricing/catalog.lock`)."""

@@ -384,13 +384,14 @@ OUT_OF_SCOPE: Final[dict[str, str]] = {
     ),
     "call_exposures": (
         "The 31-day cost ceiling's record of provider calls still in flight (§32.108): a row "
-        "lives for the length of one call and says only the most that call could cost. What "
-        "the call did cost is the student's record, in `ledger_lines`."
+        "lives for the length of one call and says only the most that call could cost and "
+        "whether Eulen or the student pays for it. What the call did cost is the student's "
+        "record, in `ledger_lines`."
     ),
     "balance_movements": (
         "§4.4's economic outbox (`eulen.accounts.movements`): the queue that carries an effect "
-        "into the live balances, not the record of what was held and charged. That record is "
-        "the hold and the settle in `credit_ledger` with its `ledger_lines`, and a grant in "
+        "into the live balances, not the record of what was charged. That record is "
+        "the action and its settlement in `credit_ledger` with its `ledger_lines`, and a grant in "
         "`overage_purchases`; what the movement row adds is the queue's own bookkeeping — the "
         "operation's name, whether the apply has landed, and how often it was attempted — while "
         "a row still `pending` describes a move that has not happened."

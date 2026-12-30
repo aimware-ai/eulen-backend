@@ -26,7 +26,6 @@ from eulen.knowledge.ingestion.chunking import (
     MINIMUM_CHARACTERS,
     Chunk,
     chunk,
-    largest_chunk_characters,
     union,
 )
 from eulen.knowledge.ingestion.parsers import (
@@ -504,8 +503,24 @@ def test_an_overlap_of_zero_carries_nothing() -> None:
 # ------------------------------------------- the ceiling: what a chunk can at most be ---
 
 
+def _largest_chunk_characters(
+    target: int = DEFAULT_CHARACTERS, overlap: int = DEFAULT_OVERLAP
+) -> int:
+    """The longest chunk `chunk` can produce, in characters.
+
+    `target` is what a group aims at, not what it is cut to fit, so the arithmetic has three
+    terms. `target` is the longest a group can be when every append was checked against it.
+    `overlap` + 2 is the one append that is not: a group opened by a carry is full before the
+    carried piece's separator is paid, so it can run `overlap` plus the widest separator past
+    what remains of the target. `3 * (MINIMUM_CHARACTERS - 1)` is the fold: a trailing group
+    of fewer than `MINIMUM_CHARACTERS` characters joins its predecessor with a separator
+    before each of its pieces.
+    """
+    return target + overlap + 2 + 3 * (MINIMUM_CHARACTERS - 1)
+
+
 def _whole_carry_then_fold(target: int, overlap: int) -> ParsedDocument:
-    """The document shape that reaches `largest_chunk_characters` exactly.
+    """The document shape that reaches `_largest_chunk_characters` exactly.
 
     One block with no word boundary in its first `target` characters and a residue of
     exactly `overlap` — so its length split leaves that residue to carry **whole** into a
@@ -525,23 +540,22 @@ def _whole_carry_then_fold(target: int, overlap: int) -> ParsedDocument:
 
 
 def test_the_largest_chunk_is_reached_and_never_passed() -> None:
-    """`largest_chunk_characters` is a ceiling the chunker's own behaviour attains.
+    """The largest chunk is a ceiling the chunker's own behaviour attains.
 
-    A prompt held against `passages.token_ceiling` is only a ceiling if this one is, and
-    the arithmetic is not obvious: `target` is what a group aims at, the carry-opened group
+    The arithmetic is not obvious: `target` is what a group aims at, the carry-opened group
     is the append that is never checked, and the fold is the trailing fragment that joins
     rather than becoming a chunk of its own.
     """
     chunks = chunk(_whole_carry_then_fold(DEFAULT_CHARACTERS, DEFAULT_OVERLAP))
 
-    assert [len(piece.text) for piece in chunks][-1] == largest_chunk_characters()
-    assert all(len(piece.text) <= largest_chunk_characters() for piece in chunks)
+    assert [len(piece.text) for piece in chunks][-1] == _largest_chunk_characters()
+    assert all(len(piece.text) <= _largest_chunk_characters() for piece in chunks)
 
 
 def test_the_ceiling_follows_the_settings_it_is_given() -> None:
     """§10.4 makes the chunker's sizes tunable against §10.13, so the bound may not be a
     number that only holds at the defaults — a tuning run that raises the target would
-    silently break a hold computed from a fixed figure."""
+    silently break a bound computed from a fixed figure."""
     target, overlap = 1_000, 100
 
     chunks = chunk(
@@ -550,9 +564,7 @@ def test_the_ceiling_follows_the_settings_it_is_given() -> None:
         overlap_characters=overlap,
     )
 
-    bound = largest_chunk_characters(target, overlap)
-    assert bound == target + overlap + 2 + 3 * (MINIMUM_CHARACTERS - 1)
-    assert max(len(piece.text) for piece in chunks) == bound
+    assert max(len(piece.text) for piece in chunks) == _largest_chunk_characters(target, overlap)
 
 
 def test_the_fold_may_take_a_chunk_past_target_and_no_further() -> None:
@@ -567,7 +579,7 @@ def test_the_fold_may_take_a_chunk_past_target_and_no_further() -> None:
     sizes = [len(piece.text) for piece in chunk(document)]
 
     assert len(sizes) == 1
-    assert DEFAULT_CHARACTERS < sizes[0] <= largest_chunk_characters()
+    assert DEFAULT_CHARACTERS < sizes[0] <= _largest_chunk_characters()
 
 
 def test_the_fold_keeps_every_block_of_a_repeated_tail() -> None:
@@ -603,7 +615,7 @@ def test_a_padded_block_contributes_its_words_not_its_padding() -> None:
     chunks = chunk(document)
     text = "".join(piece.text for piece in chunks)
 
-    assert all(len(piece.text) <= largest_chunk_characters() for piece in chunks)
+    assert all(len(piece.text) <= _largest_chunk_characters() for piece in chunks)
     assert "tail words here" in text
     assert "  " not in text
 
@@ -722,7 +734,7 @@ def test_a_preformatted_line_longer_than_a_chunk_is_cut_between_words() -> None:
 
     assert len(chunks) > 1
     assert {word for piece in chunks for word in piece.text.split()} == set(line.split())
-    assert all(len(piece.text) <= largest_chunk_characters() for piece in chunks)
+    assert all(len(piece.text) <= _largest_chunk_characters() for piece in chunks)
 
 
 @pytest.mark.parametrize("kind", [BlockKind.TEXT, BlockKind.PREFORMATTED])
