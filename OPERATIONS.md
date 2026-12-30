@@ -434,11 +434,18 @@ the architecture.
    than 32 characters, or with anything but `A–Z a–z 0–9 _ -`, because the token is the URL
    path the server accepts and the only thing standing between the private network and a
    browser.
-3. On **`api` and `worker-long-running`**, and no other service:
+3. Variable `PORT=3000`, on `diagram-browser` itself. `proxy.mjs` listens on `PORT`, and Railway
+   sets one of its own choosing on a service that sets none (`8080` on 2026-12-28), which
+   replaces the image's `3000`. The address in step 4 names 3000, so without this variable the
+   service starts, logs `listening on 8080`, and refuses every connection: `api` logs
+   `A diagram's pictures could not be drawn` with `ECONNREFUSED …:3000`, and every diagram is
+   shown as its source. Production ran that way from 2026-12-27 to 2026-12-29. The line to look
+   for after a deploy is `diagram-browser: listening on 3000`.
+4. On **`api` and `worker-long-running`**, and no other service:
    `DIAGRAM_RENDER_BROWSER_URL=ws://${{diagram-browser.RAILWAY_PRIVATE_DOMAIN}}:3000/${{diagram-browser.DIAGRAM_BROWSER_TOKEN}}`.
    Reference variables, so rotating the token updates both values too. Without it on `api`,
    no client sees a diagram's picture: every diagram is shown as its source.
-4. **Never** point `BROWSER_CDP_URL` (§10.9's fetch ladder) at this service. That browser
+5. **Never** point `BROWSER_CDP_URL` (§10.9's fetch ladder) at this service. That browser
    visits pages a turn chose on the open internet; this one sits beside the database.
 
 **If rung 3 is ever switched on, where its browser runs decides what it needs.** The ladder

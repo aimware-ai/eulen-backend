@@ -28,7 +28,10 @@ note's `Summary:` line, the activity trail's sentence for the student, adds 65 t
 `NOTE_INSTRUCTION` (159 to 224), so to every call of a task's loop, where they sit in the cached
 prefix after the first; and one line of output per task, 19 tokens for a typical English sentence
 and 40 for its Arabic counterpart (measured with `inference/tokens.py`, 2026-12-15). No other
-call reads it.
+call reads it. Where a plan, a task's note or the report holds Chinese characters its call was
+not given, at most four short calls write those passages again (`chat.script_guard`, §32.154): 3
+of 208 recorded responses, one of them a note written almost wholly in Chinese. They are the
+run's own cost, the corrected report's included: only the regeneration itself is Eulen's.
 
 **KV cache effect:** every call of a run opens with the same region A, conversation and question,
 and what differs trails it (§9.4): a round's tasks share the record as well and part only at
@@ -205,6 +208,7 @@ from eulen.agent.stopcondition import (
 )
 from eulen.agent.toolloop import StopRequestedError, ToolLoopResult, ToolRunSet, run_tool_loop
 from eulen.agent.trail import SubQuestionState, TrailWriter
+from eulen.chat import script_guard
 from eulen.chat import service as chat_service
 from eulen.chat.models import Thread
 from eulen.chat.streaming import (
@@ -1263,17 +1267,19 @@ class _Execution:
             skill_choice=skill_library.selectable(skill_library.recall(self.checkpoint.skills)),
         )
         try:
-            planned = await self.turn.parse(request, DeepResearchPlan)
-            if planned.value.angles:
-                self.plan = planned.value
+            planned = await self._guarded(request).value(
+                (await self.turn.parse(request, DeepResearchPlan)).value
+            )
+            if planned.angles:
+                self.plan = planned
                 del self.plan.angles[MAX_ANGLES:]
-                self.checkpoint.pending = accept_tasks(planned.value.tasks, self.plan.angles, ())
+                self.checkpoint.pending = accept_tasks(planned.tasks, self.plan.angles, ())
                 await self.trail.plan(1, list(enumerate(self.plan.angles, start=1)))
             # The plan's skill choice, under the student's own (§15.6).
             self.checkpoint.skills = skill_library.identifiers(
                 skill_library.combine(
                     skill_library.recall(self.checkpoint.skills),
-                    skill_library.automatic(planned.value.skills),
+                    skill_library.automatic(planned.skills),
                 )
             )
         except InferenceError:
@@ -1282,6 +1288,21 @@ class _Execution:
             )
         self.checkpoint.planned = True
         await self._save(plan=self._plan_column())
+
+    def _guarded(
+        self, request: InferenceRequest, shown: Sequence[WireMessage] = ()
+    ) -> script_guard.Guard:
+        """The check on what `request`'s call wrote (`script_guard.Guard`, §32.154): Chinese
+        characters found nowhere in what it was sent, nor in `shown`, what its tool calls brought
+        back, are written again by a call of the run's own, under the same purpose. A run Chinese
+        belongs in is not checked (`script_guard.belongs`)."""
+        return script_guard.Guard(
+            script_guard.shown((*request.messages, *shown)),
+            request.purpose,
+            self.turn.complete,
+            self.turn.levels,
+            person=self.claimed.query,
+        )
 
     def _plan_column(self) -> dict[str, Any]:
         """The column is what the run researches. Its tasks, with what came of them, and the
@@ -1328,9 +1349,11 @@ class _Execution:
         )
         proposed: list[ResearchTask] = []
         try:
-            planned = await self.turn.parse(request, NextTasks)
-            self.plan.angles = extend_angles(self.plan.angles, planned.value.angles)
-            proposed = planned.value.tasks
+            planned = await self._guarded(request).value(
+                (await self.turn.parse(request, NextTasks)).value
+            )
+            self.plan.angles = extend_angles(self.plan.angles, planned.angles)
+            proposed = planned.tasks
         except CostCeilingReachedError:
             raise
         except InferenceError:
@@ -1650,16 +1673,26 @@ class _Execution:
             budget=share,
             observer=self.trail.for_task(number, task.angle),
         )
-        return await run_tool_loop(
-            self.turn,
+        request = InferenceRequest(
             messages=(*opening, WireMessage.user(task_brief(task, self.plan.angles))),
             purpose=Purpose.DEEP_RESEARCH_ROUND,
             effort=effort_for(Purpose.DEEP_RESEARCH_ROUND, self.dial, self.c.client.levels),
+        )
+        outcome = await run_tool_loop(
+            self.turn,
+            messages=request.messages,
+            purpose=request.purpose,
+            effort=request.effort,
             tools=ToolRunSet((search, self.skill_tool)),
             call_ceiling=share.calls_remaining,
             default_timeout_seconds=self.settings.tool_call_timeout_seconds,
             should_stop=self.guard.stopped,
         )
+        # The note is what the record, the trail and so every later call read of this task.
+        written = outcome.final.message
+        note = await self._guarded(request, outcome.messages).text(written.content)
+        outcome.final = replace(outcome.final, message=replace(written, content=note))
+        return outcome
 
     async def _progress(self, batches: int, confidence: float) -> None:
         event = research_progress(
@@ -1704,7 +1737,9 @@ class _Execution:
             request = InferenceRequest(
                 messages=base, purpose=Purpose.DEEP_RESEARCH_SYNTHESIS, effort=effort
             )
-            checkpoint.draft = answer_of(await self.turn.complete(request))
+            checkpoint.draft = await self._guarded(request).text(
+                answer_of(await self.turn.complete(request))
+            )
             checkpoint.draft_attempts = 1
             await self._save()
 
@@ -1734,9 +1769,11 @@ class _Execution:
             try:
                 # Eulen's own error to correct, so Eulen's cost (§18.9 Group B) — made only
                 # while the student's absorbed budget can cover it.
-                current = answer_of(
-                    await self.turn.complete(
-                        corrective, absorbed=AbsorbedCause.CITATION_REGENERATION
+                current = await self._guarded(corrective).text(
+                    answer_of(
+                        await self.turn.complete(
+                            corrective, absorbed=AbsorbedCause.CITATION_REGENERATION
+                        )
                     )
                 )
             except InferenceError:

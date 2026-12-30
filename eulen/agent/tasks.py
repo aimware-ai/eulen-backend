@@ -54,7 +54,9 @@ it, 21 to 73 for a run's place among several with the earlier ones' text (at mos
 characters), and 45 around the missed cards with 10 to 75 for each, beside the student's
 instruction and the passages, which dominate. One call per run that reaches the model, charged to
 the task (§18.9), plus the selection call where it is made — region A, the instruction and 276
-tokens of menu, at the internal level — and each followed skill's body (468 to 550 tokens).
+tokens of menu, at the internal level — and each followed skill's body (468 to 550 tokens). Where
+a digest or a prep run's text holds Chinese characters its call was not given, at most four short
+calls write those passages again, charged to the task too (`chat.script_guard`, §32.154).
 
 **KV cache effect:** none on the shared prefix. Region A comes first and is unchanged, and
 everything here is one trailing user message, so the prefix is read from cache (§9.4, §32.32).
@@ -107,8 +109,8 @@ from eulen.agent.models import (
     TaskStatus,
 )
 from eulen.agent.research_tools import EmbedFn
+from eulen.chat import script_guard, work
 from eulen.chat import service as chat_service
-from eulen.chat import work
 from eulen.chat.models import Message, Thread
 from eulen.chat.streaming import NotificationStream
 from eulen.data.engine import Database
@@ -2024,10 +2026,26 @@ async def _phrase(turn: MeteredTurn, request: InferenceRequest) -> str | None:
     """
     try:
         completion = await turn.complete(request)
-        return answer_of(completion)
+        return await _repaired(turn, request, answer_of(completion), person="")
     except InferenceError:
         logger.warning("Monitoring digest call failed; surfacing the raw excerpt", exc_info=True)
         return None
+
+
+async def _repaired(
+    turn: MeteredTurn, request: InferenceRequest, written: str, *, person: str
+) -> str:
+    """What a task's call `written`, with Chinese characters the call was not given written again
+    by calls on the run's own hold (`script_guard.Guard`, §32.154). The page a task watches and
+    the passages it reads are what the call was given, so a term they hold passes; `person` is
+    the task's instruction in its owner's words, where the call follows one."""
+    return await script_guard.Guard(
+        script_guard.shown(request.messages),
+        request.purpose,
+        turn.complete,
+        turn.levels,
+        person=person,
+    ).text(written)
 
 
 async def _verified(
@@ -2233,7 +2251,7 @@ async def _run_deadline_prep(
         )
         try:
             completion = await turn.complete(request_msg)
-            text = answer_of(completion)
+            text = await _repaired(turn, request_msg, answer_of(completion), person=instruction)
         except InferenceError:
             failed = True
             # Surfaced rather than swallowed: a one-shot deadline task that produced nothing

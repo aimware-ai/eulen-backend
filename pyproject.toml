@@ -1128,6 +1128,9 @@ paths = [
     # What a turn is given again from earlier in its own conversation (§8.6): it frames the
     # excerpts and decides how much of a thread's old text re-enters a prompt.
     "eulen/chat/recall.py",
+    # The call that writes a passage again where an answer slipped into Chinese (§32.154): made
+    # on the rare turn that does, with the question's head, the text before and the passage.
+    "eulen/chat/script_guard.py",
     "eulen/chat/titles.py",
     # Feedback on a Writer document, criterion by criterion, and the passages of the student's own
     # sources that a draft is written from (2026-12-23).
@@ -2060,6 +2063,14 @@ ignore_imports = [
     # names is the thread's read rule, which `chat` owns (`service.openable_threads`).
     "eulen.retention.** -> eulen.chat.service",
     "eulen.workspace.** -> eulen.chat.service",
+    # §32.154: the one check for Chinese characters a call was not given, and its repair. A chat
+    # turn's streams are where it began; Council, Deep Research and tasks in `agent`, drafts,
+    # readings and cards in `workspace` and the weekly recap in `retention` screen what they write
+    # by it, so there is one definition of stray and one rewriting instruction. It imports the
+    # kernel only.
+    "eulen.agent.** -> eulen.chat.script_guard",
+    "eulen.retention.** -> eulen.chat.script_guard",
+    "eulen.workspace.** -> eulen.chat.script_guard",
     # The port `workspace.chat_reads` fills (D3(a)): a turn's Writer documents and recent practice.
     "eulen.workspace.** -> eulen.chat.workspace_reads",
     "eulen.agent.** -> eulen.chat.streaming",

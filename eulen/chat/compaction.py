@@ -8,7 +8,10 @@ after the spans being summarised.
 
 **Token effect:** about 230 tokens of instruction, plus the system prompt and the spans
 themselves, paid once per compaction rather than per turn — which is the whole economics of the
-feature: it spends one call to stop paying for a growing history on every call after it.
+feature: it spends one call to stop paying for a growing history on every call after it. Where
+the summary holds Chinese characters the conversation does not, at most four short calls write
+those passages again before it is kept, charged to the turn as the compaction is
+(`script_guard`, §32.154).
 
 **KV cache effect:** none. §9.4's rule is that auxiliary calls **append, never prepend**,
 and this replays the unchanged prefix and adds one trailing message. `deepseek-harness`'s

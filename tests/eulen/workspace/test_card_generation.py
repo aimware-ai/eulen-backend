@@ -23,11 +23,14 @@ from typing import Any, cast
 import pytest
 from pydantic import BaseModel, ValidationError
 
+from eulen.accounts.ledger import Purpose
 from eulen.accounts.models import Language
-from eulen.inference.client import InferenceRequest
+from eulen.chat import script_guard
+from eulen.inference.client import Completion, InferenceRequest, Usage
 from eulen.inference.metered import Turn
 from eulen.inference.reasoning import ReasoningLevels
 from eulen.inference.tokens import count_text
+from eulen.inference.wire import Message
 from eulen.workspace.card_generation import (
     ChosenCards,
     GeneratedCard,
@@ -209,6 +212,19 @@ class _Turn:
     asked: list[str] = field(default_factory=list)
     finished: int = 0
     levels: ReasoningLevels = LEVELS
+    rewrites: list[str] = field(default_factory=list)
+    """What the call that writes a passage again answers, in order (`chat.script_guard`)."""
+
+    repairs: list[InferenceRequest] = field(default_factory=list)
+
+    async def complete(self, request: InferenceRequest) -> Completion:
+        self.repairs.append(request)
+        return Completion(
+            message=Message.assistant(self.rewrites.pop(0)),
+            usage=Usage(input_tokens=1, cached_input_tokens=0, output_tokens=1),
+            finish_reason="stop",
+            provider_request_id=None,
+        )
 
     async def parse(self, request: InferenceRequest, schema: type[BaseModel]) -> Any:
         prompt = request.messages[-1].content
@@ -294,6 +310,29 @@ async def test_a_middle_section_that_fails_stops_the_rest_and_raises_its_own_err
     await asyncio.sleep(0.02)
 
     assert turn.finished == 0
+
+
+async def test_chinese_the_source_does_not_hold_is_written_again_before_a_card_is_kept() -> None:
+    """§32.154: a word the model slipped into a card is repaired by a call on the same turn,
+    under the generation's own purpose, and the cards around it are untouched."""
+    turn = _Turn({"alpha": ["What 是 mitosis?", "What divides?"]}, rewrites=["is mitosis?"])
+
+    generated = await _write(turn, count=2)
+
+    assert [card.prompt for card in generated.cards] == ["What is mitosis?", "What divides?"]
+    [repair] = turn.repairs
+    assert repair.purpose is Purpose.AGENT_TASK
+    assert repair.messages[0].content == script_guard.REWRITE_INSTRUCTION
+    assert "[[PASSAGE]]\n是 mitosis?\n[[END PASSAGE]]" in repair.messages[1].content
+
+
+async def test_a_term_the_source_itself_holds_is_kept_on_a_card() -> None:
+    turn = _Turn({"The step called 回潮 follows": ["What is 回潮?"]})
+
+    generated = await _write(turn, count=1)
+
+    assert [card.prompt for card in generated.cards] == ["What is 回潮?"]
+    assert turn.repairs == []
 
 
 def test_questions_already_asked_are_named_and_only_then() -> None:

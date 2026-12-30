@@ -22,7 +22,10 @@ and a realistic record is 300 to 900 tokens. The maintenance call reads about 90
 instruction, the record and at most `WINDOW_TOKENS` (12,000) of messages — the head of the newest
 where it alone is larger — and writes a small JSON update; it is made at most once every
 `REFRESH_MESSAGES` messages of a thread that has an objective, once every `IDLE_REFRESH_MESSAGES` of
-one that has none, and never on a thread shorter than `FIRST_RECORD_MESSAGES`.
+one that has none, and never on a thread shorter than `FIRST_RECORD_MESSAGES`. Where the
+update holds Chinese characters the messages do not, at most four short calls write those passages
+again before it is applied, charged to the turn as the maintenance call is (`script_guard`,
+§32.154).
 
 **KV cache effect:** none on any shared prefix. The block rides behind the history, where
 everything already changes from turn to turn; the maintenance call is a request of its own that

@@ -33,6 +33,7 @@ import logging
 import uuid
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
+from functools import partial
 from typing import Any, Final
 
 from sqlalchemy import distinct, or_, select
@@ -43,6 +44,7 @@ from eulen.accounts.entitlements import DashboardAccess, entitlements_for
 from eulen.accounts.models import Language, User
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
+from eulen.chat import script_guard
 from eulen.chat.models import Generation, Message, was_answered
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWorkRepository, ensure_system_schedule
@@ -688,14 +690,30 @@ async def _phrase(
     hands this student on; nothing was sent, so nothing was billed. A call already admitted is
     never cut off — it runs, is billed and recorded, and its recap is kept. No transaction is
     open here, so nothing half-written is left behind.
+
+    **Chinese characters the facts do not hold are written again before the paragraph is kept**
+    (`script_guard.Guard`, §32.154), by calls that are platform cost as the phrasing is and wait
+    for admission under the same `deadline`. A course or a thread named in Chinese is among the
+    facts and passes, and a week whose facts are themselves Chinese is left as written
+    (`script_guard.belongs`).
     """
+    request = recaps.build_request(facts, language, jobs.metered.client.levels)
     try:
         async with jobs.metered.platform(on_behalf_of=user_id) as work:
-            completion = await work.complete(
-                recaps.build_request(facts, language, jobs.metered.client.levels),
-                admit_by=deadline,
+            phrased = answer_of(await work.complete(request, admit_by=deadline))
+            guard = script_guard.Guard(
+                script_guard.shown(request.messages),
+                request.purpose,
+                partial(work.complete, admit_by=deadline),
+                jobs.metered.client.levels,
+                person="",
             )
-        phrased = answer_of(completion)
+            try:
+                phrased = await guard.text(phrased)
+            except AdmissionDeadlineError:
+                # The paragraph is written and billed. Out of time to repair it, it is kept as
+                # written rather than thrown away with the page.
+                logger.warning("A weekly recap's repair ran out of time; it stands as written")
     except AdmissionDeadlineError:
         raise _PageOutOfTimeError from None
     except InferenceError:

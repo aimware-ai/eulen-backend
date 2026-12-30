@@ -63,7 +63,15 @@ import asyncio
 import contextlib
 import logging
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -88,6 +96,7 @@ from eulen.chat import (
     attachment_context,
     compaction,
     recall,
+    script_guard,
     service,
     streaming,
     workspace_reads,
@@ -628,6 +637,20 @@ def research_suggestion_applies(
     silently — the exact thing the auto-suggested door exists to prevent.
     """
     return routing.escalation_applies(access) and decision.deep_research_score >= threshold
+
+
+def screened(
+    batch: Sequence[StreamEvent], screens: script_guard.Screens | None
+) -> Iterator[StreamEvent]:
+    """`batch` without the text `screens` holds back: everything from the first Chinese
+    characters the turn was not given (`script_guard`). `None` screens nothing."""
+    for event in batch:
+        if screens is None or not isinstance(event, ContentDelta | ReasoningDelta):
+            yield event
+            continue
+        screen = screens.answer if isinstance(event, ContentDelta) else screens.thinking
+        if text := screen.passed(event.text):
+            yield replace(event, text=text)
 
 
 def translate(event: StreamEvent, record: TurnRecord) -> list[Event]:
@@ -1637,6 +1660,16 @@ class TurnRunner:
                 extra={"generation_id": str(prepared.generation_id)},
             )
             return replace(prepared, compaction=None)
+        # The summary stands in for the messages it covers on every later turn, so Chinese
+        # characters none of them holds are written again before it is kept (§32.154).
+        summary = await script_guard.Guard(
+            script_guard.shown(request.messages, answers=True),
+            request.purpose,
+            metered.complete,
+            metered.levels,
+            # Without the last message, which is the instruction to summarise.
+            person=script_guard.asked(request.messages[:-1]),
+        ).text(summary)
         if self._summaries is not None:
             await self._summaries.set(pending.span, summary)
         return replace(prepared, summary=summary, summarised_prefix=pending.covers, compaction=None)
@@ -1661,6 +1694,11 @@ class TurnRunner:
         neither yielded nor mirrored, because §10.12's remedy for a fabricated citation is
         to regenerate, and a chunk already written to the reattachment buffer is a chunk a
         second client can still read. See this module's docstring for the trade.
+
+        **Chinese characters the turn was not given are never released** (§32.154). Each
+        stream, the answer and the thinking, stops at the first of them (`screened`); once the
+        provider has finished, what was held is released with those sentences written again
+        (`_restored`). A turn stopped while text is held keeps what was released.
 
         `reservation`, where given, is one the caller took when the turn started (§18.5);
         it is adopted rather than a second one taken. `prepare`'s callers pass none and the
@@ -1713,6 +1751,7 @@ class TurnRunner:
                 assembled: assembly.Assembly | None = None
                 # What a grounded answer was written from; it is held back until verified.
                 held: tuple[passages.Passage, ...] = ()
+                screens: script_guard.Screens | None = None
                 received = False
                 try:
                     pending = prepared.compaction
@@ -1774,6 +1813,7 @@ class TurnRunner:
                         effort=self.effort(prepared.dial),
                     )
                     held = grounding.passages
+                    screens = script_guard.screens(_written(prepared), assembled.messages)
                     marks.generation_started_at = now()
                     async for batch in _racing_batches(
                         metered.stream(request, on_queued=on_queued),
@@ -1791,11 +1831,26 @@ class TurnRunner:
                                 marks.first_content_at = marks.first_content_at or now()
                         produced = [
                             event
-                            for provided in batch
+                            for provided in screened(batch, screens)
                             for event in translate(provided, record)
                             if not (held and event.kind is streaming.EventKind.DELTA)
                         ]
                         for event in await live.publish_many(streaming.merged(produced)):
+                            yield event
+
+                    # The generation's own admission: the calls below are admitted too.
+                    marks.admitted_at = metered.admitted_at
+                    if screens is not None:
+                        _check(interrupt)
+                        produced = [
+                            event
+                            for provided in await _racing(
+                                self._restored(metered, prepared, screens), interrupt
+                            )
+                            for event in translate(provided, record)
+                            if not (held and event.kind is streaming.EventKind.DELTA)
+                        ]
+                        for event in await live.publish_many(produced):
                             yield event
 
                     if held:
@@ -1814,7 +1869,11 @@ class TurnRunner:
                         metered.record_interrupted(
                             Purpose.CHAT,
                             input_tokens=assembled.estimated_tokens,
-                            output_tokens=count_text(record.answer + (record.trace or "")),
+                            output_tokens=count_text(
+                                record.answer
+                                + (record.trace or "")
+                                + ("" if screens is None else screens.withheld)
+                            ),
                             started=generation_started,
                             reasoning_level=self.effort(prepared.dial),
                         )
@@ -1826,7 +1885,7 @@ class TurnRunner:
 
                 # Inside the block, so a persistence failure releases the reservation
                 # rather than charging for an answer no thread can read.
-                marks.admitted_at = metered.admitted_at
+                marks.admitted_at = marks.admitted_at or metered.admitted_at
                 await self._finish(
                     prepared, record, assembled, marks=marks, interrupted_by=stopped_by
                 )
@@ -2018,7 +2077,7 @@ class TurnRunner:
             completion = await metered.complete(
                 request, absorbed=AbsorbedCause.CITATION_REGENERATION
             )
-            return answer_of(completion)
+            corrected = answer_of(completion)
         except InferenceError:
             logger.warning(
                 "Corrective regeneration failed; degrading to an uncited answer",
@@ -2026,6 +2085,45 @@ class TurnRunner:
                 extra={"generation_id": str(prepared.generation_id)},
             )
             return None
+        screens = script_guard.screens(_written(prepared), assembled.messages)
+        if screens is None:
+            return corrected
+        return screens.answer.passed(corrected) + await script_guard.restored(
+            screens.answer, self._rewriter(metered, prepared)
+        )
+
+    async def _restored(
+        self, metered: MeteredTurn, prepared: Prepared, screens: script_guard.Screens
+    ) -> list[StreamEvent]:
+        """What `screens` held back once the stream has ended, as the events that release it:
+        the thinking's rest, then the answer's, each with its stray Chinese written again
+        (`script_guard.restored`)."""
+        rewrite = self._rewriter(metered, prepared)
+        thinking = await script_guard.restored(screens.thinking, rewrite)
+        answer = await script_guard.restored(screens.answer, rewrite)
+        if screens.thinking.held or screens.answer.held:
+            logger.warning(
+                "Chinese characters this turn was not given were held back from what it wrote",
+                extra={
+                    "generation_id": str(prepared.generation_id),
+                    "in_answer": bool(screens.answer.held),
+                    "in_thinking": bool(screens.thinking.held),
+                },
+            )
+        return [
+            *([ReasoningDelta(thinking)] if thinking else []),
+            *([ContentDelta(answer)] if answer else []),
+        ]
+
+    def _rewriter(self, metered: MeteredTurn, prepared: Prepared) -> script_guard.Rewrite:
+        """The call that writes a passage of this turn's answer again without its stray Chinese
+        (`script_guard.rewriter`), told what the person asked and not, in a shared thread, who
+        they are. The turn's own cost, like its other calls (§18.9)."""
+        return script_guard.rewriter(
+            metered.complete,
+            script_guard.asked((WireMessage.user(prepared.content),)),
+            self._metered.client.levels,
+        )
 
     # ------------------------------------------------------------------ persistence ---
 
@@ -2307,6 +2405,14 @@ def _span(citation: citation_rules.Citation) -> tuple[uuid.UUID | None, str, int
     outcome, and a second row for it would count it twice.
     """
     return (citation.chunk_id, citation.quote, citation.char_start, citation.char_end)
+
+
+def _written(prepared: Prepared) -> str:
+    """What the people in `prepared`'s conversation wrote themselves: their earlier messages
+    and this one, without a shared thread's mark of who sent each. The profile, the memories
+    and the rest of what a turn is given reach the model in messages of the same role and are
+    not their words (`script_guard.screens`)."""
+    return script_guard.asked((*prepared.history, WireMessage.user(prepared.content)))
 
 
 def _check(interrupt: Interrupt | None) -> None:

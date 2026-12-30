@@ -56,6 +56,7 @@ from eulen.agent.models import (
     TaskRunStatus,
     TaskStatus,
 )
+from eulen.chat import script_guard
 from eulen.chat import service as chat_service
 from eulen.chat.models import Message, MessageRole, Thread
 from eulen.chat.streaming import EventKind
@@ -1973,3 +1974,30 @@ async def test_an_unreadable_run_whose_action_was_already_closed_is_failed_witho
 
     assert (await _run(world, run_id)).status is DeepResearchStatus.FAILED
     assert world.buckets.credits_of(world.user.id) == before
+
+
+async def test_chinese_the_report_was_not_given_is_written_again_before_it_is_delivered(
+    world: World,
+) -> None:
+    """§32.154: a word the model slipped into the report does not reach the thread. The call
+    that writes it again is the run's own, under the report's purpose, and the student's cost."""
+    _script_two_rounds(world)
+    world.client.script[ROUND_PURPOSE].extend([Say("note three")])
+    world.client.script[SYNTHESIS_PURPOSE] = [
+        Say("The report 所以 holds. It ends here."),
+        Say("therefore holds."),
+    ]
+    run_id = await _start(world)
+
+    outcome = await deep_research.execute(run_id, _collaborators(world))
+
+    assert outcome.status == "completed"
+    [message] = await _messages(world)
+    assert message.content == "The report therefore holds. It ends here."
+    _, again = world.client.calls(SYNTHESIS_PURPOSE)
+    assert again.messages[0].content == script_guard.REWRITE_INSTRUCTION
+    assert QUERY in again.messages[1].content
+    assert "[[PASSAGE]]\n所以 holds.\n[[END PASSAGE]]" in again.messages[1].content
+    lines = await _lines(world, await _run(world, run_id))
+    written = [line for line in lines if line.purpose == SYNTHESIS_PURPOSE]
+    assert [line.attribution for line in written] == [Attribution.STUDENT] * 2
