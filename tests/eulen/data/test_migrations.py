@@ -28,6 +28,7 @@ import json
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import cast
 
@@ -577,6 +578,102 @@ async def test_an_actions_row_need_not_say_what_it_held(unmigrated_url: str) -> 
         await engine.dispose()
 
     assert (before, after, rolled_back) == (None, "0", None)
+
+
+HOLD_COLUMNS = {
+    "credit_ledger": {
+        "estimated_credits",
+        "retained_credits",
+        "retention_charged_credits",
+        "retention_closed_at",
+    },
+    "deep_research_runs": {"credits_reserved"},
+    "council_sessions": {"credits_reserved"},
+}
+"""What recorded a hold taken before the work, until nothing was held (§32.155, §32.156)."""
+
+
+def _hold_columns(connection: Connection) -> dict[str, set[str]]:
+    return {table: _columns(connection, table) & names for table, names in HOLD_COLUMNS.items()}
+
+
+def _required_hold_columns(connection: Connection) -> set[tuple[str, str]]:
+    """Which of the hold columns refuse a null."""
+    result = connection.execute(
+        text(
+            "SELECT table_name, column_name FROM information_schema.columns "
+            "WHERE is_nullable = 'NO' AND table_name = ANY(:tables)"
+        ),
+        {"tables": list(HOLD_COLUMNS)},
+    )
+    return {(str(table), str(column)) for table, column in result if column in HOLD_COLUMNS[table]}
+
+
+def _a_settled_action(connection: Connection) -> uuid.UUID:
+    student = _old_schema_user(connection).id
+    reservation = uuid.uuid4()
+    connection.execute(
+        text(
+            "INSERT INTO credit_ledger "
+            "(id, user_id, reservation_id, action, pool, status, settled_credits) "
+            "VALUES (:id, :user, :reservation, 'attachment_processing', 'general', 'settled', 2.5)"
+        ),
+        {"id": uuid.uuid4(), "user": student, "reservation": reservation},
+    )
+    return reservation
+
+
+def _charge_and_hold(connection: Connection, reservation: uuid.UUID) -> tuple[Decimal, Decimal]:
+    row = connection.execute(
+        text(
+            "SELECT settled_credits, estimated_credits FROM credit_ledger "
+            "WHERE reservation_id = :reservation"
+        ),
+        {"reservation": reservation},
+    ).one()
+    return row[0], row[1]
+
+
+async def test_the_hold_columns_are_dropped_and_every_action_keeps_its_charge(
+    unmigrated_url: str,
+) -> None:
+    """0114 (§30.4, §32.156): the six columns go and nothing else does. An action written
+    before the drop keeps its row and its charge. The rollback restores the columns empty,
+    in the shape the release before wrote to: the hold not null and zero, the rest null."""
+    engine = create_async_engine(unmigrated_url)
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(_run, "0113")
+            before = await connection.run_sync(_hold_columns)
+            reservation = await connection.run_sync(_a_settled_action)
+
+            await connection.run_sync(_run, "0114")
+            after = await connection.run_sync(_hold_columns)
+            charged = (
+                await connection.execute(
+                    text(
+                        "SELECT settled_credits FROM credit_ledger "
+                        "WHERE reservation_id = :reservation"
+                    ),
+                    {"reservation": reservation},
+                )
+            ).scalar_one()
+
+            await connection.run_sync(_run, "0113", downgrade=True)
+            restored = await connection.run_sync(_hold_columns)
+            kept = await connection.run_sync(_charge_and_hold, reservation)
+            default = await connection.run_sync(_hold_default)
+            required = await connection.run_sync(_required_hold_columns)
+    finally:
+        await engine.dispose()
+
+    assert before == HOLD_COLUMNS
+    assert after == {table: set() for table in HOLD_COLUMNS}
+    assert charged == Decimal("2.5")
+    assert restored == HOLD_COLUMNS
+    assert kept == (Decimal("2.5"), Decimal(0))
+    assert default == "0"
+    assert required == {("credit_ledger", "estimated_credits")}
 
 
 def _columns(connection: Connection, table: str) -> set[str]:
