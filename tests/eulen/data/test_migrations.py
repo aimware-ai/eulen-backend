@@ -684,6 +684,47 @@ def _columns(connection: Connection, table: str) -> set[str]:
     return {str(row[0]) for row in result}
 
 
+def _settled_columns(connection: Connection) -> dict[str, str]:
+    """Every table with a `credits_settled` column, and whether that column may be null."""
+    result = connection.execute(
+        text(
+            "SELECT table_name, is_nullable FROM information_schema.columns "
+            "WHERE table_schema = current_schema() AND column_name = 'credits_settled'"
+        )
+    )
+    return {str(table): str(nullable) for table, nullable in result}
+
+
+async def test_a_run_and_a_session_lose_the_settled_column_and_a_scheduled_run_keeps_its_own(
+    unmigrated_url: str,
+) -> None:
+    """0115 (§30.4, §32.157): the column no release wrote goes from research runs and Council
+    sessions, and from nowhere else: a scheduled run's, which is in use, stays. Each table
+    keeps every other column. The rollback restores both, nullable."""
+    tables = ("deep_research_runs", "council_sessions")
+    engine = create_async_engine(unmigrated_url)
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(_run, "0114")
+            before = await connection.run_sync(_settled_columns)
+            shape = {table: await connection.run_sync(_columns, table) for table in tables}
+
+            await connection.run_sync(_run, "0115")
+            after = await connection.run_sync(_settled_columns)
+            left = {table: await connection.run_sync(_columns, table) for table in tables}
+
+            await connection.run_sync(_run, "0114", downgrade=True)
+            restored = await connection.run_sync(_settled_columns)
+    finally:
+        await engine.dispose()
+
+    everywhere = {"deep_research_runs": "YES", "council_sessions": "YES", "task_runs": "YES"}
+    assert before == everywhere
+    assert after == {"task_runs": "YES"}
+    assert left == {table: shape[table] - {"credits_settled"} for table in tables}
+    assert restored == everywhere
+
+
 async def test_the_memory_anchor_migration_leaves_every_stored_fact_as_it_was(
     unmigrated_url: str,
 ) -> None:
