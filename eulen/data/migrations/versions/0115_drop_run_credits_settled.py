@@ -4,7 +4,7 @@ Revision ID: 0115
 Revises: 0114
 Created: 2026-12-30
 
-**Two columns no release ever wrote or read** (founder's instruction, 2026-12-30, §32.157).
+**Two columns no code ever gave a value or used** (founder's instruction, 2026-12-30, §32.157).
 `deep_research_runs.credits_settled` and `council_sessions.credits_settled` came with their
 tables in 0009. What a run or a session cost is its action on `credit_ledger`, found by
 `reservation_id`, and nothing ever copied it here.
@@ -16,7 +16,7 @@ was charged, it is in use, and this migration does not touch it.
 the two columns, so the version running while this migration runs neither selects nor writes
 either.
 
-**What is discarded.** Nothing a release wrote: with no writer, each row holds null.
+**What is discarded.** Nothing: with no writer in any release, each row holds null.
 
 **No index and no constraint names either**, so nothing else goes with them.
 

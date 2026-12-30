@@ -684,15 +684,20 @@ def _columns(connection: Connection, table: str) -> set[str]:
     return {str(row[0]) for row in result}
 
 
-def _settled_columns(connection: Connection) -> dict[str, str]:
-    """Every table with a `credits_settled` column, and whether that column may be null."""
+def _settled_columns(connection: Connection) -> dict[str, tuple[str, str, int, int]]:
+    """Every table with a `credits_settled` column, and that column's shape: whether it may
+    be null, its type, and its precision and scale."""
     result = connection.execute(
         text(
-            "SELECT table_name, is_nullable FROM information_schema.columns "
+            "SELECT table_name, is_nullable, data_type, numeric_precision, numeric_scale "
+            "FROM information_schema.columns "
             "WHERE table_schema = current_schema() AND column_name = 'credits_settled'"
         )
     )
-    return {str(table): str(nullable) for table, nullable in result}
+    return {
+        str(table): (str(nullable), str(kind), int(precision), int(scale))
+        for table, nullable, kind, precision, scale in result
+    }
 
 
 async def test_a_run_and_a_session_lose_the_settled_column_and_a_scheduled_run_keeps_its_own(
@@ -700,7 +705,7 @@ async def test_a_run_and_a_session_lose_the_settled_column_and_a_scheduled_run_k
 ) -> None:
     """0115 (§30.4, §32.157): the column no release wrote goes from research runs and Council
     sessions, and from nowhere else: a scheduled run's, which is in use, stays. Each table
-    keeps every other column. The rollback restores both, nullable."""
+    keeps every other column. The rollback restores both in the shape they had."""
     tables = ("deep_research_runs", "council_sessions")
     engine = create_async_engine(unmigrated_url)
     try:
@@ -718,9 +723,10 @@ async def test_a_run_and_a_session_lose_the_settled_column_and_a_scheduled_run_k
     finally:
         await engine.dispose()
 
-    everywhere = {"deep_research_runs": "YES", "council_sessions": "YES", "task_runs": "YES"}
+    shaped = ("YES", "numeric", 18, 6)
+    everywhere = {"deep_research_runs": shaped, "council_sessions": shaped, "task_runs": shaped}
     assert before == everywhere
-    assert after == {"task_runs": "YES"}
+    assert after == {"task_runs": shaped}
     assert left == {table: shape[table] - {"credits_settled"} for table in tables}
     assert restored == everywhere
 
