@@ -268,10 +268,10 @@ AWAITING_DROP: Final = frozenset(
 """Columns no model maps any more and the database still has, for the one release §30.4 puts
 between the code that stopped using a column and the migration that drops it.
 
-Nothing ever wrote or read these two (§32.157). The release running before this one still
-selects them with every run and session, so they stay in the database for this one, and the
-comparison below would otherwise report each as a column to drop. The set goes in the release
-whose migration drops them."""
+No code ever gave these two a value or used one (§32.157). The release running before this
+one still selects them with every run and session, so they stay in the database for this one,
+and the comparison below would otherwise report each as a column to drop. The set goes in the
+release whose migration drops them."""
 
 config = context.config
 
