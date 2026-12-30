@@ -409,11 +409,13 @@ async def test_a_draft_that_got_no_answer_can_be_asked_for_again_under_its_key(
 # ----------------------------------------------------------------------------- feedback ---
 
 
-def _reading(level: str = "developing", quote: str = "Cells divide.") -> dict[str, Any]:
+def _reading(
+    level: str = "developing", quote: str = "Cells divide.", summary: str = "A clear start."
+) -> dict[str, Any]:
     return answer(
         json.dumps(
             {
-                "summary": "A clear start.",
+                "summary": summary,
                 "criteria": [
                     {
                         "name": "Clarity",
@@ -500,6 +502,48 @@ async def test_a_later_version_is_compared_with_the_one_before(
     assert (other["compared_with_id"], other["criteria"][0]["earlier_level"]) == (None, None)
     listed = await api.get(f"/v1/documents/{document['id']}/feedback", headers=AUTH)
     assert [entry["id"] for entry in listed.json()] == [other["id"], second["id"], first["id"]]
+
+
+async def test_feedback_is_asked_for_in_the_display_language_and_compared_only_within_it(
+    api: httpx2.AsyncClient, student: uuid.UUID, answering: Provider
+) -> None:
+    """The document is English throughout: what decides is the language the account reads in. The
+    reading given in English is not compared with one asked for in Arabic, whose own is."""
+    arabic = "بداية واضحة."
+    answering.say(
+        PURPOSE,
+        _reading(),
+        _reading("good", summary=arabic),
+        _reading("strong", summary=arabic),
+        _reading("strong"),
+    )
+    document = await _create(api)
+
+    async def read_again(text: str, language: str) -> dict[str, Any]:
+        changed = await api.patch(
+            f"/v1/documents/{document['id']}", json={"content": _doc(text)}, headers=AUTH
+        )
+        assert changed.status_code == status.HTTP_200_OK, changed.text
+        chosen = await api.patch(
+            "/v1/me/preferences", json={"preferred_language": language}, headers=AUTH
+        )
+        assert chosen.status_code == status.HTTP_200_OK, chosen.text
+        given = await _ask(api, document["id"])
+        assert given.status_code == status.HTTP_201_CREATED, given.text
+        body: dict[str, Any] = given.json()
+        return body
+
+    in_english = (await _ask(api, document["id"])).json()
+    in_arabic = await read_again("Cells divide in two.", "ar")
+    again = await read_again("Cells divide in two phases.", "ar")
+    back = await read_again("Cells divide in four phases.", "en")
+
+    asked = [json.dumps(body["messages"], ensure_ascii=False) for body in answering.bodies(PURPOSE)]
+    assert ["They read Eulen in Arabic," in ask for ask in asked] == [False, True, True, False]
+    assert ["You read an earlier version." in ask for ask in asked] == [False, False, True, True]
+    assert (in_arabic["compared_with_id"], in_arabic["criteria"][0]["progress"]) == (None, None)
+    assert again["compared_with_id"] == in_arabic["id"]
+    assert back["compared_with_id"] == in_english["id"]
 
 
 async def test_a_rubric_is_read_from_the_library(
