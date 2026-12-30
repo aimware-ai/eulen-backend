@@ -561,9 +561,9 @@ def _hold_default(connection: Connection) -> str | None:
 
 
 async def test_an_actions_row_need_not_say_what_it_held(unmigrated_url: str) -> None:
-    """0113 (§30.4): the hold column is not null and no model maps it any more, so a row
-    written without it has to rest at zero. Before the migration there is no default, and
-    its rollback leaves none."""
+    """0113 (§30.4, §32.156): the hold column is not null, and the release after stops
+    writing it, so a row written without it has to rest at zero. Before the migration there
+    is no default, and its rollback leaves none."""
     engine = create_async_engine(unmigrated_url)
     try:
         async with engine.begin() as connection:
