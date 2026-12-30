@@ -2,10 +2,17 @@
 §10.11, §32.71).
 
 **This is the module §10.1.1's three implementation requirements meet in.** The hierarchy
-is read from the registry rather than written here; the walk stops at the first rung that
-satisfies the turn and is bounded by the rung ceiling and the deadline besides; and every
-rung produces an outcome — walked or skipped — so the record of what was consulted is
-complete rather than a record of what happened to succeed.
+is read from the registry rather than written here; the descent is bounded by the rung
+ceiling and the deadline; and every rung produces an outcome — asked or skipped — so the
+record of what was consulted is complete rather than a record of what happened to succeed.
+
+**The internal two are asked first, one after the other, and then every eligible outside
+source at the same time** (§32.161). The internal two cost nothing, and what they hold decides
+whether anything outside is asked: a turn they satisfy records the rest as `satisfied_higher`.
+The outside sources used to be asked in turn under the one deadline, and on 13 of the 18
+searched answers of 2026-12-28 to 30 the two paper sources used all of it, failed, and left the
+web `budget_exhausted`. Asked together, each has the whole of the time that is left and none
+can use up another's.
 
 **No rung's failure is the turn's failure.** `absent`, `empty` and `error` are fallback
 triggers rather than terminal conditions, and a rung that raises despite the protocol
@@ -13,33 +20,28 @@ saying it will not is caught and recorded as `error`. A descent that consulted f
 and got nothing from any of them returns an empty grounding, and §10.12's "when nothing
 grounds an answer" clause is what the turn does with that — not an exception.
 
-**Descent accumulates rather than replacing.** A thin rung is topped up by the next one,
-and each passage keeps its own source's disclosure, so an answer grounded half in course
-material and half in a web page says so passage by passage (§22.4). The turn is satisfied
-when it has `top_k` passages; every rung beneath that is recorded `not_checked` with
-`satisfied_higher`, which is §10.1.1's "descent stops at the first rung that satisfies the
-turn" made auditable.
+**Priority decides what is kept, and every outside source that found something keeps a place**
+(`_chosen`). Passages are taken in the hierarchy's order, so an outside source fills what the
+internal two left. A web page would then be cut whenever the paper sources found eight
+passages, however weak, so each outside source keeps its best one, and two where there is room.
+Each passage keeps its own source's disclosure, so an answer grounded half in course material
+and half in a web page says so passage by passage (§22.4).
 
-**No document is accumulated from two rungs.** Two rungs can genuinely surface the
-same paper in one turn — rung 3's academic stack and rung 4's paper index both key a
-DOI-identified work under `document_identity(f"doi:{doi}")` (§33.1 item 6), and rung 4 is
-only ever consulted *because* rung 3 did not already fill `top_k`, which is exactly the
-situation where its own candidate set was thin enough to plausibly have missed something
-rung 4 also found. A passage whose `document_id` a higher-priority rung already contributed
-is dropped rather than accumulated a second time — kept from whichever rung answered first,
-since priority order already decided which of two sources' view of one paper the student
-sees. Without this, one paper could be cited twice under two numbers in one answer, which is
-precisely the duplicate-evidence failure §10.1.1's single hierarchy exists to prevent one
-layer up; this is that same principle applied to what two rungs are allowed to accumulate
-together, rather than to which rung is consulted at all. **It says nothing about one rung's own
-passages**: several passages of one textbook are several pieces of evidence, chosen by that
-rung's ranking, and a turn scoped to a single upload has nowhere else to get them.
+**A question that found next to nothing is asked once more, in other words** (`_reworded`),
+from what the router already said and under a bound of its own (`SECOND_ATTEMPT_SECONDS`).
+
+**No document is taken from two rungs.** Two rungs can genuinely surface the same paper in one
+turn — rung 3's academic stack and rung 4's paper index both key a DOI-identified work under
+`document_identity(f"doi:{doi}")` (§33.1 item 6). A passage whose `document_id` a
+higher-priority rung already contributed is dropped, since priority order already decided which
+of two sources' view of one paper the student sees. Without this, one paper could be cited
+twice under two numbers in one answer. **It says nothing about one rung's own passages**:
+several passages of one textbook are several pieces of evidence, chosen by that rung's ranking,
+and a turn scoped to a single upload has nowhere else to get them.
 
 **The router narrows which external rungs are eligible; it never reorders them, and it never
 narrows away the internal two** (`sources.ALWAYS_CONSULTED`, founder decision 2026-10-21).
-§10.1.1 fixes the order and §32.71 makes it configuration. A classification that named
-`web_search` first does not promote it above the book library — it says the book library
-alone may not be enough, which is what falling through already handles.
+§10.1.1 fixes the order and §32.71 makes it configuration.
 
 **A file the student named leaves only the internal two** (`Scope.names_files`, §10.6): the turn
 answers from that file, so every outside rung is recorded `scope_excluded` and nothing found
@@ -48,15 +50,17 @@ elsewhere stands in for it.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Final
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.knowledge import corpus
+from eulen.knowledge.external.language import ENGLISH_SUBTAG
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.scope import Scope
@@ -64,7 +68,7 @@ from eulen.knowledge.sources import (
     ALWAYS_CONSULTED,
     Consultation,
     DescentBudget,
-    Source,
+    Registration,
     SourceKind,
     SourceOutcome,
     SourceRegistry,
@@ -84,6 +88,27 @@ says nothing about the source — so beneath this threshold the honest record is
 long would manufacture a run of spurious `error` rows and §25.3 would read a capacity
 problem as a provider outage.
 """
+
+SECOND_ATTEMPT_SECONDS: Final = 5.0
+"""How long the second attempt may take, and so the most it can add to a turn's wait: a descent
+that found next to nothing ends within `retrieval_descent_timeout_seconds` plus this, 13 seconds
+as shipped. Long enough for a web search (2 to 5 s measured, 2026-12-31) and short of a second
+whole descent, since what the first one found is all there is to improve on."""
+
+SHARE: Final = 4
+"""A quarter of the answer, 2 passages of 8: what an outside source is given room for beneath
+the others' best, what one the turn requires is sure of, and what a descent has to find to need
+no second attempt."""
+
+_WORTH_ASKING: Final = frozenset(
+    {
+        NotCheckedReason.ROUTER_DID_NOT_SELECT,
+        NotCheckedReason.BUDGET_EXHAUSTED,
+        NotCheckedReason.NO_PROVIDER_SELECTED,
+    }
+)
+"""Why a source was passed over the first time, where a second attempt may still ask it. Any other
+reason — the student's own switch, a spent allowance, a vendor's limit — holds for the turn."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,80 +160,252 @@ async def descend(
     budget: DescentBudget,
     eligible: Sequence[SourceKind] | None,
     top_k: int,
+    required: Collection[SourceKind] = (),
 ) -> Grounding:
-    """Walk the hierarchy until the turn is satisfied or the budget binds (§10.1.1).
+    """Walk the hierarchy: the internal rungs, the outside ones together, and once more in other
+    words where that found next to nothing (§10.1.1).
 
     `eligible` is §10.2's source selection — `None` where the classifier did not answer,
-    which `sources.selected` reads as every registered source rather than as none.
+    which `sources.selected` reads as every registered source rather than as none. `required`
+    names the outside sources to ask even where the internal ones already hold `top_k` passages:
+    a question about current events is not answered by a course book.
 
-    The order of the checks inside the loop is the order of the reasons, and it is not
-    arbitrary: satisfaction first, because a turn that has what it needs should record the
-    remaining rungs as satisfied rather than as unaffordable; then the budget, which is a
-    fact about this turn; then the scope, eligibility and availability, which are facts about
-    the source. A rung skipped for two reasons is recorded under the one that actually stopped
-    it.
-
-    **Only a rung that was asked counts towards the ceiling.** One that steps aside from its own
-    `search` (a scope it holds nothing of, a shared thread, no provider to ask) has cost nothing
-    and found nothing out, so the next one still gets its turn.
+    The second attempt also asks a source `eligible` left out, because by then the narrowing has
+    cost the turn its answer. It needs a topic or English words (`_reworded`), which only a chat
+    turn's request carries; a caller that must keep a source out leaves both off.
     """
-    ordered = registry.ordered()
     allowed = selected(eligible, registry.kinds())
     names_files = isinstance(request.scope, Scope) and request.scope.names_files
     descent = budget.start()
-    outcomes: list[SourceOutcome] = []
-    gathered: list[Passage] = []
-    # Every document a higher-priority rung has already contributed this turn — checked as
-    # each rung's passages are accumulated, never as they are recorded (see the module
-    # docstring). A rung's own `SourceOutcome` keeps its full, honest result; this only
-    # decides what additionally reaches the model.
-    seen_documents: set[uuid.UUID] = set()
+    outcomes: dict[SourceKind, SourceOutcome] = {}
+    held = 0
 
-    for registration in ordered:
+    def passed_over(registration: Registration, *, satisfied: bool) -> NotCheckedReason | None:
+        """Why this rung is not asked, or `None` where it is.
+
+        The order of the checks is the order of the reasons: satisfaction first, because a turn
+        that has what it needs should record the remaining rungs as satisfied rather than as
+        unaffordable; then the budget, which is a fact about this turn; then the scope,
+        eligibility and availability, which are facts about the source. A rung skipped for two
+        reasons is recorded under the one that actually stopped it.
+        """
         kind = registration.kind
-        if len(gathered) >= top_k:
-            outcomes.append(_skipped(kind, registration.rung, NotCheckedReason.SATISFIED_HIGHER))
-            continue
+        if satisfied:
+            return NotCheckedReason.SATISFIED_HIGHER
         exhausted = descent.exhausted()
         if exhausted is not None:
-            outcomes.append(_skipped(kind, registration.rung, exhausted))
-            continue
+            return exhausted
         if names_files and kind not in ALWAYS_CONSULTED:
-            outcomes.append(_skipped(kind, registration.rung, NotCheckedReason.SCOPE_EXCLUDED))
-            continue
-        if kind not in allowed:
-            outcomes.append(
-                _skipped(kind, registration.rung, NotCheckedReason.ROUTER_DID_NOT_SELECT)
-            )
-            continue
+            return NotCheckedReason.SCOPE_EXCLUDED
+        if kind not in allowed and kind not in required:
+            return NotCheckedReason.ROUTER_DID_NOT_SELECT
         if not registration.source.available():
-            outcomes.append(_skipped(kind, registration.rung, NotCheckedReason.SOURCE_UNAVAILABLE))
-            continue
+            return NotCheckedReason.SOURCE_UNAVAILABLE
+        if descent.remaining_seconds() < MINIMUM_RUNG_SECONDS:
+            return NotCheckedReason.BUDGET_EXHAUSTED
+        return None
 
-        remaining = descent.remaining_seconds()
-        if remaining < MINIMUM_RUNG_SECONDS:
-            outcomes.append(_skipped(kind, registration.rung, NotCheckedReason.BUDGET_EXHAUSTED))
-            continue
+    ordered = registry.ordered()
 
+    def choose() -> tuple[Passage, ...]:
+        return _chosen(
+            _in_order(ordered, outcomes),
+            top_k=top_k,
+            required=required,
+            named={*allowed, *required},
+        )
+
+    for registration in (each for each in ordered if each.kind in ALWAYS_CONSULTED):
+        reason = passed_over(registration, satisfied=held >= top_k)
+        if reason is not None:
+            outcomes[registration.kind] = _skipped(registration, reason)
+            continue
         outcome = await _consult(
-            registration.source,
+            registration,
             replace(
                 request,
-                wanted=max(1, top_k - len(gathered)),
-                deadline_seconds=remaining,
+                wanted=max(1, top_k - held),
+                deadline_seconds=descent.remaining_seconds(),
             ),
         )
+        # Only a rung that was asked counts towards the ceiling. One that steps aside from its
+        # own `search` (a scope it holds nothing of, a shared thread) has cost nothing and found
+        # nothing out, so the next one still gets its turn.
         if outcome.state is not CapabilityState.NOT_CHECKED:
             descent.record_consultation()
-        outcome = replace(outcome, rung=registration.rung)
-        outcomes.append(outcome)
-        added = [p for p in outcome.passages if p.document_id not in seen_documents]
-        gathered.extend(added)
-        seen_documents.update(passage.document_id for passage in added)
+        outcomes[registration.kind] = outcome
+        held = sum(len(passages) for _, passages in _distinct(outcomes.values()))
 
-    consultation = Consultation(outcomes=tuple(outcomes))
-    _log(consultation, gathered)
-    return Grounding(passages=tuple(gathered[:top_k]), consultation=consultation, needed=True)
+    outside: list[Registration] = []
+    for registration in (each for each in ordered if each.kind not in ALWAYS_CONSULTED):
+        satisfied = held >= top_k and registration.kind not in required
+        reason = passed_over(registration, satisfied=satisfied)
+        if reason is None:
+            outside.append(registration)
+            # Its place is taken before it answers, because the others are asked beside it.
+            descent.record_consultation()
+        else:
+            outcomes[registration.kind] = _skipped(registration, reason)
+    asked = replace(
+        request,
+        wanted=max(top_k // SHARE, top_k - held, 1),
+        deadline_seconds=descent.remaining_seconds(),
+    )
+    outcomes |= await _together(outside, asked)
+
+    passages = choose()
+    reworded = _reworded(request)
+    if len(passages) < top_k // SHARE and reworded is not None and not names_files:
+        again = [
+            registration
+            for registration in ordered
+            if registration.kind not in ALWAYS_CONSULTED
+            and registration.source.available()
+            and _worth_asking_again(outcomes[registration.kind], reworded, request)
+        ]
+        found = await _together(
+            again,
+            replace(
+                reworded,
+                wanted=top_k,
+                deadline_seconds=min(SECOND_ATTEMPT_SECONDS, budget.seconds),
+            ),
+        )
+        outcomes |= {kind: _both(outcomes[kind], outcome) for kind, outcome in found.items()}
+        passages = choose()
+
+    consultation = Consultation(outcomes=_in_order(ordered, outcomes))
+    _log(consultation, passages)
+    return Grounding(passages=passages, consultation=consultation, needed=True)
+
+
+async def _together(
+    registrations: Sequence[Registration], request: SourceRequest
+) -> dict[SourceKind, SourceOutcome]:
+    """These rungs, asked at the same time, each with all of `request`'s time.
+
+    A task group rather than a gather, because a Stop has to leave nothing behind it: the group
+    ends only once every rung has ended, so a web search that is cancelled has settled or
+    released what it was admitted for before the turn goes on.
+    """
+    async with asyncio.TaskGroup() as group:
+        tasks = {
+            registration.kind: group.create_task(_consult(registration, request))
+            for registration in registrations
+        }
+    return {kind: task.result() for kind, task in tasks.items()}
+
+
+def _reworded(request: SourceRequest) -> SourceRequest | None:
+    """The same question in other words, or `None` where the router gave none.
+
+    The router's English words where it named any: a question in another language has then been
+    asked in both, and one in English as its bare concepts. Otherwise the topic and the question
+    change places, since the web and the paper indexes are each asked one of the two.
+    """
+    words = " ".join(dict.fromkeys(request.translated_terms))
+    if words:
+        return replace(
+            request, query=words, hint=None, language=ENGLISH_SUBTAG, translated_terms=()
+        )
+    topic = (request.hint or "").strip()
+    if not topic or topic == request.query.strip():
+        return None
+    return replace(request, query=topic, hint=request.query)
+
+
+def _worth_asking_again(
+    outcome: SourceOutcome, reworded: SourceRequest, request: SourceRequest
+) -> bool:
+    """Whether the second attempt could learn something from this source.
+
+    The paper sources are asked a question in another language in English the first time
+    (`SourceRequest.in_english`), so one that answered has already been asked these words.
+    """
+    if outcome.state is CapabilityState.NOT_CHECKED:
+        return outcome.not_checked_reason in _WORTH_ASKING
+    return (
+        outcome.state is CapabilityState.ERROR
+        or outcome.source is SourceKind.WEB_SEARCH
+        or reworded.query != request.in_english
+    )
+
+
+def _both(first: SourceOutcome, second: SourceOutcome) -> SourceOutcome:
+    """Two attempts at one source, as the one record it has (§10.11).
+
+    What was found stands. Where neither found anything and either failed, the source failed: it
+    is not known to hold nothing on the question as it was asked.
+    """
+    if second.state is CapabilityState.NOT_CHECKED:
+        return first
+    states = (first.state, second.state)
+    state = next(
+        (each for each in (CapabilityState.OK, CapabilityState.ERROR) if each in states),
+        second.state,
+    )
+    return replace(
+        second,
+        state=state,
+        passages=tuple({p.chunk_id: p for p in (*first.passages, *second.passages)}.values()),
+        latency_ms=first.latency_ms + second.latency_ms,
+    )
+
+
+def _in_order(
+    ordered: Sequence[Registration], outcomes: Mapping[SourceKind, SourceOutcome]
+) -> tuple[SourceOutcome, ...]:
+    return tuple(outcomes[registration.kind] for registration in ordered)
+
+
+def _distinct(outcomes: Iterable[SourceOutcome]) -> list[tuple[SourceKind, list[Passage]]]:
+    """Each rung's passages, without those of a document a higher rung gave.
+
+    A rung's own `SourceOutcome` keeps its full, honest result; this only decides what can reach
+    the model.
+    """
+    seen: set[uuid.UUID] = set()
+    distinct: list[tuple[SourceKind, list[Passage]]] = []
+    for outcome in outcomes:
+        added = [p for p in outcome.passages if p.document_id not in seen]
+        distinct.append((outcome.source, added))
+        seen.update(passage.document_id for passage in added)
+    return distinct
+
+
+def _chosen(
+    outcomes: Sequence[SourceOutcome],
+    *,
+    top_k: int,
+    required: Collection[SourceKind],
+    named: Collection[SourceKind],
+) -> tuple[Passage, ...]:
+    """The `top_k` passages the turn is answered from, in the hierarchy's order.
+
+    Places are given out in four rounds: the best passage of each outside source (as many as its
+    share for a required one), then everything the internal sources hold, then each outside
+    source up to its share, then whatever is left, always by priority. With nothing internal and
+    eight from each outside source that is 4, 2 and 2; with seven internal, 5, 1, 1 and 1.
+
+    A source that only the second attempt asked, because `named` leaves it out, comes after all
+    of them but for its best passage: the router judged that it does not hold this answer.
+    """
+    share = max(1, top_k // SHARE)
+    placed: list[tuple[int, int, int, Passage]] = []
+    for rung, (kind, passages) in enumerate(_distinct(outcomes)):
+        sure = share if kind in required else 1
+        for index, passage in enumerate(passages):
+            if kind in ALWAYS_CONSULTED:
+                turn = 1
+            elif index < sure:
+                turn = 0
+            elif kind not in named:
+                turn = 4
+            else:
+                turn = 2 if index < share else 3
+            placed.append((turn, rung, index, passage))
+    taken = sorted(placed, key=lambda each: each[:3])[:top_k]
+    return tuple(each[3] for each in sorted(taken, key=lambda each: each[1:3]))
 
 
 async def recover(
@@ -244,30 +441,30 @@ async def recover(
     )
 
 
-async def _consult(source: Source, request: SourceRequest) -> SourceOutcome:
+async def _consult(registration: Registration, request: SourceRequest) -> SourceOutcome:
     """One rung, with the protocol's promise not to raise backed by an actual guard.
 
     A rung is contracted to report `error` rather than raise (`sources.Source`), and this
-    catches the case where one does anyway. It is not defensive padding: a descent is a
-    loop over independently-implemented sources, several of which will be third-party
-    clients in Phase 8, and one of them raising must cost the turn that rung rather than
-    the answer.
+    catches the case where one does anyway. It is not defensive padding: the sources are
+    independently implemented, several are third-party clients, and one of them raising must
+    cost the turn that rung rather than the answer.
     """
     try:
-        return await source.search(request)
+        outcome = await registration.source.search(request)
     except Exception:
         logger.warning(
             "Retrieval source raised; recorded as error and the descent continues",
             exc_info=True,
-            extra={"retrieval_source": source.kind.value},
+            extra={"retrieval_source": registration.kind.value},
         )
-        return SourceOutcome(source=source.kind, rung=0, state=CapabilityState.ERROR)
+        outcome = SourceOutcome(source=registration.kind, rung=0, state=CapabilityState.ERROR)
+    return replace(outcome, rung=registration.rung)
 
 
-def _skipped(kind: SourceKind, rung: int, reason: NotCheckedReason) -> SourceOutcome:
+def _skipped(registration: Registration, reason: NotCheckedReason) -> SourceOutcome:
     return SourceOutcome(
-        source=kind,
-        rung=rung,
+        source=registration.kind,
+        rung=registration.rung,
         state=CapabilityState.NOT_CHECKED,
         not_checked_reason=reason,
     )
@@ -294,4 +491,4 @@ def _log(consultation: Consultation, gathered: Sequence[Passage]) -> None:
     )
 
 
-__all__ = ["MINIMUM_RUNG_SECONDS", "Grounding", "descend", "recover"]
+__all__ = ["MINIMUM_RUNG_SECONDS", "SECOND_ATTEMPT_SECONDS", "Grounding", "descend", "recover"]

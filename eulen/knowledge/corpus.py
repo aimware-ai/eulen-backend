@@ -381,6 +381,56 @@ async def add_chunk(
     return chunk
 
 
+async def add_chunks(
+    session: AsyncSession,
+    document: CorpusDocument,
+    bodies: Sequence[str],
+    *,
+    english_configuration: str,
+    arabic_configuration: str,
+) -> list[CorpusChunk]:
+    """Write a whole document's text as its chunks, lexed and measured as `add_chunk` does it.
+
+    For a document written while a turn waits (`external.materialise`). `add_chunk` is four
+    statements or more for each chunk, so a long web page was hundreds of round trips: 1.0 to
+    1.7 s of the web rung's time (measured 2026-12-31), all of it under
+    `lock_lexeme_statistics`, for which every other new paper and page waits. This is a handful
+    of statements however long the text is.
+    """
+    chunks: list[CorpusChunk] = []
+    lexed_under: dict[str, list[uuid.UUID]] = {}
+    for index, body in enumerate(bodies):
+        configuration = text_config.configuration(
+            document.language,
+            english=english_configuration,
+            arabic=arabic_configuration,
+            sample=body,
+        )
+        chunk = CorpusChunk(
+            id=uuid.uuid4(),
+            document_id=document.id,
+            text=body,
+            token_count=count_text(body),
+            order_index=index,
+        )
+        chunks.append(chunk)
+        lexed_under.setdefault(configuration, []).append(chunk.id)
+    session.add_all(chunks)
+    await session.flush()
+    for configuration, chunk_ids in lexed_under.items():
+        await session.execute(
+            update(CorpusChunk)
+            .where(CorpusChunk.id.in_(chunk_ids))
+            .values(
+                search_vector=text_config.to_tsvector(configuration, CorpusChunk.text),
+                search_config=configuration,
+            )
+        )
+    if chunks and document.owner_user_id is None:
+        await _count_in(session, [chunk.id for chunk in chunks])
+    return chunks
+
+
 async def relex(session: AsyncSession, document: CorpusDocument, *, configuration: str) -> None:
     """Lex a document's current chunks again under `configuration`, after its declared language
     was corrected (§10.3.7, §10.5).
@@ -858,6 +908,7 @@ __all__ = [
     "PageEmbedded",
     "UnstorableEmbeddingError",
     "add_chunk",
+    "add_chunks",
     "add_document",
     "add_embedding",
     "add_page_embedding",

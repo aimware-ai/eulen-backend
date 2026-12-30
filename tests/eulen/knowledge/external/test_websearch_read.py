@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -33,6 +33,7 @@ from eulen.knowledge.external.boundary import ExtractedDocument, RawResponse
 from eulen.knowledge.external.cache import CachedPage
 from eulen.knowledge.external.fetch import ThrottledError
 from eulen.knowledge.external.materialise import ExternalCandidate
+from eulen.knowledge.external.providers import ProviderError
 from eulen.knowledge.external.websearch import WebSearchSource
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.sources import SourceRequest
@@ -370,6 +371,106 @@ async def test_pages_that_answered_nothing_with_one_still_unread_is_still_unfini
 
     with pytest.raises(TimeoutError):
         await read(web, results("a", "b", "c"), budget=0.3)
+
+
+# ------------------------------------------------- the pages, once they are written ---
+
+
+@dataclass
+class _InOrder:
+    """A reranker that leaves the passages as they came."""
+
+    given: list[Passage] = field(default_factory=list)
+
+    async def rerank(
+        self, query: str, passages: Sequence[Passage], **_: object
+    ) -> tuple[Passage, ...]:
+        self.given.extend(passages)
+        return tuple(passages)
+
+
+def _writes(monkeypatch: pytest.MonkeyPatch, before: Callable[[str], Awaitable[None]]) -> None:
+    async def materialise_all(
+        session: object, candidates: Sequence[ExternalCandidate], **_: object
+    ) -> tuple[Passage, ...]:
+        for candidate in candidates:
+            await before(candidate.title)
+        return tuple(
+            Passage(
+                chunk_id=uuid.uuid4(),
+                document_id=uuid.uuid4(),
+                document_title=candidate.url or "",
+                text=candidate.text,
+                disclosure="d",
+                score=1.0,
+            )
+            for candidate in candidates
+        )
+
+    monkeypatch.setattr(websearch, "materialise_all", materialise_all)
+
+
+async def test_the_pages_written_before_the_time_ran_out_are_used(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """**The defect, one stage on**: the pages were written in one transaction, so one the
+    corpus kept waiting took with it the ones already written."""
+    monkeypatch.setattr(websearch, "RERANK_SECONDS", 0.2)
+    begun: list[str] = []
+
+    async def third_waits(_: str) -> None:
+        begun.append("page")
+        if len(begun) == 3:
+            await asyncio.Event().wait()
+
+    _writes(monkeypatch, third_waits)
+    ranked = _InOrder()
+    web = source(_Ladder(), _Cache())
+    web._reranker = ranked
+
+    await consult(web, results("a", "b", "c"), seconds=1.5)
+
+    assert [p.document_title for p in ranked.given] == results("a", "b")
+
+
+async def test_with_no_page_written_in_time_the_rung_did_not_finish(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(websearch, "RERANK_SECONDS", 0.2)
+
+    async def waits(_: str) -> None:
+        await asyncio.Event().wait()
+
+    _writes(monkeypatch, waits)
+
+    with pytest.raises(TimeoutError):
+        await consult(source(_Ladder(), _Cache()), results("a"), seconds=1.0)
+
+
+async def test_a_provider_that_does_not_answer_leaves_the_next_one_its_time() -> None:
+    @dataclass
+    class Silent:
+        name: str = "unbilled"
+        bills_unanswered: bool = False
+
+        async def search(self, query: str, **_: object) -> tuple[str, ...]:
+            await asyncio.Event().wait()
+            return ()
+
+    request = SourceRequest(
+        query="q", language="en", embedding=None, wanted=3, deadline_seconds=1.0
+    )
+    started = time.monotonic()
+
+    with pytest.raises(ProviderError):
+        await source(_Ladder(), _Cache())._discover(
+            Silent(),  # type: ignore[arg-type]
+            request,
+            None,  # type: ignore[arg-type]
+            started + 1.0,
+        )
+
+    assert time.monotonic() - started < 0.7
 
 
 # ----------------------------------------------- what a billed read is asked for ---

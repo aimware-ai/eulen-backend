@@ -224,8 +224,10 @@ class RoutingDecision(BaseModel):
     Advisory rather than binding: the descent walks §10.1.1's priority order, and this
     narrows *which external* rungs are eligible rather than reordering them. The book library
     and the student's own material are consulted whatever this names
-    (`sources.ALWAYS_CONSULTED`, founder decision 2026-10-21), so naming only those says the
-    external rungs are not worth their cost for this turn. An empty list from a turn that
+    (`sources.ALWAYS_CONSULTED`, founder decision 2026-10-21), and so is the web in a chat
+    turn, for a student who has it on (§32.161); naming the web asks it even where the stored
+    material already fills the answer. A second attempt also asks what this left out, when the
+    first found next to nothing. An empty list from a turn that
     needs retrieval means the classifier declined to narrow, which `sources.selected` reads
     as every registered source rather than as none.
     """

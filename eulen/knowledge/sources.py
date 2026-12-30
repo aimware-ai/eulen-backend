@@ -208,7 +208,8 @@ class DescentBudget:
 
     Two bounds rather than one, because they fail differently. The **rung ceiling** is how
     many sources a turn may consult, all five by default (§32.148); the **deadline** stops a
-    single slow rung from doubling a turn's latency while the others wait behind it. A rung
+    slow rung from doubling a turn's latency. The outside rungs are asked together, so each has
+    all of the time that is left and none waits behind another (§32.161). A rung
     skipped for either reason is recorded with which (§10.11), so "we stopped early" and "we
     ran out of time" stay distinguishable in the one place §25.3 looks.
 

@@ -132,6 +132,47 @@ def test_nothing_found_tells_the_model_to_say_so() -> None:
 
     assert block is not None
     assert passages.NOTHING_FOUND in block
+    assert "does not rest on a source" in block
+
+
+def test_nothing_found_asks_for_the_answer_before_it_allows_i_do_not_know() -> None:
+    """The founder's rule (2026-12-31), and the honesty that bounds it (§32.161)."""
+    block = passages.block([], [("general web page", CapabilityState.NOT_CHECKED)])
+
+    assert block is not None
+    assert "answer it as fully as you reliably can from what you know" in block
+    assert "say what would settle it" in block
+    assert "Never say you searched or checked anything the notes below do not list" in block
+    assert "never invent a source, a figure or a certainty" in block
+    assert "general web page: not searched for this question." in block
+
+
+def test_a_search_that_found_nothing_does_not_show_that_nothing_exists() -> None:
+    block = passages.block([], [("general web page", CapabilityState.EMPTY)])
+
+    assert block is not None
+    assert "That does not show that nothing exists." in block
+
+
+def test_a_part_the_passages_do_not_reach_is_still_answered() -> None:
+    block = passages.block([passage(1, disclosure="course material")])
+
+    assert block is not None
+    assert passages.UNANSWERED_PART in block
+    # Card generation sends this one too, and a card is made from the material alone.
+    assert "reliably know" not in passages.DISCLOSURE_INSTRUCTION
+
+
+def test_evidence_for_research_never_asks_for_an_answer_from_what_the_model_knows() -> None:
+    """Deep Research reads a block per query and reports on what it gathered (§12.3): told to
+    answer from general knowledge, it would be reporting on nothing it can cite."""
+    found = passages.block([passage(1, disclosure="course material")], evidence_only=True)
+    nothing = passages.block([], [("general web page", CapabilityState.EMPTY)], evidence_only=True)
+
+    assert found is not None and nothing is not None
+    assert passages.UNANSWERED_PART not in found
+    assert passages.NOTHING_FOUND not in nothing
+    assert "general web page: searched, and the search found nothing" in nothing
 
 
 def test_a_grounded_turn_does_not_recite_what_it_did_not_find() -> None:

@@ -374,10 +374,10 @@ async def materialise(
             content_sha256=digest,
             document_id=document_id,
         )
-        chunks = await _write_chunks(
+        chunks = await corpus.add_chunks(
             session,
             document,
-            body,
+            chunk_text(body),
             english_configuration=english_configuration,
             arabic_configuration=arabic_configuration,
         )
@@ -410,10 +410,10 @@ async def materialise(
             # could not be materialised", and that source was lost for that student on
             # every subsequent turn, because the body would still differ next time.
             await lifecycle.supersede(session, document_id, now=now)
-            chunks = await _write_chunks(
+            chunks = await corpus.add_chunks(
                 session,
                 document,
-                body,
+                chunk_text(body),
                 english_configuration=english_configuration,
                 arabic_configuration=arabic_configuration,
             )
@@ -445,37 +445,6 @@ async def materialise(
         )
         for chunk in chunks
     )
-
-
-async def _write_chunks(
-    session: AsyncSession,
-    document: CorpusDocument,
-    body: str,
-    *,
-    english_configuration: str,
-    arabic_configuration: str,
-) -> list[CorpusChunk]:
-    """Chunk a body and write every piece through `corpus.add_chunk`.
-
-    Through `corpus.add_chunk` rather than a direct insert, and that is not ceremony: it is
-    what computes `search_vector` under the configuration the *document's* language selects
-    and what measures `token_count`. A chunk inserted any other way is a chunk the lexical
-    arm cannot rank and §8.4's truncation cannot cost — and both fail silently, because a
-    null `tsvector` matches nothing rather than raising.
-    """
-    written: list[CorpusChunk] = []
-    for index, piece in enumerate(chunk_text(body)):
-        written.append(
-            await corpus.add_chunk(
-                session,
-                document,
-                body=piece,
-                order_index=index,
-                english_configuration=english_configuration,
-                arabic_configuration=arabic_configuration,
-            )
-        )
-    return written
 
 
 def raise_if_cancelled(error: Exception) -> None:

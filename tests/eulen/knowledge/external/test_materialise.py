@@ -848,6 +848,30 @@ async def test_a_document_another_turn_is_writing_is_reused_rather_than_lost(
     assert documents == 1
 
 
+async def test_several_turns_writing_many_new_documents_at_once_lose_none(
+    database: Database,
+) -> None:
+    """The outside sources of one turn are asked together (§32.161), so several turns are twice
+    as many writers. Each has documents of its own and two that every other one also met."""
+
+    async def turn(number: int) -> set[uuid.UUID]:
+        own = [candidate(f"doi:10.{number}/{index}") for index in range(6)]
+        async with database.session() as session:
+            passages = await materialise_all(
+                session,
+                [candidate("doi:10.1/shared-b"), *own, candidate("doi:10.1/shared-a")],
+                disclosure=SourceKind.ACADEMIC.disclosure,
+                english_configuration="english",
+                arabic_configuration="arabic",
+                now=NOW,
+            )
+        return {passage.document_id for passage in passages}
+
+    written = await asyncio.gather(*(turn(number) for number in range(100, 108)))
+
+    assert [len(documents) for documents in written] == [8] * 8
+
+
 async def test_two_turns_meeting_one_new_document_take_turns_rather_than_deadlocking(
     database: Database,
 ) -> None:

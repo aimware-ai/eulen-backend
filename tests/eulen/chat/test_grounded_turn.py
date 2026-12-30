@@ -33,7 +33,7 @@ from eulen.chat import service
 from eulen.chat.models import Generation, Message, MessageCitation, MessageRole, Thread
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
 from eulen.chat.schemas import MAX_SCOPE_IDS, ScopeRequest
-from eulen.knowledge import corpus
+from eulen.knowledge import corpus, retrieval
 from eulen.knowledge.models import (
     CapabilityState,
     CorpusChunk,
@@ -495,6 +495,53 @@ async def test_an_outside_search_is_not_told_the_name_a_classifier_wrote(
     assert request.hint == "mitosis notes for"
     assert request.translated_terms == ("mitosis",)
     assert (request.thread_id, request.typed) == (uuid.UUID(thread), request.query)
+
+
+@pytest.mark.parametrize(
+    ("named", "eligible", "required"),
+    [
+        ([], None, set()),
+        ([SourceKind.ACADEMIC], {SourceKind.ACADEMIC, SourceKind.WEB_SEARCH}, set()),
+        ([SourceKind.WEB_SEARCH], {SourceKind.WEB_SEARCH}, {SourceKind.WEB_SEARCH}),
+    ],
+)
+async def test_every_turn_that_retrieves_may_ask_the_web(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    named: list[SourceKind],
+    eligible: set[SourceKind] | None,
+    required: set[SourceKind],
+) -> None:
+    """§32.161: whatever the router left out, and even where stored material fills the answer if
+    the router named it. The student's switch is the web rung's own to respect."""
+    install(
+        api_app,
+        responding(
+            routing=RoutingDecision(needs_retrieval=True, sources=named, detected_language="en"),
+            answers=["An answer."],
+        ),
+    )
+    asked: list[dict[str, Any]] = []
+    real = retrieval.descend
+
+    async def descend(*args: Any, **kwargs: Any) -> retrieval.Grounding:
+        asked.append(kwargs)
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(retrieval, "descend", descend)
+    identity.issue("web-turn", email="webturn@example.edu.jo")
+    thread = await _thread(api, "web-turn")
+    await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("web-turn"),
+        json={"content": "Who won the final yesterday?"},
+    )
+
+    [walk] = asked
+    assert (None if walk["eligible"] is None else set(walk["eligible"])) == eligible
+    assert set(walk["required"]) == required
 
 
 async def test_the_detected_language_is_stored_on_the_students_message(

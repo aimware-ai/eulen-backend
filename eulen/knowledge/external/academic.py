@@ -17,9 +17,9 @@ gather was cancelled and **every** other provider's results were destroyed while
 recorded `error`. The fan-out now has three separate bounds, and the salvage follows from
 them:
 
-1. **Each provider call gets half the rung's remaining budget** (`_PROVIDER_SHARE`). One
-   provider's slowness can no longer consume the time the others need, and because they run
-   concurrently the fan-out as a whole finishes inside that half.
+1. **Each provider call gets most of the rung's remaining budget, and not all of it**
+   (`_PROVIDER_SHARE`). One provider's slowness can no longer consume the time the others
+   need, and because they run concurrently the fan-out as a whole finishes inside that share.
 2. **Ranking gets whatever is left of the rung's deadline** — which is not a formality: the
    ranking stage (language resolution, two `source_records` round trips, materialisation
    and a cross-encoder pass) used to run *outside* any timeout at all, so the rung could
@@ -137,14 +137,18 @@ from eulen.knowledge.sources import SourceKind, SourceOutcome, SourceRequest, el
 
 logger = logging.getLogger(__name__)
 
-_PROVIDER_SHARE: float = 0.5
-"""How much of the rung's remaining budget the network fan-out may take.
+_PROVIDER_SHARE: float = 0.65
+"""How much of the rung's remaining budget the network fan-out may take: 5.2 s of the 8-second
+descent default, which leaves 2.8 s to rank.
 
 The two stages have different variance: the fan-out is several third-party round trips whose
-worst case nobody can bound, while ranking is local work over a bounded candidate set. Giving
-the network half is what guarantees the other half exists — and at the 8-second descent
-default that is four seconds for the fan-out and four for ranking, against a rung that
-previously had no bound at all on the second.
+worst case nobody can bound, while ranking is local work over a bounded candidate set. The share
+is what guarantees the ranking has time at all.
+
+It was half, from when ranking wrote every candidate to the corpus first. Four seconds then cut
+off providers that were about to answer: of 17 baseline calls over seven questions, English and
+Arabic (2026-12-31, no bound), four took 4.0 to 4.7 s, all four answered, and on one question
+those were both of the providers asked, which is a rung recorded as `error`.
 """
 
 

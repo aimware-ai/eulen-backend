@@ -18,10 +18,12 @@ The three properties, in the order a turn meets them:
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from typing import Any
 
 import httpx2
 import pytest
@@ -43,6 +45,7 @@ from eulen.accounts.subscriptions import (
 )
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
+from eulen.knowledge import retrieval
 from eulen.knowledge.external.boundary import RawResponse
 from eulen.knowledge.external.cache import GONE_TTL, WebCache, url_hash
 from eulen.knowledge.external.fetch import AuthenticationWallError, LadderMeter, ThrottledError
@@ -53,7 +56,7 @@ from eulen.knowledge.external.providers import ProviderError
 from eulen.knowledge.external.websearch import WebSearchSource
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
 from eulen.knowledge.rerank import NoReranker
-from eulen.knowledge.sources import SourceKind, SourceRequest
+from eulen.knowledge.sources import DescentBudget, SourceKind, SourceRegistry, SourceRequest
 from tests.conftest import catalog_pricing
 from tests.eulen.chat import windows
 from tests.eulen.knowledge.external.conftest import unpaced
@@ -326,6 +329,98 @@ def test_availability_is_about_configuration_rather_than_consent(
     assert not unconfigured.available()
 
 
+@pytest.mark.parametrize("spent", [False, True])
+async def test_a_required_web_still_respects_the_switch_and_the_allowance(
+    database: Database,
+    metering: CreditService,
+    enabled_student: uuid.UUID,
+    disabled_student: uuid.UUID,
+    spent: bool,
+) -> None:
+    """§32.161 makes the web eligible on every turn, and a second attempt possible. Neither
+    asks it for a student who switched it off or has none of it left."""
+    if spent:
+        await windows.overdraw(database, metering, enabled_student, pool=Pool.WEB_SEARCH)
+    provider = StubSearch(results=("https://a.test/1",))
+    registry = SourceRegistry()
+    registry.register(
+        rung(database=database, metering=metering, provider=provider, ladder=StubLadder())
+    )
+
+    grounding = await retrieval.descend(
+        registry,
+        request=request(enabled_student if spent else disabled_student, hint="photosynthesis"),
+        budget=DescentBudget(rung_ceiling=5, seconds=5.0),
+        eligible=None,
+        top_k=8,
+        required={SourceKind.WEB_SEARCH},
+    )
+
+    [outcome] = grounding.consultation.outcomes
+    assert outcome.not_checked_reason is (
+        NotCheckedReason.QUOTA_EXHAUSTED if spent else NotCheckedReason.NOT_ENTITLED
+    )
+    assert provider.calls == []
+
+
+async def test_a_stopped_descent_releases_the_searchs_reservation(
+    database: Database,
+    metering: CreditService,
+    enabled_student: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from eulen.accounts import subscriptions
+
+    asked = asyncio.Event()
+
+    @dataclass
+    class Waiting(StubSearch):
+        async def search(
+            self, query: str, *, language: str, limit: int, timeout: float
+        ) -> tuple[str, ...]:
+            asked.set()
+            await asyncio.Event().wait()
+            return ()
+
+    released: list[object] = []
+    release = metering.release
+
+    async def recorded(*args: Any, **kwargs: Any) -> None:
+        released.append(kwargs["reservation"])
+        await release(*args, **kwargs)
+
+    monkeypatch.setattr(metering, "release", recorded)
+
+    async def left() -> Decimal:
+        async with database.session() as db:
+            subscription = await subscriptions.resolve(db, enabled_student)
+            usage = await metering.usage(db, subscription, datetime.now(UTC))
+            return Decimal(str(usage.web_search.remaining_5h))
+
+    before = await left()
+    registry = SourceRegistry()
+    registry.register(
+        rung(database=database, metering=metering, provider=Waiting(), ladder=StubLadder())
+    )
+    walking = asyncio.create_task(
+        retrieval.descend(
+            registry,
+            request=request(enabled_student),
+            budget=DescentBudget(rung_ceiling=5, seconds=30.0),
+            eligible=None,
+            top_k=8,
+        )
+    )
+    await asyncio.wait_for(asked.wait(), timeout=10)
+
+    walking.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await walking
+
+    assert len(released) == 1
+    assert await left() == pytest.approx(before, rel=Decimal("1e-6"))
+
+
 # --------------------------------------------------------------------- budget ---
 
 
@@ -561,6 +656,43 @@ async def test_a_failed_search_returns_its_reservation(
 
 
 @pytest.mark.parametrize(
+    ("failure", "asked"),
+    [
+        (httpx2.ReadTimeout("slow"), 2),
+        (ProviderError("brave", "HTTP 503", status=503), 2),
+        (ProviderError("brave", "HTTP 422", status=422), 1),
+    ],
+)
+async def test_the_only_provider_is_asked_once_more_when_it_did_not_answer(
+    database: Database,
+    metering: CreditService,
+    enabled_student: uuid.UUID,
+    failure: Exception,
+    asked: int,
+) -> None:
+    """Production has one provider and no other to turn to (2026-12-31), so its one timeout was
+    the whole web. A request it refused would be refused again."""
+
+    @dataclass
+    class FailsOnce(StubSearch):
+        async def search(
+            self, query: str, *, language: str, limit: int, timeout: float
+        ) -> tuple[str, ...]:
+            self.calls.append(query)
+            if len(self.calls) == 1:
+                raise failure
+            return ("https://a.test/1",)
+
+    provider = FailsOnce()
+    outcome = await rung(
+        database=database, metering=metering, provider=provider, ladder=StubLadder()
+    ).search(request(enabled_student))
+
+    assert len(provider.calls) == asked
+    assert outcome.state is (CapabilityState.OK if asked == 2 else CapabilityState.ERROR)
+
+
+@pytest.mark.parametrize(
     ("failure", "recorded"),
     [
         (ProviderError("brave", "HTTP 503", status=503), True),
@@ -578,7 +710,8 @@ async def test_a_failed_search_that_may_have_been_billed_is_on_the_record_as_eul
     recorded: bool,
 ) -> None:
     """§32.110: Brave says nothing about failed searches, so one that reached it and ended
-    without an answer is recorded at its one request, as Eulen's, flagged as an estimate."""
+    without an answer is recorded at its one request, as Eulen's, flagged as an estimate: twice
+    here, because a provider with no other behind it is asked once more."""
     from sqlalchemy import select
 
     from eulen.accounts.metering import LedgerLine
@@ -602,9 +735,10 @@ async def test_a_failed_search_that_may_have_been_billed_is_on_the_record_as_eul
         )
     assert outcome.state is CapabilityState.ERROR
     if recorded:
-        [line] = lines
-        assert (line.vendor, line.units, line.estimated) == ("brave", 1, True)
-        assert line.attribution.value == "platform"
+        assert [(line.vendor, line.units, line.estimated) for line in lines] == [
+            ("brave", 1, True)
+        ] * 2
+        assert {line.attribution.value for line in lines} == {"platform"}
     else:
         assert lines == []
 

@@ -1723,7 +1723,7 @@ class _Execution:
             checkpoint.stop = DeepResearchStopReason.BATCH_CEILING.value
         self.turn.release_protection()
         gathered: tuple[Passage, ...] = tuple(self.budget.gathered.values())
-        rendered = passages.block(list(gathered))
+        rendered = passages.block(list(gathered), evidence_only=True)
         body = rendered if rendered is not None else "No passages were retrieved."
         instruction = skill_library.fold(
             skill_library.recall(checkpoint.skills), SYNTHESIS_INSTRUCTION
