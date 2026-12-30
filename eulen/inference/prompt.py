@@ -5,8 +5,10 @@ to the model (§8.2, §21.3, §22.2, `EULEN_VOICE.md`).
 
 **Model-visible text:** one system message per request, assembled from `IDENTITY`,
 `GROUNDING_HONESTY`, `TRUST_SEPARATION`, `PRECEDENCE`, `NO_INTERNAL_DISCLOSURE`, `DIAGRAMS`
-and one language clause chosen from `LANGUAGE_CLAUSES`. Nothing else in this module reaches
-the model, and nothing outside it contributes to region A.
+and one language clause chosen from `LANGUAGE_CLAUSES`. Nothing outside this module contributes
+to region A. Beside it, `display_language` words the request that a call's written work be in the
+person's display language, for the callers that end their own message with it (Writer feedback, a
+monitoring digest).
 
 **Token effect:** approximately 575 tokens (573 English, 580 Arabic, measured 2026-12-21),
 paid on every request Eulen makes, for every student, forever — `DIAGRAMS` is 170 of them,
@@ -14,14 +16,16 @@ the cost of every surface knowing the one diagram format Eulen can validate, dra
 export. Read from the prefix cache after the first request, like the rest of region A.
 It is the single most-repeated cost in the product, which is why the text below is short,
 why each clause states one rule, and why there is no room here for anything a shorter
-sentence would carry.
+sentence would carry. `display_language` is 13 tokens, and 18 for Arabic, on the calls that use it,
+which declare it as theirs.
 
-**KV cache effect:** this text **is** the prefix cache. It is byte-identical across every
+**KV cache effect:** region A **is** the prefix cache. It is byte-identical across every
 turn of every user on the same language, so the provider caches it once and re-reads it
 free thereafter. Two consequences follow and both are load-bearing: **nothing per-user or
 per-turn may enter this string** — the user-specific prompt and memory live in region B
-precisely so they cannot (§8.2, §32.29) — and **any edit here invalidates the cache for
-every user at once**, so a change to this module is a cost event, not a copy change.
+precisely so they cannot (§8.2, §32.29) — and **any edit to region A invalidates the
+cache for every user at once**, so a change to it is a cost event, not a copy change.
+`display_language` ends a user message, behind the prefix, and touches none of it.
 
 ---
 
@@ -47,6 +51,7 @@ been written.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Final
 
 from eulen.accounts.models import Language
@@ -214,3 +219,21 @@ def system_prompt(language: Language) -> str:
 def region_a(language: Language) -> Message:
     """Region A as the wire message the assembler places first (§8.2)."""
     return Message.system(system_prompt(language))
+
+
+_DISPLAY_LANGUAGES: Final[Mapping[Language, tuple[str, str]]] = {
+    Language.EN: ("English", "English"),
+    Language.AR: ("Arabic", "clear, simple Modern Standard Arabic"),
+}
+"""What the person reads Eulen in, and what to write for them: in Arabic the interface's register,
+not the dialect a conversation mirrors (§22.3)."""
+
+
+def display_language(language: Language, work: str) -> str:
+    """The clause asking for `work` in the display language, for a call that is not a reply.
+
+    Region A says to reply in the language the person writes in. A call that reads a document or a
+    web page for them holds nothing they said to Eulen, and follows the material or the English
+    of the request instead. The caller places it last in its own message and ends the sentence."""
+    reads, written = _DISPLAY_LANGUAGES[language]
+    return f"They read Eulen in {reads}, so write {work} in {written}"
