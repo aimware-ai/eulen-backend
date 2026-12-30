@@ -703,9 +703,9 @@ def _settled_columns(connection: Connection) -> dict[str, tuple[str, str, int, i
 async def test_a_run_and_a_session_lose_the_settled_column_and_a_scheduled_run_keeps_its_own(
     unmigrated_url: str,
 ) -> None:
-    """0115 (§30.4, §32.157): the column no release wrote goes from research runs and Council
-    sessions, and from nowhere else: a scheduled run's, which is in use, stays. Each table
-    keeps every other column. The rollback restores both in the shape they had."""
+    """0115 (§30.4, §32.157): the column that never held a value goes from research runs and
+    Council sessions, and from nowhere else: a scheduled run's, which is in use, stays. Each
+    table keeps every other column. The rollback restores both in the shape they had."""
     tables = ("deep_research_runs", "council_sessions")
     engine = create_async_engine(unmigrated_url)
     try:
