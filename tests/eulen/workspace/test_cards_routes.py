@@ -1113,6 +1113,10 @@ async def test_a_long_source_is_read_to_its_end_under_one_hold(
     for section in sections:
         assert any(section in prompt for prompt in prompts)
     assert any("omega closes the book" in prompt for prompt in prompts)
+    # Every section is told the language of the whole by the same words, and says it last.
+    assert len({prompt.split("only repeat the answer.")[-1] for prompt in prompts[:-1]}) == 1
+    assert "Write the set in the main language of that whole text" in prompts[0]
+    assert "Write the title in the main language of the cards" in prompts[-1]
 
     user_id = uuid.UUID((await api.get("/v1/me", headers=bearer(generator))).json()["id"])
     async with workspace.database.session() as session:

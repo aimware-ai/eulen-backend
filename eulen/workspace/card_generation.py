@@ -28,6 +28,17 @@ gate, the tenant filter, current chunks only — so a generation can no more quo
 or another student's document than a turn can. Reusing that function rather than restating its
 predicates is the point: a second copy of the gate is a second place for it to be got wrong.
 
+**A set is written in the language of its material** (founder, 2026-12-30; §32.158), never the one
+the person reads Eulen in: a file, a Writer document, an answer in a conversation, or the passages
+a preparation retrieved. Region A says to reply in the language the person writes in, and these
+calls hold none of their words, so the request says the language itself, last (`_LANGUAGE`). The
+model follows the passages rather than being told a language by name, because what could be
+detected here is the script and not the language (`knowledge.text.dominant_language`): Persian
+would be called Arabic and French English. A part of a longer text can be mostly in another
+language than the whole, so every part is shown the same lines from across the whole (`_across`)
+and told to write in the main language of that; the choice, which reads only the cards, names the
+set in theirs.
+
 **A set is `created_by=generated`.** Generation is a platform capability rather than a student's
 own typing and rather than an agent task's output, and §16.3's `CardSetCreator` exists precisely so
 a client can say which of the three produced a set. A set an agent task produces carries its
@@ -44,19 +55,23 @@ skills a set followed are recorded on it (`CardSet.skills`).
 instructions of the skills the set follows (`services.skills.fold`), the source passages in a
 fenced block — all of them, or one section, which is then said to be one part of a longer text —
 how many cards and of which kind (`_ASK`), the questions an exam's earlier preparations already
-asked where there were any, the rules a card keeps, and what it carries beside its answer
-(`_EVIDENCE`). Where the source took several sections, one call after
-them (`_choice_request`) that reads the cards they wrote, numbered. Where a selection runs, one
+asked where there were any, the rules a card keeps, what it carries beside its answer
+(`_EVIDENCE`), and, last, the language to write in (`_LANGUAGE`), behind the lines from across the
+whole text where the passages are a section of it (`_PART_LANGUAGE`). Where the source took several
+sections, one call after them (`_choice_request`) that reads the cards they wrote, numbered, and
+ends with the language of the title. Where a selection runs, one
 call before it (`services.skills.selection_request`). The answer's schema rides in
 `response_format`, or in a trailing user message on the structured-call fallback
 (`inference/structured.py`).
 
-**Token effect:** measured with `inference/tokens.py`: 138 tokens of instruction around the
-source for flashcards, 162 for a quiz and 169 for key terms, beside the source, which dominates
-(up to the context budget in one call, and the whole source across them). The schema is 405
-tokens, paid only on the fallback. Each card's answer also carries its reason and its quotation.
-One call per generated set; for a source longer than the context budget, one per section (14
-tokens more each) and the choice, 77 tokens around the cards it chooses from with a schema of 118.
+**Token effect:** measured with `inference/tokens.py`: 200 tokens of instruction around the
+source for flashcards, 224 for a quiz and 231 for key terms, 62 of them the language to write in,
+beside the source, which dominates (up to the context budget in one call, and the whole source
+across them). The schema is 405 tokens, paid only on the fallback. Each card's answer also carries
+its reason and its quotation. One call per generated set; for a source longer than the context
+budget, one per section (40 tokens more each, and the lines from across the whole text, about 160
+in English and 300 in Arabic) and the choice, 95 tokens around the cards it chooses from with a
+schema of 118.
 Plus, on each call that writes cards, each followed skill's body (468 to 550 tokens) and, where it
 runs, the selection call — region A, the title and 276 tokens of menu. Questions already asked
 cost what they say, about 20 tokens each. Where an answer holds Chinese characters its call was
@@ -77,7 +92,7 @@ from collections.abc import Coroutine, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Annotated, Any, Final, Literal
+from typing import Annotated, Any, Final, Literal, NamedTuple
 
 from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import select
@@ -385,6 +400,7 @@ async def generate(
     def requests(sections: Sequence[str], following: Sequence[Skill]) -> list[InferenceRequest]:
         """One call per section, each asked for its share of the cards, rounded up."""
         total = sum(map(len, sections))
+        lines = _across(source_text) if len(sections) > 1 else ""
         return [
             _request(
                 source=section,
@@ -394,7 +410,7 @@ async def generate(
                 levels=levels,
                 audience=audience,
                 skills=following,
-                part=(number, len(sections)) if len(sections) > 1 else None,
+                part=Part(number, len(sections), lines) if len(sections) > 1 else None,
             )
             for number, section in enumerate(sections, start=1)
         ]
@@ -405,7 +421,8 @@ async def generate(
         """The sections the source is read in, and what reading all of them is predicted to
         cost. Predicted at the most skill text the set could follow, and with the selection that
         would choose it; the calls themselves are made with the skills actually chosen."""
-        [frame] = requests([""], selection.held)
+        # Framed as a section, the longest a call that writes cards is.
+        frame, _ = requests(["", ""], selection.held)
         sections = _sections(source_text, _window(metered, frame))
         calls = requests(sections, selection.held)
         if selection.request is not None:
@@ -497,6 +514,18 @@ def _sections(text: str, window: int) -> list[str]:
         middle,
     )
     return [*_sections(text[:cut], window), *_sections(text[cut:], window)]
+
+
+_LINES: Final = 8
+_LINE_CHARACTERS: Final = 80
+
+
+def _across(text: str) -> str:
+    """The first words of each eighth of `text`: what every section is shown of the whole, so that
+    all of them write in its main language and not each in its own."""
+    starts = (len(text) * number // _LINES for number in range(_LINES))
+    lines = (" ".join(text[at : at + _LINE_CHARACTERS].split()) for at in starts)
+    return "\n".join(line for line in lines if line)
 
 
 async def _all[T](calls: Sequence[Coroutine[Any, Any, T]]) -> list[T]:
@@ -870,6 +899,33 @@ _EVIDENCE: Final = (
 is asked for word for word and in the material's language, whatever language the card is in."""
 
 
+_WRITTEN: Final = (
+    "whatever language anything else here is in: the title and every prompt, answer, choice and "
+    "explanation. Keep to the register the passages use. A term the passages give in another "
+    "language stays as they give it, and `quote` stays word for word."
+)
+
+_LANGUAGE: Final = f"Write the set in the main language of the passages, {_WRITTEN}"
+"""Said last, where nothing after it can be taken for the language to write in. The register is
+named because region A asks an Arabic answer for the person's dialect (§22.2), and a card is
+the material's."""
+
+_PART_LANGUAGE: Final = (
+    "These lines are from across the whole text the passages are part of:\n\n{lines}\n\n"
+    "Write the set in the main language of that whole text, even where this part is in another, "
+    f"and {_WRITTEN}"
+)
+"""`_LANGUAGE` for one section, the same words to every one of them."""
+
+
+class Part(NamedTuple):
+    """Which section of how many a source is, and the lines every section is shown (`_across`)."""
+
+    number: int
+    of: int
+    lines: str
+
+
 def _fenced(source: str) -> str:
     """`source` in a fence longer than any run of backticks in it, so nothing it holds closes it."""
     longest = max((len(run) for run in re.findall(r"`+", source)), default=0)
@@ -886,18 +942,21 @@ def _request(
     levels: ReasoningLevels,
     audience: Audience | None = None,
     skills: Sequence[Skill] = (),
-    part: tuple[int, int] | None = None,
+    part: Part | None = None,
     asked: Sequence[str] = (),
 ) -> InferenceRequest:
     """One structured call asking for a set in §16.3's shape, behind the instructions of the
-    skills it follows (`services.skills.fold`). `part` says which section of how many `source` is,
-    where it is one; `asked` are questions the person already has cards for.
+    skills it follows (`services.skills.fold`). `part` is given where `source` is one section of a
+    longer text; `asked` are questions the person already has cards for.
 
     The schema is not restated: `Turn.parse` appends `GeneratedSet`'s own JSON schema, so what
     the model is asked for and what this module validates are one object.
     """
     role = audience.role if audience is not None else None
-    section = f"The passages are part {part[0]} of {part[1]} of one longer text. " if part else ""
+    section = (
+        f"The passages are part {part.number} of {part.of} of one longer text. " if part else ""
+    )
+    written = _PART_LANGUAGE.format(lines=_fenced(part.lines)) if part else _LANGUAGE
     already = (
         "They already have cards asking these, so ask none of them again:\n"
         + "\n".join(f"- {prompt}" for prompt in asked)
@@ -919,7 +978,7 @@ def _request(
                     f"{_ASK[kind].format(count=count)}"
                     "Give the set a short, specific title. Choose what matters rather than "
                     "trivia, and never write about something the passages do not state. "
-                    f"{_EVIDENCE}",
+                    f"{_EVIDENCE}\n\n{written}",
                 )
             ),
         ),
@@ -948,7 +1007,9 @@ def _choice_request(
                 f"Choose at most {count} of them to make one set, and give their numbers. Prefer "
                 "what matters most in the text as a whole, spread over all of it, and never keep "
                 "two that ask the same thing. Give the set a short, specific title that fits the "
-                "whole text."
+                "whole text.\n\n"
+                "Write the title in the main language of the cards, whatever language this request "
+                "is in."
             ),
         ),
         purpose=Purpose.AGENT_TASK,
