@@ -47,7 +47,8 @@ turn to throw nine away.
 **Three honest absences, each said to the model** (`wire.AttachmentState`): too large for one turn
 (the personal-material rung can still retrieve passages from it), unreadable (ingestion failed, or
 a picture with no words in it whose pixels cannot be had), and still being read (the turn waited
-as long as it will).
+as long as it will). A picture still being read is shown as its pixels, from the student's own
+copy: only its text is still to come.
 """
 
 from __future__ import annotations
@@ -73,6 +74,7 @@ from eulen.data.objects import ObjectStorage
 from eulen.inference.wire import IMAGE_PAYLOAD_BYTES, AttachmentState
 from eulen.inference.wire import Attachment as WireAttachment
 from eulen.knowledge.ingestion.render import PageRenderError, single_image
+from eulen.knowledge.ingestion.upload import declared_copy
 from eulen.knowledge.models import CorpusChunk
 
 logger = logging.getLogger(__name__)
@@ -286,6 +288,11 @@ async def wire_attachments(
             return {}
 
         ready = {row.attachment_id for row in rows if row.status is IngestStatus.READY}
+        shown = ready | {
+            row.attachment_id
+            for row in rows
+            if storage is not None and row.is_image and row.status in _PENDING
+        }
         # Measured as `reassemble` will render it — each chunk without the overlap it repeats
         # — because summing whole chunks counts every overlap twice and refuses as too large a
         # file whose text fits.
@@ -305,7 +312,7 @@ async def wire_attachments(
         displaced: set[uuid.UUID] = set()
         remaining = byte_budget
         for row in reversed(rows):
-            if row.attachment_id not in ready or row.attachment_id in included:
+            if row.attachment_id not in shown or row.attachment_id in included:
                 continue
             size = sizes.get(row.attachment_id, 0)
             if storage is not None and row.is_image:
@@ -350,17 +357,26 @@ async def _image(storage: ObjectStorage, row: _Row) -> str | None:
     """`row`'s image as `vision_image` renders it, or `None` where it cannot be had.
 
     Rendered once per process for each upload (`_rendered`): an upload is immutable and
-    content-addressed, so its digest names its rendering."""
-    cached = _rendered.get(row.sha256)
+    content-addressed, so its digest names its rendering.
+
+    Until ingestion has verified an upload, its digest and type are only what its sender said. So
+    its own staged copy is read, never the shared object or a rendering that another student's file
+    may have left under that digest, and it is held to both claims first, as ingestion holds it."""
+    verified = row.status is IngestStatus.READY
+    cached = _rendered.get(row.sha256) if verified else None
     if cached is not None:
         _rendered.move_to_end(row.sha256)
         return cached
     try:
-        data = await storage.get(row.storage_key)
+        data = await (
+            storage.get(row.storage_key)
+            if verified
+            else declared_copy(storage, row.attachment_id, mime=row.mime, sha256=row.sha256)
+        )
         image = await asyncio.to_thread(vision_image, data)
     except (BotoCoreError, ClientError, PageRenderError, OSError, ValueError) as error:
         logger.warning(
-            "An image attachment goes to the model as its text alone",
+            "An image attachment goes to the model without its pixels",
             extra={"attachment_id": str(row.attachment_id), "reason": type(error).__name__},
         )
         return None

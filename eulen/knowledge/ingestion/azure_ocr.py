@@ -209,6 +209,18 @@ same refusal on the next attempt, so waiting for it only delays an honest failur
 
 SERVER_ERROR: Final = 500
 
+ACCOUNT_REFUSALS: Final[frozenset[int]] = frozenset({401, 403, 404})
+"""Refusals of Eulen's key or of its address, which any page would have met. A refusal that is
+neither one of these, a `5xx`, nor worth another attempt is of the page itself."""
+
+SERVICE_DOWN: Final = "The OCR service cannot be used"
+"""What an operator is alerted by (`OPERATIONS.md`, "The OCR service cannot be used")."""
+
+
+class OcrServiceError(DocumentParseError):
+    """The service could not be reached, did not answer in time, was failing, or refused Eulen's
+    account: a fault in the service or its configuration, never in the page it was given."""
+
 
 class Unconfirmed:
     """Page analyses one document's run may have been billed for without a result (§32.110).
@@ -518,6 +530,13 @@ class AzureDocumentIntelligenceEngine:
             if isinstance(failure, DocumentParseError):
                 failure.billed_units += len(completed)
                 failure.estimated_units += unconfirmed.count
+            if isinstance(failure, OcrServiceError):
+                # An error, because that is what alerts (§25.3): until an operator acts, scans
+                # fail and pictures are shown to the model without their text.
+                logger.error(
+                    SERVICE_DOWN,
+                    extra={"ingestion_engine": self.name, "ingestion_failure": failure.reason},
+                )
             raise failure
 
         ordered = [completed[number] for number in order]
@@ -588,7 +607,7 @@ class AzureDocumentIntelligenceEngine:
                 if not poller.done():
                     # Accepted, so it finishes and is billed whether or not it is read (§32.110).
                     unconfirmed.add()
-                    raise DocumentParseError(
+                    raise OcrServiceError(
                         self.name, f"the analysis did not finish in {self._timeout:.0f}s"
                     )
             except AzureError as error:
@@ -613,6 +632,8 @@ class AzureDocumentIntelligenceEngine:
                     sleep(min(2.0**attempt, 8.0))
                     continue
                 detail = f"{type(error).__name__} ({status})" if status else type(error).__name__
+                if transient or status in ACCOUNT_REFUSALS or (status or 0) >= SERVER_ERROR:
+                    raise OcrServiceError(self.name, detail) from error
                 raise DocumentParseError(self.name, detail) from error
             except CredentialError as error:
                 # A credential that is set but malformed passes `available()` and fails here.
@@ -620,7 +641,7 @@ class AzureDocumentIntelligenceEngine:
                 # honest `failed` ingest status instead of a job that retries forever — and
                 # the message names the entry point, which is the only thing §21.1 permits it
                 # to name.
-                raise DocumentParseError(self.name, str(error)) from error
+                raise OcrServiceError(self.name, str(error)) from error
 
             return self._mapped(result, image, hooks)
 
@@ -794,7 +815,7 @@ class AzureDocumentIntelligenceEngine:
                 )
                 attempt += 1
                 if wait >= deadline - monotonic():
-                    raise DocumentParseError(
+                    raise OcrServiceError(
                         self.name,
                         f"{type(error).__name__} ({status}): throttled, and waiting {wait:.0f}s "
                         f"more would pass the {self._timeout:.0f}s analysis deadline",
@@ -903,5 +924,7 @@ __all__ = [
     "MINIMUM_SIDE_PIXELS",
     "RESULT_MAPPING_VERSION",
     "RETRYABLE_STATUSES",
+    "SERVICE_DOWN",
     "AzureDocumentIntelligenceEngine",
+    "OcrServiceError",
 ]

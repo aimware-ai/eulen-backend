@@ -58,7 +58,7 @@ from eulen.knowledge.ingestion.azure_ocr import AZURE_DOCUMENT_INTELLIGENCE_ENGI
 from eulen.knowledge.ingestion.grobid import GrobidClient
 from eulen.knowledge.ingestion.metering import UploadMetering
 from eulen.knowledge.ingestion.ocr import OcrParser
-from eulen.knowledge.ingestion.parsers import PageImage, ParsedDocument
+from eulen.knowledge.ingestion.parsers import DocumentParseError, PageImage, ParsedDocument
 from eulen.knowledge.ingestion.pipeline import (
     ExtractionCancelledError,
     ExtractionInterruptedError,
@@ -70,6 +70,8 @@ from eulen.knowledge.ingestion.structural import DoclingParser
 from eulen.knowledge.ingestion.upload import (
     IngestErrorReason,
     ObjectNotUploadedError,
+    UploadIngestor,
+    UploadJob,
     staged_key,
 )
 from eulen.knowledge.models import (
@@ -488,6 +490,183 @@ async def test_a_picture_with_no_words_in_it_is_ready_to_be_shown(
 
     assert engine.calls == 1
     assert (result.status, result.chunks) == (IngestStatus.READY, 0)
+
+
+class _BrokenOcr(CountingOcr):
+    """The billed engine, reading `reads` images and then failing every one it is given."""
+
+    def __init__(self, *, reads: int = 0) -> None:
+        super().__init__()
+        self.reads = reads
+
+    @property
+    def name(self) -> str:
+        return AZURE_DOCUMENT_INTELLIGENCE_ENGINE
+
+    def recognise(
+        self, images: Sequence[PageImage], *, language: str | None = None
+    ) -> ParsedDocument:
+        read = super().recognise(images, language=language)
+        if self.calls > self.reads:
+            raise DocumentParseError(self.name, "HttpResponseError (503)", estimated_units=1)
+        return replace(read, engine=self.name)
+
+
+def _image_pipeline(engine: CountingOcr) -> Pipeline:
+    return Pipeline(parsers={IngestionRoute.IMAGE: OcrParser(engine)}, ocr_engine=engine)
+
+
+async def test_a_picture_whose_text_could_not_be_read_is_ready_to_be_shown(
+    database: Database, student: uuid.UUID, metering: CreditService
+) -> None:
+    """The model reads the pixels (§7.7), so no failure of text recognition keeps a picture from
+    it. Nothing was read, so the student is charged nothing; what the failed attempt may have
+    cost stays on the ledger as Eulen's (§32.110)."""
+    picture = png(1200, 900)
+    identifier, key = await _attachment(
+        database, student, picture, mime="image/png", filename="heart.png"
+    )
+    storage = FakeStorage({key: picture})
+    ingestor = _ingestor(database, storage, metering, pipeline=_image_pipeline(_BrokenOcr()))
+    _, reservation = await _admitted(database, metering, student)
+
+    state = await UploadJob(ingestor=ingestor.core, database=database).run(
+        identifier,
+        reservation.id,
+        language="en",
+        waited=0,
+        final_attempt=False,
+        requeue=_never_requeued,
+    )
+
+    assert state == "ready"
+    async with database.session() as session:
+        row = await session.get(Attachment, identifier)
+        assert row is not None
+        assert (row.ingest_status, row.error_reason) == (IngestStatus.READY, None)
+        assert (row.ingest_engine, row.page_count) == ("", 1)
+        assert row.storage_key in storage.objects
+    entry = await _ledger_entry(database, reservation.id)
+    assert entry.charged_credits == Decimal(0)
+    assert await _read_pages(database, reservation.id) == {Attribution.PLATFORM: 1}
+
+
+async def test_a_picture_shown_without_the_text_an_earlier_run_lost_is_charged_nothing(
+    database: Database,
+    student: uuid.UUID,
+    metering: CreditService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A first run read the page and died before writing it; the next finds the service down. The
+    student has no text for the page that was bought, so it is not theirs to pay for."""
+    picture = png(1200, 900)
+    identifier, key = await _attachment(
+        database, student, picture, mime="image/png", filename="heart.png"
+    )
+    ingestor = _ingestor(
+        database,
+        FakeStorage({key: picture}),
+        metering,
+        pipeline=_image_pipeline(_BrokenOcr(reads=1)),
+    )
+    _, reservation = await _admitted(database, metering, student)
+    job = UploadJob(ingestor=ingestor.core, database=database)
+
+    async def lost(*_: Any, **__: Any) -> bool:
+        raise OSError("the database went away")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(UploadIngestor, "_write", lost)
+        with pytest.raises(OSError, match="went away"):
+            await job.run(
+                identifier,
+                reservation.id,
+                language="en",
+                waited=0,
+                final_attempt=False,
+                requeue=_never_requeued,
+            )
+    assert await _read_pages(database, reservation.id) == {Attribution.STUDENT: 1}
+
+    state = await job.run(
+        identifier,
+        reservation.id,
+        language="en",
+        waited=0,
+        final_attempt=False,
+        requeue=_never_requeued,
+    )
+
+    assert state == "ready"
+    entry = await _ledger_entry(database, reservation.id)
+    assert entry.charged_credits == Decimal(0)
+    assert await _read_pages(database, reservation.id) == {Attribution.PLATFORM: 2}
+
+
+async def test_a_picture_is_shown_while_the_text_service_is_past_its_daily_ceiling(
+    database: Database,
+    student: uuid.UUID,
+    metering: CreditService,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The spend fuse stops the reading (§18.9), and a picture does not need it."""
+    engine = _BrokenOcr(reads=1)
+    picture = png(1200, 900)
+    identifier, key = await _attachment(
+        database, student, picture, mime="image/png", filename="heart.png"
+    )
+    ingestor = _ingestor(
+        database, FakeStorage({key: picture}), metering, pipeline=_image_pipeline(engine)
+    )
+    subscription, reservation = await _admitted(database, metering, student)
+
+    async def closed(*_: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(metering.fuse, "closed", closed)
+    result = await ingestor.run(identifier, subscription=subscription, reservation=reservation)
+
+    assert (result.status, result.chunks) == (IngestStatus.READY, 0)
+    assert engine.calls == 0
+
+
+async def test_a_picture_that_cannot_be_decoded_still_fails(
+    database: Database, student: uuid.UUID, metering: CreditService
+) -> None:
+    """There are no pixels to show, so it is not called ready."""
+    broken = png(1200, 900)[:60]
+    identifier, key = await _attachment(
+        database, student, broken, mime="image/png", filename="heart.png"
+    )
+
+    result = await _ingestor(
+        database, FakeStorage({key: broken}), metering, pipeline=_image_pipeline(_BrokenOcr())
+    ).run(identifier)
+
+    assert result.status is IngestStatus.FAILED
+    assert result.error_reason == IngestErrorReason.PARSE_FAILED
+
+
+async def test_a_scan_whose_pages_could_not_be_read_still_fails(
+    database: Database, student: uuid.UUID, metering: CreditService
+) -> None:
+    """Nothing carries a scanned PDF's pixels to the model, so it may not be called read."""
+    document = imageless_pdf(1)
+    identifier, key = await _attachment(database, student, document)
+
+    result = await _ingestor(
+        database,
+        FakeStorage({key: document}),
+        metering,
+        pipeline=_billed_pipeline(_BrokenOcr()),
+    ).run(identifier)
+
+    assert result.status is IngestStatus.FAILED
+    assert result.error_reason == IngestErrorReason.PARSE_FAILED
+
+
+async def _never_requeued(waited: int, delay: float) -> None:
+    raise AssertionError("the upload had arrived")
 
 
 async def test_an_absent_object_raises_so_the_job_looks_again(
@@ -920,7 +1099,7 @@ def test_the_error_reasons_are_stable_codes_rather_than_prose() -> None:
 # ------------------------------------------------ billed OCR, page images, vectors ---
 
 
-def _billed_pipeline() -> Pipeline:
+def _billed_pipeline(engine: CountingOcr | None = None) -> Pipeline:
     """The attachment pipeline with a scan-reading engine that bills per page (§18.9)."""
 
     class BilledOcr(CountingOcr):
@@ -938,7 +1117,7 @@ def _billed_pipeline() -> Pipeline:
             IngestionRoute.TEXT: TextParser(),
             IngestionRoute.CITATION: CitationParser(),
         },
-        ocr_engine=BilledOcr(),
+        ocr_engine=engine or BilledOcr(),
     )
 
 

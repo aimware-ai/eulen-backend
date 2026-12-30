@@ -16,6 +16,7 @@ re-ingested to fix, and nothing fails while it is being written.
 from __future__ import annotations
 
 import io
+import logging
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
 from typing import Any, cast
@@ -32,7 +33,9 @@ from eulen.knowledge.ingestion.azure_ocr import (
     ANALYSIS_MODEL,
     API_VERSION,
     AZURE_DOCUMENT_INTELLIGENCE_ENGINE,
+    SERVICE_DOWN,
     AzureDocumentIntelligenceEngine,
+    OcrServiceError,
 )
 from eulen.knowledge.ingestion.checkpoint import PageOutcome
 from eulen.knowledge.ingestion.parsers import (
@@ -931,6 +934,49 @@ def test_a_transport_failure_is_the_document_s_problem_and_not_a_crash(
         _engine().recognise((_page(),))
 
     assert len(service.calls) == azure_ocr.PAGE_ATTEMPTS
+
+
+@pytest.mark.parametrize(
+    ("failure", "service_at_fault"),
+    [
+        (ServiceRequestError(message="no such host eulen-ocr.test"), True),
+        (_refused(401), True),
+        (_refused(403), True),
+        (_refused(404), True),
+        (_refused(429, {"Retry-After": "3600"}), True),
+        (_refused(500), True),
+        (_refused(400), False),
+    ],
+    ids=["unreachable", "key", "forbidden", "no-resource", "throttled", "failing", "bad-image"],
+)
+def test_an_operator_is_told_when_the_service_is_at_fault_and_not_when_a_page_is(
+    service: _Service,
+    caplog: pytest.LogCaptureFixture,
+    failure: Exception,
+    service_at_fault: bool,
+) -> None:
+    """One error a document, which is what alerts (§25.3), and it names no host. A page the
+    service will not read is that page's problem and wakes nobody."""
+    service.results = [failure] * 50
+
+    with pytest.raises(DocumentParseError) as raised:
+        _engine(concurrency=1, timeout_seconds=30).recognise((_page(1), _page(2)))
+
+    errors = [record for record in caplog.records if record.levelno >= logging.ERROR]
+    assert isinstance(raised.value, OcrServiceError) is service_at_fault
+    assert [record.message for record in errors] == [SERVICE_DOWN] * service_at_fault
+    assert "eulen-ocr" not in str([vars(record) for record in errors])
+
+
+def test_a_key_that_is_not_a_key_and_an_answer_that_never_comes_are_the_services_failure(
+    service: _Service,
+) -> None:
+    with pytest.raises(OcrServiceError):
+        _engine(credential=_credential(["not a well formed key"])).recognise((_page(),))
+
+    service.finishes = False
+    with pytest.raises(OcrServiceError):
+        _engine().recognise((_page(),))
 
 
 def test_a_dropped_connection_is_tried_again_and_the_page_is_read(

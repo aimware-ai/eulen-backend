@@ -887,6 +887,7 @@ until it is set a breach is only a line in the log.
 | Routing decision | `router_latency_ms`, `router_needs_retrieval`, `router_language_from_model` | The router's own behaviour (C4). `Routing classified` carries its latency, whether it asked for retrieval, the terms and phrases it produced, the language it reported and whether the model or the script measure supplied it | A `router_needs_retrieval` false rate far above the 18.5 % the held-out round measured, or a p50 far above ≈ 7 s, is the router changing — `FREE_STACK_RETRIEVAL_FINAL_REPORT.md` §13.8 |
 | Cached-vs-uncached ratio | Falling | A prefix-cache regression — a silent cost increase (§9.4) | Look for a prepended message; §32.32 requires auxiliary calls to append |
 | Queue depth / in-flight | Rising | Capacity pressure (§20) | Re-run `tools.load_test`; the semaphore is `INFERENCE_MAX_CONCURRENCY` (400, founder 2026-11-07), beneath DeepSeek's documented 2,500 per account |
+| OCR service (`The OCR service cannot be used`) | Any `error` | Scans fail and pictures are shown without their text | §"The OCR service cannot be used" |
 | OCR routing rate / parse confidence | Moving together | The ingestion cost model drifting (§10.3.3) | Confidence falling with a flat routing rate is a parser regression, not a triage one |
 
 **Two of these are reported differently from how §25.3 words them, and both differences are
@@ -1512,7 +1513,7 @@ names the cause in the product's own vocabulary and never a vendor's. What each 
 | `not_dispatched` | The queue was unreachable when the row was created | Check Redis (below); the student uploads again |
 | `interrupted` | A worker died mid-run, or the job was killed at its one-hour ceiling; the sweep closed the row | Look at the `worker-long-running` logs for the attachment id; the action was released and nothing was charged; OCR pages already billed are Eulen's |
 | `digest_mismatch` | The bytes stored are not the bytes declared (a corrupted or substituted `PUT`) | The student uploads again |
-| `type_rejected`, `not_sanitisable`, `parse_failed`, `no_content` | The file itself: not an accepted type or not the declared one; active content that could not be removed, or a container built to hurt its reader (an encrypted or over-limit PDF or archive); unreadable; nothing quotable in it (a picture sent in a chat is shown to the model instead) | Not retryable as the same bytes |
+| `type_rejected`, `not_sanitisable`, `parse_failed`, `no_content` | The file itself: not an accepted type or not the declared one; active content that could not be removed, or a container built to hurt its reader (an encrypted or over-limit PDF or archive); unreadable; nothing quotable in it (a picture sent in a chat is shown to the model instead). `parse_failed` on scans and Library pictures is also what an OCR outage looks like | Look for `The OCR service cannot be used` (below) first; otherwise not retryable as the same bytes |
 | `route_unavailable` | No engine here serves the file's type (a client that ignored `GET /v1/capabilities/attachments`) | Check the OCR/transcription configuration |
 
 **Retrying is uploading the same bytes again**: the row and the document id are reused, a fresh hold
@@ -1522,6 +1523,29 @@ logs its stage timings (download, extract, store, write) under the attachment or
 where a slow upload is diagnosed. A scanned PDF that fails part-way has already paid for the pages
 the OCR service read; that spend is recorded against Eulen, not the student, and appears in the cost
 ledger as such.
+
+### The OCR service cannot be used
+
+`The OCR service cannot be used`, at `error`, is logged once for each document that met it, with
+`ingestion_failure`: the kind of failure and, where the service answered, its status. The fault is the
+service's or its configuration's, never the file's. A file the service refuses for itself does not
+log it.
+
+While it lasts, scanned PDFs and Library pictures fail as `parse_failed`. A picture in a chat does not:
+it is `ready`, the model is shown it, and `A picture is shown without its text, which could not be
+read` names its `upload_id`. None of them is charged.
+
+| `ingestion_failure` | Check |
+|---|---|
+| `ServiceRequestError`, `ServiceResponseError` | That the host in `INGESTION_OCR_ENDPOINT` resolves from the service that logged it. A deleted Azure resource leaves a name that no longer resolves: restore it, or create another and set both variables |
+| `(401)`, `(403)`, or a line naming `INGESTION_OCR_API_KEY` | The key: rotated or disabled in Azure, malformed, or another resource's |
+| `(404)` | The endpoint: another kind of resource, or a path left on the end of it |
+| `(429)`, `(5xx)`, "did not finish" | Azure's status page and the resource's tier and quota. A short spell passes by itself |
+
+`INGESTION_OCR_ENDPOINT` and `INGESTION_OCR_API_KEY` are set on `api`, every worker service and
+`ingest`: correct them on all of them, and redeploy. Files that failed meanwhile are uploaded again by
+their students. A picture that became `ready` without its text stays so (its `ingest_engine` is
+empty): the model reads it from its pixels, but its words are not found by search or quoted.
 
 ### A student reports a wrong or missing answer
 
@@ -1603,7 +1627,7 @@ presented — those rows say so.
 | `TURNSTILE_SECRET_KEY` | `api` | Rotate in Cloudflare, redeploy. The widget's hostnames are listed in Cloudflare, per environment (§1, "The Turnstile widget's hostnames") | §6.3's checkpoint refuses; signup is affected, sign-in is not |
 | `SENTRY_DSN` | all | Rotate, redeploy | Error reporting is disabled and nothing else changes |
 | `ANALYTICS_TOKEN` | `api`, workers | Rotate in Tinybird, redeploy | Every stream is a skipped sink; the Postgres ledger is unaffected (§25.2) |
-| `INGESTION_OCR_API_KEY` | ingest images | Rotate, redeploy | Scanned-document ingestion fails; born-digital is unaffected. A page already read when the key stops working is still billed, and is recorded as such |
+| `INGESTION_OCR_API_KEY` | ingest images | Rotate, redeploy | Scanned documents and Library pictures fail, a picture in a chat is shown to the model without its text, and `The OCR service cannot be used` is logged; born-digital is unaffected. A page already read when the key stops working is still billed, and is recorded as such |
 | `FIRECRAWL_API_KEY`, `WEB_SEARCH_API_KEY`, `WEB_SEARCH_FALLBACK_API_KEY`, `OPENALEX_API_KEY`, `SPRINGER_NATURE_API_KEY`, `PUBMED_API_KEY`, `CORE_API_KEY`, `SEMANTIC_SCHOLAR_API_KEY` | `api`, workers | Rotate, redeploy | A skipped rung of §10.1.1's hierarchy, never a failure |
 | `ZOTERO_CLIENT_SECRET`, `MENDELEY_CLIENT_SECRET` | `api`, `worker-long-running` | Rotate at the vendor, redeploy | New connections fail; §16.1's file import is unaffected |
 | `OAUTH_TOKEN_ENCRYPTION_KEYS` | `api`, workers, and **whatever runs `alembic upgrade`** | `id:base64key[,…]`, first seals, all open. **Add the new key in front, redeploy, run `python -m eulen.workspace.reference_manager.rotate` until it reports `connections_changed=0`, then drop the old key.** A connection no key in the list opens is counted in `connections_unreadable` and makes the command exit 1: put its key back and run it again. Generate one with `python -c "import secrets,base64;print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())"` | **Required to boot when `ZOTERO_*` or `MENDELEY_*` is set** (§32.44: a vendor is never offered with nowhere safe to put its tokens). Without it a connection is refused, never stored in the clear. **Losing every key loses every stored grant**: students reconnect, nothing else is lost. A sync that meets a token no key in the ring opens records `tokens_unreadable` on the connection and leaves it `connected` — put the key back and the next sync works. Migration `0028` encrypts existing tokens and **refuses to run without the key** when there are any |

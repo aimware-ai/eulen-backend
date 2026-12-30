@@ -82,7 +82,7 @@ from eulen.knowledge.ingestion.pipeline import (
     RouteUnavailableError,
 )
 from eulen.knowledge.ingestion.registry import IngestionRoute
-from eulen.knowledge.ingestion.sniff import UnrecognisedUploadError
+from eulen.knowledge.ingestion.sniff import UnrecognisedUploadError, sniff
 from eulen.knowledge.models import (
     CorpusDocument,
     CorpusDocumentReferences,
@@ -125,6 +125,21 @@ def staged_key(subject_id: uuid.UUID) -> str:
     Named by the upload's row, so only the student whose row it is was ever given a URL to it, and
     kept under `tmp/`, whose objects the bucket deletes after a day."""
     return named_key(StoragePrefix.TEMPORARY, str(subject_id))
+
+
+async def declared_copy(
+    storage: ObjectStorage, subject_id: uuid.UUID, *, mime: str, sha256: str
+) -> bytes:
+    """A student's own copy of an upload that has not been read yet, held to what they declared of
+    it as `UploadIngestor.run` holds it. Raises `ValueError` where it is another file."""
+    data = await storage.get(staged_key(subject_id))
+    if sha256_digest(data) != sha256:
+        raise ValueError("the bytes are not the ones declared")
+    try:
+        sniff(data, declared=mime)
+    except UnrecognisedUploadError as error:
+        raise ValueError("the bytes are not of the declared type") from error
+    return data
 
 
 async def awaited_upload(
@@ -260,6 +275,12 @@ class UploadOutcome:
     """Pages an OCR engine read. Zero for every born-digital document, which is the
     instrument §10.3.2's verification asks for rather than an inspection of the code."""
 
+    @property
+    def read(self) -> bool:
+        """Whether an engine read the file, which is what its student is charged for. A picture
+        shown without its text (`Pipeline.unread_picture`) is ready and names no engine."""
+        return self.ready and bool(self.engine)
+
 
 class UploadStore(Protocol):
     """The one thing the two doors differ in: which row holds an upload's state."""
@@ -351,7 +372,8 @@ class UploadIngestor:
 
     shows_images: bool = False
     """Whether the model is shown an image that comes through this door as its pixels (§7.7), so
-    that a diagram with no word in it is content rather than an empty file."""
+    that a diagram with no word in it is content rather than an empty file, and a picture whose text
+    could not be read is ready without it."""
 
     async def run(
         self,
@@ -405,29 +427,56 @@ class UploadIngestor:
             raise
         except (UnrecognisedUploadError, SanitisationError, DocumentParseError) as failure:
             return await self._refuse(subject, failure)
+        # Its text is an addition: the model is shown the picture whether or not it can be read.
+        picture = self.shows_images and subject.mime.startswith("image/")
+        unread: str | None = None
+        extraction: Extraction | None = None
+        pages: Sequence[tuple[int, str, int, int]] = ()
         if await self.metering.paused(reservation, bound):
-            return await self._fail(subject, IngestErrorReason.ROUTE_UNAVAILABLE)
-        if not await self.metering.fits(
+            if not picture:
+                return await self._fail(subject, IngestErrorReason.ROUTE_UNAVAILABLE)
+            unread = "the OCR account is at its daily spend ceiling"
+        elif not await self.metering.fits(
             subscription, reservation, await self.metering.still_to_buy(reservation, bound)
         ):
             return await self._fail(subject, IngestErrorReason.INSUFFICIENT_CREDITS)
 
         stage = time.monotonic()
-        reading = asyncio.create_task(self._read(subject, data, bound, reservation, cancel))
-        try:
-            extraction, pages = await asyncio.shield(reading)
-        except asyncio.CancelledError:
-            # The thread cannot be interrupted from outside: it keeps reading pages — and a
-            # hosted engine keeps billing for them — until it looks at this. Those already
-            # being read are waited for, so that they are kept and their cost is recorded.
-            cancel.set()
-            reading.add_done_callback(_ended)
-            await asyncio.wait((reading,), timeout=CANCELLED_READ_SECONDS)
-            raise
-        except ExtractionInterruptedError:
-            raise  # The next attempt reads on from the pages this one kept.
-        except (UnrecognisedUploadError, SanitisationError, DocumentParseError) as failure:
-            return await self._refuse(subject, failure)
+        if unread is None:
+            reading = asyncio.create_task(self._read(subject, data, bound, reservation, cancel))
+            try:
+                extraction, pages = await asyncio.shield(reading)
+            except asyncio.CancelledError:
+                # The thread cannot be interrupted from outside: it keeps reading pages — and a
+                # hosted engine keeps billing for them — until it looks at this. Those already
+                # being read are waited for, so that they are kept and their cost is recorded.
+                cancel.set()
+                reading.add_done_callback(_ended)
+                await asyncio.wait((reading,), timeout=CANCELLED_READ_SECONDS)
+                raise
+            except ExtractionInterruptedError:
+                raise  # The next attempt reads on from the pages this one kept.
+            except (
+                UnrecognisedUploadError,
+                SanitisationError,
+                RouteUnavailableError,
+            ) as refusal:
+                return await self._refuse(subject, refusal)
+            except DocumentParseError as failure:
+                if not picture:
+                    return await self._refuse(subject, failure)
+                unread = failure.reason
+        if extraction is None:
+            try:
+                extraction = await asyncio.to_thread(
+                    self.pipeline.unread_picture, data, declared_mime=subject.mime
+                )
+            except (UnrecognisedUploadError, DocumentParseError) as failure:
+                return await self._refuse(subject, failure)
+            logger.warning(
+                "A picture is shown without its text, which could not be read",
+                extra={"upload_id": str(subject.id), "ingestion_failure": unread},
+            )
         stages["extract"] = time.monotonic() - stage
 
         shown = self.shows_images and extraction.entry.route is IngestionRoute.IMAGE
@@ -805,7 +854,7 @@ class UploadJob:
                 await self._close(subscription, reservation, succeeded=False)
             raise
 
-        await self._close(subscription, reservation, succeeded=outcome.ready)
+        await self._close(subscription, reservation, succeeded=outcome.read)
         if not outcome.ready:
             # The student's copy stays for as long as the bucket keeps it, so sending the same
             # file again after a failure needs no second transfer.
@@ -854,6 +903,7 @@ __all__ = [
     "UploadStore",
     "UploadSubject",
     "awaited_upload",
+    "declared_copy",
     "failure_reason",
     "staged_key",
     "upload_wait_delay",

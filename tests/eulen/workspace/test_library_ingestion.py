@@ -24,6 +24,10 @@ from eulen.data.objects import StoragePrefix, content_addressed_key, sha256_dige
 from eulen.knowledge.corpus import Embedded
 from eulen.knowledge.ingestion.grobid import GrobidClient
 from eulen.knowledge.ingestion.metering import UploadMetering
+from eulen.knowledge.ingestion.ocr import OcrParser
+from eulen.knowledge.ingestion.parsers import DocumentParseError, PageImage, ParsedDocument
+from eulen.knowledge.ingestion.pipeline import Pipeline
+from eulen.knowledge.ingestion.registry import IngestionRoute
 from eulen.knowledge.ingestion.upload import IngestErrorReason, staged_key
 from eulen.knowledge.models import CorpusChunk, CorpusChunkEmbedding, CorpusDocument
 from eulen.workspace import library
@@ -31,6 +35,7 @@ from eulen.workspace.ingestion import LibraryIngestor
 from eulen.workspace.models import LibraryIngestStatus, LibraryItem, LibraryItemKind
 from tests.eulen.chat.test_ingestion import LINES, PDF, TEXT, FakeStorage, _pipeline
 from tests.eulen.knowledge.ingestion.conftest import born_digital_pdf, png
+from tests.eulen.knowledge.ingestion.test_pipeline import CountingOcr
 
 
 @pytest.fixture
@@ -77,8 +82,9 @@ def _ingestor(
     *,
     embed: object = None,
     embedding_model: str | None = None,
+    pipeline: Pipeline | None = None,
 ) -> LibraryIngestor:
-    pipeline = _pipeline()
+    pipeline = pipeline or _pipeline()
     return LibraryIngestor(
         database=database,
         storage=storage,  # type: ignore[arg-type]
@@ -298,3 +304,24 @@ async def test_each_way_the_pipeline_refuses_is_its_own_reason(
 
     assert result.error_reason == reason
     assert await _status(database, identifier) == ("failed", reason)
+
+
+async def test_a_picture_whose_text_could_not_be_read_fails_in_the_library(
+    database: Database, owner: uuid.UUID
+) -> None:
+    """A Library is for searching, and nothing shows the model its pictures (§7.7)."""
+
+    class Broken(CountingOcr):
+        def recognise(
+            self, images: Sequence[PageImage], *, language: str | None = None
+        ) -> ParsedDocument:
+            raise DocumentParseError(self.name, "HttpResponseError (503)")
+
+    engine = Broken()
+    picture = png(1200, 900)
+    identifier, key = await _item(database, owner, picture, mime="image/png")
+    pipeline = Pipeline(parsers={IngestionRoute.IMAGE: OcrParser(engine)}, ocr_engine=engine)
+
+    await _ingestor(database, FakeStorage({key: picture}), pipeline=pipeline).run(identifier)
+
+    assert await _status(database, identifier) == ("failed", IngestErrorReason.PARSE_FAILED)

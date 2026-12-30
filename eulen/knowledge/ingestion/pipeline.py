@@ -96,6 +96,7 @@ from eulen.knowledge.ingestion.registry import (
     SniffKind,
     for_routes,
 )
+from eulen.knowledge.ingestion.render import single_image
 from eulen.knowledge.ingestion.sniff import sniff
 from eulen.knowledge.ingestion.source import syntax_for
 from eulen.knowledge.ingestion.transcribe import recording_seconds
@@ -517,6 +518,25 @@ class Pipeline:
             # any page of a scan — counted here so it is charged (§18.9), which it was not.
             ocr_pages=(1,) if route is IngestionRoute.IMAGE else (),
             ocr_billed=1 if route is IngestionRoute.IMAGE else 0,
+        )
+
+    @_refusing_damage()
+    def unread_picture(self, data: bytes, *, declared_mime: str) -> Extraction:
+        """An uploaded image as it stands without its text: one page that no engine read, and so
+        no engine's name. For a door that shows the model the image itself (§7.7).
+
+        Raises for a picture that cannot be decoded, as `extract` does: there is nothing to show.
+        """
+        entry = sniff(data, declared=declared_mime)
+        page = single_image(data)
+        return self._finish(
+            ParsedDocument(
+                pages=(ParsedPage(number=page.number),), born_digital=False, page_count=1
+            ),
+            entry=entry,
+            source=data,
+            language=None,
+            triage=None,
         )
 
     @staticmethod

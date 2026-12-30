@@ -12,6 +12,7 @@ thread for every later turn.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import uuid
@@ -39,6 +40,7 @@ from eulen.inference.wire import (
     ATTACHMENT_UNREADABLE,
     AttachmentState,
 )
+from eulen.knowledge.ingestion.upload import staged_key
 from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind
 from tests.conftest import bearer
 from tests.eulen.chat.conftest import answering, install
@@ -478,6 +480,61 @@ async def test_a_picture_that_cannot_be_fetched_is_said_to_be_unreadable(
 
     assert [item.state for item in carried[message.id]] == [AttachmentState.UNREADABLE]
     assert held == [0]
+
+
+@pytest.mark.parametrize("genuine", [True, False], ids=["verified", "another-file"])
+async def test_a_picture_still_being_read_is_shown_from_the_students_own_copy(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str, genuine: bool
+) -> None:
+    """Its text may be slow to come, and its pixels do not wait for it. Only the student's own
+    staged copy is read, and only bytes that are the ones declared are shown: a digest alone never
+    reaches the file, or the rendering, that someone else uploaded under it."""
+    database = _runtime(api_app).database
+    data = _png()
+    digest = hashlib.sha256(data).hexdigest()
+    picture = await _file(
+        database,
+        uuid.UUID(student),
+        IngestStatus.PROCESSING,
+        filename="graph.png",
+        mime="image/png",
+    )
+    thread_id = await _thread(api)
+    async with database.session() as session:
+        row = await session.get(Attachment, picture)
+        assert row is not None
+        row.sha256 = digest
+        thread = await session.get(Thread, uuid.UUID(thread_id))
+        assert thread is not None
+        message = await service.append(
+            session,
+            thread,
+            role=MessageRole.USER,
+            content="What does it show?",
+            parent=None,
+            author=uuid.UUID(student),
+        )
+        await attachment_context.attach(session, message.id, [picture])
+    # Someone else's rendering of the same digest is already held by this process.
+    attachment_context._rendered[digest] = "data:image/jpeg;base64,SOMEONE-ELSES"
+    storage = _Storage(data if genuine else b"not that file")
+
+    carried = await attachment_context.wire_attachments(
+        database,
+        [message.id],
+        byte_budget=65_536,
+        storage=storage,  # type: ignore[arg-type]
+    )
+    attachment_context._rendered.pop(digest, None)
+
+    (shown,) = carried[message.id]
+    assert storage.reads == [staged_key(picture)]
+    if genuine:
+        assert shown.state is AttachmentState.INCLUDED
+        assert shown.image is not None
+        assert "SOMEONE-ELSES" not in shown.image
+    else:
+        assert (shown.state, shown.image) == (AttachmentState.PENDING, None)
 
 
 async def test_a_pdf_is_never_read_from_storage_for_the_model(
