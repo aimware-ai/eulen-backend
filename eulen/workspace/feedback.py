@@ -59,7 +59,7 @@ from __future__ import annotations
 import asyncio
 import re
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Annotated, Any, Final
@@ -80,7 +80,7 @@ from eulen.data.engine import Database
 from eulen.inference.audience import Audience, briefed
 from eulen.inference.client import InferenceRequest
 from eulen.inference.metered import MeteredInference, request_prediction
-from eulen.inference.prompt import region_a
+from eulen.inference.prompt import display_language, region_a
 from eulen.inference.reasoning import ReasoningLevels, effort_for
 from eulen.inference.wire import Message as WireMessage
 from eulen.knowledge.text import query_language
@@ -485,20 +485,14 @@ _AGAIN: Final = (
     "changed since then, or that nothing did. Do not repeat a point that has been dealt with.\n\n"
 )
 
-_LANGUAGES: Final[Mapping[Language, tuple[str, str]]] = {
-    Language.EN: ("English", "English"),
-    Language.AR: ("Arabic", "clear, simple Modern Standard Arabic"),
-}
-"""What the person reads Eulen in, and what to write for them: in Arabic the interface's register,
-not the dialect a conversation mirrors (§22.3)."""
-
 _LANGUAGE: Final = (
-    "They read Eulen in {reads}, so write the feedback in {written}, whatever language the text, "
-    "the assignment or this request is in: the summary, and every reason, comment, next step and "
-    "progress. Name the criteria you choose yourself in it too. One the assignment or rubric "
-    "states keeps its own name, and a quotation stays word for word in the text's own language."
+    "{asked}, whatever language the text, the assignment or this request is in: the summary, and "
+    "every reason, comment, next step and progress. Name the criteria you choose yourself in it "
+    "too. One the assignment or rubric states keeps its own name, and a quotation stays word for "
+    "word in the text's own language."
 )
-"""Said last, where nothing after it can be taken for the language to answer in."""
+"""Said last, where nothing after it can be taken for the language to answer in. `asked` is
+`inference.prompt.display_language`."""
 
 
 def _request(
@@ -525,8 +519,7 @@ def _request(
     parts.append(_WITHOUT_RUBRIC if instructions is None and rubric is None else _BY_RUBRIC)
     if before is not None:
         parts.append(f"{_AGAIN}{_fenced(_earlier(before, text))}\n\n")
-    reads, written = _LANGUAGES[language]
-    parts.append(_LANGUAGE.format(reads=reads, written=written))
+    parts.append(_LANGUAGE.format(asked=display_language(language, "the feedback")))
     return InferenceRequest(
         messages=(
             region_a(language),
