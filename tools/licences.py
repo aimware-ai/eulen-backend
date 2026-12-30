@@ -346,14 +346,6 @@ ACCEPTED: Final[tuple[Accepted, ...]] = (
         ),
     ),
     Accepted(
-        package="orjson",
-        licence="MPL-2.0 AND (Apache-2.0 OR MIT)",
-        decision=(
-            "§28, founders 2026-10-18: `dev` group only; the MPL-2.0 part is file-level, and "
-            "the rest is used under Apache-2.0 or MIT"
-        ),
-    ),
-    Accepted(
         package="pathspec",
         licence="MPL-2.0",
         decision=(

@@ -706,7 +706,35 @@ constraint-dependencies = [
 # judge (`tools/evaluation/tier2.py`) builds its metrics with no cache, so nothing Eulen runs
 # reaches it. Excluded rather than accepted, so the advisory has nothing to apply to — and a
 # release that ever imported it eagerly would fail `tests/tools/test_evaluation.py` at once.
-exclude-dependencies = ["diskcache"]
+#
+# **`orjson` is never installed either** (GHSA-x24x-6cph-g679, GHSA-8w9h-qcf8-jg86,
+# GHSA-gxwc-9pfr-x84p, GHSA-xx49-6mph-j9xm: two heap overflows in `dumps()`, a key substituted
+# after a hash collision and a use-after-free in `loads()`, in every release through 3.13.0, the
+# latest; no fixed release exists). It was reachable from the `dev` group alone, asked for by
+# `langsmith` and `langgraph-sdk` under `ragas` and `langchain-community`.
+#
+# What cannot be imported without it: `langgraph-sdk`, and with it everything that loads
+# `langgraph/runtime.py` — `langgraph.graph`, `langgraph.prebuilt`, `langchain.agents` and
+# `langchain_openai.middleware` (`langchain` and `langchain-openai` are in the lock under
+# `ragas`). Nothing Eulen runs imports any of them: `ragas` takes chat models, embeddings and
+# completion models from `langchain-openai` and never its middleware; `ragas`, `langchain-core`
+# and `langsmith` hold no import of `langgraph`; `langchain-community` imports it only inside
+# its agent toolkits' functions. `langsmith` imports without it and encodes through `json`, with
+# one gap: its fallback encodes a `Fragment` only at the top level and
+# `Client._batch_ingest_run_ops` nests them, so the non-multipart upload of traces raises
+# `TypeError`. **LangSmith tracing stays off while `orjson` is excluded**; nothing in this
+# repository sets `LANGSMITH_*` or `LANGCHAIN_TRACING*`.
+#
+# Excluded rather than accepted for the same reason as `diskcache`, and held the same way:
+# `tests/tools/test_evaluation.py` imports §10.13's judge in an environment built from this
+# lock, so a release that needed either would fail it at once. **The exclusion is for every
+# group, not `dev` alone:** a later base or `ingest` dependency that required `orjson` would
+# lock without it, and be caught only where it is imported — by the tests, and by a process
+# that fails as it starts. And nothing prompts its removal, because the update bot cannot see a
+# package the lock does not hold, so it keeps the date the four ignores it replaced carried
+# (EULEN_BACKEND_ARCHITECTURE.md §32.119). Review `orjson`'s exclusion by 2027-01-10, and
+# remove it as soon as `orjson` publishes a fixed release.
+exclude-dependencies = ["diskcache", "orjson"]
 # **No `exclude-newer` dependency cooldown, deliberately** (decided 2026-10-28). A cooldown is
 # an established supply-chain control, and uv supports it as a relative value since 0.9.17
 # (CI pins 0.11.21; verified). But it gates every resolution, security fixes included: re-locking
