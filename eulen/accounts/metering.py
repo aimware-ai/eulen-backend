@@ -19,7 +19,7 @@ These rows are therefore authoritative-on-recovery rather than authoritative-per
 be the only copy.
 
 **The cost ledger is two tables, at two grains.** `credit_ledger` is one row per metered
-*action* — what was held, what was charged, what was returned — and `ledger_lines` is one
+*action* — its state, what it was charged, and which ledger paid — and `ledger_lines` is one
 row per *cost*: every model call, vendor call and second of transcribed audio an action
 caused, with the catalogued price it was charged at (`price_version`), the model that
 actually served it, and whether the student or Eulen paid for it. An action's charge is the
@@ -113,8 +113,8 @@ instant rather than an estimate.
 class Action(StrEnum):
     """The metered actions (§18.3).
 
-    A closed enum because each has a decided pool and a decided way of being held and
-    charged, and a metered action that has neither is an unpriced action. What an action
+    A closed enum because each has a decided pool and a decided way of being charged, and a
+    metered action that has neither is an unpriced action. What an action
     *costs* is never a property of the enum: every one is charged exactly what its calls
     cost at catalogued prices (`eulen.accounts.pricing`). Phase 5 onward maps a request to one of
     these; nothing invents a new kind of spend at a call site.
@@ -634,14 +634,6 @@ class CreditLedgerEntry(Base, UserScopedMixin):
     credits were weights rather than dollars — left unstated rather than backfilled with a
     unit nobody recorded, so a historical charge is never reinterpreted in a later one."""
 
-    held_credits: Mapped[Decimal] = mapped_column(
-        "estimated_credits", _credits(), default=Decimal(0), nullable=False
-    )
-    """What a release before §32.155 took before the work began. Zero on every row written
-    since: nothing is taken now. `CreditService.return_legacy_holds` hands back what an older
-    row still holds, and reads this to do it; the column goes with that code, in the
-    contract migration a release later (§30.4)."""
-
     from_overage: Mapped[bool] = mapped_column(
         Boolean, server_default=sql_text("false"), nullable=False
     )
@@ -712,13 +704,6 @@ class CreditLedgerEntry(Base, UserScopedMixin):
 
     settled_at: Mapped[datetime | None] = mapped_column(default=None)
     """When the action settled or was released. Null while it is still running."""
-
-    retained_credits: Mapped[Decimal | None] = mapped_column(_credits(), default=None)
-    retention_charged_credits: Mapped[Decimal | None] = mapped_column(_credits(), default=None)
-    retention_closed_at: Mapped[datetime | None] = mapped_column(default=None)
-    """What a settled turn kept back for its post-turn work before §32.155, what that work
-    had used of it, and when the rest was returned. Written by nothing now, and read only to
-    return what an older turn still keeps (`held_credits` says the same of itself)."""
 
 
 class CallExposure(Base, UserScopedMixin):

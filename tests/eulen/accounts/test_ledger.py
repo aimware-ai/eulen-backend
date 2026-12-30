@@ -74,20 +74,10 @@ async def _open(
         )
 
 
-async def _older(
-    database: Database,
-    user_id: uuid.UUID,
-    *,
-    status: LedgerStatus,
-    held: str = "0",
-    retained: str | None = None,
-    retention_charged: str | None = None,
-    retention_closed_at: datetime | None = None,
-) -> uuid.UUID:
-    """A row as a release before §32.155 left it, which nothing writes any more: a hold taken
-    before the work, and a settled turn's retention for its post-turn work."""
+async def _waiting(database: Database, user_id: uuid.UUID) -> uuid.UUID:
+    """An admission as a release before §32.155 left it, which nothing writes any more: still
+    waiting for the bucket to agree to its hold."""
     reservation_id = uuid.uuid4()
-    settled = status is LedgerStatus.SETTLED
     async with database.session() as session:
         session.add(
             CreditLedgerEntry(
@@ -95,17 +85,9 @@ async def _older(
                 reservation_id=reservation_id,
                 action=Action.REASONING_MESSAGE,
                 pool=Pool.GENERAL,
-                status=status,
+                status=LedgerStatus.PENDING,
                 credit_usd=CREDIT_USD,
-                held_credits=Decimal(held),
                 from_overage=False,
-                charged_credits=Decimal(1) if settled else None,
-                settled_at=NOW if settled else None,
-                retained_credits=None if retained is None else Decimal(retained),
-                retention_charged_credits=None
-                if retention_charged is None
-                else Decimal(retention_charged),
-                retention_closed_at=retention_closed_at,
             )
         )
     return reservation_id
@@ -221,7 +203,6 @@ async def test_an_open_action_records_its_pool_and_its_ledger_and_takes_nothing(
     assert entry.status is LedgerStatus.RESERVED
     assert entry.credit_usd == CREDIT_USD
     assert entry.pool is Pool.WEB_SEARCH
-    assert entry.held_credits == Decimal(0)
     assert entry.from_overage is from_overage
     assert entry.charged_credits is None
     assert entry.settled_at is None
@@ -438,96 +419,12 @@ async def test_what_purchased_credits_could_not_cover_is_written_on_the_action_a
     assert dated.dated == ((NOW, Decimal(2)),)
 
 
-# ------------------------------------------------- what an older release still holds ---
-
-
-async def test_only_actions_an_older_release_left_holding_credits_are_found(
-    database: Database, student: uuid.UUID
-) -> None:
-    """An open action with a hold, and a settled turn whose retention is still open. Not an
-    action admitted since, which holds nothing; and not one that older release closed itself,
-    whose row keeps the size of the hold it was refunded."""
-    held = await _older(database, student, status=LedgerStatus.RESERVED, held="20")
-    retaining = await _older(
-        database, student, status=LedgerStatus.SETTLED, held="20", retained="3"
-    )
-    await _open(database, student)
-    await _older(
-        database,
-        student,
-        status=LedgerStatus.SETTLED,
-        held="20",
-        retained="3",
-        retention_closed_at=NOW,
-    )
-    await _older(database, student, status=LedgerStatus.SETTLED, held="20")
-    await _older(database, student, status=LedgerStatus.RELEASED, held="20")
-    await _older(database, student, status=LedgerStatus.PENDING, held="20")
-
-    async with database.session() as session:
-        found = await ledger.legacy_holds(session)
-
-    assert set(found) == {held, retaining}
-
-
-async def test_an_older_hold_is_given_up_whole_and_a_retention_less_what_it_paid_for(
-    database: Database, student: uuid.UUID
-) -> None:
-    held = await _older(database, student, status=LedgerStatus.RESERVED, held="20")
-    retaining = await _older(
-        database, student, status=LedgerStatus.SETTLED, retained="3", retention_charged="1.25"
-    )
-    overdrawn = await _older(
-        database, student, status=LedgerStatus.SETTLED, retained="1", retention_charged="2"
-    )
-    later = NOW + timedelta(minutes=3)
-
-    async with database.session() as session:
-        amounts = {}
-        for reservation_id in (held, retaining, overdrawn):
-            entry = await ledger.entry_for(session, reservation_id, lock=True)
-            assert entry is not None
-            amounts[reservation_id] = (
-                ledger.take_legacy_hold(entry, later),
-                ledger.take_legacy_hold(entry, later),
-            )
-    async with database.session() as session:
-        left = await ledger.legacy_holds(session)
-
-    assert amounts[held] == (Decimal(20), Decimal(0))
-    assert amounts[retaining] == (Decimal("1.75"), Decimal(0))
-    assert amounts[overdrawn] == (Decimal(0), Decimal(0))
-    assert left == []
-    assert (await _entry(database, held)).held_credits == 0
-    assert (await _entry(database, held)).status is LedgerStatus.RESERVED
-    assert (await _entry(database, retaining)).retention_closed_at == later
-    assert (await _entry(database, overdrawn)).retention_closed_at == later
-
-
-async def test_a_closed_action_and_one_admitted_since_give_up_nothing(
-    database: Database, student: uuid.UUID
-) -> None:
-    released = await _older(database, student, status=LedgerStatus.RELEASED, held="20")
-    waiting = await _older(database, student, status=LedgerStatus.PENDING, held="20")
-    admitted = await _open(database, student)
-
-    async with database.session() as session:
-        amounts = []
-        for reservation_id in (released, waiting, admitted.id):
-            entry = await ledger.entry_for(session, reservation_id, lock=True)
-            assert entry is not None
-            amounts.append(ledger.take_legacy_hold(entry, NOW))
-
-    assert amounts == [Decimal(0), Decimal(0), Decimal(0)]
-    assert (await _entry(database, released)).held_credits == Decimal(20)
-
-
 async def test_an_admission_still_waiting_for_its_hold_is_released_holding_nothing(
     database: Database, student: uuid.UUID
 ) -> None:
     """The bucket never gave it its hold, so nothing was taken and nothing is returned. Only
     such a row is closed this way: an action that started is somebody's to close."""
-    waiting = await _older(database, student, status=LedgerStatus.PENDING, held="20")
+    waiting = await _waiting(database, student)
     running = await _open(database, student)
 
     async with database.session() as session:
@@ -536,7 +433,6 @@ async def test_an_admission_still_waiting_for_its_hold_is_released_holding_nothi
 
     closed = await _entry(database, waiting)
     assert closed.status is LedgerStatus.RELEASED
-    assert closed.held_credits == 0
     assert closed.settled_at == NOW
     assert (await _entry(database, running.id)).status is LedgerStatus.RESERVED
 

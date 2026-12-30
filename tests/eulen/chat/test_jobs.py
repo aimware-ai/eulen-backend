@@ -1167,7 +1167,6 @@ async def test_a_fact_written_without_a_vector_receives_one(
     [entry] = await _panel_entries(runtime)
     assert entry.status is LedgerStatus.SETTLED
     assert entry.charged_credits is not None and entry.charged_credits > 0
-    assert entry.held_credits == 0
 
 
 async def test_an_unverified_account_buys_no_vector_at_the_job(api_app: FastAPI) -> None:

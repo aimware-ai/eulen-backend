@@ -271,9 +271,6 @@ async def test_a_run_completes_delivers_once_and_charges_exactly_what_its_calls_
     run_id = await _start(world)
     # Starting takes nothing (§18.5): the run is charged once it has ended.
     assert world.buckets.credits_of(world.user.id) == before
-    started = await _run(world, run_id)
-    assert started.credits_reserved is None
-    assert (await _entry(world, started)).held_credits == 0
 
     outcome = await deep_research.execute(run_id, _collaborators(world))
 

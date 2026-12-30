@@ -116,7 +116,6 @@ async def _action(
     *,
     from_overage: bool,
     status: LedgerStatus = LedgerStatus.RESERVED,
-    held: Decimal = Decimal(0),
 ) -> uuid.UUID:
     """An action's row, for a movement that names the action it charges."""
     reservation = uuid.uuid4()
@@ -128,7 +127,6 @@ async def _action(
                 action=Action.REASONING_MESSAGE,
                 pool=Pool.GENERAL,
                 status=status,
-                held_credits=held,
                 from_overage=from_overage,
             )
         )
@@ -458,7 +456,7 @@ async def test_an_effect_lands_in_the_plan_it_was_recorded_under(
     plus = plan(student, Tier.PLUS)
     limits = capacities_for(metering_settings, Tier.PLUS, Pool.GENERAL)
 
-    for op_id, amount in (("late:rs_plan:0123456789ab", "-30"), ("legacy:hold:rs_plan", "50")):
+    for op_id, amount in (("late:rs_plan:0123456789ab", "-30"), ("grant:rs_plan", "50")):
         async with database.session() as session:
             assert await metering.movements.queue(
                 session,
@@ -640,9 +638,7 @@ async def test_a_hold_an_older_release_left_asking_comes_to_rest_having_taken_no
     answered: nothing asks any more, so it is refused, an admission that was waiting on it is
     released, and no balance moves. An action that was already running keeps running."""
     now = datetime.now(UTC)
-    waiting = await _action(
-        database, student, from_overage=False, status=LedgerStatus.PENDING, held=Decimal(20)
-    )
+    waiting = await _action(database, student, from_overage=False, status=LedgerStatus.PENDING)
     running = await _action(database, student, from_overage=False)
     async with database.session() as session:
         for op_id, kind, reservation in (
@@ -672,7 +668,7 @@ async def test_a_hold_an_older_release_left_asking_comes_to_rest_having_taken_no
         assert rested.state is MovementState.REFUSED
         assert rested.applied_at is None
     released = await _entry(database, waiting)
-    assert (released.status, released.held_credits) == (LedgerStatus.RELEASED, Decimal(0))
+    assert released.status is LedgerStatus.RELEASED
     assert released.settled_at is not None
     assert (await _entry(database, running)).status is LedgerStatus.RESERVED
     async with database.session() as session:

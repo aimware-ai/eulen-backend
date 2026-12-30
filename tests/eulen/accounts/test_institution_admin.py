@@ -149,7 +149,6 @@ async def _spend(
     user_id: uuid.UUID,
     *,
     status: LedgerStatus,
-    estimated: str,
     settled: str | None,
     at: datetime | None = None,
     from_overage: bool = False,
@@ -169,7 +168,6 @@ async def _spend(
                 action=Action.REASONING_MESSAGE,
                 pool=Pool.GENERAL,
                 status=status,
-                held_credits=Decimal(estimated),
                 charged_credits=None if settled is None else Decimal(settled),
                 from_overage=from_overage,
                 created_at=at or datetime.now(UTC),
@@ -266,8 +264,8 @@ async def test_a_holder_who_deletes_their_account_is_shown_no_longer(
     staying = await _student(api, identity, token="s2", email="staying@ju.edu.jo")
     left = await _claim(database, institution.keys[0], leaving)
     await _claim(database, institution.keys[1], staying)
-    await _spend(database, leaving, status=LedgerStatus.SETTLED, estimated="2", settled="2")
-    await _spend(database, staying, status=LedgerStatus.SETTLED, estimated="1", settled="1")
+    await _spend(database, leaving, status=LedgerStatus.SETTLED, settled="2")
+    await _spend(database, staying, status=LedgerStatus.SETTLED, settled="1")
 
     assert (await api.delete("/v1/me", headers=bearer("s1"))).status_code == 204
     seats = await api.get(SEATS, headers=bearer(ADMIN_TOKEN))
@@ -422,8 +420,8 @@ async def test_usage_is_reported_per_seat_holder(
     """§19.6's usage view: how much each seat is used, and nothing about what for."""
     student = await _student(api, identity, token="s1", email="student@ju.edu.jo")
     await _claim(database, institution.keys[0], student)
-    await _spend(database, student, status=LedgerStatus.SETTLED, estimated="2.4", settled="2.0")
-    await _spend(database, student, status=LedgerStatus.SETTLED, estimated="1.4", settled="1.5")
+    await _spend(database, student, status=LedgerStatus.SETTLED, settled="2.0")
+    await _spend(database, student, status=LedgerStatus.SETTLED, settled="1.5")
 
     response = await api.get(USAGE, headers=bearer(ADMIN_TOKEN))
 
@@ -448,9 +446,9 @@ async def test_unsettled_work_is_not_reported_as_spend(
     the student was never charged for."""
     student = await _student(api, identity, token="s1", email="student@ju.edu.jo")
     await _claim(database, institution.keys[0], student)
-    await _spend(database, student, status=LedgerStatus.SETTLED, estimated="2.4", settled="2.0")
-    await _spend(database, student, status=LedgerStatus.RELEASED, estimated="2.4", settled=None)
-    await _spend(database, student, status=LedgerStatus.RESERVED, estimated="2.4", settled=None)
+    await _spend(database, student, status=LedgerStatus.SETTLED, settled="2.0")
+    await _spend(database, student, status=LedgerStatus.RELEASED, settled=None)
+    await _spend(database, student, status=LedgerStatus.RESERVED, settled=None)
 
     response = await api.get(USAGE, headers=bearer(ADMIN_TOKEN))
 
@@ -490,7 +488,7 @@ async def test_usage_discloses_no_content_and_nothing_per_turn(
     """
     student = await _student(api, identity, token="s1", email="student@ju.edu.jo")
     await _claim(database, institution.keys[0], student)
-    await _spend(database, student, status=LedgerStatus.SETTLED, estimated="2.4", settled="2.0")
+    await _spend(database, student, status=LedgerStatus.SETTLED, settled="2.0")
 
     response = await api.get(USAGE, headers=bearer(ADMIN_TOKEN))
 
@@ -526,7 +524,7 @@ async def test_another_institutions_students_are_not_counted(
 
     theirs = await _student(api, identity, token="s2", email="student@yu.edu.jo")
     await _claim(database, elsewhere.keys[0], theirs)
-    await _spend(database, theirs, status=LedgerStatus.SETTLED, estimated="9.0", settled="9.0")
+    await _spend(database, theirs, status=LedgerStatus.SETTLED, settled="9.0")
 
     response = await api.get(USAGE, headers=bearer(ADMIN_TOKEN))
 
@@ -563,14 +561,11 @@ async def test_usage_from_before_the_seat_was_redeemed_is_not_the_institutions(
     seat = await _claim(database, institution.keys[0], student)
     assert seat.redeemed_at is not None
     before = seat.redeemed_at - timedelta(days=30)
-    await _spend(
-        database, student, status=LedgerStatus.SETTLED, estimated="9", settled="9", at=before
-    )
+    await _spend(database, student, status=LedgerStatus.SETTLED, settled="9", at=before)
     await _spend(
         database,
         student,
         status=LedgerStatus.SETTLED,
-        estimated="1",
         settled="1",
         at=seat.redeemed_at,
     )
@@ -596,7 +591,6 @@ async def test_usage_after_the_seats_term_is_not_the_institutions(
         database,
         student,
         status=LedgerStatus.SETTLED,
-        estimated="2",
         settled="2",
         at=seat.paid_through - timedelta(seconds=1),
     )
@@ -604,7 +598,6 @@ async def test_usage_after_the_seats_term_is_not_the_institutions(
         database,
         student,
         status=LedgerStatus.SETTLED,
-        estimated="7",
         settled="7",
         at=seat.paid_through,
     )
@@ -612,7 +605,6 @@ async def test_usage_after_the_seats_term_is_not_the_institutions(
         database,
         student,
         status=LedgerStatus.SETTLED,
-        estimated="8",
         settled="8",
         at=seat.paid_through + timedelta(days=10),
     )
@@ -634,12 +626,11 @@ async def test_credits_the_student_bought_are_their_own(
     card. An action paid from those purchased credits is not use of the institution's seat."""
     student = await _student(api, identity, token="s1", email="student@ju.edu.jo")
     await _claim(database, institution.keys[0], student)
-    await _spend(database, student, status=LedgerStatus.SETTLED, estimated="3", settled="3")
+    await _spend(database, student, status=LedgerStatus.SETTLED, settled="3")
     await _spend(
         database,
         student,
         status=LedgerStatus.SETTLED,
-        estimated="5",
         settled="5",
         from_overage=True,
     )
@@ -666,10 +657,10 @@ async def test_the_totals_are_the_sum_of_the_seats_and_each_row_names_its_seat(
     second = await _student(api, identity, token="s2", email="a-student@ju.edu.jo")
     first_seat = await _claim(database, institution.keys[0], first)
     second_seat = await _claim(database, institution.keys[1], second)
-    await _spend(database, first, status=LedgerStatus.SETTLED, estimated="1", settled="0.1")
-    await _spend(database, first, status=LedgerStatus.SETTLED, estimated="1", settled="0.2")
-    await _spend(database, second, status=LedgerStatus.SETTLED, estimated="1", settled="1.05")
-    await _spend(database, second, status=LedgerStatus.RELEASED, estimated="4", settled=None)
+    await _spend(database, first, status=LedgerStatus.SETTLED, settled="0.1")
+    await _spend(database, first, status=LedgerStatus.SETTLED, settled="0.2")
+    await _spend(database, second, status=LedgerStatus.SETTLED, settled="1.05")
+    await _spend(database, second, status=LedgerStatus.RELEASED, settled=None)
 
     response = await api.get(USAGE, headers=bearer(ADMIN_TOKEN))
 
@@ -755,7 +746,6 @@ async def _charges(
             database,
             user_id,
             status=LedgerStatus.SETTLED,
-            estimated=str(amount),
             settled=str(amount),
             at=at,
         )
@@ -1164,10 +1154,10 @@ async def test_the_export_is_the_usage_views_rows_as_a_file(
     first_seat = await _claim(database, institution.keys[0], first)
     second_seat = await _claim(database, institution.keys[1], second)
     idle_seat = await _claim(database, institution.keys[2], idle)
-    await _spend(database, first, status=LedgerStatus.SETTLED, estimated="1", settled="0.1")
-    await _spend(database, first, status=LedgerStatus.SETTLED, estimated="1", settled="0.2")
-    await _spend(database, second, status=LedgerStatus.SETTLED, estimated="2", settled="1.05")
-    await _spend(database, second, status=LedgerStatus.SETTLED, estimated="2", settled="10")
+    await _spend(database, first, status=LedgerStatus.SETTLED, settled="0.1")
+    await _spend(database, first, status=LedgerStatus.SETTLED, settled="0.2")
+    await _spend(database, second, status=LedgerStatus.SETTLED, settled="1.05")
+    await _spend(database, second, status=LedgerStatus.SETTLED, settled="10")
 
     response = await api.get(EXPORT, headers=bearer(ADMIN_TOKEN))
     page = (await api.get(USAGE, headers=bearer(ADMIN_TOKEN))).json()
@@ -1209,7 +1199,7 @@ async def test_the_export_names_its_columns_in_the_admins_language(
     spreadsheet reads them as numbers only in that form."""
     student = await _student(api, identity, token="s1", email="student@ju.edu.jo")
     await _claim(database, institution.keys[0], student)
-    await _spend(database, student, status=LedgerStatus.SETTLED, estimated="3", settled="2.5")
+    await _spend(database, student, status=LedgerStatus.SETTLED, settled="2.5")
     saved = await api.patch(
         "/v1/me/preferences", headers=bearer(ADMIN_TOKEN), json={"preferred_language": "ar"}
     )

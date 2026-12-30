@@ -568,8 +568,6 @@ async def test_starting_a_session_takes_nothing_and_finishing_it_charges_what_it
 
     session_id = await _start(world)
 
-    row = await _row(world, session_id)
-    assert row.credits_reserved is None
     assert world.buckets.credits_of(world.user.id) == before
 
     assert (await council.execute(session_id, _collaborators(world))).status == "completed"

@@ -1673,8 +1673,7 @@ A Deep Research run is a **durable, resumable job**, not a long HTTP request:
 deep_research_runs
   id, user_id, thread_id, status, query, plan jsonb,
   batches_completed, confidence numeric, stop_reason,
-  credits_reserved, credits_settled, started_at, finished_at
-  -- credits_reserved is written by nothing since §32.155: a run reserves nothing
+  credits_settled, started_at, finished_at
 ```
 
 **How a run researches** (§32.121; `eulen/agent/deep_research.py`, `eulen/agent/findings.py`):

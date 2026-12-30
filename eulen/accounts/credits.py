@@ -1330,7 +1330,6 @@ class CreditService:
             late = await self._write_late(session, entry, lines, at, resolved, unresolved)
             self._queue_lines(session, late, reservation.action, dimensions)
             return None
-        await self._return_legacy_hold(session, entry, at)
         written = await ledger.write_lines(session, lines)
         settlement = await ledger.settle(session, reservation=reservation, at=at)
         if settlement is None:
@@ -1379,8 +1378,7 @@ class CreditService:
         The ledger then records what its calls in flight could have cost, rather than letting
         the row assert a cost of zero (`ledger.release`).
 
-        `subscription` is not read: nothing was taken, so nothing moves, but for a hold an
-        action admitted before §32.155 still has (`_return_legacy_hold`). It stays in the
+        `subscription` is not read: nothing was taken, so nothing moves. It stays in the
         signature beside `settle`'s, which every closing call site chooses between.
         """
         lines = [
@@ -1397,7 +1395,6 @@ class CreditService:
             late = await self._write_late(session, entry, lines, at, resolved, unresolved)
             self._queue_lines(session, late, reservation.action, dimensions)
             return
-        await self._return_legacy_hold(session, entry, at)
         written = await ledger.write_lines(session, lines)
         await ledger.release(session, reservation=reservation, at=at, unaccounted=unaccounted)
         await self._conclude_exposures(session, entry, resolved, unresolved)
@@ -1574,65 +1571,6 @@ class CreditService:
         async with self._database.session() as session:
             await ledger.expire_exposures(session, opened_before=cutoff)
         return released
-
-    async def return_legacy_holds(self, now: datetime) -> int:
-        """Give back what actions admitted before §32.155 still hold. The scheduled sweep;
-        idempotent.
-
-        A release before it took credits before the work: a hold from every action, and a
-        post-turn retention from every settled turn, kept for half an hour. This release
-        takes neither, so an action or a turn that was under way as it deployed would keep
-        credits nothing returns. Each is handed back here, once, to the ledger it came from;
-        the action's settlement then takes its whole charge, as every settlement now does.
-
-        Nothing writes a hold any more, so this finds nothing once the release before has
-        stopped running. It goes, with the columns it reads, in the contract migration a
-        release later (§30.4).
-        """
-        async with self._database.session() as session:
-            due = await ledger.legacy_holds(session)
-        returned = 0
-        for reservation_id in due:
-            async with self._database.session() as session:
-                entry = await ledger.entry_for(session, reservation_id, lock=True)
-                if entry is not None and await self._return_legacy_hold(session, entry, now):
-                    returned += 1
-        return returned
-
-    async def _return_legacy_hold(
-        self, session: AsyncSession, entry: CreditLedgerEntry, at: datetime
-    ) -> bool:
-        """Hand back what `entry` still holds from before §32.155, and say whether it held any.
-
-        The caller holds the row locked. The sweep does this for every such action, and an
-        action that closes before the sweep reaches it does it for itself (`settle`,
-        `release`): once closed, its row reads like one the release before closed and
-        refunded, and nothing could tell that its hold was still out.
-
-        A retention is returned once, under one name. A hold is returned under a name of its
-        own each time one is found: a worker of the release before, still running the action,
-        can add to a hold this has already emptied, and what it adds is as much the
-        student's. The row is emptied in the transaction that records the return, so no
-        amount is returned twice.
-        """
-        held = entry.status is LedgerStatus.RESERVED
-        amount = ledger.take_legacy_hold(entry, at)
-        if amount <= 0:
-            return False
-        once = f":{uuid.uuid4().hex[:12]}" if held else ""
-        await self._movements.queue(
-            session,
-            op_id=f"legacy:{'hold' if held else 'retention'}:{entry.reservation_id}{once}",
-            user_id=entry.user_id,
-            pool=entry.pool,
-            amount=amount,
-            from_overage=entry.from_overage,
-            at=at,
-            capacities=self._capacities(
-                await resolve_subscription(session, entry.user_id), entry.pool
-            ),
-        )
-        return True
 
     async def record_use(
         self,

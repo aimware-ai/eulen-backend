@@ -14,9 +14,6 @@ named for the holds it once returned (`SWEEP_HOLDS`): the name is on the schedul
   and the effect unlanded; the sweep applies whatever is still owed. This is the backstop
   that makes the outbox durable rather than merely logged — without it a crash costs a
   student a grant they paid for, or leaves a charge untaken.
-- **What an older release still holds.** Before §32.155 an action took credits before its
-  work and a settled turn kept some back. Those are handed back
-  (`CreditService.return_legacy_holds`); the step goes a release later.
 
 **The identity watch (§5.2, §24.4)** is the backend's own check on the service that issues the
 tokens it verifies. The provider rotates its signing keys inside its own container, from state on a
@@ -111,13 +108,11 @@ class IdentityWatchError(RuntimeError):
 
 
 async def sweep_holds(ctx: dict[str, Any]) -> str:
-    """Return what an older release holds, release stranded actions, land what is still owed,
-    reschedule.
+    """Release stranded actions, land what is still owed, reschedule.
 
-    In that order because each can queue a movement, and the movement sweep lands whatever
-    they left behind — including anything an earlier run committed and then died before
-    applying. Each is idempotent, so a sweep that is interrupted and re-run by ARQ's retry
-    closes only what the first attempt did not.
+    The movement sweep lands whatever a commit recorded and its process then died before
+    applying. Each step is idempotent, so a sweep that is interrupted and re-run by ARQ's
+    retry closes only what the first attempt did not.
     """
     metering: CreditService = ctx[CONTEXT_METERING]
     database: Database = ctx[CONTEXT_DATABASE]
@@ -126,21 +121,14 @@ async def sweep_holds(ctx: dict[str, Any]) -> str:
         await DueWorkRepository(session).ensure_scheduled(
             SWEEP_HOLDS, now + SWEEP_INTERVAL, reference=SWEEP_HOLDS
         )
-    returned = await metering.return_legacy_holds(now)
     released = await metering.release_stranded(now)
     applied = await metering.movements.sweep(now)
-    if returned or released or applied:
+    if released or applied:
         logger.info(
             "Metering swept",
-            extra={
-                "legacy_holds_returned": returned,
-                "actions_released": released,
-                "movements_applied": applied,
-            },
+            extra={"actions_released": released, "movements_applied": applied},
         )
-    return (
-        f"legacy_holds_returned={returned} actions_released={released} movements_applied={applied}"
-    )
+    return f"actions_released={released} movements_applied={applied}"
 
 
 def inspect_key_set(document: object) -> list[str]:

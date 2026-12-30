@@ -21,9 +21,10 @@ Three departures from Alembic's stock template, each deliberate:
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import Any, Final
 
 from alembic import context
+from alembic.runtime.environment import NameFilterParentNames, NameFilterType
 from sqlalchemy import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
@@ -258,6 +259,24 @@ their side effect keeps that list something a reader and a linter both see, and
 phase's tables cannot be forgotten quietly.
 """
 
+AWAITING_DROP: Final = frozenset(
+    {
+        ("credit_ledger", "estimated_credits"),
+        ("credit_ledger", "retained_credits"),
+        ("credit_ledger", "retention_charged_credits"),
+        ("credit_ledger", "retention_closed_at"),
+        ("deep_research_runs", "credits_reserved"),
+        ("council_sessions", "credits_reserved"),
+    }
+)
+"""Columns no model maps any more and the database still has, for the one release §30.4 puts
+between the code that stopped using a column and the migration that drops it.
+
+They are what was held before the work, which nothing is since §32.155. The release running
+before this one still selects them, so they stay in the database for this one (§32.156), and
+the comparison below would otherwise report each as a column to drop. The set goes in the
+release whose migration drops them."""
+
 config = context.config
 
 target_metadata = Base.metadata
@@ -289,11 +308,19 @@ def run_migrations_offline() -> None:
         context.run_migrations()
 
 
+def _is_compared(
+    name: str | None, type_: NameFilterType, parent_names: NameFilterParentNames
+) -> bool:
+    """Whether a name found in the database takes part in the comparison with the models."""
+    return type_ != "column" or (parent_names.get("table_name"), name) not in AWAITING_DROP
+
+
 def _run(connection: Connection) -> None:
     context.configure(
         connection=connection,
         target_metadata=target_metadata,
         compare_type=True,
+        include_name=_is_compared,
     )
     with context.begin_transaction():
         context.run_migrations()
