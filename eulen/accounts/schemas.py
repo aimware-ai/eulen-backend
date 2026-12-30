@@ -230,10 +230,10 @@ class MeResponse(BaseModel):
     """
 
     auto_resume: bool
-    """Whether work the usage window could not hold waits and continues by itself when the window
-    has room again, as the student last set it — `true` until they turn it off (founder decision,
-    2026-12-13). Returned beside the other preferences so its switch renders in its real position
-    without a second request.
+    """Whether work a spent usage window refused waits and continues by itself when the window
+    has something left again, as the student last set it — `true` until they turn it off (founder
+    decision, 2026-12-13). Returned beside the other preferences so its switch renders in its real
+    position without a second request.
     """
 
     reduce_motion: bool
@@ -408,12 +408,12 @@ class PreferencesPatch(BaseModel):
     """
 
     auto_resume: bool | None = Field(default=None)
-    """Whether work the usage window could not hold waits and continues by itself when the window
-    has room again (founder decision, 2026-12-13): a message waits in its thread's queue, and a
-    task occurrence is booked again, for the instant the window can hold it.
+    """Whether work a spent usage window refused waits and continues by itself when the window
+    has something left again (founder decision, 2026-12-13): a message waits in its thread's
+    queue, and a task occurrence is booked again, for the instant the window admits it.
 
     No gate: it changes when a plan's own allowance is used, never how much of it there is.
-    Turned off, nothing new waits: a message the window cannot hold is refused, as before the
+    Turned off, nothing new waits: a message a spent window refuses is refused, as before the
     setting. A message already waiting keeps its place and its instant, and may be withdrawn.
     """
 

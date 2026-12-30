@@ -128,7 +128,7 @@ bound (`tokens.count_message`)."""
 IMAGE_PAYLOAD_BYTES: Final = 4_096
 """An image's charge against §9.3's attachment byte budget. Text costs at least a token per four
 bytes, so 4,096 bytes of budget stand for at least `IMAGE_TOKENS`: the budget's worst case, which
-the turn's hold is measured against, covers its images as surely as its text."""
+a turn's cost bound is measured against, covers its images as surely as its text."""
 
 _DELIMITER: Final = re.compile(r"\[(end of )?attachment:", re.IGNORECASE)
 _LABEL_UNSAFE: Final = re.compile(r"[\[\]\r\n\t]+")

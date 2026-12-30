@@ -12,8 +12,13 @@ and real Redis rather than reasoned about.
 
 The live balance is read where a student's own view reads it (`CreditService.usage`) and
 the mirror from its own rows, because the property is that the two agree after every path
-here. The one direction a spend can still drift them apart — an admission spend that never
-writes back — is deliberately Commit 3's, not this module's.
+here. Since §32.155 nothing moves a balance any other way: an action takes nothing before its
+work, and its charge is one of these.
+
+**Two things only a landing can do are pinned here too.** A charge that takes purchased
+credits below zero writes on its action how much they did not cover, because only the landing
+knows the balance it met. And a movement a release before §32.155 left asking the bucket for
+a hold comes to rest refused, having taken nothing.
 """
 
 from __future__ import annotations
@@ -34,6 +39,9 @@ from eulen.accounts.metering import (
     Action,
     BalanceMovement,
     CreditBucket,
+    CreditLedgerEntry,
+    LedgerStatus,
+    MovementKind,
     MovementState,
     OverageBalance,
     Pool,
@@ -78,7 +86,8 @@ async def _owed(
     amount: Decimal,
     at: datetime,
     pool: Pool | None = None,
-    from_overage: bool | None = True,
+    from_overage: bool = True,
+    reservation_id: uuid.UUID | None = None,
 ) -> None:
     """Record an effect and leave it owed — the state a crash between the commit and its
     after-commit work leaves behind.
@@ -96,8 +105,44 @@ async def _owed(
             amount=amount,
             from_overage=from_overage,
             at=at,
+            reservation_id=reservation_id,
         )
         session.info.pop(AFTER_COMMIT, None)
+
+
+async def _action(
+    database: Database,
+    user_id: uuid.UUID,
+    *,
+    from_overage: bool,
+    status: LedgerStatus = LedgerStatus.RESERVED,
+    held: Decimal = Decimal(0),
+) -> uuid.UUID:
+    """An action's row, for a movement that names the action it charges."""
+    reservation = uuid.uuid4()
+    async with database.session() as session:
+        session.add(
+            CreditLedgerEntry(
+                user_id=user_id,
+                reservation_id=reservation,
+                action=Action.REASONING_MESSAGE,
+                pool=Pool.GENERAL,
+                status=status,
+                held_credits=held,
+                from_overage=from_overage,
+            )
+        )
+    return reservation
+
+
+async def _entry(database: Database, reservation_id: uuid.UUID) -> CreditLedgerEntry:
+    async with database.session() as session:
+        found = await session.execute(
+            select(CreditLedgerEntry).where(CreditLedgerEntry.reservation_id == reservation_id)
+        )
+        entry = found.scalars().one()
+        session.expunge(entry)
+        return entry
 
 
 async def test_a_movement_commits_with_its_cause_and_rolls_back_with_it(
@@ -212,16 +257,14 @@ async def test_a_movement_that_cannot_land_keeps_nothing_behind_it_waiting(
     every time would be the only one it ever read."""
     monkeypatch.setattr(movements, "SWEEP_BATCH", 1)
     now = datetime.now(UTC)
-    # It names no ledger, so nothing can land it.
-    await _owed(
-        metering,
-        database,
-        student,
-        op_id="grant:cs_stuck",
-        amount=Decimal("10"),
-        at=now,
-        from_overage=None,
-    )
+    # It names no ledger, as no movement recorded now can, so nothing can land it.
+    await _owed(metering, database, student, op_id="grant:cs_stuck", amount=Decimal("10"), at=now)
+    async with database.session() as session:
+        await session.execute(
+            update(BalanceMovement)
+            .where(BalanceMovement.op_id == "grant:cs_stuck")
+            .values(from_overage=None)
+        )
     await _owed(metering, database, student, op_id="grant:cs_behind", amount=Decimal("70"), at=now)
 
     assert await metering.movements.sweep(now) == 1
@@ -293,9 +336,8 @@ async def test_concurrent_applies_of_one_movement_serialise_and_land_once(
 async def test_a_zero_amount_movement_still_writes_the_mirror_back(
     metering: CreditService, database: Database, student: uuid.UUID
 ) -> None:
-    """A settle whose work cost exactly what it held moves nothing — and still owes the
-    mirror a write, because spends move the live ledger without one. Zero is a real amount
-    with a real job (§4.4)."""
+    """A settle whose work cost its student nothing moves nothing — and still brings the
+    mirror level with the live balance. Zero is a real amount with a real job (§4.4)."""
     now = datetime.now(UTC)
     async with database.session() as session:
         assert await metering.movements.queue(
@@ -307,8 +349,7 @@ async def test_a_zero_amount_movement_still_writes_the_mirror_back(
             from_overage=True,
             at=now,
         )
-    # Spends moved the live ledger and were never written back — the drift Commit 3's
-    # spend-family movements close. Until then the mirror is behind the truth.
+    # A mirror that has fallen behind the live balance, as a lost write-back leaves it.
     async with database.session() as session:
         stored = (
             (await session.execute(select(OverageBalance).where(OverageBalance.user_id == student)))
@@ -403,34 +444,32 @@ async def test_a_window_effect_names_its_pool_and_lands_on_both_windows(
 async def test_an_effect_lands_in_the_plan_it_was_recorded_under(
     metering: CreditService, metering_settings: AppSettings, database: Database, student: uuid.UUID
 ) -> None:
-    """A return is the inverse of the spend that placed the hold, so it is applied against
-    the capacities that spend was admitted under — never against a plan read back later.
+    """An effect is applied against the capacities it was authorised under — never against a
+    plan read back when it lands.
 
-    The account here holds a Plus turn and has no billing row, which `resolve` answers as
-    Idle. Read off the account at apply time the return would be clamped to Idle's smaller
-    bucket, and a turn that cost nothing would leave the student short by the difference
-    between the two plans. Read off the row, the round trip nets to the charge. The
-    write-back carries the same capacities onto the mirror, so the durable record is
-    denominated by the effect that moved it.
+    The account here is charged on Plus and has no billing row, which `resolve` answers as
+    Idle. Read off the account at apply time, a charge would seed the windows at Idle's far
+    larger capacities and a return would be capped at them, so the durable record would be
+    denominated in a plan the student was never on. Read off the row, a return is capped at
+    the Plus window it belongs to, and the write-back carries the same capacities onto the
+    mirror.
     """
     base = datetime.now(UTC).replace(microsecond=0)
     plus = plan(student, Tier.PLUS)
     limits = capacities_for(metering_settings, Tier.PLUS, Pool.GENERAL)
-    admission = await metering.reserve(plus, action=Action.REASONING_MESSAGE, now=base)
-    assert admission.reservation is not None
-    held = admission.reservation.credits
 
-    async with database.session() as session:
-        await metering.movements.queue(
-            session,
-            op_id=f"release:{admission.reservation.id}",
-            user_id=student,
-            pool=Pool.GENERAL,
-            amount=held,
-            from_overage=False,
-            at=base,
-            capacities=limits,
-        )
+    for op_id, amount in (("late:rs_plan:0123456789ab", "-30"), ("legacy:hold:rs_plan", "50")):
+        async with database.session() as session:
+            assert await metering.movements.queue(
+                session,
+                op_id=op_id,
+                user_id=student,
+                pool=Pool.GENERAL,
+                amount=Decimal(amount),
+                from_overage=False,
+                at=base,
+                capacities=limits,
+            )
 
     async with database.session() as session:
         usage = await metering.usage(session, plus, base)
@@ -444,3 +483,202 @@ async def test_an_effect_lands_in_the_plan_it_was_recorded_under(
             .all()
         )
     assert {row.capacity for row in rows} == {limits.five_hour, limits.five_day}
+    assert {row.balance for row in rows} == {limits.five_hour, limits.five_day}
+
+
+# ------------------------------------- what purchased credits did not cover (§32.155) ---
+
+
+async def test_a_charge_that_takes_purchased_credits_below_zero_says_so_on_its_action(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    """§18.7, §32.155: an action that started on purchased credits is charged in full, and the
+    landing writes on its row the part they did not cover — no more than the charge, and no
+    more than how far below zero it left them. Later charges add to it; one the credits cover
+    adds nothing."""
+    now = datetime.now(UTC)
+    action = await _action(database, student, from_overage=True)
+
+    async def charge(op_id: str, amount: str) -> None:
+        async with database.session() as session:
+            assert await metering.movements.queue(
+                session,
+                op_id=op_id,
+                user_id=student,
+                pool=Pool.GENERAL,
+                amount=Decimal(amount),
+                from_overage=True,
+                at=now,
+                reservation_id=action,
+            )
+
+    async def grant(op_id: str, amount: str) -> None:
+        async with database.session() as session:
+            assert await metering.movements.queue(
+                session,
+                op_id=op_id,
+                user_id=student,
+                pool=None,
+                amount=Decimal(amount),
+                from_overage=True,
+                at=now,
+            )
+
+    await grant("grant:cs_ten", "10")
+    await charge(f"settle:{action}", "-25")
+    assert await _overage(metering, database, student) == Decimal(-15)
+    assert (await _entry(database, action)).uncovered_credits == Decimal(15)
+
+    await charge(f"late:{action}:0123456789ab", "-5")
+    assert await _overage(metering, database, student) == Decimal(-20)
+    assert (await _entry(database, action)).uncovered_credits == Decimal(20)
+
+    await grant("grant:cs_hundred", "100")
+    await charge(f"late:{action}:ba9876543210", "-30")
+    assert await _overage(metering, database, student) == Decimal(50)
+    assert (await _entry(database, action)).uncovered_credits == Decimal(20)
+
+    # A charge that crosses zero is uncovered only by the part below it.
+    await charge(f"late:{action}:crossing", "-58")
+    assert await _overage(metering, database, student) == Decimal(-8)
+    assert (await _entry(database, action)).uncovered_credits == Decimal(28)
+
+
+async def test_only_a_charge_on_purchased_credits_for_an_action_records_what_was_uncovered(
+    metering: CreditService, metering_settings: AppSettings, database: Database, student: uuid.UUID
+) -> None:
+    """A clawback names no action, so it takes the balance below zero and writes nothing else
+    (§19.4). A charge on the windows takes them below zero by design, and that is no money of
+    Eulen that the ceiling does not already count from its lines."""
+    now = datetime.now(UTC).replace(microsecond=0)
+    limits = capacities_for(metering_settings, Tier.IDLE, Pool.GENERAL)
+    action = await _action(database, student, from_overage=False)
+
+    async with database.session() as session:
+        assert await metering.movements.queue(
+            session,
+            op_id="refund:pi_clawback:cs_spent",
+            user_id=student,
+            pool=None,
+            amount=Decimal(-40),
+            from_overage=True,
+            at=now,
+        )
+        assert await metering.movements.queue(
+            session,
+            op_id=f"settle:{action}",
+            user_id=student,
+            pool=Pool.GENERAL,
+            amount=-(limits.five_hour + 7),
+            from_overage=False,
+            at=now,
+            capacities=limits,
+            reservation_id=action,
+        )
+
+    # Read at the instant of the charge: a later one has refilled part of what it took.
+    async with database.session() as session:
+        usage = await metering.usage(session, plan(student, Tier.IDLE), now)
+    assert usage.overage_credits == Decimal(-40)
+    assert usage.general.remaining_5h == Decimal(-7)
+    assert (await _entry(database, action)).uncovered_credits is None
+    for op_id in ("refund:pi_clawback:cs_spent", f"settle:{action}"):
+        landed = await _movement(database, op_id)
+        assert landed is not None and landed.state is MovementState.APPLIED
+
+
+async def test_a_replayed_charge_records_what_was_uncovered_once(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    """The crash between the two writes, for a charge: the amount and its marker landed, and
+    the transaction that would have marked the row applied and written the uncovered part
+    never committed. The replay moves nothing and writes the part from the balance the first
+    attempt left."""
+    now = datetime.now(UTC)
+    action = await _action(database, student, from_overage=True)
+    await _owed(
+        metering,
+        database,
+        student,
+        op_id=f"settle:{action}",
+        amount=Decimal(-25),
+        at=now,
+        pool=Pool.GENERAL,
+        reservation_id=action,
+    )
+    assert await metering.movements.sweep(now) == 1
+    assert (await _entry(database, action)).uncovered_credits == Decimal(25)
+
+    # As that crash leaves things: the row still owed, and nothing written on the action.
+    async with database.session() as session:
+        await session.execute(
+            update(BalanceMovement)
+            .where(BalanceMovement.op_id == f"settle:{action}")
+            .values(state=MovementState.PENDING, applied_at=None)
+        )
+        await session.execute(
+            update(CreditLedgerEntry)
+            .where(CreditLedgerEntry.reservation_id == action)
+            .values(uncovered_credits=None)
+        )
+
+    assert await metering.movements.apply(f"settle:{action}")
+    assert not await metering.movements.apply(f"settle:{action}")
+
+    assert await _overage(metering, database, student) == Decimal(-25)
+    assert (await _entry(database, action)).uncovered_credits == Decimal(25)
+
+
+# ---------------------------------- what a release before §32.155 left asking (§30.4) ---
+
+
+async def test_a_hold_an_older_release_left_asking_comes_to_rest_having_taken_nothing(
+    metering: CreditService, database: Database, student: uuid.UUID
+) -> None:
+    """Before §32.155 an admission asked the bucket for its hold through a movement, and a
+    stepped action for more the same way. One still owed when this release deployed is never
+    answered: nothing asks any more, so it is refused, an admission that was waiting on it is
+    released, and no balance moves. An action that was already running keeps running."""
+    now = datetime.now(UTC)
+    waiting = await _action(
+        database, student, from_overage=False, status=LedgerStatus.PENDING, held=Decimal(20)
+    )
+    running = await _action(database, student, from_overage=False)
+    async with database.session() as session:
+        for op_id, kind, reservation in (
+            (f"hold:{waiting}", MovementKind.HOLD, waiting),
+            (f"top:{running}:wider", MovementKind.TOP_UP, running),
+        ):
+            session.add(
+                BalanceMovement(
+                    op_id=op_id,
+                    kind=kind,
+                    reservation_id=reservation,
+                    user_id=student,
+                    pool=Pool.GENERAL,
+                    amount=Decimal(-20),
+                    state=MovementState.PENDING,
+                    effective_at=now,
+                )
+            )
+
+    first = await metering.movements.sweep(now)
+    second = await metering.movements.sweep(now)
+
+    assert (first, second) == (2, 0)
+    for op_id in (f"hold:{waiting}", f"top:{running}:wider"):
+        rested = await _movement(database, op_id)
+        assert rested is not None
+        assert rested.state is MovementState.REFUSED
+        assert rested.applied_at is None
+    released = await _entry(database, waiting)
+    assert (released.status, released.held_credits) == (LedgerStatus.RELEASED, Decimal(0))
+    assert released.settled_at is not None
+    assert (await _entry(database, running)).status is LedgerStatus.RESERVED
+    async with database.session() as session:
+        buckets = (
+            (await session.execute(select(CreditBucket).where(CreditBucket.user_id == student)))
+            .scalars()
+            .all()
+        )
+    assert buckets == []

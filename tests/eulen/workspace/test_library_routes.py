@@ -108,7 +108,7 @@ class TestAnUpload:
         [(name, (item_id, reservation_id))] = queue.jobs
         assert (name, item_id) == (INGEST_LIBRARY_ITEM_JOB, body["id"])
 
-        # The job before the bytes land: it waits, scheduling itself again, and keeps the hold.
+        # The job before the bytes land: it waits, scheduling itself again, and keeps the action.
         jobs = jobs_for(api_app, stored)
         early = ctx(jobs)
         assert await workspace_jobs.ingest_library_item(early, item_id, reservation_id) == (
@@ -176,7 +176,7 @@ class TestAnUpload:
         assert (await _item(stored, item_id)).error_reason == "interrupted"
         assert await _charged(stored) == ["released"]
 
-    async def test_bytes_that_are_not_what_was_declared_fail_and_refund(
+    async def test_bytes_that_are_not_what_was_declared_fail_uncharged(
         self,
         api_app: FastAPI,
         api: httpx2.AsyncClient,
@@ -230,7 +230,7 @@ class TestAnUpload:
         assert (await _item(stored, item_id)).error_reason == "upload_not_received"
         assert await _charged(stored) == ["released"]
 
-    async def test_an_upload_no_worker_receives_is_failed_and_refunded(
+    async def test_an_upload_no_worker_receives_is_failed_uncharged(
         self,
         api_app: FastAPI,
         api: httpx2.AsyncClient,
@@ -465,8 +465,8 @@ class TestSimultaneousUploads:
 
         Both requests read "no entry yet" before either writes, which is the race the constraint
         cannot avoid on its own. The advisory lock makes the second wait for the first, find its
-        entry and take the ordinary "already uploaded" path — having returned the hold it took in
-        the meantime — and the unique index makes that outcome the only possible one.
+        entry and take the ordinary "already uploaded" path — having closed the action it opened
+        in the meantime — and the unique index makes that outcome the only possible one.
         """
         data = NOTES + f"\n<!-- {uuid.uuid4()} -->\n".encode()
 

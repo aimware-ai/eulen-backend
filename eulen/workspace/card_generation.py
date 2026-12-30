@@ -12,8 +12,9 @@ paragraphs end (`_sections`), each section is asked for its share of the cards, 
 one last call chooses the set from everything they wrote: at most the number asked for, none asking
 what another asks, under one title (`_written`). Every section writes at least one card, so a book
 with more sections than cards asked for is still read to its end and the choice is made over all of
-it. One hold covers every call, so material the account cannot afford to have read is refused
-before anything is spent, and is never quietly cut to a part it can.
+it. One action covers every call, and it is admitted only where the 31-day cost ceiling has
+room for what all of them are predicted to cost, so material the ceiling would cut short is
+refused before anything is spent, and is never quietly cut to a part it has room for.
 
 **Each card says why, and where.** The model gives the words of the material an answer rests on,
 and the page shown is the one those words are found on (`card_material.Material.evidence`); a card
@@ -87,7 +88,6 @@ from eulen.accounts.credits import refusal_error
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import Action
 from eulen.accounts.models import Language, Role
-from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
 from eulen.chat import script_guard
 from eulen.chat import service as chat_service
@@ -147,14 +147,14 @@ their own. Bounds the list only; the floor of two is the shape rule's
 (`cards.CardShapeError`), applied where a card's coherence is judged rather than here."""
 
 CLAIM_LEASE: Final = timedelta(minutes=65)
-"""How long one generation may hold its claim before the lease lapses (§16.3, §18.5).
+"""How long one generation may keep its claim before the lease lapses (§16.3, §18.5).
 
 **Derived from the longest call this backend allows, with room to write afterwards.** A
 structured call is bounded by `inference_request_timeout_seconds` — twenty minutes by default —
 and a generation makes at most three one after another, however long its source: the skill
 selection, the sections, which run side by side, and the choice among their cards. The set is
-written inside the same hold, so sixty-five minutes covers three calls that each ran to its own
-timeout plus the write that follows, and stays inside the two hours a hold may live
+written inside the same action, so sixty-five minutes covers three calls that each ran to its own
+timeout plus the write that follows, and stays inside the two hours an action may live
 (`metering_concurrency_lease_seconds`). Sizing it longer would not make the claim stronger,
 only slower to recover from a worker that died holding it; sizing it shorter would let a live
 attempt be duplicated, which is the one thing the claim exists to prevent. The route and the
@@ -353,14 +353,14 @@ async def generate(
     student wrote for this set — its title, where they gave one — which is all a selection call
     for a free category has to go on; with none, no selection is made.
 
-    Held before the first call for every call the source needs, and charged exactly after the last,
-    through `Action.WRITER_DRAFT` and the same
+    Admitted before the first call, with room under the cost ceiling for every call the source
+    needs, and charged exactly after the last, through `Action.WRITER_DRAFT` and the same
     admission every other model call uses. `WRITER_DRAFT` rather than `AGENT_TASK` because
     `agent_tasks` is Max's alone (§14.1), and a set is a workspace artifact a student asks
     for: §16.3 has sets produced by *skills*, which Idle has.
 
-    **The write happens inside the hold**, so a set Eulen could not store is a set the student
-    was not charged for: a refusal inside the block releases the reservation whole and records
+    **The write happens inside the action**, so a set Eulen could not store is a set the student
+    was not charged for: a refusal inside the block releases the action and records
     what the provider billed as Eulen's (`AbsorbedCause.FAILED_ACTION`). Writing after the block
     would charge for an answer nothing came of — the failure mode this module's first version
     had. It is made in a session of its own on `database`, opened once the cards are written, so
@@ -403,8 +403,8 @@ async def generate(
 
     def planned() -> tuple[list[str], Decimal]:
         """The sections the source is read in, and what reading all of them is predicted to
-        cost. Held at the most skill text the set could follow, and for the selection that would
-        choose it; the calls themselves are made with the skills actually chosen."""
+        cost. Predicted at the most skill text the set could follow, and with the selection that
+        would choose it; the calls themselves are made with the skills actually chosen."""
         [frame] = requests([""], selection.held)
         sections = _sections(source_text, _window(metered, frame))
         calls = requests(sections, selection.held)
@@ -422,10 +422,7 @@ async def generate(
     # otherwise spend serving nobody else.
     sections, predicted = await asyncio.to_thread(planned)
     admission = await metered.credits.reserve(
-        subscription,
-        action=GENERATION_ACTION,
-        now=now,
-        hold=hold_credits(usd_of(predicted)),
+        subscription, action=GENERATION_ACTION, now=now, room=predicted
     )
     if admission.reservation is None:
         raise refusal_error(admission)
@@ -453,7 +450,7 @@ async def generate(
                 )
     except cards.DuplicateSetError as lost:
         # **The lease lapsed and someone else wrote the set under this key.** The write raised
-        # *inside* the hold, so `adopt` has already released it: the student is charged nothing
+        # *inside* the action, so `adopt` has already released it: the student is charged nothing
         # for an artifact that was discarded, and the redundant call is recorded as Eulen's.
         #
         # That is the right way round, and it is the whole reason this is not a silent return:
@@ -504,7 +501,7 @@ def _sections(text: str, window: int) -> list[str]:
 
 async def _all[T](calls: Sequence[Coroutine[Any, Any, T]]) -> list[T]:
     """Run `calls` together, and if one fails cancel the rest and raise its error, so nothing is
-    still being generated once the hold it was charged to has been released."""
+    still being generated once the action it was charged to has been released."""
     try:
         async with asyncio.TaskGroup() as group:
             tasks = [group.create_task(call) for call in calls]
@@ -594,17 +591,17 @@ async def generate_on_turn(
     skills: Sequence[Skill] = (),
     asked: Sequence[str] = (),
 ) -> GeneratedSet:
-    """One structured call for a set, on a metered turn the caller already holds (§16.3),
+    """One structured call for a set, on a metered turn the caller already has open (§16.3),
     following `skills` — the caller's, already chosen (§15.6) — and asking none of `asked`, the
     questions its earlier sets already hold.
 
-    One call, whole: what a task reads is the passages its retrieval kept, which
-    `passages.token_ceiling` bounds far inside the context budget.
+    One call, whole: what a task reads is the passages its retrieval kept, which sit far
+    inside the context budget.
 
     The seam an **agent task** uses (`agent/tasks.py`): a task that has already made its own
-    call and holds its own reservation runs this on the *same* turn, so the set's cost is
+    call and has its own action open runs this on the *same* turn, so the set's cost is
     settled with the rest of the run rather than by a second action, and a task that fails
-    part-way releases one hold rather than stranding two.
+    part-way releases one action rather than stranding two.
     """
     request = _request(
         source=source,
@@ -657,7 +654,7 @@ async def store_task_set(
     except cards.DuplicateSetError as lost:
         # **The other side of `generate`'s decision, and it is the opposite one on purpose.** A
         # run that reaches here already stored this set — the lookup above is what usually
-        # catches that, so this is a redelivery that raced itself — and the run's hold covers the
+        # catches that, so this is a redelivery that raced itself — and the run's action covers the
         # increment it delivered as well as the cards. Releasing it here would give away an
         # increment the student has already read, so the set is returned and the run settles as
         # it would have: what the run cost, once.

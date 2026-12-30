@@ -45,6 +45,11 @@ Read these statements as history, not as decisions.
   demonstrably achieves equivalent visual, sensory and experiential quality. Tailwind CSS is not
   used. The decision is recorded in `eulen-frontend`'s `FRONTEND_TECH_STACK.md` §2, §3.3 and §9.1,
   and in `EULEN_BACKEND_ARCHITECTURE.md` §33.4.
+- **Exhaustion behaviour (§4.8.3), made specific 2026-12-29** by a founder decision. "On hitting a
+  limit: hard block" is a block on starting: an action starts while both windows have something
+  left, runs to its end and is charged what it cost, which can take a window below zero, and
+  nothing more starts until the refill has covered the deficit. Purchased credits still let an
+  action start past a spent window (`EULEN_BACKEND_ARCHITECTURE.md` §32.155).
 
 This list is not complete: `EULEN_BACKEND_ARCHITECTURE.md` marks each supersession where it applies.
 

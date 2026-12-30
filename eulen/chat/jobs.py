@@ -16,8 +16,8 @@ it.
 
 **Post-turn work is charged to the turn that triggered it, at exactly what it cost** (§9.4
 rule 2, §18.3, §18.9). It runs through `MeteredInference.attributed`, which takes §20.2's
-admission and charges every call against the retention the turn kept back when it settled
-— and past it, if the work cost more. **[DECIDED — founder, 2026-09-27]** The one exception is
+admission and charges every call to that turn as it lands (§32.155).
+**[DECIDED — founder, 2026-09-27]** The one exception is
 the follow-up questions beneath an answer, which are Eulen's own cost by a later decision and run
 through `MeteredInference.platform` (§18.9 Group A; founder, 2026-12-14).
 """
@@ -28,7 +28,6 @@ import logging
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import select, update
@@ -38,8 +37,6 @@ from eulen.accounts.credits import Recorded
 from eulen.accounts.ledger import Purpose, TurnDimensions
 from eulen.accounts.metering import Action
 from eulen.accounts.models import Language, User
-from eulen.accounts.pricing.bounds import input_bound
-from eulen.accounts.pricing.units import hold_credits
 from eulen.accounts.service import load_reference_names
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
@@ -270,7 +267,7 @@ async def extract_memory(ctx: dict[str, Any], message_id: str) -> str:
 
     # The judge compares the message against the facts closest to it (§11.3, B6), which needs
     # the message's vector. Post-turn work of the turn that said it, so charged to that
-    # turn's retention like the fact's own embedding; without one the ranking keeps its
+    # turn like the fact's own embedding; without one the ranking keeps its
     # keyword and recency arms (§11.6).
     vector: list[float] | None = None
     if runtime.embed is not None:
@@ -378,12 +375,12 @@ async def _review(
     context: StudentContext,
     timezone_name: str | None,
 ) -> None:
-    """The store's occasional review, after the judge and on the same turn's retention
+    """The store's occasional review, after the judge and charged to the same turn
     (`memory.consolidation`, §11.3).
 
     **Asked only when due** (`consolidation.due`): most turns read the student's facts, find
     nothing due, and spend nothing. Post-turn work of the turn that caused it, like the judge, so
-    charged to that turn's retention (§18.9) and labelled with its dimensions.
+    charged to that turn (§18.9) and labelled with its dimensions.
 
     **Dropped across a change of context**, for `extract_memory`'s reason (§11.7): the facts it
     read were those that applied before the move, and retiring one against the facts of a
@@ -454,7 +451,7 @@ async def _post_turn_vector(
 ) -> list[float] | None:
     """Embed `text` as post-turn work of the turn it came from (§11.3, §32.108).
 
-    Cleared against the student's ceiling first, and charged to the turn's retention. No clearance
+    Cleared against the student's ceiling first, and charged to the turn. No clearance
     is no vector: the ranking keeps its keyword and recency arms (§11.6).
     """
     assert runtime.embed is not None
@@ -520,7 +517,7 @@ async def maintain_work_record(ctx: dict[str, Any], message_id: str) -> str:
     that delivered it — and counts what it refused.
 
     **Charged to the turn that caused it, at its own level** (§9.4 rule 2, §18.9): post-turn work
-    of the answer's turn, on that turn's retention, like the memory judge; at the level the turn
+    of the answer's turn, charged to that turn, like the memory judge; at the level the turn
     ran at, as compaction is, because judging delivered work against requirements is not
     classification. A turn with no reservation causes nothing chargeable and is declined.
 
@@ -708,7 +705,7 @@ async def generate_follow_ups(ctx: dict[str, Any], message_id: str) -> str:
 
     **Eulen's own cost, never the student's** (§18.9 Group A, founder decision 2026-12-14): made
     through `MeteredInference.platform`, recorded on the platform stream, and charged to no
-    bucket, retention or ceiling of the student's. Off entirely while `follow_ups_enabled` is.
+    bucket or ceiling of the student's. Off entirely while `follow_ups_enabled` is.
 
     **Never fails the turn and never delays it**: it runs after the answer's `done`, and a
     failure is logged and leaves the answer without questions. Idempotent enough for §24.3's
@@ -811,14 +808,14 @@ async def embed_memory(ctx: dict[str, Any], memory_id: str, *, panel: bool = Fal
     arms (§11.5), which is degradation rather than failure (§11.6).
 
     **Charged to whoever caused it** (§18.9). A fact the memory judge remembered is post-turn
-    work of the turn that remembered it, charged to that turn's retention. A fact the student
+    work of the turn that remembered it, charged to that turn. A fact the student
     wrote or corrected in the panel (`panel`) was caused by no turn — or by one whose work
-    finished long ago — so it is its own small action, held and charged exactly.
+    finished long ago — so it is its own small action, charged exactly.
 
     **Nothing is bought for a fact that no longer needs it** (`service.needs_embedding`): one
     superseded or deleted since the job was queued, or already embedded by the configured model
-    — a retried job, a re-embedding pass that got there first. Decided before any hold, call or
-    charge, so neither the student nor Eulen pays for a vector nothing would read.
+    — a retried job, a re-embedding pass that got there first. Decided before any admission,
+    call or charge, so neither the student nor Eulen pays for a vector nothing would read.
     """
     runtime = _runtime(ctx)
     if runtime.embed is None:
@@ -882,9 +879,9 @@ async def _embed_for_the_panel(
 ) -> str:
     """Embed a fact the student wrote or corrected, as its own action (§11.4, §18.9).
 
-    Held at the fact's own token bound before the call, charged exactly once the vector is
-    stored, and released — Eulen's — when the provider answered nothing, the fact was
-    deleted meanwhile or the job was cut short. A window that cannot hold it leaves the fact
+    Admitted while the student's windows have something left, charged exactly once the
+    vector is stored, and released — Eulen's — when the provider answered nothing, the fact
+    was deleted meanwhile or the job was cut short. A refused admission leaves the fact
     rankable on its other two arms, which is §11.6's degradation rather than a failure.
     """
     assert runtime.embed is not None
@@ -892,8 +889,8 @@ async def _embed_for_the_panel(
     if model is None:  # pragma: no cover — `runtime.embed` exists only beside a model
         return "not_configured"
     # §6.2 holds at the job as well as at the route: a fact written before verification, or
-    # a job already queued when the account is found unverified, must not take a hold, call
-    # the provider or settle. The row stays rankable on its other two arms (§11.6).
+    # a job already queued when the account is found unverified, must not open an action,
+    # call the provider or settle. The row stays rankable on its other two arms (§11.6).
     async with runtime.database.session() as session:
         student = await session.get(User, user_id)
         verified = student is not None and student.email_verified_at is not None
@@ -907,42 +904,64 @@ async def _embed_for_the_panel(
             "The provider's daily spend ceiling is reached; the fact ranks without a vector"
         )
         return "refused"
-    price = metering.meter.model_price(model, now)
-    hold = max(
-        Decimal(1), hold_credits(price.cost_usd(input_tokens=input_bound(count_text(content))))
-    )
     async with runtime.database.session() as session:
         subscription = await resolve_subscription(session, user_id)
-    admission = await metering.reserve(
-        subscription, action=Action.MEMORY_EMBEDDING, now=now, hold=hold
-    )
+    admission = await metering.reserve(subscription, action=Action.MEMORY_EMBEDDING, now=now)
     reservation = admission.reservation
     if reservation is None:
-        logger.info("The window cannot hold this fact's embedding; it ranks without a vector")
+        logger.info("This fact's embedding was not admitted; it ranks without a vector")
         return "refused"
 
-    outcome = "unavailable"
+    outcome = "refused"
     calls: tuple[Recorded, ...] = ()
+    cleared: tuple[uuid.UUID, ...] = ()
     try:
-        embedded = await runtime.embed(content)
-        calls = tuple(Recorded(call=call) for call in embedded.calls)
-        if embedded.vectors:
-            async with runtime.database.session() as session:
-                stored = await _embeddable(session, user_id, identifier, content)
-                if stored is not None:
-                    await memory_service.apply_embedding(
-                        session, stored, embedded.vectors[0], model=model
-                    )
-            outcome = "superseded" if stored is None else "embedded"
+        # Cleared against the cost ceiling as the post-turn embedding is (`_post_turn_vector`,
+        # §32.108): small as it is, no billed call leaves unchecked.
+        clearance = await metering.open_compute_call(
+            user_id=user_id,
+            reservation_id=reservation.id,
+            model=model,
+            estimated_input_tokens=count_text(content) * embedding_attempts(runtime.settings),
+            now=now,
+        )
+        if clearance.allowed:
+            cleared = () if clearance.exposure is None else (clearance.exposure,)
+            outcome = "unavailable"
+            embedded = await runtime.embed(content)
+            calls = tuple(Recorded(call=call) for call in embedded.calls)
+            if embedded.vectors:
+                async with runtime.database.session() as session:
+                    stored = await _embeddable(session, user_id, identifier, content)
+                    if stored is not None:
+                        await memory_service.apply_embedding(
+                            session, stored, embedded.vectors[0], model=model
+                        )
+                outcome = "superseded" if stored is None else "embedded"
+        else:
+            logger.info("No clearance for this fact's embedding; it ranks without a vector")
     finally:
         async with runtime.database.session() as session:
             subscription = await resolve_subscription(session, user_id)
             if outcome == "embedded":
                 await metering.settle(
-                    session, subscription, reservation=reservation, calls=calls, at=now
+                    session,
+                    subscription,
+                    reservation=reservation,
+                    calls=calls,
+                    at=now,
+                    resolved=cleared,
                 )
             else:
+                # A call that was cleared and reported nothing may have been billed all the
+                # same (`_post_turn_vector`): its bound stays on the action's record.
                 await metering.release(
-                    session, subscription, reservation=reservation, calls=calls, at=now
+                    session,
+                    subscription,
+                    reservation=reservation,
+                    calls=calls,
+                    at=now,
+                    resolved=cleared if calls else (),
+                    unresolved=() if calls else cleared,
                 )
     return outcome

@@ -15,8 +15,8 @@ company's cost of a window is `capacity × CREDIT_USD` whatever the model, which
 makes §18.1's worst-case bound a closed-form number instead of an estimate.
 
 **Rounding is always in the company's favour, and always negligible.** A charge is rounded
-*up* to the micro-credit (`$10⁻⁹`); a grant of purchased credits is rounded *down*. Holds
-are whole credits, rounded up, and refunded. Nothing else is rounded.
+*up* to the micro-credit (`$10⁻⁹`); a grant of purchased credits is rounded *down*. Nothing
+else is rounded.
 """
 
 from __future__ import annotations
@@ -30,8 +30,6 @@ CREDIT_USD: Final = Decimal("0.001")
 MICRO_CREDIT: Final = Decimal("0.000001")
 """The smallest amount a balance or a charge carries — `metering.CREDIT_SCALE` places."""
 
-WHOLE: Final = Decimal(1)
-
 
 def charge_credits(usd: Decimal) -> Decimal:
     """What `usd` of cost charges a student: rounded up to the micro-credit."""
@@ -40,26 +38,8 @@ def charge_credits(usd: Decimal) -> Decimal:
     return (usd / CREDIT_USD).quantize(MICRO_CREDIT, rounding=ROUND_CEILING)
 
 
-def hold_credits(usd: Decimal) -> Decimal:
-    """What a hold of `usd` of predicted cost reserves: rounded up to a whole credit.
-
-    Whole because a hold is shown to a student as what an action needs to start, and it is
-    refunded down to the exact charge, so rounding it up costs nobody anything.
-    """
-    if usd < 0:
-        raise ValueError("A predicted cost is never negative.")
-    return (usd / CREDIT_USD).quantize(WHOLE, rounding=ROUND_CEILING)
-
-
-def usd_of(amount: Decimal) -> Decimal:
-    """The cost `amount` credits stand for."""
-    return amount * CREDIT_USD
-
-
 __all__ = [
     "CREDIT_USD",
     "MICRO_CREDIT",
     "charge_credits",
-    "hold_credits",
-    "usd_of",
 ]

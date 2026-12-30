@@ -13,9 +13,8 @@ most `service.PER_USER_CEILING` facts, so at most about 10,400 — and only on a
 is due (`due`): once `REVIEW_BATCH` facts are new to it, or `REVIEW_INTERVAL` after the last, never
 twice for one turn. Its answer is at most `MAX_RETIREMENTS` short entries, and empty on most
 reviews. It runs on the internal reasoning rung (§9.5), like the judge, and is charged to the
-triggering turn's retention (§18.6), whose bound counts it (`holds.POST_TURN_CALLS`). Unmeasured
-(founder decision, 2026-12-12): the hold's re-measurement is deferred
-(`eval/economics/holds/deferred_remeasurement.json`).
+triggering turn as it lands (§18.6). Unmeasured (founder decision, 2026-12-12): the turn
+record's re-measurement is deferred (`eval/economics/holds/deferred_remeasurement.json`).
 
 **KV cache effect:** none on the conversation. It is a call of its own rather than an appendix
 to the turn's prefix, because what it judges is the store and nothing the student said: replaying

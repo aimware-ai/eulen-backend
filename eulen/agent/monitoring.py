@@ -150,13 +150,13 @@ class CheckResult:
 
 
 class MonitoringMeter:
-    """The `LadderMeter` of one check: it may spend hosted credits up to what the student's
-    hold already covers, and never opens a browser.
+    """The `LadderMeter` of one check: it may spend hosted credits up to one hosted read's
+    worst case, and never opens a browser.
 
-    The hold (`tasks._run_monitoring`) is taken before the fetch at one hosted read's worst
-    case, so approving a read is a question of whether the check has *used* its hold, not of
-    asking the student's window again. A check that follows a redirect to a second page that
-    also needs the hosted rung finds the hold spent and the rung refused — which the ladder
+    The check is admitted (`tasks._run_monitoring`) with that much room under the cost
+    ceiling, so approving a read is a question of whether the check has *used* it, not of
+    asking again. A check that follows a redirect to a second page that
+    also needs the hosted rung finds it spent and the rung refused — which the ladder
     reports as an unavailable rung, and `check` as a check that did not happen, rather than
     spending Eulen's money unbounded on a chain of redirects.
 

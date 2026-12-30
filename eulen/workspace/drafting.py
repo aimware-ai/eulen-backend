@@ -27,8 +27,8 @@ attributable to a *request* and not only to the fact that the assistant made it.
 the idempotency key: it is written and committed before the model call, so a retry finds it
 instead of buying a second answer.
 
-**The write happens inside the hold.** A draft Eulen could not store is a draft the student was
-not charged for: a refusal inside the block releases the reservation whole and records what the
+**The write happens inside the action.** A draft Eulen could not store is a draft the student was
+not charged for: a refusal inside the block releases the action and records what the
 provider billed as Eulen's (`AbsorbedCause.FAILED_ACTION`). Writing after the block would charge
 for an answer nothing came of. A draft is written against the version it was asked of: a
 document the student changed while Eulen was answering refuses it rather than being overwritten.
@@ -89,7 +89,6 @@ from eulen.accounts.credits import refusal_error
 from eulen.accounts.ledger import ComputePurpose, Purpose
 from eulen.accounts.metering import Action
 from eulen.accounts.models import Language
-from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
 from eulen.chat import script_guard
 from eulen.data.engine import Database
@@ -119,8 +118,8 @@ logger = logging.getLogger(__name__)
 MAX_INSTRUCTION_CHARACTERS: Final = 2_000
 """The longest instruction one draft accepts.
 
-Not a style rule: the instruction becomes part of a prompt whose cost is held *before* the call
-is made, so an unbounded one is an unbounded hold on the student's own window."""
+Not a style rule: the instruction becomes part of a prompt the student is charged for, so an
+unbounded one is an unbounded charge to the student's own window."""
 
 WHOLE_DOCUMENT_CHARACTERS: Final = 40_000
 """The most a document may hold for a *whole-document* draft to be attempted.
@@ -242,7 +241,7 @@ async def draft_document(
     Every step takes a short session of its own on `database`, so no connection is held while the
     model answers (`inference/metered.py`): the document is read, the request row is written, and
     once there is an answer the revision and the request's outcome commit together, inside the
-    hold.
+    action.
 
     Raises `DraftRefusedError` where the answer cannot be used (the document untouched, the
     charge released), `DraftInFlightError` where the key is already being answered,
@@ -332,7 +331,7 @@ async def propose_document(
     exactly as it is (§16.2).
 
     Everything `draft_document` does up to the write is done here the same way — the same
-    checks before anything is asked, the same request row and idempotency, the same hold and
+    checks before anything is asked, the same request row and idempotency, the same admission and
     charge under `Action.WRITER_DRAFT` (the model call is the cost, so it is charged now, not at
     accept), the same skills. The answer is then held to every check the write would make
     (`writer.checked_content`: the gate, the size bound and the citations against the corpus) and
@@ -634,7 +633,7 @@ async def _answered[T](
     request_id: uuid.UUID,
     store: Callable[[dict[str, Any], Sequence[Skill]], Awaitable[T]],
 ) -> T:
-    """Hold, ask, and hand the answer to `store` inside the hold — a draft's write or a
+    """Admit, ask, and hand the answer to `store` inside the action — a draft's write or a
     proposal's keeping — refusing it uncharged where it cannot be used.
 
     `store` receives the content the document would hold (the whole answer, or the answer merged
@@ -649,9 +648,9 @@ async def _answered[T](
             levels=levels,
             output_bound=metered.credits.settings.inference_max_output_tokens_router,
         )
-        # Held at the most skill text the draft could follow, and for the selection that would
-        # choose it; the call itself is made with the skills actually chosen.
-        held = _request(
+        # Predicted at the most skill text the draft could follow, and with the selection that
+        # would choose it; the call itself is made with the skills actually chosen.
+        largest = _request(
             document=document,
             current=current,
             target=target,
@@ -663,7 +662,7 @@ async def _answered[T](
             passages=sources.longest if sources is not None else (),
         )
         now = datetime.now(UTC)
-        predicted = request_prediction(metered.credits, metered.client, held, now)
+        predicted = request_prediction(metered.credits, metered.client, largest, now)
         if selection.request is not None:
             predicted += request_prediction(metered.credits, metered.client, selection.request, now)
         parser = (
@@ -672,10 +671,7 @@ async def _answered[T](
             else writer_content.region_schema(target)
         )
         admission = await metered.credits.reserve(
-            subscription,
-            action=Action.WRITER_DRAFT,
-            now=now,
-            hold=hold_credits(usd_of(predicted)),
+            subscription, action=Action.WRITER_DRAFT, now=now, room=predicted
         )
         if admission.reservation is None:
             raise refusal_error(admission)

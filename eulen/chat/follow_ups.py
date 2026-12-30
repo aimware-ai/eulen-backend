@@ -14,7 +14,7 @@ disarmed (`_quoted`).
 any script, and typically 600 to 2,000 — and a small JSON list out, within
 `FOLLOW_UPS_OUTPUT_TOKENS`. One call per answered chat turn, at the internal level. **Eulen's own
 cost** (§18.9 Group A, founder decision 2026-12-14): recorded on the platform stream and never
-charged to the student, so it moves no hold and no retention.
+charged to the student, so it moves neither of their windows.
 
 **KV cache effect:** none on any shared prefix. The call is a request of its own that shares no
 prefix with the answer, and is bounded instead.

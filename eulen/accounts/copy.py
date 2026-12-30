@@ -417,36 +417,6 @@ WINDOW_EXHAUSTED_WEB_SEARCH_WITH_OVERAGE: Final = LocalisedText(
 )
 """The same, where overage is for sale."""
 
-EXCEEDS_WINDOW: Final = LocalisedText(
-    en=(
-        "This needs more than your plan's allowance can hold at once, so waiting won't "
-        "make room for it. Everything else is still open to you."
-    ),
-    ar=(
-        "يحتاج هذا إلى أكثر مما يتسع له رصيد خطتك دفعةً واحدة، لذا لن يُتيحه الانتظار. "
-        "وكل ما عداه ما زال متاحًا لك."
-    ),
-)
-"""An action larger than a window can ever hold, where overage cannot be bought (§18.8).
-
-Worded against both of its neighbours. Not "you're out of messages" — the student may have
-full windows, and nothing is used up. Not "back when your window refills" — a window refills
-only to its capacity, and this is above it. And not "your plan doesn't include this" — it
-does, and saying otherwise would be the tier gate's sentence for a different fact."""
-
-EXCEEDS_WINDOW_WITH_OVERAGE: Final = LocalisedText(
-    en=(
-        "This needs more than your plan's allowance can hold at once, so waiting won't "
-        "make room for it. Adding credits lets you run it."
-    ),
-    ar=(
-        "يحتاج هذا إلى أكثر مما يتسع له رصيد خطتك دفعةً واحدة، لذا لن يُتيحه الانتظار. "
-        "يمكنك تشغيله بإضافة رصيد."
-    ),
-)
-"""The same, where overage is for sale — true because §18.7's overage is drawn whole, so a
-purchased balance at least the size of the action pays for it."""
-
 NOT_ENTITLED: Final = LocalisedText(
     en="Your plan doesn't include this one. Everything else is still open to you.",
     ar="خطتك الحالية لا تشمل هذه الميزة. وكل ما عداها ما زال متاحًا لك.",
@@ -720,7 +690,7 @@ DEEP_RESEARCH_ALLOWANCE_EXHAUSTED: Final = LocalisedText(
     ),
 )
 """Plus's own "limited" allowance (§12.4) — one run per rolling 5 days — refused
-distinctly from `window_exhausted`: the general credit pool may well still afford the run,
+distinctly from `window_exhausted`: the general credit pool may well still have something left,
 so this is a *different* ceiling with a different remedy (wait for the rolling count to
 clear, or upgrade to Max) and must not be told to a student as though their ordinary
 message budget had run out."""

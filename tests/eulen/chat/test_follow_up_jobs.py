@@ -168,8 +168,8 @@ async def test_the_call_is_eulens_cost_and_never_the_students(
     identity: StubIdentityProvider,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """§18.9 Group A (founder decision, 2026-12-14): streamed with no student, and no ledger line,
-    action or retention of the student's is touched."""
+    """§18.9 Group A (founder decision, 2026-12-14): streamed with no student, and no ledger line
+    or action of the student's is touched."""
     respond, _ = _provider()
     runtime = install(api_app, respond)
     _, _, answer_id = await _answered(api, identity)

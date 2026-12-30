@@ -1,7 +1,7 @@
 """Which purposes run at the internal level, and the level each call is sent at (§9.5, §32.34).
 
 **The set itself lives beneath both layers.** `ReasoningLevels` moved to
-`eulen.accounts.reasoning` (B10): metering prices a hold from the level a turn will be sent at
+`eulen.accounts.reasoning` (B10): metering gates and predicts a turn by the level it is sent at
 and sits below this package, so the vocabulary lives where both layers import it downward.
 It is re-exported here because inference call sites read it from this module.
 

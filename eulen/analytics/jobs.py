@@ -118,8 +118,8 @@ summary (`_summarise_period`) is written by the first pass after it settles.
 """
 
 PERIOD_SETTLE_MARGIN: Final = timedelta(minutes=15)
-"""How long past the hold lease a period waits before it is summarised (`_settled_period`):
-three of `sweep_holds`' five-minute passes, the last of which releases any hold the lease
+"""How long past the action lease a period waits before it is summarised (`_settled_period`):
+three of `sweep_holds`' five-minute passes, the last of which releases any action the lease
 let lapse."""
 
 PASS_MARKER: Final = "usage-rollup-pass"
@@ -313,7 +313,7 @@ async def snapshot_health(ctx: dict[str, Any]) -> str:
     disagree about the same fifteen minutes.
 
     **One event per component, in the published shape** `{component, status, detail}`: the
-    dependencies readiness probes (`_dependency_components`) and the four thresholded signals
+    dependencies readiness probes (`_dependency_components`) and the three thresholded signals
     (`metrics.Snapshot.components`). A component nothing measured this window sends nothing,
     rather than `ok`.
 
@@ -594,7 +594,7 @@ def _settled_period(
     Periods are a window's length, aligned on the Unix epoch, so every pass — and every
     process — names the same ones. **Final** means every action that can have charged within
     it has settled or been released: a student line can still be written, or moved to Eulen by
-    a failed action's release (`ledger.release`), until its hold closes, and no hold outlives
+    a failed action's release (`ledger.release`), until its action closes, and none outlives
     `metering_concurrency_lease_seconds` by more than one of `sweep_holds`' five-minute passes.
     `PERIOD_SETTLE_MARGIN` covers that pass with room to spare, so a summary is written once,
     with its final numbers, rather than early with numbers that later change.
@@ -617,7 +617,7 @@ async def _charged_between(
 
     Read from the student's own ledger lines, because a line is one charge at one instant
     (`occurred_at`) and so falls in exactly one period, where an action can charge across a
-    boundary — its post-turn work lands after it settles (`ledger.charge_retention`). Only
+    boundary — its post-turn work lands after it settles (`CreditService.charge_post_turn`). Only
     lines of settled actions: a released action's lines became Eulen's (`ledger.release`), and
     a student line is exactly a credit the student was charged. **Windows** are the general
     pool's two windows, the budget `credits_limit` names; the web-search quota is a separate

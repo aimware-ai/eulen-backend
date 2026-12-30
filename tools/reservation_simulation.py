@@ -34,8 +34,8 @@ from config import Environment, load_settings
 from eulen.accounts.cost_ceiling import ceiling_breakdown
 from eulen.accounts.pricing.bounds import input_bound, output_bound
 from eulen.accounts.pricing.catalog import ModelKey, ModelPrice, default_catalog
-from eulen.accounts.pricing.holds import HoldPolicy
 from eulen.accounts.subscriptions import Tier
+from tools.reservation_evidence import generic_worst_case_message_usd
 
 REPORT: Final = Path("eval/reservations/simulation/report.json")
 CALLS: Final = Path("eval/economics/holds_deepseek/calls.jsonl")
@@ -148,10 +148,7 @@ def report() -> dict[str, Any]:
     settings = load_settings(Environment.TEST)
     price = default_catalog().model_price(SERVED, datetime(2026, 11, 8, tzinfo=UTC))
     turns = measured_turns(price)
-    policy = HoldPolicy(settings)
-    message_bound = float(
-        (policy.turn_usd(price, "max", None) + policy.retention_usd(price, "max", None)) * 1000
-    )
+    message_bound = float(generic_worst_case_message_usd(settings, price) * 1000)
     plans = {
         "Plus ($89/yr)": (settings, Tier.PLUS),
         "Pro ($179/yr)": (settings, Tier.PRO),

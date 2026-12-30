@@ -193,13 +193,13 @@ async def _offload[Result](function: Callable[..., Result], *args: Any, **kwargs
 async def ingest_library_item(
     ctx: dict[str, Any], library_item_id: str, reservation_id: str, waited: int = 0
 ) -> str:
-    """§16.1's Library upload path — the same flow §7.7 gives an attachment, hold and all:
-    topped up before each billed step, charged exactly what was billed when the item is ready
-    and returned in full otherwise (`knowledge/ingestion/upload.py`).
+    """§16.1's Library upload path — the same flow §7.7 gives an attachment, metering and all:
+    cleared before each billed step, charged exactly what was billed when the item is ready
+    and nothing otherwise (`knowledge/ingestion/upload.py`).
 
     **An upload still in flight is waited for, not retried**: the job schedules itself again
     with a growing delay for as long as the shared grace period, and only then writes
-    `upload_not_received` and returns the credits — the durable failure record §24.3 requires.
+    `upload_not_received` and releases the action — the durable failure record §24.3 requires.
     """
     jobs = _jobs(ctx)
 
@@ -863,7 +863,7 @@ async def _write_entries(
     the write is, so a look-up is never spent on an entry that cannot be written.
 
     **An unverified account imports without any of that** (§6.2): the rows are written
-    lexically, no hold is taken, no vector is bought and the outbound record lookup is skipped
+    lexically, no action is admitted, no vector is bought and the outbound record lookup is skipped
     — the same shape as §11.6's degradation for a fact with no embedding. The import itself is
     a free operation and stays available, which is what the gate permits.
     """

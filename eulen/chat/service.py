@@ -1286,7 +1286,7 @@ async def open_generation(
     §7.2's durability ordering, and the reason Track A applies the same rule to webhook
     envelopes: if the expensive step fails or the process dies, the received input must
     survive, and the client must be able to reattach to a generation it has already been
-    charged a reservation for.
+    admitted for.
 
     It opens `queued` rather than `streaming` because that is what is true at this
     instant — admission has not been asked yet (§20.2), and a row that claimed to be

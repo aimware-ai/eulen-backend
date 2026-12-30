@@ -56,9 +56,9 @@ INGESTION_JOB_TIMEOUT_SECONDS: Final = 3600
 
 An hour, against the worker-wide 900 seconds that suits a post-turn memory write: a scanned
 upload is read a page at a time by a hosted service at 5–9 seconds per page, and a PDF at the
-registry's size cap can hold hundreds of them. **Bounded by the hold's lease** — an upload may
+registry's size cap can hold hundreds of them. **Bounded by its action's lease** — an upload may
 wait `upload.UPLOAD_GRACE_SECONDS` for its bytes and then run this long, and the sum must stay
-under `metering_concurrency_lease_seconds`, or the stranded-hold sweep would release the credits
+under `metering_concurrency_lease_seconds`, or the stranded-action sweep would release the action
 of a job that is still working. `tests/eulen/knowledge/ingestion/test_jobs.py` asserts it
 against the configured lease."""
 

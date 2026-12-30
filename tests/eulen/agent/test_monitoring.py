@@ -235,8 +235,8 @@ async def test_a_host_that_asked_to_be_left_alone_is_not_attempted_rather_than_l
 
 
 async def test_a_page_whose_hosted_read_was_refused_is_not_attempted_rather_than_lost() -> None:
-    """The rung that could read this page said no — the check's hold was already spent — so
-    the check did not happen, and the student is not told their page vanished."""
+    """The rung that could read this page said no — the check's hosted reads were already
+    spent — so the check did not happen, and the student is not told their page vanished."""
     hosted = _Hosted(ScrapedPage(url=URL, html=PAGE))
 
     result = await check(ladder(_Cheap(status=503), hosted), used=meter(ceiling=0))

@@ -1,12 +1,12 @@
-"""Deep Research and Council over the wire: reserve in the request, run on a worker (§12, §13).
+"""Deep Research and Council over the wire: admit in the request, run on a worker (§12, §13).
 
-**Both routes reserve synchronously and dispatch the work** (§18.5, §24.1), so what these
-tests pin is the part the request owns: who may start one, what is reserved, what is
-dispatched and onto which queue — and **what happens to the reservation when the work never
-reaches a worker**. §29.2 makes "a failed or cancelled operation never leaves a student
-charged" a test that is not optional, and a queued run is exactly where it could: nothing
-sweeps a queued row back into the queue, so a run no worker receives holds its credits
-until somebody releases them.
+**Both routes admit synchronously and dispatch the work** (§18.5, §24.1), so what these
+tests pin is the part the request owns: who may start one, that nothing is taken for it,
+what is dispatched and onto which queue — and **what happens to the admission when the work
+never reaches a worker**. §29.2 makes "a failed or cancelled operation never leaves a student
+charged" a test that is not optional, and a queued run is exactly where an admission could be
+left open: nothing sweeps a queued row back into the queue, so a run no worker receives
+counts as running until somebody closes it.
 """
 
 from __future__ import annotations
@@ -105,7 +105,7 @@ async def test_a_confirmed_run_is_reserved_and_dispatched_to_the_long_running_qu
     agent: AgentRuntime,
     queue: RecordingQueue,
 ) -> None:
-    """§12.2: the reservation first, then the job — named onto §24.1's long-running class,
+    """§12.2: the admission first, then the job — named onto §24.1's long-running class,
     because an unnamed dispatch lands on ARQ's default list, which no Eulen worker reads."""
     await _escape(api, identity, subscribe)
     thread_id = await open_thread(api, TOKEN)
@@ -127,10 +127,9 @@ async def test_a_confirmed_run_is_reserved_and_dispatched_to_the_long_running_qu
     entry = await _ledger(agent, run.reservation_id)
     assert entry.action is Action.DEEP_RESEARCH
     assert entry.status is LedgerStatus.RESERVED
-    # The window refills continuously (§18.4), so between the two reads it gains back a
-    # few hundredths: the drop is the reservation less whatever refilled meanwhile.
-    dropped = before - await _remaining(api)
-    assert entry.held_credits - Decimal(1) < dropped <= entry.held_credits
+    # Nothing is taken to start (§18.5): the run is charged once it has ended.
+    assert entry.held_credits == 0
+    assert await _remaining(api) == before
 
     read = await api.get(f"/v1/deep-research/{body['id']}", headers=bearer(TOKEN))
     assert read.status_code == status.HTTP_200_OK
@@ -169,15 +168,15 @@ async def test_idle_is_not_entitled_to_deep_research(
     assert response.json()["error"]["code"] == "not_entitled"
 
 
-async def test_plus_starts_a_run_holding_only_its_opening_steps(
+async def test_plus_starts_a_run_its_window_could_not_pay_for_whole(
     api: httpx2.AsyncClient,
     identity: StubIdentityProvider,
     subscribe: Subscribe,
     agent: AgentRuntime,
     queue: RecordingQueue,
 ) -> None:
-    """A run is metered step by step (§12.5): it opens holding its plan, its first round
-    and its report — never the whole run at a weight — so Plus's 5-hour window, smaller
+    """A run starts while the windows have something left and is charged once it has ended
+    (§18.5) — never the whole run at a weight, taken first — so Plus's 5-hour window, smaller
     than a whole run could cost, can start one."""
     user_id = await signed_in(api, identity, TOKEN)
     await subscribe(user_id, Tier.PLUS)
@@ -191,7 +190,8 @@ async def test_plus_starts_a_run_holding_only_its_opening_steps(
     run = await _run(agent, uuid.UUID(response.json()["id"]))
     assert run.reservation_id is not None
     entry = await _ledger(agent, run.reservation_id)
-    assert entry.held_credits <= before
+    assert entry.status is LedgerStatus.RESERVED and entry.held_credits == 0
+    assert await _remaining(api) == before
 
 
 async def test_plus_gets_one_run_per_rolling_five_days(
@@ -202,7 +202,7 @@ async def test_plus_gets_one_run_per_rolling_five_days(
     queue: RecordingQueue,
 ) -> None:
     """§12.4's "limited", decided as one run per rolling 5 days
-    (`deep_research_plus_run_cap_per_5d`). The second is refused before anything is held,
+    (`deep_research_plus_run_cap_per_5d`). The second is refused before it is admitted,
     and refused as what it is — not as a spent window, which would be untrue."""
     user_id = await signed_in(api, identity, TOKEN)
     await subscribe(user_id, Tier.PLUS)
@@ -216,7 +216,7 @@ async def test_plus_gets_one_run_per_rolling_five_days(
     assert second.status_code == status.HTTP_429_TOO_MANY_REQUESTS
     assert second.json()["error"]["code"] == "deep_research_allowance_exhausted"
     assert len(queue.jobs) == 1
-    assert await _remaining(api) >= before
+    assert await _remaining(api) == before
 
 
 async def test_a_run_that_failed_on_eulens_side_does_not_consume_the_allowance(
@@ -443,7 +443,7 @@ async def test_cancelling_a_queued_run_returns_its_whole_reservation(
 
     `execute` returns at once for a run that is no longer queued or running, so the
     settlement in its `finally` is never reached; the cancel route is the only party left
-    that can give the reservation back, and it has to (§18.5).
+    that can close its admission, and it has to (§18.5).
     """
     await _escape(api, identity, subscribe)
     thread_id = await open_thread(api, TOKEN)
@@ -486,7 +486,7 @@ async def test_cancelling_a_run_a_worker_holds_records_the_request_and_leaves_th
     agent: AgentRuntime,
 ) -> None:
     """A running job settles against the work it actually did (§12.3), so the route only
-    records the request; releasing here too would refund work that was performed, and a
+    records the request; releasing here too would leave work that was performed uncharged, and a
     status written here would be one the worker then has to overwrite — the race that let a
     cancelled run be completed and delivered."""
     await _escape(api, identity, subscribe)
@@ -512,7 +512,7 @@ async def test_cancelling_a_run_no_worker_holds_closes_it_here(
     agent: AgentRuntime,
 ) -> None:
     """A worker that died has no one to see the request, and the next job may be minutes
-    away: the route closes the run itself, under the same lock, and the hold goes back."""
+    away: the route closes the run itself, under the same lock, and nothing is charged."""
     await _escape(api, identity, subscribe)
     thread_id = await open_thread(api, TOKEN)
     before = await _remaining(api)
@@ -558,7 +558,7 @@ async def test_an_unreachable_broker_fails_the_run_and_charges_nothing(
     provider: Provider,
 ) -> None:
     """A real pool against a port nothing listens on. The run cannot reach a worker, so the
-    student is told so — `503`, retryable — and the reservation goes back in full."""
+    student is told so — `503`, retryable — and the admission is closed, charging nothing."""
     runtime = install(api_app, provider, queue=unreachable_broker())
     await _escape(api, identity, subscribe)
     thread_id = await open_thread(api, TOKEN)

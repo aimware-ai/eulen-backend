@@ -66,7 +66,8 @@ class DuplicateSetError(RuntimeError):
     only it can.** A caller that lost this race has spent a model call on an artifact that was
     discarded, and whether the student pays for that is a billing decision — the *route* answers
     no (Eulen's lease lapsed, and the student already has their set), while an agent task that
-    somehow reached here answers yes, because its hold covers the increment it delivered as well.
+    somehow reached here answers yes, because its run is charged for the increment it delivered
+    as well.
     Returning the existing set silently made that decision for everyone, and the answer it made
     was "the student pays for a call whose result nobody will ever see".
     """

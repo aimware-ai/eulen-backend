@@ -4,9 +4,9 @@ study groups (§26.2).
 **Every cost-incurring route takes `ConsumingPrincipalDep`** (§6.2), matching
 `chat/router.py`'s own convention exactly.
 
-**Deep Research and Council each reserve synchronously in the request path, then
-dispatch the actual run to the `long_running` queue** — the reservation is the part
-§18.5 requires to happen before any expensive work, and it is cheap; the research or
+**Deep Research and Council are each admitted synchronously in the request path, then
+dispatch the actual run to the `long_running` queue** — admission is the part §18.5
+requires to happen before any expensive work, and it is cheap; the research or
 deliberation itself is what takes minutes and belongs on a worker (§24.1).
 """
 
@@ -168,7 +168,7 @@ async def start_deep_research(
     turn through, so a run can be pointed only at a thread the caller may post in.
 
     In a shared thread that is the creator and any `contributor` or owner of its group,
-    and the run is entirely theirs (§16.5): it is gated and reserved against *their*
+    and the run is entirely theirs (§16.5): it is gated and admitted against *their*
     entitlements and windows — a Plus participant cannot start a Max-sized run in
     someone else's thread — and its report is authored by them."""
     runtime = runtime_of(request)
@@ -277,16 +277,16 @@ async def cancel_deep_research(
     (§5.7): it only stops work.
 
     The request is recorded, and the worker that holds the run sees it before its next provider
-    call, stops there, settles the hold against the work actually performed and delivers
+    call, stops there, charges the run for the work actually performed and delivers
     nothing. The delivery of a report and
     this request contend for the same lock, so exactly one of them wins: a Cancel that arrives
     first means no report, and one that arrives after the report was committed finds a
     finished run and changes nothing.
 
     **A run no worker is holding is closed here**, because nothing else will do it promptly:
-    one still queued, or one whose worker died. Its hold is settled against what it performed
-    (nothing, for a run that never started), so the whole reservation goes back (§18.5: a
-    cancelled operation never leaves a student charged for work not done)."""
+    one still queued, or one whose worker died. It is charged for what it performed — nothing,
+    for a run that never started (§18.5: a cancelled operation never leaves a student charged
+    for work not done)."""
     runtime = runtime_of(request)
     async with runtime.database.session() as session:
         run = await session.get(DeepResearchRun, run_id, with_for_update=True)
@@ -402,14 +402,14 @@ async def follow_deep_research(
 
 
 async def _dispatch(runtime: AgentRuntime, job: str, target_id: uuid.UUID) -> bool:
-    """Hand one reserved run to the long-running queue, and say whether it arrived.
+    """Hand one admitted run to the long-running queue, and say whether it arrived.
 
-    Unlike an attachment, a queued Deep Research run or Council session is **holding a
-    reservation**. A run no worker will ever pick up is a student charged for work that never
-    happens, so a request whose dispatch failed does not leave it pending the way an upload is
-    — the caller closes the run and releases the reservation, and the student is told to try
-    again. (A run a *scheduled task* launched is different: nobody is waiting on a response
-    there, so it stays queued and the recovery sweep dispatches it.)
+    Unlike an attachment, a queued Deep Research run or Council session is **an action the
+    student is waiting on**. A run no worker will ever pick up counts as running until the
+    sweep closes it and never answers, so a request whose dispatch failed does not leave it
+    pending the way an upload is — the caller closes the run and releases its action, and the
+    student is told to try again. (A run a *scheduled task* launched is different: nobody is
+    waiting on a response there, so it stays queued and the recovery sweep dispatches it.)
     """
     if runtime.queue_of is None:
         logger.warning("No job queue is configured; the run cannot be dispatched")
@@ -423,7 +423,7 @@ async def _release_unstarted(
     reservation_id: uuid.UUID | None,
     subscription: Subscription,
 ) -> None:
-    """Return the whole of a reservation whose work never started (§18.5)."""
+    """Release an action whose work never started: nothing is charged for it (§18.5)."""
     if reservation_id is None:
         return
     await runtime.credits.release_by_id(
@@ -452,7 +452,7 @@ async def _close_unstarted(
 async def _abandon_deep_research(
     runtime: AgentRuntime, run_id: uuid.UUID, subscription: Subscription
 ) -> None:
-    """Close a run the broker never received, and give the reservation back.
+    """Close a run the broker never received, and release its action.
 
     Only while it is still `queued`: a dispatch that timed out may nonetheless have
     arrived, and a worker that already moved the run to `running` owns its settlement.
@@ -487,7 +487,7 @@ async def start_council(
 
     The thread rule is Deep Research's (`start_deep_research`): `chat_service.postable`, so a
     session can be asked only in a thread the caller may post in — in a shared thread, its
-    creator and any `contributor` or owner of its group — and it is gated and reserved against
+    creator and any `contributor` or owner of its group — and it is gated and admitted against
     *their* entitlements and windows, and its answer authored by them (§16.5). A new chat is a
     thread first (`POST /v1/threads`), exactly as Deep Research's is."""
     if not entitlements_for(principal.entitlements.subscription).council:

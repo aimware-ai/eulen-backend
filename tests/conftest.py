@@ -762,9 +762,9 @@ def api_settings(postgres_url: str, redis_url: str) -> AppSettings:
             "redis_url": redis_url,
             "stripe_webhook_secret": STRIPE_WEBHOOK_SECRET,
             "admin_api_secret": ADMIN_API_SECRET,
-            # The catalogued chat model, as every deployment configures one: a turn's hold
-            # and charge are priced from it (`eulen.accounts.pricing`). No route is configured, so
-            # nothing reaches a provider unless a test installs one.
+            # The catalogued chat model, as every deployment configures one: a turn's charge
+            # is priced from it (`eulen.accounts.pricing`). No route is configured, so nothing
+            # reaches a provider unless a test installs one.
             "inference_model": CATALOGUED_CHAT_MODEL,
         }
     )

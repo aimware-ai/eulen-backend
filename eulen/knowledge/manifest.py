@@ -104,7 +104,7 @@ MANIFEST: Final = BlockManifest(
         "eulen/knowledge/passages.py",
         "eulen/knowledge/routing.py",
     ),
-    # A file's reading is held and charged the same way through both doors it arrives by — a
+    # A file's reading is charged the same way through both doors it arrives by — a
     # chat attachment and a Library upload (`knowledge/ingestion/metering.py`).
     actions=frozenset({Action.ATTACHMENT_PROCESSING, Action.WEB_SEARCH_CALL}),
     vendors=frozenset(

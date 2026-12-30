@@ -1,7 +1,8 @@
 """The company-wide spend fuse: a daily dollar ceiling per billing account (§18.9, §25.3).
 
 **What it is for, precisely.** A student's own spending is already bounded exactly: every
-action is held before it runs, charged what it cost, and drawn from windows sized so a paid
+action starts only while its windows have something left, is charged what it cost, and is
+drawn from windows sized so a paid
 plan's worst month stays inside its cost ceiling (§18.1). What those bounds cannot see is
 spend that no student's window pays for, or that escaped metering — a retry loop in a
 worker, a platform job run too wide, a defect that calls a vendor outside the metered path,
@@ -15,7 +16,7 @@ a billed account asks `closed` first — the retrieval pacer for every content v
 fetch ladder's meter for the hosted scraper and browser, uploads for OCR
 and transcription, and the metered inference path for the model provider — and a closed
 account degrades exactly as an absent one does (§32.44): a rung reports that it paced itself
-out, a turn fails honestly and releases its hold.
+out, a turn fails honestly and is charged nothing.
 
 **It warns before it trips.** Crossing half an account's ceiling logs a warning and crossing
 four-fifths logs an error, which Sentry turns into an event (`OPERATIONS.md` §4); reaching it

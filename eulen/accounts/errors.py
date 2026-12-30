@@ -54,8 +54,6 @@ from eulen.accounts.copy import (
     COST_CEILING_REACHED_WITH_OVERAGE,
     DEEP_RESEARCH_ALLOWANCE_EXHAUSTED,
     EMAIL_UNVERIFIED,
-    EXCEEDS_WINDOW,
-    EXCEEDS_WINDOW_WITH_OVERAGE,
     FREE_ALLOWANCE_EXHAUSTED,
     MEMORY_FULL,
     NO_BILLING_ACCOUNT,
@@ -151,14 +149,6 @@ class ErrorCode(StrEnum):
     exists so that a limit is never a generic error, and its `details` exist so the
     client can say when, not merely that."""
 
-    EXCEEDS_WINDOW = "exceeds_window"
-    """An action larger than one of the tier's windows can ever hold (§18.8).
-
-    Distinct from `window_exhausted`, whose remedy is waiting — here waiting never helps —
-    and from `not_entitled`, whose remedy is upgrading: the tier includes the capability.
-    Carries the same disclosure `details` as `window_exhausted` minus a reset instant,
-    because there is none."""
-
     TOO_MANY_ACTIONS = "too_many_actions"
     """§18.5's concurrency limit: the student already has the most metered actions running
     at once that one account may. Its remedy is letting one finish — not waiting for a
@@ -236,7 +226,7 @@ class ErrorCode(StrEnum):
 
     **Distinct from failing the turn.** A truncated answer is charged for what it generated
     (§18.5: a student bears the cost of their own action without exception, and this was
-    their dial's choice), so releasing the hold would be a refund for work that was
+    their dial's choice), so releasing the action would charge nothing for work that was
     delivered. `config/base.py` records the same rule for the cap itself.
 
     Emitted on the existing `error` event kind, which is terminal, so a client that follows
@@ -405,8 +395,7 @@ class ErrorCode(StrEnum):
     DEEP_RESEARCH_ALLOWANCE_EXHAUSTED = "deep_research_allowance_exhausted"
     """Plus's own "limited" Deep Research allowance (§12.4), distinct from
     `window_exhausted`: the general credit pool is a different ceiling with a
-    different remedy, and §12.5 records it usually cannot afford a run on Plus at all
-    regardless of this one."""
+    different remedy."""
 
     INVALID_SCOPE = "invalid_scope"
     """§10.6's per-turn scope names a kind that addresses objects and named none, or names
@@ -703,7 +692,6 @@ def window_exhausted(
     overage_available: bool,
     remaining_5h: str,
     remaining_5d: str,
-    needed_credits: str | None = None,
 ) -> ApiError:
     """§18.8's hard block: distinct, honest, and carrying everything it must.
 
@@ -743,40 +731,6 @@ def window_exhausted(
             "overage_available": overage_available,
             "remaining_5h": remaining_5h,
             "remaining_5d": remaining_5d,
-            # What the action needed to start (its hold, §18.5), so the client can say how
-            # far off it is rather than only that it is.
-            "needed_credits": needed_credits,
-        },
-    )
-
-
-def exceeds_window(
-    *,
-    pool: str,
-    binding_window: str,
-    overage_available: bool,
-    remaining_5h: str,
-    remaining_5d: str,
-    needed_credits: str | None = None,
-) -> ApiError:
-    """An action no amount of waiting makes affordable on this tier (§18.8).
-
-    `403` rather than `429`: `429` tells a client to retry later, and later never comes.
-    The details are §18.8's disclosure — which pool, which window cannot hold it, both
-    balances, and whether purchased credits could pay for it — so the client can render the
-    one remedy that exists, where it exists.
-    """
-    return ApiError(
-        ErrorCode.EXCEEDS_WINDOW,
-        status.HTTP_403_FORBIDDEN,
-        copy=EXCEEDS_WINDOW_WITH_OVERAGE if overage_available else EXCEEDS_WINDOW,
-        details={
-            "pool": pool,
-            "binding_window": binding_window,
-            "overage_available": overage_available,
-            "remaining_5h": remaining_5h,
-            "remaining_5d": remaining_5d,
-            "needed_credits": needed_credits,
         },
     )
 
@@ -793,13 +747,11 @@ def cost_ceiling_reached(
     *,
     reset_at: datetime | None,
     overage_available: bool = False,
-    needed_credits: str | None = None,
 ) -> ApiError:
     """The rolling 31-day cost ceiling (§32.107). `429`: it lifts by itself, and says when.
 
     Purchased credits still pay past it, so it says what a window's block says about them
-    (§18.7): whether more can be bought, and what the action needed — a student who reaches
-    here holding credits held too few. `reset_at` is `null` when the room is held by the
+    (§18.7): whether more can be bought. `reset_at` is `null` when the room is taken by the
     student's own running work, which frees it when that work ends. A call refused mid-action
     (`CostCeilingReachedError`) has no admission to read these from, and reports only the
     code.
@@ -811,7 +763,6 @@ def cost_ceiling_reached(
         details={
             "reset_at": None if reset_at is None else reset_at.isoformat(),
             "overage_available": overage_available,
-            "needed_credits": needed_credits,
         },
     )
 
@@ -1133,7 +1084,7 @@ def storage_full(*, allowance_bytes: int, stored_bytes: int) -> ApiError:
     """An upload that would take the account past its storage allowance.
 
     `413`, like `attachment_too_large`: the request is well-formed and its size is the
-    problem. Refused before any hold is taken, so nothing was stored and nothing charged."""
+    problem. Refused before the upload is admitted, so nothing was stored and nothing charged."""
     return ApiError(
         ErrorCode.STORAGE_FULL,
         status.HTTP_413_CONTENT_TOO_LARGE,

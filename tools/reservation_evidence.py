@@ -34,18 +34,21 @@ import sys
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Final
 
 from config import Environment, load_settings
-from eulen.accounts.pricing.bounds import INPUT_TOLERANCE, OUTPUT_TOLERANCE
-from eulen.accounts.pricing.catalog import ModelKey, ModelPrice, default_catalog
-from eulen.accounts.pricing.holds import (
-    CALIBRATION_SCHEMA,
-    HOLD_QUANTILE,
-    HoldPolicy,
-    call_shapes_path,
+from config.base import AppSettings
+from eulen.accounts.pricing.bounds import (
+    INPUT_TOLERANCE,
+    OUTPUT_TOLERANCE,
+    call_bound_usd,
+    output_cap,
 )
+from eulen.accounts.pricing.catalog import ModelKey, ModelPrice, default_catalog
+from eulen.accounts.pricing.holds import CALIBRATION_SCHEMA, HOLD_QUANTILE, call_shapes_path
+from eulen.accounts.reasoning import reasoning_levels
 
 THINKING_RUNS: Final = (
     Path("eval/thinking/runs/primary.jsonl"),
@@ -83,6 +86,11 @@ POOLED_PURPOSES: Final = ("router", "memory_lifecycle", "title", "compaction")
 """Sent only at the internal level, so one distribution each."""
 
 RESEARCH_PURPOSES: Final = ("deep_research_plan", "deep_research_synthesis")
+
+GENERIC_AUXILIARY_CALLS: Final = 9
+"""The internal-level calls the first design counted beside a message's answer, each at a whole
+context budget: the router, the memory judge and the title, and the six calls of its post-turn
+work (`generic_worst_case_message_usd`)."""
 
 BOOTSTRAP_SEED: Final = 20261108
 BOOTSTRAP_ROUNDS: Final = 2000
@@ -194,12 +202,10 @@ def call_shapes() -> dict[str, Any]:
         "evidence": [
             SERVED_CALLS.as_posix(),
             *((PROBES / run / "report.json").as_posix() for run in COUNCIL_RUNS),
-            *((PROBES / run / "journal.jsonl").as_posix() for run in COUNCIL_RUNS),
             DEEP_RESEARCH_RUNS.as_posix(),
         ],
         "output_tokens": outputs,
         "input_tokens": inputs,
-        "sessions": {"council:4": council_sessions()},
     }
 
 
@@ -354,7 +360,27 @@ def _outputs(shapes: Mapping[str, Any], caps: Mapping[str, int]) -> dict[str, An
     }
 
 
-def _whole_turns(price: ModelPrice, policy: HoldPolicy) -> dict[str, Any]:
+def generic_worst_case_message_usd(settings: AppSettings, price: ModelPrice) -> Decimal:
+    """What a message at the most intensive level was counted at before each call was cleared
+    at the bound of its own prompt (§32.108): its answer and every call it could make beside
+    it, each at the whole context budget and its full output cap.
+
+    Nothing in the product reads this figure any more. It is kept here because the
+    investigation's findings cite it, and the simulation's per-action gate is this gate.
+    """
+    budget = settings.context_budget_tokens
+    answer = call_bound_usd(
+        price, estimated_input_tokens=budget, max_output_tokens=output_cap(settings, "max")
+    )
+    auxiliary = call_bound_usd(
+        price,
+        estimated_input_tokens=budget,
+        max_output_tokens=output_cap(settings, reasoning_levels(settings).internal),
+    )
+    return answer + auxiliary * GENERIC_AUXILIARY_CALLS
+
+
+def _whole_turns(price: ModelPrice, settings: AppSettings) -> dict[str, Any]:
     turns = {row["reservation_id"]: row for row in _lines(HOLD_TURNS)}
     totals: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])
     post: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])
@@ -388,9 +414,6 @@ def _whole_turns(price: ModelPrice, policy: HoldPolicy) -> dict[str, Any]:
             "holdout_turns_costing_more": overrun,
             "overrun_rate_interval": _wilson(overrun, len(unseen)),
         }
-    top = "max"
-    retention = float(policy.retention_usd(price, top, None) * 1000)
-    bound_turn = float(policy.turn_usd(price, top, None) * 1000)
     return {
         "credits_at_todays_peak_price": {
             dial: _summary(values, 2) for dial, values in sorted(by_dial.items())
@@ -403,7 +426,9 @@ def _whole_turns(price: ModelPrice, policy: HoldPolicy) -> dict[str, Any]:
             2,
         ),
         "held_from_primary_tested_on_holdout": hold_coverage,
-        "generic_worst_case_message_credits": round(bound_turn + retention, 2),
+        "generic_worst_case_message_credits": round(
+            float(generic_worst_case_message_usd(settings, price) * 1000), 2
+        ),
         "calls_by_purpose": dict(sorted(counts.items())),
     }
 
@@ -451,7 +476,6 @@ def report() -> dict[str, Any]:
     settings = load_settings(Environment.TEST)
     price = default_catalog().model_price(SERVED, datetime(2026, 11, 8, tzinfo=UTC))
     shapes = _recorded_shapes()
-    policy = HoldPolicy(settings)
     return {
         "note": (
             "Recorded on DeepSeek-V4-Flash-0731 behind the previous provider, priced at the "
@@ -464,7 +488,7 @@ def report() -> dict[str, Any]:
         },
         "input_estimator": _estimator(),
         "output": _outputs(shapes, settings.inference_max_output_tokens),
-        "whole_turns": _whole_turns(price, policy),
+        "whole_turns": _whole_turns(price, settings),
         "deep_research": _research(price),
     }
 

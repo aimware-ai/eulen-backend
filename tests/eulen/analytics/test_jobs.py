@@ -370,7 +370,6 @@ async def charged(
                 action=action,
                 pool=ACTION_POOL[action],
                 status=status,
-                held_credits=Decimal(credits),
                 from_overage=from_overage,
             )
         )
@@ -474,7 +473,7 @@ async def test_a_period_still_settling_is_not_summarised(
     api_settings: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Until every hold that can have charged in a period has closed, a line can still be
+    """Until every action that can have charged in a period has closed, a line can still be
     written into it or moved to Eulen by a release, so its summary would carry numbers that
     later change. A pass inside that time summarises the period before it instead."""
     student = await subscribed(session)

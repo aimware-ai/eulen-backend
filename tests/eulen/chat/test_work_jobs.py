@@ -201,7 +201,8 @@ async def test_a_retried_job_makes_no_second_call(
 async def test_the_call_is_charged_to_the_turn_that_caused_it(
     api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider, subscribe: Any
 ) -> None:
-    """§18.6's retention: one line on the answering turn's own action, never a second action."""
+    """§18.6's post-turn work: one line on the answering turn's own action, never a second
+    action."""
     respond, _ = _provider(UPDATE)
     runtime = install(api_app, respond)
     _, answers = await _conversation(api, identity, subscribe, QUESTIONS)

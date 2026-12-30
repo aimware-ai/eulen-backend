@@ -45,17 +45,19 @@ that had to exist before anything called a model (§0.3):
   raw envelope, answers 200 and only then dispatches.
 - **Two credit pools over four token buckets** (§18.2, §18.4) — the general
   pool and the separate web-search quota, each across a 5-hour and a 5-day
-  rolling window, most-restrictive-wins, with check-and-deduct atomic inside a
-  Redis Lua script and mirrored to Postgres so a Redis flush degrades to a
+  rolling window, most-restrictive-wins, with every read and every charge atomic
+  inside a Redis Lua script and mirrored to Postgres so a Redis flush degrades to a
   re-read rather than to granted usage.
-- **Hold-then-charge and the exact-cost ledger** (§18.3, §18.5, §18.6, §25.2) —
-  1 credit is $0.001 of cost; every action holds a refunded prediction before
-  expensive work and is charged exactly what its calls and vendor units cost at
+- **Admit-then-charge and the exact-cost ledger** (§18.3, §18.5, §18.6, §25.2) —
+  1 credit is $0.001 of cost; an action starts while both windows of its pool
+  have something left, runs to its end, and is charged exactly what its calls and
+  vendor units cost, which can take a window below zero until the refill covers
+  it (§32.155). Nothing is held beforehand. The charge is priced at
   the append-only price catalog (`eulen/accounts/pricing/catalog.toml`), written line by
   line to `ledger_lines` with the price version, and reconciled nightly against
   Tinybird and monthly against every provider's and vendor's invoice. Every paid
-  dependency is catalogued in the unit it bills, every billed read is held just
-  before it runs, and a daily spend fuse per billing account bounds what no
+  dependency is catalogued in the unit it bills, every billed call is cleared
+  against the student's 31-day cost ceiling before it runs, and a daily spend fuse per billing account bounds what no
   student's window pays for (architecture §18.11).
 - **Honest exhaustion** (§18.8) — remaining budget queryable at any time, and a
   hard block that names the window that bound, the exact reset instant and
@@ -412,8 +414,8 @@ gates that permit go-live:
   `tools/prefix_cache.py` for item 4 including §32.32's Council layout
   comparison, `tools/ledger.py` reproducing §18.9's register and the auxiliary
   share of a turn, `tools/reconcile_invoice.py` putting the provider's invoice
-  beside the ledger, and `tools/economics_calibration.py` deriving §18.5's hold
-  calibration. Each records its own spend under its own `activity`.
+  beside the ledger, and `tools/economics_calibration.py` deriving §18.5's calibration
+  record. Each records its own spend under its own `activity`.
   Items 1, 3, 4, 5, 6 and 7 have been **run**, and their reports are committed under
   `eval/ocr/`, `eval/pixel/` and `eval/launch/`; item 2 is superseded by the exact charge. `OPERATIONS.md` carries the runbook, the measured results
   and the secret-rotation procedure.
@@ -701,7 +703,7 @@ Variables the `api` service needs on the first deploy:
 | `FETCH_HOST_REQUESTS_PER_MINUTE`, `FETCH_HOST_PENALTY_SECONDS` | §21.4's per-host fetch politeness — 60/min (1/s, with a burst of 6) and a 60s cooldown, both with documented defaults. A refusal drops that URL rather than waiting, so lowering these trades retrieval coverage for caution |
 | `DISABLED_RETRIEVAL_PROVIDERS` | §32.44's availability fact for every outbound content vendor — a JSON array such as `["arxiv"]`, default empty. The four keyless academic providers (`doaj`, `crossref`, `arxiv`, `pubmed`) report available unconditionally, so without this no configuration could stop Eulen calling a vendor. Per-vendor rates are vendor facts and live in `eulen/knowledge/external/pacing.py`, not here (§32.73, §30.3) |
 | `RETRIEVAL_RERANKER_MODEL`, `RETRIEVAL_RERANKER_TIMEOUT_SECONDS`, `RETRIEVAL_RERANKER_MAX_RETRIES`, `RETRIEVAL_RERANK_CANDIDATES` | §10.5's rerank stage — **hosted on the model gateway** (`MODEL_GATEWAY_*`), every value optional with a documented default. Unset means the honest absent state (§32.44), never a broken deployment, because the four stages in front of it already rank. `cohere/rerank-5-fast` is selected and not enabled until re-evaluated. See `OPERATIONS.md` §"The rerank stage ships hosted" |
-| `INFERENCE_BASE_URL`, `INFERENCE_PROVIDER`, `INFERENCE_SERVICE_TIER`, `INFERENCE_MODEL`, `MODEL_GATEWAY_BASE_URL`, `MODEL_GATEWAY_PROVIDER`, `EMBEDDING_MODEL`, `VISUAL_EMBEDDING_MODEL` | Who serves the chat turn (DeepSeek), which gateway serves every other model (OpenRouter), and which retrieval models the turn runs — `INFERENCE_MODEL` is not narrowed to required, but a deployment without it cannot price a turn, so it is set everywhere. These are also what §18.5's holds were calibrated against: **the values that must be set are `eval/economics/calibration.env`**, the committed statement the `calibrate` job runs with and the record carries. A deployment configured otherwise still runs, and reports the difference at startup (`eulen.accounts.credits`) rather than being assumed correct. Changing any of them, or a calibration input the code defaults (`holds.COST_SETTINGS`), needs a re-measurement — the suite fails until one is committed |
+| `INFERENCE_BASE_URL`, `INFERENCE_PROVIDER`, `INFERENCE_SERVICE_TIER`, `INFERENCE_MODEL`, `MODEL_GATEWAY_BASE_URL`, `MODEL_GATEWAY_PROVIDER`, `EMBEDDING_MODEL`, `VISUAL_EMBEDDING_MODEL` | Who serves the chat turn (DeepSeek), which gateway serves every other model (OpenRouter), and which retrieval models the turn runs — `INFERENCE_MODEL` is not narrowed to required, but a deployment without it cannot price a turn, so it is set everywhere. These are also what §18.5's predictions were calibrated against: **the values that must be set are `eval/economics/calibration.env`**, the committed statement the `calibrate` job runs with and the record carries. A deployment configured otherwise still runs, and reports the difference at startup (`eulen.accounts.credits`) rather than being assumed correct. Changing any of them, or a calibration input the code defaults (`holds.COST_SETTINGS`), needs a re-measurement — the suite fails until one is committed |
 
 `api`'s deploy health check is `/health/ready`. That became the
 better target once Phase 2 registered real Postgres, Redis and

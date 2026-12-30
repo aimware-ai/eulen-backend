@@ -4,8 +4,8 @@
 **`AttachmentIngestor`'s twin over a different table — and the same flow.** `eulen/chat/
 ingestion.py` owns the `attachments` table; this owns `library_items`. Both run
 `knowledge/ingestion/upload.py`, which is the route table, the born-digital branch, the quality
-gates, the chunker, the hold and the settlement written once. They were once two copies, and the
-copies drifted; what is left here is the one thing that differs, which row holds an upload's
+gates, the chunker, the cost clearance and the settlement written once. They were once two copies,
+and the copies drifted; what is left here is the one thing that differs, which row holds an upload's
 state. Building one ingestor for both tables would give `workspace` a dependency on `chat`'s row
 shape or the reverse, and neither package depends on the other today.
 
@@ -13,8 +13,8 @@ shape or the reverse, and neither package depends on the other today.
 establishes for attachments — `knowledge/library.py`'s personal-material rung resolves
 either identifier straight to a document id.
 
-**Held and charged exactly as an attachment is**, through the one `UploadMetering` both
-ingestors share (`eulen/knowledge/ingestion/metering.py`): the upload reserves the same
+**Charged exactly as an attachment is**, through the one `UploadMetering` both
+ingestors share (`eulen/knowledge/ingestion/metering.py`): the upload admits the same
 action, runs the same pipeline, and costs the same pages, seconds and tokens.
 """
 
@@ -185,10 +185,10 @@ class LibraryIngestor:
         subscription: Subscription | None = None,
         reservation: Reservation | None = None,
     ) -> LibraryIngestionResult:
-        """Ingest one Library upload, holding before each billed step (§16.1, §18.5).
+        """Ingest one Library upload, clearing each billed step first (§16.1, §18.5).
 
-        `reservation` is the upload's hold; without one — a test driving the pipeline alone
-        — nothing is held or recorded. `language` is the owner's interface language, a label of
+        `reservation` is the upload's action; without one — a test driving the pipeline alone
+        — nothing is cleared or recorded. `language` is the owner's interface language, a label of
         last resort for a document that says nothing of its own (`UploadIngestor.run`).
         """
         outcome = await self.core.run(

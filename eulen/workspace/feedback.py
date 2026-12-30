@@ -18,9 +18,9 @@ version, asked with the same instructions and rubric, is compared with the one b
 told what it said then and which of the words it quoted are still there, which is found by looking
 and not asked, and the level each criterion had before is read from the earlier row.
 
-**Asked, held and charged as a draft is** (`drafting`): one call under `Action.WRITER_DRAFT`, a row
-committed before it so that a retry under its key finds it, and the result written inside the hold,
-so a reading that could not be kept is not charged for.
+**Asked, admitted and charged as a draft is** (`drafting`): one call under `Action.WRITER_DRAFT`,
+a row committed before it so that a retry under its key finds it, and the result written inside the
+action, so a reading that could not be kept is not charged for.
 
 ## Model Experience
 
@@ -63,7 +63,6 @@ from eulen.accounts.credits import refusal_error
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import Action
 from eulen.accounts.models import Language
-from eulen.accounts.pricing.units import hold_credits, usd_of
 from eulen.accounts.subscriptions import Subscription
 from eulen.chat import script_guard
 from eulen.data.engine import Database
@@ -236,9 +235,8 @@ async def give(
         )
         now = datetime.now(UTC)
         predicted = request_prediction(metered.credits, metered.client, request, now)
-        hold = hold_credits(usd_of(predicted))
         admission = await metered.credits.reserve(
-            subscription, action=Action.WRITER_DRAFT, now=now, hold=hold
+            subscription, action=Action.WRITER_DRAFT, now=now, room=predicted
         )
         if admission.reservation is None:
             raise refusal_error(admission)

@@ -350,9 +350,9 @@ def test_the_dimensions_are_absent_rather_than_zero_where_there_was_no_turn() ->
     assert row["passage_count"] is None
 
 
-def test_a_row_says_whether_its_turn_retention_pays_for_it() -> None:
-    """§11.3: the memory judge, the title and the memory embedding are charged to the turn's
-    retention, and the embedding cannot be told from an upload's chunks by its purpose.
+def test_a_row_says_whether_it_ran_after_its_turns_answer() -> None:
+    """§11.3: the memory judge, the title and the memory embedding are charged to the turn
+    after its answer, and the embedding cannot be told from an upload's chunks by its purpose.
 
     `false` rather than null, so a sum over the column needs no `coalesce` and cannot drop a
     row — the same rule every other column of the row follows.

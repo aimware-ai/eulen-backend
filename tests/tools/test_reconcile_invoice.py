@@ -159,11 +159,8 @@ async def test_the_lines_that_are_estimates_are_reported_beside_the_divergence(
             reservation_id=reservation_id,
             user_id=user.id,
             action=Action.REASONING_MESSAGE,
-            held_credits=Decimal("5"),
+            from_overage=False,
         )
-        # The hold landed: the call was made and abandoned in flight, so its row is the one
-        # a movement left, not the one an admission had yet to land (§18.5).
-        await ledger.admit(session, reservation_id, from_overage=False)
         await ledger.write_lines(
             session,
             [
@@ -212,11 +209,11 @@ async def test_the_actions_that_died_mid_flight_are_reported_as_a_bound(
 ) -> None:
     """**The class of spend with no line that could ever have carried it.**
 
-    A hold swept from a worker killed mid-action may have paid for a call that never reported —
+    An action swept from a worker killed under it may have paid for a call that never reported —
     and no usage block exists to price one from, so the ledger cannot say what it cost. What the
-    row *can* say is durable, though: the hold, written before the work started, less whatever the
-    action managed to record. The report names it by action, as an upper bound, so a month's
-    divergence can be read against it rather than left unexplained.
+    row *can* say is durable, though: the most each call it still had in flight could cost,
+    written before that call left (§32.108). The report names it by action, as an upper bound, so
+    a month's divergence can be read against it rather than left unexplained.
 
     A released action whose caller knew what it spent carries no bound, and must not be reported —
     that half is what makes this a statement about *unknowns* rather than about releases.
@@ -225,7 +222,7 @@ async def test_the_actions_that_died_mid_flight_are_reported_as_a_bound(
         user = User(email=f"{uuid.uuid4().hex}@example.edu.jo")
         session.add(user)
         await session.flush()
-        for held, swept in (
+        for in_flight, swept in (
             (Decimal("9"), True),
             (Decimal("4"), True),
             (Decimal("9"), False),
@@ -235,12 +232,18 @@ async def test_the_actions_that_died_mid_flight_are_reported_as_a_bound(
                 reservation_id=uuid.uuid4(),
                 user_id=user.id,
                 action=Action.REASONING_MESSAGE,
-                held_credits=held,
+                from_overage=False,
             )
-            # A swept hold is one that landed — credits gone from the bucket — and whose
-            # outcome died with its process. `release` acts on exactly that state.
-            await ledger.admit(session, reservation.id, from_overage=False)
-            # Two swept holds, each carrying the bound `release` derives from its hold, and one
+            # A call that left and never reported: its bound was written before it went.
+            await ledger.open_exposure(
+                session,
+                identifier=uuid.uuid4(),
+                user_id=user.id,
+                reservation_id=reservation.id,
+                credits_bound=in_flight,
+                absorbed=False,
+            )
+            # Two swept actions, each carrying the bound of the call it had in flight, and one
             # ordinary release — which knows what it spent and therefore carries no bound.
             await ledger.release(
                 session,

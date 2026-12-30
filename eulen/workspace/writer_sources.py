@@ -69,7 +69,7 @@ async def longest(
     limit: int,
 ) -> tuple[Passage, ...]:
     """The longest passages of these documents: the most any search of them can return, which is
-    what a draft is held at before the search is made."""
+    what a draft's cost is predicted from before the search is made."""
     return await _read(
         session,
         owner_user_id,

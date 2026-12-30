@@ -10,7 +10,7 @@ Two properties carry the module, and both are invisible until they fail in produ
 - **Every job is idempotent**, because §24.3 assumes at-least-once execution. A retry that
   duplicated a fact or re-billed a call is a defect no single run can reveal.
 - **Auxiliary calls are charged exactly, to the turn that caused them** (§18.6, §18.9):
-  through the retention that turn kept back when it settled, as lines on its own action —
+  as lines on its own action, added to its charge as they land —
   never as a second action a student would see as a second charge.
 """
 
@@ -210,17 +210,18 @@ async def test_a_retried_job_remembers_nothing_twice(
         assert await session.scalar(select(func.count()).select_from(UserMemory)) == 1
 
 
-async def test_an_auxiliary_call_is_charged_to_its_turns_retention(
+async def test_an_auxiliary_call_is_charged_to_its_turn_as_it_lands(
     api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider
 ) -> None:
-    """§18.6's retention: the memory judge runs after the turn settled, and is charged
-    exactly — one student line on the turn's own action, drawn from what the turn kept
-    back — rather than written as a second action."""
+    """§18.6's post-turn work: the memory judge runs after the turn settled, and is charged
+    exactly — one student line on the turn's own action, added to what the turn was
+    charged — rather than written as a second action."""
     runtime = install(api_app, _transport(_judgement(MemoryAction.NOOP)))
     _, message_id = await _turn(api, identity, "hello")
 
     async with runtime.database.session() as session:
         [entry] = (await session.execute(select(CreditLedgerEntry))).scalars().all()
+        charged_before = entry.charged_credits
         lines_before = await session.scalar(
             select(func.count())
             .select_from(LedgerLine)
@@ -253,7 +254,8 @@ async def test_an_auxiliary_call_is_charged_to_its_turns_retention(
     [line] = judged
     assert line.attribution is Attribution.STUDENT
     assert line.credits > 0
-    assert entries[0].retention_charged_credits == line.credits
+    assert charged_before is not None
+    assert entries[0].charged_credits == charged_before + line.credits
 
 
 async def test_an_assistants_words_are_never_a_candidate(
@@ -1165,12 +1167,12 @@ async def test_a_fact_written_without_a_vector_receives_one(
     [entry] = await _panel_entries(runtime)
     assert entry.status is LedgerStatus.SETTLED
     assert entry.charged_credits is not None and entry.charged_credits > 0
-    assert entry.charged_credits <= entry.held_credits
+    assert entry.held_credits == 0
 
 
 async def test_an_unverified_account_buys_no_vector_at_the_job(api_app: FastAPI) -> None:
     """§6.2 holds at the job, not only at the route: a fact written before verification — or
-    a job already queued when the account is found unverified — takes no hold, calls no
+    a job already queued when the account is found unverified — opens no action, calls no
     provider and settles nothing. The row stays rankable on its other two arms (§11.6)."""
     runtime = install(api_app, _transport("unused"))
     async with runtime.database.session() as session:
@@ -1227,6 +1229,7 @@ async def test_an_unreachable_embedding_model_leaves_the_row_rankable(
     # The provider billed a call that produced nothing usable: Eulen's, not the student's.
     [entry] = await _panel_entries(runtime)
     assert entry.status is LedgerStatus.RELEASED
+    assert not entry.unaccounted_credits, "the call reported what it cost"
     async with runtime.database.session() as session:
         stored = await session.get(UserMemory, memory_id)
         assert stored is not None
@@ -1234,11 +1237,11 @@ async def test_an_unreachable_embedding_model_leaves_the_row_rankable(
         assert stored.status is MemoryStatus.ACTIVE, "still readable, still rankable"
 
 
-async def test_a_panel_embedding_cut_short_gives_its_hold_back(
+async def test_a_panel_embedding_cut_short_closes_its_action(
     api: httpx2.AsyncClient, api_app: FastAPI, identity: StubIdentityProvider, subscribe: Any
 ) -> None:
-    """A worker shutting down cancels the call. The job runs again with a hold of its own, so
-    this one would only count against the student until its lease ran out."""
+    """A worker shutting down cancels the call. The job runs again with an action of its own,
+    so this one would only count as running until its lease ran out."""
     runtime = install(api_app, _transport("unused"))
     await _sign_in(api, identity)
     await _on_plus(api, subscribe)
@@ -1252,6 +1255,43 @@ async def test_a_panel_embedding_cut_short_gives_its_hold_back(
             _ctx(_with_embedder(runtime, cancelled)), str(memory_id), panel=True
         )
 
+    [entry] = await _panel_entries(runtime)
+    assert entry.status is LedgerStatus.RELEASED
+    # Cleared, and stopped before it said what it cost: it may have been billed (§32.108).
+    assert entry.unaccounted_credits
+
+
+async def test_a_panel_embedding_the_ceiling_refuses_is_not_bought(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    subscribe: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§32.108: no billed call leaves unchecked. The fact the student wrote in the panel is
+    embedded as an action of its own, and its one call is cleared against the cost ceiling
+    like any other; refused, the call is not made and the action is released."""
+    runtime = install(api_app, _transport("unused"))
+    await _sign_in(api, identity)
+    await _on_plus(api, subscribe)
+    memory_id = await _remembered(api)
+    embedded: list[str] = []
+
+    async def embed(text: str) -> Embedded:
+        embedded.append(text)
+        return Embedded(vectors=([0.1] * EMBEDDING_DIMENSIONS,), calls=(_embedding_call(text),))
+
+    async def refused(*_: object, **__: object) -> CallClearance:
+        return CallClearance(allowed=False)
+
+    monkeypatch.setattr(CreditService, "open_compute_call", refused)
+
+    outcome = await jobs.embed_memory(
+        _ctx(_with_embedder(runtime, embed)), str(memory_id), panel=True
+    )
+
+    assert outcome == "refused"
+    assert embedded == []
     [entry] = await _panel_entries(runtime)
     assert entry.status is LedgerStatus.RELEASED
 
@@ -1283,7 +1323,7 @@ async def test_a_fact_retired_before_its_job_ran_buys_no_vector(
     subscribe: Any,
     panel: bool,
 ) -> None:
-    """Decided before any hold, call or charge: a superseded fact is never ranked again."""
+    """Decided before any admission, call or charge: a superseded fact is never ranked again."""
     runtime = install(api_app, _transport("unused"))
     await _sign_in(api, identity)
     await _on_plus(api, subscribe)

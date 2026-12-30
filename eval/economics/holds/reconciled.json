@@ -44,13 +44,13 @@
     },
     "eulen/knowledge/external/boundary.py": {
       "measured": "30aa277316105c7089e760ff29a2a37ed60f2fa84d9ab21fff5625b3e356952d",
-      "current": "bd2bb7f418f993a64e8fa47a8fd2852445d369358840c8b3a748d488074d4ca7",
+      "current": "c05d5e18e37e4fe3bc71af69469ac9be1a05360ba758a07f18fca2c0ef9b6ffe",
       "commit": "a322159110d1de30ef19ef0f2519eea3484c3927",
       "surface": "e34907c8cdb5837b475dc877bd50943cbc86c7e1a9246a768cb9bec949aa097a"
     },
     "eulen/knowledge/ingestion/chunking.py": {
       "measured": "1aad49b8002603045f74dac443ad8fedc3284a62b9cbd073cb833a547cf99fd1",
-      "current": "6d19ba1305784acf30c4abf71644f543f94bc84c41dcee12726ce0b26decad10",
+      "current": "2a66477ba7d0787ab7f393ffc459325103d7b336b0e39b03b4c7bfe59d389723",
       "commit": "a322159110d1de30ef19ef0f2519eea3484c3927",
       "surface": "237c04c9619e0f44bdf2fe5607ea0912d6603cfa700174a8ac8b83ea1ad27c7c"
     },

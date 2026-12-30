@@ -4,7 +4,7 @@ agentic-boundary audit).
 **What is real and what is a double, and why that line.** Everything a run *decides* is real:
 the schema, the ledger, `CreditService`, the lease, the checkpoint, the thread and its
 delivery, `settle` and `release`. What is replaced is only what would otherwise need Redis or a
-provider: the token buckets (`FakeBuckets`, which admits everything and counts), admission, the
+provider: the token buckets (`FakeBuckets`, whose windows start full), admission, the
 model (`ScriptedClient`, answering per purpose from a script), the retrieval hierarchy
 (`retrieval.descend`, patched by the test), and the streams and notifier, which record what they
 were given. So a test here can stop a run at any call, restart it, and read the ledger — which
@@ -32,13 +32,11 @@ from config import Environment, load_settings
 from config.base import AppSettings
 from eulen.accounts.buckets import (
     AdjustResult,
+    Balances,
     BucketRow,
     Capacities,
     MirrorRows,
-    Outcome,
     PoolState,
-    SpendResult,
-    SpendSource,
 )
 from eulen.accounts.credits import CreditService
 from eulen.accounts.events.tinybird import build_cost_ledger_stream
@@ -69,11 +67,10 @@ class _Connection:
 
 
 class FakeBuckets:
-    """`BucketEngine`'s surface over memory: every window starts effectively unbounded and
-    every spend is deducted, so a run is never refused for want of credits unless a test
-    narrows a window itself.
+    """`BucketEngine`'s surface over memory: every window starts effectively unbounded, so a
+    run is never refused for want of credits unless a test empties a window itself.
 
-    **It has to cover the move path too, because that is where a settle lands.** A signed
+    **It has to cover the move path, because that is where a charge lands.** A signed
     effect reaches the live balances through the metering outbox, which applies it with
     `lock_mirror`, `adjust` and `write_back` (`eulen.accounts.movements`) — so this double
     implements those three and nothing else of the engine's mirror machinery. `lock_mirror`
@@ -86,7 +83,6 @@ class FakeBuckets:
     def __init__(self) -> None:
         self.remaining: dict[tuple[uuid.UUID, Pool], dict[Window, Decimal]] = {}
         self.overage: dict[uuid.UUID, Decimal] = {}
-        self.calls = 0
         self._applied: set[str] = set()
 
     def _state(self, user_id: uuid.UUID, pool: Pool) -> dict[Window, Decimal]:
@@ -94,55 +90,6 @@ class FakeBuckets:
             (user_id, pool),
             {Window.FIVE_HOURS: Decimal(10**9), Window.FIVE_DAYS: Decimal(10**9)},
         )
-
-    def _result(
-        self,
-        outcome: Outcome,
-        user_id: uuid.UUID,
-        pool: Pool,
-        capacities: Capacities,
-        now: datetime,
-    ) -> SpendResult:
-        state = PoolState(
-            pool=pool,
-            remaining=dict(self._state(user_id, pool)),
-            capacity={window: capacities.capacity(window) for window in Window},
-            refilled_to=dict.fromkeys(Window, now),
-        )
-        return SpendResult(
-            outcome=outcome,
-            pool=pool,
-            state=state,
-            overage_remaining=self.overage.get(user_id, Decimal(0)),
-        )
-
-    async def spend(
-        self,
-        session: AsyncSession,
-        user_id: uuid.UUID,
-        *,
-        pool: Pool,
-        cost: Decimal,
-        capacities: Capacities,
-        now: datetime,
-        source: SpendSource = SpendSource.ANY,
-        op_id: str | None = None,
-    ) -> SpendResult:
-        """Check `cost` against both of `pool`'s windows and deduct, or refuse.
-
-        `op_id` names the operation the decision belongs to and is taken for the
-        interface's sake; it decides nothing here, because nothing in this double is asked
-        the same operation twice — `Movements.land` answers a terminal movement before it
-        reaches the engine. The once-per-operation guarantee is the real script's, and it is
-        pinned against the real engine (`tests/eulen/accounts/test_movements.py`,
-        `test_admission.py`)."""
-        state = self._state(user_id, pool)
-        self.calls += 1
-        if cost > 0 and any(state[window] < cost for window in Window):
-            return self._result(Outcome.BLOCKED, user_id, pool, capacities, now)
-        for window in Window:
-            state[window] -= cost
-        return self._result(Outcome.ALLOWED_FROM_WINDOW, user_id, pool, capacities, now)
 
     async def read(
         self,
@@ -152,8 +99,17 @@ class FakeBuckets:
         pool: Pool,
         capacities: Capacities,
         now: datetime,
-    ) -> SpendResult:
-        return self._result(Outcome.ALLOWED_FROM_WINDOW, user_id, pool, capacities, now)
+    ) -> Balances:
+        """Both windows and the purchased credits, as an admission reads them: nothing moves."""
+        return Balances(
+            state=PoolState(
+                pool=pool,
+                remaining=dict(self._state(user_id, pool)),
+                capacity={window: capacities.capacity(window) for window in Window},
+                refilled_to=dict.fromkeys(Window, now),
+            ),
+            overage_remaining=self.overage.get(user_id, Decimal(0)),
+        )
 
     async def adjust(
         self,
@@ -334,7 +290,7 @@ class ScriptedClient:
 
     def output_bound(self, request: InferenceRequest) -> int:
         """The cap `request` is sent with: its effort's, or its own tighter bound — as
-        `InferenceClient.output_bound` does, which is what a hold is sized from."""
+        `InferenceClient.output_bound` does, which is what a call is cleared at."""
         if request.max_output_tokens is None:
             return self.max_output_tokens(request.effort)
         return min(self.max_output_tokens(request.effort), request.max_output_tokens)

@@ -28,6 +28,8 @@ from eulen.accounts.metering import (
     CreditLedgerEntry,
     LedgerLine,
     LedgerStatus,
+    Pool,
+    Window,
 )
 from eulen.accounts.models import Role, User
 from eulen.agent import council, study_groups, trail
@@ -402,10 +404,11 @@ async def test_a_call_a_replaced_executor_finishes_late_is_eulens_cost(world: Wo
     assert (await _entry(world, row)).charged_credits == _student_credits(lines)
 
 
-async def test_the_last_attempt_failing_releases_the_hold_and_does_not_say_the_session_is_ready(
+async def test_the_last_attempt_failing_charges_nothing_and_does_not_say_the_session_is_ready(
     world: World,
 ) -> None:
-    """The audit's finding: a failed, refunded session raised "Your Council session is ready"."""
+    """The audit's finding: a failed session, charged nothing, raised "Your Council session is
+    ready"."""
     world.client.say(TAKE, *(Say(f"take {i}") for i in range(4)))
     world.client.say(REVIEW, Fail())
     session_id = await _start(world)
@@ -457,7 +460,6 @@ async def test_a_cancel_stops_before_the_next_call_and_charges_for_what_was_done
 
 async def test_a_cancel_with_no_executor_alive_closes_the_session_here(world: World) -> None:
     session_id = await _start(world)
-    held = (await _entry(world, await _row(world, session_id))).held_credits
     before = world.buckets.credits_of(world.user.id)
 
     async with world.database.session() as session:
@@ -469,15 +471,15 @@ async def test_a_cancel_with_no_executor_alive_closes_the_session_here(world: Wo
     row = await _row(world, session_id)
     assert row.status is CouncilStatus.CANCELLED
     assert (await _entry(world, row)).status is LedgerStatus.RELEASED
-    assert world.buckets.credits_of(world.user.id) == before + held
+    assert world.buckets.credits_of(world.user.id) == before
     # And a worker arriving later finds nothing to do.
     assert (await council.execute(session_id, _collaborators(world))).status == "terminal"
     assert world.client.requests == []
 
 
-async def test_a_session_runs_at_the_setting_its_hold_was_sized_for(world: World) -> None:
+async def test_a_session_runs_at_the_setting_it_was_admitted_at(world: World) -> None:
     """The audit's finding: the executor read the student's dial when it ran, so a dial raised
-    while the session waited made calls the hold had not been sized for."""
+    while the session waited made calls the session had not been admitted for."""
     _script(world)
     session_id = await _start(world)
     stored = (await _row(world, session_id)).reasoning_effort
@@ -492,7 +494,7 @@ async def test_a_session_runs_at_the_setting_its_hold_was_sized_for(world: World
         request.effort for request in world.client.requests if request.purpose.value != SELECTION
     }
     assert deliberation == {stored}
-    # The skill selection is sized and sent at the internal level, whatever the dial (§15.5).
+    # The skill selection is sent at the internal level, whatever the dial (§15.5).
     levels = world.client.levels
     [selection] = world.client.calls(SELECTION)
     assert selection.effort == effort_for(Purpose.SKILL_SELECTION, levels.internal, levels)
@@ -513,7 +515,7 @@ async def test_a_session_another_executor_holds_is_left_to_it(world: World) -> N
     assert world.client.requests == []
 
 
-async def test_a_session_whose_hold_is_closed_is_failed_not_run_unpaid(world: World) -> None:
+async def test_a_session_whose_action_is_closed_is_failed_not_run_unpaid(world: World) -> None:
     session_id = await _start(world)
     row = await _row(world, session_id)
     async with world.database.session() as session:
@@ -532,8 +534,8 @@ async def test_a_session_whose_hold_is_closed_is_failed_not_run_unpaid(world: Wo
     assert (await _row(world, session_id)).status is CouncilStatus.FAILED
 
 
-async def test_a_session_that_cannot_be_stored_gives_its_hold_back(world: World) -> None:
-    """The hold is committed on its own, before the session that would name it."""
+async def test_a_session_that_cannot_be_stored_closes_its_action(world: World) -> None:
+    """The action is committed on its own, before the session that would name it."""
     before = world.buckets.credits_of(world.user.id)
     world.thread_id = uuid.uuid4()  # its thread is gone by the time the session is written
 
@@ -552,6 +554,68 @@ async def test_a_session_that_cannot_be_stored_gives_its_hold_back(world: World)
 
 async def test_a_blank_key_is_no_key(world: World) -> None:
     assert await _start(world, key="") != await _start(world, key="")
+
+
+# ------------------------------------------- started on what is left, charged afterwards ---
+
+
+async def test_starting_a_session_takes_nothing_and_finishing_it_charges_what_it_cost(
+    world: World,
+) -> None:
+    """§18.5, §32.155: nothing is taken before the work; the window moves once, by the charge."""
+    _script(world)
+    before = world.buckets.credits_of(world.user.id)
+
+    session_id = await _start(world)
+
+    row = await _row(world, session_id)
+    assert row.credits_reserved is None
+    assert world.buckets.credits_of(world.user.id) == before
+
+    assert (await council.execute(session_id, _collaborators(world))).status == "completed"
+
+    entry = await _entry(world, await _row(world, session_id))
+    assert entry.charged_credits is not None and entry.charged_credits > 0
+    assert world.buckets.credits_of(world.user.id) == before - entry.charged_credits
+
+
+async def test_a_session_starts_on_whatever_is_left_and_the_next_waits_for_the_deficit(
+    world: World,
+) -> None:
+    """A window with a sliver left lets the whole session run. Its charge takes the window
+    below zero, and nothing more starts until the refill has covered that (§18.5, §18.8)."""
+    _script(world)
+    sliver = Decimal("0.000001")
+    world.buckets.remaining[(world.user.id, Pool.GENERAL)] = dict.fromkeys(Window, sliver)
+
+    session_id = await _start(world)
+    assert (await council.execute(session_id, _collaborators(world))).status == "completed"
+
+    entry = await _entry(world, await _row(world, session_id))
+    assert entry.status is LedgerStatus.SETTLED and entry.charged_credits is not None
+    assert world.buckets.credits_of(world.user.id) == sliver - entry.charged_credits < 0
+
+    with pytest.raises(ApiError) as refused:
+        await _start(world)
+
+    assert refused.value.code is ErrorCode.WINDOW_EXHAUSTED
+    assert (refused.value.details or {})["reset_at"] is not None
+
+
+async def test_a_session_is_refused_while_a_window_has_nothing_left(world: World) -> None:
+    """Both windows, most restrictive wins (§18.4): the five-day one empty refuses a session the
+    five-hour one could start, before any call is made."""
+    world.buckets.remaining[(world.user.id, Pool.GENERAL)] = {
+        Window.FIVE_HOURS: Decimal(100),
+        Window.FIVE_DAYS: Decimal(0),
+    }
+
+    with pytest.raises(ApiError) as refused:
+        await _start(world)
+
+    assert refused.value.code is ErrorCode.WINDOW_EXHAUSTED
+    assert (refused.value.details or {})["binding_window"] == Window.FIVE_DAYS.value
+    assert world.client.requests == []
 
 
 # --------------------------------------------------------------- the 31-day ceiling ---
@@ -574,8 +638,8 @@ def _reviews_bound(world: World) -> Decimal:
 async def test_a_session_whose_reviews_could_not_all_go_out_is_refused_before_it_spends(
     world: World,
 ) -> None:
-    """They are out at once, so room for what the session is predicted to cost is not enough:
-    admitted on that, it would pay for its takes and have no answer to give."""
+    """They are out at once, so something left under the ceiling is not enough: admitted on
+    that, it would pay for its takes and have no answer to give."""
     await leave_room(world, _reviews_bound(world) - 1)
 
     with pytest.raises(ApiError) as refused:
@@ -597,7 +661,7 @@ async def test_a_session_with_room_for_its_reviews_reaches_its_answer(world: Wor
     assert (await council.execute(session_id, _collaborators(world))).status == "completed"
 
 
-async def test_a_session_whose_reviews_no_longer_fit_fails_at_once_and_is_refunded(
+async def test_a_session_whose_reviews_no_longer_fit_fails_at_once_and_is_charged_nothing(
     world: World,
 ) -> None:
     """The ceiling lifts over days, so an attempt made again would only be refused again."""
@@ -685,7 +749,6 @@ async def test_a_session_cancelled_while_no_worker_held_it_is_closed_by_the_next
     world: World,
 ) -> None:
     session_id = await _start(world)
-    held = (await _entry(world, await _row(world, session_id))).held_credits
     before = world.buckets.credits_of(world.user.id)
     async with world.database.session() as session:
         row = await session.get(CouncilSession, session_id)
@@ -696,14 +759,13 @@ async def test_a_session_cancelled_while_no_worker_held_it_is_closed_by_the_next
 
     assert (await _row(world, session_id)).status is CouncilStatus.CANCELLED
     assert world.client.requests == []
-    assert world.buckets.credits_of(world.user.id) == before + held
+    assert world.buckets.credits_of(world.user.id) == before
     assert world.stream.kinds(str(session_id)) == [EventKind.STOPPED.value]
 
 
 async def test_a_queued_session_of_an_account_shut_out_is_closed_unstarted(world: World) -> None:
-    """§5.8: nothing works for it, nothing is spent on it, and its hold goes back."""
+    """§5.8: nothing works for it, nothing is spent on it, and nothing is charged for it."""
     session_id = await _start(world)
-    held = (await _entry(world, await _row(world, session_id))).held_credits
     before = world.buckets.credits_of(world.user.id)
     async with world.database.session() as session:
         user = await session.get(User, world.user.id)
@@ -714,7 +776,8 @@ async def test_a_queued_session_of_an_account_shut_out_is_closed_unstarted(world
 
     assert (await _row(world, session_id)).status is CouncilStatus.CANCELLED
     assert world.client.requests == []
-    assert world.buckets.credits_of(world.user.id) == before + held
+    assert world.buckets.credits_of(world.user.id) == before
+    assert (await _entry(world, await _row(world, session_id))).status is LedgerStatus.RELEASED
 
 
 async def test_a_cancel_that_lands_during_the_synthesis_wins_over_the_delivery(
@@ -755,7 +818,7 @@ async def test_a_cancel_of_a_finished_session_changes_nothing(world: World) -> N
     assert row.status is CouncilStatus.COMPLETED and row.cancel_requested_at is None
 
 
-async def test_a_session_that_outlives_its_hold_is_failed_and_its_hold_returned(
+async def test_a_session_that_outlives_its_lease_is_failed_and_charged_nothing(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     async def slow() -> None:
@@ -764,7 +827,6 @@ async def test_a_session_that_outlives_its_hold_is_failed_and_its_hold_returned(
     count = world.settings.council_panelist_count
     world.client.say(TAKE, *(Say(f"take {i}", before=slow) for i in range(count)))
     session_id = await _start(world)
-    held = (await _entry(world, await _row(world, session_id))).held_credits
     before = world.buckets.credits_of(world.user.id)
     monkeypatch.setattr(world.credits, "seconds_left", lambda reservation, at: 0.2)
 
@@ -773,7 +835,7 @@ async def test_a_session_that_outlives_its_hold_is_failed_and_its_hold_returned(
     row = await _row(world, session_id)
     assert row.status is CouncilStatus.FAILED
     assert (await _entry(world, row)).status is LedgerStatus.RELEASED
-    assert world.buckets.credits_of(world.user.id) == before + held
+    assert world.buckets.credits_of(world.user.id) == before
     assert world.notifier.raised == []
 
 

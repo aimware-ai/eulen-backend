@@ -10,10 +10,10 @@ fixes its position:**
 2. **Refuse before reserving where region A and the turn will not fit** (§8.4). That check
    needs neither retrieval nor a model call, so it is the last thing `prepare` does and it
    costs a student nothing when it fires.
-3. **Hold credits before the work** (§18.5), through `MeteredInference`, which refuses
+3. **Admit the turn before the work** (§18.5), through `MeteredInference`, which refuses
    with the typed, honest response §18.8 requires rather than a generic error.
 4. **Classify the turn** (§10.2) — one structured call at `purpose = router`, inside the
-   hold, charged to the turn at what it cost (§18.3) and admitted by §20.2 like every other
+   metered turn, charged to it at what it cost (§18.3) and admitted by §20.2 like every other
    request.
 5. **Walk the source hierarchy** (§10.1.1), recording what every rung said (§10.11).
 6. **Retrieve memory, degrading rather than failing** (§11.6). A memory-store timeout
@@ -74,6 +74,7 @@ from collections.abc import (
 )
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from typing import Any, Final, cast
 
 from sqlalchemy import update
@@ -122,7 +123,7 @@ from eulen.inference.client import (
     failure_of,
     truncated,
 )
-from eulen.inference.metered import MeteredInference
+from eulen.inference.metered import MeteredInference, call_bound
 from eulen.inference.metered import Turn as MeteredTurn
 from eulen.inference.prompt import region_a
 from eulen.inference.reasoning import effort_for
@@ -278,7 +279,7 @@ class Prepared:
 
     user_id: uuid.UUID
     dial: str
-    """The reasoning level the student's turn is held for and sent at — their stored
+    """The reasoning level the student's turn is sent at — their stored
     level, resolved against the levels the served model offers (`ReasoningLevels.resolve`)."""
 
     depth: int
@@ -323,11 +324,11 @@ class Prepared:
     participants in a shared thread, and who redirected the answer this turn replaces."""
 
     embedding_calls: tuple[ModelCall, ...] = ()
-    """The query embedding's calls, where no hold existed yet to charge them to when they
-    were made — `prepare`'s callers, which hold the turn inside `run`. `run` charges them to
-    the turn as soon as its hold is open. Empty for a conductor-run turn, whose hold existed
-    first and was charged at once (`compose`). §8.6's compaction is not among them: it is made
-    inside the hold (`_compact`)."""
+    """The query embedding's calls, where no action existed yet to charge them to when they
+    were made — `prepare`'s callers, which admit the turn inside `run`. `run` charges them to
+    the turn as soon as it is admitted. Empty for a conductor-run turn, which was admitted
+    first and charged at once (`compose`). §8.6's compaction is not among them: it is made
+    inside the metered turn (`_compact`)."""
 
     memory_selection: tuple[memory_service.RankedMemory, ...] = ()
     """The facts behind `memories`, in the same order: which they are and whether each shares a
@@ -362,7 +363,7 @@ class Prepared:
 
     Decided while composing — where the thread's rows and their sequences are in hand, and
     where the cache can be asked what a previous turn already summarised — and *made* inside
-    the turn's hold, because it is a provider call charged to this turn (§18.6, §9.4).
+    the metered turn, because it is a provider call charged to this turn (§18.6, §9.4).
     """
 
     recalled: str | None = None
@@ -763,7 +764,7 @@ class TurnRunner:
         """The level `user`'s turn runs at under `subscription`: their stored level, held to what
         the plan permits now (`entitlements.permitted_level`, §9.5).
 
-        **Decided once, when the turn is admitted.** The conductor reserves the hold at it and
+        **Decided once, when the turn is admitted.** The conductor
         records it on the `generations` row (`open_turn`), and the worker runs the turn at what
         the row recorded (`compose`), so a stored preference never reaches above the plan and
         nothing that changes after admission changes the level a turn runs at."""
@@ -772,6 +773,25 @@ class TurnRunner:
         )
 
     # ------------------------------------------------------------------ preparation ---
+
+    def answer_room(self, level: str, at: datetime) -> Decimal:
+        """The least a turn's answer at `level` can be cleared for: the room the student's
+        31-day cost ceiling must have for the turn to start (`CreditService.reserve`'s `room`,
+        §32.108).
+
+        A turn is worth nothing without its answer, and the answer is cleared at the most it
+        can cost: its prompt, and the level's whole output cap (`call_bound`). The cap is known
+        before there is a prompt, so a turn the ceiling has no room for even that much of is
+        refused before the message is written, with the instant the ceiling lifts, rather than
+        at its first call with the message already in the thread. What the prompt adds is
+        known only once it is built, and can still refuse the call there.
+        """
+        return call_bound(
+            self._metered.credits,
+            input_tokens=0,
+            max_output_tokens=self._metered.client.max_output_tokens(self.effort(level)),
+            at=at,
+        )
 
     async def ensure_fits(self, user: User, content: str) -> None:
         """§8.4's floor, against this runner's own budget: region A and `content` together.
@@ -809,8 +829,8 @@ class TurnRunner:
         Degradation, not a disabled layer. The calls are returned whatever the outcome,
         because the provider billed them.
 
-        **Where a hold is open the embedding clears the student's ceiling first** (§32.108), and
-        is charged to that hold here. A student the ceiling refuses at this point could not
+        **Where the turn is admitted the embedding clears the student's ceiling first**
+        (§32.108), and is charged to it here. A student the ceiling refuses at this point could not
         afford the far larger model call that follows either.
         """
         if self._embed is None:
@@ -917,8 +937,7 @@ class TurnRunner:
         `user` is the **acting** participant, never assumed to be the thread's creator: it
         is who authored both messages and who is metered (§16.5's no pooling). `skills` are the
         identifiers the student attached, recorded on their message (§15.6). `level` is the one
-        the turn was admitted at (`level_of`), so the row records the effort its hold was sized
-        for.
+        the turn was admitted at (`level_of`), so the row records the effort it runs at.
         """
         effort = self.effort(level)
         await service.hold(session, thread.id)
@@ -999,14 +1018,14 @@ class TurnRunner:
         `ContextTooLargeError` here is a refusal at the first moment the answer is knowable —
         checked before the query is embedded, so a refused turn has cost nothing at all.
 
-        `reservation_id` is the turn's hold where one was taken before it was composed (the
+        `reservation_id` is the turn's action where it was admitted before it was composed (the
         conductor's); the query embedding is charged to it the moment it is made, so no
         failure between here and the answer can lose that cost.
 
-        **`level` is the one the turn was admitted at** — its hold was sized at it and its row
+        **`level` is the one the turn was admitted at** — its row
         records it (`open_turn`) — and the turn runs at it, never at a level re-derived here: a
         dial moved or a plan changed while the turn waited for a worker changes nothing an
-        admitted turn sends or what its hold covers. Council runs at its stored setting for the
+        admitted turn sends. Council runs at its stored setting for the
         same reason. A level the served model no longer offers is refused here, before anything
         is spent, rather than sent as some other level.
 
@@ -1588,7 +1607,7 @@ class TurnRunner:
     ) -> Prepared:
         """Make the compaction this turn is due, and return the turn that answers with it.
 
-        **Inside the hold, and charged to this turn** (§8.6, §9.4 rule 2): it is an auxiliary
+        **Inside the metered turn, and charged to it** (§8.6, §9.4 rule 2): it is an auxiliary
         call like the router's, and an auxiliary call is billed to the turn that caused it at
         exactly what it cost.
 
@@ -1710,12 +1729,10 @@ class TurnRunner:
         block = (
             self._metered.adopt(subscription, reservation)
             if reservation is not None
-            else self._metered.turn(
-                subscription, action=Action.REASONING_MESSAGE, reasoning_level=prepared.dial
-            )
+            else self._metered.turn(subscription, action=Action.REASONING_MESSAGE)
         )
         turn: MeteredTurn | None = None
-        """The metered turn, once the hold is open, for the handlers outside its block.
+        """The metered turn, once it is admitted, for the handlers outside its block.
 
         Bound separately because `except InferenceError` below sits outside the `async with`
         and has no other way to reach the instant §20.2 admitted the generation — which is a
@@ -1939,7 +1956,7 @@ class TurnRunner:
         self, live: streaming.AnswerStream, subscription: Subscription, terminal: Event
     ) -> list[Event]:
         """Publish how this generation's stream ends: the budget it left the student (§18.8,
-        `EventKind.BUDGET`), then `terminal`. After the hold has settled, so the budget counts
+        `EventKind.BUDGET`), then `terminal`. After the turn has settled, so the budget counts
         what this turn was charged — or, for a turn that failed, that it was charged nothing."""
         budget = await remaining_budget(self._database, self._metered.credits, subscription)
         return await live.publish_many([terminal] if budget is None else [budget, terminal])
@@ -2276,7 +2293,7 @@ class TurnRunner:
         # `eval/thinking/runs/primary.jsonl` holds a `low`-effort turn that reported 17,007
         # output tokens against the 16,000 this backend sent, with `finish_reason` absent and
         # an answer that ends normally — so the model was not cut off by the bound, it went
-        # past it. Both the hold and the worst-case cost bound are sized from that cap
+        # past it. The worst-case cost bound is sized from that cap
         # (`accounts/pricing/bounds`), so an overrun is the one thing §18.5's arithmetic
         # cannot absorb, and until now nothing recorded that it had happened.
         effort = self.effort(prepared.dial)

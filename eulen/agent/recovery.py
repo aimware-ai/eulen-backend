@@ -31,7 +31,7 @@ on it, so one that has begun is waited for as long as any job may run.
 (`council.deliver_undelivered`; migration 0088 is expand-only), once, under the session's row
 lock.
 
-The sweep does not end a run. A run whose hold was closed meanwhile is failed, and one whose
+The sweep does not end a run. A run whose action was closed meanwhile is failed, and one whose
 lifetime has run out is failed honestly, by the executor the new job starts (`execute`), which
 is the one place that knows how to settle or release it; and an occurrence that had begun is
 concluded by its new job, never run again (`tasks.run_scheduled_task`).
