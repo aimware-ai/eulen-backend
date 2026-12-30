@@ -59,16 +59,16 @@ never looked (§10.11).
    none. Nothing is dropped for being in a different language from the question.
 4. **Exclude retracted sources** (§32.40) — *before* ranking, because exclusion is not a
    penalty and a retracted paper must not be able to rank at all.
-5. **Materialise** into `corpus_chunks`, so a passage can be cited and §10.12 can verify
-   against the stored text.
-6. **Refine by credibility** (§10.7) — DOAJ membership, citation count and recency order the
+5. **Refine by credibility** (§10.7) — DOAJ membership, citation count and recency order the
    passages whose fused relevance scores are identical; they never reorder one the spine
    separates. There is deliberately no relevance floor here: a floor needs a calibrated
    relevance scale (`retrieval_relevance_floor` governs the corpus rungs, whose relevance is
    an absolute `[0, 1]` claim per candidate — `ranking.relevance`), and this rung's spine is
    a reciprocal-rank sum whose units are not a threshold anybody could set.
-7. **Rerank** with the same cross-encoder the internal rungs use, then cut to what was asked
+6. **Rerank** with the same cross-encoder the internal rungs use, then cut to what was asked
    for.
+7. **Materialise** what is left into `corpus_chunks`, so a passage can be cited and §10.12 can
+   verify against the stored text.
 
 Steps 1 and 2 are specific to this rung's multi-provider fan-out and stay here. Steps 3
 through 7 are shared with rung 4 since §33.1 item 6's redesign, extracted to
@@ -77,7 +77,7 @@ owe a retracted DOI the same exclusion, so the recipe is written once (§10.1.1'
 no-duplicate-evidence-path principle, applied to how evidence is *ranked* rather than only
 to where it is *sourced*).
 
-Steps 3 and 4 are filters and come first; 6 and 7 are ranking and come last. Doing
+Steps 3 and 4 are filters and come before the ranking of 5 and 6. Doing
 credibility as a penalty inside ranking would let a retracted paper rank fourth instead of
 not at all, which is precisely what §32.40 refuses.
 

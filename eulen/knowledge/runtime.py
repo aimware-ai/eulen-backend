@@ -562,6 +562,7 @@ def build_knowledge_runtime(
             # takes one, rather than a second number this rung alone would need tuning.
             candidate_limit=settings.retrieval_candidate_limit,
             disabled=disabled,
+            rerank_ceiling=settings.retrieval_rerank_candidates,
             preprints=preprints,
         )
     )

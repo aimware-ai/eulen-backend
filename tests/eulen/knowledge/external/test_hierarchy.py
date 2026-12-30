@@ -69,7 +69,7 @@ from eulen.knowledge.sources import (
     UnavailableSource,
 )
 from tests.conftest import until_waiting_on_a_lock
-from tests.eulen.knowledge.external.conftest import RecordingCredits
+from tests.eulen.knowledge.external.conftest import RecordingCredits, silent_registrants
 from tests.eulen.knowledge.external.test_papers import StubFirecrawl, hit
 
 RETRACTED_DOI = "10.1016/j.retracted.2019.01"
@@ -673,6 +673,23 @@ async def test_ranking_that_outlasts_the_rung_is_an_error_rather_than_an_empty(
     outcome = await source.search(request(deadline_seconds=0.5))
 
     assert outcome.state is CapabilityState.ERROR
+
+
+async def test_papers_are_returned_when_the_registrants_and_the_corpus_are_slow(
+    session: AsyncSession, database: object, slow_writes: list[str]
+) -> None:
+    """**The loss of 2026-12-30**, in this rung: fifty found papers, a registrant that never
+    answers, and a corpus that takes 50 ms a paper. The label and the forty-two papers the
+    answer would not carry are what is given up."""
+    found = tuple(candidate(f"10.1000/slow.{i:02}", f"Paper {i:02}", SOUND_TEXT) for i in range(50))
+    source = academic(StubProvider("crossref", candidates=found), database=database)
+    source._preprints = silent_registrants()
+
+    outcome = await source.search(request(deadline_seconds=2.0))
+
+    assert outcome.state is CapabilityState.OK
+    assert [p.document_title for p in outcome.passages] == [f"Paper {i:02}" for i in range(8)]
+    assert len(slow_writes) == 8
 
 
 @pytest.mark.parametrize("failure", ["hangs", "raises"])

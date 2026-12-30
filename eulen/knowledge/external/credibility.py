@@ -58,7 +58,6 @@ from urllib.parse import unquote
 
 from sqlalchemy import ColumnElement, Select, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.knowledge.external.models import SourceRecord
@@ -357,10 +356,12 @@ class CredibilityStore:
         row keeps the date its flag was written or last confirmed.
 
         **Two turns can meet one new paper at the same moment**, and both find nothing to
-        merge into. The insert is therefore a SAVEPOINT: the second one waits on the unique
-        DOI index until the first commits, loses exactly that insert, and merges into the row
-        that won — so its provider's signals are kept rather than the caller's whole
-        transaction being failed by a paper somebody else catalogued first. Under Postgres's
+        merge into. The insert therefore yields to a conflict: the second one waits on the unique
+        DOI index until the first commits, inserts nothing, and merges into the row that won —
+        so its provider's signals are kept rather than the caller's whole transaction being
+        failed by a paper somebody else catalogued first. In one statement and not a SAVEPOINT's
+        three, because a turn catalogues up to `retrieval_candidate_limit` papers from every
+        source it asked before it ranks any. Under Postgres's
         READ COMMITTED the re-read is a new snapshot, so the winner's row is visible to it. A row
         already there is read under its lock, so that both turns' signals are kept there too.
         """
@@ -371,26 +372,25 @@ class CredibilityStore:
         existing = await session.scalar(held)
 
         if existing is None:
-            record = SourceRecord(
-                id=uuid.uuid4(),
-                doi=normalise_doi(signals.doi),
-                external_ids=dict(signals.external_ids),
-                in_doaj=signals.in_doaj,
-                retracted=signals.retracted,
-                citation_count=signals.citation_count,
-                year=signals.year,
-                fetched_at=now,
+            inserted = await session.scalar(
+                pg_insert(SourceRecord)
+                .values(
+                    id=uuid.uuid4(),
+                    doi=normalise_doi(signals.doi),
+                    external_ids=dict(signals.external_ids),
+                    in_doaj=signals.in_doaj,
+                    retracted=signals.retracted,
+                    citation_count=signals.citation_count,
+                    year=signals.year,
+                    fetched_at=now,
+                )
+                .on_conflict_do_nothing(index_elements=[SourceRecord.doi])
+                .returning(SourceRecord)
             )
-            try:
-                async with session.begin_nested():
-                    session.add(record)
-            except IntegrityError:
-                existing = await session.scalar(held)
-                if existing is None:
-                    # Not the race: whatever was violated is not a row this key can find.
-                    raise
-            else:
-                return record
+            if inserted is not None:
+                return inserted
+            # The conflict is on the DOI, and a work that has one is found by it (`key`).
+            existing = (await session.execute(held)).scalar_one()
 
         merged: dict[str, Any] = dict(existing.external_ids or {})
         merged.update({k: v for k, v in signals.external_ids.items() if v})

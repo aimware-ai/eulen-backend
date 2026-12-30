@@ -20,6 +20,7 @@ in the student's language.
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager, nullcontext
@@ -27,11 +28,16 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
+import httpx2
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts.ledger import ModelCall
+from eulen.inference.client import CredentialReference
+from eulen.knowledge import corpus
 from eulen.knowledge.external import candidate_ranking
+from eulen.knowledge.external.boundary import chunk_text
 from eulen.knowledge.external.credibility import CredibilitySignals, CredibilityStore
 from eulen.knowledge.external.firecrawl import (
     PaperMetadata,
@@ -47,9 +53,9 @@ from eulen.knowledge.external.papers import ABSTRACT_DISCLOSURE, MAX_PAPERS_READ
 from eulen.knowledge.external.preprints import is_preprint
 from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
 from eulen.knowledge.passages import Passage
-from eulen.knowledge.rerank import NoReranker
+from eulen.knowledge.rerank import HostedReranker, NoReranker
 from eulen.knowledge.sources import PREPRINT_NOTE, SourceKind, SourceRequest
-from tests.eulen.knowledge.external.conftest import RecordingCredits, unpaced
+from tests.eulen.knowledge.external.conftest import RecordingCredits, silent_registrants, unpaced
 
 ABSTRACT = (
     "Chloroplast thylakoid membranes convert absorbed light into a proton gradient that "
@@ -104,6 +110,7 @@ def rung(
     candidate_limit: int = 20,
     ledger: RecordingCredits | None = None,
     pacer: object = None,
+    rerank_ceiling: int = 0,
 ) -> PaperPassageSource:
     return PaperPassageSource(
         firecrawl=firecrawl,  # type: ignore[arg-type]
@@ -115,6 +122,7 @@ def rung(
         english_configuration="english",
         arabic_configuration="arabic",
         candidate_limit=candidate_limit,
+        rerank_ceiling=rerank_ceiling,
     )
 
 
@@ -527,14 +535,14 @@ def grounded(monkeypatch: pytest.MonkeyPatch) -> list[ExternalCandidate]:
 
 
 class _Registrants:
-    """A registrant lookup that takes all the time it is given and calls every DOI a preprint."""
+    """A registrant lookup that takes a while and calls every DOI a preprint."""
 
-    async def resolve(self, ids: Sequence[str], *, timeout: float = 1.5) -> dict[str, bool]:
-        await asyncio.sleep(timeout)
+    async def resolve(self, ids: Sequence[str], *, until: float | None = None) -> dict[str, bool]:
+        await asyncio.sleep(0.1)
         return {identity: True for identity in ids if identity.startswith("doi:")}
 
 
-async def test_a_slow_registrant_costs_a_label_and_never_the_papers(
+async def test_a_registrant_that_answers_after_the_ranking_still_labels_the_papers(
     grounded: list[ExternalCandidate],
 ) -> None:
     """And what it says of a paper is said of a passage read from inside it too (§22.4)."""
@@ -548,7 +556,7 @@ async def test_a_slow_registrant_costs_a_label_and_never_the_papers(
     source._store = _FlagStore()
     source._preprints = _Registrants()  # type: ignore[assignment]
 
-    await source.search(request(deadline_seconds=0.4))
+    await source.search(request(deadline_seconds=2.0))
 
     assert {found.text: found.registrant_preprint for found in grounded} == {
         ABSTRACT: True,
@@ -606,17 +614,7 @@ def test_two_copies_of_a_paper_are_one_with_what_each_knows() -> None:
 
 
 def test_a_non_finite_score_counts_as_no_relevance() -> None:
-    def scored(score: float) -> Passage:
-        return Passage(
-            chunk_id=uuid.uuid4(),
-            document_id=uuid.uuid4(),
-            document_title="A paper",
-            text=ABSTRACT,
-            disclosure="",
-            score=score,
-        )
-
-    assert [candidate_ranking._relevance(scored(score)) for score in (0.4, -1.0, float("nan"))] == [
+    assert [candidate_ranking._relevance(score) for score in (0.4, -1.0, float("nan"))] == [
         0.4,
         0.0,
         0.0,
@@ -826,6 +824,146 @@ async def test_ranking_that_outlasts_the_rung_is_an_error_not_an_empty(
     outcome = await rung(StubFirecrawl(hits=(hit("p1"),))).search(request(deadline_seconds=0.2))
 
     assert outcome.state is CapabilityState.ERROR
+
+
+# ------------------------------------------- a ranking window most of which is gone ---
+
+
+@dataclass
+class _Reranker:
+    """A rerank stage that notes what it was given, and prefers the last of it."""
+
+    seen: list[tuple[Passage, ...]] = field(default_factory=list)
+    deadlines: list[float | None] = field(default_factory=list)
+
+    async def rerank(
+        self,
+        query: str,
+        passages: Sequence[Passage],
+        *,
+        charge: object = None,
+        deadline: float | None = None,
+    ) -> tuple[Passage, ...]:
+        self.seen.append(tuple(passages))
+        self.deadlines.append(deadline)
+        return tuple(reversed(passages))
+
+
+def many(count: int) -> tuple[PaperSearchHit, ...]:
+    return tuple(
+        hit(f"p{i}", title=f"Paper {i}", doi=f"10.1000/many.{i}", score=1.0 - i / 100)
+        for i in range(count)
+    )
+
+
+async def test_papers_are_returned_when_a_registrant_never_answers(
+    session: AsyncSession, database: object
+) -> None:
+    """**The loss of 2026-12-30.** The label is optional (§22.4) and the papers are not."""
+    source = rung(StubFirecrawl(hits=many(3)), database=database)
+    source._preprints = silent_registrants()
+
+    outcome = await source.search(request(deadline_seconds=2.0))
+
+    assert outcome.state is CapabilityState.OK
+    assert [p.document_title for p in outcome.passages] == ["Paper 0", "Paper 1", "Paper 2"]
+    assert all(p.disclosure == ABSTRACT_DISCLOSURE for p in outcome.passages)
+
+
+async def test_only_the_papers_an_answer_will_carry_are_written(
+    session: AsyncSession, database: object, slow_writes: list[str]
+) -> None:
+    """Fifty found papers took longer to write than the rung had left, and every one was lost."""
+    outcome = await rung(StubFirecrawl(hits=many(50)), database=database).search(
+        request(deadline_seconds=2.0)
+    )
+
+    assert outcome.state is CapabilityState.OK
+    assert [p.document_title for p in outcome.passages] == [f"Paper {i}" for i in range(8)]
+    assert sorted(slow_writes) == [f"Paper {i}" for i in range(8)]
+
+
+async def test_a_slow_rerank_keeps_the_order_the_papers_had_and_is_not_charged(
+    session: AsyncSession, database: object, slow_writes: list[str]
+) -> None:
+    """The real stage against a route that never answers: it gives up in time for the write, and
+    a call that brought back no receipt charges nobody."""
+
+    async def never(_: httpx2.Request) -> httpx2.Response:
+        await asyncio.Event().wait()
+        return httpx2.Response(200)
+
+    charged: list[ModelCall] = []
+
+    async def record(call: ModelCall) -> None:
+        charged.append(call)
+
+    source = rung(StubFirecrawl(hits=many(50)), database=database)
+    source._reranker = HostedReranker(
+        base_url="https://gateway.test",
+        model="a-reranker",
+        credential=CredentialReference(entry_point="TEST", read=lambda: "key"),
+        timeout_seconds=5.0,
+        max_retries=0,
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(never)),
+        record=record,
+    )
+
+    outcome = await source.search(request(deadline_seconds=3.0))
+
+    assert outcome.state is CapabilityState.OK
+    assert [p.document_title for p in outcome.passages] == [f"Paper {i}" for i in range(8)]
+    assert charged == []
+
+
+async def test_the_reranker_is_given_the_best_of_the_papers_and_leaves_time_for_the_write(
+    session: AsyncSession, database: object
+) -> None:
+    """§10.5: bounded by `retrieval_rerank_candidates`, whichever rung found them."""
+    source = rung(StubFirecrawl(hits=many(12)), database=database, rerank_ceiling=10)
+    reranker = _Reranker()
+    source._reranker = reranker
+    started = time.monotonic()
+
+    outcome = await source.search(request(deadline_seconds=5.0, wanted=2))
+
+    [shortlist] = reranker.seen
+    assert [p.document_title for p in shortlist] == [f"Paper {i}" for i in range(10)]
+    [deadline] = reranker.deadlines
+    assert deadline is not None
+    assert deadline <= started + 5.0 - candidate_ranking.WRITE_SECONDS + 0.1
+    assert [p.document_title for p in outcome.passages] == ["Paper 9", "Paper 8"]
+
+
+async def test_what_is_returned_is_what_is_stored(session: AsyncSession, database: object) -> None:
+    """Ranked before it is written, a passage is still the stored chunk a citation points to
+    (§10.12): every piece of a long paper, in the order the ranking gave them."""
+    body = " ".join(f"Sentence {i} is about the thylakoid membrane." for i in range(90))
+    source = rung(StubFirecrawl(hits=(hit("p1", doi="10.1000/long", abstract=body),)))
+    source._database = database  # type: ignore[assignment]
+    source._reranker = _Reranker()
+
+    outcome = await source.search(request())
+
+    stored = await corpus.chunk_texts(session, [p.chunk_id for p in outcome.passages])
+    assert len(outcome.passages) > 1
+    assert [stored[p.chunk_id][0] for p in outcome.passages] == [p.text for p in outcome.passages]
+    assert [p.text for p in outcome.passages] == list(reversed(chunk_text(body)))
+
+
+async def test_a_retracted_paper_is_kept_out_however_little_time_is_left(
+    session: AsyncSession, database: object
+) -> None:
+    """§32.40 on the path that gives up the label and the rerank."""
+    await CredibilityStore().set_retracted(session, ["10.1000/many.0"], now=datetime.now(UTC))
+    await session.commit()
+    source = rung(StubFirecrawl(hits=many(3)), database=database)
+    source._preprints = silent_registrants()
+
+    outcome = await source.search(request(deadline_seconds=1.5))
+
+    assert outcome.state is CapabilityState.OK
+    assert [p.document_title for p in outcome.passages] == ["Paper 1", "Paper 2"]
 
 
 class _SearchOnlyPacer:

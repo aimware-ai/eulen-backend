@@ -133,6 +133,7 @@ class PaperPassageSource:
         arabic_configuration: str,
         candidate_limit: int,
         disabled: frozenset[str] = frozenset(),
+        rerank_ceiling: int = 0,
         preprints: PreprintResolver | None = None,
     ) -> None:
         self._firecrawl = firecrawl
@@ -147,6 +148,7 @@ class PaperPassageSource:
         self._arabic = arabic_configuration
         self._candidate_limit = candidate_limit
         self._disabled = disabled
+        self._rerank_ceiling = rerank_ceiling
         self._store = CredibilityStore()
 
     @property
@@ -162,8 +164,9 @@ class PaperPassageSource:
         (§10.11).
 
         Shaped like `AcademicSource.search`, deliberately: the vendor gets its own bound
-        (`VENDOR_SHARE`), ranking gets whatever is left, and a single backstop at the rung's
-        full deadline catches only a defect in Eulen's own code rather than a slow vendor.
+        (`VENDOR_SHARE`), ranking gets whatever is left, and what cannot be finished in it is
+        given up in the order `candidate_ranking` states: the label, the rerank, and only then
+        the papers.
         """
         started = time.monotonic()
         try:
@@ -214,6 +217,7 @@ class PaperPassageSource:
                     disclosure=SourceKind.PAPER_PASSAGES.disclosure,
                     english_configuration=self._english,
                     arabic_configuration=self._arabic,
+                    rerank_ceiling=self._rerank_ceiling,
                     charge=charger(self._credits, request),
                     preprints=self._preprints,
                     deadline=time.monotonic() + remaining,

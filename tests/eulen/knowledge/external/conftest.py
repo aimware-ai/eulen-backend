@@ -14,13 +14,15 @@ what `record_vendor_call` actually takes.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import cast
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import Environment, load_settings
 from eulen.accounts.credits import CreditService
@@ -29,8 +31,12 @@ from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import Action
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.data.redis import RedisConnection
+from eulen.knowledge.external import materialise as materialise_module
 from eulen.knowledge.external import plans
+from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.pacing import POLICIES, ProviderPacer, ProviderPolicy
+from eulen.knowledge.external.preprint_resolution import PreprintResolver
+from eulen.knowledge.passages import Passage
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,3 +146,36 @@ def unpaced(*, policies: Mapping[str, ProviderPolicy] = POLICIES) -> ProviderPac
 @pytest.fixture
 def every_provider_planned(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(plans, "PRIMARY", widened_plan())
+
+
+class _SilentRegistrant:
+    """A registrant that never answers."""
+
+    async def content_types(self, dois: Sequence[str], *, timeout: float) -> dict[str, str]:
+        await asyncio.Event().wait()
+        return {}
+
+
+def silent_registrants() -> PreprintResolver:
+    return PreprintResolver(
+        crossref=_SilentRegistrant(),  # type: ignore[arg-type]
+        datacite=_SilentRegistrant(),  # type: ignore[arg-type]
+        pacer=unpaced(),
+    )
+
+
+@pytest.fixture
+def slow_writes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """A corpus that takes 50 ms over each paper, and the papers written to it."""
+    written: list[str] = []
+    real = materialise_module.materialise
+
+    async def slow(
+        session: AsyncSession, item: ExternalCandidate, **options: object
+    ) -> tuple[Passage, ...]:
+        written.append(item.title)
+        await asyncio.sleep(0.05)
+        return await real(session, item, **options)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(materialise_module, "materialise", slow)
+    return written
