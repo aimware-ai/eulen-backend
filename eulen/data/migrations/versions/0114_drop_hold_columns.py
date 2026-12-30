@@ -69,7 +69,7 @@ the ledger behind itself."""
 
 
 def upgrade() -> None:
-    op.execute(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT}'")
+    op.execute(f"SELECT set_config('lock_timeout', '{LOCK_TIMEOUT}', true)")
     for table, column in DROPPED:
         op.drop_column(table, column)
 
