@@ -3279,6 +3279,25 @@ of every service, read from each service's log.
    can no longer run** once 0115 has: it selects columns that are gone. `alembic downgrade`
    restores both columns, null.
 
+**0116 (whether web search was the person's own choice, over two releases; §32.160).** The rule of
+the two entries above holds, because every service reads `users`: the second release is merged only
+once the first is the active deployment of every service, and `api`'s active deployment must be the
+first release's commit, since its pre-deploy command is what runs the migration.
+
+1. **0116, with no code.** `users.web_search_chosen`, not null and `false` by default, and `true`
+   for every account whose web search is on. The running version neither reads nor writes it. The
+   migration waits at most five seconds for the table's lock and fails the deploy rather than queue
+   requests behind it; a failed deploy changes nothing and is run again.
+2. **No migration.** The code reads and writes the column. A rollback is a deploy of the previous
+   image: it reads `web_search_enabled`, which every release writes as the person set it, so whoever
+   chose keeps their choice, and web search is off for whoever only had it by default. A person who
+   turns it off for the first time while the older image runs is not recorded as having chosen.
+
+**Do not run `alembic downgrade` past 0116 once the second release has served anybody.** It drops the
+only record of who turned web search off, and rolling forward again would give those people the
+default. Export the ids first (`SELECT id FROM users WHERE web_search_chosen AND NOT
+web_search_enabled`) and set the column for them again, or roll forward.
+
 **An institution's history survives a rollback past a new event kind, from this release on.**
 Postgres cannot drop an enum value, so a kind a later release adds to `institution_event_kind` stays
 after its code is rolled back. This release reads such a row as `kind: "unknown"`, with the stored
