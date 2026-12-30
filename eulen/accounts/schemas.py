@@ -221,6 +221,15 @@ class MeResponse(BaseModel):
     web searches is never told they are out of messages.
     """
 
+    web_search_on_from: date | None
+    """The day the texts that turn web search on by default come into force, while that is still to
+    come and would change something for this person: it is off, and they never chose (§32.160).
+
+    A client shown a date can say what is coming and offer to keep web search off, which is a
+    `PATCH /v1/me/preferences` of `web_search_enabled: false`. Null once they have chosen either
+    way, and from the day itself, when the consent step (`consent`) takes over.
+    """
+
     sounds_enabled: bool
     """Whether the client plays its interface sounds, as the student last set it — `true`
     until they turn it off (founder decision D4).

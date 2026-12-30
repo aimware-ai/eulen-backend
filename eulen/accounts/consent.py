@@ -35,8 +35,9 @@ from eulen.accounts.models import Consent, Language
 VERSION: Final = date(2026, 12, 26)
 """The version of the Terms and the Privacy Policy in force; the two share one.
 
-It is the date the site prints on both (`LEGAL_VERSION` in `eulen-frontend`), and it moves on the
-day new texts come into force there. Moved alone, it would record a version nobody was shown."""
+It is the date the site prints on both (`DAY_IN_FORCE` in `eulen-frontend`'s
+`site/src/legal-days.ts`), and it moves on the day new texts come into force there. Moved
+alone, it would record a version nobody was shown."""
 
 WEB_SEARCH_DEFAULT_VERSION: Final = date(2027, 2, 8)
 """The first version of the texts that says Eulen searches the web unless the person turns that off

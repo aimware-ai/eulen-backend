@@ -206,3 +206,64 @@ async def test_what_an_older_release_wrote_beside_this_one_is_still_the_persons_
     monkeypatch.setattr(consent, "VERSION", NEW_TEXTS)
     await _accept(api)
     assert (await _me(api))["web_search_enabled"] is False
+
+
+@pytest.mark.parametrize(
+    ("enabled", "chosen", "accepted", "in_force", "expected"),
+    [
+        # Never chose, and the default is still to come.
+        (False, False, None, OLD_TEXTS, NEW_TEXTS),
+        (False, False, OLD_TEXTS, OLD_TEXTS, NEW_TEXTS),
+        # Chose, off or on: nothing will change by itself.
+        (False, True, OLD_TEXTS, OLD_TEXTS, None),
+        (True, True, OLD_TEXTS, OLD_TEXTS, None),
+        (True, False, OLD_TEXTS, OLD_TEXTS, None),
+        # The new texts are in force and not accepted: the consent step says what they change.
+        (False, False, OLD_TEXTS, NEW_TEXTS, None),
+        (False, False, None, NEW_TEXTS, None),
+        # Accepted, so it is on: also where a release rolled back asks for the older texts again.
+        (False, False, NEW_TEXTS, NEW_TEXTS, None),
+        (False, False, NEW_TEXTS, OLD_TEXTS, None),
+    ],
+)
+def test_the_day_it_turns_on_is_told_only_to_whom_it_will(
+    monkeypatch: pytest.MonkeyPatch,
+    enabled: bool,
+    chosen: bool,
+    accepted: date | None,
+    in_force: date,
+    expected: date | None,
+) -> None:
+    monkeypatch.setattr(consent, "VERSION", in_force)
+    user = User(email="a@example.edu.jo", web_search_enabled=enabled, web_search_chosen=chosen)
+    standing = consent.Standing(accepted_version=accepted, accepted_at=None)
+
+    assert web_search.on_from(user, standing) == expected
+
+
+async def test_keeping_it_off_is_one_request_and_then_there_is_nothing_to_tell(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    identity.issue("token")
+    before = await _me(api)
+    assert (before["web_search_enabled"], before["web_search_on_from"]) == (False, "2027-02-08")
+
+    kept = await _set(api, web_search_enabled=False)
+    assert (kept["web_search_enabled"], kept["web_search_on_from"]) == (False, None)
+    assert (await _me(api))["web_search_on_from"] is None
+
+    monkeypatch.setattr(consent, "VERSION", NEW_TEXTS)
+    await _accept(api)
+    assert (await _me(api))["web_search_enabled"] is False
+
+
+async def test_on_the_day_the_consent_step_speaks_instead(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    identity.issue("token")
+    assert (await _me(api))["web_search_on_from"] == "2027-02-08"
+
+    monkeypatch.setattr(consent, "VERSION", NEW_TEXTS)
+    asked = await _me(api)
+
+    assert (asked["consent"]["required"], asked["web_search_on_from"]) == (True, None)

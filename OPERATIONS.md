@@ -1210,8 +1210,8 @@ them. What an operator may need to know:
 ### Publishing a new version of the Terms or the Privacy Policy
 
 The two texts share one version, the date they print. `accounts.consent.VERSION` and the site's
-`LEGAL_VERSION` hold it. On the day new texts come into force, release the site with them first and
-this backend, with the new date, straight after. Every account is then asked to accept
+`DAY_IN_FORCE` (`site/src/legal-days.ts`) hold it. On the day new texts come into force, release the
+site with them first and this backend, with the new date, straight after. Every account is then asked to accept
 (`consent.reason` is `outdated`) and can change nothing until it has. Its scheduled tasks, queued
 messages, weekly recaps and study reminders wait for the same answer (§5.7), so expect fewer of them
 until people have come back. Consents to earlier versions stay in `consents`.
@@ -1222,11 +1222,23 @@ From the texts of 2027-02-08, Eulen searches the web unless the person turns it 
 `VERSION` is the whole change here: the default follows the version each account accepted, so nobody
 has it by the date, by a deploy or by the notice.
 
-**Before the notice goes.** Both releases of 0116 (§8) must be running on every service. The notice
-says that turning web search off is kept, and only the second release records it. An account that
-turned it off before then is not known to have chosen; the notice tells it what to do. The new texts
-must be readable at the addresses the notice gives. The last moment an email can go is 9 January
-2027, 00:00 in Amman (8 January, 21:00 UTC); after it the command refuses.
+**Before the notice goes**, in this order, each live before the next:
+
+1. The column: the first release of 0116 (§8), on every service.
+2. The code: its second release, on every service. Only from here is turning web search off recorded
+   as a choice. An account that turned it off earlier is not known to have chosen, and reads as one
+   that never did.
+3. The app's release with "Keep it off" in Settings, which it shows where `GET /v1/me` gives
+   `web_search_on_from`. The notice names that button. Check it with an account whose web search was
+   never set: `web_search_on_from` is `2027-02-08`, and null after the button is used.
+4. The site's new texts, readable at the four addresses the notice gives, beside the texts in force.
+5. The notice (`python -m eulen.retention.notices`, below). The last moment an email can go is 9
+   January 2027, 00:00 in Amman (8 January, 21:00 UTC); after it the command refuses.
+
+**`WEB_SEARCH_FALLBACK_API_KEY` must not be set in production**, before the day or after it, unless
+the founders first decide on it with terms that rule training out: that provider's terms let it train
+on what it is sent, and the Privacy Policy says otherwise (§32.11). Check that `api` and the workers
+do not have it.
 
 **People who join in the last 30 days, for this notice only.** Until the cutoff, runs of the command a
 few days apart email whoever has joined since. Whoever joins after it is not emailed: the site shows

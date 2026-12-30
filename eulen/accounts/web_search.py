@@ -14,18 +14,40 @@ made, and still refuses.
 
 from __future__ import annotations
 
-from eulen.accounts.consent import WEB_SEARCH_DEFAULT_VERSION, Standing
+from datetime import date
+
+from eulen.accounts import consent
 from eulen.accounts.models import User
 
 
-def is_on(user: User, standing: Standing) -> bool:
+def _chose(user: User) -> bool:
+    """Whether the person set it themselves.
+
+    On is a choice even where it is not marked as one: only a person turns it on, and a release from
+    before the mark may be running beside this one.
+    """
+    return user.web_search_chosen or user.web_search_enabled
+
+
+def is_on(user: User, standing: consent.Standing) -> bool:
     """Whether web search is on for `user`, who has accepted what `standing` says."""
-    # On is a choice even where it is not marked as one: only a person turns it on, and a release
-    # from before the mark may be running beside this one.
-    if user.web_search_chosen or user.web_search_enabled:
+    if _chose(user):
         return user.web_search_enabled
     accepted = standing.accepted_version
-    return accepted is not None and accepted >= WEB_SEARCH_DEFAULT_VERSION
+    return accepted is not None and accepted >= consent.WEB_SEARCH_DEFAULT_VERSION
 
 
-__all__ = ["is_on"]
+def on_from(user: User, standing: consent.Standing) -> date | None:
+    """The day the texts that turn web search on by default come into force, for a person it will
+    change something for: it is off, and not because they said so. `None` for everyone else.
+
+    `None` for them too once those texts are in force: from then on the consent step tells them.
+    """
+    if _chose(user) or is_on(user, standing):
+        return None
+    if consent.VERSION >= consent.WEB_SEARCH_DEFAULT_VERSION:
+        return None
+    return consent.WEB_SEARCH_DEFAULT_VERSION
+
+
+__all__ = ["is_on", "on_from"]

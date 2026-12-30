@@ -165,6 +165,7 @@ async def _me(
         profile_missing=missing_from(user),
         preferred_language=user.preferred_language,
         web_search_enabled=web_search.is_on(user, consent_standing),
+        web_search_on_from=web_search.on_from(user, consent_standing),
         sounds_enabled=user.sounds_enabled,
         reduce_motion=user.reduce_motion,
         auto_resume=user.auto_resume,
