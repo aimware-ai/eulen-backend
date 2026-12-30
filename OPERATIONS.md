@@ -3233,27 +3233,30 @@ default. The previous version neither reads nor writes it, and a row it inserts 
 
 **0113 and 0114 (the six hold columns go, over three releases; §32.156).** Only `api` runs
 migrations, and the scheduler and the workers start on their own, so each of the three is merged
-only once the one before it runs on every service. Railway's `SUCCESS` is not that proof for a
-service without a health check (§1): read each service's log.
+only once the one before it is the active deployment of every service. Railway's `SUCCESS` is
+not that proof for a service without a health check (§1): read each service's log. Both migrations
+wait at most five seconds for a table's lock and fail the deploy rather than queue the ledger
+behind them; a failed deploy changes nothing and is run again.
 
 1. **0113, with no code.** `credit_ledger.estimated_credits` gets a default of zero. Expand-only:
    the running version writes the column itself. `alembic downgrade` takes the default away and
-   keeps every row. Before the second release is merged, `api`'s deploy log must show
-   `Running upgrade 0112 -> 0113`.
+   keeps every row. Before the second release is merged, `api`'s active deployment must be this
+   release's commit: its pre-deploy command is what runs the migration, a failure there fails the
+   deployment, and the previous one then keeps serving. The migration itself logs nothing.
 2. **No migration.** The hand-back of older holds is removed and the six columns are no longer
    mapped; a row written without `estimated_credits` takes the default from step 1. A rollback is a
-   deploy of the previous image. Before the third release is merged, every service must be running
-   this one: `sweep_holds` logs `actions_released=N movements_applied=N` with no
-   `legacy_holds_returned`, and every other service's latest deployment is this release's commit
-   and its log shows it started.
+   deploy of the previous image. Before it is merged, every `sweep_holds` run since holds stopped
+   must have logged `legacy_holds_returned=0`: nothing hands an older hold back afterwards. Before
+   the third release is merged, every service must be running this one: `sweep_holds` logs
+   `actions_released=N movements_applied=N` with no `legacy_holds_returned`, and every other
+   service's active deployment is this release's commit and its log shows it started.
 3. **0114, the contract. Not reversible.** It drops `estimated_credits`, `retained_credits`,
    `retention_charged_credits` and `retention_closed_at` from `credit_ledger`, and
-   `credits_reserved` from `deep_research_runs` and `council_sessions`. It waits at most five
-   seconds for each table's lock and fails the deploy rather than queue the ledger behind it; a
-   failed deploy changes nothing and is run again. A rollback of this release is a deploy of the
-   second release's image. **An image older than the second release can no longer run** once 0114
-   has: it selects columns that are gone. `alembic downgrade` restores the six columns empty,
-   `estimated_credits` at zero and the rest null. The dropped values are not restored.
+   `credits_reserved` from `deep_research_runs` and `council_sessions`. A rollback of this release
+   is a deploy of the second release's image. **An image older than the second release can no
+   longer run** once 0114 has: it selects columns that are gone. `alembic downgrade` restores the
+   six columns empty, `estimated_credits` at zero and the rest null. The dropped values are not
+   restored.
 
 **An institution's history survives a rollback past a new event kind, from this release on.**
 Postgres cannot drop an enum value, so a kind a later release adds to `institution_event_kind` stays
