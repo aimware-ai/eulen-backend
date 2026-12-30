@@ -273,8 +273,8 @@ AWAITING_DROP: Final = frozenset(
 between the code that stopped using a column and the migration that drops it.
 
 They are what was held before the work, which nothing is since §32.155. The release running
-before this one still selects them, so they cannot go in the migration this release runs; the
-comparison below would otherwise report each as a column to drop. The set empties in the
+before this one still selects them, so they stay in the database for this one (§32.156), and
+the comparison below would otherwise report each as a column to drop. The set goes in the
 release whose migration drops them."""
 
 config = context.config
