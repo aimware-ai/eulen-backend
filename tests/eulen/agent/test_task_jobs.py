@@ -1563,6 +1563,9 @@ async def test_a_tasks_skill_prefaces_its_writing_exactly_as_a_turns_does(
     assert len(writing["messages"]) == 2
     assert "tools" not in writing
     assert cards["messages"][-2]["content"].startswith(f"{APA}\n\n")
+    # Written in the language of what the run retrieved, and told so last.
+    assert "Write the set in the main language of the passages" in cards["messages"][-2]["content"]
+    assert cards["messages"][-2]["content"].endswith("and `quote` stays word for word.")
     assert provider.bodies(SELECTION) == []
 
 

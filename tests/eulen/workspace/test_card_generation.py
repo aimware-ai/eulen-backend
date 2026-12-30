@@ -24,8 +24,9 @@ import pytest
 from pydantic import BaseModel, ValidationError
 
 from eulen.accounts.ledger import Purpose
-from eulen.accounts.models import Language
+from eulen.accounts.models import Language, Role
 from eulen.chat import script_guard
+from eulen.inference.audience import Audience
 from eulen.inference.client import Completion, InferenceRequest, Usage
 from eulen.inference.metered import Turn
 from eulen.inference.reasoning import ReasoningLevels
@@ -36,6 +37,9 @@ from eulen.workspace.card_generation import (
     GeneratedCard,
     GeneratedSet,
     GenerationRefusedError,
+    Part,
+    _across,
+    _choice_request,
     _request,
     _sections,
     _written,
@@ -63,6 +67,9 @@ def _card(
         quote=quote,
     )
 
+
+ENGLISH = "The mitochondrion makes most of the cell's ATP. It has two membranes."
+ARABIC = "تنتج الميتوكوندريا معظم طاقة الخلية. ولها غشاءان، داخلي وخارجي."
 
 CELLS = Material(pieces=(Piece(text="Only a living cell divides.", page=9, title="Cells"),))
 
@@ -116,6 +123,76 @@ def test_every_kind_asks_for_its_cards_their_reason_and_their_words(
     assert f"````\n{source}\n````" in prompt
 
 
+@pytest.mark.parametrize("language", list(Language))
+@pytest.mark.parametrize("kind", list(CardSetKind))
+def test_the_last_thing_said_is_to_write_in_the_materials_language(
+    kind: CardSetKind, language: Language
+) -> None:
+    """Never the language the person reads Eulen in: nothing after the material, neither the
+    questions they already have nor the request's own English, has the last word on it."""
+    request = _request(
+        source=ARABIC,
+        kind=kind,
+        count=3,
+        language=language,
+        levels=LEVELS,
+        audience=Audience(role=Role.STUDENT, major="Biology"),
+        asked=("What divides?",),
+    )
+    last = request.messages[-1].content.split(ARABIC)[-1].split("only repeat the answer.")[-1]
+
+    assert last.startswith("\n\nWrite the set in the main language of the passages")
+    assert "whatever language anything else here is in" in last
+    assert "the title and every prompt, answer, choice and explanation" in last
+    assert "A term the passages give in another language stays as they give it" in last
+    assert last.endswith("and `quote` stays word for word.")
+    # No language is named, so one that is neither English nor Arabic is followed as they are.
+    assert "English" not in last and "Arabic" not in last
+
+
+def test_every_section_and_the_choice_are_told_one_language_for_the_whole_text() -> None:
+    """A part that is mostly in another language than the text it belongs to is not written in
+    its own: each part is shown the same lines from across the whole, last but for the rule."""
+    text = "\n\n".join([ARABIC] * 60 + [ENGLISH] * 20)
+    sections = _sections(text, 200)
+    lines = _across(text)
+    prompts = [
+        _request(
+            source=section,
+            kind=CardSetKind.QUIZ,
+            count=2,
+            language=Language.EN,
+            levels=LEVELS,
+            part=Part(number, len(sections), lines),
+        )
+        .messages[-1]
+        .content
+        for number, section in enumerate(sections, 1)
+    ]
+
+    assert ARABIC not in sections[-1]
+    [rule] = {prompt.split("only repeat the answer.")[-1] for prompt in prompts}
+    assert f"```\n{lines}\n```" in rule
+    assert "in the main language of that whole text, even where this part is in another" in rule
+    assert rule.endswith("and `quote` stays word for word.")
+    chosen = _choice_request([_card("flashcard")], count=1, language=Language.AR, levels=LEVELS)
+    assert chosen.messages[-1].content.endswith(
+        "Write the title in the main language of the cards, whatever language this request is in."
+    )
+
+
+@pytest.mark.parametrize("sentence", [ENGLISH, ARABIC])
+def test_the_lines_from_across_a_text_come_from_all_of_it_and_stay_few(sentence: str) -> None:
+    text = f"{sentence}\n\n" * 3_000 + "The end is in the last eighth. " * 3_000
+
+    lines = _across(text).splitlines()
+
+    assert len(lines) == 8
+    assert any("the last eighth" in line for line in lines)
+    assert any(line in " ".join(f"{sentence} {sentence} {sentence}".split()) for line in lines)
+    assert count_text("\n".join(lines)) < 400
+
+
 def test_a_flashcard_set_maps_to_card_rows() -> None:
     generated = GeneratedSet(title="Cells", cards=[_card("flashcard")])
 
@@ -166,9 +243,6 @@ def test_a_generated_card_must_carry_a_prompt_and_an_answer() -> None:
 
 
 # ------------------------------------------------------------------- the whole source ---
-
-ENGLISH = "The mitochondrion makes most of the cell's ATP. It has two membranes."
-ARABIC = "تنتج الميتوكوندريا معظم طاقة الخلية. ولها غشاءان، داخلي وخارجي."
 
 
 @pytest.mark.parametrize("sentence", [ENGLISH, ARABIC])
@@ -255,7 +329,9 @@ async def _write(turn: _Turn, *, count: int) -> GeneratedSet:
             count=1,
             language=Language.EN,
             levels=LEVELS,
-            part=(number, len(turn.drafts)) if len(turn.drafts) > 1 else None,
+            part=Part(number, len(turn.drafts), "lines from the whole")
+            if len(turn.drafts) > 1
+            else None,
         )
         for number, source in enumerate(turn.drafts, 1)
     ]
@@ -283,6 +359,7 @@ async def test_more_sections_than_cards_are_all_read_and_one_set_is_chosen() -> 
 
     assert "omega" in turn.asked[2] and "part 3 of 3" in turn.asked[2]
     assert "3. Last? — An answer" in turn.asked[3]
+    assert all("lines from the whole" in prompt for prompt in turn.asked[:3])
     # Repeated and unknown numbers are ignored, and the set keeps the source's order.
     assert [card.prompt for card in generated.cards] == ["One?", "Last?"]
     assert generated.title == "Whole book"
@@ -332,6 +409,20 @@ async def test_a_term_the_source_itself_holds_is_kept_on_a_card() -> None:
     generated = await _write(turn, count=1)
 
     assert [card.prompt for card in generated.cards] == ["What is 回潮?"]
+    assert turn.repairs == []
+
+
+async def test_arabic_cards_from_arabic_material_keep_their_words_and_their_evidence() -> None:
+    """Nothing after the call minds a language that is not the request's: the script check asks
+    for no rewrite, and a quotation is found in the material as it is written there."""
+    turn = _Turn({ARABIC: ["ما الذي تنتجه الميتوكوندريا؟"]})
+
+    generated = await _write(turn, count=1)
+    generated.cards[0].quote = "تنتج الميتوكوندريا معظم طاقة الخلية"
+    [row], _ = rows_for(generated, Material(pieces=(Piece(text=ARABIC, page=4),)))
+
+    assert row.prompt == "ما الذي تنتجه الميتوكوندريا؟"
+    assert row.evidence is not None and row.evidence.page == 4
     assert turn.repairs == []
 
 
