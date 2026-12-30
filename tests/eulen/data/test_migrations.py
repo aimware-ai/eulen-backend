@@ -549,6 +549,36 @@ async def test_the_migrations_describe_the_models(unmigrated_url: str) -> None:
         await engine.dispose()
 
 
+def _hold_default(connection: Connection) -> str | None:
+    result = connection.execute(
+        text(
+            "SELECT column_default FROM information_schema.columns "
+            "WHERE table_name = 'credit_ledger' AND column_name = 'estimated_credits'"
+        )
+    )
+    default: str | None = result.scalar_one()
+    return default
+
+
+async def test_an_actions_row_need_not_say_what_it_held(unmigrated_url: str) -> None:
+    """0113 (§30.4, §32.156): the hold column is not null, and the release after stops
+    writing it, so a row written without it has to rest at zero. Before the migration there
+    is no default, and its rollback leaves none."""
+    engine = create_async_engine(unmigrated_url)
+    try:
+        async with engine.begin() as connection:
+            await connection.run_sync(_run, "0112")
+            before = await connection.run_sync(_hold_default)
+            await connection.run_sync(_run, "0113")
+            after = await connection.run_sync(_hold_default)
+            await connection.run_sync(_run, "0112", downgrade=True)
+            rolled_back = await connection.run_sync(_hold_default)
+    finally:
+        await engine.dispose()
+
+    assert (before, after, rolled_back) == (None, "0", None)
+
+
 def _columns(connection: Connection, table: str) -> set[str]:
     result = connection.execute(
         text("SELECT column_name FROM information_schema.columns WHERE table_name = :table"),
