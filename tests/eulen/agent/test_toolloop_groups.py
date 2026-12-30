@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 from eulen.accounts.ledger import Purpose
+from eulen.agent.runs import LeaseLostError
 from eulen.agent.toolloop import (
     REPEAT_TOOL_REMINDER,
     TOOL_CALL_CEILING_NOTICE,
@@ -20,7 +21,6 @@ from eulen.agent.toolloop import (
     run_tool_loop,
 )
 from eulen.inference.client import Completion, Usage
-from eulen.inference.metered import HoldExhaustedError
 from eulen.inference.tools import ToolDefinition
 from eulen.inference.wire import Message, ToolCall
 
@@ -59,7 +59,7 @@ def _call(query: str, call_id: str) -> ToolCall:
 
 
 @pytest.mark.parametrize("grouped", [False, True])
-@pytest.mark.parametrize("failure", [StopRequestedError(), HoldExhaustedError("no credit")])
+@pytest.mark.parametrize("failure", [StopRequestedError(), LeaseLostError()])
 async def test_control_flow_errors_escape_tools_before_another_provider_call(
     grouped: bool, failure: Exception
 ) -> None:

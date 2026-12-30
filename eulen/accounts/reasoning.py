@@ -9,8 +9,9 @@ the configuration does not list, so a model that accepts different levels is a c
 change rather than a code change, and no level is ever sent that the model silently treats as
 another one.
 
-**Why the vocabulary lives here rather than in inference (B10).** A hold is priced before a
-turn runs, so `eulen.accounts.pricing.holds` needs the level a turn will be sent at, while
+**Why the vocabulary lives here rather than in inference (B10).** A plan permits levels
+(`eulen.accounts.entitlements`) and what a turn costs is predicted per level
+(`eulen.accounts.pricing.holds`), so the accounts layer needs the set, while
 `eulen.inference` needs the same set to decide what to send. Whoever owned it, one of the two
 would import upward, so it lives beneath both.
 

@@ -400,7 +400,7 @@ class ProviderServerError(ProviderError):
 class ProviderBusyError(ProviderError):
     """The provider refused the call as busy — a `429` (§20.2).
 
-    Still a transient failure for the caller: the turn fails honestly, the hold is released.
+    Still a transient failure for the caller: the turn fails honestly and is charged nothing.
     But **not an outage**, so it does not count toward §20.5's breaker: DeepSeek documents
     `429` both above its account concurrency limit and for "sending requests too quickly", and
     a breaker that read five of those as a dead provider closed all admission for its whole
@@ -446,16 +446,11 @@ def _declared_levels(model: Any) -> tuple[str, ...] | None:
     return tuple(levels)
 
 
-class HoldExhaustedError(InferenceError):
-    """A stepped action's next step could not be held: the source it draws cannot afford
-    that step's bound (§18.5). The action ends its steps there — never mid-call."""
-
-
-class CostCeilingReachedError(HoldExhaustedError):
+class CostCeilingReachedError(InferenceError):
     """A call was not made: its worst case does not fit the student's 31-day ceiling (§32.108).
 
-    A `HoldExhaustedError` so that a stepped action ends its steps the way it does when a
-    window runs out, and writes its report from what it has.
+    The one thing that ends a stepped action's steps before it has finished them — never
+    mid-call — after which it writes its report from what it has.
     """
 
 
@@ -1476,8 +1471,8 @@ class InferenceClient:
             "extra_body": {"reasoning_effort": request.effort}
             | ({} if request.end_user is None else {"user_id": request.end_user}),
             "extra_headers": self.request_headers(request.purpose),
-            # The hard output bound every call carries (§18.5): what makes every call's cost,
-            # and every hold, a number known before the call is made. Reasoning tokens count
+            # The hard output bound every call carries (§18.5): what makes the most a call can
+            # cost a number known before the call is made. Reasoning tokens count
             # against it, because the route reports them inside `completion_tokens`.
             "max_tokens": self.output_bound(request),
         }

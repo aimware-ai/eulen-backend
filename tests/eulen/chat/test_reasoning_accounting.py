@@ -17,7 +17,7 @@ lose:
    settled cost changes when it is present.
 
 The level a turn runs at is pinned here too: decided once, at admission, held to the plan,
-and then the level the hold, the row and the wire all carry — whatever the dial or the plan
+and then the level the row and the wire both carry — whatever the dial or the plan
 says by the time a worker runs the turn — with the evaluation harness's pinned wire effort
 kept as the one deliberate exception.
 
@@ -100,8 +100,8 @@ async def _generation(app: FastAPI, generation_id: str | None = None) -> Generat
         return (await session.execute(select(Generation))).scalars().one()
 
 
-async def _hold_of(runtime: ChatRuntime, generation: Generation) -> CreditLedgerEntry:
-    """The reservation a turn was admitted with."""
+async def _action_of(runtime: ChatRuntime, generation: Generation) -> CreditLedgerEntry:
+    """The action a turn was admitted as."""
     async with runtime.database.session() as session:
         return (
             await session.execute(
@@ -226,17 +226,17 @@ async def _paused_at_the_top_level(
     await subscribe(student, Tier.PLUS, SubscriptionStatus.PAUSED)
 
 
-async def test_a_stored_level_above_the_plan_is_neither_held_nor_sent(
+async def test_a_stored_level_above_the_plan_is_neither_recorded_nor_sent(
     api: httpx2.AsyncClient,
     api_app: FastAPI,
     student: uuid.UUID,
     subscribe: Callable[..., Awaitable[Subscription]],
 ) -> None:
     """§9.5's tier gate, at the turn: a paused Plus student's stored top level runs at Idle's
-    highest, in all three places a turn states its level — the hold it is admitted with, the
-    effort its row records, and the effort that reaches the provider."""
+    highest, in both places a turn states its level — the effort its row records, and the
+    effort that reaches the provider."""
     recorder = Recorder()
-    runtime = install(api_app, answering(recorder=recorder))
+    install(api_app, answering(recorder=recorder))
     await _paused_at_the_top_level(api, student, subscribe)
     idle_highest = LEVELS.levels[-2]
 
@@ -245,10 +245,6 @@ async def test_a_stored_level_above_the_plan_is_neither_held_nor_sent(
     generation = await _generation(api_app)
     assert generation.reasoning_effort == idle_highest
     assert _sent(recorder) == [idle_highest]
-    entry = await _hold_of(runtime, generation)
-    metering = runtime.metered.credits
-    assert entry.held_credits == metering.turn_hold(idle_highest, entry.created_at)
-    assert entry.held_credits != metering.turn_hold(LEVELS.levels[-1], entry.created_at)
     assert (await api.get("/v1/me", headers=bearer(TOKEN))).json()["reasoning_default"] == (
         LEVELS.levels[-1]
     ), "the stored choice is kept, so a resume restores it"
@@ -292,10 +288,10 @@ def test_the_runner_resolves_the_level_through_effort_for_and_nothing_else() -> 
 class HeldQueue(InlineQueue):
     """`InlineQueue`, except that a turn's worker job waits until the test releases it.
 
-    A turn is admitted in the request that starts it — its hold taken and its row written — and
-    composed and run by the job that request dispatches. Holding the job is how a test acts in
-    the interval between the two, which is exactly where a moved dial or a changed plan used to
-    reach a turn its hold had not been sized for.
+    A turn is admitted in the request that starts it — its action opened and its row written —
+    and composed and run by the job that request dispatches. Holding the job is how a test acts
+    in the interval between the two, which is exactly where a moved dial or a changed plan used
+    to reach a turn that had been admitted at another level.
     """
 
     def __init__(self, app: FastAPI) -> None:
@@ -376,7 +372,7 @@ async def test_a_turn_runs_at_its_admitted_level_when_the_dial_moves_before_it_r
     student: uuid.UUID,
     subscribe: Callable[..., Awaitable[Subscription]],
 ) -> None:
-    """The hold, the row and the wire all carry the level the turn was admitted at, though the
+    """The row and the wire both carry the level the turn was admitted at, though the
     student raised their dial while the turn waited for a worker — and a redelivered job, at
     least once by contract (§24.3), sends nothing more."""
     recorder = Recorder()
@@ -393,10 +389,8 @@ async def test_a_turn_runs_at_its_admitted_level_when_the_dial_moves_before_it_r
 
     runtime = getattr(api_app.state, STATE_ATTRIBUTE)
     generation = await _generation(api_app, generation_id)
-    entry = await _hold_of(runtime, generation)
     assert generation.reasoning_effort == "low"
     assert _sent(recorder) == ["low"]
-    assert entry.held_credits == runtime.metered.credits.turn_hold("low", entry.created_at)
 
     asked = len(recorder.requests)
     assert await jobs.run_turn({jobs.STATE_KEY: runtime}, generation_id) == "not_queued"
@@ -422,12 +416,9 @@ async def test_a_turn_admitted_before_its_plan_changed_runs_at_its_admitted_leve
     assert await held.release() == "ran"
     await asking
 
-    runtime = getattr(api_app.state, STATE_ATTRIBUTE)
     generation = await _generation(api_app, generation_id)
-    entry = await _hold_of(runtime, generation)
     assert generation.reasoning_effort == LEVELS.default
     assert _sent(recorder) == [LEVELS.default]
-    assert entry.held_credits == runtime.metered.credits.turn_hold(LEVELS.default, entry.created_at)
 
 
 async def test_a_queued_turn_is_admitted_when_it_starts_and_runs_at_that_level(
@@ -436,8 +427,8 @@ async def test_a_queued_turn_is_admitted_when_it_starts_and_runs_at_that_level(
     student: uuid.UUID,
     subscribe: Callable[..., Awaitable[Subscription]],
 ) -> None:
-    """A message queued behind a running turn takes no hold until it starts (§7.9), so its level
-    is the dial when its turn begins, and from then on it is fixed like any other turn's."""
+    """A message queued behind a running turn is not admitted until it starts (§7.9), so its
+    level is the dial when its turn begins, and from then on it is fixed like any other turn's."""
     recorder = Recorder()
     install(api_app, answering(recorder=recorder))
     await subscribe(student, Tier.PLUS)
@@ -458,12 +449,9 @@ async def test_a_queued_turn_is_admitted_when_it_starts_and_runs_at_that_level(
     assert await held.release() == "ran"
     await second
 
-    metering = runtime.metered.credits
     for generation_id, admitted in ((first_id, "low"), (second_id, LEVELS.levels[-1])):
         generation = await _generation(api_app, generation_id)
-        entry = await _hold_of(runtime, generation)
         assert generation.reasoning_effort == admitted
-        assert entry.held_credits == metering.turn_hold(admitted, entry.created_at)
     assert _sent(recorder) == ["low", LEVELS.levels[-1]]
 
 
@@ -472,7 +460,7 @@ async def test_a_turn_whose_admitted_level_is_no_longer_offered_is_closed_free(
 ) -> None:
     """The served model changed under an admitted turn: its level cannot be sent, and no other
     level is sent in its place. The turn is closed before anything reaches the provider, and its
-    hold is given back whole."""
+    action is released."""
     recorder = Recorder()
     install(api_app, answering(recorder=recorder))
     held = _hold_turns(api_app)
@@ -488,7 +476,7 @@ async def test_a_turn_whose_admitted_level_is_no_longer_offered_is_closed_free(
     await asking
 
     generation = await _generation(api_app, generation_id)
-    entry = await _hold_of(runtime, generation)
+    entry = await _action_of(runtime, generation)
     assert generation.status is GenerationStatus.FAILED
     assert recorder.requests == []
     assert entry.status is LedgerStatus.RELEASED
@@ -501,8 +489,8 @@ async def test_an_evaluation_harness_still_pins_the_wire_effort_its_arm_names(
     subscribe: Callable[..., Awaitable[Subscription]],
 ) -> None:
     """`tools/thinking_effort.py`'s override, kept on purpose (`TurnRunner.effort`): its arm's
-    effort is what goes on the wire and what the row records, while the turn is admitted and held
-    at the student's level as any turn is. The harness runs turns in-process (`prepare`), so the
+    effort is what goes on the wire and what the row records, while the turn's own level stays
+    the student's as any turn's is. The harness runs turns in-process (`prepare`), so the
     worker's reading of the row never meets a pinned effort."""
     recorder = Recorder()
     # The harness's own client: its arms carry caps of their own (`arm_caps`), `xhigh` among
@@ -545,8 +533,6 @@ async def test_an_evaluation_harness_still_pins_the_wire_effort_its_arm_names(
         pass
 
     generation = await _generation(api_app, str(prepared.generation_id))
-    entry = await _hold_of(runtime, generation)
     assert prepared.dial == LEVELS.default
     assert generation.reasoning_effort == ArmEffort.XHIGH.value
     assert _sent(recorder) == [ArmEffort.XHIGH.value]
-    assert entry.held_credits == runtime.metered.credits.turn_hold(LEVELS.default, entry.created_at)

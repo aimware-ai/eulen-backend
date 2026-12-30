@@ -136,6 +136,9 @@ class DeepResearchRun(Base, UserScopedMixin):
     for the reason `generations.reservation_id` is not one (§4.2)."""
 
     credits_reserved: Mapped[Decimal | None] = mapped_column(_credits(), default=None)
+    """What a run held before its work, before §32.155. Written by nothing now, because
+    nothing is held; the column goes in the contract migration a release later (§30.4)."""
+
     credits_settled: Mapped[Decimal | None] = mapped_column(_credits(), default=None)
     """What the run actually cost, settled against work performed on cancellation
     (§12.3, §18.5) — never the full reservation for a run stopped early."""
@@ -298,9 +301,9 @@ class CouncilSession(Base, UserScopedMixin):
     (§13.2, founder 2026-10-13).
 
     What the thread said when the session was admitted — read once under the boundaries
-    `eulen/agent/context.py` keeps (no memory, no private profile), sized into the hold, and
+    `eulen/agent/context.py` keeps (no memory, no private profile), and
     replayed by every call and every resumed attempt. Stored rather than re-read so a message
-    posted while the session waits cannot change what it sends or what its hold covers. `jsonb`
+    posted while the session waits cannot change what it sends. `jsonb`
     in `eulen/agent/checkpoint.py`'s message form."""
 
     status: Mapped[CouncilStatus] = mapped_column(
@@ -632,7 +635,8 @@ class TaskRunFailure(StrEnum):
     read the page was unavailable (§14.3). A fact about Eulen, never about the page."""
 
     WINDOW_FULL = "window_full"
-    """The student's usage could not hold this occurrence, so it was skipped (§18.8)."""
+    """The student's usage could not cover this occurrence, so it was skipped: a window with
+    nothing left (§18.8), or no room under the 31-day cost ceiling (§32.107)."""
 
     ALLOWANCE_EXHAUSTED = "allowance_exhausted"
     """A monitoring check skipped because what Eulen absorbs for this account's unfinished work

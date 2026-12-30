@@ -1,12 +1,13 @@
-"""The metered path: hold, admit, call, charge — or release (§18.5, §18.6, §9.4, §20).
+"""The metered path: start, admit, call, charge — or release (§18.5, §18.6, §9.4, §20).
 
 **Nothing calls the provider except through here**, which is the whole point of the
 module. §0.3 of the implementation plan makes metering precede inference so that no model
 call is ever made on an unmetered path, and a composition every caller assembles by hand
 is a composition somebody eventually assembles with a step missing. The steps, in order:
 
-1. **Hold before any expensive work** (§18.5). The tier gate, the concurrency limit and the
+1. **Ask before any expensive work** (§18.5). The tier gate, the concurrency limit and the
    token buckets answer first, and a refusal is the typed, honest response §18.8 requires.
+   Nothing is taken: an action that may start is charged once it has finished.
 2. **Pass through admission** (§20.2). Every request, auxiliary calls included. A request
    that has to wait emits §20.3's `queued` event and no number.
 3. **Call the provider**, every call carrying its hard output bound (`max_tokens`) and
@@ -17,7 +18,7 @@ is a composition somebody eventually assembles with a step missing. The steps, i
 **Every call a turn causes is charged to it, at what it cost** (§9.4 rule 2, §18.6). A
 `Turn` accumulates the answer, the router, compaction, and the embedding of the student's
 query; the memory judge and the title run after the answer and are charged to the same
-turn against its retention (`attributed`). There is no flat coefficient standing in for any
+turn as they land (`attributed`). There is no flat coefficient standing in for any
 of them: a long conversation's router call costs what it costs.
 
 **A failed turn never leaves a student charged** (§18.5, §20.5, §29.2). The release is in a
@@ -34,12 +35,12 @@ budget (`absorbed_budget_fraction`) can cover what it is predicted to cost. Once
 call is skipped and the product degrades honestly instead (§10.12's uncited answer).
 
 **Every call is cleared against the student's 31-day ceiling before it leaves** (§32.108), at
-the most it can cost, whoever is going to pay for it (`Turn._clear`). A hold is a prediction
-and can be wrong; this is the bound that cannot be, and it is checked call by call. The daily
+the most it can cost, whoever is going to pay for it (`Turn._clear`). It is the one limit on
+what an action that has started may go on to spend, and it is checked call by call. The daily
 ceiling on the provider's account (`eulen.accounts.fuse`) is asked in the same place, so no way
 of opening a turn leaves it out.
 
-**No database transaction is open across a provider call.** Hold and charge each take
+**No database transaction is open across a provider call.** Admission and charge each take
 their own short session; the model call happens between them with no connection held.
 """
 
@@ -72,7 +73,6 @@ from eulen.inference.client import (
     CostCeilingReachedError,
     EmptyResponseError,
     FreeAllowanceSpentError,
-    HoldExhaustedError,
     InferenceClient,
     InferenceError,
     InferenceRequest,
@@ -168,8 +168,8 @@ def _abandoned_call(
     and two copies of the arithmetic would be two chances to disagree about it.
 
     Defaulting to the request's own bound, which is the honest number for a call whose output
-    nobody saw — the prompt's estimate plus the full output cap, the figure the hold was sized
-    from. A caller that *did* see part of the answer passes what it saw instead
+    nobody saw — the prompt's estimate plus the full output cap, the figure the ceiling was
+    asked for. A caller that *did* see part of the answer passes what it saw instead
     (`Turn.stream`), because overstating a known quantity would spend the affected budget on
     tokens the provider never generated.
 
@@ -219,7 +219,7 @@ class ProviderPausedError(ProviderError):
     `eulen.accounts.fuse`), so no call to it is made until the UTC day turns.
 
     A `ProviderError` so every caller that already fails honestly on a provider outage —
-    a retryable state, the hold released, the student charged nothing — does so here too.
+    a retryable state, the action released, the student charged nothing — does so here too.
     Raised before admission, so it never counts toward §20.5's circuit breaker: the
     provider is healthy; Eulen has chosen not to call it.
     """
@@ -245,8 +245,8 @@ def _prompt_tokens(request: InferenceRequest, *, attachment_byte_budget: int) ->
     on every turn that offers them. Estimating from `messages` alone understated every
     tool-bearing call by the size of its array (`eulen/inference/tokens.py::count_tools`).
 
-    One function rather than the same expression at the hold and at the abandon path, so what
-    a call is held for and what it is recorded as cannot disagree about the prompt's size.
+    One function rather than the same expression at the clearance and at the abandon path, so
+    what a call is cleared at and what it is recorded as cannot disagree about the prompt's size.
     """
     return count_prompt(
         serialise(request.messages, attachment_byte_budget=attachment_byte_budget),
@@ -256,7 +256,7 @@ def _prompt_tokens(request: InferenceRequest, *, attachment_byte_budget: int) ->
 
 
 def _estimated_input_tokens(request: InferenceRequest, metering: CreditService) -> int:
-    """`_prompt_tokens` against the configured attachment budget — the hold's own figure."""
+    """`_prompt_tokens` against the configured attachment budget."""
     return _prompt_tokens(
         request,
         attachment_byte_budget=metering.settings.inference_attachment_byte_budget,
@@ -299,14 +299,14 @@ def predicted_cost(
     at: datetime,
     max_output_tokens: int | None = None,
 ) -> Decimal:
-    """What a call is predicted to cost, in credits: its prompt uncached and the held
+    """What a call is predicted to cost, in credits: its prompt uncached and the measured
     quantile (`HOLD_QUANTILE`) of what calls like it have written, never above what it may
     write (§32.108).
 
-    **A hold is a prediction and a bound is a limit, and this is the prediction.** What an
-    action holds decides only whether it may start, and is refunded down to what it cost;
-    using a call's limit for that made an action's admission depend on an output of a size
-    no call has ever produced.
+    **A prediction, where `call_bound` is a limit.** It is what a student is told an action
+    will cost before they confirm it, what an action says its later calls need under the
+    ceiling (`CreditService.reserve`'s `room`), and what the absorbed budget is asked for.
+    Nothing is taken at it.
     """
     cap = client.max_output_tokens(effort)
     if max_output_tokens is not None:
@@ -345,11 +345,11 @@ class _Exposure:
 
 
 class Turn:
-    """One held action's calls, charged together (§18.6, §9.4).
+    """One admitted action's calls, charged together (§18.6, §9.4).
 
     `MeteredInference.turn` and `adopt` open one around a block, and closing the block is what
-    charges or releases it. Deep Research, Council and agent tasks build one over a hold they
-    close themselves.
+    charges or releases it. Deep Research, Council and agent tasks build one over an action
+    they close themselves.
     """
 
     def __init__(
@@ -381,34 +381,12 @@ class Turn:
         `record_interrupted` must not file an estimate for the same tokens on top. Cleared
         as each stream of that purpose begins, so what it answers is whether *this* stream
         reported — not whether an earlier one did."""
-        self._stepped = False
-        self._protected = Decimal(0)
         self._leaving = Decimal(0)
-        self._steps = 0
-        self._step_scope = uuid.uuid4().hex
-        """With `_steps`, the identity of the next stepped call's hold.
-
-        A step's top-up is `top:{reservation}:call:{scope}:{n}`, named by position because a
-        call's own `step_key` is minted from the provider's answer and the hold is taken before
-        the call is made. **The scope is this object's own**, because a resumed action counts
-        its steps from one again: named by position alone, its n-th step met the movement the
-        n-th step of the attempt before it had landed, and extended nothing for work nobody had
-        held for. What that attempt did hold is in the reservation a resumed action reads back,
-        and what it spent is `carried` (`enable_write_ahead`), so nothing is held twice."""
-        self._holding = asyncio.Lock()
-        self._in_flight: dict[str, Decimal] = {}
-        """What each stepped call now running was held at, by step.
-
-        An action may run steps side by side (Deep Research's tasks). A call in flight has cost
-        nothing yet, so without this two calls would each be told that the same credits were
-        free. Read and extended under `_holding`: a top-up is awaited, and two taken at once
-        would be sized from one balance."""
         self._writing = asyncio.Lock()
         """One ledger write at a time, so a call recorded while a write is under way is left for
         the next one rather than counted as written by it."""
         self._write_ahead = False
         self._persisted = 0
-        self._carried = Decimal(0)
         self._unresolved: dict[CallPurpose, list[_Exposure]] = {}
         """The calls that have left and not reported, by purpose, oldest first (§32.108)."""
         self._resolved: list[uuid.UUID] = []
@@ -430,12 +408,12 @@ class Turn:
 
     @property
     def reservation(self) -> Reservation:
-        """The hold every call under this turn is charged against (§18.6)."""
+        """The action every call under this turn is charged to (§18.6)."""
         return self._reservation
 
     @property
     def recorded(self) -> tuple[Recorded, ...]:
-        """Every call made under this hold, with who pays for it, in order."""
+        """Every call made under this action, with who pays for it, in order."""
         return tuple(self._recorded)
 
     @property
@@ -452,15 +430,6 @@ class Turn:
     def performed(self) -> bool:
         """Whether any of the student's work has been recorded yet (§18.5)."""
         return any(r.attribution is Attribution.STUDENT for r in self._recorded)
-
-    def spent_credits(self) -> Decimal:
-        """What the student's calls so far have cost, at catalogued prices — those this
-        object made, and those an earlier one made under the same hold (`enable_write_ahead`)."""
-        student = [r for r in self._recorded if r.attribution is Attribution.STUDENT]
-        return self._carried + sum(
-            (line.credits for line in self._credits.price_calls(self._reservation, student)),
-            Decimal(0),
-        )
 
     @property
     def unresolved(self) -> tuple[uuid.UUID, ...]:
@@ -488,18 +457,14 @@ class Turn:
             for made in self._recorded[count:]
         ]
 
-    def enable_write_ahead(self, *, carried: Decimal = Decimal(0)) -> None:
+    def enable_write_ahead(self) -> None:
         """Write each call to the ledger the moment it completes, rather than at the end.
 
         For an action that can be interrupted and resumed (Deep Research, Council): the cost of
         a call is then in the ledger whatever happens to the process afterwards, and the
         settlement or release that closes the action sums lines that are already there.
-        `carried` is what the action had spent before this object existed — what a resumed run
-        read back from the ledger — so its step holds are sized against the whole hold, not
-        only the part this process has seen.
         """
         self._write_ahead = True
-        self._carried = carried
         self._persisted = len(self._recorded)
 
     async def persist(self) -> None:
@@ -644,8 +609,8 @@ class Turn:
         of what was spent cannot have a hole shaped like the one case it cannot see.
 
         **Defaulting to the request's own bound, which is the honest number for a call whose
-        output nobody saw** — the prompt's estimate plus the full output cap, the figure the hold
-        was sized from. A caller that *did* see part of the answer passes what it saw instead
+        output nobody saw** — the prompt's estimate plus the full output cap, the figure the
+        ceiling was asked for. A caller that *did* see part of the answer passes what it saw instead
         (`Turn.stream`), because overstating a known quantity would spend the student's absorbed
         budget on tokens the provider never generated.
 
@@ -656,10 +621,10 @@ class Turn:
 
         **Synchronous, so it is safe inside a cancellation handler** — an `CancelledError` may be
         arriving because the process is going away, and an `await` there is the one thing that
-        cannot be counted on. The line reaches the ledger when `adopt` closes the hold, which it
-        attempts on every `BaseException`; where the kill is hard enough that even that attempt
-        cannot finish, the hold is stranded and the sweep releases it. The student is refunded
-        either way, and the estimate is what a hard stop can lose.
+        cannot be counted on. The line reaches the ledger when `adopt` closes the action, which
+        it attempts on every `BaseException`; where the kill is hard enough that even that attempt
+        cannot finish, the action is stranded and the sweep releases it. The student is charged
+        nothing either way, and the estimate is what a hard stop can lose.
         """
         self._file_unseen(
             request, started=started, input_tokens=input_tokens, output_tokens=output_tokens
@@ -713,7 +678,7 @@ class Turn:
 
     def record_call(self, call: ModelCall) -> None:
         """Charge a call this turn caused but did not make through this object — the
-        student's query embedding, made before the turn's hold was open (§10.5) — like any
+        student's query embedding, made before the turn was admitted (§10.5) — like any
         other call, and close the clearance it was given (`clear_compute`)."""
         self._recorded.append(Recorded(call=call))
         self._resolve(call.purpose)
@@ -781,86 +746,15 @@ class Turn:
                 _Exposure(identifier=clearance.exposure, bound=bound, request=request)
             )
 
-    def enable_steps(self, *, protected: Decimal, leaving: Decimal = Decimal(0)) -> None:
-        """Hold what each call is predicted to cost before it is made, keeping `protected`
-        credits aside for a final step — Deep Research's report — that must be affordable
-        whatever the steps before it cost (§12.3, §18.5). `leaving` is the room kept for it
-        under the 31-day ceiling: the most it can cost (§32.108)."""
-        self._stepped = True
-        self._protected = protected
+    def protect_final_step(self, leaving: Decimal) -> None:
+        """Keep `leaving` credits of room under the 31-day ceiling for a final step — Deep
+        Research's report — that must be affordable whatever the steps before it cost: the
+        most it can cost (§12.3, §32.108)."""
         self._leaving = leaving
 
     def release_protection(self) -> None:
         """Let the final step draw on what was kept aside for it."""
-        self._protected = self._leaving = Decimal(0)
-
-    @asynccontextmanager
-    async def _hold_step(self, request: InferenceRequest, at: datetime) -> AsyncIterator[None]:
-        """Hold one call's prediction before it is made, and count it as spoken for until the
-        call has been recorded or has failed."""
-        if not self._stepped:
-            yield
-            return
-        self._steps += 1
-        step = f"call:{self._step_scope}:{self._steps}"
-        async with self._held(self._predicted(request, at), at, step=step):
-            yield
-
-    @asynccontextmanager
-    async def hold_call(self, call: ModelCall) -> AsyncIterator[None]:
-        """Hold a conservatively bounded auxiliary call while it is made.
-
-        The actual receipt is recorded separately, inside the block, with `record_call`; this
-        estimate never enters the ledger. Stepped actions retain their final-step protection.
-        Held for every attempt the call may be sent, because each one a `5xx` ends is recorded
-        too (§32.110).
-        """
-        if not self._stepped:
-            yield
-            return
-        bound = self._gateway_attempts * sum(
-            (
-                line.credits
-                for line in self._credits.price_calls(self._reservation, [Recorded(call)])
-            ),
-            Decimal(0),
-        )
-        async with self._held(bound, call.occurred_at, step=call.step_key):
-            yield
-
-    @asynccontextmanager
-    async def _held(self, bound: Decimal, at: datetime, *, step: str) -> AsyncIterator[None]:
-        async with self._holding:
-            await self._hold_bound(bound, at, step=step)
-            self._in_flight[step] = bound
-        try:
-            yield
-        finally:
-            del self._in_flight[step]
-
-    async def _hold_bound(self, bound: Decimal, at: datetime, *, step: str) -> None:
-        available = (
-            self._reservation.credits
-            - self._protected
-            - self.spent_credits()
-            - sum(self._in_flight.values(), Decimal(0))
-        )
-        if available >= bound:
-            return
-        extended = await self._credits.top_up(
-            self._subscription,
-            reservation=self._reservation,
-            amount=bound - available,
-            # The step's own cost line is keyed by this, so the hold that funds it is exactly
-            # as replayable as the line it will be settled against (`LedgerLine.step_key`).
-            step=step,
-            now=at,
-        )
-        if extended is None:
-            raise HoldExhaustedError(
-                "The next step of this action could not be held from the source it draws."
-            )
-        self._reservation = extended
+        self._leaving = Decimal(0)
 
     async def _may_absorb(self, request: InferenceRequest, at: datetime) -> bool:
         """Whether the student's absorbed budget covers what `request` is predicted to cost
@@ -894,15 +788,9 @@ class Turn:
             raise AbsorbedBudgetExhaustedError(
                 "The absorbed budget cannot cover this call; it was not made."
             )
-        if absorbed is not None:
-            completion = await self._attempt(
-                request, started=started, on_queued=on_queued, absorbed=absorbed
-            )
-        else:
-            async with self._hold_step(request, started):
-                completion = await self._attempt(
-                    request, started=started, on_queued=on_queued, absorbed=None
-                )
+        completion = await self._attempt(
+            request, started=started, on_queued=on_queued, absorbed=absorbed
+        )
         await self.persist()
         return completion
 
@@ -1006,76 +894,75 @@ class Turn:
         Stop closes its connection, which ends it on the provider's side, so it keeps no slot.
         """
         started = datetime.now(UTC)
-        async with self._hold_step(request, started):
-            await self._clear(request, started, absorbed=False)
-            # A stream's own report is what `record_interrupted` asks about, so the answer starts
-            # as "not yet" for this stream rather than carrying a previous one's.
-            self._usage_reported.discard(request.purpose)
-            async with self._admitted(request, on_queued) as lease:
-                self.admitted_at = lease.admitted_at
-                answered = False
-                seen = ""
-                # Set rather than scoped with a token: this is a generator, and a stream that is
-                # stopped can be closed from another task, where a token could not be spent.
-                attempt_failed.set(self._file_server_error(request, started))
-                try:
-                    async for event in self._client.stream(self._attributed(request)):
-                        if not answered:
-                            answered = True
-                            await self._admission.record_success(lease)
-                        if isinstance(event, UsageReported):
-                            self._record(
-                                request,
-                                event.usage,
-                                started=started,
-                                provider_request_id=None,
-                                absorbed=None,
-                            )
-                            self._usage_reported.add(request.purpose)
-                        elif isinstance(event, ContentDelta | ReasoningDelta):
-                            seen += event.text
-                        yield event
-                except EmptyResponseError as empty:
-                    # Filed at what the provider reported, for `complete`'s reason, and raised
-                    # before any event was yielded so nothing else files the same call. The
-                    # breaker hears about it: a route that has begun returning nothing has
-                    # stopped being usable, the same judgement `WireContractViolationError`
-                    # gets.
-                    await self._admission.record_failure(lease)
-                    self._record(
-                        request,
-                        empty.usage,
-                        started=started,
-                        provider_request_id=empty.provider_request_id,
-                        absorbed=AbsorbedCause.FAILED_ACTION,
-                    )
-                    raise
-                except ProviderBusyError:
-                    self._resolve(request.purpose, request=request)
-                    raise
-                except ProviderError as failure:
-                    await self._admission.record_failure(lease)
-                    # **A stream that broke part-way is not the same unknown as a timeout, and the
-                    # estimate says so.** The prompt was certainly sent and the tokens that arrived
-                    # were certainly generated, so those are what is filed — the request's own input
-                    # estimate and the output this generator actually yielded — rather than the full
-                    # output cap. The student is charged nothing for it either way (the caller fails
-                    # the turn and the hold is released); what this buys is that Eulen's own cost of
-                    # a broken stream is on the ledger instead of only in the provider's invoice.
-                    #
-                    # Unless the stream had already reported its usage: that block is the last one
-                    # the provider sends, so a break after it is a call already filed at the exact
-                    # count, and this estimate would be a second line for the same tokens.
-                    if request.purpose not in self._usage_reported:
-                        self._settle_unseen(
-                            request, failure, started=started, output_tokens=count_text(seen)
+        await self._clear(request, started, absorbed=False)
+        # A stream's own report is what `record_interrupted` asks about, so the answer starts
+        # as "not yet" for this stream rather than carrying a previous one's.
+        self._usage_reported.discard(request.purpose)
+        async with self._admitted(request, on_queued) as lease:
+            self.admitted_at = lease.admitted_at
+            answered = False
+            seen = ""
+            # Set rather than scoped with a token: this is a generator, and a stream that is
+            # stopped can be closed from another task, where a token could not be spent.
+            attempt_failed.set(self._file_server_error(request, started))
+            try:
+                async for event in self._client.stream(self._attributed(request)):
+                    if not answered:
+                        answered = True
+                        await self._admission.record_success(lease)
+                    if isinstance(event, UsageReported):
+                        self._record(
+                            request,
+                            event.usage,
+                            started=started,
+                            provider_request_id=None,
+                            absorbed=None,
                         )
-                    raise
-                except InferenceError:
-                    self._resolve(request.purpose, request=request)
-                    raise
-                finally:
-                    attempt_failed.set(None)
+                        self._usage_reported.add(request.purpose)
+                    elif isinstance(event, ContentDelta | ReasoningDelta):
+                        seen += event.text
+                    yield event
+            except EmptyResponseError as empty:
+                # Filed at what the provider reported, for `complete`'s reason, and raised
+                # before any event was yielded so nothing else files the same call. The
+                # breaker hears about it: a route that has begun returning nothing has
+                # stopped being usable, the same judgement `WireContractViolationError`
+                # gets.
+                await self._admission.record_failure(lease)
+                self._record(
+                    request,
+                    empty.usage,
+                    started=started,
+                    provider_request_id=empty.provider_request_id,
+                    absorbed=AbsorbedCause.FAILED_ACTION,
+                )
+                raise
+            except ProviderBusyError:
+                self._resolve(request.purpose, request=request)
+                raise
+            except ProviderError as failure:
+                await self._admission.record_failure(lease)
+                # **A stream that broke part-way is not the same unknown as a timeout, and the
+                # estimate says so.** The prompt was certainly sent and the tokens that arrived
+                # were certainly generated, so those are what is filed — the request's own input
+                # estimate and the output this generator actually yielded — rather than the full
+                # output cap. The student is charged nothing for it either way (the caller fails
+                # the turn and the action is released); what this buys is that Eulen's own cost of
+                # a broken stream is on the ledger instead of only in the provider's invoice.
+                #
+                # Unless the stream had already reported its usage: that block is the last one
+                # the provider sends, so a break after it is a call already filed at the exact
+                # count, and this estimate would be a second line for the same tokens.
+                if request.purpose not in self._usage_reported:
+                    self._settle_unseen(
+                        request, failure, started=started, output_tokens=count_text(seen)
+                    )
+                raise
+            except InferenceError:
+                self._resolve(request.purpose, request=request)
+                raise
+            finally:
+                attempt_failed.set(None)
 
     async def parse[T: BaseModel](
         self,
@@ -1100,10 +987,9 @@ class Turn:
         cost on the ledger on that path.
         """
         started = datetime.now(UTC)
-        async with self._hold_step(request, started):
-            result = await self._attempt_parse(
-                request, response_model, started=started, on_queued=on_queued
-            )
+        result = await self._attempt_parse(
+            request, response_model, started=started, on_queued=on_queued
+        )
         await self.persist()
         return result
 
@@ -1383,7 +1269,7 @@ class MeteredInference:
         return self._structured
 
     def open(self, subscription: Subscription, reservation: Reservation) -> Turn:
-        """A `Turn` over a hold its caller closes."""
+        """A `Turn` over an action its caller closes."""
         return Turn(
             client=self._client,
             structured=self._structured,
@@ -1400,19 +1286,16 @@ class MeteredInference:
         subscription: Subscription,
         *,
         action: Action,
-        reasoning_level: str | None = None,
         at: datetime | None = None,
     ) -> AsyncIterator[Turn]:
-        """Hold, run, and charge one chat turn at `reasoning_level` (§18.5, §18.6).
+        """Admit, run, and charge one action (§18.5, §18.6).
 
         Refuses before the block is entered — an unentitled, blocked or over-concurrent
         student never reaches a provider call, and the refusal they get is the specific one
         §18.8 requires rather than a generic failure.
         """
         moment = at if at is not None else datetime.now(UTC)
-        admission = await self._credits.reserve(
-            subscription, action=action, now=moment, reasoning_level=reasoning_level
-        )
+        admission = await self._credits.reserve(subscription, action=action, now=moment)
         if admission.reservation is None:
             raise refusal_error(admission)
         async with self.adopt(subscription, admission.reservation) as turn:
@@ -1422,13 +1305,13 @@ class MeteredInference:
     async def adopt(
         self, subscription: Subscription, reservation: Reservation
     ) -> AsyncIterator[Turn]:
-        """Run and charge work against a hold taken earlier (§18.5, §7.9).
+        """Run and charge work under an action admitted earlier (§18.5, §7.9).
 
-        A chat turn is held in the request that starts it and run on the interactive worker,
-        which reads the hold back and adopts it here. On any exception, including
-        cancellation, the hold is returned whole and the calls already made are recorded as
-        Eulen's (§20.5). On a clean exit the turn is charged exactly — and a chat turn keeps
-        back its post-turn retention (§11.3) — or, where no work was done, released.
+        A chat turn is admitted in the request that starts it and run on the interactive
+        worker, which reads the action back and adopts it here. On any exception, including
+        cancellation, nothing is charged and the calls already made are recorded as Eulen's
+        (§20.5). On a clean exit the turn is charged exactly or, where no work was done,
+        released.
         """
         turn = self.open(subscription, reservation)
         try:
@@ -1441,15 +1324,7 @@ class MeteredInference:
             await self._release(subscription, turn)
             raise
         if turn.performed:
-            await self._settle(
-                subscription,
-                turn,
-                retain_level=(
-                    self._retention_level(turn)
-                    if reservation.action is Action.REASONING_MESSAGE
-                    else None
-                ),
-            )
+            await self._settle(subscription, turn)
         else:
             await self._release(subscription, turn)
 
@@ -1465,9 +1340,9 @@ class MeteredInference:
         """Run post-turn work that belongs to a turn which has already settled (§11.3).
 
         The memory judge, the title and the memory's embedding run after the answer. They
-        take no new hold: they are charged to the turn that caused them, exactly, against
-        the retention that turn kept back — and past it, if it ran out (§18.6). They take
-        §20.2's admission, because every inference request does.
+        open no action of their own: they are charged to the turn that caused them, exactly,
+        as they land (§18.6). They take §20.2's admission, because every inference request
+        does.
         """
         turn = Turn(
             client=self._client,
@@ -1476,15 +1351,14 @@ class MeteredInference:
             metering=self._credits,
             database=self._database,
             subscription=subscription,
-            # A shell: post-turn work takes no hold of its own and is charged against the
-            # turn's retention (`CreditService.charge_post_turn`), which reads the turn's own
-            # row for its action and source. Only the ids reach a ledger line from here.
+            # A shell: post-turn work opens no action of its own and is charged to the turn
+            # (`CreditService.charge_post_turn`), which reads the turn's own row for its
+            # action and source. Only the ids reach a ledger line from here.
             reservation=Reservation(
                 id=reservation_id,
                 user_id=user_id,
                 action=Action.REASONING_MESSAGE,
                 pool=ACTION_POOL[Action.REASONING_MESSAGE],
-                credits=Decimal(0),
                 from_overage=False,
             ),
         )
@@ -1531,21 +1405,7 @@ class MeteredInference:
                     purpose=call.purpose, call=call, at=recorded_at
                 )
 
-    def _retention_level(self, turn: Turn) -> str:
-        """The level a chat turn's retention is held at: the level its answer was sent at, which
-        the work record's refresh runs at too (§8.6.1). A turn that recorded no answer, or sent
-        it at an effort that is not one of the served levels (an evaluation's pinned arm), is
-        held at the most intensive level, the one whose retention covers every other."""
-        levels = self._client.levels.levels
-        for recorded in turn.recorded:
-            call = recorded.call
-            if call.purpose is Purpose.CHAT and call.reasoning_level in levels:
-                return call.reasoning_level
-        return levels[-1]
-
-    async def _settle(
-        self, subscription: Subscription, turn: Turn, *, retain_level: str | None
-    ) -> None:
+    async def _settle(self, subscription: Subscription, turn: Turn) -> None:
         settled_at = datetime.now(UTC)
         async with self._database.session() as session:
             await self._credits.settle(
@@ -1555,13 +1415,12 @@ class MeteredInference:
                 calls=turn.recorded,
                 at=settled_at,
                 dimensions=turn.dimensions,
-                retain_level=retain_level,
                 resolved=turn.resolved,
                 unresolved=turn.unresolved,
             )
 
     async def _release(self, subscription: Subscription, turn: Turn) -> None:
-        """Return the hold, and record what the failed turn had already cost as Eulen's."""
+        """Charge nothing, and record what the failed turn had already cost as Eulen's."""
         released_at = datetime.now(UTC)
         async with self._database.session() as session:
             await self._credits.release(
@@ -1584,7 +1443,6 @@ __all__ = [
     "AbsorbedBudgetExhaustedError",
     "AdmissionDeadlineError",
     "CostCeilingReachedError",
-    "HoldExhaustedError",
     "MeteredInference",
     "PlatformWork",
     "ProviderPausedError",

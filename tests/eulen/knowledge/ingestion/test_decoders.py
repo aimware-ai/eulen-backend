@@ -12,7 +12,7 @@ test (`require_module`), which is the difference between a proof and a hope.
 
 Two routes stop short of the provider, by construction: a recording's text is made by the
 transcription provider, so what is proved for audio is what the product itself does with the
-file — recognises its container and reads its length, which is what sizes the hold — and a
+file — recognises its container and reads its length, which is what bounds its cost — and a
 page image is read by the OCR engine, so what is proved is that the file decodes to the pixels
 the engine is shown.
 """

@@ -147,8 +147,8 @@ class _Step(BaseModel):
 
     round: int
     """The research round the step belongs to, from 1. A plan's is the round it plans; the
-    writing step's is how many rounds the run finished, which is 0 for a run whose student's
-    budget could not hold a first one."""
+    writing step's is how many rounds the run finished, which is 0 for a run the student's
+    cost ceiling had no room to research in."""
 
     sub_question_id: str | None
     """The sub-question the step served, or null for one that served the question as a whole or

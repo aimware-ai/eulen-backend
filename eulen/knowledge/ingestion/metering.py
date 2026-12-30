@@ -1,21 +1,19 @@
-"""What a student's upload costs to read, held before it is spent and charged exactly
-(§7.7, §18.5, §18.6, §18.9).
+"""What a student's upload costs to read, charged exactly (§7.7, §18.5, §18.6, §18.9).
 
 One implementation for both doors a student's file comes through — a chat attachment and a
-Library upload — because both reserve the same action (`ATTACHMENT_PROCESSING`) and both
+Library upload — because both admit the same action (`ATTACHMENT_PROCESSING`) and both
 run the same pipeline, so what reading a file costs is one fact with one arithmetic.
 
-**Held in steps, because the bytes arrive after the hold.** The upload endpoint holds a
-one-page bound: nothing else can be known before the file exists. Once it does, and before
-anything is billed, the hold is topped up to the most the file can cost to read — every page
-a billed OCR engine could be asked for, every second of audio a transcription could be
-billed for (`Pipeline.billing_bound`). Once it is read, it is topped up to what that reading
-and embedding its chunks come to together. A top-up the student's window cannot hold ends the
-work there, and nothing that cannot be charged is spent.
+**Nothing is taken before the file is read** (§18.5). The upload starts while the student's
+windows have something left and is charged once it is read. What is asked before anything
+is billed is only whether the most the file can cost to read — every page a billed OCR
+engine could be asked for, every second of audio a transcription could be billed for
+(`Pipeline.billing_bound`) — still fits under the 31-day cost ceiling, and the same for
+embedding its chunks. Work that does not fit is not bought.
 
 **Charged exactly what was billed.** The pages the OCR engine read, the seconds the provider
 reports transcribing, the tokens the embeddings consumed — each at its catalogued price. An
-upload that fails is released in full, and what it had been billed is recorded as Eulen's.
+upload that fails is charged nothing, and what it had been billed is recorded as Eulen's.
 
 **What was billed is on the ledger the moment it is billed**, so a run that dies between the OCR
 call and its chunks' write — a database error, a stopped worker — leaves its cost behind it.
@@ -27,7 +25,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from itertools import count
@@ -37,7 +35,7 @@ from eulen.accounts.credits import AudioUse, CreditService, Recorded, VendorUse
 from eulen.accounts.ledger import ModelCall, Purpose, Reservation
 from eulen.accounts.pricing.bounds import input_bound
 from eulen.accounts.pricing.catalog import UnpricedVendorError
-from eulen.accounts.pricing.units import charge_credits, hold_credits, usd_of
+from eulen.accounts.pricing.units import charge_credits
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import Subscription
 from eulen.data.engine import Database
@@ -51,18 +49,16 @@ from eulen.knowledge.ingestion.transcribe import TRANSCRIPTION_ENGINE
 READING: Final = "reading"
 """The name a file's whole reading is bought under, whichever run of the upload buys it."""
 
+_EMBEDDING: Final = "embedding"
 
-def one_page_hold(metering: CreditService, ocr_engine: str | None, at: datetime) -> Decimal:
-    """What an upload holds before its bytes exist: one page of billed OCR, or one credit.
 
-    The smallest honest bound — the file may be a single image — and the one the job tops up
-    from once it can measure the file. Never less than one credit, because a hold is positive
-    and an upload that bills no page still embeds its chunks.
+def _clearance(reservation: Reservation, work: str) -> uuid.UUID:
+    """The name of the clearance an upload is given for its reading or its embedding (`fits`).
+
+    The same from every process that runs the upload, so the one that writes what the work
+    cost closes what another opened, and a run resumed after one that died asks in its place.
     """
-    vendor = BILLED_OCR_ENGINES.get(ocr_engine or "")
-    if vendor is None:
-        return Decimal(1)
-    return max(Decimal(1), hold_credits(usd_of(metering.vendor_credits(vendor, 1, at))))
+    return uuid.uuid5(reservation.id, work)
 
 
 def _units(billed: int, estimated: int, name: str) -> Iterator[tuple[int, str, bool]]:
@@ -119,15 +115,12 @@ def _seconds(model: str | None, billed: int, estimated: int, name: str) -> list[
 
 @dataclass(slots=True)
 class UploadMetering:
-    """Holds and charges for one process's uploads."""
+    """Charges for one process's uploads."""
 
     credits: CreditService
     database: Database
     ocr_engine: str | None
     transcription_model: str | None
-    _held: dict[uuid.UUID, Decimal] = field(default_factory=dict)
-    """Each in-flight upload's hold after its top-ups, so a later top-up adds only what the
-    earlier ones did not already hold."""
 
     def __post_init__(self) -> None:
         """Refuse to exist beside a billed OCR engine the catalog cannot price (§18.3).
@@ -157,43 +150,34 @@ class UploadMetering:
             total += charge_credits(price.cost_usd_for_audio(bound.audio_seconds))
         return total
 
-    async def hold_embedding(
+    async def embeds(
         self,
         subscription: Subscription | None,
         reservation: Reservation | None,
         extraction: Extraction,
         model: str,
     ) -> bool:
-        """Top the hold up to what this file's reading and embedding its chunks can cost together —
-        or refuse, where the embedding provider's account is over its daily spend ceiling
-        (`eulen.accounts.fuse`); the upload is then indexed lexically, as for any refusal.
-
-        Together, because the hold taken before the file was read covers a page a born-digital
-        file never needed, and because the sum is the same on every run of the upload: a retry
-        holds nothing more."""
+        """Whether this file's chunks may be embedded: what that can cost fits under the cost
+        ceiling, and the embedding provider's account is not over its daily spend ceiling
+        (`eulen.accounts.fuse`). Otherwise the upload is indexed lexically."""
         if subscription is None or reservation is None:
             return True
         if await self.credits.fuse.closed(self.credits.model_account(model), datetime.now(UTC)):
             return False
         price = self.credits.meter.model_price(model, datetime.now(UTC))
-        # Every attempt may be recorded (§32.110), so every attempt is held.
+        # Every attempt may be recorded (§32.110), so every attempt is counted.
         attempts = self.credits.settings.inference_max_retries + 1
         tokens = input_bound(sum(count_text(chunk.text) for chunk in extraction.chunks))
         embedding = charge_credits(price.cost_usd(input_tokens=tokens * attempts))
-        reading = self.bound_credits(
-            BillingBound(
-                ocr_pages=len(extraction.ocr_pages), audio_seconds=extraction.audio_seconds
-            )
-        )
-        return await self.hold(subscription, reservation, reading + embedding)
+        return await self.fits(subscription, reservation, embedding, work=_EMBEDDING)
 
     async def paused(self, reservation: Reservation | None, bound: BillingBound) -> bool:
         """Whether a billed engine this file needs has reached its account's daily spend
         ceiling (§18.9, `eulen.accounts.fuse`) — the route is then unavailable for the rest
         of the UTC day, exactly as an unconfigured engine's is (§32.44).
 
-        Without a hold — a test driving the pipeline alone — nothing is billed to anyone,
-        so nothing is paused: `hold`'s own contract."""
+        Without an action — a test driving the pipeline alone — nothing is billed to anyone,
+        so nothing is paused: `fits`'s own contract."""
         if reservation is None:
             return False
         now = datetime.now(UTC)
@@ -207,36 +191,53 @@ class UploadMetering:
             and await fuse.closed(self.credits.model_account(self.transcription_model), now)
         )
 
-    async def hold(
+    async def still_to_buy(self, reservation: Reservation | None, bound: BillingBound) -> Decimal:
+        """What reading a file at `bound` can still cost: its bound, less what an earlier run
+        of the same upload bought and kept.
+
+        A scan resumed from its kept pages (`checkpoint.ResumableEngine`) reads only the rest,
+        and the pages it kept are on the ledger already, where the cost ceiling counts them.
+        Asking for the whole file again would count them twice.
+        """
+        needed = self.bound_credits(bound)
+        resumes = self.ocr_engine is not None and _keeps_pages(self.ocr_engine)
+        if reservation is None or not bound.ocr_pages or not resumes or needed <= 0:
+            return needed
+        async with self.database.session() as session:
+            kept = await self.credits.student_spend(session, reservation.id)
+        return max(needed - kept, Decimal(0))
+
+    async def fits(
         self,
         subscription: Subscription | None,
         reservation: Reservation | None,
         needed: Decimal,
+        *,
+        work: str = READING,
     ) -> bool:
-        """Top the upload's hold up to `needed`, or say the student's window cannot (§18.5).
+        """Whether `needed` credits of `work` fit under the student's cost ceiling (§32.108).
 
-        Without a hold — a test driving the pipeline alone — there is nothing to top up.
+        Cleared as a model call is (`CreditService.open_call`), so work that has been approved
+        and not yet billed is counted against whatever asks next. The clearance is named by the
+        upload and the work (`_clearance`): the write of what the work cost closes it, from
+        whichever process makes it. One still standing when the same work is asked for again,
+        or when the upload closes, belonged to a run that ended without that write: what it
+        could have cost stays on the action's record.
+
+        Without an action — a test driving the pipeline alone — there is nobody to ask for, and
+        work that bills nothing has nothing to fit.
         """
-        if subscription is None or reservation is None:
+        if subscription is None or reservation is None or needed <= 0:
             return True
-        current = self._held.get(reservation.id, reservation.credits)
-        if needed <= current:
-            return True
-        at = datetime.now(UTC)
-        extended = await self.credits.top_up(
+        clearance = await self.credits.open_call(
             subscription,
-            reservation=reservation,
-            amount=hold_credits(usd_of(needed - current)),
-            # The bound, not the step that asked for it: a job resumed after a crash holds
-            # for the same file to the same bound, and finds the extension it already took
-            # rather than holding for the same pages twice.
-            step=f"bound:{needed:.6f}",
-            now=at,
+            reservation_id=reservation.id,
+            bound=needed,
+            absorbed=False,
+            now=datetime.now(UTC),
+            exposure=_clearance(reservation, work),
         )
-        if extended is None:
-            return False
-        self._held[reservation.id] = extended.credits
-        return True
+        return clearance.allowed
 
     async def record_extraction(
         self, reservation: Reservation | None, extraction: Extraction
@@ -251,6 +252,7 @@ class UploadMetering:
         whole = billed == len(extraction.ocr_pages) or not _keeps_pages(engine)
         await self._write(
             reservation,
+            work=READING,
             vendor=_pages(
                 engine,
                 billed,
@@ -272,24 +274,28 @@ class UploadMetering:
 
         A hosted OCR service bills the pages it read before the one that failed. They are the
         student's only if a later run finds them kept and finishes the file: an upload that ends
-        here is released in full, which makes them Eulen's, and so is a page nothing kept.
+        here is charged nothing, which makes them Eulen's, and so is a page nothing kept.
         """
         billed, estimated, name = failure.billed_units, failure.estimated_units, uuid.uuid4().hex
         if failure.engine == TRANSCRIPTION_ENGINE:
             seconds = _seconds(self.transcription_model, billed, estimated, name)
-            await self._write(reservation, audio=seconds)
+            await self._write(reservation, work=READING, audio=seconds)
         else:
             lost = not _keeps_pages(failure.engine)
             pages = _pages(failure.engine, billed, estimated, name, lost=lost)
-            await self._write(reservation, vendor=pages)
+            await self._write(reservation, work=READING, vendor=pages)
 
     async def record_calls(
         self, reservation: Reservation | None, calls: Sequence[ModelCall]
     ) -> None:
-        """Write the embedding calls a run made, each answered one under its place in the file."""
+        """Write the embedding calls a run made, each answered one under its place in the file.
+
+        A run that reports none after it was cleared says nothing about what it was billed."""
         place = count()
         await self._write(
             reservation,
+            work=_EMBEDDING,
+            reported=bool(calls),
             calls=[
                 Recorded(
                     call=call
@@ -304,13 +310,25 @@ class UploadMetering:
         self,
         reservation: Reservation | None,
         *,
+        work: str,
         calls: Sequence[Recorded] = (),
         vendor: Sequence[VendorUse] = (),
         audio: Sequence[AudioUse] = (),
+        reported: bool = True,
     ) -> None:
-        if reservation is not None and (calls or vendor or audio):
+        """Write what `work` cost, which closes the clearance it was given (`fits`). Written
+        where it cost nothing too: the clearance is then all there is to close. `reported`
+        says the work said what it was billed; where it did not, its bound is kept."""
+        if reservation is not None:
+            cleared = (_clearance(reservation, work),)
             await self.credits.record_work(
-                reservation.id, calls=calls, vendor=vendor, audio=audio, at=datetime.now(UTC)
+                reservation.id,
+                calls=calls,
+                vendor=vendor,
+                audio=audio,
+                at=datetime.now(UTC),
+                resolved=cleared if reported else (),
+                unresolved=() if reported else cleared,
             )
 
     async def close(
@@ -323,17 +341,25 @@ class UploadMetering:
         """Charge the upload what it bought, or release it (§18.5, §18.6, §29.2).
 
         **A failed ingestion never leaves a student charged**, which §29.2 lists as a test
-        that is not optional: a run that did not succeed is released in full, and what it had
+        that is not optional: a run that did not succeed is charged nothing, and what it had
         been billed becomes Eulen's. Idempotent through the ledger, so a retried handler
-        cannot charge or refund twice.
+        cannot charge twice.
+
+        A clearance still standing here is work that was approved and never said what it
+        bought: a read stopped before it reported, an embedding that raised. Its bound stays
+        on the action's record, as a model call's does when nobody saw it end (§32.108).
         """
-        self._held.pop(reservation.id, None)
         now = datetime.now(UTC)
+        standing = [_clearance(reservation, work) for work in (READING, _EMBEDDING)]
         async with self.database.session() as session:
             if succeeded:
-                await self.credits.settle(session, subscription, reservation=reservation, at=now)
+                await self.credits.settle(
+                    session, subscription, reservation=reservation, at=now, unresolved=standing
+                )
             else:
-                await self.credits.release(session, subscription, reservation=reservation, at=now)
+                await self.credits.release(
+                    session, subscription, reservation=reservation, at=now, unresolved=standing
+                )
 
 
-__all__ = ["UploadMetering", "one_page_hold"]
+__all__ = ["UploadMetering"]

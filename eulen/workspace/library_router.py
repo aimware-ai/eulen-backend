@@ -23,8 +23,8 @@ from eulen.accounts.dependencies import (
     ConsumingPrincipalDep,
     IdempotencyKey,
     PrincipalDep,
+    admit_for_worker,
     enforce_workload_limit,
-    hold_for_worker,
 )
 from eulen.accounts.dependencies import runtime_of as accounts_runtime_of
 from eulen.accounts.metering import Action
@@ -34,7 +34,6 @@ from eulen.data.locks import lock_content_address
 from eulen.data.objects import StoragePrefix, content_addressed_key
 from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.knowledge.external.works import LookupFailure, WorkLookupError
-from eulen.knowledge.ingestion.metering import one_page_hold
 from eulen.knowledge.ingestion.registry import by_mime
 from eulen.knowledge.ingestion.upload import FileName, IngestErrorReason, awaited_upload
 from eulen.services import pagination
@@ -458,16 +457,9 @@ async def create_upload(
             session, principal.user_id, digest=digest, size=body.bytes, allowance=allowance
         )
 
-    # One page's bound, as an attachment holds: the job tops it up to the file's own bound
-    # before anything is billed (`eulen/knowledge/ingestion/metering.py`).
-    async with hold_for_worker(
-        request,
-        principal.entitlements.subscription,
-        action=Action.ATTACHMENT_PROCESSING,
-        bound=one_page_hold(
-            accounts.credits, runtime.ingestor.pipeline.ocr_engine_name, datetime.now(UTC)
-        ),
-    ) as hold:
+    async with admit_for_worker(
+        request, principal.entitlements.subscription, action=Action.ATTACHMENT_PROCESSING
+    ) as admitted:
         async with runtime.database.session() as session:
             # Asked again: a request for the same bytes may have committed since the read above,
             # and the answer then is its entry, not a second reading of a file the student has.
@@ -499,10 +491,10 @@ async def create_upload(
                 await session.flush()
                 answer = _response(item, await _detailed(session, item))
         if unread:
-            hold.taken = await _enqueue(
-                request, item_id=answer.id, reservation_id=hold.reservation_id
+            admitted.taken = await _enqueue(
+                request, item_id=answer.id, reservation_id=admitted.reservation_id
             )
-            if not hold.taken:
+            if not admitted.taken:
                 # Failed rather than pending, with nothing to upload to: the response says what
                 # the row now says.
                 return answer.model_copy(
@@ -586,7 +578,7 @@ async def _enqueue(request: Request, *, item_id: uuid.UUID, reservation_id: uuid
 
     **An upload no worker receives is failed, not left `pending`.** Nothing sweeps a pending
     Library item back into the queue, so the student would watch it wait for nothing. The row
-    records `not_dispatched`, and its hold goes back with the request (`hold_for_worker`) — which
+    records `not_dispatched`, and its action is closed with the request (`admit_for_worker`) — which
     itself still succeeds: the item's own state is what says what happened (§7.7's visible state).
     """
     runtime = runtime_of(request)

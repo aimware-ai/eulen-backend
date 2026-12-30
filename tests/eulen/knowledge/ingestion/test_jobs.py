@@ -1,4 +1,4 @@
-"""The attachment ingestion job: §24.3's "never silence", the upload wait and the hold.
+"""The attachment ingestion job: §24.3's "never silence", the upload wait and the action.
 
 **The retry-exhaustion case is the one that matters.** §24.3 requires that *"a job that
 exhausts retries writes a durable failure record and, where a student is waiting on it,
@@ -162,10 +162,7 @@ async def _reserve(database: Database, metering: CreditService, student: uuid.UU
     async with database.session() as session:
         subscription = await resolve_subscription(session, student)
         admission = await metering.reserve(
-            subscription,
-            action=Action.ATTACHMENT_PROCESSING,
-            now=datetime.now(UTC),
-            hold=Decimal(1),
+            subscription, action=Action.ATTACHMENT_PROCESSING, now=datetime.now(UTC)
         )
     assert admission.reservation is not None
     return admission.reservation.id
@@ -213,7 +210,7 @@ async def test_a_successful_job_readies_the_row_and_closes_the_reservation(
     assert entry.charged_credits == Decimal(0)
 
 
-async def test_a_failed_job_refunds_in_full(
+async def test_a_failed_job_charges_nothing(
     database: Database, student: uuid.UUID, metering: CreditService
 ) -> None:
     """§18.5, §29.2: a failed operation never leaves a student charged."""
@@ -238,7 +235,7 @@ async def test_an_upload_that_has_not_arrived_is_waited_for_not_retried(
 ) -> None:
     """A student uploading over a slow link is the ordinary case, not an error — and waiting
     for them must not spend the job's attempts or hold a worker. The job schedules itself
-    again, a little later, and the hold stays open."""
+    again, a little later, and the action stays open."""
     identifier, _ = await _pending(database, student, born_digital_pdf(LINES))
     reservation_id = await _reserve(database, metering, student)
     context = _context(database, FakeStorage(), metering, job_try=1)
@@ -265,11 +262,11 @@ def test_each_look_waits_longer_until_the_grace_period_is_spent() -> None:
     assert spent > UPLOAD_GRACE_SECONDS - 60
 
 
-async def test_an_upload_that_never_arrives_ends_honestly_and_refunds(
+async def test_an_upload_that_never_arrives_ends_honestly_and_uncharged(
     database: Database, student: uuid.UUID, metering: CreditService
 ) -> None:
     """§24.3's "never silence", and §18.5's guarantee, once the grace period is spent: a row
-    left in `processing` forever with the credits held would breach both at once."""
+    left in `processing` forever with its action open would breach both at once."""
     identifier, _ = await _pending(database, student, born_digital_pdf(LINES))
     reservation_id = await _reserve(database, metering, student)
     context = _context(database, FakeStorage(), metering, job_try=1)
@@ -295,9 +292,9 @@ async def test_a_defect_keeps_the_hold_for_the_retry_and_the_last_attempt_releas
     metering: CreditService,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Releasing the hold on a defect made the retry run with no hold — an ingestion nobody
-    pays for. A non-final attempt re-raises with the hold intact; only the final attempt ends
-    the upload (`interrupted`) and returns the credits."""
+    """Releasing the action on a defect made the retry run with none — an ingestion nobody
+    pays for. A non-final attempt re-raises with the action open; only the final attempt ends
+    the upload (`interrupted`) and releases it."""
     document = born_digital_pdf(LINES)
     identifier, key = await _pending(database, student, document)
     reservation_id = await _reserve(database, metering, student)
@@ -341,12 +338,12 @@ async def test_a_closed_reservation_is_not_closed_twice(
         assert await reservation_for(session, reservation_id) is None
 
 
-async def test_a_job_with_no_open_hold_ingests_nothing_for_nobody(
+async def test_a_job_with_no_open_action_ingests_nothing_for_nobody(
     database: Database, student: uuid.UUID, metering: CreditService
 ) -> None:
-    """The first build ran an upload with no hold to charge — unmetered, free to the student
-    and unrecorded for Eulen. A hold that is gone ends the upload as `interrupted` instead; the
-    file is intact and uploading it again opens a fresh hold."""
+    """The first build ran an upload with no action to charge — unmetered, free to the student
+    and unrecorded for Eulen. An action that is gone ends the upload as `interrupted` instead;
+    the file is intact and uploading it again opens a fresh one."""
     document = born_digital_pdf(LINES)
     identifier, key = await _pending(database, student, document)
     context = _context(database, FakeStorage({key: document}), metering, job_try=1)
@@ -361,12 +358,12 @@ async def test_a_job_with_no_open_hold_ingests_nothing_for_nobody(
     assert stored.ingest_status is IngestStatus.FAILED
 
 
-def test_the_jobs_time_limit_and_the_upload_grace_fit_inside_the_holds_lease(
+def test_the_jobs_time_limit_and_the_upload_grace_fit_inside_the_actions_lease(
     database_settings: Any,
 ) -> None:
     """A job may wait `UPLOAD_GRACE_SECONDS` for its bytes and then run for its time limit; the
-    stranded-hold sweep releases a hold at the lease. If the sum passed the lease, credits
-    would be handed back while the work that holds them was still running."""
+    stranded-action sweep releases an action at the lease. If the sum passed the lease, an
+    action would be released, uncharged, while the work it pays for was still running."""
     lease = database_settings.metering_concurrency_lease_seconds
 
     assert lease > UPLOAD_GRACE_SECONDS + INGESTION_JOB_TIMEOUT_SECONDS

@@ -1,4 +1,4 @@
-"""Measure what a turn costs, and derive the hold calibration from it (§18.5, §25.2).
+"""Measure what a turn costs, and derive the turn calibration from it (§18.5, §25.2).
 
 ```
 uv run --env-file .env python -m tools.economics_calibration measure
@@ -6,20 +6,21 @@ uv run          python -m tools.economics_calibration derive
 uv run          python -m tools.economics_calibration derive --check
 ```
 
-**What a calibration is for.** A student is charged exactly what each call cost (§18.6); what a turn
-*holds* before it starts is a prediction, sized to cover 97% of measured turns
-(`eulen.accounts.pricing.holds.HOLD_QUANTILE`). The prediction comes from real turns, and this tool
+**What a calibration is for.** A student is charged exactly what each call cost (§18.6), after
+the work, and nothing is taken before it (§32.155). What a student is *told* a turn usually costs
+(§18.8) is the median of measured turns (`eulen.accounts.pricing.holds.typical_turn`). It comes
+from real turns, and this tool
 is where they come from: `measure` puts the corpus threads through the shipping turn path at every
 reasoning level the served model offers, with §25.2's stream collected in process and the post-turn
 jobs driven the way `worker.py` drives them; `derive` turns what it collected into the calibration
 record the product ships (`eulen/accounts/pricing/calibration/<provider>/<tier>/<model>.json`).
 
 **Why the stream and not the ledger.** A turn's memory judge and title run after it
-settles (§11.3) and are charged against its retention, so only the per-call stream has a
+settles (§11.3) and are charged to it as they land, so only the per-call stream has a
 turn's whole cost in one place — the answer, the router, and the work after it.
 
-**Tokens, never dollars.** The record holds every measured turn's token triple; holds are
-priced from it at the instant they are taken, so a price change needs no re-measurement and
+**Tokens, never dollars.** The record holds every measured turn's token triple; it is
+priced at the instant it is read, so a price change needs no re-measurement and
 a model change needs a new one. `derive` reproduces the shipped record byte for byte from
 the committed evidence, which is what makes the record checkable rather than trusted.
 
@@ -39,10 +40,16 @@ evidence to derive from — with the served model read from the evidence's own `
 never from the process's configuration, so the answer is the same on every machine. That
 says nothing about whether the evidence still describes today's turns, which is what the
 `inputs` comparison in `tests/` and the startup divergence report in `eulen.accounts.credits`
-are for. §25.3's hold overrun rate remains the net under both.
+are for.
 
 **What `derive` does not do.** It sets nothing a student is charged. It writes the record
-the holds read and a report of what those holds are at today's prices.
+the disclosure reads and a report of what its turns cost at today's prices.
+
+**The record still carries `post_turn`**, the work that ran after each turn's answer, which
+until §32.155 sized what a settled turn kept back for it. Nothing in the product reads it now.
+It is still derived because the shipped records were written with it and the staleness gate
+names each by its bytes (`deferred_remeasurement.json`'s `record_sha256`): a record without
+the field is a different file, and replacing one is the next measurement's to do.
 """
 
 from __future__ import annotations
@@ -82,8 +89,6 @@ from eulen.accounts.models import Language, Role, User
 from eulen.accounts.pricing.catalog import ModelKey, UnpricedModelError, default_catalog
 from eulen.accounts.pricing.holds import (
     CALIBRATION_SCHEMA,
-    HOLD_QUANTILE,
-    HoldPolicy,
     calibration_path,
     committed_records,
     parse_calibration,
@@ -91,7 +96,7 @@ from eulen.accounts.pricing.holds import (
     serving_configuration,
 )
 from eulen.accounts.pricing.readiness import meter_for
-from eulen.accounts.pricing.units import charge_credits, hold_credits
+from eulen.accounts.pricing.units import charge_credits
 from eulen.accounts.reasoning import reasoning_levels
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat import jobs as chat_jobs
@@ -228,7 +233,7 @@ EXIT_UNRUNNABLE: Final = 2
 
 def measured_levels() -> tuple[str, ...]:
     """The reasoning levels a measurement runs by default: every level the served model
-    offers (`config.base.inference_reasoning_levels`), each of which holds its own amount.
+    offers (`config.base.inference_reasoning_levels`), each of which costs its own amount.
 
     A level, not the internal one alone: the internal level's calls are part of every turn's
     measured cost rather than a turn of their own. The evidence records the levels it measured
@@ -242,7 +247,7 @@ UNIT_ATTEMPTS: Final = 3
 A multi-hour measurement must not be lost to a provider's bad minute, and a unit is a fresh
 thread, so running it again measures the same turns. Two errors are repeated (`RETRIED`).
 `provider_unavailable` is the bad minute. `empty_response` is a call that completed with no
-answer text and no tool call. The student is charged nothing, the hold is released, and the
+answer text and no tool call. The student is charged nothing, the action is released, and the
 student's own message is kept so that their edit is the retry (`ErrorCode.EMPTY_RESPONSE`).
 A turn that answered on its next attempt is therefore the turn a student pays for. Runs
 41667618582 and 41691030415 each lost the whole measurement to one such turn. A unit that
@@ -382,7 +387,7 @@ async def _run_unit(
             if event.kind is EventKind.ERROR:
                 return index, f"{unit.key} turn {turn['n']}: {event.data.get('code', 'unknown')}"
 
-        # The post-turn work is what the retention pays for, and part of it is work another
+        # The post-turn work is charged to the turn too, and part of it is work another
         # part dispatches: the judge enqueues the embedding of the fact it stored (§11.4)
         # instead of making the call. The queue is this process's own so that the calls the
         # measurement attributes to the turn are the ones production would make, taken from
@@ -1473,7 +1478,7 @@ async def measure(
             database = Database(settings)
             redis = harness_redis(settings)
             async with httpx2.AsyncClient() as http:
-                # The product's own metering service, so a measured turn is priced, held and
+                # The product's own metering service, so a measured turn is priced, admitted and
                 # settled exactly as a student's is — including its startup comparison of the
                 # record it ships. That is why `parse_calibration` reads a record with no
                 # `inputs` as one whose configuration is unknown rather than refusing it: the
@@ -1583,7 +1588,7 @@ async def measure(
 
     if refused or lost:
         # A row that never arrived is a call the measurement did not see, and the turns it
-        # belonged to would then be summed from a partial stream — a hold sized below what
+        # belonged to would then be summed from a partial stream — a turn measured below what
         # the traffic costs. Recorded as a failure so `derive` refuses the evidence for the
         # same reason it refuses a failed unit.
         failures.append(
@@ -1637,7 +1642,7 @@ def _lines(path: Path) -> list[dict[str, Any]]:
 
 
 def _is_post_turn(call: Mapping[str, Any]) -> bool:
-    """Whether one measured call is work its turn's retention pays for (§11.3).
+    """Whether one measured call is work that ran after its turn's answer (§11.3).
 
     The row says so itself where it can (`CostEvent.post_turn`). Evidence measured before
     that flag existed does not carry it and is read by purpose, which is how this was
@@ -1654,15 +1659,15 @@ def calibration_record(directory: Path, key: ModelKey, inputs: Mapping[str, Any]
 
     Every turn in `turns.jsonl`, in its order: the sum of every call the turn caused — the
     answer, the router, the memory judge, the title, the memory embedding — and, separately,
-    the sum of the work that runs after it, which its retention pays for — both keyed by the
+    the sum of the work that runs after it (`post_turn`, which nothing reads any more; the
+    module docstring says why it is still written) — both keyed by the
     level the turn was sent at. Dated by the last
     call measured, so the same evidence always yields the same record.
 
     **What is post-turn is read from the row, not inferred from its purpose.** The judge and
     the title have purposes of their own, but the memory embedding's purpose is shared with an
     upload's chunks — which belong to the turn that uploaded them — so only the row can say
-    which it was (`_is_post_turn`). Reading by purpose instead counted the embedding into the
-    turn and out of the retention, which measured both figures wrong in the same direction.
+    which it was (`_is_post_turn`).
 
     `inputs` is the measurement's own record of what it ran under, copied in unchanged. It is
     a parameter rather than read here so that the record is a function of its evidence and
@@ -1693,7 +1698,7 @@ def calibration_record(directory: Path, key: ModelKey, inputs: Mapping[str, Any]
     measured = directory / "measure.json"
     document = json.loads(measured.read_text(encoding="utf-8")) if measured.exists() else {}
     # Every level the measured deployment offered, which a record must cover: a level left
-    # unmeasured would be held at its hard bounds without anyone deciding so. A measurement
+    # unmeasured would have no usual cost to disclose without anyone deciding so. A measurement
     # from before the configuration recorded its levels states the dials it ran instead.
     configured = ((document.get("inputs") or {}).get("configuration") or {}).get("reasoning_levels")
     stated = configured.get("levels") if isinstance(configured, dict) else document.get("dials")
@@ -1773,39 +1778,28 @@ def _measured_key(document: dict[str, Any]) -> ModelKey | None:
     return ModelKey(provider=str(provider), model=str(model), service_tier=str(tier))
 
 
-def hold_report(record: dict[str, Any], at: datetime) -> dict[str, Any]:
-    """What the record's holds are at the catalog prices in force at `at`.
+def turn_report(record: dict[str, Any], at: datetime) -> dict[str, Any]:
+    """What the record's turns cost at the catalog prices in force at `at`.
 
-    Per dial: the hold (the 97th-percentile turn, whole credits), the typical turn a
-    student is told about (the median), and the costliest turn measured — which the hold
-    does not cover and settlement debits (§18.6).
+    Per dial: the typical turn a student is told about (the median, §18.8), the mean, and the
+    costliest turn measured.
     """
     settings = load_settings(Environment.LOCAL)
     calibration = parse_calibration(record)
     price = meter_for(settings, default_catalog()).model_price(calibration.key.model, at)
-    policy = HoldPolicy(settings)
     dials: dict[str, Any] = {}
     for dial, shapes in calibration.turns.items():
         costs = [shape.cost_usd(price) for shape in shapes]
-        hold = hold_credits(policy.turn_usd(price, dial, calibration))
-        over = sum(1 for cost in costs if charge_credits(cost) > hold)
         dials[dial] = {
             "turns": len(costs),
-            "hold_credits": str(hold),
             "typical_credits": str(charge_credits(quantile(costs, Decimal("0.5")))),
             "mean_credits": str(charge_credits(sum(costs, Decimal(0)) / len(costs))),
             "max_credits": str(charge_credits(max(costs))),
-            "turns_over_hold": over,
-            "unconditioned_hold_credits": str(hold_credits(policy.turn_usd(price, dial, None))),
-            "retention_credits": str(hold_credits(policy.retention_usd(price, dial, calibration))),
         }
-    post = [shape.cost_usd(price) for shapes in calibration.post_turn.values() for shape in shapes]
     return {
         "priced_at": at.isoformat(),
         "price_version": price.version,
-        "hold_quantile": str(HOLD_QUANTILE),
         "dials": dials,
-        "post_turn_max_credits": str(charge_credits(max(post))),
     }
 
 
@@ -1837,7 +1831,7 @@ def _derived(directory: Path) -> tuple[ModelKey, dict[str, Any]] | str:
         return f"{where} names no provider, model and service tier"
     if document.get("failures"):
         # A run that lost units lost the turns that failed, which are not a random sample of
-        # them: a hold derived from what survived would sit below what the traffic costs.
+        # them: a figure derived from what survived would sit below what the traffic costs.
         return f"{where} records failed units, and an incomplete measurement is not calibrated from"
     if document.get("calls_refused"):
         # The same argument one level down: a refused cost row is a call missing from a turn
@@ -1870,14 +1864,14 @@ def derive(directory: Path) -> tuple[int, dict[str, Any], str | None]:
     # as history — still derives byte for byte, and the report says it cannot be priced
     # rather than inventing a price for it.
     try:
-        holds: dict[str, Any] = hold_report(record, datetime.now(UTC))
+        priced: dict[str, Any] = turn_report(record, datetime.now(UTC))
     except UnpricedModelError as unpriced:
-        holds = {"priced": False, "reason": str(unpriced)}
+        priced = {"priced": False, "reason": str(unpriced)}
     report = {
         "record": str(calibration_path(key).relative_to(REPOSITORY_ROOT).as_posix()),
         "measured_on": record["measured_on"],
         "turns_measured": sum(len(values) for values in record["turns"].values()),
-        **holds,
+        **priced,
     }
     return EXIT_OK, report, serialise(record)
 
@@ -1953,7 +1947,7 @@ def check_records() -> tuple[int, dict[str, Any]]:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="economics_calibration",
-        description="Measure what a turn costs, and derive the hold calibration from it.",
+        description="Measure what a turn costs, and derive the turn calibration from it.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -1986,7 +1980,7 @@ def _parser() -> argparse.ArgumentParser:
     )
 
     derived = sub.add_parser(
-        "derive", help="Write the calibration record the holds read, and report the holds."
+        "derive", help="Write the calibration record, and report what its turns cost."
     )
     derived.add_argument(
         "--directory",

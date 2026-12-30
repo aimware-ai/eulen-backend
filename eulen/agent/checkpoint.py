@@ -10,7 +10,7 @@ lease, so what is stored is always a state the run really reached.
 ## What is stored, and what is rebuilt
 
 - **Stored**: the thread's recent messages the run was admitted with (region C, read once at
-  `start` so the hold covers exactly what every call is sent), whether the plan has been made,
+  `start` so the run sends exactly what it was admitted with), whether the plan has been made,
   the tasks set and not yet run, every task that ran with its quoted findings and what it could
   not establish, every search made with the passages it showed, the run's remaining allowances,
   every passage shown with the round it was shown in, which rounds searched, the decision to
@@ -62,14 +62,14 @@ class RunCheckpoint:
 
     dial: str | None = None
     """The student's reasoning dial as the run was started — fixed for the run, so a student who
-    changes it mid-run does not change what the run's hold was sized for."""
+    changes it mid-run does not change what the run they confirmed is sent at."""
 
     language: str | None = None
     context: list[Message] = field(default_factory=list)
     """The thread's recent messages, as region C, read when the run was admitted
     (`eulen/agent/context.py`). Part of the run's fixed prefix — ahead of the question — and of
-    what the opening hold was sized against, so it is stored rather than re-read: a message
-    posted while the run waits must not change what the run sends, or what its hold covers."""
+    what its room under the cost ceiling was sized against, so it is stored rather than
+    re-read: a message posted while the run waits must not change what the run sends."""
 
     origin: dict[str, str] | None = None
     """The scheduled-task occurrence that launched this run (`task_id`, `task_run_id`,

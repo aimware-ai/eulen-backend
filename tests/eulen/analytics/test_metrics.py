@@ -20,7 +20,6 @@ from decimal import Decimal
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts import ledger
 from eulen.accounts.metering import Action, CreditLedgerEntry, LedgerStatus, Pool
 from eulen.accounts.models import User
 from eulen.accounts.pricing.units import CREDIT_USD
@@ -57,7 +56,6 @@ async def account(session: AsyncSession) -> User:
 def settled_row(
     user: User,
     action: Action,
-    held: Decimal,
     charged: Decimal,
     *,
     absorbed_usd: Decimal = Decimal(0),
@@ -71,9 +69,7 @@ def settled_row(
         pool=Pool.GENERAL,
         status=status,
         credit_usd=CREDIT_USD,
-        held_credits=held,
         charged_credits=charged,
-        overrun_credits=max(Decimal(0), charged - held),
         real_cost_usd=charged * CREDIT_USD,
         absorbed_usd=absorbed_usd,
         from_overage=False,
@@ -184,7 +180,6 @@ async def test_a_window_with_nothing_in_it_reports_no_measurement(
     snapshot = await metrics.collect(session, None, now=now())
 
     assert snapshot.citation_failures.value is None
-    assert snapshot.hold_overruns.value is None
     assert snapshot.absorbed_share is None
     assert snapshot.cached_input_ratio.value is None
     assert snapshot.ocr_routing.value is None
@@ -258,53 +253,7 @@ async def test_a_citation_with_no_question_behind_it_counts_overall_only(
     assert snapshot.citation_failures_by_language["en"].numerator == 0
 
 
-# ------------------------------------------------------- holds and absorbed cost ---
-
-
-async def test_the_overrun_rate_counts_actions_charged_beyond_their_hold(
-    session: AsyncSession,
-) -> None:
-    """§18.5: holds are drawn so that no more than one action in twenty overruns, which is
-    the design. Two in ten means the calibration no longer describes the traffic."""
-    user = await account(session)
-    for charged in (Decimal("2"), Decimal("5"), Decimal("2.5"), Decimal("1")):
-        session.add(settled_row(user, Action.REASONING_MESSAGE, Decimal(3), charged))
-    await session.flush()
-
-    snapshot = await metrics.collect(session, None, now=now())
-
-    assert snapshot.settlements == 4
-    assert (snapshot.hold_overruns.numerator, snapshot.hold_overruns.denominator) == (1, 4)
-    assert any("hold_overrun_rate" in breach for breach in snapshot.breaches())
-
-
-async def test_post_turn_work_that_outgrows_the_retention_is_an_overrun(
-    session: AsyncSession,
-) -> None:
-    """§18.6's overrun is charged after the turn has settled, so it must still be seen.
-
-    The turn held 6 and was settled for 3 plus a retained 3 — exactly its hold, no overrun
-    at settle, and `overrun_credits` frozen at zero. Its post-turn work then cost 4 against
-    a retention of 3: `ledger.charge_retention` puts the whole 4 on `charged_credits` and
-    debits the uncovered 1 from the source, and never touches `overrun_credits`. Comparing
-    the charge against the hold is what notices the hold was 1 credit too tight; reading
-    the stored column would say this action fit.
-    """
-    user = await account(session)
-    entry = settled_row(user, Action.REASONING_MESSAGE, Decimal(6), Decimal(3))
-    entry.retained_credits = Decimal(3)
-    entry.retention_charged_credits = Decimal(0)
-    session.add(entry)
-    await session.flush()
-
-    charge = await ledger.charge_retention(
-        session, reservation_id=entry.reservation_id, amount=Decimal(4)
-    )
-
-    assert charge is not None
-    assert charge.debited_credits == Decimal(1)
-    snapshot = await metrics.collect(session, None, now=now())
-    assert (snapshot.hold_overruns.numerator, snapshot.hold_overruns.denominator) == (1, 1)
+# ------------------------------------------------------------------ absorbed cost ---
 
 
 async def test_the_absorbed_share_includes_what_released_actions_cost(
@@ -313,12 +262,11 @@ async def test_the_absorbed_share_includes_what_released_actions_cost(
     """§18.9: a released action's whole cost is Eulen's. Leaving released actions out would
     hide exactly the failures the share measures."""
     user = await account(session)
-    session.add(settled_row(user, Action.REASONING_MESSAGE, Decimal(3), Decimal(2)))
+    session.add(settled_row(user, Action.REASONING_MESSAGE, Decimal(2)))
     session.add(
         settled_row(
             user,
             Action.REASONING_MESSAGE,
-            Decimal(3),
             Decimal(0),
             absorbed_usd=Decimal("0.0005"),
             status=LedgerStatus.RELEASED,
@@ -329,6 +277,7 @@ async def test_the_absorbed_share_includes_what_released_actions_cost(
     snapshot = await metrics.collect(session, None, now=now())
 
     # $0.0005 absorbed of $0.0025 in total: a fifth, far past the two-percent ceiling.
+    assert snapshot.settlements == 1
     assert snapshot.absorbed_share == Decimal("0.2000")
     assert any("absorbed_cost_share" in breach for breach in snapshot.breaches())
 
@@ -398,7 +347,6 @@ def test_a_breach_is_logged_at_error_so_it_reaches_sentry(
         window_seconds=86_400,
         citation_failures=metrics.Rate(numerator=10, denominator=20),
         citation_failures_by_language={},
-        hold_overruns=metrics.Rate(numerator=0, denominator=0),
         absorbed_share=None,
         settlements=0,
         cached_input_ratio=metrics.Rate(numerator=0, denominator=0),
@@ -424,7 +372,6 @@ def test_a_healthy_snapshot_is_logged_without_alerting(
         window_seconds=86_400,
         citation_failures=metrics.Rate(numerator=0, denominator=100),
         citation_failures_by_language={},
-        hold_overruns=metrics.Rate(numerator=4, denominator=100),
         absorbed_share=Decimal("0.0100"),
         settlements=100,
         cached_input_ratio=metrics.Rate(numerator=50, denominator=100),
@@ -450,7 +397,6 @@ def test_the_snapshot_serialises_every_metric_into_its_log_payload() -> None:
         window_seconds=900,
         citation_failures=metrics.Rate(numerator=0, denominator=0),
         citation_failures_by_language={},
-        hold_overruns=metrics.Rate(numerator=1, denominator=3),
         absorbed_share=Decimal("0.0123"),
         settlements=3,
         cached_input_ratio=metrics.Rate(numerator=0, denominator=0),
@@ -467,7 +413,8 @@ def test_the_snapshot_serialises_every_metric_into_its_log_payload() -> None:
     assert payload["queue_in_flight"] == 8
     # Decimal as a string, never a float — the same discipline §25.2's cost rows follow.
     assert payload["absorbed_cost_share"] == "0.0123"
-    assert payload["hold_overrun_rate"]["denominator"] == 3
+    assert payload["settlements"] == 3
+    assert "hold_overrun_rate" not in payload
     assert payload["citation_verification_failures"]["value"] is None
 
 
@@ -478,19 +425,17 @@ def snapshot_of(
     *,
     citations: metrics.Rate,
     by_language: dict[str, metrics.Rate] | None = None,
-    overruns: metrics.Rate,
     absorbed: Decimal | None,
     states: dict[str, int],
 ) -> metrics.Snapshot:
-    """A snapshot with the four thresholded signals set and the other three left empty."""
+    """A snapshot with the three thresholded signals set and the others left empty."""
     return metrics.Snapshot(
         at=datetime.now(UTC),
         window_seconds=86_400,
         citation_failures=citations,
         citation_failures_by_language=by_language or {},
-        hold_overruns=overruns,
         absorbed_share=absorbed,
-        settlements=overruns.denominator,
+        settlements=0,
         cached_input_ratio=metrics.Rate(numerator=0, denominator=0),
         capability_states=states,
         queue_waiting=0,
@@ -506,7 +451,6 @@ def test_each_thresholded_signal_is_degraded_exactly_where_it_alerts() -> None:
     same fifteen minutes."""
     snapshot = snapshot_of(
         citations=metrics.Rate(numerator=10, denominator=20),
-        overruns=metrics.Rate(numerator=4, denominator=100),
         absorbed=Decimal("0.0300"),
         states={"ok": 95, "error": 5},
     )
@@ -515,7 +459,6 @@ def test_each_thresholded_signal_is_degraded_exactly_where_it_alerts() -> None:
 
     assert [(c.component, c.status) for c in components] == [
         (metrics.CITATION_COMPONENT, metrics.HealthStatus.DEGRADED),
-        (metrics.OVERRUN_COMPONENT, metrics.HealthStatus.OK),
         (metrics.ABSORBED_COMPONENT, metrics.HealthStatus.DEGRADED),
         (metrics.RETRIEVAL_COMPONENT, metrics.HealthStatus.OK),
     ]
@@ -532,7 +475,6 @@ def test_one_language_over_its_ceiling_degrades_citation_verification() -> None:
             "ar": metrics.Rate(numerator=3, denominator=20),
             "en": metrics.Rate(numerator=1, denominator=100),
         },
-        overruns=metrics.Rate(numerator=0, denominator=0),
         absorbed=None,
         states={},
     )
@@ -550,7 +492,6 @@ def test_a_signal_measured_over_nothing_is_not_reported() -> None:
     that never happened."""
     snapshot = snapshot_of(
         citations=metrics.Rate(numerator=0, denominator=0),
-        overruns=metrics.Rate(numerator=0, denominator=0),
         absorbed=None,
         states={},
     )
@@ -563,7 +504,6 @@ def test_a_component_is_exactly_the_published_shape() -> None:
     with `status` one of the contract's three values."""
     snapshot = snapshot_of(
         citations=metrics.Rate(numerator=0, denominator=10),
-        overruns=metrics.Rate(numerator=1, denominator=10),
         absorbed=Decimal("0.0100"),
         states={"ok": 10},
     )

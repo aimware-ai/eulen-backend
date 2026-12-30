@@ -108,10 +108,10 @@ def test_a_record_of_a_model_no_longer_catalogued_derives_but_is_not_priced() ->
     assert "dials" not in report
 
 
-def test_the_report_states_every_measured_levels_hold_at_todays_prices() -> None:
+def test_the_report_states_what_every_measured_levels_turns_cost_at_todays_prices() -> None:
     """The same measured turns, filed under the catalogued served model, priced at today's
-    catalog: every level the record holds gets a hold. Only the record's levels that the served
-    model still offers are kept — a level with no output cap has no hard bound to state."""
+    catalog: every level the record measured is reported. Nothing is held against any of it
+    (§32.155), so the report states costs and no hold."""
     document = json.loads(SHIPPED.read_text(encoding="utf-8"))
     offered = set(load_settings(Environment.LOCAL).inference_reasoning_levels)
     document.update(
@@ -121,17 +121,16 @@ def test_the_report_states_every_measured_levels_hold_at_todays_prices() -> None
     )
     assert document["turns"]
 
-    report = calibration.hold_report(document, datetime.now(UTC))
+    report = calibration.turn_report(document, datetime.now(UTC))
 
+    assert set(report) == {"priced_at", "price_version", "dials"}
     assert set(report["dials"]) == set(document["turns"])
-    for figures in report["dials"].values():
-        hold = float(figures["hold_credits"])
-        assert hold == int(hold) > 0
-        # A hold covers the 97th percentile, not the costliest turn: the few above it are
-        # charged the difference at settlement (§18.6), and the report counts them.
-        assert float(figures["typical_credits"]) <= hold <= float(figures["max_credits"]) + 1
-        assert figures["turns_over_hold"] <= 0.05 * figures["turns"] + 1
-    assert all(float(figures["retention_credits"]) >= 1 for figures in report["dials"].values())
+    for level, figures in report["dials"].items():
+        assert set(figures) == {"turns", "typical_credits", "mean_credits", "max_credits"}
+        assert figures["turns"] == len(document["turns"][level])
+        # The median is what a student is told a turn usually costs (§18.8).
+        assert 0 < float(figures["typical_credits"]) <= float(figures["max_credits"])
+        assert 0 < float(figures["mean_credits"]) <= float(figures["max_credits"])
 
 
 def test_the_record_sums_every_call_of_a_turn_and_keeps_post_turn_work_apart(
@@ -1115,16 +1114,16 @@ def test_a_failed_unit_names_the_product_call_that_raised() -> None:
     — the difference between a retry and a finding."""
     from decimal import Decimal
 
-    from eulen.accounts.pricing.units import hold_credits
+    from eulen.accounts.pricing.units import charge_credits
 
     with pytest.raises(ValueError) as inside:
-        hold_credits(Decimal(-1))
+        charge_credits(Decimal(-1))
     with pytest.raises(RuntimeError) as outside:
         raise RuntimeError("raised by nothing of the product's")
 
     origin = calibration._origin(inside.value)
     assert origin.startswith(" (at eulen/accounts/pricing/units.py:")
-    assert origin.endswith(" in hold_credits)")
+    assert origin.endswith(" in charge_credits)")
     assert calibration._origin(outside.value) == ""
 
 

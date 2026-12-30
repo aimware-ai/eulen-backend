@@ -30,7 +30,7 @@ from eulen.services.skills import SkillCategory, SkillChoice
 MAX_REQUEST_CHARACTERS: Final = 12_000
 """The bound on a research query, a Council question or a task instruction (§26.2).
 
-These strings are tokenised to bound a hold, and that tokenisation runs on the API event
+These strings are tokenised to predict a cost, and that tokenisation runs on the API event
 loop before any admission — so an unbounded one is a request that can spend the loop's
 time on a body nobody would read. Twelve thousand characters is a long essay's worth,
 comfortably past any question a student types, and small enough that the estimate it feeds

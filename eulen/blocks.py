@@ -281,8 +281,8 @@ class BlockManifest:
     record fingerprints (`EULEN_MODULAR_MONOLITH.md` §7, D9)."""
 
     actions: frozenset[Action] = frozenset()
-    """The metered actions a student is charged for this block's work (§18.3). Each is held at its
-    bound before the work runs and settled at what it cost, by the kernel's credit engine; every
+    """The metered actions a student is charged for this block's work (§18.3). Each is admitted
+    before the work runs and settled at what it cost, by the kernel's credit engine; every
     action belongs to exactly one block."""
 
     vendors: frozenset[Vendor] = frozenset()

@@ -24,8 +24,7 @@ from eulen.agent.models import DeepResearchRun, DeepResearchStatus, DeepResearch
 from eulen.agent.research_tools import SCHOLARLY_SOURCES
 from eulen.agent.stopcondition import RunTermStatistics
 from eulen.data.engine import Database
-from eulen.inference.client import InferenceRequest, ProviderError
-from eulen.inference.metered import HoldExhaustedError
+from eulen.inference.client import CostCeilingReachedError, InferenceRequest, ProviderError
 from eulen.knowledge import retrieval
 from eulen.knowledge.passages import Passage
 from tests.eulen.agent.harness import (
@@ -130,7 +129,6 @@ async def _settled_exactly(world: World, run_id: uuid.UUID) -> DeepResearchRun:
     lines = await _lines(world, run)
     assert entry.status is LedgerStatus.SETTLED
     assert entry.charged_credits == _student_credits(lines)
-    assert entry.charged_credits <= entry.held_credits
     assert len({line.step_key for line in lines}) == len(lines)
     return run
 
@@ -227,7 +225,7 @@ async def test_the_tasks_of_a_round_are_in_flight_together(world: World) -> None
     ).status == "completed"
 
     assert arrived == 3
-    # Every call made side by side is held for and charged exactly once.
+    # Every call made side by side is charged exactly once.
     run = await _settled_exactly(world, run_id)
     lines = await _lines(world, run)
     assert len([line for line in lines if line.purpose == ROUND_PURPOSE]) == len(
@@ -455,15 +453,15 @@ async def test_a_cancel_during_a_round_ends_every_task_at_its_next_step(world: W
     assert len([line for line in lines if line.purpose == ROUND_PURPOSE]) == 2
 
 
-async def test_a_task_the_hold_cannot_cover_ends_the_research_and_keeps_the_others_work(
+async def test_a_task_the_ceiling_has_no_room_for_ends_the_research_and_keeps_the_others_work(
     world: World,
 ) -> None:
-    async def unaffordable() -> None:
-        raise HoldExhaustedError("the hold cannot cover another call")
+    async def no_room() -> None:
+        raise CostCeilingReachedError("this call does not fit under the 31-day ceiling")
 
     world.client.say("plan", plan(task(1, SEPARATE), task(2, NUCLEI)))
     world.client.research(SEPARATE, Call(("spindle",)), _note("The spindle pulls", SPINDLE))
-    world.client.research(NUCLEI, Call(("envelope",), before=unaffordable))
+    world.client.research(NUCLEI, Call(("envelope",), before=no_room))
     run_id = await _start(world)
 
     assert (await deep_research.execute(run_id, _collaborators(world))).status == "completed"
@@ -476,11 +474,11 @@ async def test_a_task_the_hold_cannot_cover_ends_the_research_and_keeps_the_othe
     assert "2. How nuclei form — not looked into yet" in written
 
 
-async def test_a_next_plan_the_hold_cannot_cover_writes_the_report(world: World) -> None:
-    async def unaffordable() -> None:
-        raise HoldExhaustedError("the hold cannot cover another call")
+async def test_a_next_plan_the_ceiling_has_no_room_for_writes_the_report(world: World) -> None:
+    async def no_room() -> None:
+        raise CostCeilingReachedError("this call does not fit under the 31-day ceiling")
 
-    world.client.say("plan", plan(task(1, SEPARATE)), Say("{}", before=unaffordable))
+    world.client.say("plan", plan(task(1, SEPARATE)), Say("{}", before=no_room))
     world.client.research(SEPARATE, Call(("spindle",)), _note("The spindle pulls", SPINDLE))
     run_id = await _start(world)
 
@@ -517,24 +515,6 @@ async def test_a_round_runs_no_more_tasks_than_it_has_searches_for(
     assert index.asked == ["spindle", "envelope"]
     # The task left over was run as planned; nothing was paid to plan it again.
     assert len(built.client.calls(PLAN_PURPOSE)) == 1
-
-
-async def test_a_resumed_runs_steps_are_held_for_again(world: World) -> None:
-    """A resumed executor counts its steps from one. Named by that count alone, its holds met
-    the ones the attempt before it had landed, and extended nothing."""
-    world.client.say("plan", plan(task(1, SEPARATE)), next_tasks())
-    world.client.research(
-        SEPARATE, Call(("spindle",)), Fail(), Call(("cohesin",)), _note("Cut", COHESIN)
-    )
-    world.client.say(ROUND_PURPOSE, Say("Missing: nothing"))
-    run_id = await _start(world)
-    collaborators = _collaborators(world)
-    with pytest.raises(ProviderError):
-        await deep_research.execute(run_id, collaborators, final_attempt=False)
-
-    assert (await deep_research.execute(run_id, collaborators)).status == "completed"
-
-    await _settled_exactly(world, run_id)
 
 
 def test_a_round_is_never_wider_than_the_plan_is_told() -> None:

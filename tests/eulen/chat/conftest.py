@@ -110,11 +110,15 @@ def answering(
     reasoning_tokens: int | None = None,
     recorder: Recorder | None = None,
     pace: float | None = None,
+    prompt_tokens: int = 120,
 ) -> Callable[[httpx2.Request], httpx2.Response]:
     """A transport that streams `chunks` and reports usage, in the provider's own shape.
 
     `reasoning_tokens` is the `completion_tokens_details` breakdown, absent by default
     because the real route omits it on about a third of responses — see `usage_payload`.
+
+    `prompt_tokens` is the input the streamed answer reports, for a test whose turn has to
+    cost more than its author's window has left.
 
     `pace` is the wait between chunks. Without it the whole answer is already in the
     response, so §7.5's `STREAM_BATCH_WINDOW` delivers it as **one** delta: still a real
@@ -135,7 +139,9 @@ def answering(
         payload.append(
             chunk_payload(
                 usage=usage_payload(
-                    prompt_tokens=120, completion_tokens=9, reasoning_tokens=reasoning_tokens
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=9,
+                    reasoning_tokens=reasoning_tokens,
                 )
             )
         )

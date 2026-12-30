@@ -18,7 +18,7 @@ something, the excerpts are at most `RECALL_TOKENS` (1,200) and the earlier pass
 `eval/context/README.md`. Excerpts of earlier conversations are at most `ACROSS_TOKENS` (1,000),
 only on a conversation's first `ACROSS_OPENING` messages and only where they account for enough
 of the message; unmeasured (founder decision, 2026-12-12). The two blocks never share a turn, so
-`accounts.pricing.holds.TURN_CONTEXT_TOKENS` covers the most either can add.
+the most a turn brings back is the larger of the two.
 
 **KV cache effect:** none on the conversation. The block is different on every turn that has one,
 so it is emitted behind the history with the other per-turn blocks, and the prefix in front of it
@@ -122,9 +122,9 @@ UNTITLED: Final = "an untitled conversation"
 
 ACROSS_TOKENS: Final = 1_000
 """The most excerpts from earlier conversations may cost, in tokens. Below `RECALL_TOKENS`, and
-the two never share a turn (`ACROSS_OPENING`), so `accounts.pricing.holds.TURN_CONTEXT_TOKENS`
-already covers either; `tests/eulen/chat/test_recall.py` holds both bounds. An engineering bound,
-not a measured one (founder decision, 2026-12-12: the measurement is deferred)."""
+the two never share a turn (`ACROSS_OPENING`); `tests/eulen/chat/test_recall.py` holds that
+this block costs no more than that one. An engineering bound, not a measured one (founder
+decision, 2026-12-12: the measurement is deferred)."""
 
 ACROSS_OPENING: Final = 6
 """How many messages a conversation may already hold for its next one to be shown earlier

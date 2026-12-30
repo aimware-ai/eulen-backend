@@ -1,13 +1,13 @@
-"""The credit, the hard bounds, and holds (§18.3, §18.5, §18.6).
+"""The credit, the hard bounds, and what a turn is predicted to cost (§18.3, §18.5, §18.8).
 
-**The credit is a fixed $0.001.** A charge rounds up to the micro-credit, a grant down, a hold
-up to a whole credit — always in the company's favour, always negligible.
+**The credit is a fixed $0.001.** A charge rounds up to the micro-credit — in the company's
+favour, and negligible.
 
 **Every call has a hard bound** — its input estimate inflated by the measured tolerance, plus
-its full output cap — so a stepped action can hold exactly what its next step could cost.
+its full output cap — which is what the 31-day ceiling clears a call at.
 
-**A hold is the 97th percentile of measured turns at current prices** (`HOLD_QUANTILE`), so it moves
-with the catalog, and a model with no calibration is held at the sum of its calls' bounds instead.
+**A prediction is read from measured turns at current prices**, so it moves with the catalog,
+and a level no record measured has none. Nothing is held against one (§32.155).
 """
 
 from __future__ import annotations
@@ -23,7 +23,6 @@ from eulen.accounts.pricing import bounds, holds
 from eulen.accounts.pricing.catalog import ModelKey, ModelKind, ModelPrice, default_catalog
 from eulen.accounts.pricing.holds import (
     CalibrationError,
-    HoldPolicy,
     TokenShape,
     calibration_for,
     calibration_path,
@@ -31,25 +30,19 @@ from eulen.accounts.pricing.holds import (
     parse_calibration,
     quantile,
 )
-from eulen.accounts.pricing.units import (
-    CREDIT_USD,
-    MICRO_CREDIT,
-    charge_credits,
-    hold_credits,
-    usd_of,
-)
+from eulen.accounts.pricing.units import CREDIT_USD, MICRO_CREDIT, charge_credits
 from eulen.accounts.reasoning import reasoning_levels
 
 NOW = datetime(2026, 11, 7, tzinfo=UTC)
 CHAT = ModelKey(provider="deepseek", model="deepseek-flash", service_tier="standard")
-"""The catalogued chat model, whose price every hold below is computed at."""
+"""The catalogued chat model, whose price every prediction below is computed at."""
 
 MEASURED = ModelKey(
     provider="deepinfra", model="deepseek-ai/DeepSeek-V4-Flash-0731", service_tier="standard"
 )
 """The one shipped calibration record — measured on the previous provider's route and kept as
 the historical record it is (founder, 2026-11-07). Its turns are keyed by the levels that
-ladder had; the hold arithmetic below is exercised against it at the served model's price."""
+ladder had; the arithmetic below is exercised against it at the served model's price."""
 
 
 def _measured_price(scale: str = "1") -> ModelPrice:
@@ -83,7 +76,6 @@ def _price(scale: str = "1") -> ModelPrice:
 
 def test_a_credit_is_a_tenth_of_a_cent() -> None:
     assert Decimal("0.001") == CREDIT_USD
-    assert usd_of(Decimal(1000)) == Decimal("1.000")
 
 
 def test_a_charge_rounds_up_to_the_micro_credit() -> None:
@@ -94,19 +86,12 @@ def test_a_charge_rounds_up_to_the_micro_credit() -> None:
         charge_credits(Decimal("-0.001"))
 
 
-def test_a_hold_rounds_up_to_a_whole_credit() -> None:
-    assert hold_credits(Decimal("0.0021")) == Decimal(3)
-    assert hold_credits(Decimal("0.002")) == Decimal(2)
-    with pytest.raises(ValueError):
-        hold_credits(Decimal(-1))
-
-
 # ------------------------------------------------------------------- the bounds ---
 
 
 def test_every_reasoning_level_has_an_output_cap() -> None:
     """Every level the served model offers must be bounded, or a call at an uncapped level
-    could not be bounded — and a stepped action could not hold for it."""
+    could not be bounded — and the ceiling could not clear it."""
     settings = load_settings(Environment.TEST)
     levels = reasoning_levels(settings).levels
     assert levels == ("none", "low", "high", "max")
@@ -132,7 +117,7 @@ def test_a_call_bound_is_its_input_bound_plus_its_whole_output_cap() -> None:
     assert bound == price.cost_usd(input_tokens=1250, output_tokens=16000)
 
 
-# ------------------------------------------------------------------- the holds ---
+# ------------------------------------------------------------- the predictions ---
 
 
 def test_the_shipped_calibration_record_still_loads() -> None:
@@ -142,11 +127,9 @@ def test_the_shipped_calibration_record_still_loads() -> None:
     assert calibration.key == MEASURED
     assert set(calibration.turns) == {"low", "medium", "high"}
     assert all(len(shapes) == 108 for shapes in calibration.turns.values())
-    assert set(calibration.post_turn) == set(calibration.turns)
-    assert all(len(shapes) == 108 for shapes in calibration.post_turn.values())
 
 
-def test_the_served_model_is_held_from_its_own_measured_record() -> None:
+def test_the_served_model_is_predicted_from_its_own_measured_record() -> None:
     """Measured on the served route on 2026-12-15 at every level the product offers (§32.109).
     A model with no record still has no calibration."""
     served = calibration_for(CHAT)
@@ -154,19 +137,31 @@ def test_the_served_model_is_held_from_its_own_measured_record() -> None:
     assert served.key == CHAT
     assert set(served.turns) == set(reasoning_levels(load_settings(Environment.TEST)).levels)
     assert all(len(shapes) == 108 for shapes in served.turns.values())
-    assert set(served.post_turn) == set(served.turns)
-    assert all(len(shapes) == 108 for shapes in served.post_turn.values())
     assert calibration_for(ModelKey("deepseek", "a-later-model", "standard")) is None
 
 
-def test_a_default_turn_fits_the_smallest_window() -> None:
-    """A default turn and its retention fit Idle's five-hour window."""
+def test_the_work_after_a_turn_is_no_longer_read_from_a_record() -> None:
+    """The shipped records still carry `post_turn`, which sized what a settled turn kept back
+    until §32.155. Nothing reads it now, so it is not parsed: a record with it, without it, or
+    with one a reader of it would have refused, all load the same."""
+    document = json.loads(calibration_path(CHAT).read_text(encoding="utf-8"))
+    assert "post_turn" in document
+    assert not hasattr(calibration_for(CHAT), "post_turn")
+
+    with_it = parse_calibration(_record())
+    without = parse_calibration({k: v for k, v in _record().items() if k != "post_turn"})
+    unreadable = parse_calibration({**_record(), "post_turn": {"low": []}})
+
+    assert with_it == without == unreadable
+
+
+def test_a_typical_default_turn_fits_the_smallest_window() -> None:
+    """What a student is told a default turn usually costs is inside Idle's five-hour window,
+    so one ordinary message does not by itself leave a full window in deficit."""
     settings = load_settings(Environment.TEST)
-    policy = HoldPolicy(settings)
-    level = settings.inference_default_reasoning_level
-    assert policy.turn(_price(), level) + policy.retention(_price(), level) <= Decimal(
-        str(settings.credits_idle_5h)
-    )
+    typical = holds.typical_turn(_price(), settings.inference_default_reasoning_level)
+    assert typical is not None
+    assert typical <= Decimal(str(settings.credits_idle_5h))
 
 
 def test_the_quantile_is_the_nearest_rank() -> None:
@@ -178,138 +173,43 @@ def test_the_quantile_is_the_nearest_rank() -> None:
         quantile([], Decimal("0.5"))
 
 
-def test_a_hold_covers_ninety_five_percent_of_measured_turns() -> None:
-    policy = HoldPolicy(load_settings(Environment.TEST))
+def test_the_predicted_quantile_covers_ninety_five_percent_of_measured_turns() -> None:
     calibration = calibration_for(MEASURED)
     assert calibration is not None
     price = _price()
     for level, shapes in calibration.turns.items():
-        hold = policy.turn_usd(price, level, calibration)
         costs = [shape.cost_usd(price) for shape in shapes]
-        covered = sum(1 for cost in costs if cost <= hold)
-        assert covered / len(costs) >= 0.95, level
+        predicted = held_quantile(costs)
+        assert predicted >= quantile(costs, holds.HOLD_QUANTILE), "the rank of one more draw"
+        assert sum(1 for cost in costs if cost <= predicted) / len(costs) >= 0.95, level
 
 
-def test_a_measured_turn_holds_the_most_skill_text_on_top_of_its_prediction() -> None:
-    """§15.6: which skills an answer follows is settled after the hold is taken, so the hold
-    carries the longest instruction it could be given — and the skill choice its router call
-    carries, what it may bring back from earlier in its conversation and its conversation's work
-    record, all of which the record's turns were measured without — at the uncached input
-    price."""
-    policy = HoldPolicy(load_settings(Environment.TEST))
-    calibration = calibration_for(MEASURED)
-    assert calibration is not None
-    price = _price()
-    skill_text = price.cost_usd(
-        input_tokens=holds.TURN_SKILL_TOKENS
-        + holds.TURN_CONTEXT_TOKENS
-        + holds.TURN_WORK_RECORD_TOKENS
-    )
-    assert skill_text > price.cost_usd(input_tokens=holds.TURN_SKILL_TOKENS) > 0
-    for level, shapes in calibration.turns.items():
-        predicted = held_quantile([shape.cost_usd(price) for shape in shapes])
-        assert policy.turn_usd(price, level, calibration) == predicted + skill_text, level
-        assert policy.turn(_measured_price(), level) == hold_credits(predicted + skill_text)
-
-
-def test_holds_follow_the_price_and_never_the_other_way_round() -> None:
-    """P1: users absorb model-price changes. A price four times higher holds four times
+def test_predictions_follow_the_price_and_never_the_other_way_round() -> None:
+    """P1: users absorb model-price changes. A price four times higher predicts four times
     as much, from the same measured turns, with no re-measurement."""
-    policy = HoldPolicy(load_settings(Environment.TEST))
     calibration = calibration_for(MEASURED)
     assert calibration is not None
     for scale in ("0.25", "0.5", "2", "4"):
-        for level in calibration.turns:
-            scaled = policy.turn_usd(_price(scale), level, calibration)
-            base = policy.turn_usd(_price(), level, calibration)
+        for level, shapes in calibration.turns.items():
+            scaled = held_quantile([shape.cost_usd(_price(scale)) for shape in shapes])
+            base = held_quantile([shape.cost_usd(_price()) for shape in shapes])
             assert scaled == base * Decimal(scale), (scale, level)
 
 
-def test_an_uncalibrated_model_is_held_at_its_calls_hard_bounds() -> None:
-    """Larger, refunded all the same, and correct from the first turn."""
-    settings = load_settings(Environment.TEST)
-    policy = HoldPolicy(settings)
-    price = _price()
-    budget = settings.context_budget_tokens
-    levels = reasoning_levels(settings)
-    for level in levels.levels:
-        answer = bounds.call_bound_usd(
-            price,
-            estimated_input_tokens=budget,
-            max_output_tokens=bounds.output_cap(settings, level),
-        )
-        auxiliary = bounds.call_bound_usd(
-            price,
-            estimated_input_tokens=budget,
-            max_output_tokens=bounds.output_cap(settings, levels.internal),
-        )
-        expected = answer + auxiliary * holds.TURN_AUXILIARY_CALLS
-        assert policy.turn_usd(price, level, None) == expected
-
-
-def test_a_level_the_record_never_measured_is_held_at_its_hard_bounds() -> None:
-    """A record for the model that measured other levels says nothing about this one."""
-    settings = load_settings(Environment.TEST)
-    policy = HoldPolicy(settings)
+def test_the_typical_turn_is_the_median_and_below_the_predicted_quantile() -> None:
     calibration = calibration_for(MEASURED)
     assert calibration is not None
-    assert "max" not in calibration.turns
-    assert policy.turn_usd(_price(), "max", calibration) == policy.turn_usd(_price(), "max", None)
-    assert policy.turn_usd(_price(), "low", calibration) < policy.turn_usd(_price(), "low", None)
-
-
-def test_an_uncalibrated_retention_bounds_every_call_it_pays_for() -> None:
-    """The judge, the title, the message embedding, the fact's embedding and the store's
-    occasional review (§11.3).
-
-    A bound, not a prediction: an embedding consumes a message's tokens rather than a context
-    budget's, so this over-states those two — the safe direction, and one `close_retentions`
-    returns. Under-stating them is what this pins against: left outside the bound, the two
-    embeddings were debited the moment they landed rather than covered by the retention.
-    """
-    settings = load_settings(Environment.TEST)
-    policy = HoldPolicy(settings)
-    bound = bounds.call_bound_usd(
-        _price(),
-        estimated_input_tokens=settings.context_budget_tokens,
-        max_output_tokens=bounds.output_cap(settings, reasoning_levels(settings).internal),
-    )
-
-    assert policy.retention_usd(_price(), "high", None) == bound * holds.POST_TURN_CALLS
-    assert holds.POST_TURN_CALLS == 6
-
-
-def test_a_retention_covers_the_measured_post_turn_work_at_its_own_level() -> None:
-    policy = HoldPolicy(load_settings(Environment.TEST))
-    calibration = calibration_for(MEASURED)
-    assert calibration is not None
-    price = _measured_price()
-    for level, shapes in calibration.post_turn.items():
-        retention = policy.retention_usd(price, level, calibration)
-        costs = [shape.cost_usd(price) for shape in shapes]
-        assert sum(1 for cost in costs if cost <= retention) / len(costs) >= 0.95, level
-        assert policy.retention(price, level) == hold_credits(retention)
-
-
-def test_a_turn_is_held_for_post_turn_work_at_its_own_level_not_the_costliest() -> None:
-    """The work record's refresh runs at the turn's level (§8.6.1), so a turn at a lighter level
-    keeps back less than one at `max`; pooled, every turn was held for `max`'s refreshes."""
-    policy = HoldPolicy(load_settings(Environment.TEST))
-    served = calibration_for(CHAT)
-    assert served is not None
-    held = {level: policy.retention(_price(), level) for level in served.post_turn}
-    assert held["none"] < held["high"] < held["max"]
-
-
-def test_the_typical_turn_is_the_median_and_below_the_hold() -> None:
-    policy = HoldPolicy(load_settings(Environment.TEST))
     price = _measured_price()
     for level in ("low", "high"):
-        typical = policy.typical_turn(price, level)
-        assert typical is not None
-        assert typical <= policy.turn(price, level)
-    assert policy.typical_turn(price, "max") is None, "a level the record never measured"
-    assert policy.typical_turn(_price(), "low") is not None, "the served model's record has it"
+        costs = [shape.cost_usd(price) for shape in calibration.turns[level]]
+        typical = holds.typical_turn(price, level)
+        assert typical == charge_credits(quantile(costs, Decimal("0.5")))
+        assert typical <= charge_credits(held_quantile(costs))
+    assert holds.typical_turn(price, "max") is None, "a level the record never measured"
+    assert holds.typical_turn(_price(), "low") is not None, "the served model's record has it"
+    unmeasured = _price()
+    object.__setattr__(unmeasured, "key", ModelKey("deepseek", "a-later-model", "standard"))
+    assert holds.typical_turn(unmeasured, "low") is None, "a model with no record"
 
 
 # ------------------------------------------------------ a malformed calibration ---
@@ -338,9 +238,6 @@ def _record() -> dict[str, object]:
         {"turns": {"low": [[1, 0]]}},
         {"turns": {"low": [[-1, 0, 1]]}},
         {"turns": {"low": []}},
-        {"post_turn": []},
-        {"post_turn": {}},
-        {"post_turn": {"low": []}},
         {"measured_on": None},
         {"inputs": {"modules": []}},
         {"inputs": {"configuration": "not a mapping"}},
@@ -427,7 +324,6 @@ def test_a_deployment_is_compared_with_the_record_it_holds() -> None:
         evidence=calibration.evidence,
         inputs=record_inputs,
         turns=calibration.turns,
-        post_turn=calibration.post_turn,
     )
 
     assert holds.divergences(restated, matched) == ()
@@ -458,7 +354,6 @@ def test_a_setting_the_deployment_no_longer_sets_is_reported_too() -> None:
         evidence=calibration.evidence,
         inputs={**calibration.inputs, "configuration": configuration},
         turns=calibration.turns,
-        post_turn=calibration.post_turn,
     )
 
     [reported] = holds.divergences(restated, matched)
@@ -475,7 +370,6 @@ def test_a_record_that_names_no_configuration_is_reported_rather_than_compared()
         evidence=calibration.evidence,
         inputs={},
         turns=calibration.turns,
-        post_turn=calibration.post_turn,
     )
 
     assert holds.divergences(without, load_settings(Environment.TEST)) == (

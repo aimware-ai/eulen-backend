@@ -152,7 +152,7 @@ def _tokenizer() -> Tokenizer:
 def count_text(text: str) -> int:
     """The tokens the route bills for `text`, exactly (§8.7).
 
-    Every consumer reads this function — the context budget (§8.1), every hold and
+    Every consumer reads this function — the context budget (§8.1), every cost bound and
     `corpus_chunks.token_count` — so a chunk's stored cost and the budget that spends it agree.
     """
     if not text:
@@ -233,7 +233,7 @@ def count_prompt(
 ) -> int:
     """Tokens the route bills for a whole request's prompt: its messages, its tool
     declarations, and the request's own framing at reasoning level `effort`
-    (`REQUEST_FRAMING_TOKENS`, `THINKING_FRAMING_TOKENS`). `None` — a hold sized before the
+    (`REQUEST_FRAMING_TOKENS`, `THINKING_FRAMING_TOKENS`). `None` — an estimate made before the
     level is known — and a level not measured are counted at the largest measured framing, so
     an estimate never runs low for want of a measurement."""
     largest = max(THINKING_FRAMING_TOKENS.values())

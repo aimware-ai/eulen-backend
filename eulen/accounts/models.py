@@ -640,14 +640,14 @@ class User(Base):
     does. No tier gate: it is a time of theirs, not a thing a plan includes."""
 
     auto_resume: Mapped[bool] = mapped_column(Boolean, server_default=text("true"), nullable=False)
-    """Whether work the student's usage window could not hold waits and continues by itself when
-    the window has room again (founder decision, 2026-12-13; §7.9, §14.2).
+    """Whether work the student's spent usage window refused waits and continues by itself when
+    the window has something left again (founder decision, 2026-12-13; §7.9, §14.2).
 
     **On by default, the founder's decision**, so the experience is uninterrupted unless the
-    student turns it off. On, a message refused only because the window is full waits in the
-    thread's queue until the instant the window can hold it (`chat.conductor`), and a task
+    student turns it off. On, a message refused only because a window is spent waits in the
+    thread's queue until the instant the window admits it (`chat.conductor`), and a task
     occurrence skipped for the same reason is booked again at that instant
-    (`agent.tasks`). Off, both are refused or skipped as before. Nothing is spent past the
+    (`agent.tasks`). Off, both are refused or skipped as before. Nothing starts from a spent
     window either way: waiting is how the limit is kept, not how it is lifted. No tier gate: it
     changes when a plan's own allowance is used, never how much of it there is.
     """

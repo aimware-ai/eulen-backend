@@ -20,7 +20,6 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import Language
-from eulen.accounts.pricing import holds
 from eulen.chat import work
 from eulen.chat.models import Message as MessageRow
 from eulen.chat.models import MessageRole
@@ -579,10 +578,6 @@ def test_the_block_never_passes_its_bound_whatever_the_script(
     assert "Objective:" in block
     assert block.count("\n- [open] ") == work.MAX_CRITERIA
     assert "Next step:" in block
-
-
-def test_the_hold_adds_exactly_what_the_block_can_cost() -> None:
-    assert holds.TURN_WORK_RECORD_TOKENS == work.WORK_RECORD_TOKENS
 
 
 # ------------------------------------------------------------ the window ---

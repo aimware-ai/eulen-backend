@@ -25,10 +25,10 @@ publishes a heartbeat while it runs; the stalled-turn sweeper closes a turn whos
 went silent, free (§20.5), and moves the queue on — so a crashed process can delay a
 thread by `turn_stall_seconds`, never stop it.
 
-**What it costs is decided where it runs.** The reservation is taken when the turn starts
-— so a student whose window cannot hold it is told so, typed, before anything is written
-(§18.8) — and the worker adopts it (`MeteredInference.adopt`). Every turn is metered
-against its own author (§16.5's no pooling).
+**What it costs is decided where it runs.** The turn is admitted when it starts — so a
+student whose window has nothing left is told so, typed, before anything is written
+(§18.8) — and the worker adopts it and charges what it cost (`MeteredInference.adopt`).
+Every turn is metered against its own author (§16.5's no pooling).
 """
 
 from __future__ import annotations
@@ -614,8 +614,8 @@ async def _require_steer_permission(session: AsyncSession, thread: Thread) -> No
 
 @dataclass(frozen=True, slots=True)
 class _Waiting:
-    """A submission its author's usage window cannot hold now, and the instant the window alone
-    will make room for it (`users.auto_resume`)."""
+    """A submission its author's usage window has nothing left for now, and the instant the
+    window alone will have something again (`users.auto_resume`)."""
 
     until: datetime
 
@@ -635,12 +635,12 @@ async def _advance(
     lapse never stalls a group's thread. Returns what started and every refusal, keyed by
     request, so a submitter refused on the spot is told so directly.
 
-    **A full window is a wait, not a refusal, for an author who asked for that**
+    **A spent window is a wait, not a refusal, for an author who asked for that**
     (`users.auto_resume`, founder decision 2026-12-13). The submission stays pending with the
-    instant the window can hold it (`TurnRequest.resume_at`); its author's later submissions
-    wait behind it, so their order holds, and other participants' turns go ahead. The
-    stalled-turn sweep starts it once the window has room (`sweep`). Nothing is held while it
-    waits: the window is kept, not lifted.
+    instant the window has something left again (`TurnRequest.resume_at`); its author's later
+    submissions wait behind it, so their order holds, and other participants' turns go ahead.
+    The stalled-turn sweep starts it once the window has refilled (`sweep`). The window is
+    kept, not lifted.
 
     **So is not having accepted the texts in force** (§5.7): the sweep starts what waited once the
     author accepts them.
@@ -687,7 +687,7 @@ async def _start(
     runtime: ChatRuntime, session: AsyncSession, thread: Thread, request: TurnRequest
 ) -> errors.ApiError | _Waiting | None:
     """Start one submission, or return why it cannot start now (§7.9, §18.5, §7.2) — or, where
-    only its author's full window stands in the way and they asked for it, when it can
+    only its author's spent window stands in the way and they asked for it, when it can
     (`_Waiting`)."""
     author = await session.get(User, request.author_user_id)
     if author is None or author.deleted_at is not None or author.is_shut_out:
@@ -698,20 +698,19 @@ async def _start(
     if unagreed is not None:
         return errors.consent_required(unagreed, consent.VERSION)
     subscription = await resolve_subscription(session, author.id)
-    # One level for the hold and the row that records the turn: the author's dial, held to the
-    # plan they are on now (§9.5), so a stored level above it is never what a turn is sized at.
+    # The level the turn is recorded and sent at: the author's dial, held to the plan they are
+    # on now (§9.5), so a stored level above it is never what a turn runs at.
     level = runtime.runner.level_of(author, subscription)
     now = datetime.now(UTC)
     if (
         request.resume_at is not None
         and request.resume_at > now
         and await runtime.metered.credits.message_refusal(
-            session, subscription, level=level, now=now
+            session, subscription, now=now, room=runtime.runner.answer_room(level, now)
         )
         is not None
     ):
-        # Asked before its instant, because a new plan, bought credits or a returned hold makes
-        # room sooner; and asked without spending, because a refused `reserve` leaves a record.
+        # Asked before its instant, because a new plan or bought credits let it start sooner.
         return _Waiting(until=request.resume_at)
     try:
         await service.postable(
@@ -744,11 +743,12 @@ async def _start(
             if parent is None:
                 return errors.not_found()
 
+    now = datetime.now(UTC)
     admission = await runtime.metered.credits.reserve(
         subscription,
         action=Action.REASONING_MESSAGE,
-        now=datetime.now(UTC),
-        reasoning_level=level,
+        now=now,
+        room=runtime.runner.answer_room(level, now),
     )
     if admission.reservation is None:
         if admission.waits_for_reset and admission.reset_at is not None and author.auto_resume:
@@ -771,18 +771,18 @@ async def _start(
             skills=skill_library.identifiers(skill_library.recall(request.skills)),
         )
     except BaseException:
-        # The hold is durable before this transaction opens: `reserve` commits it in a
-        # transaction of its own (§18.5), so a turn that cannot be opened would leave its
-        # credits spent against a turn that does not exist — out of the student's window,
-        # counted by the concurrency limit, and returned only when the sweeper's lease
-        # expired. Released here, while the cause is still in hand; the release is
-        # idempotent, so the sweeper finding nothing left to recover is the same outcome.
+        # The admission is durable before this transaction opens: `reserve` commits it in a
+        # transaction of its own (§18.5), so a turn that cannot be opened would leave an
+        # action open for a turn that does not exist — counted by the concurrency limit
+        # until the sweeper's lease expired. Released here, while the cause is still in
+        # hand; the release is idempotent, so the sweeper finding nothing left to close is
+        # the same outcome.
         #
         # **A release that fails is logged, never raised.** It would replace the failure
         # that caused it, and that failure is what says why the turn did not start. The
-        # sweeper reaches a hold its owner never closed (`release_stranded`), so this costs
-        # nothing but time — the posture `websearch` takes for a settlement that cannot be
-        # written.
+        # sweeper reaches an action its owner never closed (`release_stranded`), so this
+        # costs nothing but time — the posture `websearch` takes for a settlement that
+        # cannot be written.
         try:
             async with runtime.database.session() as returning:
                 await runtime.metered.credits.release(
@@ -793,7 +793,7 @@ async def _start(
                 )
         except Exception:
             logger.warning(
-                "A turn that could not be opened left its hold to the sweeper",
+                "A turn that could not be opened left its action to the sweeper",
                 exc_info=True,
             )
         raise
@@ -865,8 +865,8 @@ async def _attachments_of(session: AsyncSession, request: TurnRequest) -> list[u
 async def _dispatch(runtime: ChatRuntime, started: Started) -> bool:
     """Hand a started turn to the interactive worker, and say whether it arrived.
 
-    A started turn holds a reservation, so one no worker will ever pick up is a student
-    charged for nothing happening; the caller closes it at once rather than leaving it for
+    A started turn is an open action, so one no worker will ever pick up counts as running
+    while nothing happens; the caller closes it at once rather than leaving it for
     the sweeper. `_job_id` makes a repeated dispatch of one turn a single job.
     """
     if runtime.queue is None or runtime.queue_of is None:
@@ -1158,8 +1158,8 @@ async def _run_within(
     """Run a claimed turn to its end, within `budget` seconds (`admitted_work_ceiling`).
 
     Waiting for provider capacity is unbounded by design (§20.1), but no action may outlive
-    its hold: one still working when `release_stranded` reaches it would have its credits
-    returned under it. The budget is measured from when the hold was taken, so a turn that
+    its lease: one still working when `release_stranded` reaches it would be closed under
+    itself. The budget is measured from when the turn was admitted, so a turn that
     waited for a worker first has correspondingly less, and one that runs out is closed as a
     provider failure — free, with its terminal event — rather than swept later.
     """
@@ -1169,10 +1169,10 @@ async def _run_within(
             await _await_attachments(runtime, loaded, control)
             prepared = await runtime.runner.compose(
                 user=loaded.author,
-                # The level the turn was admitted at, as `_start` recorded it beside the hold it
-                # sized: a chat turn's effort is its level under its own name (§32.103,
-                # `TurnRunner.effort`), so the row is the admission's own record of it — read
-                # back on every attempt rather than re-derived from today's dial or plan.
+                # The level the turn was admitted at, as `_start` recorded it: a chat turn's
+                # effort is its level under its own name (§32.103, `TurnRunner.effort`), so
+                # the row is the admission's own record of it — read back on every attempt
+                # rather than re-derived from today's dial or plan.
                 level=loaded.generation.reasoning_effort,
                 thread=loaded.thread,
                 opened=loaded.opened,
@@ -1200,7 +1200,7 @@ async def _run_within(
         if not deadline.expired():
             raise
         logger.warning(
-            "A turn reached the end of its hold's lifetime; closing it free",
+            "A turn reached the end of its action's lifetime; closing it free",
             extra={"generation_id": str(generation_id)},
         )
         await _close_failed(runtime, generation_id, errors.ErrorCode.PROVIDER_UNAVAILABLE)
@@ -1414,7 +1414,7 @@ async def _close_failed(
                 at=datetime.now(UTC),
             )
     # Like every other end of a generation, with the budget it left (§18.8) — read once the
-    # release above has committed, so it is the whole of what was held.
+    # release above has committed.
     budget = await remaining_budget(runtime.database, runtime.metered.credits, subscription)
     error = streaming.error(code.value)
     await streaming.AnswerStream(runtime.stream, generation_id).publish_many(

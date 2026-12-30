@@ -40,7 +40,7 @@ from eulen.agent.models import DeepResearchRun, DeepResearchStatus, DeepResearch
 from eulen.chat.models import Message
 from eulen.chat.streaming import Event, EventKind
 from eulen.data.engine import Database
-from eulen.inference.metered import HoldExhaustedError
+from eulen.inference.client import CostCeilingReachedError
 from eulen.knowledge import retrieval
 from eulen.services import skills as skill_library
 from tests.conftest import CATALOGUED_CHAT_MODEL
@@ -557,15 +557,15 @@ async def test_a_whole_question_tasks_note_moves_every_sub_question(world: World
     assert note["states"] == {"1": "open", "2": "open"}
 
 
-async def test_a_round_no_task_could_be_held_for_still_ends_each_tasks_part_in_a_note(
+async def test_a_round_the_ceiling_had_no_room_for_still_ends_each_tasks_part_in_a_note(
     world: World,
 ) -> None:
-    async def exhausted() -> None:
-        raise HoldExhaustedError("the hold cannot cover another call")
+    async def no_room() -> None:
+        raise CostCeilingReachedError("this call does not fit under the 31-day ceiling")
 
     world.client.say("plan", Say(PLAN))
-    world.client.research(SEPARATES, Call(("mitosis",)), Say(FOUND_NOTE, before=exhausted))
-    world.client.research(FORMS, Call(("nuclei",)), Say(FOUND_NOTE, before=exhausted))
+    world.client.research(SEPARATES, Call(("mitosis",)), Say(FOUND_NOTE, before=no_room))
+    world.client.research(FORMS, Call(("nuclei",)), Say(FOUND_NOTE, before=no_room))
     world.client.say("deep_research_synthesis", Say(REPORT))
     _index(world).table = {"mitosis": [passage("m1")], "nuclei": [passage("n1")]}
     run_id = await _start(world)

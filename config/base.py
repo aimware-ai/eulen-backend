@@ -591,8 +591,8 @@ class AppSettings(ProcessSettings):
     """The hard output bound a call at each reasoning level carries as `max_tokens` (§9.5,
     §18.5). Every listed level needs one; startup refuses a level without it.
 
-    Every call carries `max_tokens`, so every call's cost has a ceiling and every hold a
-    bound (`eulen/accounts/pricing/bounds.py`; §18.1, §18.5).
+    Every call carries `max_tokens`, so every call's cost has a ceiling
+    (`eulen/accounts/pricing/bounds.py`; §18.1, §18.5).
 
     - `low` **16,000 [DECIDED — 2026-09-27]**, sized from the largest internal outputs
       measured (router 5,685; memory judge 3,125; title 1,679 — `eval/economics/calls.jsonl`).
@@ -605,11 +605,10 @@ class AppSettings(ProcessSettings):
     **The route reports reasoning inside `completion_tokens`, and it does not always hold the
     total inside `max_tokens`** (`eval/thinking/runs/primary.jsonl` holds one turn that went
     past its cap with an answer that ends normally). An overrun is logged with both numbers
-    where the turn closes (`TurnRunner._finish`), the generation row keeps the provider's own
-    count, and how far the charge exceeded the hold is `credit_ledger.overrun_credits`. A
-    generation the route stops for room ends with `finish_reason = "length"`, and the turn is
-    then `truncated`, never `complete` (`eulen/chat/models.py`), with the student charged
-    exactly what was generated (§18.5).
+    where the turn closes (`TurnRunner._finish`), and the generation row keeps the provider's own
+    count. A generation the route stops for room ends with `finish_reason = "length"`, and the
+    turn is then `truncated`, never `complete` (`eulen/chat/models.py`), with the student
+    charged exactly what was generated (§18.5).
 
     Measured on the previous provider's route; DeepSeek's own maxima have not been measured
     yet, and its documented ceiling is 393,216."""
@@ -1136,8 +1135,8 @@ class AppSettings(ProcessSettings):
     # decision 2026-09-27). What a student is charged is what their action cost at the
     # catalogued price of whatever served it (`eulen/accounts/pricing/catalog.toml`), so there
     # are no action weights here and no price: a model or a price change moves a catalog entry,
-    # never this file. What remains is policy — how large each window is, how far a hold may
-    # be overrun, how much company-side failure one student can cause Eulen to absorb.
+    # never this file. What remains is policy — how large each window is, how many actions
+    # may run at once, how much company-side failure one student can cause Eulen to absorb.
     #
     # §18.1 still holds: these are configuration read from one source, never literals at a
     # call site. They are environment-settable so an operator can move one without a release;
@@ -1224,7 +1223,7 @@ class AppSettings(ProcessSettings):
     credits_idle_5h: float = Field(default=1500.0, ge=0.0)
     """Not Idle's limit, and set where it can never be one: Idle is one free session under a
     dollar cap (`idle_lifetime_*`, §32.110), and the cap is 750 credits. The windows remain
-    because every action holds against one."""
+    because every action is charged to one."""
 
     credits_idle_5d: float = Field(default=1500.0, ge=0.0)
     """Idle's 5-day window: as `credits_idle_5h`, never the limit that binds."""
@@ -1316,9 +1315,10 @@ class AppSettings(ProcessSettings):
     absorbed_budget_floor_credits: float = Field(default=48.0, ge=0.0)
     """The least any plan's absorbed budget is, per rolling 5 days (§18.9, §32.107).
 
-    One citation correction at the most expensive reasoning level: the measured hold of a turn
-    there. Five percent of Plus's window would be about 14 credits, under what a correction at the
-    default level is predicted to cost, so the budget would refuse the one thing it exists for."""
+    One citation correction at the most expensive reasoning level: what a turn there was
+    predicted to cost when this was set. Five percent of Plus's window would be about 14
+    credits, under what a correction at the default level is predicted to cost, so the budget
+    would refuse the one thing it exists for."""
 
     # -- The company-wide spend fuse (§18.9, `eulen.accounts.fuse`) --------------------
 
@@ -1384,32 +1384,25 @@ class AppSettings(ProcessSettings):
     """How many metered actions one student may have in flight at once, uploads apart (§18.5).
     [DECIDED]
 
-    Settlement charges exact cost, so an action that costs more than its hold is debited
-    the difference — a balance may go briefly negative, repaid by refill. This bounds how
-    negative: three actions, each overrunning by at most its call bounds."""
+    An action starts while its windows have something left and is charged its exact cost
+    once it has finished (§32.155), so a balance may go negative, repaid by refill before
+    anything else starts. This bounds how many charges can land on a window that had
+    something left when they started: three."""
 
     metering_max_concurrent_uploads: int = Field(default=10, gt=0)
     """How many files one student may have being sent or read at once, in chat and the Library
     together (§18.5). **[DECIDED — founder, 2026-12-25]**
 
     As many as one message carries (`MAXIMUM_ATTACHMENTS_PER_MESSAGE`), and counted apart from
-    every other action: a file being read neither keeps a message from being sent nor adds to how
-    far a balance can go negative, because what each step of reading it can cost is held before
-    that step is billed."""
+    every other action, so a file being read does not keep a message from being sent. Each is
+    charged what reading it cost once it is read, as every action is (§32.155)."""
 
     metering_concurrency_lease_seconds: int = Field(default=7200, gt=0)
-    """How long an open reservation counts toward the concurrency limit (§18.5).
+    """How long an open action counts toward the concurrency limit (§18.5).
 
-    A reservation left open by a process that died must not lock its student out for good;
+    An action left open by a process that died must not lock its student out for good;
     one older than this stops counting. Two hours is above the longest action this product
     runs and far below a window."""
-
-    auxiliary_retention_seconds: int = Field(default=1800, gt=0)
-    """How long a settled turn keeps credits back for its post-turn work (§11.3, §18.6).
-
-    The memory judge and the title run after the answer. A turn keeps back the 97th percentile of
-    their measured cost (`pricing.holds.HOLD_QUANTILE`), charges them exactly as they report, and
-    returns what is left when they finish or when this elapses, whichever is first."""
 
     # --------------------------------------------------------- billing (§19) — P4 ---
 
@@ -2065,10 +2058,10 @@ class AppSettings(ProcessSettings):
     (§12.4). **[DECIDED — founder, 2026-09-27; closes §33.2 item 2]**
 
     One run per rolling 5 days. What a run costs is no longer a weight: it is metered
-    step by step at the catalogued price of every call it makes, holding only what its next
-    step needs plus its report's synthesis, which is held from the start so a run always
-    delivers what it researched (`eulen.agent.deep_research`). A Plus student's windows
-    therefore pay for the run exactly, and this count is what "limited" means beside them.
+    step by step at the catalogued price of every call it makes, and charged once it has
+    finished; room for its report's synthesis is kept under the 31-day ceiling from the start,
+    so a run always delivers what it researched (`eulen.agent.deep_research`). A Plus student's
+    windows therefore pay for the run exactly, and this count is what "limited" means beside them.
     Counted independently of the general pool's own admission check; a run must pass both.
 
     **A run that failed on Eulen's or the provider's side does not consume it** (founder,
@@ -2098,9 +2091,9 @@ class AppSettings(ProcessSettings):
     """How many independent agents take Council's first stage (§13.2, §13.5).
 
     Council makes one take and one cross-review per panelist and one synthesis — nine calls
-    at four panelists — and its hold is the sum of those calls' hard bounds
-    (`eulen.agent.council`), so changing this changes the hold with it rather than drifting
-    from a weight."""
+    at four panelists — and what a session is predicted to cost is sized from those calls
+    (`eulen.agent.council`), so changing this changes the prediction with it rather than
+    drifting from a weight."""
 
     agent_run_lease_seconds: int = Field(default=60, gt=0)
     """How long a Deep Research or Council executor's claim on a run lasts without being
@@ -2153,13 +2146,13 @@ class AppSettings(ProcessSettings):
 
     Deep Research and, where it is given one, Council read the thread's own active path ahead
     of the question so a follow-up keeps the conversation it is a follow-up to. It is read once,
-    when the run or session is admitted, and kept with it, so the hold covers what is sent.
+    when the run or session is admitted, and kept with it, so what is predicted is what is sent.
     **They carry region C and nothing else** — no region B, no memory, no automatic
     personal-material passage beyond the shared-thread rule the search itself already enforces
     — because a report is written into the thread and read by whoever can read it
     (`eulen/agent/context.py`).
     The bound is a message count rather than a token budget: the history is the thread's own
-    words, already public to its readers, and a fixed count keeps the hold's bound predictable.
+    words, already public to its readers, and a fixed count keeps what a run costs predictable.
     """
 
     study_group_invite_ttl_hours: int = Field(default=168, gt=0)
@@ -2352,7 +2345,7 @@ class AppSettings(ProcessSettings):
     # §6.4's global per-minute limiter is a general abuse control; it does not bound how much
     # *work* one account can queue, and these routes each cost orders of magnitude more than a
     # read — an export render is CPU-bound work on a shared worker, a reference sync reads a
-    # whole external library, an upload holds credits and hands a file to the pipeline. Each
+    # whole external library, an upload opens an action and hands a file to the pipeline. Each
     # gets its own hourly window so one account cannot make the shared workers do an hour's
     # work in a minute. They are infrastructure controls, not metering: over one is a bare
     # `429` with no copy, because no honest student reaches it (§6.4, §18).
@@ -2525,7 +2518,7 @@ class AppSettings(ProcessSettings):
         """Refuse a reasoning-level configuration some call could not be sent under (§9.5).
 
         Every level a student may choose, and the internal one, needs an output bound,
-        because every call carries `max_tokens` and every hold is sized from it (§18.5). A
+        because every call carries `max_tokens` and is cleared at it (§18.5, §32.108). A
         default or internal level outside the set would send a value the served model was
         never declared to accept, and a deadline for an unlisted level is a number about a
         level nothing sends.

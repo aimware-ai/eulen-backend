@@ -275,7 +275,7 @@ JOB_TIMEOUTS: Final[dict[Callable[..., Awaitable[Any]], int]] = {
 
 The worker-wide ceiling is sized for the post-turn class; an upload that is a scanned book
 chapter read a page at a time by a hosted service legitimately takes longer, and a job killed
-mid-document is a student's credits held and their file `processing` until a sweep ends it. The
+mid-document is a student's action left open and their file `processing` until a sweep ends it. The
 retraction sweep reads a feed of tens of thousands of notices."""
 
 
@@ -293,7 +293,7 @@ def retrying(
     because ARQ has no backoff of its own. Every job here was written to "raise, and ARQ's
     bounded exponential backoff retries" — attachment and Library ingestion waiting for an
     upload still in flight, most visibly — so without this each of those failed for good on
-    its first attempt, leaving its row `processing` and its reservation held.
+    its first attempt, leaving its row `processing` and its action open.
 
     The last attempt re-raises the original error instead, so ARQ records the failure — and a
     job whose final attempt must leave a durable record (§24.3) recognises itself through
@@ -341,7 +341,7 @@ def dispatched(job: Callable[[dict[str, Any]], Awaitable[Any]]) -> Callable[...,
     the cursor between passes in it — are registered raw and listed in `READS_DUE_WORK_ID`. The
     recurring maintenance jobs, which find their own work, read neither. Those jobs took
     only `ctx`, so every one of them raised `TypeError` on every attempt and, rescheduling
-    itself only on success, never ran again: the stalled-turn sweeper, the hold sweeper,
+    itself only on success, never ran again: the stalled-turn sweeper, the metering sweep,
     the outbox and the webhook sweep among them (`eval/launch/capacity_sim/REPORT.md` §6,
     F1). This accepts both and passes neither on.
     """
@@ -365,7 +365,7 @@ def worker_functions(queue: JobQueue, jobs: Sequence[Job], settings: AppSettings
     blocks' (`main`) — wrapped in `retrying`.
 
     A job that waits for provider capacity (`WAITS_FOR_ADMISSION`) is bounded by
-    `admitted_work_ceiling` — the lifetime of the hold it acts under — rather than by
+    `admitted_work_ceiling` — the lifetime of the action it runs under — rather than by
     `JOB_TIMEOUT_SECONDS`, because waiting in §20.2's queue is the decided behaviour under
     load (§20.1), not a stuck job. A job with a limit of its own (`JOB_TIMEOUTS`) has that
     one. A scheduled job that does not read its due row's id is adapted to the dispatcher's
@@ -389,8 +389,8 @@ JOB_TIMEOUT_SECONDS: Final = 900
 
 A job that exceeds it is not slow, it is stuck, and the honest failure state §14.1
 requires is only reachable if something eventually declares it so. Jobs that do wait for
-capacity are bounded by their hold instead (`worker_functions`): this used to apply to them
-too, and under load it cancelled turns mid-answer and Council runs mid-deliberation for
+capacity are bounded by their action's lease instead (`worker_functions`): this used to apply to
+them too, and under load it cancelled turns mid-answer and Council runs mid-deliberation for
 having queued (`eval/launch/capacity_sim/REPORT.md` §4.3).
 """
 
@@ -723,7 +723,7 @@ async def on_startup(
         database=ctx[CONTEXT_DATABASE],
         overage_purchasable=gateway.overage_price_id is not None and gateway.can_checkout,
     )
-    # §18.5's hold sweep closes retentions and stranded holds through the same service.
+    # §18.5's metering sweep releases stranded actions through the same service.
     ctx[CONTEXT_METERING] = metering
     ctx[CONTEXT_BILLING] = BillingRuntime(
         gateway=gateway,
@@ -762,7 +762,7 @@ async def on_startup(
         limit=settings.corpus_retention_sweep_limit,
     )
     # The stalled-ingestion sweep ends an upload nothing is working on, past the same lease the
-    # stranded-hold sweep releases its credits at, so the two agree about when a job is dead.
+    # stranded-action sweep releases its action at, so the two agree about when a job is dead.
     # The attachment half is `chat`'s row, so it is ended through chat's store (§4.3 B7).
     ctx[CONTEXT_INGESTION_SWEEP] = IngestionSweep(
         database=ctx[CONTEXT_DATABASE],
@@ -798,8 +798,8 @@ async def on_startup(
     library_ingestor: LibraryIngestor | None = None
     if ingestion is not None:
         # One upload meter for both doors a student's file comes through — an attachment and
-        # a Library upload reserve the same action and run the same pipeline, so what reading
-        # a file costs is held and charged in one place (`knowledge/ingestion/metering.py`).
+        # a Library upload admit the same action and run the same pipeline, so what reading
+        # a file costs is charged in one place (`knowledge/ingestion/metering.py`).
         uploads = UploadMetering(
             credits=metering,
             database=ctx[CONTEXT_DATABASE],
@@ -934,7 +934,7 @@ async def on_startup(
         # already assembled, so an import's label comes from the same two registrants a turn's
         # candidates do rather than from a second pair of clients (§21.4).
         preprints=knowledge.preprints,
-        # A Library upload's hold is closed by its job, and the last attempt has to recognise
+        # A Library upload's action is closed by its job, and the last attempt has to recognise
         # itself to close it rather than raise into silence.
         max_tries=MAX_TRIES,
         diagrams=diagrams,

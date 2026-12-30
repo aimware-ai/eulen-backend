@@ -91,7 +91,7 @@ class AgentRuntime:
     same capability a chat turn's retrieval ranks with, so a run's searches have the vector arm
     a turn's do (§10.5). Absent where no embedding model is configured, and then a search ranks
     lexically, as a turn does (§11.6). Held by the worker, which executes runs; the API process
-    only reserves and dispatches them."""
+    only admits and dispatches them."""
 
     presence: PresenceService | None = None
     """§16.6's presence: who is online, away, busy or offline, and the streams that tell the people

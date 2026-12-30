@@ -15,12 +15,9 @@ from __future__ import annotations
 import uuid
 
 from eulen.knowledge import passages
-from eulen.knowledge.external import boundary
-from eulen.knowledge.external.papers import ABSTRACT_DISCLOSURE
-from eulen.knowledge.ingestion import chunking
 from eulen.knowledge.models import CapabilityState
 from eulen.knowledge.passages import Passage
-from eulen.knowledge.sources import DEFAULT_HIERARCHY, SourceKind
+from eulen.knowledge.sources import SourceKind
 
 
 def passage(index: int, *, disclosure: str, page: int | None = None) -> Passage:
@@ -257,73 +254,3 @@ def test_the_block_shows_at_most_two_hundred_characters_of_a_title() -> None:
     assert labelled.document_title == whole
     assert f"— {'A' * passages.MAX_TITLE_CHARACTERS}\nBody." in rendered
     assert "A" * (passages.MAX_TITLE_CHARACTERS + 1) not in rendered
-
-
-def test_the_token_ceiling_holds_a_worst_case_block_exactly() -> None:
-    """`tasks.py` holds a prompt that does not exist yet against this number, and
-    `ceiling_bound`'s contract is a ceiling rather than an estimate — so the arithmetic has
-    to meet what the block can actually contain, not merely exceed a guess of it. Equality
-    is the assertion: a term the arithmetic forgot would show as a render longer than the
-    number the hold was charged, and a term counted twice would make every grounded task
-    overpay for tokens it cannot spend.
-    """
-    top_k = 8
-    largest = max(
-        chunking.largest_chunk_characters(),
-        boundary.largest_chunk_characters(),
-    )
-    worst = [
-        Passage(
-            chunk_id=uuid.uuid4(),
-            document_id=uuid.uuid4(),
-            document_title="T" * 500,
-            text="w" * largest,
-            disclosure="x" * passages.MAXIMUM_SOURCE_DESCRIPTION_CHARACTERS,
-            score=1.0,
-            page=10**passages.MAXIMUM_PAGE_DIGITS - 1,
-        )
-        for _ in range(top_k)
-    ]
-
-    rendered = passages.block(worst)
-
-    assert rendered is not None
-    assert len(rendered) == passages.token_ceiling(
-        top_k=top_k,
-        chunk_characters=chunking.DEFAULT_CHARACTERS,
-        chunk_overlap_characters=chunking.DEFAULT_OVERLAP,
-    )
-
-
-def test_the_token_ceiling_covers_the_nothing_found_block_too() -> None:
-    """The other thing `block` can put in front of a model: `NOTHING_FOUND` and a note per
-    consulted source. It is longer than a small grounded block, so the ceiling is whichever
-    branch is longer — not the passages branch alone."""
-    states = [
-        ("d" * passages.MAXIMUM_SOURCE_DESCRIPTION_CHARACTERS, CapabilityState.ERROR)
-        for _ in range(passages.MAXIMUM_CONSULTED_SOURCES)
-    ]
-
-    rendered = passages.block([], states)
-
-    assert rendered is not None
-    assert len(rendered) <= passages.token_ceiling(
-        top_k=1,
-        chunk_characters=chunking.DEFAULT_CHARACTERS,
-        chunk_overlap_characters=chunking.DEFAULT_OVERLAP,
-    )
-
-
-def test_the_ceiling_bounds_hold_the_real_disclosures_and_hierarchy() -> None:
-    """The two numbers `token_ceiling` cannot compute from this module's own strings.
-
-    A label can carry any §22.4 disclosure, including the abstract's own, and a
-    nothing-found block one note per consulted rung — both live in other modules, and
-    passages may not import the source table it deliberately knows nothing about. Held
-    equal here instead, so a longer description or a sixth source fails the suite beside
-    the constant and raises it, rather than failing as a hold that overran in production.
-    """
-    described = [kind.disclosure for kind in SourceKind] + [ABSTRACT_DISCLOSURE]
-
-    assert max(map(len, described)) == passages.MAXIMUM_SOURCE_DESCRIPTION_CHARACTERS
-    assert passages.MAXIMUM_CONSULTED_SOURCES == len(SourceKind) == len(DEFAULT_HIERARCHY)

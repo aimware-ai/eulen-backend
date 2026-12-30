@@ -13,7 +13,7 @@ instruction (`agent/deep_research.py`), which pick skills on the call they alrea
 **Token effect:** measured with `inference/tokens.py` (2026-11-13): a citation-style body is 468 to
 550 tokens, paid on each request of the work it applies to and on none other. Teach-back's is 207
 (2026-12-23) and applies to chat answers only. At most one skill per category applies, so a chat
-answer carries at most two bodies (`CHAT_WORST_CASE_TOKENS`, 750) and any other work one. The
+answer carries at most two bodies (750 tokens, `worst_case`) and any other work one. The
 router reads `CHAT_MENU`, 27 tokens more than the menu, and 23 more of selection rule. The menu is
 174 tokens and the selection rule 86 (up to 108 with a previous answer's skill named), paid on
 every router call and every Deep Research plan whose student left a category free, and on none
@@ -71,7 +71,7 @@ from eulen.accounts import errors
 from eulen.accounts.copy import LocalisedText
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.models import Language
-from eulen.inference.client import HoldExhaustedError, InferenceError, InferenceRequest
+from eulen.inference.client import CostCeilingReachedError, InferenceError, InferenceRequest
 from eulen.inference.metered import Turn
 from eulen.inference.prompt import region_a
 from eulen.inference.reasoning import ReasoningLevels, effort_for
@@ -759,10 +759,11 @@ def worst_case(requested: Sequence[Skill], *, chat: bool = False) -> tuple[Skill
     longest body in tokens.
 
     What a piece of work must have room for before automatic selection has run: the most it can
-    carry once it has. Used to size a hold and to check a chat turn's floor (§8.4) before the
-    router has spoken, so a pick the router makes can never be what pushes a turn past it.
-    Longest in *tokens*, because tokens are what a floor and a hold measure — the longest body in
-    characters is not the most expensive one (APA's is shorter than Turabian's and costs more).
+    carry once it has. Used to predict what the work can cost and to check a chat turn's floor
+    (§8.4) before the router has spoken, so a pick the router makes can never be what pushes a
+    turn past it. Longest in *tokens*, because tokens are what a floor and a cost measure — the
+    longest body in characters is not the most expensive one (APA's is shorter than Turabian's
+    and costs more).
     """
     chosen: dict[SkillCategory, Skill] = {skill.category: skill for skill in requested}
     filled = frozenset(chosen)
@@ -789,12 +790,9 @@ def fold(skills: Sequence[Skill], content: str) -> str:
 
 WORST_CASE_TOKENS: Final = count_text(fold(worst_case(()), ""))
 """The most skill text any request outside a conversation can carry, in tokens: the longest body of
-every category it may use, folded. What a hold adds for a call whose skills are not yet known when
-it is sized — a Deep Research report, a Council deliberation, a draft — so a skill chosen later is
-never what the hold fails to cover."""
-
-CHAT_WORST_CASE_TOKENS: Final = count_text(fold(worst_case((), chat=True), ""))
-"""The same for a chat answer, which may follow a chat-only skill as well."""
+every category it may use, folded. What a prediction adds for a call whose skills are not yet
+known when it is made — a Deep Research report — so a skill chosen later is never what the
+prediction leaves out."""
 
 
 # ---------------------------------------------------------------------- the menu ---
@@ -916,7 +914,7 @@ async def select(turn: Turn, request: InferenceRequest) -> tuple[Skill, ...]:
     """
     try:
         result = await turn.parse(request, SkillSelection)
-    except HoldExhaustedError:
+    except CostCeilingReachedError:
         raise
     except InferenceError:
         logger.warning("Skill selection unavailable; continuing without it", exc_info=True)
@@ -926,11 +924,11 @@ async def select(turn: Turn, request: InferenceRequest) -> tuple[Skill, ...]:
 
 @dataclass(frozen=True, slots=True)
 class Selection:
-    """One piece of work's automatic selection, settled before its hold is sized (§15.6).
+    """One piece of work's automatic selection, settled before the work starts (§15.6).
 
     The one sequence every channel with no call of its own to choose on follows — Council, a
-    Writer draft, a flashcard set, a task run: size the work at `held`, hold `request` beside it
-    where there is one, then run with what `applied` returns.
+    Writer draft, a flashcard set, a task run: predict the work at `held`, with `request` beside
+    it where there is one, then run with what `applied` returns.
     """
 
     chosen: tuple[Skill, ...]
@@ -942,7 +940,7 @@ class Selection:
 
     @property
     def held(self) -> tuple[Skill, ...]:
-        """The skills to size the work's hold at: with a selection to come, the most it could
+        """The skills to predict the work's cost at: with a selection to come, the most it could
         add (`worst_case`); with none, `chosen` exactly."""
         return worst_case(self.chosen) if self.request is not None else self.chosen
 
@@ -1032,7 +1030,6 @@ __all__ = [
     "CATEGORIES",
     "CHAT_MENU",
     "CHAT_MENU_DIGEST",
-    "CHAT_WORST_CASE_TOKENS",
     "DESCRIPTION_MAX_CHARACTERS",
     "LIBRARY",
     "MATCH_WINDOW_CHARACTERS",

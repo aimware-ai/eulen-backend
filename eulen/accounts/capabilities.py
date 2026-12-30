@@ -69,9 +69,7 @@ from eulen.accounts.entitlements import (
     allowance_kind,
     capacities_for,
     deep_research_run_cap,
-    entitlements_for,
     permits,
-    permitted_level,
     permitted_levels,
 )
 from eulen.accounts.institutions import InstitutionSeat, institution_of
@@ -133,11 +131,10 @@ class ActionCost(BaseModel):
 
     Every action is charged exactly what it cost at catalogued prices, so a single fixed
     number per action would be a fiction. What *can* be said honestly is published, and
-    nothing else: what an action usually costs where it has been measured, and what it
-    needs available to start where that does not depend on the request. Where it does —
-    Council, Deep Research and an attachment scale with what they are given — both are
-    null, and the start endpoint's refusal names exactly what the request needed
-    (`needed_credits`).
+    nothing else: what an action usually costs where it has been measured or is known in
+    advance. Council, Deep Research and an attachment scale with what they are given, so
+    theirs is null. Nothing has to be available beyond something: an action starts while
+    its pool's windows both have anything left, and is charged once it has finished (§18.5).
     """
 
     model_config = ConfigDict(frozen=True)
@@ -151,10 +148,6 @@ class ActionCost(BaseModel):
     typical_credits: Decimal | None
     """The median measured cost (a message at its level, `eulen.accounts.pricing.holds`), or
     the exact price where it is known in advance (a web search); `None` where neither is."""
-
-    hold_credits: Decimal | None
-    """What must be available for the action to start — refunded down to what it costs —
-    or `None` where that depends on the request."""
 
 
 class CapabilityMatrix(BaseModel):
@@ -409,7 +402,7 @@ class MessageBlockResponse(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     code: str
-    """The error code sending it would answer with: `window_exhausted`, `exceeds_window`,
+    """The error code sending it would answer with: `window_exhausted`,
     `cost_ceiling_reached` or `free_allowance_exhausted`."""
 
     message: str | None
@@ -528,12 +521,7 @@ async def usage_snapshot(
     user = await session.get(User, subscription.user_id)
     block: MessageBlockResponse | None = None
     if user is not None:
-        level = permitted_level(
-            entitlements_for(subscription),
-            user.reasoning_default,
-            reasoning_levels(metering.settings),
-        )
-        refused = await metering.message_refusal(session, subscription, level=level, now=now)
+        refused = await metering.message_refusal(session, subscription, now=now)
         block = _message_block(refused, user) if refused is not None else None
     return _usage(usage, allowance, near_at, block)
 
@@ -712,7 +700,7 @@ async def _account(request: Request, subscription: Subscription) -> AccountBilli
 
 def _costs(metering: CreditService, settings: AppSettings, at: datetime) -> tuple[ActionCost, ...]:
     """Each action's publishable cost (§18.8's second obligation)."""
-    # A search is held at the first provider discovery asks; a fallback is held only when asked.
+    # A search is priced at the first provider discovery asks.
     searches = settings.web_search_providers
     vendor = billed_as(searches[0].value) if searches else None
     costs: list[ActionCost] = []
@@ -726,26 +714,17 @@ def _costs(metering: CreditService, settings: AppSettings, at: datetime) -> tupl
                         pool=ACTION_POOL[action],
                         reasoning_level=level,
                         typical_credits=metering.typical_turn(level, at) if served else None,
-                        hold_credits=metering.turn_hold(level, at) if served else None,
                     )
                 )
             continue
         typical: Decimal | None = None
-        hold: Decimal | None = None
         if (
             action is Action.WEB_SEARCH_CALL
             and vendor is not None
             and metering.prices_vendor(vendor, at)
         ):
-            typical = hold = metering.vendor_credits(vendor, 1, at)
-        costs.append(
-            ActionCost(
-                action=action,
-                pool=ACTION_POOL[action],
-                typical_credits=typical,
-                hold_credits=hold,
-            )
-        )
+            typical = metering.vendor_credits(vendor, 1, at)
+        costs.append(ActionCost(action=action, pool=ACTION_POOL[action], typical_credits=typical))
     return tuple(costs)
 
 
@@ -753,10 +732,9 @@ def _costs(metering: CreditService, settings: AppSettings, at: datetime) -> tupl
 async def read_usage(request: Request, principal: PrincipalDep) -> UsageResponse:
     """§18.8's first obligation, as its own route (§26.2).
 
-    Reads both pools without spending anything. A read is implemented as a spend of zero
-    against the same script enforcement uses, so the number a student is shown is the
-    number that will actually be checked — not a second computation of refill that can
-    drift from the first.
+    Reads both pools without spending anything, by the same read an admission decides
+    from, so the number a student is shown is the number that will actually be checked —
+    not a second computation of refill that can drift from the first.
     """
     runtime = runtime_of(request)
     subscription = principal.entitlements.subscription

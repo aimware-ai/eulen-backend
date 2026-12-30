@@ -52,7 +52,7 @@ async def test_the_confirmation_error_names_the_right_typed_code() -> None:
 def test_a_request_with_nothing_in_it_to_see_is_refused(
     body: type[BaseModel], field: str, rest: dict[str, str]
 ) -> None:
-    """It would hold credits and spend an occurrence, or the week's one run, on no question."""
+    """It would spend an occurrence, or the week's one run, on no question."""
     assert getattr(body.model_validate({field: " ما الفرق؟ ", **rest}), field) == "ما الفرق؟"
     for nothing in ("", " \n", "\u200f"):
         with pytest.raises(ValidationError):

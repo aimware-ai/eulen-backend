@@ -77,8 +77,8 @@ DeepSeek's peak price:
 
 ### Why the windows are not the guarantee
 
-A failed call is free to the student, so it never touches a window, and a turn that costs more than
-its hold is debited afterwards. The guarantee is a check made before every billed call leaves, under
+A failed call is free to the student, so it never touches a window, and every action is charged once
+it has finished, which can take a window below zero (architecture §32.155). The guarantee is a check made before every billed call leaves, under
 the student's admission lock, written in one transaction with the check:
 
 > real cost over the trailing 31 days, charged and absorbed alike

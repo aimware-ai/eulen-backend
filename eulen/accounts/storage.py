@@ -2,7 +2,7 @@
 
 **Why an allowance exists at all.** Processing an upload is charged exactly, but storing it is
 not an action: the bytes are billed by the object store every month for as long as they are
-kept, and they are kept indefinitely (§4.6). A hold is refunded down to what processing cost,
+kept, and they are kept indefinitely (§4.6). An upload is charged only what processing cost,
 so a file that is cheap to process — a large PDF with little text — costs its uploader almost
 nothing while its storage accrues to Eulen forever. Without a bound on the total, storage is
 the one cost in the product nothing limits.

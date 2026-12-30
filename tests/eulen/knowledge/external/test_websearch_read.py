@@ -23,10 +23,11 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 from types import SimpleNamespace
-from typing import cast
 
 import pytest
 
+from eulen.accounts.credits import CallClearance
+from eulen.accounts.pricing.vendors import Vendor
 from eulen.knowledge.external import websearch
 from eulen.knowledge.external.boundary import ExtractedDocument, RawResponse
 from eulen.knowledge.external.cache import CachedPage
@@ -371,52 +372,49 @@ async def test_pages_that_answered_nothing_with_one_still_unread_is_still_unfini
         await read(web, results("a", "b", "c"), budget=0.3)
 
 
-# ------------------------------------------------- a hold taken by two reads at once ---
+# ----------------------------------------------- what a billed read is asked for ---
 
 
 @dataclass
-class _Hold:
-    credits: int = 0
-
-
 class _Fuse:
+    reached: set[str] = field(default_factory=set)
+    """The vendor accounts that have reached their daily spend ceiling."""
+
     async def closed(self, vendor: str, at: datetime) -> bool:
-        return False
+        return vendor in self.reached
 
 
+@dataclass
 class _Credits:
-    """Extends a hold the way `ledger.extend_hold` does — from the hold it is handed — and takes
-    long enough about it for a second caller to start."""
+    """The two things a billed read is asked of: its vendor's daily ceiling, and the room the
+    student's cost ceiling has left — remembering what the ceiling was asked for, and counting
+    what it cleared against whatever asks next, as the real one does."""
 
-    fuse = _Fuse()
+    room: Decimal
+    fuse: _Fuse = field(default_factory=_Fuse)
+    asked: list[Decimal] = field(default_factory=list)
+    flying: list[Decimal] = field(default_factory=list)
 
     def vendor_credits(self, vendor: object, units: int, at: datetime) -> Decimal:
         return Decimal(units)
 
-    async def top_up(
+    async def open_call(
         self,
         subscription: object,
         *,
-        reservation: _Hold,
-        amount: Decimal,
-        step: str,
+        reservation_id: uuid.UUID,
+        bound: Decimal,
+        absorbed: bool,
         now: datetime,
-    ) -> _Hold:
-        await asyncio.sleep(0.05)
-        return _Hold(reservation.credits + int(amount))
+    ) -> CallClearance:
+        self.asked.append(bound)
+        if sum(self.flying) + bound > self.room:
+            return CallClearance(allowed=False)
+        self.flying.append(bound)
+        return CallClearance(allowed=True, exposure=uuid.uuid4())
 
 
-async def test_two_billed_reads_asking_at_once_both_extend_the_hold(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """**A race the concurrent read introduced, and the lock that closes it.** Each top-up
-    extends the reservation it is handed and the result replaces the meter's own, so two at once
-    would both extend the original and the first extension would be overwritten: a hold taken
-    from the student's window and never settled."""
-    from eulen.accounts.pricing.units import hold_credits, usd_of
-    from eulen.accounts.pricing.vendors import Vendor
-    from eulen.knowledge.external.websearch import SearchMeter
-
+def _meter(ceiling: _Credits, monkeypatch: pytest.MonkeyPatch) -> websearch.SearchMeter:
     async def resolve(session: object, user_id: object) -> object:
         return object()
 
@@ -429,17 +427,51 @@ async def test_two_billed_reads_asking_at_once_both_extend_the_hold(
         deadline_seconds=5.0,
         user_id=uuid.uuid4(),
     )
-    meter = SearchMeter(
-        credits=_Credits(),  # type: ignore[arg-type]
+    return websearch.SearchMeter(
+        credits=ceiling,  # type: ignore[arg-type]
         database=_Database(),  # type: ignore[arg-type]
         request=request,
-        reservation=_Hold(),  # type: ignore[arg-type]
+        reservation=SimpleNamespace(id=uuid.uuid4()),  # type: ignore[arg-type]
     )
+
+
+async def test_a_billed_read_is_cleared_at_its_bound_and_counted_until_the_search_closes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nothing is taken for a read before it is made (§18.5), but one that is approved counts
+    against the next (§32.108): two reads asking at once for room only one fits in are not
+    both made, and the search keeps the clearance to close with what the read cost."""
+    ceiling = _Credits(room=Decimal(5))
+    meter = _meter(ceiling, monkeypatch)
+    action = meter.reservation
 
     approved = await asyncio.gather(
         meter.approve(Vendor.FIRECRAWL, 5), meter.approve(Vendor.FIRECRAWL, 5)
     )
 
-    assert list(approved) == [True, True]
-    held = cast(_Hold, meter.reservation).credits
-    assert held == 2 * hold_credits(usd_of(Decimal(5)))
+    assert sorted(approved) == [False, True]
+    assert ceiling.asked == [Decimal(5), Decimal(5)]
+    assert len(meter.cleared) == 1
+    assert meter.reservation is action
+    assert meter.uses == []
+
+
+async def test_a_billed_read_the_cost_ceiling_has_no_room_for_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§32.108: the ladder stops beneath a read whose bound does not fit."""
+    ceiling = _Credits(room=Decimal(4))
+
+    assert not await _meter(ceiling, monkeypatch).approve(Vendor.FIRECRAWL, 5)
+    assert ceiling.asked == [Decimal(5)]
+
+
+async def test_a_billed_read_from_an_account_past_its_daily_ceiling_is_refused_unasked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`eulen.accounts.fuse`: the vendor is not asked for the rest of the UTC day, and the
+    student's cost ceiling is not consulted about a read that will not be made."""
+    ceiling = _Credits(room=Decimal(100), fuse=_Fuse({Vendor.FIRECRAWL.value}))
+
+    assert not await _meter(ceiling, monkeypatch).approve(Vendor.FIRECRAWL, 5)
+    assert ceiling.asked == []

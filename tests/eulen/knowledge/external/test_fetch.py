@@ -697,8 +697,8 @@ async def test_a_failing_browser_leaves_the_best_response_the_ladder_got() -> No
 
 
 async def test_each_billed_rung_is_approved_before_it_runs_and_reports_what_it_used() -> None:
-    """§18.5: a billed read is held at its bound just before it is made, and §18.6 charges
-    what it consumed — Firecrawl's reported credits, the browser session's minutes."""
+    """§18.5: a billed read is asked for at its bound just before it is made, and §18.6
+    charges what it consumed — Firecrawl's reported credits, the browser session's minutes."""
     firecrawl = StubFirecrawl(page=ScrapedPage(url="https://example.org/p", html=SHELL, credits=3))
     browser = StubBrowser(configured=True)
     walk, _ = ladder(answers=[response(SHELL)], firecrawl=firecrawl, browser=browser)
@@ -711,7 +711,7 @@ async def test_each_billed_rung_is_approved_before_it_runs_and_reports_what_it_u
 
 
 async def test_a_rung_the_meter_refuses_is_never_reached() -> None:
-    """A window that cannot hold a billed read stops the ladder beneath it: nothing is
+    """A billed read the meter refuses stops the ladder beneath it: nothing is
     called, nothing consumed, and the best response so far is what the boundary judges."""
     firecrawl = StubFirecrawl(page=ScrapedPage(url="https://example.org/p", html=ARTICLE))
     browser = StubBrowser(configured=True)

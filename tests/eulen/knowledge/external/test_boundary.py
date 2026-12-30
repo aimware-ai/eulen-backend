@@ -35,7 +35,6 @@ from eulen.knowledge.external.boundary import (
     chunk_text,
     disposition,
     extract,
-    largest_chunk_characters,
 )
 from eulen.knowledge.text import contains, word_boundaries, word_boundary
 
@@ -670,9 +669,8 @@ def test_empty_text_chunks_to_nothing() -> None:
 
 
 def test_the_fold_reaches_the_ceiling_and_never_passes_it() -> None:
-    """`largest_chunk_characters` is what bounds a fetched page's contribution to
-    `passages.token_ceiling`, so it has to be a number the packer attains rather than one
-    it merely respects.
+    """The longest chunk `chunk_text` can produce is a number the packer attains rather than
+    one it merely respects.
 
     The only thing that can push a chunk past the target is the fold at the end: a trailing
     fragment shorter than `MINIMUM_CHUNK_CHARACTERS` joins its predecessor with a blank
@@ -684,8 +682,9 @@ def test_the_fold_reaches_the_ceiling_and_never_passes_it() -> None:
     exact = chunk_text(f"{full}\n\n{fragment}")
     roomy = chunk_text(ARTICLE_BODY * 500)
 
-    assert [len(chunk) for chunk in exact] == [largest_chunk_characters()]
-    assert all(len(chunk) <= largest_chunk_characters() for chunk in roomy)
+    largest = CHUNK_TARGET_CHARACTERS + 2 + MINIMUM_CHUNK_CHARACTERS - 1
+    assert [len(chunk) for chunk in exact] == [largest]
+    assert all(len(chunk) <= largest for chunk in roomy)
 
 
 # ------------------------------------------------------------------- content hashing ---
