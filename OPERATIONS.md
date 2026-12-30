@@ -3263,16 +3263,16 @@ the entry above holds: the second release is merged only once the first is the a
 of every service, read from each service's log.
 
 1. **No migration.** `deep_research_runs.credits_settled` and `council_sessions.credits_settled`
-   are no longer mapped. No release wrote or read either, and both are nullable, so a row written
-   without them needs no default. A rollback is a deploy of the previous image. Before the second
-   release is merged, every service's active deployment must be this release's commit and its log
-   must show it started.
-2. **0115, the contract. Not reversible.** It drops the two columns. It waits at most five seconds
-   for each table's lock and fails the deploy rather than queue requests behind it; a failed
-   deploy changes nothing and is run again. `task_runs.credits_settled` stays. A rollback of this
-   release is a deploy of the first release's image. **An image older than the first release can
-   no longer run** once 0115 has: it selects columns that are gone. `alembic downgrade` restores
-   both columns, null.
+   are no longer mapped. No code ever gave either a value or used one, and both are nullable, so a
+   row written without them needs no default. A rollback is a deploy of the previous image. Before
+   the second release is merged, every service's active deployment must be this release's commit
+   and its log must show it started.
+2. **0115, the contract.** It drops the two columns, which hold nothing. It waits at most five
+   seconds for each table's lock and fails the deploy rather than queue requests behind it; a
+   failed deploy changes nothing and is run again. `task_runs.credits_settled` stays. A rollback of
+   this release is a deploy of the first release's image. **An image older than the first release
+   can no longer run** once 0115 has: it selects columns that are gone. `alembic downgrade`
+   restores both columns, null.
 
 **An institution's history survives a rollback past a new event kind, from this release on.**
 Postgres cannot drop an enum value, so a kind a later release adds to `institution_event_kind` stays
