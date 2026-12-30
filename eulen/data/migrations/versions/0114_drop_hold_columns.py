@@ -14,9 +14,9 @@ Nothing has been held since. Dropped here:
 - `deep_research_runs.credits_reserved` and `council_sessions.credits_reserved`.
 
 **Separated from the code by a release.** The release before this one stopped mapping the six
-columns and removed the code that read them, and its migration (0113) let a row be written
-without `estimated_credits`. So the version running while this migration runs neither selects
-nor writes any of them.
+columns and removed the code that read them, and the release before that (0113) let a row be
+written without `estimated_credits`. So the version running while this migration runs neither
+selects nor writes any of them.
 
 **What is discarded, and why that is accepted.** On rows closed before §32.155: the size of
 the hold an action took, a turn's retention and what was used of it, and what a run or a
@@ -25,6 +25,14 @@ its lines. Before the columns were unmapped, production's sweep had found nothin
 on every run since holds stopped (§32.156).
 
 **No index and no constraint names any of the six**, so nothing else goes with them.
+
+**It does not wait long for a table.** Each `DROP COLUMN` needs its table to itself, and the
+three are taken in one transaction while the previous version is serving. A request that reads
+`council_sessions` or `deep_research_runs` and then opens its action on a second connection
+could hold one table and wait on `credit_ledger` behind this migration, which Postgres cannot
+see as a deadlock; every ledger query would then queue until the deploy timed out. So the
+migration gives up after `LOCK_TIMEOUT` and fails the deploy instead, changing nothing. The
+deploy is run again.
 
 **Renderable offline.** Six `DROP COLUMN`s; `alembic upgrade --sql` shows them as they run.
 
@@ -55,7 +63,13 @@ DROPPED: tuple[tuple[str, str], ...] = (
 )
 
 
+LOCK_TIMEOUT = "5s"
+"""How long the migration waits for a table before it fails the deploy instead of queueing
+the ledger behind itself."""
+
+
 def upgrade() -> None:
+    op.execute(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT}'")
     for table, column in DROPPED:
         op.drop_column(table, column)
 

@@ -562,9 +562,9 @@ def _hold_default(connection: Connection) -> str | None:
 
 
 async def test_an_actions_row_need_not_say_what_it_held(unmigrated_url: str) -> None:
-    """0113 (§30.4): the hold column is not null and no model maps it any more, so a row
-    written without it has to rest at zero. Before the migration there is no default, and
-    its rollback leaves none."""
+    """0113 (§30.4, §32.156): the hold column is not null, and the release after stops
+    writing it, so a row written without it has to rest at zero. Before the migration there
+    is no default, and its rollback leaves none."""
     engine = create_async_engine(unmigrated_url)
     try:
         async with engine.begin() as connection:
@@ -595,6 +595,18 @@ HOLD_COLUMNS = {
 
 def _hold_columns(connection: Connection) -> dict[str, set[str]]:
     return {table: _columns(connection, table) & names for table, names in HOLD_COLUMNS.items()}
+
+
+def _required_hold_columns(connection: Connection) -> set[tuple[str, str]]:
+    """Which of the hold columns refuse a null."""
+    result = connection.execute(
+        text(
+            "SELECT table_name, column_name FROM information_schema.columns "
+            "WHERE is_nullable = 'NO' AND table_name = ANY(:tables)"
+        ),
+        {"tables": list(HOLD_COLUMNS)},
+    )
+    return {(str(table), str(column)) for table, column in result if column in HOLD_COLUMNS[table]}
 
 
 def _a_settled_action(connection: Connection) -> uuid.UUID:
@@ -651,6 +663,7 @@ async def test_the_hold_columns_are_dropped_and_every_action_keeps_its_charge(
             restored = await connection.run_sync(_hold_columns)
             kept = await connection.run_sync(_charge_and_hold, reservation)
             default = await connection.run_sync(_hold_default)
+            required = await connection.run_sync(_required_hold_columns)
     finally:
         await engine.dispose()
 
@@ -660,6 +673,7 @@ async def test_the_hold_columns_are_dropped_and_every_action_keeps_its_charge(
     assert restored == HOLD_COLUMNS
     assert kept == (Decimal("2.5"), Decimal(0))
     assert default == "0"
+    assert required == {("credit_ledger", "estimated_credits")}
 
 
 def _columns(connection: Connection, table: str) -> set[str]:

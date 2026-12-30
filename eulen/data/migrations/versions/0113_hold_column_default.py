@@ -5,19 +5,23 @@ Revises: 0112
 Created: 2026-12-30
 
 **`credit_ledger.estimated_credits` defaults to zero.** It was what an action held before its
-work. Nothing has been held since §32.155, and this release stops mapping the column, with the
-five others nothing writes (§30.4), so a row it inserts does not name it. The column is not
-null and had no default, so that insert would be refused; with the default it rests at zero,
-which is what the release before wrote there itself.
+work, and nothing has been held since §32.155. The release after this one stops mapping the
+column, with the five others nothing writes (§32.156), so a row it inserts does not name it.
+The column is not null and had no default, so that insert would be refused; with the default
+it rests at zero, which is what this release and the one before write there themselves.
+
+**A release ahead of the code that needs it.** Only `api` runs migrations, as it deploys. The
+workers start on their own, and they admit work too. Code that leaves the column out, shipped
+beside this migration, could start on a worker before the migration had run, and every action
+admitted there would be refused. So this release changes no code.
 
 **Expand-only (§30.4).** The previous version writes the column on every row and is not
-affected by a default it never needs. The contract migration that drops the six columns is the
-next release's: the previous version still selects them.
+affected by a default it never needs.
 
 **Renderable offline.** One `ALTER COLUMN ... SET DEFAULT`, rewriting no row.
 
 **Rollback.** The downgrade takes the default away and changes no row. It belongs with a deploy
-of the previous image, which writes the column itself.
+of an image that writes the column itself.
 """
 
 from __future__ import annotations
