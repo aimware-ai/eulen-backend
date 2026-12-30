@@ -49,14 +49,6 @@ from eulen.accounts.models import COURSE_LINKED
 from eulen.chat.agent_reads import CouncilStatus, DeepResearchStatus, DeepResearchStopReason
 from eulen.data.base import Base, UnknownEnumValue, UserScopedMixin, native_enum, read_tolerant_enum
 
-
-def _credits() -> Numeric[Decimal]:
-    """§4.2's credit-column precision, matching `eulen/accounts/metering.py` exactly —
-    a run's reserved and settled credits must round the same way the ledger row they
-    are reconciled against does."""
-    return Numeric(18, 6)
-
-
 # --------------------------------------------------------------------- Deep Research ---
 #
 # A run's status and stop reason are declared beneath `chat` (`chat.agent_reads`), because a
@@ -134,10 +126,6 @@ class DeepResearchRun(Base, UserScopedMixin):
     reservation_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
     """The credit reservation this run was admitted against (§18.5). Not a foreign key,
     for the reason `generations.reservation_id` is not one (§4.2)."""
-
-    credits_settled: Mapped[Decimal | None] = mapped_column(_credits(), default=None)
-    """What the run actually cost, settled against work performed on cancellation
-    (§12.3, §18.5) — never the full reservation for a run stopped early."""
 
     started_at: Mapped[datetime | None] = mapped_column(default=None)
     finished_at: Mapped[datetime | None] = mapped_column(default=None)
@@ -325,7 +313,6 @@ class CouncilSession(Base, UserScopedMixin):
     selection call is paid for once."""
 
     reservation_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
-    credits_settled: Mapped[Decimal | None] = mapped_column(_credits(), default=None)
 
     finished_at: Mapped[datetime | None] = mapped_column(default=None)
 
@@ -713,8 +700,9 @@ class TaskRun(Base):
     is the default; a result is the exception — this is the column that distinction is
     read from."""
 
-    credits_settled: Mapped[Decimal | None] = mapped_column(_credits(), default=None)
-    """What the student was charged for this run, in credits (§18.9).
+    credits_settled: Mapped[Decimal | None] = mapped_column(Numeric(18, 6), default=None)
+    """What the student was charged for this run, in credits (§18.9), at §4.2's precision for
+    a credit column, so it rounds as the ledger row it is compared with does.
 
     A recurring-monitoring run always records a figure: what its check cost when it
     completed — a check that found nothing new included, because verified silence is the
