@@ -211,7 +211,8 @@ class MeResponse(BaseModel):
 
     preferred_language: Language
     web_search_enabled: bool
-    """§10.9's toggle, as the student last set it.
+    """Whether Eulen searches the web for this person (§10.9): as they last set it, or, where they
+    never have, whether the texts they accepted say it does unless they turn it off (§32.160).
 
     Returned beside the other preferences so a client renders the switch in its real
     position without a second request. What it *costs* is a different question, answered by
@@ -398,6 +399,9 @@ class PreferencesPatch(BaseModel):
     A plain boolean rather than a mode: once enabled, invocation within it is agentic and
     per-turn, and **the student never fires individual queries** (§4.10.1). What they set is
     whether the router may reach the general web on their behalf at all, not when.
+
+    **Either value is recorded as their choice, the one already showing included** (§32.160): a
+    `false` sent while web search is off by default keeps it off once the default is on.
     """
 
     sounds_enabled: bool | None = Field(default=None)

@@ -6,8 +6,8 @@ become `corpus_chunks` rows before they can be cited.
 
 The three properties, in the order a turn meets them:
 
-1. **Consent** (§4.10.1). A student who has not enabled web search is `not_checked` with
-   `not_entitled`, recorded rather than omitted.
+1. **Consent** (§4.10.1, §32.160). A student who turned web search off, or has not agreed to the
+   texts that turn it on, is `not_checked` with `not_entitled`, recorded rather than omitted.
 2. **Budget** (§18.2). A spent web-search quota skips the rung and **never fails the turn** —
    the general pool paid for the turn, this pool paid for one optional source. A completed
    search is charged exactly its catalogued vendor price — the discovery call and every hosted
@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import httpx2
@@ -28,11 +28,12 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.base import AppSettings
+from eulen.accounts import consent
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
 from eulen.accounts.events.tinybird import CostLedgerStream
 from eulen.accounts.metering import Pool
-from eulen.accounts.models import User
+from eulen.accounts.models import Consent, Language, User
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import (
     SubscriptionStatus,
@@ -243,6 +244,49 @@ async def test_a_student_who_has_not_enabled_web_search_is_recorded_not_omitted(
     assert outcome.not_checked_reason is NotCheckedReason.NOT_ENTITLED
     assert provider.calls == []
     assert ladder.fetched == []
+
+
+@pytest.mark.parametrize(
+    ("accepted", "chosen", "searched"),
+    [
+        (consent.WEB_SEARCH_DEFAULT_VERSION, False, True),
+        (consent.WEB_SEARCH_DEFAULT_VERSION, True, False),
+        (consent.WEB_SEARCH_DEFAULT_VERSION - timedelta(days=1), False, False),
+    ],
+    ids=["agreed-to-the-default", "turned-it-off", "agreed-to-the-texts-before-it"],
+)
+async def test_the_default_is_what_the_student_agreed_to(
+    database: Database,
+    metering: CreditService,
+    disabled_student: uuid.UUID,
+    accepted: date,
+    chosen: bool,
+    searched: bool,
+) -> None:
+    """§32.160: nobody's words go out on a default they have not accepted, or against their own
+    choice."""
+    async with database.session() as db:
+        student = await db.get_one(User, disabled_student)
+        student.web_search_chosen = chosen
+        db.add(
+            Consent(
+                user_id=student.id,
+                version=accepted,
+                language=Language.EN,
+                terms=True,
+                privacy_policy=True,
+                processing_abroad=True,
+                adult=True,
+                accepted_at=datetime.now(UTC),
+            )
+        )
+    provider = StubSearch(results=("https://a.test/1",))
+
+    await rung(database=database, metering=metering, provider=provider, ladder=StubLadder()).search(
+        request(disabled_student)
+    )
+
+    assert bool(provider.calls) is searched
 
 
 async def test_a_turn_with_no_principal_is_not_permitted(

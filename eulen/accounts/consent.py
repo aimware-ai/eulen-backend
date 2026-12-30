@@ -38,6 +38,13 @@ VERSION: Final = date(2026, 12, 26)
 It is the date the site prints on both (`LEGAL_VERSION` in `eulen-frontend`), and it moves on the
 day new texts come into force there. Moved alone, it would record a version nobody was shown."""
 
+WEB_SEARCH_DEFAULT_VERSION: Final = date(2027, 2, 8)
+"""The first version of the texts that says Eulen searches the web unless the person turns that off
+(founder, 2026-12-31, §32.160). The versions before it say the opposite: only if they turn it on.
+
+`accounts.web_search` compares what an account accepted with it, so the default reaches nobody by
+the date alone. It stays where it is when `VERSION` moves on: every later version says the same."""
+
 
 class ConsentReason(StrEnum):
     """Why an account has to be asked."""
@@ -107,4 +114,12 @@ async def accept(session: AsyncSession, user_id: uuid.UUID, *, language: Languag
     return await standing(session, user_id)
 
 
-__all__ = ["VERSION", "ConsentReason", "Standing", "accept", "accepted", "standing"]
+__all__ = [
+    "VERSION",
+    "WEB_SEARCH_DEFAULT_VERSION",
+    "ConsentReason",
+    "Standing",
+    "accept",
+    "accepted",
+    "standing",
+]

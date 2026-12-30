@@ -29,7 +29,7 @@ from zoneinfo import available_timezones
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts import consent, content_language, errors, pictures
+from eulen.accounts import consent, content_language, errors, pictures, web_search
 from eulen.accounts.copy import CONTEXT_CHANGED_SIGNAL
 from eulen.accounts.dependencies import (
     DepartingPrincipalDep,
@@ -164,7 +164,7 @@ async def _me(
         university_unlisted=user.university_unlisted,
         profile_missing=missing_from(user),
         preferred_language=user.preferred_language,
-        web_search_enabled=user.web_search_enabled,
+        web_search_enabled=web_search.is_on(user, consent_standing),
         sounds_enabled=user.sounds_enabled,
         reduce_motion=user.reduce_motion,
         auto_resume=user.auto_resume,
@@ -317,6 +317,7 @@ async def update_preferences(
     Refusing the toggle for an Idle student would deny a capability their plan includes, and
     refusing it because their quota is spent would make a preference expire — a setting that
     silently reverts is the same lie as one that is silently downgraded.
+    Sent at all, it is the person's own choice, which the default never overrides (§32.160).
 
     **`sounds_enabled` and `reduce_motion` are checked against nothing either.** Each is a
     presentation preference the client applies; neither changes anything a plan includes, so no

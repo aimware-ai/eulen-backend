@@ -1815,6 +1815,9 @@ ignore_imports = [
     "eulen.chat.** -> eulen.accounts.storage",
     "eulen.knowledge.** -> eulen.accounts.storage",
     "eulen.workspace.** -> eulen.accounts.storage",
+    # §32.160: whether web search is on for a person, and the consent that answers it by default.
+    "eulen.knowledge.external.websearch -> eulen.accounts.consent",
+    "eulen.knowledge.external.websearch -> eulen.accounts.web_search",
     "eulen.agent.** -> eulen.accounts.subscriptions",
     "eulen.analytics.** -> eulen.accounts.subscriptions",
     "eulen.billing.** -> eulen.accounts.subscriptions",

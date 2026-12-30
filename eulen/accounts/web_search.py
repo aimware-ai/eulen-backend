@@ -1,0 +1,31 @@
+"""Whether Eulen may search the web for a person (§4.10.1, §10.9, §32.160).
+
+**One answer, and every reader asks for it here**: the web rung before each search, whatever is
+searching, and the account the person's own switch is drawn from. So what they see is what Eulen
+does.
+
+**Their own choice, wherever they made one.** Otherwise it is on exactly when they have accepted
+texts that say it is on unless they turn it off (`consent.WEB_SEARCH_DEFAULT_VERSION`). An account
+that accepted only earlier texts was told the opposite, and stays off.
+
+It says nothing of how much: a plan's web-search allowance (§18.2) is asked where the search is
+made, and still refuses.
+"""
+
+from __future__ import annotations
+
+from eulen.accounts.consent import WEB_SEARCH_DEFAULT_VERSION, Standing
+from eulen.accounts.models import User
+
+
+def is_on(user: User, standing: Standing) -> bool:
+    """Whether web search is on for `user`, who has accepted what `standing` says."""
+    # On is a choice even where it is not marked as one: only a person turns it on, and a release
+    # from before the mark may be running beside this one.
+    if user.web_search_chosen or user.web_search_enabled:
+        return user.web_search_enabled
+    accepted = standing.accepted_version
+    return accepted is not None and accepted >= WEB_SEARCH_DEFAULT_VERSION
+
+
+__all__ = ["is_on"]

@@ -1216,6 +1216,50 @@ this backend, with the new date, straight after. Every account is then asked to 
 messages, weekly recaps and study reminders wait for the same answer (§5.7), so expect fewer of them
 until people have come back. Consents to earlier versions stay in `consents`.
 
+### 8 February 2027: web search on by default
+
+From the texts of 2027-02-08, Eulen searches the web unless the person turns it off (§32.160). Moving
+`VERSION` is the whole change here: the default follows the version each account accepted, so nobody
+has it by the date, by a deploy or by the notice.
+
+**Before the notice goes.** Both releases of 0116 (§8) must be running on every service. The notice
+says that turning web search off is kept, and only the second release records it. An account that
+turned it off before then is not known to have chosen; the notice tells it what to do. The new texts
+must be readable at the addresses the notice gives. The last moment an email can go is 9 January
+2027, 00:00 in Amman (8 January, 21:00 UTC); after it the command refuses.
+
+**People who join in the last 30 days, for this notice only.** Until the cutoff, runs of the command a
+few days apart email whoever has joined since. Whoever joins after it is not emailed: the site shows
+them the coming version beside the texts in force. Whichever they are, they must accept the new
+version before the new default applies to them. This is this change's arrangement and settles nothing
+for another notice.
+
+**On the day, not before 00:00 in Amman:**
+
+1. Release the site with 2027-02-08 as its version in force. Check that `/terms`, `/privacy`,
+   `/ar/terms` and `/ar/privacy` show that date and say that the web is searched unless the person
+   turns that off.
+2. Straight after, move `VERSION` in `eulen/accounts/consent.py` to `date(2027, 2, 8)`, and nothing
+   else, and deploy every service. `WEB_SEARCH_DEFAULT_VERSION` is that date already and does not move.
+3. **Check it** with an account of your own whose web search was never set. `GET /v1/me` answers
+   `consent.version` `2027-02-08`, `consent.reason` `outdated` and `web_search_enabled` `false`.
+   Accept in the app: `web_search_enabled` is then `true`, and the switch in Settings shows it on. With
+   an account that turned it off beforehand, it is still `false` after accepting.
+4. **Watch who has it by default**, and how much is searched and spent (`retrieval_events`, source
+   `web_search`):
+
+   ```sql
+   SELECT count(*) FROM users u
+   WHERE NOT u.web_search_chosen AND NOT u.web_search_enabled AND u.deleted_at IS NULL
+     AND EXISTS (SELECT 1 FROM consents c WHERE c.user_id = u.id AND c.version >= '2027-02-08');
+   ```
+
+**To undo it.** Moving `VERSION` back (and the site with it) stops asking, and nobody else gets the
+default. Whoever accepted meanwhile keeps it: they agreed to those texts. To take the default from them
+as well, move `WEB_SEARCH_DEFAULT_VERSION` to a later date in the same release. No row changes either
+way, and nobody's own choice does. To stop every web search at once, whoever chose it included, name
+the search providers in `DISABLED_RETRIEVAL_PROVIDERS`.
+
 ### The billing portal's settings
 
 Set in the Stripe Dashboard, under Settings, Billing, Customer portal. They hold for every account.
@@ -1399,7 +1443,8 @@ a plan (14.2), Eulen stopping (15.3) or new Terms (17.1).
 
 **Open, for the founders: people who join in the last 30 days.** The command does not tell them, and
 nothing else does. What they are owed is not decided (being shown the change as they sign up, or
-keeping the old price or Terms until they have had 30 days). Decide it before the first notice.
+keeping the old price or Terms until they have had 30 days). Decide it before each notice until it is
+decided for all of them. For the texts of 2027-02-08 it is settled above, "8 February 2027".
 
 **A mistake cannot be recalled.** Send a correction as a new notice with a new `key`.
 

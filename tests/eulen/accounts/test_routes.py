@@ -966,20 +966,21 @@ async def test_the_web_search_toggle_round_trips(
 ) -> None:
     """§4.10.1's one user-toggleable retrieval source (§10.9).
 
-    Off by default and settable on every tier: web search is included everywhere
-    (`EULEN_UX_BLUEPRINT.md` §10.2) and what differs is §18.2's separate quota, enforced where
-    the call is made rather than where the switch is flipped.
+    Settable on every tier: web search is included everywhere (`EULEN_UX_BLUEPRINT.md` §10.2) and
+    what differs is §18.2's separate quota, enforced where the call is made rather than where the
+    switch is flipped. What it is until a person sets it is `test_web_search.py`'s.
     """
-    body = await _signed_in(api, identity)
-    assert body["web_search_enabled"] is False
+    await _signed_in(api, identity)
 
-    response = await api.patch(
-        "/v1/me/preferences", headers=bearer("token"), json={"web_search_enabled": True}
-    )
+    for wanted in (True, False):
+        response = await api.patch(
+            "/v1/me/preferences", headers=bearer("token"), json={"web_search_enabled": wanted}
+        )
 
-    assert response.json()["web_search_enabled"] is True
-    stored = (await session.execute(select(User))).scalars().one()
-    assert stored.web_search_enabled is True
+        assert response.json()["web_search_enabled"] is wanted
+        stored = (await session.execute(select(User))).scalars().one()
+        await session.refresh(stored)
+        assert (stored.web_search_enabled, stored.web_search_chosen) == (wanted, True)
 
 
 async def test_the_web_search_toggle_is_not_tier_gated(
