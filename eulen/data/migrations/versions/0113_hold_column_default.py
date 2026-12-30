@@ -18,6 +18,13 @@ admitted there would be refused. So this release changes no code.
 **Expand-only (§30.4).** The previous version writes the column on every row and is not
 affected by a default it never needs.
 
+**It does not wait long for the table.** Setting a default needs `credit_ledger` to itself for
+an instant, while the running version serves. A turn that has read the ledger on its request's
+connection and then admits on a second one would hold the table and wait behind this
+migration, which Postgres cannot see as a deadlock; every ledger query would then queue until
+the deploy timed out. So the migration gives up after `LOCK_TIMEOUT` and fails the deploy
+instead, changing nothing. The deploy is run again.
+
 **Renderable offline.** One `ALTER COLUMN ... SET DEFAULT`, rewriting no row.
 
 **Rollback.** The downgrade takes the default away and changes no row. It belongs with a deploy
@@ -37,7 +44,13 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 
+LOCK_TIMEOUT = "5s"
+"""How long the migration waits for the table before it fails the deploy instead of queueing
+the ledger behind itself."""
+
+
 def upgrade() -> None:
+    op.execute(f"SELECT set_config('lock_timeout', '{LOCK_TIMEOUT}', true)")
     op.alter_column("credit_ledger", "estimated_credits", server_default=sa.text("0"))
 
 
