@@ -611,12 +611,17 @@ async def test_a_paper_retracted_after_the_last_round_is_not_in_the_report(
     assert SPINDLE.text in report
 
 
+@pytest.mark.parametrize("answers", [False, True])
 async def test_a_run_that_cannot_check_its_evidence_goes_on(
-    world: World, doubtful: Passage, monkeypatch: pytest.MonkeyPatch
+    world: World, doubtful: Passage, monkeypatch: pytest.MonkeyPatch, answers: bool
 ) -> None:
     async def broken(*_: object, **__: object) -> set[uuid.UUID]:
-        raise ConnectionError("the database is away")
+        if answers:
+            raise ConnectionError("the database is away")
+        await asyncio.sleep(3600)
+        return set()
 
+    monkeypatch.setattr(deep_research, "CHECK_SECONDS", 0.05)
     monkeypatch.setattr(retraction, "withdrawn", broken)
     client = world.client
     client.say("plan", plan(task(1, SEPARATE)))

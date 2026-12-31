@@ -1,11 +1,12 @@
 """Which stored documents may not be used again, because their papers have been retracted since
-(`retraction.withdrawn`, §32.163): against real Postgres, by the names the paper goes by."""
+(`retraction.withdrawn`, §32.164): against real Postgres, by the names the paper goes by."""
 
 from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
 
+import pytest
 from sqlalchemy import update
 
 from eulen.accounts.models import User
@@ -86,6 +87,34 @@ async def test_a_passage_from_inside_a_paper_is_withdrawn_with_it(database: Data
     await _retract(database, CredibilitySignals(doi=DOI, retracted=True))
 
     assert await retraction.withdrawn(database, {document}, user_id=None) == {document}
+
+
+@pytest.mark.parametrize(
+    ("name", "known_by"),
+    [
+        ("pmcid:PMC7", CredibilitySignals(external_ids={"pmcid": "7"}, retracted=True)),
+        ("doi:10.1/ABC", CredibilitySignals(doi="10.1/abc", retracted=True)),
+        ("doi:10.1/abc ", CredibilitySignals(doi="10.1/abc", retracted=True)),
+        ("openalex: W7 ", CredibilitySignals(external_ids={"openalex": "W7"}, retracted=True)),
+    ],
+)
+async def test_a_name_is_read_in_the_spelling_retractions_are_kept_under(
+    database: Database, name: str, known_by: CredibilitySignals
+) -> None:
+    paper = await _stored(database, candidate("doi:10.1/held"))
+    async with database.session() as session:
+        await session.execute(update(CorpusDocument).values(source_name=name))
+    await _retract(database, known_by)
+
+    assert await retraction.withdrawn(database, {paper}, user_id=None) == {paper}
+
+
+async def test_a_name_that_names_no_paper_is_not_withdrawn(database: Database) -> None:
+    paper = await _stored(database, candidate("doi:10.1/held"))
+    async with database.session() as session:
+        await session.execute(update(CorpusDocument).values(source_name="doi:not one"))
+
+    assert await retraction.withdrawn(database, {paper}, user_id=None) == set()
 
 
 async def test_a_retraction_still_to_be_stored_counts(database: Database) -> None:

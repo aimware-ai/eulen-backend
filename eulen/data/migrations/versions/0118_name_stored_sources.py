@@ -5,7 +5,7 @@ Revises: 0117
 Created: 2026-12-31
 
 **The second half of 0117.** The code beside this migration names each paper and web page as it is
-stored, and checks one by that name when it is used again (§32.163). This names those already
+stored, and checks one by that name when it is used again (§32.164). This names those already
 stored.
 
 **Exact, and only where the identifier is still held.** A document's id is a UUIDv5 of its

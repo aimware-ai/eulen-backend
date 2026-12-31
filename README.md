@@ -260,7 +260,7 @@ security boundary in front of all of them:
   grounding **entirely, not down-ranked**, consulted before ranking rather than
   as a penalty inside it, and refreshed by a scheduled sweep of Crossref and
   OpenAlex. A paper retracted after Eulen first saw it stops grounding answers,
-  also where an earlier answer cited it or a research run gathered it (§32.163).
+  also where an earlier answer cited it or a research run gathered it (§32.164).
 - **Web search** (§10.9, §32.11) — **Brave primary and Tavily secondary** (the bilingual evaluation ran 2026-09-17) behind one protocol, drawing §18.2's **separate quota**: a spent web-search budget skips a rung and never fails a turn, recorded as `quota_exhausted` rather than folded into "not entitled".
 - **The shared scraped-content cache** (§10.10) — keyed by URL hash,
   content-scoped and never user-scoped, with freshness from Firecrawl's own

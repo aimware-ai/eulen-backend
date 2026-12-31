@@ -249,6 +249,10 @@ from eulen.services.skills import Skill
 
 logger = logging.getLogger(__name__)
 
+CHECK_SECONDS: Final = 2.0
+"""How long one check of the run's evidence for retractions may take. It is three short reads, 63 ms
+at most with 150,000 `source_records` (measured 2026-12-31)."""
+
 MAX_CITATION_ATTEMPTS: Final = 2
 """Mirrors §10.12's own constant for a chat turn: the report, and one corrective
 regeneration, before the terminal uncited degradation."""
@@ -1643,13 +1647,14 @@ class _Execution:
         return not refused
 
     async def _withdrawn(self, documents: Collection[uuid.UUID]) -> Collection[uuid.UUID]:
-        """Which of these the run may no longer rest on (`retraction.withdrawn`, §32.163).
+        """Which of these the run may no longer rest on (`retraction.withdrawn`, §32.164).
 
-        None where it cannot be read: every search has already left out what it knew of, and a run
-        is not lost to one failed read."""
+        None where it cannot be read, or not within `CHECK_SECONDS`: every search has already left
+        out what it knew of, and a run is not lost to one failed read."""
         user_id = None if self.claimed.shared else self.claimed.user_id
         try:
-            return await retraction.withdrawn(self.c.database, documents, user_id=user_id)
+            async with asyncio.timeout(CHECK_SECONDS):
+                return await retraction.withdrawn(self.c.database, documents, user_id=user_id)
         except Exception:
             logger.warning(
                 "A run's evidence could not be checked for retractions",

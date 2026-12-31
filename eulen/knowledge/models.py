@@ -400,7 +400,7 @@ class CorpusDocument(Base):
     """The identifier of the paper this is or is part of, `doi:…` or another scheme's, or `url:…`
     for a web page (`external.materialise.ExternalCandidate.work`).
 
-    **What the document is checked by when it is used again** (`retraction.withdrawn`, §32.163):
+    **What the document is checked by when it is used again** (`retraction.withdrawn`, §32.164):
     `id` is a hash of an identifier and cannot be turned back. `source_records` has the paper's
     other names. Null for a book and a student's own file, which no outside source gave, and for a
     document stored before the column that has not been met since and that 0118 could not name."""

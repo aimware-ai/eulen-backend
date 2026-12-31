@@ -1,4 +1,4 @@
-"""Whether stored evidence still stands (§32.40, §32.163).
+"""Whether stored evidence still stands (§32.40, §32.164).
 
 A source leaves out the papers it knows are retracted when it answers (`retrieval.descend`). This
 is for what was found before and is used again: a passage an earlier answer cited, or one a
@@ -28,7 +28,7 @@ _LIBRARY_ITEMS = table(
 async def withdrawn(
     database: Database, document_ids: Collection[uuid.UUID], *, user_id: uuid.UUID | None
 ) -> set[uuid.UUID]:
-    """Those of these stored documents that are papers known by now to be retracted (§32.163).
+    """Those of these stored documents that are papers known by now to be retracted (§32.164).
 
     For evidence that is used again, or that was found by several searches at once: a source
     excludes what is known when it answers, and more may be known since. Read from what is stored
@@ -66,9 +66,16 @@ async def withdrawn(
 
 
 def _readings(source_name: str) -> tuple[CredibilitySignals, ...]:
-    """The papers a stored document's name can mean: one, or for a page those its address can."""
+    """The papers a stored document's name can mean: one, or for a page those its address can.
+
+    Given as the identifier it is, so that `CredibilitySignals` spells it as retractions are filed:
+    a name is kept as its provider wrote it."""
     scheme, _, rest = source_name.partition(":")
-    return paper_at(rest) if scheme == "url" else (CredibilitySignals(also=(source_name,)),)
+    if scheme == "url":
+        return paper_at(rest)
+    if scheme == "doi":
+        return (CredibilitySignals(doi=rest),)
+    return (CredibilitySignals(external_ids={scheme: rest.strip()}),)
 
 
 __all__ = ["withdrawn"]

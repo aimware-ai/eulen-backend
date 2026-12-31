@@ -396,7 +396,7 @@ class SearchContext:
     """Which kinds of source the searches may reach, or `None` for every one (§10.2)."""
 
     withdrawn: WithdrawnFn | None = None
-    """Which of the papers a search found are known by now to be retracted (§32.163)."""
+    """Which of the papers a search found are known by now to be retracted (§32.164)."""
 
 
 class SearchObserver(Protocol):
@@ -561,6 +561,9 @@ async def run_searches(
                 raise outcome
             if isinstance(outcome, BaseException) and not isinstance(outcome, Exception):
                 raise outcome
+        groundings = await _without_withdrawn(
+            [None if isinstance(item, BaseException) else item for item in outcomes], context
+        )
     except BaseException:
         # Ended before it answered: what was not found out may be asked again.
         for _, query in admitted:
@@ -572,9 +575,6 @@ async def run_searches(
     # that is left.
     entitled = len(admitted) / max(1, queries_before_admission)
     round_results = min(budget.round_results_remaining, budget.results_remaining)
-    groundings = await _without_withdrawn(
-        [None if isinstance(item, BaseException) else item for item in outcomes], context
-    )
     chosen = _merge_round_robin(
         [grounding.passages if grounding is not None else () for grounding in groundings],
         taken=set(budget.gathered) | set(budget.known),

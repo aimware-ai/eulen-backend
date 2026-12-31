@@ -1373,7 +1373,7 @@ class TurnRunner:
         (§16.5.1): the group has seen an answer's quotation from a member's file, which is less
         than the passage around it.
 
-        **Never a paper retracted since** (`retraction.withdrawn`, §32.163). Asked of the few that
+        **Never a paper retracted since** (`retraction.withdrawn`, §32.164). Asked of the few that
         are chosen, so a turn that needs no old evidence asks nothing.
 
         Degrades, never fails: a turn that cannot read its old evidence, or cannot tell whether it

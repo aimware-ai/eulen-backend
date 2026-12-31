@@ -356,7 +356,7 @@ class OpenAlexProvider:
         self, *, cursor: str, timeout: float
     ) -> tuple[tuple[CredibilitySignals, ...], str | None]:
         """One page of the works OpenAlex flags and holds no abstract of, with every identifier it
-        has for each, and the next page's cursor or `None` after the last (§32.163).
+        has for each, and the next page's cursor or `None` after the last (§32.164).
 
         A search never returns them, because it asks for works that can be quoted. One billed list
         request, and only of a keyed deployment (`available`)."""
