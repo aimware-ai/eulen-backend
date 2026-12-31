@@ -301,23 +301,56 @@ async def test_what_is_neither_a_doi_nor_an_open_address_is_refused(identifier: 
     ("address", "key"),
     [
         ("https://a.org/doi/full/10.1000/abc", "doi:10.1000/abc"),
-        (
-            "https://www.biorxiv.org/content/10.1101/2020.01.02.123456v2.full.pdf",
-            "doi:10.1101/2020.01.02.123456",
-        ),
-        (
-            "https://www.biorxiv.org/content/10.1101/2020.01.02.123456v2",
-            "doi:10.1101/2020.01.02.123456",
-        ),
         ("https://pubmed.ncbi.nlm.nih.gov/31072562/", "pmid:31072562"),
         ("https://pmc.ncbi.nlm.nih.gov/articles/PMC123/", "pmcid:123"),
         ("https://www.ncbi.nlm.nih.gov/pmc/articles/PMC123/pdf/a.pdf", "pmcid:123"),
         ("https://arxiv.org/pdf/2101.00001v3", "doi:10.48550/arxiv.2101.00001"),
         ("https://arxiv.org/abs/hep-th/9901001", "doi:10.48550/arxiv.hep-th/9901001"),
         ("https://a.org/news/31072562", None),
+        (
+            "https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0123456",
+            "doi:10.1371/journal.pone.0123456",
+        ),
+        (
+            "https://journals.plos.org/plosone/article/file?type=printable"
+            "&id=10.1371%2Fjournal.pone.0123456",
+            "doi:10.1371/journal.pone.0123456",
+        ),
+        ("https://a.org/news?cites=10.1371/journal.pone.0123456", None),
+        ("https://link.springer.com/article/10.1007/s1-2/fulltext.html", "doi:10.1007/s1-2"),
+        ("https://b.biomedcentral.com/articles/10.1186/s1-2/figures/1", "doi:10.1186/s1-2"),
+        ("https://europepmc.org/article/MED/31072562", "pmid:31072562"),
+        ("https://europepmc.org/article/PMC/PMC123", "pmcid:123"),
+        ("https://europepmc.org/articles/PMC123", "pmcid:123"),
+        ("https://www.ncbi.nlm.nih.gov/pubmed/31072562", "pmid:31072562"),
+        ("https://export.arxiv.org/abs/2101.00001", "doi:10.48550/arxiv.2101.00001"),
     ],
 )
 def test_an_address_names_the_paper_it_is_a_page_of(address: str, key: str | None) -> None:
-    paper = works.paper_at(address)
+    readings = works.paper_at(address)
 
-    assert (paper and paper.key) == key
+    assert (readings[0].key if readings else None) == key
+
+
+@pytest.mark.parametrize(
+    ("address", "readings"),
+    [
+        (
+            "https://www.biorxiv.org/content/10.64898/2026.01.02.123456v1",
+            ["10.64898/2026.01.02.123456v1", "10.64898/2026.01.02.123456"],
+        ),
+        (
+            "https://www.biorxiv.org/content/10.1101/2020.01.02.123456v2.full.pdf+html",
+            ["10.1101/2020.01.02.123456v2", "10.1101/2020.01.02.123456"],
+        ),
+        (
+            "https://academic.oup.com/brain/advance-article/doi/10.1093/brain/awaa001/5736064",
+            ["10.1093/brain/awaa001/5736064", "10.1093/brain/awaa001", "10.1093/brain"],
+        ),
+    ],
+)
+def test_an_address_that_adds_to_the_doi_is_read_every_way_it_can_be(
+    address: str, readings: list[str]
+) -> None:
+    """What a publisher writes after a DOI cannot always be told from the DOI."""
+    assert [paper.doi for paper in works.paper_at(address)] == readings

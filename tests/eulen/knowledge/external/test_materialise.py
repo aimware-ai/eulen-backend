@@ -871,6 +871,48 @@ async def test_many_turns_writing_at_once_lose_nothing_and_count_exactly(
     await assert_statistics_are_exact(database)
 
 
+async def test_new_documents_waiting_for_the_statistics_leave_connections_for_the_rest(
+    database: Database,
+) -> None:
+    """Each waits while it holds a connection, so only `QUEUED_SESSIONS` of them may at once."""
+    async with database.session() as writer:
+        await corpus.lock_lexeme_statistics(writer)
+        waiting = [
+            asyncio.create_task(write_alone(database, candidate(f"doi:10.1/new-{index}")))
+            for index in range(QUEUED_SESSIONS + 2)
+        ]
+        await until_waiting_on_a_lock(database, sessions=QUEUED_SESSIONS)
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.5):
+                await until_waiting_on_a_lock(database, sessions=QUEUED_SESSIONS + 1)
+    await asyncio.gather(*waiting)
+
+
+async def test_a_changed_document_waits_for_the_statistics_before_it_touches_its_rows(
+    database: Database,
+) -> None:
+    """Another writer can want the rows of a stored document, and one that waited for the lock with
+    those rows held would close a cycle with it (`corpus.lock_lexeme_statistics`). The label is
+    written before the text is, which takes the lock itself."""
+    await write_alone(database, candidate())
+    revised = replace(
+        candidate(text=ABSTRACT.replace("1,200 participants", "1,450 participants")),
+        registrant_preprint=True,
+    )
+
+    async with database.session() as other:
+        await corpus.lock_lexeme_statistics(other)
+        changing = asyncio.create_task(write_alone(database, revised))
+        await until_waiting_on_a_lock(database)
+        # Refused at once if the waiting turn held any of them.
+        await other.execute(select(CorpusDocument.id).with_for_update(nowait=True))
+        await other.execute(select(CorpusChunk.id).with_for_update(nowait=True))
+    changed = await changing
+
+    assert "1,450 participants" in changed[0].text
+    await assert_statistics_are_exact(database)
+
+
 async def test_a_turn_that_only_reuses_stored_results_does_not_wait_for_a_writer(
     database: Database,
 ) -> None:

@@ -489,6 +489,13 @@ class SourceRequest:
             return ""
         return " ".join(dict.fromkeys(self.translated_terms))
 
+    @property
+    def for_the_web(self) -> str:
+        """What the web is asked: the topic, or else the question. The names lead, because a
+        provider's bound cuts a long question at its end."""
+        asked = (self.hint or "").strip() or self.query
+        return " ".join(part for part in (self.place, self.about, asked) if part)
+
 
 @dataclass(frozen=True, slots=True)
 class Registration:

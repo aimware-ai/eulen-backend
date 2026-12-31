@@ -914,6 +914,57 @@ async def test_a_source_that_failed_and_then_found_nothing_is_recorded_as_failed
     assert outcome_of(grounding, SourceKind.WEB_SEARCH).state is CapabilityState.ERROR
 
 
+@pytest.mark.parametrize(
+    ("state", "asked"),
+    [(CapabilityState.EMPTY, 1), (CapabilityState.OK, 1), (CapabilityState.ERROR, 2)],
+)
+async def test_the_web_is_not_charged_twice_for_the_same_search(
+    state: CapabilityState, asked: int
+) -> None:
+    """The web is asked the topic, which can be the router's English words already. After an error
+    nothing is known of the answer, so the same search is right."""
+    web = Stub(SourceKind.WEB_SEARCH, state=state)
+    academic = Stub(SourceKind.ACADEMIC, state=CapabilityState.EMPTY)
+
+    await walk(
+        registry_of(academic, web),
+        query="What is osmosis?",
+        hint="osmosis",
+        translated_terms=("Osmosis",),
+        about="Biology 101",
+    )
+
+    assert len(web.consulted) == asked
+    assert len(academic.consulted) == 2  # it was asked the question, and not the topic alone
+
+
+async def test_what_the_first_attempt_found_is_kept_beside_what_the_second_did() -> None:
+    web = Stub(SourceKind.WEB_SEARCH, count=1, then=Stub(SourceKind.WEB_SEARCH, count=2))
+
+    grounding = await walk(registry_of(web), hint="mitosis")
+
+    assert len(web.consulted) == 2
+    assert counted(grounding) == {"web_search": 3}
+
+
+async def test_a_named_file_that_took_all_the_time_is_not_followed_by_a_search_outside() -> None:
+    """The web is then recorded as out of time, which a second attempt would take as a reason to
+    ask it."""
+    web = Stub(SourceKind.WEB_SEARCH)
+
+    grounding = await walk(
+        registry_of(Stub(SourceKind.PERSONAL_MATERIAL, uses_all_its_time=True), web),
+        budget=budget(seconds=0.3),
+        scope=Scope(kind=ScopeKind.LIBRARY_ITEM, ids=(uuid.uuid4(),)),
+        hint="mitosis",
+    )
+
+    assert outcome_of(grounding, SourceKind.WEB_SEARCH).not_checked_reason is (
+        NotCheckedReason.BUDGET_EXHAUSTED
+    )
+    assert web.consulted == []
+
+
 async def test_the_second_attempt_has_a_bound_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(retrieval, "SECOND_ATTEMPT_SECONDS", 0.3)
     web = Stub(SourceKind.WEB_SEARCH, uses_all_its_time=True)

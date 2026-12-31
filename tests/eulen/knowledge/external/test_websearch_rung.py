@@ -1161,3 +1161,76 @@ async def test_the_page_of_a_retracted_paper_reaches_no_answer(
     # And one that another source of the same turn is told about afterwards.
     asked.papers.learn(Linked(), [CredibilitySignals(doi="10.1000/sound", retracted=True)])
     assert asked.papers.retracted() >= {sound}
+
+
+@pytest.mark.parametrize(
+    ("doi", "address"),
+    [
+        (
+            "10.1371/journal.pone.0123456",
+            "https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0123456",
+        ),
+        (
+            "10.64898/2026.01.02.123456",
+            "https://www.biorxiv.org/content/10.64898/2026.01.02.123456v1.full",
+        ),
+        (
+            "10.1093/brain/awaa001",
+            "https://academic.oup.com/brain/advance-article/doi/10.1093/brain/awaa001/5736064",
+        ),
+        ("10.1186/s1-2", "https://b.biomedcentral.com/articles/10.1186/s1-2/figures/1"),
+    ],
+)
+async def test_a_retracted_paper_is_known_by_every_address_its_publisher_gives_it(
+    database: Database,
+    metering: CreditService,
+    enabled_student: uuid.UUID,
+    doi: str,
+    address: str,
+) -> None:
+    async with database.session() as setup:
+        await CredibilityStore().set_retracted(setup, [doi], now=datetime.now(UTC))
+    web = rung(
+        database=database,
+        metering=metering,
+        provider=StubSearch(results=(address,)),
+        ladder=StubLadder(),
+    )
+
+    outcome = await web.search(request(enabled_student))
+
+    assert outcome.passages == ()
+
+
+async def test_a_shortened_doi_leaves_out_no_other_paper(
+    database: Database, metering: CreditService, enabled_student: uuid.UUID
+) -> None:
+    """A DOI can begin with another paper's. Where the longer one is known it is the one the
+    address names, and neither says anything of the other."""
+    store = CredibilityStore()
+    now = datetime.now(UTC)
+    async with database.session() as setup:
+        await store.set_retracted(setup, ["10.5000/a", "10.7000/b/2"], now=now)
+        await store.record(setup, [CredibilitySignals(doi="10.5000/a/2")], now=now)
+    pages = (
+        "https://journal.test/doi/10.5000/a/2",  # good, and it begins with a retracted one
+        "https://journal.test/doi/10.7000/b/2",  # retracted, and it begins with a good one
+        "https://journal.test/doi/10.7000/b/3",
+    )
+    web = rung(
+        database=database,
+        metering=metering,
+        provider=StubSearch(results=pages),
+        ladder=StubLadder(),
+    )
+    asked = request(enabled_student)
+    shorter = uuid.uuid4()
+    asked.papers.give(shorter, CredibilitySignals(doi="10.7000/b"))
+
+    outcome = await web.search(asked)
+
+    assert {p.document_id for p in outcome.passages} == {
+        document_identity(f"url:{pages[0]}"),
+        document_identity(f"url:{pages[2]}"),
+    }
+    assert shorter not in asked.papers.retracted()

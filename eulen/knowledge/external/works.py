@@ -23,7 +23,7 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Final
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 from trafilatura import extract_metadata
 
@@ -205,23 +205,35 @@ class WorkFinder:
 
 
 _ADDRESS_DOI: Final = re.compile(r"/(10\.\d{4,9}/[^?#]+)")
+_QUERY_DOI: Final = re.compile(r"(?:^|[/:])(10\.\d{4,9}/.+)")
+_QUERY_NAMES: Final = frozenset({"id", "doi"})
+"""What a site that names its own page in the query calls it: `…/article?id=10.1371/…` is PLOS's.
+Under any other name a DOI there can be another paper's."""
+
 _ADDRESS_SUFFIX: Final = re.compile(
-    r"(?:/(?:full|pdf|epdf|abstract|html|meta|summary|references|full-text|fulltext))+/?$|\.pdf$",
+    r"(?:[/.](?:full|pdf|epdf|abstract|html|meta|summary|references|full-text|fulltext)(?:\+html)?"
+    r"|/(?:figures|tables)/\d+)+/?$",
     re.IGNORECASE,
 )
 """What publishers write after a DOI in an address, which is no part of it."""
 
-_PREPRINT_VERSION: Final = re.compile(r"(?<=\d)v\d+(?:\.[a-z.-]+)?$")
-"""What bioRxiv and medRxiv write after a DOI: `10.1101/2020.01.02.123456v2.full`."""
+_PREPRINT_VERSION: Final = re.compile(r"(?<=\d)v\d+$")
+"""What bioRxiv and medRxiv write after a DOI: `10.64898/2026.01.02.123456v2`."""
 
 _ARCHIVES: Final = {
-    "pmid": re.compile(r"https?://pubmed\.ncbi\.nlm\.nih\.gov/(\d+)", re.IGNORECASE),
+    "pmid": re.compile(
+        r"https?://(?:pubmed\.ncbi\.nlm\.nih\.gov|(?:www\.)?ncbi\.nlm\.nih\.gov/pubmed"
+        r"|(?:www\.)?europepmc\.org/(?:article|abstract)/MED)/(\d+)",
+        re.IGNORECASE,
+    ),
     "pmcid": re.compile(
-        r"https?://(?:pmc\.ncbi\.nlm\.nih\.gov|(?:www\.)?ncbi\.nlm\.nih\.gov/pmc)/articles/PMC(\d+)",
+        r"https?://(?:(?:pmc\.ncbi\.nlm\.nih\.gov|(?:www\.)?ncbi\.nlm\.nih\.gov/pmc"
+        r"|(?:www\.)?europepmc\.org(?:/pmc)?)/articles"
+        r"|(?:www\.)?europepmc\.org/(?:article|abstract)/PMC)/PMC(\d+)",
         re.IGNORECASE,
     ),
     "arxiv": re.compile(
-        r"https?://(?:www\.)?arxiv\.org/(?:abs|pdf|html)/(\d{4}\.\d{4,5}|[a-z.-]+/\d{7})",
+        r"https?://(?:(?:www|export)\.)?arxiv\.org/(?:abs|pdf|html)/(\d{4}\.\d{4,5}|[a-z.-]+/\d{7})",
         re.IGNORECASE,
     ),
 }
@@ -230,21 +242,35 @@ _ARCHIVES: Final = {
 
 def doi_in_address(address: str) -> str | None:
     """The DOI in a publisher's address (`…/doi/full/10.1002/abc`), or `None`."""
-    found = _ADDRESS_DOI.search(unquote(urlsplit(address).path))
+    parts = urlsplit(address)
+    found = _ADDRESS_DOI.search(unquote(parts.path)) or next(
+        (
+            named
+            for name, value in parse_qsl(parts.query)
+            if name.casefold() in _QUERY_NAMES and (named := _QUERY_DOI.search(value)) is not None
+        ),
+        None,
+    )
     return normalise_doi(_ADDRESS_SUFFIX.sub("", found[1])) if found is not None else None
 
 
-def paper_at(address: str) -> CredibilitySignals | None:
-    """The paper an address names, or `None` where it names none: by a DOI, or by the number of
-    the archive it is on."""
+def paper_at(address: str) -> tuple[CredibilitySignals, ...]:
+    """The paper an address names, by a DOI or by the number of the archive it is on. Empty where
+    it names none.
+
+    **More than one where the DOI can be read in more than one way**, the whole of it first. A
+    publisher adds a version or a number of its own (`…/10.1093/brain/awaa001/5736064`), and
+    nothing in the address says where the DOI ends. `PapersMet.give` says which one holds.
+    """
     if (doi := doi_in_address(address)) is not None:
-        if doi.startswith("10.1101/"):
-            doi = _PREPRINT_VERSION.sub("", doi)
-        return CredibilitySignals(doi=doi)
+        parts = doi.split("/")
+        shorter = ("/".join(parts[:length]) for length in range(len(parts), 1, -1))
+        readings = (each for one in shorter for each in (one, _PREPRINT_VERSION.sub("", one)))
+        return tuple(CredibilitySignals(doi=each) for each in dict.fromkeys(readings))
     for scheme, pattern in _ARCHIVES.items():
         if (found := pattern.match(address)) is not None:
-            return CredibilitySignals(external_ids={scheme: found[1]})
-    return None
+            return (CredibilitySignals(external_ids={scheme: found[1]}),)
+    return ()
 
 
 def _line(value: object) -> str | None:

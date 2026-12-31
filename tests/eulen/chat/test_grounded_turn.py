@@ -33,7 +33,7 @@ from eulen.chat import service
 from eulen.chat.models import Generation, Message, MessageCitation, MessageRole, Thread
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
 from eulen.chat.schemas import MAX_SCOPE_IDS, ScopeRequest
-from eulen.knowledge import corpus, retrieval
+from eulen.knowledge import corpus, passages, retrieval
 from eulen.knowledge.models import (
     CapabilityState,
     CorpusChunk,
@@ -1443,13 +1443,17 @@ async def test_a_turn_about_a_named_file_searches_it_and_nothing_else(
 ) -> None:
     """Naming a file says where the answer is to come from (§10.6). The classifier is shown only
     the words, and took these for conversation."""
-    runtime = install(
-        api_app,
-        responding(
-            routing=RoutingDecision(needs_retrieval=False),
-            answers=['It says "separates the chromosomes" [1, p. 41].'],
-        ),
+    respond = responding(
+        routing=RoutingDecision(needs_retrieval=False),
+        answers=['It says "separates the chromosomes" [1, p. 41].'],
     )
+    asked: list[bytes] = []
+
+    def keeping(request: httpx2.Request) -> httpx2.Response:
+        asked.append(request.content)
+        return respond(request)
+
+    runtime = install(api_app, keeping)
     chunk_id = await _corpus(runtime)
     async with runtime.database.session() as session:
         chunk = await session.get(CorpusChunk, chunk_id)
@@ -1475,6 +1479,10 @@ async def test_a_turn_about_a_named_file_searches_it_and_nothing_else(
     }
     assert outside.keys() >= {"academic", "web_search"}
     assert set(outside.values()) == {NotCheckedReason.SCOPE_EXCLUDED}
+    answering = [json.loads(body) for body in asked if json.loads(body).get("stream")]
+    told = "\n".join(str(message["content"]) for message in answering[0]["messages"])
+    assert passages.MISSING_FROM_FILES in told
+    assert passages.UNANSWERED_PART not in told
 
 
 async def test_a_chunk_written_with_a_bbox_keeps_its_page(

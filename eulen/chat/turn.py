@@ -1532,9 +1532,10 @@ class TurnRunner:
         was pending.
         """
         states = grounding.states()
+        files_only = prepared.scope is not None and prepared.scope.names_files
 
         def render(count: int) -> str | None:
-            return passages.block(grounding.passages[:count], states)
+            return passages.block(grounding.passages[:count], states, files_only=files_only)
 
         return assembly.assemble(
             language=prepared.language,

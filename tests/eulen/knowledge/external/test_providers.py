@@ -21,6 +21,8 @@ import httpx2
 import pytest
 
 from eulen.knowledge.external import plans, query
+from eulen.knowledge.external.credibility import CredibilitySignals
+from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.providers import (
     AcademicProvider,
     ProviderError,
@@ -579,7 +581,34 @@ async def test_crossref_does_not_ask_for_a_select_the_route_rejects() -> None:
 
     selected = seen[0].split("select=")[1].split("&")[0]
     assert "language" not in selected
-    assert selected == "DOI%2Ctype%2Ctitle%2Cabstract%2Cissued%2Cis-referenced-by-count%2CURL"
+    assert selected == (
+        "DOI%2Ctype%2Ctitle%2Cabstract%2Cissued%2Cis-referenced-by-count%2CURL%2Cupdated-by"
+    )
+
+
+async def test_crossref_reports_a_retraction_of_a_work_it_has_no_abstract_of() -> None:
+    """The shape of 10.1016/s0140-6736(20)31180-6, read 2026-12-31. It is no candidate, and does
+    not count as an answer: the next rung is still asked."""
+    retracted = {"DOI": "10.1/Withdrawn", "updated-by": [{"type": "retraction"}]}
+    sound = {"DOI": "10.1/sound", "title": ["Sound"], "abstract": "A real abstract."}
+    pages = iter([[retracted, {"DOI": "10.1/bare"}], [sound]])
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json={"message": {"items": next(pages)}})
+
+    provider = CrossrefProvider(client(handler), contact_email=None)
+    found = await provider.search(
+        plan("mitosis spindle checkpoint"),
+        policy=plans.ProviderPlan(provider.name, "en", 1.0, ("strict", "broad"), max_calls=2),
+        language="en",
+        limit=5,
+        timeout=1.0,
+    )
+
+    candidate, reported = found
+    assert isinstance(candidate, ExternalCandidate) and candidate.title == "Sound"
+    assert isinstance(reported, CredibilitySignals)
+    assert (reported.doi, reported.retracted) == ("10.1/withdrawn", True)
 
 
 async def test_crossref_falls_back_to_the_requested_language() -> None:
@@ -608,8 +637,9 @@ async def test_crossref_falls_back_to_the_requested_language() -> None:
         timeout=1.0,
     )
 
-    assert len(found) == 1
-    assert found[0].language == "ar"
+    [candidate] = found
+    assert isinstance(candidate, ExternalCandidate)
+    assert candidate.language == "ar"
 
 
 async def test_crossref_is_available_without_a_contact_address() -> None:

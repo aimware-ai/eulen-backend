@@ -291,7 +291,9 @@ after its eight seconds (measured 2026-12-31)."""
 
 RERANK_SECONDS: Final = 1.0
 """What the page writes leave at the end of the rung, so that the passages are ranked and not
-only cut: a page is up to dozens of passages, and unranked the first page's first ones win."""
+only cut: a page is up to dozens of passages, and unranked the first page's first ones win. Half of
+what is left where that is less than two seconds: a slow discovery and a page that took its whole
+time leave about one, and with all of it kept for the ranking nothing would be stored to rank."""
 
 
 class WebSearch(Protocol):
@@ -1001,22 +1003,12 @@ class WebSearchSource:
         self, provider: WebSearch, request: SourceRequest, meter: SearchMeter, deadline: float
     ) -> tuple[str, ...]:
         """One provider's discovery call, recorded as its vendor bills it (§32.110)."""
-        # The names lead, because a provider's bound cuts a long question at its end.
-        query = " ".join(
-            part
-            for part in (
-                request.place,
-                request.about,
-                (request.hint or "").strip() or request.query,
-            )
-            if part
-        )
         vendor = billed_as(provider.name)
         allowed = max(0.0, deadline - time.monotonic()) * DISCOVERY_TIMEOUT_MARGIN
         try:
             results = await asyncio.wait_for(
                 provider.search(
-                    query,
+                    request.for_the_web,
                     language=request.language,
                     limit=max(MAX_FETCHES, request.wanted),
                     timeout=allowed,
@@ -1081,7 +1073,7 @@ class WebSearchSource:
         passages = await materialise_each(
             self._database,
             candidates,
-            until=deadline - RERANK_SECONDS,
+            until=deadline - min(RERANK_SECONDS, (deadline - time.monotonic()) / 2),
             disclosure=self.kind.disclosure,
             english_configuration=self._english,
             arabic_configuration=self._arabic,
@@ -1103,9 +1095,7 @@ class WebSearchSource:
         """
         pages = {document_identity(f"url:{page.url}"): page for page in documents}
         papers = {
-            page_id: paper
-            for page_id, page in pages.items()
-            if (paper := paper_at(page.url)) is not None
+            page_id: readings for page_id, page in pages.items() if (readings := paper_at(page.url))
         }
         if not papers:
             return documents

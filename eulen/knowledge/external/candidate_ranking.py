@@ -206,6 +206,7 @@ async def rank(
     disclosure: str,
     english_configuration: str,
     arabic_configuration: str,
+    retractions: Sequence[CredibilitySignals] = (),
     rerank_ceiling: int = 0,
     charge: Charge | None = None,
     preprints: PreprintResolver | None = None,
@@ -217,6 +218,9 @@ async def rank(
 
     `met` is told what this rung learnt of its papers and which of them it may give
     (`retrieval.descend` reads it once every rung has answered).
+
+    `retractions` are works a provider says are retracted and gives no text of. They are learnt and
+    catalogued as a candidate's own signals are, and are ranked nowhere.
 
     `rerank_ceiling` bounds how many candidates the cross-encoder sees, taking the
     highest-scoring prefix of the ordered list. Zero means unbounded, which is right for a rung
@@ -230,7 +234,7 @@ async def rank(
     """
     now = datetime.now(UTC)
 
-    if not candidates:
+    if not candidates and not retractions:
         return ()
 
     write_by = stop_asking = None
@@ -263,7 +267,10 @@ async def rank(
         else None
     )
     try:
-        reported = [candidate.signals for candidate in candidates if candidate.signals is not None]
+        reported = [
+            *(candidate.signals for candidate in candidates if candidate.signals is not None),
+            *retractions,
+        ]
         # Read before the rows are, so that a flag being written meanwhile is in one or the other.
         told = [*_unfiled, *reported]
         async with database.session() as session:
@@ -344,20 +351,22 @@ async def rank(
 async def look_up(
     database: Database,
     store: CredibilityStore,
-    papers: Mapping[uuid.UUID, CredibilitySignals],
+    papers: Mapping[uuid.UUID, Sequence[CredibilitySignals]],
     *,
     met: PapersMet,
 ) -> None:
-    """Tell `met` what is known of these papers, each by the document it would be given as.
+    """Tell `met` what is known of these papers, each by the document it would be given as, and
+    each in every way it can be read (`PapersMet.give`).
 
     For a source that finds papers and says nothing of them itself: a web page can be one.
     """
-    told = [*_unfiled, *papers.values()]
+    told = [*_unfiled]
+    named = [*told, *(each for readings in papers.values() for each in readings)]
     async with database.session() as session:
-        linked = await store.linked(session, (key for each in told for key in each.keys))
+        linked = await store.linked(session, (key for each in named for key in each.keys))
     met.learn(linked, told)
-    for document_id, signals in papers.items():
-        met.give(document_id, signals)
+    for document_id, readings in papers.items():
+        met.give(document_id, *readings)
 
 
 def _covered(signals: CredibilitySignals, records: Mapping[str, SourceRecord]) -> bool:

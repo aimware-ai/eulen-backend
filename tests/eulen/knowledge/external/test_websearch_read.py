@@ -448,6 +448,24 @@ async def test_the_pages_written_before_the_time_ran_out_are_used(
     assert [p.document_title for p in ranked.given] == results("a", "b")
 
 
+async def test_pages_read_in_the_little_time_a_slow_discovery_left_are_still_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One page uses all the time for reading. What is left after it is shared by the writing and
+    the ranking, not kept whole for the ranking."""
+    kept: list[ExternalCandidate] = []
+
+    async def takes_a_moment(_: str) -> None:
+        await asyncio.sleep(0.2)
+
+    _writes(monkeypatch, takes_a_moment, kept)
+    ladder = _Ladder(gates={"https://b.example.edu/p": asyncio.Event()})
+
+    await consult(source(ladder, _Cache()), results("a", "b"), seconds=2.9)
+
+    assert [candidate.url for candidate in kept] == results("a")
+
+
 async def test_with_no_page_written_in_time_the_rung_did_not_finish(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

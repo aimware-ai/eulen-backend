@@ -58,6 +58,7 @@ from eulen.knowledge.external.providers import (
     ProviderError,
     ProviderRateLimitedError,
     ProviderRejectedError,
+    candidates_in,
 )
 from eulen.knowledge.external.query import QueryPlan
 from eulen.services.backoff import retry_after_delay
@@ -470,8 +471,10 @@ async def _attempt(
         token = _CURRENT.set(trace)
         called = time.monotonic()
         try:
-            candidates = await provider.search(
-                plan, policy=policy, language=language, limit=limit, timeout=timeout
+            candidates = candidates_in(
+                await provider.search(
+                    plan, policy=policy, language=language, limit=limit, timeout=timeout
+                )
             )
         except (ProviderError, TimeoutError, httpx2.HTTPError) as error:
             outcome, status, retry_after, failure = _classify(error)

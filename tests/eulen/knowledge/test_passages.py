@@ -163,6 +163,21 @@ def test_a_part_the_passages_do_not_reach_is_still_answered() -> None:
     assert "reliably know" not in passages.DISCLOSURE_INSTRUCTION
 
 
+def test_a_turn_about_named_files_says_what_they_do_not_contain() -> None:
+    """The person limited the answer to these files (`Scope.names_files`), so nothing is filled in
+    from what the model knows."""
+    found = passages.block([passage(1, disclosure="your material")], files_only=True)
+    nothing = passages.block([], [("your material", CapabilityState.ERROR)], files_only=True)
+
+    assert found is not None and nothing is not None
+    assert passages.MISSING_FROM_FILES in found
+    assert passages.NOTHING_IN_FILES in nothing
+    assert "your material: could not be reached" in nothing
+    for block in (found, nothing):
+        assert "reliably" not in block
+        assert "not from what you know" in block
+
+
 def test_evidence_for_research_never_asks_for_an_answer_from_what_the_model_knows() -> None:
     """Deep Research reads a block per query and reports on what it gathered (§12.3): told to
     answer from general knowledge, it would be reporting on nothing it can cite."""

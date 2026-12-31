@@ -329,18 +329,20 @@ def _reworded(request: SourceRequest) -> SourceRequest | None:
 def _worth_asking_again(
     outcome: SourceOutcome, reworded: SourceRequest, request: SourceRequest
 ) -> bool:
-    """Whether the second attempt could learn something from this source.
+    """Whether the second attempt could learn something from this source: it did not answer, or it
+    would be asked something else.
 
     The paper sources are asked a question in another language in English the first time
-    (`SourceRequest.in_english`), so one that answered has already been asked these words.
+    (`SourceRequest.in_english`), and the web is asked the topic, which can be the same words. A
+    web search is charged each time.
     """
     if outcome.state is CapabilityState.NOT_CHECKED:
         return outcome.not_checked_reason in _WORTH_ASKING
-    return (
-        outcome.state is CapabilityState.ERROR
-        or outcome.source is SourceKind.WEB_SEARCH
-        or reworded.query != request.in_english
-    )
+    if outcome.source is SourceKind.WEB_SEARCH:
+        before, again = request.for_the_web, reworded.for_the_web
+    else:
+        before, again = request.in_english, reworded.query
+    return outcome.state is CapabilityState.ERROR or again.casefold() != before.casefold()
 
 
 def _both(first: SourceOutcome, second: SourceOutcome) -> SourceOutcome:

@@ -22,6 +22,7 @@ from typing import Any
 import pytest
 
 from eulen.knowledge.external import academic
+from eulen.knowledge.external.credibility import CredibilitySignals
 from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.pacing import PacingDecision
 from eulen.knowledge.external.plans import ProviderPlan
@@ -73,7 +74,7 @@ class TimedProvider(StubProvider):
         language: str,
         limit: int,
         timeout: float,
-    ) -> tuple[ExternalCandidate, ...]:
+    ) -> tuple[ExternalCandidate | CredibilitySignals, ...]:
         assert self.clock is not None
         self.clock.advance(self.seconds)
         return await super().search(

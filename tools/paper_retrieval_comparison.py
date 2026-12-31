@@ -80,7 +80,7 @@ from eulen.knowledge.external.fusion import fuse
 from eulen.knowledge.external.guard import normalise_url
 from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.plans import ProviderPlan
-from eulen.knowledge.external.providers import AcademicProvider
+from eulen.knowledge.external.providers import AcademicProvider, candidates_in
 from eulen.knowledge.external.providers.arxiv import ArxivProvider
 from eulen.knowledge.external.providers.crossref import CrossrefProvider
 from eulen.knowledge.external.providers.doaj import DoajProvider
@@ -454,8 +454,10 @@ async def discover_baseline(
     async def one(policy: ProviderPlan) -> tuple[ExternalCandidate, ...]:
         await limiter.acquire()
         try:
-            return await by_name[policy.provider].search(
-                plan, policy=policy, language=query["language"], limit=LIMIT, timeout=30.0
+            return candidates_in(
+                await by_name[policy.provider].search(
+                    plan, policy=policy, language=query["language"], limit=LIMIT, timeout=30.0
+                )
             )
         except Exception as error:
             failures.append(f"{policy.provider}: {type(error).__name__}")

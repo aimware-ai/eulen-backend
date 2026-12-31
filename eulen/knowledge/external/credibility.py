@@ -590,23 +590,33 @@ class PapersMet:
     """
 
     _claims: list[tuple[tuple[str, ...], bool | None]] = field(default_factory=list)
-    _given: dict[uuid.UUID, tuple[str, ...]] = field(default_factory=dict)
+    _given: dict[uuid.UUID, tuple[tuple[str, ...], ...]] = field(default_factory=dict)
 
     def learn(self, linked: Linked, reported: Iterable[CredibilitySignals]) -> None:
         self._claims += [(_names(row), row.retracted or None) for row in linked.rows]
         self._claims += [(each.keys, each.retracted or None) for each in reported]
         self._claims += [((name,), True) for name in linked.unread]
 
-    def give(self, document_id: uuid.UUID, signals: CredibilitySignals) -> None:
-        """This document may reach the answer, and is, or is part of, the paper `signals` names."""
-        self._given[document_id] = signals.keys
+    def give(self, document_id: uuid.UUID, *readings: CredibilitySignals) -> None:
+        """This document may reach the answer, and is, or is part of, the paper `readings` names.
+
+        More than one where an address can be read in more than one way (`works.paper_at`). The
+        first that a row or a report of this turn names is the paper: a DOI that is known is never
+        read as a shorter one, which can be another paper's.
+        """
+        self._given[document_id] = tuple(each.keys for each in readings)
 
     def retracted(self) -> set[uuid.UUID]:
         """Every document given that a flag covers by now, or a name that could not be followed to
         every row that holds it (`Linked.unread`), under any name of its paper."""
         covered = _spread(self._claims)
+        known = {name for names, _ in self._claims for name in names}
         return {
-            given for given, names in self._given.items() if not covered.keys().isdisjoint(names)
+            given
+            for given, readings in self._given.items()
+            if not covered.keys().isdisjoint(
+                next((names for names in readings if not known.isdisjoint(names)), ())
+            )
         }
 
 

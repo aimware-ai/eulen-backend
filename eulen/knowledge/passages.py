@@ -8,7 +8,8 @@
 `UNANSWERED_PART`, each passage's own text with a number, its source's plain-language
 description and its document title and page. Where nothing was retrieved it carries
 `NOTHING_FOUND` and one `STATE_NOTES` sentence per source instead. Deep Research's blocks carry
-neither `UNANSWERED_PART` nor `NOTHING_FOUND`: its report rests on what it gathered.
+neither `UNANSWERED_PART` nor `NOTHING_FOUND`: its report rests on what it gathered. A turn limited
+to files the person named carries `MISSING_FROM_FILES` or `NOTHING_IN_FILES` in their place.
 
 **Token effect:** the framing is about 300 tokens (`UNANSWERED_PART`, added 2026-12-31, is
 about 50 of them; before it, about 250: 213 by `inference.context`'s count before
@@ -172,6 +173,22 @@ nothing was found, and to use general knowledge "only if that is genuinely usefu
 as a reason to stop at "I don't know". What the answer rests on is still said, every time.
 """
 
+MISSING_FROM_FILES: Final = (
+    "The person limited this question to files they named. Answer it from these passages, and "
+    "not from what you know. Where they leave part of it unanswered, say in ordinary words that "
+    "the files do not say."
+)
+"""`UNANSWERED_PART`, for a turn limited to named files (`Scope.names_files`, §10.6)."""
+
+NOTHING_IN_FILES: Final = (
+    "The person limited this question to files they named, and nothing that answers it was found "
+    "in them. If nothing else you were given answers it, say in ordinary words that the files do "
+    "not say, or, where the notes below say they could not be reached, that they could not be "
+    "read this time. Answer from what you were given and not from what you know, and never "
+    "invent what a file holds."
+)
+"""`NOTHING_FOUND`, for a turn limited to named files."""
+
 STATE_NOTES: Final[dict[CapabilityState, str]] = {
     CapabilityState.OK: "{source}: searched, and what it returned is listed above.",
     CapabilityState.EMPTY: (
@@ -326,6 +343,7 @@ def block(
     states: Sequence[tuple[str, CapabilityState]] = (),
     *,
     evidence_only: bool = False,
+    files_only: bool = False,
 ) -> str | None:
     """Region B's second message, or `None` where there is nothing to say.
 
@@ -341,15 +359,19 @@ def block(
 
     `evidence_only` is Deep Research's, which gathers what was found and reports on that alone:
     neither `UNANSWERED_PART` nor `NOTHING_FOUND` asks it to answer from what it knows.
+    `files_only` is a turn the person limited to files they named, which is told to say what the
+    files do not.
     """
-    answering = not evidence_only
+    unanswered, nothing = (
+        (MISSING_FROM_FILES, NOTHING_IN_FILES) if files_only else (UNANSWERED_PART, NOTHING_FOUND)
+    )
     if passages:
         return "\n\n".join(
             (
                 GROUNDING_OPEN,
                 CITATION_INSTRUCTION,
                 DISCLOSURE_INSTRUCTION,
-                *((UNANSWERED_PART,) if answering else ()),
+                *(() if evidence_only else (unanswered,)),
                 render(passages),
                 GROUNDING_CLOSE,
             )
@@ -361,7 +383,7 @@ def block(
         f"- {STATE_NOTES[state].format(source=description)}" for description, state in states
     )
     return "\n\n".join(
-        (GROUNDING_OPEN, *((NOTHING_FOUND,) if answering else ()), notes, GROUNDING_CLOSE)
+        (GROUNDING_OPEN, *(() if evidence_only else (nothing,)), notes, GROUNDING_CLOSE)
     )
 
 
@@ -371,7 +393,9 @@ __all__ = [
     "GROUNDING_CLOSE",
     "GROUNDING_OPEN",
     "MAX_TITLE_CHARACTERS",
+    "MISSING_FROM_FILES",
     "NOTHING_FOUND",
+    "NOTHING_IN_FILES",
     "STATE_NOTES",
     "UNANSWERED_PART",
     "Passage",
