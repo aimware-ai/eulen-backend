@@ -1681,9 +1681,10 @@ read` names its `upload_id`. None of them is charged.
 
 `INGESTION_OCR_ENDPOINT` and `INGESTION_OCR_API_KEY` are set on `api`, every worker service and
 `ingest`: correct them on all of them, and redeploy. Files that failed meanwhile are uploaded again by
-their students. A picture that became `ready` without its text (its `ingest_engine` is empty, or
-starts with `reading:` while it is being read again) is read again when its student sends it again. Until then the model reads it from its pixels, but its words
-are not found by search or quoted.
+their students. A picture that became `ready` without its text (`ingest_status` is `ready`, and
+`ingest_engine` is empty, or starts with `reading:` while it is being read again) is read again when
+its student sends it again. Until then the model reads it from its pixels, but its words are not
+found by search or quoted.
 
 ### A student reports a wrong or missing answer
 
@@ -3474,6 +3475,21 @@ first release's commit, since its pre-deploy command is what runs the migration.
 only record of who turned web search off, and rolling forward again would give those people the
 default. Export the ids first (`SELECT id FROM users WHERE web_search_chosen AND NOT
 web_search_enabled`) and set the column for them again, or roll forward.
+
+**An upload names the reservation it is read for** (no migration). Until an engine has read it,
+`ingest_engine` on `attachments` and `library_items` holds `reading:<reservation id>`, also after it
+failed, so that a job the queue delivers again cannot act on a file its student has sent again since
+(`EULEN_BACKEND_ARCHITECTURE.md` §24.3). Jobs already queued need nothing, and an upload the previous
+version opened has no such value and is treated as before. The previous version never clears the value
+when a failed file is sent again, which leaves two cases, both uncharged and both ended by
+`sweep_stalled_ingestions` after two hours as `interrupted`, when the student can send the file again:
+
+- *While both versions run.* A file opened by the new `api` that fails and is sent again to an old
+  `api` still running is not read by a new worker, and waits as `pending`.
+- *After a rollback.* A picture that had failed, is sent again, and whose text then cannot be read,
+  waits as `processing`. `UPDATE attachments SET ingest_engine = NULL WHERE ingest_status = 'failed'
+  AND ingest_engine LIKE 'reading:%'`, run once the previous version is the only one running, avoids
+  it.
 
 **An institution's history survives a rollback past a new event kind, from this release on.**
 Postgres cannot drop an enum value, so a kind a later release adds to `institution_event_kind` stays

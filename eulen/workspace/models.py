@@ -261,6 +261,9 @@ class LibraryItem(Base, UserScopedMixin):
         native_enum(LibraryIngestStatus, "library_ingest_status"), default=None
     )
     ingest_engine: Mapped[str | None] = mapped_column(default=None)
+    """Which engine read it, or, until one has, the reservation it is read for
+    (`Attachment.ingest_engine`)."""
+
     page_count: Mapped[int | None] = mapped_column(Integer, default=None)
     error_reason: Mapped[str | None] = mapped_column(default=None)
     ingested_at: Mapped[datetime | None] = mapped_column(default=None)

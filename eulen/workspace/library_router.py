@@ -35,6 +35,7 @@ from eulen.data.objects import StoragePrefix, content_addressed_key
 from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.knowledge.external.works import LookupFailure, WorkLookupError
 from eulen.knowledge.ingestion.registry import by_mime
+from eulen.knowledge.ingestion.staging import read_for, reading_for
 from eulen.knowledge.ingestion.upload import FileName, IngestErrorReason, awaited_upload
 from eulen.services import pagination
 from eulen.workspace import library, reading
@@ -480,6 +481,7 @@ async def create_upload(
                         sha256=digest,
                         storage_key=content_addressed_key(StoragePrefix.ATTACHMENT, digest),
                         ingest_status=LibraryIngestStatus.PENDING,
+                        ingest_engine=reading_for(admitted.reservation_id),
                     )
                     session.add(item)
                 else:
@@ -488,6 +490,19 @@ async def create_upload(
                     item.ingest_status = LibraryIngestStatus.PENDING
                     item.ingest_status_changed_at = datetime.now(UTC)
                     item.error_reason = None
+                    # The reading that failed is charged nothing (§18.5), and its worker may have
+                    # died before it closed the action. Closed here, that job can come back without
+                    # being charged beside this one, and it no longer counts as an upload running.
+                    earlier = read_for(item.ingest_engine)
+                    if earlier is not None:
+                        await accounts.credits.release_by_id(
+                            session,
+                            principal.entitlements.subscription,
+                            reservation_id=earlier,
+                            at=datetime.now(UTC),
+                            unaccounted=True,
+                        )
+                    item.ingest_engine = reading_for(admitted.reservation_id)
                 await session.flush()
                 answer = _response(item, await _detailed(session, item))
         if unread:
@@ -596,7 +611,7 @@ async def _enqueue(request: Request, *, item_id: uuid.UUID, reservation_id: uuid
     else:
         logger.warning("No job queue is reachable; the Library upload cannot be ingested")
     async with runtime.database.session() as session:
-        item = await session.get(LibraryItem, item_id)
+        item = await session.get(LibraryItem, item_id, with_for_update={"key_share": True})
         if item is not None and item.ingest_status is LibraryIngestStatus.PENDING:
             item.ingest_status = LibraryIngestStatus.FAILED
             item.error_reason = IngestErrorReason.NOT_DISPATCHED

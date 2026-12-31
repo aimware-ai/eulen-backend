@@ -67,7 +67,7 @@ from eulen.knowledge.ingestion.pipeline import (
 )
 from eulen.knowledge.ingestion.plain import CitationParser, SpreadsheetParser, TextParser
 from eulen.knowledge.ingestion.registry import IngestionRoute
-from eulen.knowledge.ingestion.staging import staged_key
+from eulen.knowledge.ingestion.staging import reading_for, staged_key
 from eulen.knowledge.ingestion.structural import DoclingParser
 from eulen.knowledge.ingestion.upload import (
     IngestErrorReason,
@@ -949,6 +949,41 @@ async def test_an_upload_finished_before_its_account_was_shut_out_is_charged_onl
 
     entry = await _ledger_entry(database, reservation.id)
     assert (entry.charged_credits != Decimal(0)) is read
+
+
+@pytest.mark.parametrize("shut_out", [False, True], ids=["admitted", "shut-out"])
+async def test_a_job_whose_upload_is_read_for_another_action_leaves_it_and_closes_its_own(
+    database: Database, student: uuid.UUID, metering: CreditService, shut_out: bool
+) -> None:
+    """The upload was sent again after the job had begun, or after a release that recorded no
+    action. The job neither reads the file nor ends the reading, and is paid nothing for it."""
+    picture = png(1200, 900)
+    identifier, key = await _attachment(
+        database, student, picture, mime="image/png", filename="heart.png"
+    )
+    engine = _BrokenOcr(reads=9)
+    storage = FakeStorage({key: picture})
+    ingestor = _ingestor(database, storage, metering, pipeline=_image_pipeline(engine)).core
+    _, first = await _admitted(database, metering, student)
+    _, second = await _admitted(database, metering, student)
+    async with database.session() as session:
+        row = await session.get(Attachment, identifier)
+        user = await session.get(User, student)
+        assert row is not None and user is not None
+        row.ingest_engine = reading_for(second.id)
+        if shut_out:
+            user.suspended_at = datetime.now(UTC)
+
+    assert await _run(ingestor, identifier, first) == "failed"
+
+    async with database.session() as session:
+        row = await session.get(Attachment, identifier)
+        assert row is not None
+        assert (row.ingest_status, row.error_reason) == (IngestStatus.PENDING, None)
+    assert engine.calls == 0
+    assert key in storage.objects
+    assert (await _ledger_entry(database, first.id)).status is LedgerStatus.RELEASED
+    assert (await _ledger_entry(database, second.id)).status is LedgerStatus.RESERVED
 
 
 async def test_a_picture_there_is_no_room_to_read_is_still_shown(

@@ -9,6 +9,7 @@ so the two paths are held to one fixture.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from typing import cast
@@ -28,11 +29,11 @@ from eulen.knowledge.ingestion.ocr import OcrParser
 from eulen.knowledge.ingestion.parsers import DocumentParseError, PageImage, ParsedDocument
 from eulen.knowledge.ingestion.pipeline import Pipeline
 from eulen.knowledge.ingestion.registry import IngestionRoute
-from eulen.knowledge.ingestion.staging import staged_key
-from eulen.knowledge.ingestion.upload import IngestErrorReason
+from eulen.knowledge.ingestion.staging import reading_for, staged_key
+from eulen.knowledge.ingestion.upload import IngestErrorReason, UploadOutcome, UploadSubject
 from eulen.knowledge.models import CorpusChunk, CorpusChunkEmbedding, CorpusDocument
 from eulen.workspace import library
-from eulen.workspace.ingestion import LibraryIngestor
+from eulen.workspace.ingestion import LibraryIngestor, LibraryStore
 from eulen.workspace.models import LibraryIngestStatus, LibraryItem, LibraryItemKind
 from tests.eulen.chat.test_ingestion import LINES, PDF, TEXT, FakeStorage, _pipeline
 from tests.eulen.knowledge.ingestion.conftest import born_digital_pdf, png
@@ -220,6 +221,52 @@ async def test_a_re_run_after_a_failure_replaces_rather_than_appends(
         ).all()
     assert sum(1 for (superseded,) in chunks if superseded is None) == first.chunks
     assert sum(1 for (superseded,) in chunks if superseded is not None) == first.chunks
+
+
+@pytest.mark.parametrize("late", ["claim", "mark_failed"])
+async def test_another_run_never_takes_back_an_item_becoming_ready(
+    database: Database, owner: uuid.UUID, late: str
+) -> None:
+    """A job delivered again asks about the item while the run that read it is marking it ready.
+    It waits for that, and finds the item ready: a file that was read never ends as failed."""
+    identifier, _ = await _item(database, owner, born_digital_pdf(LINES))
+    store = LibraryStore(database)
+    acting: Awaitable[object]
+
+    async with database.session() as session:
+        item = await session.get(LibraryItem, identifier)
+        assert item is not None
+        item.ingest_status = LibraryIngestStatus.READY
+        await session.flush()
+        if late == "claim":
+            acting = store.claim(identifier, None)
+        else:
+            acting = store.mark_failed(identifier, IngestErrorReason.INTERRUPTED, None)
+        waiting = asyncio.ensure_future(acting)
+        await asyncio.sleep(0.3)
+        assert not waiting.done()
+    await waiting
+
+    assert await _status(database, identifier) == ("ready", None)
+
+
+async def test_only_the_run_an_item_is_read_for_takes_it_or_fails_it(
+    database: Database, owner: uuid.UUID
+) -> None:
+    """The item was sent again: the run it was first sent under has nothing of its own left."""
+    identifier, _ = await _item(database, owner, born_digital_pdf(LINES))
+    store, first, second = LibraryStore(database), uuid.uuid4(), uuid.uuid4()
+    async with database.session() as session:
+        item = await session.get(LibraryItem, identifier)
+        assert item is not None
+        item.ingest_engine = reading_for(second)
+
+    assert await store.claim(identifier, first) == UploadOutcome(ready=False)
+    assert await store.mark_failed(identifier, IngestErrorReason.INTERRUPTED, first) is None
+    assert await _status(database, identifier) == ("pending", None)
+
+    assert isinstance(await store.claim(identifier, second), UploadSubject)
+    assert await store.mark_failed(identifier, IngestErrorReason.INTERRUPTED, second) is True
 
 
 def _while_embedding(act: Callable[[], Awaitable[object]]) -> object:

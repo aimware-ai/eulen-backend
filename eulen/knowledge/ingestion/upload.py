@@ -277,7 +277,8 @@ class UploadStore(Protocol):
         """Mark the upload `processing` and return it; return its outcome if it is already
         `ready` (a retried job is a no-op), unless it is a picture shown without its text that is
         being read again for `action`, the run's reservation, and stays `ready` meanwhile; return
-        `None` if there is no such upload."""
+        one that is not `ready` and names no reason if it was sent again since, and so is read for
+        another action (`staging.read_for`); return `None` if there is no such upload."""
         ...
 
     async def owner_of(self, subject_id: uuid.UUID) -> uuid.UUID | None:
@@ -300,9 +301,11 @@ class UploadStore(Protocol):
 
     async def mark_failed(
         self, subject_id: uuid.UUID, reason: str, action: uuid.UUID | None
-    ) -> bool:
+    ) -> bool | None:
         """Record a terminal failure. `False` where the upload had become `ready` meanwhile: a late
-        failure never undoes a success, and ends only a second reading that was for `action`."""
+        failure never undoes a success, and ends only a second reading that was for `action`.
+        `None` where there is nothing of `action`'s to fail: the upload was erased, or was sent
+        again since and is read for another."""
         ...
 
 
@@ -535,8 +538,12 @@ class UploadIngestor:
     ) -> UploadOutcome:
         """The terminal state for an upload whose work never ran — one that never arrived after
         every look, or could not be dispatched at all (§24.3's durable failure record, never a
-        row left `processing`). A row that became `ready` meanwhile is left as it is."""
-        if await self.store.mark_failed(subject_id, reason, action):
+        row left `processing`). A row that became `ready` meanwhile is left as it is, and so is
+        one that is no longer this action's, whose reading came to nothing."""
+        wrote = await self.store.mark_failed(subject_id, reason, action)
+        if wrote is None:
+            return UploadOutcome(ready=False)
+        if wrote:
             return UploadOutcome(ready=False, error_reason=reason)
         async with self.database.session() as session:
             document = await session.get(CorpusDocument, subject_id)
@@ -831,15 +838,15 @@ class UploadJob:
         if payer is None:
             # The action is closed or was never opened. Running on would ingest a file for
             # nobody to pay for, so it does not: it ends the upload honestly, unless the upload
-            # is already done (a redelivered job).
-            wrote = await self.ingestor.store.mark_failed(
+            # is already done (a redelivered job) or was sent again.
+            outcome = await self.ingestor.abandon(
                 subject_id, IngestErrorReason.INTERRUPTED, reservation_id
             )
             logger.info(
                 "No open reservation for this ingestion",
-                extra={"upload_id": str(subject_id), "ingestion_settled": not wrote},
+                extra={"upload_id": str(subject_id), "ingestion_settled": outcome.ready},
             )
-            return "failed" if wrote else "ready"
+            return "ready" if outcome.ready else "failed"
 
         subscription, reservation = payer
         async with self.database.session() as session:

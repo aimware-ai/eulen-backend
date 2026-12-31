@@ -14,7 +14,7 @@ import uuid
 from dataclasses import replace
 from datetime import UTC, datetime
 from itertools import count
-from typing import Any, ClassVar
+from typing import Any, ClassVar, cast
 
 import httpx2
 import pytest
@@ -23,9 +23,11 @@ from sqlalchemy import select
 
 from eulen.accounts.metering import CreditLedgerEntry, LedgerStatus
 from eulen.accounts.models import User
+from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat.models import Message, MessageCitation, MessageRole, Thread
-from eulen.data.objects import StoragePrefix, sha256_digest
+from eulen.data.objects import ObjectStorage, StoragePrefix, sha256_digest
 from eulen.knowledge import corpus
+from eulen.knowledge.ingestion.staging import staged_key
 from eulen.knowledge.ingestion.upload import upload_wait_delay
 from eulen.knowledge.models import (
     CorpusChunk,
@@ -39,6 +41,7 @@ from eulen.workspace.models import LibraryIngestStatus, LibraryItem, LibraryItem
 from eulen.workspace.runtime import STATE_ATTRIBUTE, WorkspaceRuntime
 from tests.conftest import StubIdentityProvider, bearer, unreachable_broker
 from tests.eulen.agent.conftest import RecordingQueue, signed_in
+from tests.eulen.chat.test_ingestion import FakeStorage
 from tests.eulen.workspace.conftest import ctx, jobs_for
 
 TOKEN = "library-student"
@@ -330,6 +333,47 @@ class TestAnUpload:
         assert body["id"] == first["id"]
         assert (body["ingest_status"], body["error_reason"]) == ("pending", None)
         assert len(queue.jobs) == 2
+
+    @pytest.mark.parametrize("closed", [False, True], ids=["still-open", "closed"])
+    async def test_the_first_job_of_an_upload_sent_again_leaves_it_to_the_second(
+        self,
+        api_app: FastAPI,
+        api: httpx2.AsyncClient,
+        student: uuid.UUID,
+        workspace: WorkspaceRuntime,
+        queue: RecordingQueue,
+        closed: bool,
+    ) -> None:
+        """The first job failed the item and its worker died, before or after it closed the
+        action. Delivered again once the student has sent the file again, it neither reads the
+        file, nor fails it, nor is paid for it."""
+        data = NOTES + f"\n<!-- {uuid.uuid4()} -->\n".encode()
+        body = _upload(data)
+        await api.post("/v1/library/items/upload", json=body, headers=bearer(TOKEN))
+        [(_, (item_id, first))] = queue.jobs
+        storage = FakeStorage({staged_key(uuid.UUID(item_id)): data})
+        jobs = jobs_for(api_app, replace(workspace, storage=cast("ObjectStorage", storage)))
+        core = jobs.require_ingestor().core
+        await core.store.mark_failed(uuid.UUID(item_id), "interrupted", uuid.UUID(first))
+        if closed:
+            async with workspace.database.session() as session:
+                await core.metering.credits.release_by_id(
+                    session,
+                    await resolve_subscription(session, student),
+                    reservation_id=uuid.UUID(first),
+                    at=datetime.now(UTC),
+                )
+        await api.post("/v1/library/items/upload", json=body, headers=bearer(TOKEN))
+        [_, (_, (_, second))] = queue.jobs
+
+        assert await workspace_jobs.ingest_library_item(ctx(jobs), item_id, first) == "failed"
+        item = await _item(workspace, item_id)
+        assert (item.ingest_status, item.error_reason) == (LibraryIngestStatus.PENDING, None)
+
+        assert await workspace_jobs.ingest_library_item(ctx(jobs), item_id, second) == "ready"
+        assert await workspace_jobs.ingest_library_item(ctx(jobs), item_id, first) == "ready"
+        assert (await _item(workspace, item_id)).ingest_status is LibraryIngestStatus.READY
+        assert sorted(await _charged(workspace)) == ["released", "settled"]
 
 
 class TestReferences:

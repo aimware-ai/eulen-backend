@@ -1,4 +1,5 @@
-"""A student's own copy of an upload that has not been read yet (§7.6, §7.7).
+"""A student's own copy of an upload that has not been read yet, and which action it is read for
+(§7.6, §7.7).
 
 Apart from `upload.py`, which reads and charges for it, because a chat turn and an erasure need only
 the copy: importing this loads no ingestion pipeline and nothing of an account's.
@@ -8,9 +9,27 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from typing import Final
 
 from eulen.data.objects import ObjectStorage, StoragePrefix, named_key, sha256_digest
 from eulen.knowledge.ingestion.registry import SIGNATURE_BYTES, by_mime, signature_matches
+
+READING: Final = "reading:"
+"""What an upload's `ingest_engine` starts with until an engine has read it. No engine's name
+does."""
+
+
+def reading_for(action: uuid.UUID) -> str:
+    """`ingest_engine` while an upload is read for `action`, the reservation it was sent under."""
+    return f"{READING}{action}"
+
+
+def read_for(ingest_engine: str | None) -> uuid.UUID | None:
+    """The reservation an upload is being read for, or was when it failed. `None` once an engine has
+    read it, and for one a release that recorded none left."""
+    if ingest_engine is None or not ingest_engine.startswith(READING):
+        return None
+    return uuid.UUID(ingest_engine.removeprefix(READING))
 
 
 def staged_key(subject_id: uuid.UUID) -> str:
@@ -38,4 +57,4 @@ async def declared_copy(
     return data
 
 
-__all__ = ["declared_copy", "staged_key"]
+__all__ = ["READING", "declared_copy", "read_for", "reading_for", "staged_key"]

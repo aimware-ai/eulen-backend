@@ -32,11 +32,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.ledger import Reservation
 from eulen.accounts.subscriptions import Subscription
-from eulen.chat.attachments import READING_AGAIN, Attachment, IngestStatus
+from eulen.chat.attachments import Attachment, IngestStatus
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
 from eulen.knowledge.corpus import EmbedManyFn
 from eulen.knowledge.ingestion.metering import UploadMetering
+from eulen.knowledge.ingestion.staging import READING, read_for
 from eulen.knowledge.ingestion.upload import (
     Extraction,
     GrobidClient,
@@ -73,11 +74,15 @@ class AttachmentStore:
         self, subject_id: uuid.UUID, action: uuid.UUID | None
     ) -> UploadSubject | UploadOutcome | None:
         async with self._database.session() as session:
-            attachment = await session.get(Attachment, subject_id)
+            attachment = await session.get(
+                Attachment, subject_id, with_for_update={"key_share": True}
+            )
             if attachment is None:
                 return None
             stored_key = None
             if attachment.ingest_status is not IngestStatus.READY:
+                if read_for(attachment.ingest_engine) not in (None, action):
+                    return UploadOutcome(ready=False)
                 attachment.ingest_status = IngestStatus.PROCESSING
                 attachment.ingest_status_changed_at = datetime.now(UTC)
                 attachment.error_reason = None
@@ -140,16 +145,18 @@ class AttachmentStore:
 
     async def mark_failed(
         self, subject_id: uuid.UUID, reason: str, action: uuid.UUID | None
-    ) -> bool:
+    ) -> bool | None:
         async with self._database.session() as session:
             attachment = await session.get(
                 Attachment, subject_id, with_for_update={"key_share": True}
             )
             if attachment is None:
-                return False
+                return None
             if attachment.ingest_status is IngestStatus.READY:
                 attachment.stop_reading_again(action)
                 return False
+            if read_for(attachment.ingest_engine) not in (None, action):
+                return None
             attachment.ingest_status = IngestStatus.FAILED
             attachment.ingest_status_changed_at = datetime.now(UTC)
             attachment.error_reason = reason
@@ -169,7 +176,7 @@ class AttachmentStore:
             update(Attachment)
             .where(
                 Attachment.ingest_status == IngestStatus.READY,
-                Attachment.ingest_engine.startswith(READING_AGAIN),
+                Attachment.ingest_engine.startswith(READING),
                 Attachment.ingest_status_changed_at < cutoff,
             )
             .values(ingest_engine="")
