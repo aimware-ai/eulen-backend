@@ -74,7 +74,7 @@ from eulen.data.objects import ObjectStorage
 from eulen.inference.wire import IMAGE_PAYLOAD_BYTES, AttachmentState
 from eulen.inference.wire import Attachment as WireAttachment
 from eulen.knowledge.ingestion.render import PageRenderError, single_image
-from eulen.knowledge.ingestion.upload import declared_copy
+from eulen.knowledge.ingestion.staging import declared_copy
 from eulen.knowledge.models import CorpusChunk
 
 logger = logging.getLogger(__name__)

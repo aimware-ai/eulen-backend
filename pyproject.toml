@@ -1994,6 +1994,8 @@ ignore_imports = [
     "eulen.chat.** -> eulen.knowledge.ingestion.render",
     "eulen.chat.** -> eulen.knowledge.ingestion.runtime",
     "eulen.workspace.** -> eulen.knowledge.ingestion.runtime",
+    "eulen.chat.** -> eulen.knowledge.ingestion.staging",
+    "eulen.workspace.** -> eulen.knowledge.ingestion.staging",
     "eulen.chat.** -> eulen.knowledge.ingestion.upload",
     "eulen.workspace.** -> eulen.knowledge.ingestion.upload",
     "eulen.workspace.** -> eulen.knowledge.lifecycle",

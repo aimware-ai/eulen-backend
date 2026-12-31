@@ -17,9 +17,9 @@ presigned upload means the API never saw the bytes; the client declared a MIME t
 digest, and §7.6 refuses to trust any of them. This is the first and only place those claims meet
 the thing they describe — before any parser touches them.
 
-**A student's bytes wait in a place of their own until then** (`staged_key`). An object under its
-content address is shared by everyone who uploaded the same file (§32.22), so nothing but this
-flow writes one, and only from bytes it has verified: a URL that let a client write there would
+**A student's bytes wait in a place of their own until then** (`staging.staged_key`). An object
+under its content address is shared by everyone who uploaded the same file (§32.22), so nothing but
+this flow writes one, and only from bytes it has verified: a URL that let a client write there would
 let one student replace another's file, and an answer of "already stored" would tell anyone who
 knows a file's digest that somebody has it — and hand it to them.
 
@@ -62,7 +62,7 @@ from eulen.accounts.storage import still_named
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.data.engine import Database
-from eulen.data.objects import ObjectStorage, StoragePrefix, named_key, sha256_digest
+from eulen.data.objects import ObjectStorage, StoragePrefix, sha256_digest
 from eulen.knowledge import corpus, lifecycle
 from eulen.knowledge import text as text_config
 from eulen.knowledge.corpus import EmbedManyFn
@@ -82,12 +82,10 @@ from eulen.knowledge.ingestion.pipeline import (
     RouteUnavailableError,
 )
 from eulen.knowledge.ingestion.registry import (
-    SIGNATURE_BYTES,
     IngestionRoute,
-    by_mime,
-    signature_matches,
 )
 from eulen.knowledge.ingestion.sniff import UnrecognisedUploadError
+from eulen.knowledge.ingestion.staging import staged_key
 from eulen.knowledge.models import (
     CorpusDocument,
     CorpusDocumentReferences,
@@ -122,31 +120,6 @@ CANCELLED_READ_SECONDS: Final = 10.0
 """How long a stopped job waits for the pages already being read to come back: a hosted page
 takes five to nine seconds, and one waited for is kept and on the ledger rather than bought
 again."""
-
-
-def staged_key(subject_id: uuid.UUID) -> str:
-    """Where a student's own copy of one upload waits to be read.
-
-    Named by the upload's row, so only the student whose row it is was ever given a URL to it, and
-    kept under `tmp/`, whose objects the bucket deletes after a day."""
-    return named_key(StoragePrefix.TEMPORARY, str(subject_id))
-
-
-async def declared_copy(
-    storage: ObjectStorage, subject_id: uuid.UUID, *, mime: str, sha256: str
-) -> bytes:
-    """A student's own copy of an image that has not been read yet, held to what they declared of
-    it. Raises `ValueError` where it is another file.
-
-    Told by its declared type's own signature, never by `sniff`, which opens a container to learn
-    what it holds: a request waits for this, and a container can take seconds to open."""
-    data = await storage.get(staged_key(subject_id))
-    entry = by_mime(mime)
-    if entry is None or not signature_matches(entry, data[:SIGNATURE_BYTES]):
-        raise ValueError("the bytes are not of the declared type")
-    if await asyncio.to_thread(sha256_digest, data) != sha256:
-        raise ValueError("the bytes are not the ones declared")
-    return data
 
 
 async def awaited_upload(
@@ -957,8 +930,6 @@ __all__ = [
     "UploadStore",
     "UploadSubject",
     "awaited_upload",
-    "declared_copy",
     "failure_reason",
-    "staged_key",
     "upload_wait_delay",
 ]

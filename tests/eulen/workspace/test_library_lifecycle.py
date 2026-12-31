@@ -23,7 +23,7 @@ from eulen.accounts.models import User
 from eulen.chat.attachments import Attachment, IngestStatus
 from eulen.knowledge import corpus as corpus_service
 from eulen.knowledge import ranking
-from eulen.knowledge.ingestion.upload import staged_key
+from eulen.knowledge.ingestion.staging import staged_key
 from eulen.knowledge.models import (
     EMBEDDING_DIMENSIONS,
     CorpusChunk,

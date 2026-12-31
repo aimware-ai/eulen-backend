@@ -28,7 +28,8 @@ from eulen.knowledge.ingestion.ocr import OcrParser
 from eulen.knowledge.ingestion.parsers import DocumentParseError, PageImage, ParsedDocument
 from eulen.knowledge.ingestion.pipeline import Pipeline
 from eulen.knowledge.ingestion.registry import IngestionRoute
-from eulen.knowledge.ingestion.upload import IngestErrorReason, staged_key
+from eulen.knowledge.ingestion.staging import staged_key
+from eulen.knowledge.ingestion.upload import IngestErrorReason
 from eulen.knowledge.models import CorpusChunk, CorpusChunkEmbedding, CorpusDocument
 from eulen.workspace import library
 from eulen.workspace.ingestion import LibraryIngestor

@@ -43,7 +43,7 @@ from eulen.data.objects import (
 )
 from eulen.knowledge.ingestion.registry import ACCEPTED_TYPES, AUDIO_MAX_BYTES, DOCUMENT_MAX_BYTES
 from eulen.knowledge.ingestion.runtime import IngestionRuntime
-from eulen.knowledge.ingestion.upload import staged_key
+from eulen.knowledge.ingestion.staging import staged_key
 from eulen.knowledge.models import CorpusDocument, CorpusDocumentReferences, DocumentKind
 from tests.conftest import StubIdentityProvider, bearer, unreachable_broker
 

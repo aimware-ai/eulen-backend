@@ -44,8 +44,8 @@ from eulen.inference.wire import (
     AttachmentState,
 )
 from eulen.knowledge.ingestion import sniff as sniffing
-from eulen.knowledge.ingestion import upload
-from eulen.knowledge.ingestion.upload import staged_key
+from eulen.knowledge.ingestion import staging
+from eulen.knowledge.ingestion.staging import staged_key
 from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind
 from tests.conftest import bearer
 from tests.eulen.chat.conftest import answering, install
@@ -599,7 +599,7 @@ async def test_a_container_declared_as_a_picture_is_refused_unopened_and_holds_u
         threads.append(threading.current_thread())
         return sha256_digest(data)
 
-    monkeypatch.setattr(upload, "sha256_digest", digest)
+    monkeypatch.setattr(staging, "sha256_digest", digest)
     data = _png()
     message, _ = await _carrying(api, database, student, data, IngestStatus.PROCESSING)
     carried = await attachment_context.wire_attachments(

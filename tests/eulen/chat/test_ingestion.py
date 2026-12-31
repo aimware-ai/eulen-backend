@@ -67,6 +67,7 @@ from eulen.knowledge.ingestion.pipeline import (
 )
 from eulen.knowledge.ingestion.plain import CitationParser, SpreadsheetParser, TextParser
 from eulen.knowledge.ingestion.registry import IngestionRoute
+from eulen.knowledge.ingestion.staging import staged_key
 from eulen.knowledge.ingestion.structural import DoclingParser
 from eulen.knowledge.ingestion.upload import (
     IngestErrorReason,
@@ -74,7 +75,6 @@ from eulen.knowledge.ingestion.upload import (
     UploadIngestor,
     UploadJob,
     UploadSubject,
-    staged_key,
 )
 from eulen.knowledge.models import (
     CorpusChunk,

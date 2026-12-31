@@ -44,7 +44,7 @@ from eulen.chat.models import Message, MessageCitation
 from eulen.data.locks import lock_content_address
 from eulen.knowledge import corpus, lifecycle
 from eulen.knowledge import text as knowledge_text
-from eulen.knowledge.ingestion.upload import staged_key
+from eulen.knowledge.ingestion.staging import staged_key
 from eulen.knowledge.models import (
     CorpusChunk,
     CorpusDocument,
