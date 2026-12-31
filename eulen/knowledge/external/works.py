@@ -29,7 +29,7 @@ from trafilatura import extract_metadata
 
 from eulen.knowledge.external import sanitize
 from eulen.knowledge.external.boundary import Disposition, disposition
-from eulen.knowledge.external.credibility import normalise_doi
+from eulen.knowledge.external.credibility import CredibilitySignals, normalise_doi
 from eulen.knowledge.external.fetch import FetchError, FetchLadder, NoBilledRungs
 from eulen.knowledge.external.guard import SSRFRejectedError, admissible_url
 from eulen.knowledge.external.pacing import PacingDecision, ProviderPacer
@@ -211,11 +211,40 @@ _ADDRESS_SUFFIX: Final = re.compile(
 )
 """What publishers write after a DOI in an address, which is no part of it."""
 
+_PREPRINT_VERSION: Final = re.compile(r"(?<=\d)v\d+(?:\.[a-z.-]+)?$")
+"""What bioRxiv and medRxiv write after a DOI: `10.1101/2020.01.02.123456v2.full`."""
+
+_ARCHIVES: Final = {
+    "pmid": re.compile(r"https?://pubmed\.ncbi\.nlm\.nih\.gov/(\d+)", re.IGNORECASE),
+    "pmcid": re.compile(
+        r"https?://(?:pmc\.ncbi\.nlm\.nih\.gov|(?:www\.)?ncbi\.nlm\.nih\.gov/pmc)/articles/PMC(\d+)",
+        re.IGNORECASE,
+    ),
+    "arxiv": re.compile(
+        r"https?://(?:www\.)?arxiv\.org/(?:abs|pdf|html)/(\d{4}\.\d{4,5}|[a-z.-]+/\d{7})",
+        re.IGNORECASE,
+    ),
+}
+"""The archives whose addresses hold a paper's number, by the scheme it is filed under."""
+
 
 def doi_in_address(address: str) -> str | None:
     """The DOI in a publisher's address (`…/doi/full/10.1002/abc`), or `None`."""
     found = _ADDRESS_DOI.search(unquote(urlsplit(address).path))
     return normalise_doi(_ADDRESS_SUFFIX.sub("", found[1])) if found is not None else None
+
+
+def paper_at(address: str) -> CredibilitySignals | None:
+    """The paper an address names, or `None` where it names none: by a DOI, or by the number of
+    the archive it is on."""
+    if (doi := doi_in_address(address)) is not None:
+        if doi.startswith("10.1101/"):
+            doi = _PREPRINT_VERSION.sub("", doi)
+        return CredibilitySignals(doi=doi)
+    for scheme, pattern in _ARCHIVES.items():
+        if (found := pattern.match(address)) is not None:
+            return CredibilitySignals(external_ids={scheme: found[1]})
+    return None
 
 
 def _line(value: object) -> str | None:
@@ -511,4 +540,5 @@ __all__ = [
     "from_crossref",
     "from_datacite",
     "from_page",
+    "paper_at",
 ]

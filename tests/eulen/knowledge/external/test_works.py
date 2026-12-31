@@ -295,3 +295,29 @@ async def test_what_is_neither_a_doi_nor_an_open_address_is_refused(identifier: 
         await find.find(identifier)
 
     assert (refused.value.reason, ladder.fetched) == (LookupFailure.NOT_RECOGNISED, [])
+
+
+@pytest.mark.parametrize(
+    ("address", "key"),
+    [
+        ("https://a.org/doi/full/10.1000/abc", "doi:10.1000/abc"),
+        (
+            "https://www.biorxiv.org/content/10.1101/2020.01.02.123456v2.full.pdf",
+            "doi:10.1101/2020.01.02.123456",
+        ),
+        (
+            "https://www.biorxiv.org/content/10.1101/2020.01.02.123456v2",
+            "doi:10.1101/2020.01.02.123456",
+        ),
+        ("https://pubmed.ncbi.nlm.nih.gov/31072562/", "pmid:31072562"),
+        ("https://pmc.ncbi.nlm.nih.gov/articles/PMC123/", "pmcid:123"),
+        ("https://www.ncbi.nlm.nih.gov/pmc/articles/PMC123/pdf/a.pdf", "pmcid:123"),
+        ("https://arxiv.org/pdf/2101.00001v3", "doi:10.48550/arxiv.2101.00001"),
+        ("https://arxiv.org/abs/hep-th/9901001", "doi:10.48550/arxiv.hep-th/9901001"),
+        ("https://a.org/news/31072562", None),
+    ],
+)
+def test_an_address_names_the_paper_it_is_a_page_of(address: str, key: str | None) -> None:
+    paper = works.paper_at(address)
+
+    assert (paper and paper.key) == key

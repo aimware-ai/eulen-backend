@@ -22,6 +22,7 @@ import pytest
 
 from config import Environment, load_settings
 from eulen.knowledge import retrieval
+from eulen.knowledge.external.credibility import CredibilitySignals, Linked
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.scope import Scope, ScopeKind
@@ -925,3 +926,58 @@ async def test_the_second_attempt_has_a_bound_of_its_own(monkeypatch: pytest.Mon
         pytest.approx(0.3, abs=0.1),
     ]
     assert time.monotonic() - started < 1.5
+
+
+@dataclass
+class Papers(Stub):
+    """A rung that gives one paper by its PMID, or only learns that the paper is retracted."""
+
+    learns: bool = False
+    given: uuid.UUID = field(default_factory=uuid.uuid4)
+    after: asyncio.Event = field(default_factory=asyncio.Event)
+    """What a rung that learns waits for, set once the paper has been given."""
+
+    async def search(self, request: SourceRequest) -> SourceOutcome:
+        paper = CredibilitySignals(doi="10.1/x", external_ids={"pmid": "31"})
+        if self.learns:
+            await self.after.wait()
+            request.papers.learn(Linked(), [replace(paper, retracted=True)])
+            return SourceOutcome(source=self.kind, rung=0, state=CapabilityState.EMPTY)
+        request.papers.give(self.given, CredibilitySignals(external_ids={"pmid": "31"}))
+        self.after.set()
+        return SourceOutcome(
+            source=self.kind,
+            rung=0,
+            state=CapabilityState.OK,
+            passages=(passage("Withdrawn", self.kind, document_id=self.given),),
+        )
+
+
+@pytest.mark.parametrize("kind", [SourceKind.PAPER_PASSAGES, SourceKind.WEB_SEARCH])
+async def test_a_paper_another_source_learns_is_retracted_reaches_no_answer(
+    kind: SourceKind,
+) -> None:
+    """§32.40. Asked one after another, the second source read what the first had been told. Asked
+    together, it can have answered already."""
+    gives = Papers(kind)
+    learns = Papers(SourceKind.ACADEMIC, learns=True, after=gives.after)
+
+    grounding = await walk(registry_of(learns, gives))
+
+    assert grounding.passages == ()
+    assert outcome_of(grounding, kind).state is CapabilityState.EMPTY
+    assert outcome_of(grounding, kind).passages == ()
+
+
+async def test_a_retraction_the_second_attempt_learns_reaches_what_the_first_one_found() -> None:
+    gives = Papers(SourceKind.PAPER_PASSAGES)
+    learns = Stub(
+        SourceKind.WEB_SEARCH,
+        state=CapabilityState.EMPTY,
+        then=Papers(SourceKind.WEB_SEARCH, learns=True, after=gives.after),
+    )
+
+    grounding = await walk(registry_of(gives, learns), hint="another way to say it")
+
+    assert len(learns.consulted) == 2
+    assert grounding.passages == ()

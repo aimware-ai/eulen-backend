@@ -564,6 +564,38 @@ def _in_order(rows: Iterable[SourceRecord]) -> list[SourceRecord]:
     return sorted(rows, key=lambda row: (not row.retracted, row.doi is None, row.doi or ""))
 
 
+@dataclass(slots=True)
+class PapersMet:
+    """What the sources of one turn have learnt between them about the papers they met (§32.40).
+
+    They are asked at the same time, so one can have given a paper before another is told that it is
+    retracted, and a second attempt can learn it of a paper the first one gave. Each source
+    excludes what it knows of by itself. This is read once they have all answered, and holds
+    everything any of them read or was told, so nothing is given that they would have excluded
+    asked one after another.
+    """
+
+    _claims: list[tuple[tuple[str, ...], bool | None]] = field(default_factory=list)
+    _given: dict[uuid.UUID, tuple[str, ...]] = field(default_factory=dict)
+
+    def learn(self, linked: Linked, reported: Iterable[CredibilitySignals]) -> None:
+        self._claims += [(_names(row), row.retracted or None) for row in linked.rows]
+        self._claims += [(each.keys, each.retracted or None) for each in reported]
+        self._claims += [((name,), True) for name in linked.unread]
+
+    def give(self, document_id: uuid.UUID, signals: CredibilitySignals) -> None:
+        """This document may reach the answer, and is, or is part of, the paper `signals` names."""
+        self._given[document_id] = signals.keys
+
+    def retracted(self) -> set[uuid.UUID]:
+        """Every document given that a flag covers by now, or a name that could not be followed to
+        every row that holds it (`Linked.unread`), under any name of its paper."""
+        covered = _spread(self._claims)
+        return {
+            given for given, names in self._given.items() if not covered.keys().isdisjoint(names)
+        }
+
+
 class CredibilityStore:
     """Reads and writes `source_records` (§10.7, §32.40).
 
@@ -759,6 +791,7 @@ __all__ = [
     "CredibilityStore",
     "FlaggedWork",
     "Linked",
+    "PapersMet",
     "adjustment",
     "excluded",
     "known",

@@ -948,6 +948,7 @@ class AcademicSource:
             candidates=candidates,
             query=request.query,
             wanted=request.wanted,
+            met=request.papers,
             disclosure=self.kind.disclosure,
             english_configuration=self._english,
             arabic_configuration=self._arabic,

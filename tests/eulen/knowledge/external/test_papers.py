@@ -43,7 +43,12 @@ from eulen.inference.client import CredentialReference
 from eulen.knowledge import corpus
 from eulen.knowledge.external import candidate_ranking, materialise
 from eulen.knowledge.external.boundary import chunk_text
-from eulen.knowledge.external.credibility import CredibilitySignals, CredibilityStore, Linked
+from eulen.knowledge.external.credibility import (
+    CredibilitySignals,
+    CredibilityStore,
+    Linked,
+    PapersMet,
+)
 from eulen.knowledge.external.firecrawl import (
     PaperMetadata,
     PaperPassage,
@@ -711,6 +716,7 @@ async def test_a_flag_reported_in_this_turn_covers_the_papers_other_name(
         ],
         query="a question",
         wanted=8,
+        met=PapersMet(),
         disclosure="",
         english_configuration="english",
         arabic_configuration="arabic",
@@ -1029,6 +1035,7 @@ async def test_the_registrants_are_never_waited_for_in_the_last_second(
         candidates=[found],
         query="a question",
         wanted=8,
+        met=PapersMet(),
         disclosure="",
         english_configuration="english",
         arabic_configuration="arabic",
@@ -1250,6 +1257,7 @@ async def ranking(
     papers: Sequence[ExternalCandidate],
     *,
     deadline: float | None = None,
+    met: PapersMet | None = None,
 ) -> tuple[Passage, ...]:
     return await candidate_ranking.rank(
         database=database,  # type: ignore[arg-type]
@@ -1259,11 +1267,57 @@ async def ranking(
         candidates=papers,
         query="a question",
         wanted=8,
+        met=met or PapersMet(),
         disclosure="",
         english_configuration="english",
         arabic_configuration="arabic",
         deadline=deadline,
     )
+
+
+async def test_a_flag_one_source_is_told_reaches_a_paper_another_already_gave(
+    database: Database,
+) -> None:
+    """The sources are asked together (§32.161), so one can give a paper by its PMID before the
+    other is told that its DOI is retracted. A stored record is all that links the two here."""
+    store, met = CredibilityStore(), PapersMet()
+    async with database.session() as setup:
+        linking = CredibilitySignals(doi="10.1/x", external_ids={"pmid": "31"})
+        await store.record(setup, [linking], now=datetime.now(UTC))
+    named = CredibilitySignals(external_ids={"pmid": "31", "firecrawl": "9"})
+    inside = replace(found("From inside it", named), canonical_id="firecrawl:9#part")
+    sound = found("Sound", CredibilitySignals(doi="10.1/sound"))
+
+    given = await ranking(database, store, [found("Abstract", named), inside, sound], met=met)
+    assert len(given) == 3
+    assert met.retracted() == set()
+
+    flagged = found("Flagged", CredibilitySignals(doi="10.1/x", retracted=True))
+    assert await ranking(database, store, [flagged], met=met) == ()
+
+    assert [p.document_title for p in given if p.document_id not in met.retracted()] == ["Sound"]
+
+
+async def test_a_name_one_source_could_not_follow_reaches_a_paper_another_already_gave(
+    database: Database,
+) -> None:
+    """A row that was not read may hold a flag, so what is linked to the name is not used, whichever
+    source met the name."""
+
+    class Crowded(CredibilityStore):
+        async def linked(self, session: AsyncSession, keys: Iterable[str]) -> Linked:
+            return Linked(unread={"mag:0"})
+
+    met = PapersMet()
+    named = found("Named", CredibilitySignals(doi="10.1/x", external_ids={"pmid": "31"}))
+    sound = found("Sound", CredibilitySignals(doi="10.1/sound"))
+    given = await ranking(database, CredibilityStore(), [named, sound], met=met)
+    assert len(given) == 2
+
+    crowded = found("Crowded", CredibilitySignals(external_ids={"pmid": "31", "mag": "0"}))
+    assert await ranking(database, Crowded(), [crowded], met=met) == ()
+
+    assert [p.document_title for p in given if p.document_id not in met.retracted()] == ["Sound"]
 
 
 async def test_a_flag_does_not_wait_behind_the_turns_papers(database: Database) -> None:
@@ -1323,6 +1377,7 @@ async def test_a_locked_catalogue_costs_no_paper_and_hides_no_flag(database: Dat
                 ],
                 query="a question",
                 wanted=8,
+                met=PapersMet(),
                 disclosure="",
                 english_configuration="english",
                 arabic_configuration="arabic",

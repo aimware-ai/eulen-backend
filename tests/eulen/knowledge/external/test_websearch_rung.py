@@ -48,9 +48,10 @@ from eulen.data.redis import RedisConnection
 from eulen.knowledge import retrieval
 from eulen.knowledge.external.boundary import RawResponse
 from eulen.knowledge.external.cache import GONE_TTL, WebCache, url_hash
+from eulen.knowledge.external.credibility import CredibilitySignals, CredibilityStore, Linked
 from eulen.knowledge.external.fetch import AuthenticationWallError, LadderMeter, ThrottledError
 from eulen.knowledge.external.guard import SSRFRejectedError
-from eulen.knowledge.external.models import WebCacheEntry
+from eulen.knowledge.external.models import WebCacheEntry, document_identity
 from eulen.knowledge.external.pacing import POLICIES, ProviderPacer, ProviderPolicy
 from eulen.knowledge.external.providers import ProviderError
 from eulen.knowledge.external.websearch import WebSearchSource
@@ -1127,3 +1128,36 @@ async def test_a_settlement_that_fails_never_fails_a_search_that_ran(
 
     assert outcome.state is CapabilityState.OK
     assert outcome.passages
+
+
+async def test_the_page_of_a_retracted_paper_reaches_no_answer(
+    database: Database, metering: CreditService, enabled_student: uuid.UUID
+) -> None:
+    """§32.40 is about the paper, not about which source found it. The record here holds the DOI,
+    and another one links it to the PMID that the second address carries."""
+    store = CredibilityStore()
+    async with database.session() as setup:
+        linked = CredibilitySignals(doi="10.1000/withdrawn", external_ids={"pmid": "31"})
+        await store.record(setup, [linked], now=datetime.now(UTC))
+        await store.set_retracted(setup, ["10.1000/withdrawn"], now=datetime.now(UTC))
+    pages = (
+        "https://journal.test/doi/full/10.1000/withdrawn",
+        "https://pubmed.ncbi.nlm.nih.gov/31/",
+        "https://journal.test/doi/full/10.1000/sound",
+    )
+    web = rung(
+        database=database,
+        metering=metering,
+        provider=StubSearch(results=pages),
+        ladder=StubLadder(),
+    )
+    asked = request(enabled_student)
+
+    outcome = await web.search(asked)
+
+    sound = document_identity(f"url:{pages[2]}")
+    assert outcome.state is CapabilityState.OK
+    assert {p.document_id for p in outcome.passages} == {sound}
+    # And one that another source of the same turn is told about afterwards.
+    asked.papers.learn(Linked(), [CredibilitySignals(doi="10.1000/sound", retracted=True)])
+    assert asked.papers.retracted() >= {sound}

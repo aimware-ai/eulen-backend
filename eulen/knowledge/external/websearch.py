@@ -143,8 +143,9 @@ from eulen.accounts.models import User
 from eulen.accounts.pricing.vendors import Vendor, billed_as
 from eulen.data.engine import Database
 from eulen.knowledge.charging import charger
-from eulen.knowledge.external import boundary
+from eulen.knowledge.external import boundary, candidate_ranking
 from eulen.knowledge.external.cache import WebCache
+from eulen.knowledge.external.credibility import CredibilityStore, PapersMet
 from eulen.knowledge.external.fetch import (
     AuthenticationWallError,
     FetchLadder,
@@ -161,6 +162,7 @@ from eulen.knowledge.external.providers import (
     ProviderRejectedError,
     raise_for_status,
 )
+from eulen.knowledge.external.works import paper_at
 from eulen.knowledge.models import (
     CapabilityState,
     CorpusDocument,
@@ -1057,6 +1059,7 @@ class WebSearchSource:
             background=request.background,
             budget_seconds=(deadline - time.monotonic()) * READ_SHARE,
         )
+        documents = await self._admissible(documents, met=request.papers)
         if not documents:
             return ()
 
@@ -1088,6 +1091,27 @@ class WebSearchSource:
             request.query, passages, charge=charger(self._credits, request), deadline=deadline
         )
         return tuple(reranked[: max(1, request.wanted)])
+
+    async def _admissible(
+        self, documents: tuple[boundary.ExtractedDocument, ...], *, met: PapersMet
+    ) -> tuple[boundary.ExtractedDocument, ...]:
+        """`documents` without the pages of papers known to be retracted (§32.40).
+
+        A page is known for a paper's by its address alone (`works.paper_at`), so a copy on a site
+        that numbers it another way is not. One whose paper another source of this turn is told
+        about later is left out by the descent (`PapersMet`).
+        """
+        pages = {document_identity(f"url:{page.url}"): page for page in documents}
+        papers = {
+            page_id: paper
+            for page_id, page in pages.items()
+            if (paper := paper_at(page.url)) is not None
+        }
+        if not papers:
+            return documents
+        await candidate_ranking.look_up(self._database, CredibilityStore(), papers, met=met)
+        retracted = met.retracted()
+        return tuple(page for page_id, page in pages.items() if page_id not in retracted)
 
     async def _read(
         self,

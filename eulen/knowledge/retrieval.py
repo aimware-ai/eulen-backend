@@ -41,6 +41,10 @@ paper. **It says nothing about one rung's own passages**:
 several passages of one textbook are several pieces of evidence, chosen by that rung's ranking,
 and a turn scoped to a single upload has nowhere else to get them.
 
+**A retracted paper is left out whichever source gave it** (§32.40, `_without_retracted`). Each
+source excludes the papers it knows are retracted, but asked together one can answer before another
+learns it, so what they learnt between them is applied again once they have all answered.
+
 **The router narrows which external rungs are eligible; it never reorders them, and it never
 narrows away the internal two** (`sources.ALWAYS_CONSULTED`, founder decision 2026-10-21).
 §10.1.1 fixes the order and §32.71 makes it configuration.
@@ -62,6 +66,7 @@ from typing import Final
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.knowledge import corpus
+from eulen.knowledge.external.credibility import PapersMet
 from eulen.knowledge.external.language import ENGLISH_SUBTAG
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
 from eulen.knowledge.passages import Passage
@@ -257,6 +262,7 @@ async def descend(
         deadline_seconds=descent.remaining_seconds(),
     )
     outcomes |= await _together(outside, asked)
+    outcomes = _without_retracted(outcomes, request.papers)
 
     passages = choose()
     reworded = _reworded(request)
@@ -277,6 +283,7 @@ async def descend(
             ),
         )
         outcomes |= {kind: _both(outcomes[kind], outcome) for kind, outcome in found.items()}
+        outcomes = _without_retracted(outcomes, request.papers)
         passages = choose()
 
     consultation = Consultation(outcomes=_in_order(ordered, outcomes))
@@ -355,6 +362,23 @@ def _both(first: SourceOutcome, second: SourceOutcome) -> SourceOutcome:
         passages=tuple({p.chunk_id: p for p in (*first.passages, *second.passages)}.values()),
         latency_ms=first.latency_ms + second.latency_ms,
     )
+
+
+def _without_retracted(
+    outcomes: Mapping[SourceKind, SourceOutcome], papers: PapersMet
+) -> dict[SourceKind, SourceOutcome]:
+    """`outcomes` without the passages of papers this turn has learnt are retracted (§32.40).
+
+    A source with nothing else is empty, as it is where it excludes the paper itself.
+    """
+    retracted = papers.retracted()
+    left = dict(outcomes)
+    for kind, outcome in outcomes.items():
+        kept = tuple(p for p in outcome.passages if p.document_id not in retracted)
+        if len(kept) < len(outcome.passages):
+            state = outcome.state if kept else CapabilityState.EMPTY
+            left[kind] = replace(outcome, passages=kept, state=state)
+    return left
 
 
 def _in_order(

@@ -46,6 +46,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Final, Protocol, runtime_checkable
 
+from eulen.knowledge.external.credibility import PapersMet
 from eulen.knowledge.external.language import ENGLISH_SUBTAG, primary
 from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
 from eulen.knowledge.passages import Passage
@@ -439,6 +440,10 @@ class SourceRequest:
     unanswered: set[str] = field(default_factory=set, compare=False)
     """The vendors that have failed this turn, which `ProviderPacer.reserve` adds to and reads. The
     second attempt's request is made from the first's, so it carries the same set."""
+
+    papers: PapersMet = field(default_factory=PapersMet, compare=False)
+    """What this turn's sources have learnt of the papers they met. Every attempt's request is made
+    from the first's, so all of them carry this one."""
 
     translated_terms: tuple[str, ...] = ()
     """§10.2's retrieval terms: the English representation of the question.
