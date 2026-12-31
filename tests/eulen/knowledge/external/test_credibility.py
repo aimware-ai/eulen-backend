@@ -687,13 +687,13 @@ async def test_a_paper_that_changed_an_identifier_is_admitted_once_its_flag_is_c
         assert told(await answers(session, names), names) == set()
 
 
-@pytest.mark.parametrize("stored", ["PMC7", "7"])
+@pytest.mark.parametrize("filed", ["PMC7", "7"])
 @pytest.mark.parametrize("reported", ["PMC7", "7", "pmc7"])
 async def test_a_pmcid_is_one_name_however_it_is_spelt(
-    session: AsyncSession, stored: str, reported: str
+    session: AsyncSession, filed: str, reported: str
 ) -> None:
     """Some providers write the `PMC` and some do not, and rows hold both."""
-    session.add(record(doi=None, external_ids={"pmcid": stored}, retracted=True))
+    session.add(record(doi=None, external_ids={"pmcid": filed}, retracted=True))
     await session.flush()
     signals = CredibilitySignals(external_ids={"pmcid": reported})
 
