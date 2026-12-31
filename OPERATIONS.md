@@ -3284,14 +3284,15 @@ the two entries above holds, because every service reads `users`: the second rel
 once the first is the active deployment of every service, and `api`'s active deployment must be the
 first release's commit, since its pre-deploy command is what runs the migration.
 
-1. **0116, with no code.** `users.web_search_chosen`, not null and `false` by default, and `true`
-   for every account whose web search is on. The running version neither reads nor writes it. The
+1. **This release: 0116, with no code.** `users.web_search_chosen`, not null and `false` by default,
+   and `true` for every account whose web search is on. No version reads or writes it yet. The
    migration waits at most five seconds for the table's lock and fails the deploy rather than queue
    requests behind it; a failed deploy changes nothing and is run again.
-2. **No migration.** The code reads and writes the column. A rollback is a deploy of the previous
-   image: it reads `web_search_enabled`, which every release writes as the person set it, so whoever
-   chose keeps their choice, and web search is off for whoever only had it by default. A person who
-   turns it off for the first time while the older image runs is not recorded as having chosen.
+2. **The next release, with no migration.** Its code will read and write the column. A rollback of it
+   is a deploy of this release's image, which reads `web_search_enabled` alone. Every release writes
+   that as the person set it, so whoever chose keeps their choice, and web search is off for whoever
+   only had it by default. A person who turns it off for the first time while this image runs is not
+   recorded as having chosen.
 
 **Do not run `alembic downgrade` past 0116 once the second release has served anybody.** It drops the
 only record of who turned web search off, and rolling forward again would give those people the
