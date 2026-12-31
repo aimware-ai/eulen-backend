@@ -15,12 +15,12 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.data.engine import Database
@@ -32,6 +32,7 @@ from eulen.knowledge.external.credibility import (
     CredibilityStore,
     adjustment,
     excluded,
+    known,
     normalise_doi,
 )
 from eulen.knowledge.external.models import SourceRecord
@@ -340,12 +341,14 @@ async def test_two_turns_meeting_one_new_paper_keep_both_providers_signals(
 
     async def second_turn() -> None:
         async with database.session() as session:
-            await store.upsert(session, CredibilitySignals(doi="10.1/race", in_doaj=True), now=NOW)
+            await store.record(
+                session, [CredibilitySignals(doi="10.1/race", in_doaj=True)], now=NOW
+            )
             # The same transaction goes on to write, which a poisoned session could not.
-            await store.upsert(session, CredibilitySignals(doi="10.1/after"), now=NOW)
+            await store.record(session, [CredibilitySignals(doi="10.1/after")], now=NOW)
 
     async with database.session() as first:
-        await store.upsert(first, CredibilitySignals(doi="10.1/race", citation_count=12), now=NOW)
+        await store.record(first, [CredibilitySignals(doi="10.1/race", citation_count=12)], now=NOW)
         racing = asyncio.create_task(second_turn())
         await until_waiting_on_a_lock(database)
     await racing
@@ -368,16 +371,17 @@ async def test_a_turn_adds_to_what_another_wrote_while_it_waited(database: Datab
     identifier and grounded an answer in a paper the first had found retracted."""
     store, doi = CredibilityStore(), "10.1/shared"
     async with database.session() as setup:
-        await store.upsert(setup, CredibilitySignals(doi=doi), now=NOW)
+        await store.record(setup, [CredibilitySignals(doi=doi)], now=NOW)
 
     async def second_turn() -> SourceRecord:
         async with database.session() as session:
             reported = CredibilitySignals(doi=doi, external_ids={"pmid": "31"})
-            return (await store.record(session, [reported], now=NOW))[f"doi:{doi}"]
+            await store.record(session, [reported], now=NOW)
+            return (await store.load(session, [f"doi:{doi}"]))[f"doi:{doi}"]
 
     async with database.session() as first:
         reported = CredibilitySignals(doi=doi, external_ids={"openalex": "W1"}, retracted=True)
-        await store.upsert(first, reported, now=NOW)
+        await store.record(first, [reported], now=NOW)
         waiting = asyncio.create_task(second_turn())
         await until_waiting_on_a_lock(database)
     found = await waiting
@@ -386,34 +390,94 @@ async def test_a_turn_adds_to_what_another_wrote_while_it_waited(database: Datab
     assert excluded(found)
 
 
-async def test_a_turn_writes_in_the_order_of_the_rows_its_papers_are_filed_under() -> None:
-    """A PMID finds the row of its paper's DOI, so the PMIDs' own order is not the rows'."""
-    written: list[str | None] = []
+async def test_a_turn_writes_in_the_order_of_the_rows_its_papers_are_filed_under(
+    database: Database,
+) -> None:
+    """A PMID finds the row of its paper's DOI, so the PMIDs' own order is not the rows'. The
+    first row in DOI order is held, and a turn waiting for it holds no other."""
+    store = CredibilityStore()
+    by_pmid = [CredibilitySignals(external_ids={"pmid": pmid}) for pmid in ("1", "2")]
+    async with database.session() as setup:
+        for doi, pmid in (("10.9/z", "1"), ("10.1/a", "2")):
+            signals = CredibilitySignals(doi=doi, external_ids={"pmid": pmid})
+            await store.record(setup, [signals], now=NOW)
 
-    class Filed(CredibilityStore):
-        async def load(self, session: AsyncSession, keys: Sequence[str]) -> dict[str, SourceRecord]:
-            return {
-                "pmid:1": record(doi="10.9/z"),
-                "pmid:2": record(doi="10.1/a"),
-                "pmid:3": record(doi=None, id=uuid.UUID(int=2)),
-                "pmid:4": record(doi=None, id=uuid.UUID(int=1)),
-            }
+    async def turn() -> None:
+        async with database.session() as session:
+            await store.record(session, by_pmid, now=NOW)
 
-        async def upsert(
-            self, session: AsyncSession, signals: CredibilitySignals, *, now: datetime
-        ) -> None:
-            written.append(signals.key)
+    async with database.session() as first:
+        await store.set_retracted(first, ["10.1/a"], now=NOW)
+        waiting = asyncio.create_task(turn())
+        await until_waiting_on_a_lock(database)
+        await store.set_retracted(first, ["10.9/z"], now=NOW)
+    await waiting
 
+
+async def test_a_whole_page_of_works_is_written_in_a_few_statements(database: Database) -> None:
+    """Eighty-two took 166, and the rung's time went on them before anything was ranked."""
+    store = CredibilityStore()
+    statements: list[str] = []
     reported = [
-        CredibilitySignals(external_ids={"pmid": "1"}),
-        CredibilitySignals(doi="10.5/new"),
-        CredibilitySignals(external_ids={"pmid": "2"}),
-        CredibilitySignals(external_ids={"pmid": "3"}),
-        CredibilitySignals(external_ids={"pmid": "4"}),
+        *(CredibilitySignals(doi=f"10.1/{i}", external_ids={"pmid": f"{i}"}) for i in range(60)),
+        *(CredibilitySignals(external_ids={"pmid": f"{i}"}) for i in range(50, 82)),
     ]
-    await Filed().record(AsyncMock(spec=AsyncSession), reported, now=NOW)
 
-    assert written == ["pmid:2", "doi:10.5/new", "pmid:1", "pmid:4", "pmid:3"]
+    def counted(_connection: object, _cursor: object, statement: str, *_: object) -> None:
+        if "source_records" in statement:
+            statements.append(statement)
+
+    event.listen(database.engine.sync_engine, "before_cursor_execute", counted)
+    for _ in range(2):
+        async with database.session() as session:
+            await store.record(session, reported, now=NOW)
+    event.remove(database.engine.sync_engine, "before_cursor_execute", counted)
+
+    assert len(statements) <= 6
+    async with database.session() as session:
+        rows = (await session.execute(select(SourceRecord))).scalars().all()
+    assert len(rows) == 82
+
+
+async def test_what_is_known_before_the_write_is_what_is_stored_after_it(
+    database: Database,
+) -> None:
+    """The ranking reads the one and a later turn reads the other."""
+    store = CredibilityStore()
+    async with database.session() as session:
+        await store.record(
+            session,
+            [
+                CredibilitySignals(doi="10.1/a", external_ids={"pmid": "1"}, citation_count=3),
+                CredibilitySignals(external_ids={"pmid": "2"}, in_doaj=True),
+            ],
+            now=NOW,
+        )
+        await store.set_retracted(session, ["10.1/r"], now=NOW)
+    reported = [
+        CredibilitySignals(external_ids={"pmid": "1", "openalex": "W1"}, year=2020),
+        CredibilitySignals(external_ids={"pmid": "2"}, citation_count=5),
+        CredibilitySignals(doi="10.1/r", external_ids={"pmid": "3"}),
+        CredibilitySignals(external_ids={"pmid": "4"}),
+        CredibilitySignals(doi="10.1/n", external_ids={"pmid": "4"}, retracted=True),
+        CredibilitySignals(),
+    ]
+    keys = [key for signals in reported for key in signals.keys]
+
+    def facts(found: Mapping[str, SourceRecord]) -> dict[str, tuple[object, ...]]:
+        return {
+            key: (r.doi, r.external_ids, r.in_doaj, r.retracted, r.citation_count, r.year)
+            for key, r in found.items()
+        }
+
+    async with database.session() as session:
+        before = known(await store.load(session, keys), reported)
+        await store.record(session, reported, now=NOW)
+    async with database.session() as session:
+        after = await store.load(session, keys)
+
+    assert facts(before) == facts(after)
+    assert before["pmid:4"].retracted and before["pmid:3"].retracted
 
 
 async def test_the_retraction_sweep_writes_in_doi_order() -> None:
@@ -434,9 +498,9 @@ async def test_marking_a_known_paper_retracted_keeps_what_else_is_known_of_it(
     session: AsyncSession,
 ) -> None:
     store = CredibilityStore()
-    await store.upsert(
+    await store.record(
         session,
-        CredibilitySignals(doi="10.1/a", external_ids={"openalex": "W1"}, citation_count=12),
+        [CredibilitySignals(doi="10.1/a", external_ids={"openalex": "W1"}, citation_count=12)],
         now=NOW,
     )
     later = NOW + timedelta(days=1)
@@ -459,10 +523,10 @@ async def test_the_record_that_knows_more_answers_for_an_identifier_two_share(
     """One provider named the paper by its PMID alone, and the next by its DOI: two rows hold the
     PMID, and only one of them knows whether it is retracted."""
     store = CredibilityStore()
-    await store.upsert(session, CredibilitySignals(external_ids={"pmid": "31"}), now=NOW)
-    await store.upsert(
+    await store.record(session, [CredibilitySignals(external_ids={"pmid": "31"})], now=NOW)
+    await store.record(
         session,
-        CredibilitySignals(doi="10.1/a", external_ids={"pmid": "31"}, retracted=retracted),
+        [CredibilitySignals(doi="10.1/a", external_ids={"pmid": "31"}, retracted=retracted)],
         now=NOW,
     )
 
@@ -480,9 +544,9 @@ async def test_a_flagged_paper_learns_its_other_identifiers_and_keeps_its_date(
     store = CredibilityStore()
     await store.set_retracted(session, ["10.1/a"], now=NOW)
 
-    await store.upsert(
+    await store.record(
         session,
-        CredibilitySignals(doi="10.1/a", external_ids={"pmid": "31"}),
+        [CredibilitySignals(doi="10.1/a", external_ids={"pmid": "31"})],
         now=NOW + timedelta(days=1),
     )
 

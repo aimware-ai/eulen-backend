@@ -22,11 +22,14 @@ provider-candidate shape `ExternalCandidate` describes, not a general ranking st
    corrected from the candidate's own text, and nothing is dropped for being in a different
    language from the question.
 2. **Exclude retracted sources** (§32.40) — before ranking, because exclusion is not a
-   penalty and a retracted paper must not be able to rank at all. What every provider reported
-   is catalogued first, so the exclusion and the credibility below read one record of it.
+   penalty and a retracted paper must not be able to rank at all. What the store knows and what
+   every provider just reported are joined first (`credibility.known`), so the exclusion and the
+   credibility below read one record of it, and neither waits for that record to be written.
 3. **Refine by credibility** (§10.7) — DOAJ membership, citation count and recency order the
    passages whose relevance scores are identical; they never reorder one the spine separates.
-4. **Rerank** with the cross-encoder, then cut to what was asked for.
+4. **Rerank** with the cross-encoder, then cut to what was asked for. A paper whose stored text
+   will stand (`materialise.standing_text`) is ranked by that text and not by the printing just
+   found, because the stored chunk is what a passage is cited as.
 5. **Materialise what is left** into `corpus_chunks`, so a passage can be cited and §10.12 can
    verify against the stored text — and so a preprint under a general repository is described as
    the preprint it is (§22.4).
@@ -38,11 +41,19 @@ second or so the paper rung has left once it has read its papers; the rung's dea
 cancelled the whole stage, and a question whose papers had been found was answered from none.
 
 **The registrants are asked beside the ranking, never before it.** What a work is decides how a
-passage is described and nothing about its order, so the lookup shares the ranking's time, is cut
-at `REGISTRANT_SHARE` of it, and costs the works their label, never the works. It runs outside
-the transactions, because it is network I/O and must not sit inside one holding row locks, and
-most candidates never make it to the network at all: the venue rung decides them offline, and a
-candidate Crossref's own search produced already carries the answer it would be asked for.
+passage is described and nothing about its order, so the lookup shares the ranking's time, ends at
+`REGISTRANT_SHARE` of it and `LABELS_END_SECONDS` before the deadline, whichever is sooner, is not
+made at all with less left than that, and costs the works their label, never the works. It runs
+outside the transactions, because it is network I/O and must not sit inside one holding row locks,
+and most candidates never make it to the network at all: the venue rung decides them offline, and
+a candidate Crossref's own search produced already carries the answer it would be asked for.
+
+**The catalogue is written beside the ranking too** (`_catalogue`). Nothing in this turn reads it,
+and another writer can hold one of its rows for longer than the turn has, so the turn waits for it
+only briefly. A retraction reported just now is the one part a later turn could need and might not
+be told again, so it is written first and by itself, and goes on being tried after the turn has its
+papers. The rest is optional: a work that is not catalogued carries no boost, and is catalogued by
+the next turn that meets it.
 
 **Bounded by the caller, and it knows by when.** `AcademicSource.search` wraps its call to
 this stage in its own `asyncio.wait_for` against the rung's remaining budget, and
@@ -80,18 +91,28 @@ import logging
 import math
 import time
 import uuid
-from collections import Counter, defaultdict
+from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Final
 
 from eulen.data.engine import Database
 from eulen.knowledge.external.boundary import chunk_text
-from eulen.knowledge.external.credibility import CredibilityStore, adjustment, excluded
+from eulen.knowledge.external.credibility import (
+    CredibilitySignals,
+    CredibilityStore,
+    adjustment,
+    excluded,
+    known,
+)
 from eulen.knowledge.external.fusion import merge
 from eulen.knowledge.external.language import LanguageResolver
-from eulen.knowledge.external.materialise import ExternalCandidate, materialise_all
+from eulen.knowledge.external.materialise import (
+    ExternalCandidate,
+    materialise_all,
+    standing_text,
+)
 from eulen.knowledge.external.models import SourceRecord, document_identity
 from eulen.knowledge.external.preprint_resolution import PreprintResolver
 from eulen.knowledge.passages import Passage
@@ -110,6 +131,20 @@ WRITE_SECONDS: Final = 0.5
 A rerank that is given up leaves the order the papers already had; an unwritten paper leaves
 nothing, because it cannot be cited. Eight papers nobody has met before take about 0.2 s to write
 on an idle developer's machine, and stored ones a quarter of that."""
+
+LABELS_END_SECONDS: Final = 2 * WRITE_SECONDS
+"""How long before the rung's deadline the registrants stop being waited for. Twice what the write
+is thought to need, because a write slower than that must not lose its papers to a label."""
+
+CATALOGUE_SECONDS: Final = 0.5
+"""How long the catalogue may take, and the most a turn waits for it. A page of works is two or
+three statements, so more than this is another writer holding one of the rows."""
+
+FLAG_SECONDS: Final = 30.0
+"""How long a retraction reported just now may wait for its row, after the turn if need be."""
+
+_cataloguing: Final[set[asyncio.Task[None]]] = set()
+"""The catalogue writes under way. The event loop keeps no reference of its own."""
 
 
 async def rank(
@@ -155,8 +190,13 @@ async def rank(
 
     write_by = stop_asking = None
     if deadline is not None:
+        began = time.monotonic()
         write_by = deadline - WRITE_SECONDS
-        stop_asking = deadline - (deadline - time.monotonic()) * (1 - REGISTRANT_SHARE)
+        stop_asking = min(
+            began + (deadline - began) * REGISTRANT_SHARE, deadline - LABELS_END_SECONDS
+        )
+        if stop_asking <= began:
+            preprints = None
     # §22.4's record rung. Most candidates never reach the network at all — the venue rung
     # decides them offline, and a candidate Crossref's own search produced already carries
     # `registrant_preprint` — so what is left is the residue of works under mixed registrant
@@ -174,27 +214,25 @@ async def rank(
         else None
     )
     try:
+        reported = [candidate.signals for candidate in verified if candidate.signals is not None]
         async with database.session() as session:
-            # What each provider reported is catalogued first, a retracted paper included, so that
-            # one question to the store answers for all of it: what an earlier turn or the
-            # scheduled sweep recorded, and what any provider said just now.
-            records = await store.record(
-                session,
-                [candidate.signals for candidate in verified if candidate.signals is not None],
-                now=now,
+            stored = await store.load(session, [key for each in reported for key in each.keys])
+            records = known(stored, reported)
+            # §32.40: exclusion, not down-ranking, and *before* ranking. A retracted paper must
+            # not be able to reach a student at all, so it is removed from the candidate set
+            # rather than penalised inside it. It is looked for by every identifier the paper
+            # carries, because the flag may have been filed by a provider that names it another
+            # way.
+            admissible = _each_once(
+                [candidate for candidate in verified if not _retracted(candidate, records)], records
             )
+            standing = await standing_text(session, admissible)
+        catalogue = asyncio.create_task(_catalogue(database, store, reported, now=now))
+        _cataloguing.add(catalogue)
+        catalogue.add_done_callback(_cataloguing.discard)
+        catalogue_by = time.monotonic() + CATALOGUE_SECONDS
 
-        # §32.40: exclusion, not down-ranking, and *before* ranking. A retracted paper must
-        # not be able to reach a student at all, so it is removed from the candidate set
-        # rather than penalised inside it. The store is asked by every identifier the paper
-        # carries, because the flag may have been filed by a provider that names it another way.
-        admissible = _each_once(
-            [candidate for candidate in verified if not _retracted(candidate, records)], records
-        )
-        ordered = _ordered(admissible, records, now_year=now.year)
-        if not ordered:
-            return ()
-
+        ordered = _ordered(admissible, records, standing, now_year=now.year)
         # Bound what the cross-encoder is asked to score. Six providers at
         # `retrieval_candidate_limit` each is up to three hundred candidates, and a multilingual
         # cross-encoder scoring three hundred pairs inside half of an eight-second descent budget
@@ -202,62 +240,104 @@ async def rank(
         # bounded, *ordered* prefix rather than everything. The order it is given is the rung's
         # relevance order, so the cut discards the candidates least likely to matter.
         shortlist = ordered[: max(1, rerank_ceiling)] if rerank_ceiling else ordered
-        pieces = {piece.passage.chunk_id: piece for piece in shortlist}
-        reranked = await reranker.rerank(
-            query, [piece.passage for piece in shortlist], charge=charge, deadline=write_by
+        reranked = (
+            await reranker.rerank(query, shortlist, charge=charge, deadline=write_by)
+            if shortlist
+            else ()
         )
-        chosen = reranked[: max(1, wanted)]
-        papers = {
-            pieces[passage.chunk_id].candidate.canonical_id: pieces[passage.chunk_id].candidate
-            for passage in chosen
-        }
-        answers = await asked if asked is not None else {}
+        answers = await asked if asked is not None and reranked else {}
     finally:
         if asked is not None:
             asked.cancel()
 
-    async with database.session() as session:
-        written = await materialise_all(
-            session,
-            _preprinted(tuple(papers.values()), answers),
-            disclosure=disclosure,
-            english_configuration=english_configuration,
-            arabic_configuration=arabic_configuration,
-            now=now,
-        )
-    stored: defaultdict[uuid.UUID, list[Passage]] = defaultdict(list)
-    for passage in written:
-        stored[passage.document_id].append(passage)
+    wanted = max(1, wanted)
+    chosen = {passage.document_id for passage in reranked[:wanted]}
+    written: tuple[Passage, ...] = ()
+    if chosen:
+        async with database.session() as session:
+            written = await materialise_all(
+                session,
+                _preprinted(
+                    [
+                        candidate
+                        for candidate in admissible
+                        if document_identity(candidate.canonical_id) in chosen
+                    ],
+                    answers,
+                ),
+                disclosure=disclosure,
+                english_configuration=english_configuration,
+                arabic_configuration=arabic_configuration,
+                now=now,
+            )
+    # The next rung of this descent reads what this one catalogued, so it is worth the moment it
+    # takes, and no more than that. The write itself goes on (`_catalogue`).
+    wait_until = catalogue_by if write_by is None else min(catalogue_by, write_by)
+    await asyncio.wait({catalogue}, timeout=max(0.0, wait_until - time.monotonic()))
+    return _cited(reranked, written, wanted=wanted)
 
-    # Each chosen piece as the chunk it was stored as. A paper another index printed first keeps
-    # the text it has (`materialise`), which may be cut into fewer pieces than this one's.
-    answer: dict[uuid.UUID, Passage] = {}
-    for passage in chosen:
-        held = stored.get(passage.document_id)
-        if held:
-            chunk = held[min(pieces[passage.chunk_id].index, len(held) - 1)]
-            answer.setdefault(chunk.chunk_id, replace(chunk, score=passage.score))
-    return tuple(answer.values())
+
+async def _catalogue(
+    database: Database,
+    store: CredibilityStore,
+    reported: Sequence[CredibilitySignals],
+    *,
+    now: datetime,
+) -> None:
+    """File what the providers said of these works, the retracted ones first and by themselves.
+
+    With a retracted one goes every other report that shares an identifier with it, so that the
+    flag is filed under each name the paper was given.
+
+    Each part has a session of its own, so one that is cut short takes nothing else with it, and a
+    failure is logged and raised to nobody: the turn's papers do not depend on it.
+    """
+    names = {key for each in reported if each.retracted for key in each.keys}
+    flagged = [each for each in reported if not names.isdisjoint(each.keys)]
+    others = [each for each in reported if names.isdisjoint(each.keys)]
+    for signals, seconds in ((flagged, FLAG_SECONDS), (others, CATALOGUE_SECONDS)):
+        if not signals:
+            continue
+        try:
+            async with asyncio.timeout(seconds), database.session() as session:
+                await store.record(session, signals, now=now)
+        except Exception:
+            logger.warning(
+                "What the providers said about some works could not be catalogued",
+                exc_info=True,
+                extra={"works": len(signals), "retracted": signals is flagged},
+            )
 
 
-@dataclass(frozen=True, slots=True)
-class _Piece:
-    """One passage of a candidate, cut as the corpus will cut it but not yet written there."""
+def _cited(
+    ranked: Sequence[Passage], written: Sequence[Passage], *, wanted: int
+) -> tuple[Passage, ...]:
+    """The first `wanted` of `ranked`, each as the stored chunk that holds its text.
 
-    candidate: ExternalCandidate
-    index: int
-    passage: Passage
-    """What the reranker reads. Its `chunk_id` only tells the pieces of one ranking apart: the
-    passage an answer cites is the stored chunk's."""
+    By its text and never by its place: a chunk cited under a score that another text earned would
+    be evidence nobody ranked. Where another turn rewrote the paper in between, no chunk holds the
+    text; the passage is left out, and the next ranked one that is stored takes its place.
+    """
+    held = {(chunk.document_id, chunk.text): chunk for chunk in written}
+    cited = [
+        replace(chunk, score=passage.score)
+        for passage in ranked
+        if (chunk := held.get((passage.document_id, passage.text))) is not None
+    ]
+    return tuple(cited[:wanted])
 
 
 def _ordered(
     candidates: Sequence[ExternalCandidate],
     records: Mapping[str, SourceRecord],
+    standing: Mapping[uuid.UUID, tuple[str, ...]],
     *,
     now_year: int,
-) -> list[_Piece]:
-    """Every quotable piece of `candidates`, the most relevant first.
+) -> list[Passage]:
+    """Every quotable piece of `candidates`, the most relevant first, cut as the corpus cuts it.
+
+    Not chunks yet: a `chunk_id` here only tells the pieces of one ranking apart (`_cited`). A
+    piece that a paper repeats is one piece, so that it takes one place in the answer.
 
     **§10.7's credibility signals refine the relevance order; they are not a term in it.**
 
@@ -287,22 +367,24 @@ def _ordered(
             -adjustment(records.get(candidate.work), now_year=now_year),
         ),
     )
-    return [
-        _Piece(
-            candidate=candidate,
-            index=index,
-            passage=Passage(
+    pieces: list[Passage] = []
+    for candidate in ranked:
+        document_id = document_identity(candidate.canonical_id)
+        texts = standing.get(document_id)
+        if texts is None:
+            texts = chunk_text(candidate.text.strip())
+        pieces.extend(
+            Passage(
                 chunk_id=uuid.uuid4(),
-                document_id=document_identity(candidate.canonical_id),
+                document_id=document_id,
                 document_title=candidate.title,
                 text=text,
                 disclosure=candidate.disclosure or "",
                 score=candidate.score,
-            ),
+            )
+            for text in dict.fromkeys(texts)
         )
-        for candidate in ranked
-        for index, text in enumerate(chunk_text(candidate.text.strip()))
-    ]
+    return pieces
 
 
 def _resolved(

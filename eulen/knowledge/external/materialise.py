@@ -59,7 +59,8 @@ from __future__ import annotations
 import hashlib
 import logging
 import uuid
-from collections.abc import Sequence
+from collections import defaultdict
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 
@@ -164,7 +165,24 @@ async def _existing_chunks(session: AsyncSession, document_id: uuid.UUID) -> lis
     return list(rows.scalars())
 
 
-async def _printed_before(session: AsyncSession, document_id: uuid.UUID, body: str) -> bool:
+_Chunks = list[tuple[str, datetime | None]]
+"""Every chunk a document has had, in order: its text, and when it was superseded."""
+
+
+async def _every_chunk(
+    session: AsyncSession, document_ids: Collection[uuid.UUID]
+) -> defaultdict[uuid.UUID, _Chunks]:
+    found: defaultdict[uuid.UUID, _Chunks] = defaultdict(list)
+    for document_id, text, superseded_at in await session.execute(
+        select(CorpusChunk.document_id, CorpusChunk.text, CorpusChunk.superseded_at)
+        .where(CorpusChunk.document_id.in_(document_ids))
+        .order_by(CorpusChunk.document_id, CorpusChunk.order_index)
+    ):
+        found[document_id].append((text, superseded_at))
+    return found
+
+
+def _printed_before(stored: _Chunks, body: str) -> bool:
     """Whether a paper has already held `body`, and holds a text no shorter now.
 
     Every index prints an abstract its own way, and which of them finds a paper changes from
@@ -172,20 +190,41 @@ async def _printed_before(session: AsyncSession, document_id: uuid.UUID, body: s
     comes back is not news, and rewriting it at every meeting would retire chunks without end:
     it is taken again only where it is the fuller one.
     """
-    stored = await session.execute(
-        select(CorpusChunk.text, CorpusChunk.superseded_at).where(
-            CorpusChunk.document_id == document_id
-        )
-    )
-    retired: set[str] = set()
-    current = 0
-    for text, superseded_at in stored:
-        if superseded_at is None:
-            current += len(text)
-        else:
-            retired.add(text)
+    retired = {text for text, superseded_at in stored if superseded_at is not None}
+    current = sum(len(text) for text, superseded_at in stored if superseded_at is None)
     pieces = chunk_text(body)
     return retired.issuperset(pieces) and sum(map(len, pieces)) <= current
+
+
+async def standing_text(
+    session: AsyncSession, candidates: Sequence[ExternalCandidate]
+) -> dict[uuid.UUID, tuple[str, ...]]:
+    """The current chunks of each stored document whose text `materialise` would leave as it is.
+
+    What a ranking must read for such a paper, whose found text may be another index's printing:
+    a passage is cited as the stored chunk (§10.12), so that is what has to be scored. A document
+    that is absent here will be stored as its candidate's own text.
+    """
+    met = {document_identity(candidate.canonical_id): candidate for candidate in candidates}
+    digests = (
+        await session.execute(
+            select(CorpusDocument.id, CorpusDocument.content_sha256).where(
+                CorpusDocument.id.in_(met), CorpusDocument.content_sha256.is_not(None)
+            )
+        )
+    ).all()
+    if not digests:
+        return {}
+    chunks = await _every_chunk(session, [document_id for document_id, _ in digests])
+    standing: dict[uuid.UUID, tuple[str, ...]] = {}
+    for document_id, digest in digests:
+        candidate, stored = met[document_id], chunks[document_id]
+        body = candidate.text.strip()
+        if digest == _digest(body) or (
+            candidate.kind is DocumentKind.PAPER and _printed_before(stored, body)
+        ):
+            standing[document_id] = tuple(text for text, retired_at in stored if not retired_at)
+    return standing
 
 
 def _digest(body: str) -> str:
@@ -259,7 +298,7 @@ async def materialise(
         and candidate.kind is DocumentKind.PAPER
         and document.content_sha256 is not None
         and document.content_sha256 != digest
-        and await _printed_before(session, document_id, body)
+        and _printed_before((await _every_chunk(session, [document_id]))[document_id], body)
     ):
         # The text that is stored stands, and so does the title it came with.
         digest = document.content_sha256
@@ -471,4 +510,4 @@ async def _materialise_isolated(
         return await attempt()
 
 
-__all__ = ["ExternalCandidate", "materialise", "materialise_all"]
+__all__ = ["ExternalCandidate", "materialise", "materialise_all", "standing_text"]

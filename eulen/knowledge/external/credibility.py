@@ -51,14 +51,16 @@ import math
 import re
 import uuid
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Final
 from urllib.parse import unquote
 
-from sqlalchemy import ColumnElement, Select, or_, select
+from sqlalchemy import ColumnElement, Select, case, func, or_, select
+from sqlalchemy.dialects.postgresql import Insert
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
 
 from eulen.knowledge.external.models import SourceRecord
 
@@ -287,6 +289,153 @@ def _naming(keys: Sequence[str]) -> Select[tuple[SourceRecord]]:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _Filed:
+    """What one turn's providers said between them about the work of one row."""
+
+    id: uuid.UUID
+    """The stored row's, or a new one."""
+    doi: str | None
+    signals: CredibilitySignals
+    row: SourceRecord | None
+
+
+def _filed(
+    records: Mapping[str, SourceRecord], reported: Sequence[CredibilitySignals]
+) -> list[_Filed]:
+    """`reported`, one entry for each row it belongs to. `records` is what `load` answered.
+
+    The works that name a DOI come first, so that one another provider knows by its PMID alone is
+    filed with them.
+    """
+    filed: dict[str, _Filed] = {}
+    met: dict[str, str] = {}
+    for signals in sorted(reported, key=lambda signals: signals.doi is None):
+        key = signals.key
+        if key is None:
+            continue
+        row = records.get(key)
+        doi = normalise_doi(signals.doi) or (row.doi if row is not None else None)
+        if doi is not None:
+            place = f"doi:{doi}"
+        else:
+            place = f"id:{row.id}" if row is not None else met.get(key, key)
+        held = filed.get(place)
+        if held is None:
+            held = _Filed(row.id if row is not None else uuid.uuid4(), doi, signals, row)
+        else:
+            held = replace(held, signals=_joined(held.signals, signals))
+        filed[place] = held
+        for other in signals.keys:
+            met.setdefault(other, place)
+    return list(filed.values())
+
+
+def _joined(first: CredibilitySignals, then: CredibilitySignals) -> CredibilitySignals:
+    """Two reports of one work as one: the later answer where both gave one, and a flag from
+    either."""
+
+    def said[T](earlier: T | None, later: T | None) -> T | None:
+        return earlier if later is None else later
+
+    return CredibilitySignals(
+        doi=first.doi or then.doi,
+        external_ids={**first.external_ids, **_named(then)},
+        in_doaj=said(first.in_doaj, then.in_doaj),
+        retracted=first.retracted or then.retracted,
+        citation_count=said(first.citation_count, then.citation_count),
+        year=said(first.year, then.year),
+    )
+
+
+def _named(signals: CredibilitySignals) -> dict[str, str]:
+    return {scheme: value for scheme, value in signals.external_ids.items() if value}
+
+
+def _merging(
+    conflict: InstrumentedAttribute[Any], works: Sequence[_Filed], *, now: datetime
+) -> Insert:
+    """Insert `works`, or merge each into the row that already holds its `conflict`
+    (`CredibilityStore.record`)."""
+    insert = pg_insert(SourceRecord).values(
+        [
+            {
+                # A row found by its DOI keeps its own id; this one is for a row that is new.
+                "id": work.id if work.doi is None else uuid.uuid4(),
+                "doi": work.doi,
+                "external_ids": _named(work.signals),
+                "in_doaj": work.signals.in_doaj,
+                "retracted": work.signals.retracted,
+                "citation_count": work.signals.citation_count,
+                "year": work.signals.year,
+                "fetched_at": now,
+            }
+            for work in works
+        ]
+    )
+    new = insert.excluded
+    return insert.on_conflict_do_update(
+        index_elements=[conflict],
+        set_={
+            "external_ids": SourceRecord.external_ids.op("||")(new.external_ids),
+            "in_doaj": func.coalesce(new.in_doaj, SourceRecord.in_doaj),
+            "retracted": or_(SourceRecord.retracted, new.retracted),
+            "citation_count": func.coalesce(new.citation_count, SourceRecord.citation_count),
+            "year": func.coalesce(new.year, SourceRecord.year),
+            "fetched_at": case(
+                (SourceRecord.retracted, SourceRecord.fetched_at), else_=new.fetched_at
+            ),
+        },
+    )
+
+
+def known(
+    records: Mapping[str, SourceRecord], reported: Sequence[CredibilitySignals]
+) -> dict[str, SourceRecord]:
+    """What `load` will answer once `reported` is written, worked out without writing it.
+
+    `records` is what it answers now, for every key of `reported`. The exclusion (§32.40) and the
+    order of a turn's papers rest on this and never on the write, so a catalogue that cannot be
+    written in time costs neither.
+    """
+    rows = {row.id: row for row in records.values()}
+    for work in _filed(records, reported):
+        stored = CredibilitySignals()
+        if work.row is not None:
+            stored = CredibilitySignals(
+                external_ids=work.row.external_ids or {},
+                in_doaj=work.row.in_doaj,
+                retracted=work.row.retracted,
+                citation_count=work.row.citation_count,
+                year=work.row.year,
+            )
+        joined = _joined(stored, work.signals)
+        rows[work.id] = SourceRecord(
+            id=work.id,
+            doi=work.doi,
+            external_ids=joined.external_ids,
+            in_doaj=joined.in_doaj,
+            retracted=joined.retracted,
+            citation_count=joined.citation_count,
+            year=joined.year,
+        )
+    return _answering(
+        sorted(rows.values(), key=lambda row: (not row.retracted, row.doi is None, row.doi or ""))
+    )
+
+
+def _answering(rows: Iterable[SourceRecord]) -> dict[str, SourceRecord]:
+    """Each identifier `rows` hold, and the first of them that holds it."""
+    found: dict[str, SourceRecord] = {}
+    for row in rows:
+        if row.doi:
+            found.setdefault(f"doi:{row.doi}", row)
+        for scheme, value in (row.external_ids or {}).items():
+            if isinstance(value, str) and value:
+                found.setdefault(f"{scheme}:{value}", row)
+    return found
+
+
 class CredibilityStore:
     """Reads and writes `source_records` (§10.7, §32.40).
 
@@ -306,106 +455,46 @@ class CredibilityStore:
         """
         if not keys:
             return {}
-        found: dict[str, SourceRecord] = {}
-        for record in (await session.execute(_naming(keys))).scalars():
-            if record.doi:
-                found.setdefault(f"doi:{record.doi}", record)
-            for scheme, value in (record.external_ids or {}).items():
-                if isinstance(value, str) and value:
-                    found.setdefault(f"{scheme}:{value}", record)
-        return found
+        return _answering((await session.execute(_naming(keys))).scalars())
 
     async def record(
         self, session: AsyncSession, reported: Sequence[CredibilitySignals], *, now: datetime
-    ) -> dict[str, SourceRecord]:
-        """Write what the providers said about several works, and answer as `load` does for them.
-
-        In the sweeps' order, by DOI and then by row, so that two writers sharing papers wait for
-        each other in turn and never both at once. Both are the row's own, because a PMID finds
-        the row its paper's DOI was filed under.
-        """
-        keys = [key for signals in reported for key in signals.keys]
-        filed = await self.load(session, keys)
-
-        def place(signals: CredibilitySignals) -> str:
-            row = filed.get(signals.key or "")
-            if row is None:
-                return signals.key or ""
-            return f"doi:{row.doi}" if row.doi else f"id:{row.id}"
-
-        for signals in sorted(reported, key=place):
-            await self.upsert(session, signals, now=now)
-        return await self.load(session, keys)
-
-    async def upsert(
-        self, session: AsyncSession, signals: CredibilitySignals, *, now: datetime
-    ) -> SourceRecord | None:
-        """Record what a provider said about one work, merging with what is already known.
+    ) -> None:
+        """Write what the providers said about several works, merged with what is known of each.
 
         **Merging rather than overwriting, and the asymmetry is deliberate.** Providers
         answer different questions: OpenAlex knows citation counts, DOAJ knows membership,
         Crossref knows retractions. A write that replaced the row with one provider's view
         would erase the other two every time a different rung met the same paper — so a
-        `None` in `signals` means *this provider did not say*, and leaves the stored value
+        `None` in `reported` means *this provider did not say*, and leaves the stored value
         alone.
 
-        `retracted` is the one exception: it is `True`-sticky within a write, because a
-        provider that does not mention a retraction has not withdrawn one. Clearing it is the
-        scheduled sweep's job (`settle_retractions`), and only when every source that holds a view
-        on the work now says it is not retracted. `fetched_at` orders that sweep, so a flagged
-        row keeps the date its flag was written or last confirmed.
+        `retracted` is the one exception: it is `True`-sticky, because a provider that does not
+        mention a retraction has not withdrawn one. Clearing it is the scheduled sweep's job
+        (`settle_retractions`), and only when every source that holds a view on the work now says
+        it is not retracted. `fetched_at` orders that sweep, so a flagged row keeps the date its
+        flag was written or last confirmed.
 
-        **Two turns can meet one new paper at the same moment**, and both find nothing to
-        merge into. The insert therefore yields to a conflict: the second one waits on the unique
-        DOI index until the first commits, inserts nothing, and merges into the row that won —
-        so its provider's signals are kept rather than the caller's whole transaction being
-        failed by a paper somebody else catalogued first. In one statement and not a SAVEPOINT's
-        three, because a turn catalogues up to `retrieval_candidate_limit` papers from every
-        source it asked before it ranks any. Under Postgres's
-        READ COMMITTED the re-read is a new snapshot, so the winner's row is visible to it. A row
-        already there is read under its lock, so that both turns' signals are kept there too.
+        **Two turns can meet one paper at the same moment**, new or known, so the merge is
+        Postgres's own: the second waits for the first to commit and merges into the row as the
+        first left it, and both turns' signals are kept.
+
+        **At most three statements, however many works there are**, because a turn has little time
+        and the works are up to `retrieval_candidate_limit` from every source it asked. Each takes
+        its rows in the sweeps' order, by DOI and then by row, so that two writers sharing papers
+        wait for each other in turn and never both at once. Both are the row's own, because a
+        PMID finds the row its paper's DOI was filed under.
         """
-        key = signals.key
-        if key is None:
-            return None
-        held = _naming((key,)).limit(1).with_for_update()
-        existing = await session.scalar(held)
-
-        if existing is None:
-            inserted = await session.scalar(
-                pg_insert(SourceRecord)
-                .values(
-                    id=uuid.uuid4(),
-                    doi=normalise_doi(signals.doi),
-                    external_ids=dict(signals.external_ids),
-                    in_doaj=signals.in_doaj,
-                    retracted=signals.retracted,
-                    citation_count=signals.citation_count,
-                    year=signals.year,
-                    fetched_at=now,
-                )
-                .on_conflict_do_nothing(index_elements=[SourceRecord.doi])
-                .returning(SourceRecord)
-            )
-            if inserted is not None:
-                return inserted
-            # The conflict is on the DOI, and a work that has one is found by it (`key`).
-            existing = (await session.execute(held)).scalar_one()
-
-        merged: dict[str, Any] = dict(existing.external_ids or {})
-        merged.update({k: v for k, v in signals.external_ids.items() if v})
-        existing.external_ids = merged
-        if signals.in_doaj is not None:
-            existing.in_doaj = signals.in_doaj
-        if signals.citation_count is not None:
-            existing.citation_count = signals.citation_count
-        if signals.year is not None:
-            existing.year = signals.year
-        if not existing.retracted:
-            existing.retracted = signals.retracted
-            existing.fetched_at = now
-        await session.flush()
-        return existing
+        unnamed = [signals.key for signals in reported if signals.doi is None and signals.key]
+        filed = _filed(await self.load(session, unnamed), reported)
+        named = {work.doi: work for work in filed if work.doi is not None}
+        others = [work for work in filed if work.doi is None]
+        for conflict, works in (
+            (SourceRecord.doi, [named[doi] for doi in sorted(named)]),
+            (SourceRecord.id, sorted(others, key=lambda work: work.id)),
+        ):
+            if works:
+                await session.execute(_merging(conflict, works, now=now))
 
     async def set_retracted(
         self, session: AsyncSession, dois: Iterable[str], *, now: datetime
@@ -417,7 +506,7 @@ class CredibilityStore:
         retracted is excluded the first time it is encountered, instead of grounding one
         answer before the next sweep catches it.
 
-        Written in DOI order (`record`). One batch rather than an `upsert` each, because the
+        Written in DOI order (`record`). A row at a time rather than in one statement, because the
         whole feed is tens of thousands.
         """
         marked = sorted({doi for value in dois if (doi := normalise_doi(value)) is not None})
@@ -438,7 +527,7 @@ class CredibilityStore:
 
         What `fetched_at` is for (`SourceRecord.fetched_at`): the oldest belief is the next one
         re-checked, so a flag's age is bounded by the pass's budget rather than by luck. A turn
-        never refreshes a flagged row (`upsert`), so its `fetched_at` is when the flag was written
+        never refreshes a flagged row (`record`), so its `fetched_at` is when the flag was written
         or last confirmed.
 
         `before` leaves out what the caller has itself just written or confirmed. A flag with
@@ -517,5 +606,6 @@ __all__ = [
     "FlaggedWork",
     "adjustment",
     "excluded",
+    "known",
     "normalise_doi",
 ]

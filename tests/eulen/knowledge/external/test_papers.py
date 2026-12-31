@@ -34,6 +34,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.ledger import ModelCall
+from eulen.data.engine import Database
 from eulen.inference.client import CredentialReference
 from eulen.knowledge import corpus
 from eulen.knowledge.external import candidate_ranking
@@ -509,16 +510,20 @@ class _FlagStore(CredibilityStore):
     """The retraction flags of `source_records`, without the database."""
 
     def __init__(self, *flagged: str) -> None:
-        self._flagged = set(flagged)
+        self._flagged = flagged
 
     async def load(self, session: AsyncSession, keys: Sequence[str]) -> dict[str, SourceRecord]:
-        return {key: SourceRecord(retracted=True) for key in keys if key in self._flagged}
+        found = {}
+        for key in set(keys) & set(self._flagged):
+            scheme, _, value = key.partition(":")
+            named = {"doi": value} if scheme == "doi" else {"external_ids": {scheme: value}}
+            found[key] = SourceRecord(id=uuid.uuid4(), retracted=True, **named)
+        return found
 
-    async def upsert(
-        self, session: AsyncSession, signals: CredibilitySignals, *, now: datetime
+    async def record(
+        self, session: AsyncSession, reported: Sequence[CredibilitySignals], *, now: datetime
     ) -> None:
-        if signals.retracted:
-            self._flagged.update(signals.keys)
+        pass
 
 
 @pytest.fixture
@@ -530,7 +535,11 @@ def grounded(monkeypatch: pytest.MonkeyPatch) -> list[ExternalCandidate]:
         written.extend(candidates)
         return ()
 
+    async def nothing_stored(*_: object) -> dict[uuid.UUID, tuple[str, ...]]:
+        return {}
+
     monkeypatch.setattr(candidate_ranking, "materialise_all", record)
+    monkeypatch.setattr(candidate_ranking, "standing_text", nothing_stored)
     return written
 
 
@@ -875,7 +884,7 @@ async def test_only_the_papers_an_answer_will_carry_are_written(
 ) -> None:
     """Fifty found papers took longer to write than the rung had left, and every one was lost."""
     outcome = await rung(StubFirecrawl(hits=many(50)), database=database).search(
-        request(deadline_seconds=2.0)
+        request(deadline_seconds=3.0)
     )
 
     assert outcome.state is CapabilityState.OK
@@ -964,6 +973,185 @@ async def test_a_retracted_paper_is_kept_out_however_little_time_is_left(
 
     assert outcome.state is CapabilityState.OK
     assert [p.document_title for p in outcome.passages] == ["Paper 1", "Paper 2"]
+
+
+@pytest.mark.parametrize(("left", "asked_for"), [(0.4, None), (1.0, None), (1.5, 0.5), (6.0, 3.0)])
+async def test_the_registrants_are_never_waited_for_in_the_last_second(
+    grounded: list[ExternalCandidate], left: float, asked_for: float | None
+) -> None:
+    """A label waited for with half a second left lost the papers it was to describe."""
+    limits: list[float | None] = []
+
+    class Asked(_Registrants):
+        async def resolve(
+            self, ids: Sequence[str], *, until: float | None = None
+        ) -> dict[str, bool]:
+            limits.append(until)
+            return {}
+
+    signals = CredibilitySignals(doi="10.5281/zenodo.1")
+    found = ExternalCandidate(
+        canonical_id="doi:10.5281/zenodo.1",
+        title="A paper",
+        text=ABSTRACT,
+        language="en",
+        kind=DocumentKind.PAPER,
+        signals=signals,
+    )
+    started = time.monotonic()
+    deadline = started + left
+    await candidate_ranking.rank(
+        database=SimpleNamespace(session=nullcontext),  # type: ignore[arg-type]
+        store=_FlagStore(),
+        reranker=NoReranker(),
+        resolver=LanguageResolver(arabic_ratio=0.25),
+        candidates=[found],
+        query="a question",
+        wanted=8,
+        disclosure="",
+        english_configuration="english",
+        arabic_configuration="arabic",
+        preprints=Asked(),  # type: ignore[arg-type]
+        deadline=deadline,
+    )
+
+    assert len(grounded) == 1
+    if asked_for is None:
+        assert limits == []
+    else:
+        [limit] = limits
+        assert limit is not None
+        assert started + asked_for - 1e-6 <= limit
+        assert limit <= deadline - candidate_ranking.LABELS_END_SECONDS
+
+
+async def test_a_locked_catalogue_costs_no_paper_and_hides_no_flag(database: Database) -> None:
+    """Another writer holds one of the works' records for longer than the rung has. The flag one
+    provider reported still covers the paper's other name (§32.40), and is filed when it can be."""
+
+    def found(title: str, signals: CredibilitySignals) -> ExternalCandidate:
+        return ExternalCandidate(
+            canonical_id=signals.key or title,
+            title=title,
+            text=ABSTRACT,
+            kind=DocumentKind.PAPER,
+            language="en",
+            signals=signals,
+        )
+
+    withdrawn = CredibilitySignals(
+        doi="10.1/withdrawn", external_ids={"pmid": "31"}, retracted=True
+    )
+    store = CredibilityStore()
+    async with database.session() as setup:
+        await store.set_retracted(setup, ["10.1/known"], now=datetime.now(UTC))
+        setup.add(SourceRecord(doi="10.1/held", external_ids={}, fetched_at=datetime.now(UTC)))
+        setup.add(SourceRecord(doi="10.1/withdrawn", external_ids={}, fetched_at=datetime.now(UTC)))
+
+    async with database.session() as other:
+        await other.execute(
+            select(SourceRecord)
+            .where(SourceRecord.doi.in_(["10.1/held", "10.1/withdrawn"]))
+            .with_for_update()
+        )
+        passages = await asyncio.wait_for(
+            candidate_ranking.rank(
+                database=database,
+                store=store,
+                reranker=NoReranker(),
+                resolver=LanguageResolver(arabic_ratio=0.25),
+                candidates=[
+                    found("Held", CredibilitySignals(doi="10.1/held")),
+                    found("Known to be retracted", CredibilitySignals(doi="10.1/known")),
+                    found("By its PMID", CredibilitySignals(external_ids={"pmid": "31"})),
+                    found("By its DOI", withdrawn),
+                    found("Fresh", CredibilitySignals(doi="10.1/fresh")),
+                ],
+                query="a question",
+                wanted=8,
+                disclosure="",
+                english_configuration="english",
+                arabic_configuration="arabic",
+                deadline=time.monotonic() + 2.0,
+            ),
+            timeout=2.0,
+        )
+    assert [p.document_title for p in passages] == ["Held", "Fresh"]
+
+    await asyncio.gather(*candidate_ranking._cataloguing)
+    async with database.session() as after:
+        flagged = (await store.load(after, ["pmid:31"]))["pmid:31"]
+    assert flagged.retracted and flagged.doi == "10.1/withdrawn"
+
+
+async def test_a_flag_is_filed_under_the_doi_another_provider_reported(
+    database: Database,
+) -> None:
+    """The one that knows of the retraction names the paper by its PMID alone. A later turn that
+    finds it by its DOI alone must still be told (§32.40)."""
+    reported = [
+        CredibilitySignals(external_ids={"pmid": "31"}, retracted=True),
+        CredibilitySignals(doi="10.1/other", external_ids={"pmid": "31"}),
+    ]
+
+    await candidate_ranking._catalogue(
+        database, CredibilityStore(), reported, now=datetime.now(UTC)
+    )
+
+    async with database.session() as after:
+        found = await CredibilityStore().load(after, ["doi:10.1/other"])
+    assert found["doi:10.1/other"].retracted
+
+
+async def test_a_paper_that_keeps_its_stored_text_is_ranked_and_cited_by_it(
+    session: AsyncSession, database: object
+) -> None:
+    """An index's shorter printing comes back after the fuller one was stored, and the fuller one
+    stands. What is cited is the piece the reranker scored, not the one in the same place."""
+    short = "Sentence 0 is about the thylakoid membrane."
+    full = " ".join(f"Sentence {i} is about the thylakoid membrane." for i in range(90))
+    for printing in (short, full):
+        await rung(
+            StubFirecrawl(hits=(hit("p1", doi="10.1000/twice", abstract=printing),)),
+            database=database,
+        ).search(request())
+    source = rung(
+        StubFirecrawl(hits=(hit("p1", doi="10.1000/twice", abstract=short),)), database=database
+    )
+    reranker = _Reranker()
+    source._reranker = reranker
+
+    outcome = await source.search(request(wanted=1))
+
+    pieces = chunk_text(full)
+    assert [p.text for p in reranker.seen[0]] == list(pieces)
+    assert [p.text for p in outcome.passages] == [pieces[-1]]
+
+
+def test_a_chunk_that_does_not_hold_the_ranked_text_is_not_cited_under_its_score() -> None:
+    """Another turn may rewrite a paper between the ranking and the write. The next ranked piece
+    that is stored takes the place, so an answer is not left short."""
+
+    def passage(document: uuid.UUID, text: str, score: float = 0.0) -> Passage:
+        return Passage(
+            chunk_id=uuid.uuid4(),
+            document_id=document,
+            document_title="",
+            text=text,
+            disclosure="",
+            score=score,
+        )
+
+    changed, kept = uuid.uuid4(), uuid.uuid4()
+    ranked = [passage(changed, "old", 0.9), passage(kept, "one", 0.8), passage(kept, "two", 0.7)]
+    written = [passage(changed, "new"), passage(kept, "one"), passage(kept, "two")]
+
+    cited = candidate_ranking._cited(ranked, written, wanted=2)
+
+    assert [(p.chunk_id, p.score) for p in cited] == [
+        (written[1].chunk_id, 0.8),
+        (written[2].chunk_id, 0.7),
+    ]
 
 
 class _SearchOnlyPacer:

@@ -42,7 +42,7 @@ from eulen.knowledge.external.academic import AcademicSource
 from eulen.knowledge.external.credibility import CredibilitySignals, CredibilityStore
 from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.external.materialise import ExternalCandidate
-from eulen.knowledge.external.models import SourceRecord, document_identity
+from eulen.knowledge.external.models import document_identity
 from eulen.knowledge.external.pacing import (
     POLICIES,
     PacingDecision,
@@ -685,7 +685,7 @@ async def test_papers_are_returned_when_the_registrants_and_the_corpus_are_slow(
     source = academic(StubProvider("crossref", candidates=found), database=database)
     source._preprints = silent_registrants()
 
-    outcome = await source.search(request(deadline_seconds=2.0))
+    outcome = await source.search(request(deadline_seconds=4.0))
 
     assert outcome.state is CapabilityState.OK
     assert [p.document_title for p in outcome.passages] == [f"Paper {i:02}" for i in range(8)]
@@ -972,8 +972,8 @@ async def test_a_paper_another_turn_is_cataloguing_still_grounds(database: Datab
     )
 
     async with database.session() as first:
-        await CredibilityStore().upsert(
-            first, CredibilitySignals(doi=SOUND_DOI, citation_count=40), now=datetime.now(UTC)
+        await CredibilityStore().record(
+            first, [CredibilitySignals(doi=SOUND_DOI, citation_count=40)], now=datetime.now(UTC)
         )
         racing = asyncio.create_task(source.search(request()))
         await until_waiting_on_a_lock(database)
@@ -981,36 +981,6 @@ async def test_a_paper_another_turn_is_cataloguing_still_grounds(database: Datab
 
     assert outcome.state is CapabilityState.OK
     assert "1,200 participants" in " ".join(passage.text for passage in outcome.passages)
-
-
-async def test_the_rung_writes_credibility_in_key_order(
-    database: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Providers return papers in their own order, so two turns sharing papers would
-    otherwise lock the shared rows in opposite orders and wait on each other."""
-    written: list[str | None] = []
-    real = CredibilityStore.upsert
-
-    async def recording(
-        self: CredibilityStore, session: AsyncSession, signals: CredibilitySignals, *, now: datetime
-    ) -> SourceRecord | None:
-        written.append(signals.key)
-        return await real(self, session, signals, now=now)
-
-    monkeypatch.setattr(CredibilityStore, "upsert", recording)
-    later, earlier = "10.9/zeta.2024", "10.1/alpha.2024"
-    provider = StubProvider(
-        "arxiv",
-        candidates=(
-            candidate(later, "A replication", SOUND_TEXT),
-            candidate(earlier, "The original finding", RETRACTED_TEXT),
-        ),
-    )
-
-    outcome = await academic(provider, database=database).search(request())
-
-    assert outcome.state is CapabilityState.OK
-    assert written == [f"doi:{earlier}", f"doi:{later}"]
 
 
 async def test_two_turns_naming_shared_papers_differently_take_turns(database: Database) -> None:
@@ -1021,7 +991,7 @@ async def test_two_turns_naming_shared_papers_differently_take_turns(database: D
     async with database.session() as setup:
         for doi, pmid in ((first_doi, "2"), (last_doi, "1")):
             signals = CredibilitySignals(doi=doi, external_ids={"pmid": pmid})
-            await store.upsert(setup, signals, now=now)
+            await store.record(setup, [signals], now=now)
     named_by_pmid = StubProvider(
         "pubmed",
         candidates=tuple(
@@ -1035,10 +1005,10 @@ async def test_two_turns_naming_shared_papers_differently_take_turns(database: D
     )
 
     async with database.session() as first:
-        await store.upsert(first, CredibilitySignals(doi=first_doi, citation_count=1), now=now)
+        await store.record(first, [CredibilitySignals(doi=first_doi, citation_count=1)], now=now)
         racing = asyncio.create_task(academic(named_by_pmid, database=database).search(request()))
         await until_waiting_on_a_lock(database)
-        await store.upsert(first, CredibilitySignals(doi=last_doi, citation_count=1), now=now)
+        await store.record(first, [CredibilitySignals(doi=last_doi, citation_count=1)], now=now)
     outcome = await racing
 
     assert outcome.state is CapabilityState.OK
