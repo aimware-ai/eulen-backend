@@ -22,9 +22,10 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time
 from enum import StrEnum
 from typing import Final
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import ColumnElement, SQLColumnExpression, exists, select
 from sqlalchemy.dialects.postgresql import insert
@@ -45,6 +46,14 @@ WEB_SEARCH_DEFAULT_VERSION: Final = date(2027, 2, 8)
 
 `accounts.web_search` compares what an account accepted with it, so the default reaches nobody by
 the date alone. It stays where it is when `VERSION` moves on: every later version says the same."""
+
+JORDAN: Final = ZoneInfo("Asia/Amman")
+"""Where the day of a change begins: the Terms are made under Jordan's law."""
+
+
+def begins(day: date) -> datetime:
+    """The moment `day` begins there, for a day something comes into force on."""
+    return datetime.combine(day, time.min, JORDAN)
 
 
 class ConsentReason(StrEnum):
@@ -122,5 +131,6 @@ __all__ = [
     "Standing",
     "accept",
     "accepted",
+    "begins",
     "standing",
 ]

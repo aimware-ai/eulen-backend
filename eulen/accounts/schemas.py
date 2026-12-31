@@ -134,7 +134,8 @@ class ConsentResponse(BaseModel):
 
     required: bool
     """Whether to ask. While true, a request that would change something is refused with
-    `consent_required`; reading, exporting, cancelling and deleting are not."""
+    `consent_required`; reading, exporting, cancelling, deleting and keeping web search off are
+    not."""
 
     reason: ConsentReason | None
     """`not_given` where the account accepted no version, `outdated` where it accepted an older
@@ -222,12 +223,14 @@ class MeResponse(BaseModel):
     """
 
     web_search_on_from: date | None
-    """The day the texts that turn web search on by default come into force, while that is still to
-    come and would change something for this person: it is off, and they never chose (§32.160).
+    """The day of the texts that turn web search on, for a person whose accepting them would turn it
+    on: they never chose, and have not accepted texts that new (§32.160).
 
     A client shown a date can say what is coming and offer to keep web search off, which is a
-    `PATCH /v1/me/preferences` of `web_search_enabled: false`. Null once they have chosen either
-    way, and from the day itself, when the consent step (`consent`) takes over.
+    `PATCH /v1/me/preferences` of `web_search_enabled: false`, answered before consent too. It is
+    set before the day, in Settings, and once those texts are in force, in the consent step
+    (`consent.required`). Null once the person has chosen either way or accepted, and where the day
+    has come while older texts are still in force.
     """
 
     sounds_enabled: bool
@@ -410,7 +413,8 @@ class PreferencesPatch(BaseModel):
     whether the router may reach the general web on their behalf at all, not when.
 
     **Either value is recorded as their choice, the one already showing included** (§32.160): a
-    `false` sent while web search is off by default keeps it off once the default is on.
+    `false` sent while web search is off by default keeps it off once the default is on. `false` is
+    taken before consent as well (§5.7), and holds when the person accepts.
     """
 
     sounds_enabled: bool | None = Field(default=None)

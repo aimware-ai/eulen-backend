@@ -14,7 +14,7 @@ made, and still refuses.
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime
 
 from eulen.accounts import consent
 from eulen.accounts.models import User
@@ -37,17 +37,22 @@ def is_on(user: User, standing: consent.Standing) -> bool:
     return accepted is not None and accepted >= consent.WEB_SEARCH_DEFAULT_VERSION
 
 
-def on_from(user: User, standing: consent.Standing) -> date | None:
-    """The day the texts that turn web search on by default come into force, for a person it will
-    change something for: it is off, and not because they said so. `None` for everyone else.
+def on_from(user: User, standing: consent.Standing, *, now: datetime) -> date | None:
+    """The day of the texts that turn web search on, for a person whose accepting them would: they
+    never chose, and have not accepted texts that new. `None` for everyone else.
 
-    `None` for them too once those texts are in force: from then on the consent step tells them.
+    It holds before that day and once those texts are in force, so Settings and the consent step
+    can both say what is coming and offer to keep web search off. Texts put in force early turn it
+    on when accepted all the same, so their day is told then too.
+
+    `None` as well where the day has begun and older texts are in force, late or stepped back to:
+    no day is then known, and one gone by would be a false promise.
     """
     if _chose(user) or is_on(user, standing):
         return None
-    if consent.VERSION >= consent.WEB_SEARCH_DEFAULT_VERSION:
-        return None
-    return consent.WEB_SEARCH_DEFAULT_VERSION
+    day = consent.WEB_SEARCH_DEFAULT_VERSION
+    in_force = day <= consent.VERSION
+    return day if in_force or now < consent.begins(day) else None
 
 
 __all__ = ["is_on", "on_from"]

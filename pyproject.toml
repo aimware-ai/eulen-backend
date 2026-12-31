@@ -1658,6 +1658,7 @@ ignore_imports = [
     "eulen.agent.tasks -> eulen.accounts.consent",
     "eulen.chat.conductor -> eulen.accounts.consent",
     "eulen.retention.jobs -> eulen.accounts.consent",
+    "eulen.retention.notices -> eulen.accounts.consent",
     # What outlives a request asks again whether its account may be used (§5.8).
     "eulen.agent.router -> eulen.accounts.standing",
     "eulen.chat.router -> eulen.accounts.standing",
