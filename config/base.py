@@ -2561,7 +2561,7 @@ class AppSettings(ProcessSettings):
 
     @model_validator(mode="after")
     def _dodo_metadata_secrets_are_secrets(self) -> AppSettings:
-        """Refuse a Dodo Payments signing secret too short to be one (§32.163).
+        """Refuse a Dodo Payments signing secret too short to be one (§32.165).
 
         Every entry verifies a signature, so an empty one — a `|` left at either end by a
         rotation — is a key everybody holds: anyone could then sign any account onto a payment

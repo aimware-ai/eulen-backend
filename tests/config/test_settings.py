@@ -411,7 +411,7 @@ def test_production_asks_nothing_of_the_processor_it_does_not_use(
 def test_a_dodo_signing_secret_too_short_to_be_one_is_refused(
     monkeypatch: pytest.MonkeyPatch, secrets: str
 ) -> None:
-    """Every entry verifies a signature (§32.163), so an empty one — a `|` left at either end
+    """Every entry verifies a signature (§32.165), so an empty one — a `|` left at either end
     by a rotation — is a key everybody holds, and anyone could sign any account onto a payment
     of their own. Refused at startup, in every profile, without repeating the value."""
     monkeypatch.setenv("DODO_PAYMENTS_METADATA_SECRETS", secrets)

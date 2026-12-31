@@ -179,7 +179,7 @@ One-way, push-only, signed. Eulen sends usage and health events to Track A's rec
 | Reference extraction | **Grobid** (separate small JVM service) | [ARCHITECTURE — §32.13] |
 | Embeddings | Provider-served embedding model, dimension ≤ 2000 | [ARCHITECTURE — §32.14] |
 | Reranking | **hosted GPU rerank route** (`rerankers` retained as the in-process alternative) | [EVIDENCE — synthesis §4.3; ARCHITECTURE — 2026-09-29] |
-| Payments | **Stripe** or **Dodo Payments**, one in use per deployment (§19.1); the official `stripe` and `dodopayments` SDKs | [DECIDED — founder, 2026-12-31, §32.163, superseding §4.9.4] |
+| Payments | **Stripe** or **Dodo Payments**, one in use per deployment (§19.1); the official `stripe` and `dodopayments` SDKs | [DECIDED — founder, 2026-12-31, §32.165, superseding §4.9.4] |
 | Transactional email | **Resend**, behind an internal mail interface; account emails rendered by the backend and handed over by the identity provider's send-email hook | [ARCHITECTURE — §32.15; DECIDED — founder D20, §32.115] |
 | CAPTCHA | **Cloudflare Turnstile** | [ARCHITECTURE — §32.16] |
 | Product analytics sink | **Tinybird** | [DECIDED — §4.4.3] |
@@ -2642,9 +2642,9 @@ Queue priority by tier — Standard (Idle), Priority (Plus and Pro), Highest (Ma
 
 ### 19.1 Processor
 
-**Two payment processors are supported, Stripe and Dodo Payments, and a deployment uses exactly one**, named by `BILLING_PROVIDER` (`stripe`, the default, or `dodo`). **[DECIDED — founder, 2026-12-31, §32.163, superseding §4.9.4's "Stripe is the sole payment processor"]** No MENA/regional-specific payment rails are required. **[DECIDED — §4.9.4]**
+**Two payment processors are supported, Stripe and Dodo Payments, and a deployment uses exactly one**, named by `BILLING_PROVIDER` (`stripe`, the default, or `dodo`). **[DECIDED — founder, 2026-12-31, §32.165, superseding §4.9.4's "Stripe is the sole payment processor"]** No MENA/regional-specific payment rails are required. **[DECIDED — §4.9.4]**
 
-Only the processor in use is served: its checkout, its portal and its webhook path. The other's path answers `404` and its variables are used for nothing. What §19.2–§19.7 say of Stripe holds for whichever processor is in use, in Stripe's vocabulary, which is the one events are stored in; §32.163 lists what differs under Dodo Payments. Moving a deployment that has paying customers from one to the other is an operator's procedure (`OPERATIONS.md` §5, "Changing the payment processor").
+Only the processor in use is served: its checkout, its portal and its webhook path. The other's path answers `404` and its variables are used for nothing. What §19.2–§19.7 say of Stripe holds for whichever processor is in use, in Stripe's vocabulary, which is the one events are stored in; §32.165 lists what differs under Dodo Payments. Moving a deployment that has paying customers from one to the other is an operator's procedure (`OPERATIONS.md` §5, "Changing the payment processor").
 
 ### 19.2 Subscriptions
 
@@ -3410,7 +3410,7 @@ Every architectural decision this document makes or carries, in one place. **Bas
 | 58 | Admit, then charge | An action is admitted while its windows have something left and charged against provider `usage` once it has finished; nothing is reserved before the work, which superseded reserve-then-settle on 2026-12-29 | DERIVED / ARCHITECTURE §32.65, §32.155 |
 | 59 | Auxiliary model calls | **Billed to the triggering turn**, charged exactly per call; the additive `w_aux` is superseded | DECIDED founder 2026-08-21, 2026-09-27 / §32.68, §32.75 |
 | 60 | Overage | 1.4× markup; offered only at the moment of block | DECIDED unit economics §10.2 |
-| 61 | Billing | Stripe or Dodo Payments, one in use (§32.163); annual + monthly, annual default; verify → persist raw → 200 → dispatch | DECIDED founder 2026-12-31 / DERIVED |
+| 61 | Billing | Stripe or Dodo Payments, one in use (§32.165); annual + monthly, annual default; verify → persist raw → 200 → dispatch | DECIDED founder 2026-12-31 / DERIVED |
 | 62 | Downgrade | Paused and resumable; dormancy computed, never materialised destructively | DECIDED blueprint §10.8 / ARCHITECTURE §32.58 |
 | 63 | Institutional | Sales-assisted only; hashed single-use keys; annual seat at one tier; 10/20/30/35–40% discounts; one admin | DECIDED §4.9.3 |
 | 64 | Saturation | Priority admission control with aging; genuine queued state; **no ETA, ever** | DECIDED §4.14 / ARCHITECTURE §32.59 |
@@ -4206,7 +4206,7 @@ No other document required an edit, and none was made to one.
 | `EULEN_BACKEND_ARCHITECTURE.md` §1 (platform scope), §10.4 | Restate the stage-1 stack and the shadcn/ui-exclusivity constraint | Marked superseded in place, 2026-12-04 |
 | `EULEN_REPO_RESEARCH_SYNTHESIS.md` §2.1, §4.4; `docs/evaluations/diligence/GROUP4_PDFCN_OPENDATALOADER.md` §3.2 | Assess frontend packages against the shadcn/ui-exclusivity constraint | Stale as a criterion; the evidence on each package stands — unchanged |
 
-**"Stripe is the sole payment processor" is stale by the founder decision of 2026-12-31** (§32.163): Dodo Payments is supported beside Stripe, and a deployment uses one of the two.
+**"Stripe is the sole payment processor" is stale by the founder decision of 2026-12-31** (§32.165): Dodo Payments is supported beside Stripe, and a deployment uses one of the two.
 
 | Document | Says | Status |
 |---|---|---|
@@ -5235,7 +5235,7 @@ And Deep Research wrote its report from passages alone, without its plan or its 
 **Ruled out.** (a) Telling the model not to write names: it would usually obey, which is not what the policy says. (b) A check in each provider: a new one could be added without it. (c) Taking out every name in the words: names are what many questions are about.
 **Governs.** §10.9, §10.7, §16.5, `eulen/knowledge/names.py`, `eulen/knowledge/sources.py`.
 
-### 32.163 Two payment processors, one in use: Dodo Payments beside Stripe
+### 32.165 Two payment processors, one in use: Dodo Payments beside Stripe
 **Decision** (founder, 2026-12-31): Eulen supports Dodo Payments alongside Stripe, each natively and in full, with exactly one in use at a time, chosen by an environment variable. Dodo Payments is the one to use now, and Stripe stays one setting away. This supersedes §4.9.4's "Stripe is the sole payment processor" (§19.1).
 **One setting.** `BILLING_PROVIDER` is `stripe` (the default, so a deployment that sets nothing is unchanged) or `dodo`. The processor it names is the only one built: its checkout, its portal and its webhook path are served, the other's path answers `404`, and the other's variables are used for nothing, so both sets can stay configured. Production requires the secrets of the processor in use and asks nothing of the other (`config/production.py`). One check is made whichever is in use: the form of the Dodo signing secret, below. A malformed one stops the start under Stripe too, so it is found when it is set and not at the switch.
 **One boundary, two implementations.** `billing/gateway.py`'s `PaymentGateway` is everything the backend asks of a processor: prices and whether one may be sold, a checkout, the portal, webhook verification, what a payment settled, refund totals, an account's live subscriptions, and ending a plan at its period end. `StripeGateway` and `DodoGateway` implement it, `factories.build_gateway` builds the one in use, and nothing outside `eulen/billing` knows which. What only Stripe has, a card saved without a purchase, is a separate capability (`PaymentGateway.saved_cards`) that a processor either offers or does not.

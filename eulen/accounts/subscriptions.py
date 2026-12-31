@@ -5,7 +5,7 @@ delete (§4.2, §19.2, §19.5, §32.58).
 truth for money (§19.1, §19.2), so these tables carry *entitlement* state and the two
 identifiers needed to talk to it — never a price, never an amount, never a
 revenue figure. The columns are named for Stripe and hold the ids of whichever processor
-wrote them (§32.163). A parallel revenue number in this schema would be a second source of
+wrote them (§32.165). A parallel revenue number in this schema would be a second source of
 truth that can disagree with the first, and §23.2 deliberately gives the Track A event
 vocabulary no revenue type for exactly the same reason.
 

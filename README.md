@@ -40,7 +40,7 @@ Phase 4 added what a student may do, what it costs, and who pays — the layer
 that had to exist before anything called a model (§0.3):
 
 - **Subscriptions and billing** (§19) — Stripe or Dodo Payments, one in use
-  per deployment (`BILLING_PROVIDER`, §32.163), Idle/Plus/
+  per deployment (`BILLING_PROVIDER`, §32.165), Idle/Plus/
   Pro/Max, annual and monthly with annual defaulted, prices read from Stripe
   rather than configured, and a webhook receiver that verifies, persists the
   raw envelope, answers 200 and only then dispatches.

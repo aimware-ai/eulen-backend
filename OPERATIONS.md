@@ -1454,7 +1454,7 @@ does not need to be renewed again, to a later date or at all.
 ### Changing the payment processor
 
 Stripe and Dodo Payments are both supported and a deployment uses one, named by `BILLING_PROVIDER`
-(`stripe`, the default, or `dodo`; architecture §19.1, §32.163). Only the processor in use is built:
+(`stripe`, the default, or `dodo`; architecture §19.1, §32.165). Only the processor in use is built:
 the other's webhook path answers `404` and its variables are used for nothing, so both sets stay
 configured and the switch is one value. **Every service reads the setting and refuses to start
 without the secrets of the processor it names** (§6), so the variables go on every service that
@@ -1462,7 +1462,7 @@ holds the Stripe pair today, and all of them are redeployed together.
 
 **Setting up Dodo Payments, once.** Sell Eulen from a Dodo Payments business that sells nothing
 else: a person's Dodo customer is found by email address on a product's payment link, and a
-customer of another product would not be on file here to be told apart (§32.163).
+customer of another product would not be on file here to be told apart (§32.165).
 
 1. **Products.** One per plan and interval, and one for overage credits. Each plan product is a
    subscription priced in US dollars at exactly the plan's configured price (§32.107), billed every
@@ -1481,7 +1481,7 @@ customer of another product would not be on file here to be told apart (§32.163
    at least 32 characters, with no space around the `|` where there are two, and no service
    starts on a shorter or an empty entry or on such a space, whichever processor is in use):
    it signs the account on every checkout, and a payment without that signature moves nobody's
-   plan (§32.163). The return pages are the same three `BILLING_*_URL` variables as Stripe's.
+   plan (§32.165). The return pages are the same three `BILLING_*_URL` variables as Stripe's.
 3. **The webhook.** In Dodo's dashboard add the endpoint `https://<the API's domain>/webhooks/dodo`
    with every `subscription.*` event, `payment.succeeded`, `refund.succeeded` and every `dispute.*`
    event, and put its signing secret in `DODO_PAYMENTS_WEBHOOK_KEY`. Any other event sent is stored
@@ -1489,7 +1489,7 @@ customer of another product would not be on file here to be told apart (§32.163
 4. **Subscription settings.** With Dodo's grace period on, a subscription whose renewal fails is
    `past_due` and keeps its plan while Dodo retries; without it, or once the retries end, it is
    `on_hold` and the plan pauses (§19.5). Either is supported.
-5. **A test-mode run before the first live sale** (§32.163 lists what Dodo's documentation does not
+5. **A test-mode run before the first live sale** (§32.165 lists what Dodo's documentation does not
    state): a plan bought and its event applied; a plan cancelled from the portal and the event that
    reports it; a failed renewal and its recovery; an overage purchase granted once Dodo posts its
    fee; a refund; a dispute, for the form its amount takes; and that the plan's subscription
@@ -1502,7 +1502,7 @@ customer of another product would not be on file here to be told apart (§32.163
    A payment whose fee never appears (Dodo's SDK names a fee in another currency than the
    settlement's) is refunded in Dodo's dashboard: nothing grants credits for a fee that is unknown.
 7. **A subscription paid late, after its account moved to other cover** (another plan, a seat or
-   a granted plan), is ignored and is not looked at again (§32.163), though Dodo goes on charging
+   a granted plan), is ignored and is not looked at again (§32.165), though Dodo goes on charging
    it. The sign is a log line with the account's `user_id` saying a subscription event was
    ignored: a warning that it "names a subscription this account is not on", or a line at
    info that the account is on an institutional seat or a granted plan. Cancel that
@@ -1537,7 +1537,7 @@ is opened a checkout as a new customer; its portal answers `billing_unavailable`
 
 **While Dodo Payments is in use** the seat's personal-card fallback is not offered whatever
 `INSTITUTIONAL_CARD_FALLBACK_ENABLED` says, the portal opens whole rather than at a cancellation,
-and an institution's invoice events are not recorded (§32.163).
+and an institution's invoice events are not recorded (§32.165).
 
 **Changing back** is the same procedure with the two processors exchanged. No migration runs in
 either direction.
