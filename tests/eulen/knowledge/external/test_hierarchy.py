@@ -695,6 +695,21 @@ async def test_papers_are_returned_when_the_registrants_and_the_corpus_are_slow(
     assert len(slow_writes) <= 8
 
 
+async def test_an_answer_carries_as_many_papers_as_it_was_asked_for(
+    session: AsyncSession, database: object, slow_writes: list[str]
+) -> None:
+    """All eight, where there is time for them, and none of the other forty-two is written."""
+    found = tuple(candidate(f"10.1000/full.{i:02}", f"Paper {i:02}", SOUND_TEXT) for i in range(50))
+
+    outcome = await academic(StubProvider("crossref", candidates=found), database=database).search(
+        request(deadline_seconds=60.0)
+    )
+
+    assert outcome.state is CapabilityState.OK
+    assert [p.document_title for p in outcome.passages] == [f"Paper {i:02}" for i in range(8)]
+    assert len(slow_writes) == 8
+
+
 @pytest.mark.parametrize("failure", ["hangs", "raises"])
 async def test_a_rung_whose_own_code_fails_is_an_error_and_the_descent_continues(
     session: AsyncSession, database: object, monkeypatch: pytest.MonkeyPatch, failure: str

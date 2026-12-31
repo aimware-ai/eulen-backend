@@ -14,8 +14,11 @@ relevance signal wearing a credibility label, and the ceiling is what stops that
 from __future__ import annotations
 
 import asyncio
+import itertools
+import random
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
@@ -471,13 +474,147 @@ async def test_what_is_known_before_the_write_is_what_is_stored_after_it(
         }
 
     async with database.session() as session:
-        before = known(await store.load(session, keys), reported)
+        before = known(await store.linked(session, keys), reported)
         await store.record(session, reported, now=NOW)
     async with database.session() as session:
         after = await store.load(session, keys)
 
     assert facts(before) == facts(after)
     assert before["pmid:4"].retracted and before["pmid:3"].retracted
+
+
+# --------------------------------------- a flag covers every name a paper goes by (§32.40) ---
+
+NAMES = ("doi:10.1/x", "doi:10.1/y", "pmid:31", "pmid:32", "openalex:W1")
+SAID = [
+    frozenset(names)
+    for names in (
+        *((name,) for name in NAMES),
+        ("doi:10.1/x", "pmid:31"),
+        ("doi:10.1/x", "pmid:32"),
+        ("doi:10.1/y", "pmid:31"),
+        ("pmid:31", "openalex:W1"),
+        ("doi:10.1/x", "openalex:W1"),
+        ("doi:10.1/y", "pmid:32", "openalex:W1"),
+    )
+]
+"""What one row or one provider can say a paper is called."""
+
+Claim = tuple[frozenset[str], bool]
+"""The names a row or a report gives one paper, and whether it calls the paper retracted."""
+
+CLAIMS: tuple[Claim, ...] = tuple(itertools.product(SAID, (False, True)))
+
+
+@dataclass(frozen=True)
+class Case:
+    stored: tuple[Claim, ...]
+    reported: tuple[Claim, ...]
+
+    def excludes(self, name: str) -> bool:
+        """**The definition.** Start from one name and walk to every name that a row or a report
+        gives together with one already reached. A paper so named is out if anything met on the
+        way calls it retracted."""
+        reached, claims = {name}, [*self.stored, *self.reported]
+        for _ in claims:
+            for names, _flagged in claims:
+                if reached & names:
+                    reached |= names
+        return any(flagged for names, flagged in claims if reached & names)
+
+
+def possible(case: Case) -> bool:
+    """A DOI has one row."""
+    dois = [name for names, _ in case.stored for name in names if name.startswith("doi:")]
+    return len(dois) == len(set(dois))
+
+
+def few() -> Iterator[Case]:
+    """Every case of at most one row and two reports."""
+    for stored in ((), *((claim,) for claim in CLAIMS)):
+        for count in (1, 2):
+            for reported in itertools.product(CLAIMS, repeat=count):
+                yield Case(stored, reported)
+
+
+def drawn(count: int) -> list[Case]:
+    """Larger ones, the same at every run."""
+    draw = random.Random(2026)
+    cases: list[Case] = []
+    while len(cases) < count:
+        case = Case(
+            tuple(draw.choices(CLAIMS, k=draw.randint(0, 3))),
+            tuple(draw.choices(CLAIMS, k=draw.randint(1, 4))),
+        )
+        if possible(case):
+            cases.append(case)
+    return cases
+
+
+def split(names: frozenset[str], suffix: str = "") -> tuple[str | None, dict[str, str]]:
+    ids = {name.partition(":")[0]: name.partition(":")[2] + suffix for name in names}
+    return ids.pop("doi", None), ids
+
+
+def as_row(claim: Claim, suffix: str = "") -> SourceRecord:
+    doi, ids = split(claim[0], suffix)
+    return record(doi=doi, external_ids=ids, retracted=claim[1])
+
+
+def as_report(claim: Claim, suffix: str = "") -> CredibilitySignals:
+    doi, ids = split(claim[0], suffix)
+    return CredibilitySignals(doi=doi, external_ids=ids, retracted=claim[1])
+
+
+def told(found: Mapping[str, SourceRecord], names: Sequence[str], suffix: str = "") -> set[str]:
+    """The names of these that `found` answers with a retracted record."""
+    return {name for name in names if excluded(found.get(name + suffix))}
+
+
+def test_a_flag_covers_every_name_linked_to_it_before_anything_is_written() -> None:
+    """Whichever row or report links them, and through however many others."""
+    wrong = []
+    for case in itertools.chain(few(), drawn(6000)):
+        met = sorted({name for names, _ in case.reported for name in names})
+        rows = [as_row(claim) for claim in case.stored]
+        records = known(rows, [as_report(claim) for claim in case.reported])
+        if told(records, met) != {name for name in met if case.excludes(name)}:
+            wrong.append(case)
+
+    assert not wrong, (len(wrong), wrong[0])
+
+
+async def test_a_flag_covers_every_name_linked_to_it_once_it_is_written(
+    database: Database,
+) -> None:
+    """A later turn may find the paper by any one of its names. Every case has names of its own,
+    so that hundreds share a transaction, and each name is looked up without the others."""
+    store, cases = CredibilityStore(), [*random.Random(7).sample([*few()], 1000), *drawn(2000)]
+    wrong = []
+    for start in range(0, len(cases), 250):
+        batch = [(f"-{start + i}", case) for i, case in enumerate(cases[start : start + 250])]
+        reported = [as_report(claim, suffix) for suffix, case in batch for claim in case.reported]
+        async with database.session() as session:
+            session.add_all(
+                as_row(claim, suffix) for suffix, case in batch for claim in case.stored
+            )
+        async with database.session() as session:
+            keys = [key for signals in reported for key in signals.keys]
+            before = known(await store.linked(session, keys), reported)
+            await store.record(session, reported, now=NOW)
+        after: dict[str, SourceRecord] = {}
+        async with database.session() as session:
+            for name in NAMES:
+                asked = [name + suffix for suffix, _ in batch]
+                found = await store.load(session, asked)
+                after |= {key: found[key] for key in asked if key in found}
+        for suffix, case in batch:
+            met = sorted({name for names, _ in case.reported for name in names})
+            out = {name for name in NAMES if case.excludes(name)}
+            if told(before, met, suffix) != out & set(met) or told(after, NAMES, suffix) != out:
+                wrong.append((case, told(before, met, suffix), told(after, NAMES, suffix)))
+
+    assert not wrong, (len(wrong), wrong[0])
 
 
 async def test_the_retraction_sweep_writes_in_doi_order() -> None:

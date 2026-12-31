@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import cast
@@ -31,8 +31,8 @@ from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import Action
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.data.redis import RedisConnection
+from eulen.knowledge.external import candidate_ranking, plans
 from eulen.knowledge.external import materialise as materialise_module
-from eulen.knowledge.external import plans
 from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.pacing import POLICIES, ProviderPacer, ProviderPolicy
 from eulen.knowledge.external.preprint_resolution import PreprintResolver
@@ -162,6 +162,13 @@ def silent_registrants() -> PreprintResolver:
         datacite=_SilentRegistrant(),  # type: ignore[arg-type]
         pacer=unpaced(),
     )
+
+
+@pytest.fixture(autouse=True)
+def no_flag_waiting() -> Iterator[None]:
+    """A flag one test could not file is not known to the next."""
+    yield
+    candidate_ranking._unfiled.clear()
 
 
 @pytest.fixture

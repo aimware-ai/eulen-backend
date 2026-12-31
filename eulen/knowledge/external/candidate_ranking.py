@@ -42,13 +42,14 @@ new paper takes about seventeen statements, so the fifty a search returns took l
 second or so the paper rung has left once it has read its papers; the rung's deadline then
 cancelled the whole stage, and a question whose papers had been found was answered from none.
 
-**Each paper is written in a transaction of its own**, the ones that are stored already first and
-then the best first, and those written when the time runs out are what the answer gets. Every writer
-of the shared corpus waits for one lock (`corpus.lock_lexeme_statistics`), so turns that meet new
+**Each paper is written in a transaction of its own**, the ones that need no write first and then
+the best first, and those stored when the time runs out are what the answer gets. Every writer of
+the shared corpus waits for one lock (`corpus.lock_lexeme_statistics`), so turns that meet new
 papers at the same moment write one after another. In one transaction for all of them, a turn that
-got the lock late lost the papers it had written with the one it had not, and a stored paper, which
-takes no lock, waited behind a new one that did. With none written this raises `TimeoutError`,
-because papers that were found and could not be kept are a failure and not an empty result.
+got the lock late lost the papers it had written with the one it had not, and a paper stored as it
+was found, which takes no lock, waited behind a new one that did. A write that fails costs its own
+paper alone. With none stored this raises, because papers that were found and could not be kept
+are a failure and not an empty result.
 
 **The registrants are asked beside the ranking, never before it.** What a work is decides how a
 passage is described and nothing about its order, so the lookup shares the ranking's time, ends at
@@ -61,9 +62,14 @@ a candidate Crossref's own search produced already carries the answer it would b
 **The catalogue is written beside the ranking too** (`_catalogue`). Nothing in this turn reads it,
 and another writer can hold one of its rows for longer than the turn has, so the turn waits for it
 only briefly. A retraction reported just now is the one part a later turn could need and might not
-be told again, so it is written first and by itself, and goes on being tried after the turn has its
-papers. The rest is optional: a work that is not catalogued carries no boost, and is catalogued by
-the next turn that meets it.
+be told again, so it is written first and by itself, with whatever links it to the paper's other
+names, and goes on being tried after the turn has its papers. **Until it is written it is kept in
+memory** (`_unfiled`) and read with the stored records, because the next rung of the same descent
+may find the paper by another name within the second. Another process does not see it until it is
+written: there the paper is excluded only if a provider reports the retraction again. One that
+could not be written is not tried again, and is kept until this process ends or `UNFILED_WORKS`
+newer ones push it out. The rest is optional: a work that is not catalogued carries no boost, and
+is catalogued by the next turn that meets it.
 
 **Bounded by the caller, and it knows by when.** `AcademicSource.search` wraps its call to
 this stage in its own `asyncio.wait_for` against the rung's remaining budget, and
@@ -120,7 +126,9 @@ from eulen.knowledge.external.fusion import merge
 from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.external.materialise import (
     ExternalCandidate,
+    Standing,
     materialise_all,
+    raise_if_cancelled,
     standing_text,
 )
 from eulen.knowledge.external.models import SourceRecord, document_identity
@@ -156,6 +164,14 @@ three statements, so more than this is another writer holding one of the rows.""
 
 FLAG_SECONDS: Final = 30.0
 """How long a retraction reported just now may wait for its row, after the turn if need be."""
+
+UNFILED_WORKS: Final = 256
+"""The most works kept in memory because a flag on them is not written yet. A turn reports one or
+two; more than this is a database that has taken no writes for a long time."""
+
+_unfiled: Final[dict[tuple[str, ...], CredibilitySignals]] = {}
+"""What providers said in this process of papers that a flag covers, by the names they gave, until
+it is written (`_catalogue`). The oldest first."""
 
 _cataloguing: Final[set[asyncio.Task[None]]] = set()
 """The catalogue writes under way. The event loop keeps no reference of its own."""
@@ -228,9 +244,13 @@ async def rank(
     )
     try:
         reported = [candidate.signals for candidate in candidates if candidate.signals is not None]
+        # Read before the rows are, so that a flag being written meanwhile is in one or the other.
+        told = [*_unfiled.values(), *reported]
         async with database.session() as session:
-            stored = await store.load(session, [key for each in reported for key in each.keys])
-            records = known(stored, reported)
+            rows = await store.linked(session, [key for each in told for key in each.keys])
+            records = known(rows, told)
+            flagged = [each for each in reported if _covered(each, records)]
+            _keep(flagged)
             # §32.40: exclusion, not down-ranking, and *before* ranking. A retracted paper must
             # not be able to reach a student at all, so it is removed from the candidate set
             # rather than penalised inside it. It is looked for by every identifier the paper
@@ -241,7 +261,8 @@ async def rank(
                 records,
             )
             standing = await standing_text(session, admissible)
-        catalogue = asyncio.create_task(_catalogue(database, store, reported, now=now))
+        others = [each for each in reported if not _covered(each, records)]
+        catalogue = asyncio.create_task(_catalogue(database, store, flagged, others, now=now))
         _cataloguing.add(catalogue)
         catalogue.add_done_callback(_cataloguing.discard)
         catalogue_by = time.monotonic() + CATALOGUE_SECONDS
@@ -265,38 +286,42 @@ async def rank(
             asked.cancel()
 
     wanted = max(1, wanted)
-    chosen = {passage.document_id: None for passage in reranked[:wanted]}
+    chosen = dict.fromkeys(passage.document_id for passage in reranked[:wanted])
     found = {document_identity(paper.canonical_id): paper for paper in admissible}
-    papers = _preprinted(
-        _resolved(
-            resolver,
-            [found[each] for each in sorted(chosen, key=lambda each: each not in standing)],
-        ),
-        answers,
-    )
+    papers = _preprinted(_resolved(resolver, [found[each] for each in chosen]), answers)
+    papers.sort(key=lambda paper: _needs_a_write(paper, standing))
     written: list[Passage] = []
+    failure: Exception | None = None
     try:
         async with asyncio.timeout(
             None if deadline is None else deadline - HANDOVER_SECONDS - time.monotonic()
         ):
             for paper in papers:
-                async with database.session() as session:
-                    stored_as = await materialise_all(
-                        session,
-                        [paper],
-                        disclosure=disclosure,
-                        english_configuration=english_configuration,
-                        arabic_configuration=arabic_configuration,
-                        now=now,
-                    )
-                written += stored_as
-    except TimeoutError:
-        if not written:
-            raise
-        logger.info(
-            "The time ran out before every paper was written; the ones that were are kept",
-            extra={"papers": len(papers), "passages": len(written)},
-        )
+                try:
+                    async with database.session() as session:
+                        stored_as = await materialise_all(
+                            session,
+                            [paper],
+                            disclosure=disclosure,
+                            english_configuration=english_configuration,
+                            arabic_configuration=arabic_configuration,
+                            now=now,
+                        )
+                except Exception as error:
+                    raise_if_cancelled(error)
+                    failure = error
+                    logger.warning("A paper could not be written", exc_info=True)
+                else:
+                    written += stored_as
+    except TimeoutError as error:
+        failure = error
+        if written:
+            logger.info(
+                "The time ran out before every paper was written; the ones that were are kept",
+                extra={"papers": len(papers), "passages": len(written)},
+            )
+    if failure is not None and not written:
+        raise failure
     # The next rung of this descent reads what this one catalogued, so it is worth the moment it
     # takes, and no more than that. The write itself goes on (`_catalogue`).
     wait_until = catalogue_by if write_by is None else min(catalogue_by, write_by)
@@ -304,24 +329,38 @@ async def rank(
     return _cited(reranked, written, wanted=wanted)
 
 
+def _needs_a_write(paper: ExternalCandidate, standing: Mapping[uuid.UUID, Standing]) -> bool:
+    stored = standing.get(document_identity(paper.canonical_id))
+    return stored is None or stored.changed_by(paper)
+
+
+def _covered(signals: CredibilitySignals, records: Mapping[str, SourceRecord]) -> bool:
+    """Whether a flag covers this work under any of its names (`credibility`)."""
+    return any(excluded(records.get(key)) for key in signals.keys)
+
+
+def _keep(flagged: Sequence[CredibilitySignals]) -> None:
+    """Hold these until they are written (`_unfiled`), letting the oldest go past the bound."""
+    for each in flagged:
+        _unfiled.pop(each.keys, None)
+        _unfiled[each.keys] = each
+    while len(_unfiled) > UNFILED_WORKS:
+        del _unfiled[next(iter(_unfiled))]
+
+
 async def _catalogue(
     database: Database,
     store: CredibilityStore,
-    reported: Sequence[CredibilitySignals],
+    flagged: Sequence[CredibilitySignals],
+    others: Sequence[CredibilitySignals],
     *,
     now: datetime,
 ) -> None:
-    """File what the providers said of these works, the retracted ones first and by themselves.
-
-    With a retracted one goes every other report that shares an identifier with it, so that the
-    flag is filed under each name the paper was given.
+    """File what the providers said of these works, those a flag covers first and by themselves.
 
     Each part has a session of its own, so one that is cut short takes nothing else with it, and a
     failure is logged and raised to nobody: the turn's papers do not depend on it.
     """
-    names = {key for each in reported if each.retracted for key in each.keys}
-    flagged = [each for each in reported if not names.isdisjoint(each.keys)]
-    others = [each for each in reported if names.isdisjoint(each.keys)]
     for signals, seconds in ((flagged, FLAG_SECONDS), (others, CATALOGUE_SECONDS)):
         if not signals:
             continue
@@ -334,6 +373,10 @@ async def _catalogue(
                 exc_info=True,
                 extra={"works": len(signals), "retracted": signals is flagged},
             )
+        else:
+            for each in signals:
+                if _unfiled.get(each.keys) is each:
+                    del _unfiled[each.keys]
 
 
 def _cited(
@@ -357,7 +400,7 @@ def _cited(
 def _ordered(
     candidates: Sequence[ExternalCandidate],
     records: Mapping[str, SourceRecord],
-    standing: Mapping[uuid.UUID, tuple[str, ...]],
+    standing: Mapping[uuid.UUID, Standing],
     *,
     now_year: int,
 ) -> list[Passage]:
@@ -397,9 +440,8 @@ def _ordered(
     pieces: list[Passage] = []
     for candidate in ranked:
         document_id = document_identity(candidate.canonical_id)
-        texts = standing.get(document_id)
-        if texts is None:
-            texts = chunk_text(candidate.text.strip())
+        stored = standing.get(document_id)
+        texts = stored.texts if stored is not None else chunk_text(candidate.text.strip())
         pieces.extend(
             Passage(
                 chunk_id=uuid.uuid4(),
@@ -469,9 +511,7 @@ def _retracted(candidate: ExternalCandidate, records: Mapping[str, SourceRecord]
 
     The provider's own word is read too because a work with no identifier has no record."""
     signals = candidate.signals
-    return signals is not None and (
-        signals.retracted or any(excluded(records.get(key)) for key in signals.keys)
-    )
+    return signals is not None and (signals.retracted or _covered(signals, records))
 
 
 def _each_once(
