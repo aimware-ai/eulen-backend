@@ -26,7 +26,9 @@ Sara" has not asked for a search about Sara.
   Sara", "Sara Al-Masri" of a longer name, "SaraAhmad". Up to `BETWEEN` other words may stand
   between them where they are spelled as on the account ("Sara Khaled Ahmad"); those stay, but for
   an initial or a "bin".
-- **Spelled as on the account** means whatever the case, accents, vowel marks or hamza. Words that
+- **Spelled as on the account** means whatever the case, accents, vowel marks or hamza, and with a
+  last ى or ي, which are written for each other (ليلى, ليلي). Only "على" is read by what follows it
+  (`_Read.names_ali`), because it is "on" far more often than Ali. Words that
   are only *like* the name's count too, where they are long enough together (`ENOUGH_SOUNDS`):
   within the Latin script another way of writing the vowels (Ahmed, Mohammad), and across the
   scripts the same consonants (Ahmad, أحمد). Arabic is spelled one way, so within it only the
@@ -47,6 +49,7 @@ import time
 import unicodedata
 import uuid
 from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import Final
@@ -94,6 +97,13 @@ NAME_WORDS: Final = 8
 """How many words of a display name are compared. A full name has four or five, and a provider's
 name may be of any length, chosen by its owner."""
 
+LONG: Final = 20_000
+"""How many characters are read apart from everything else. Fewer take milliseconds."""
+
+_LONG_READS: Final = ThreadPoolExecutor(max_workers=1, thread_name_prefix="names")
+"""Where long text is read, one at a time. Reading cannot be stopped once it starts, and the threads
+`asyncio.to_thread` uses are shared with uploads, storage and recall."""
+
 _LINKS: Final = frozenset(
     {"bin", "ben", "ibn", "bint", "van", "von", "der", "den", "de", "di", "da", "la"}
     | {"بن", "ابن", "بنت"}
@@ -126,7 +136,7 @@ _LATIN_SOUNDS: Final = (
 )
 _LATIN_LETTERS: Final = str.maketrans("eiouqcpvg", "aaaakkbfj")
 _ARABIC_LETTERS: Final = str.maketrans(
-    "اعءويېهحخجغشسصثتطذدضزظقكبفلمنر", "aaawyyhhxjj$sstttdddzzkkbflmnr"
+    "اعءويهحخجغشسصثتطذدضزظقكبفلمنر", "aaawyhhxjj$sstttdddzzkkbflmnr"
 )
 _ARTICLE: Final = re.compile(r"(?:ال|[ae]l)(?=.{3})")
 _JOINED: Final = re.compile(r"(?=.)[وف]?[بكل]?")
@@ -172,21 +182,60 @@ class _Word:
         return self.plain in _LINKS or (len(self.plain) == 1 and self.plain.isalpha())
 
 
+def _letters(word: str) -> str:
+    # The line that stretches a word (عـلى) counts as a letter of it otherwise.
+    return "".join(filter(str.isalnum, unicodedata.normalize("NFKD", word).replace("ـ", "")))
+
+
 def _plain(word: str) -> str:
-    letters = "".join(filter(str.isalnum, unicodedata.normalize("NFKD", word)))
-    # `normalise` makes one letter of ى and ي, for a name typed from memory. Here that would make
-    # the name علي of the word على, "on".
-    return normalise(letters.replace("ى", "ې"))
+    return normalise(_letters(word))
 
 
 _PARTICLES: Final = frozenset(
     map(
         _plain,
-        ("من", "على", "إلى", "عن", "في", "هل", "لم", "لن", "لنا", "أن", "إن", "لأن", "هذا", "هذه"),
+        ("من", "عن", "في", "هل", "لم", "لن", "لنا", "أن", "إن", "لأن", "هذا", "هذه"),
     )
 )
 """Arabic words that sound like a name written in Latin letters and never are one: "من خلال" is not
 Mona Khalil."""
+
+_ON: Final = re.compile("[وف]?على")
+_TO: Final = re.compile("[وف]?(?:الى|حتى)")
+"""What `_plain` would make one with a name: "on" with علي, "until" with the family name حتي. They
+are told apart before it, by their last letter."""
+
+_AFTER_ON: Final = frozenset(
+    map(
+        _plain,
+        (
+            "حسن",
+            "صالح",
+            "محمد",
+            "حسين",
+            "ناصر",
+            "سالم",
+            "سلامة",
+            "شريف",
+            "مصري",
+            "خطيب",
+            "نجار",
+            "خليل",
+            "عودة",
+            "فضل",
+            "جمال",
+            "كمال",
+            "صلاح",
+            "نور",
+            "نصر",
+            "كريم",
+            "أمين",
+            "شرف",
+        ),
+    )
+)
+"""Family names, here without the article, that ordinary text has after "on" as well: "يعتمد على
+حسن الإدارة" is not about Ali Hassan."""
 
 
 def _word(plain: str) -> _Word:
@@ -233,6 +282,9 @@ class _Read:
             or known.setdefault(match["word"], _word(_plain(match["word"])))
             for match in matches
         ]
+        said = [_letters(match["word"]) if "ى" in match["word"] else "" for match in matches]
+        self.on = {at for at, word in enumerate(said) if _ON.fullmatch(word)}
+        self.to = {at for at, word in enumerate(said) if _TO.fullmatch(word)}
         self.plain: dict[str, list[int]] = {}
         self.joined: dict[str | tuple[bool, str], list[int]] = {}
         self.like: dict[tuple[bool, str], list[int]] = {}
@@ -258,6 +310,18 @@ class _Read:
             _GAP.fullmatch(self.text, self.spans[at][1], self.spans[at + 1][0])
             for at in range(one, other)
         )
+
+    def names_ali(self, at: int, hits: Mapping[int, Mapping[int, bool]]) -> bool:
+        """Whether the "على" here is Ali. "On" always has a noun after it, so it is Ali at the end,
+        before another such word, and before a word spelled as in the name and no ordinary noun."""
+        if at + 1 == len(self.words):
+            return True
+        if self.text[self.spans[at][1] : self.spans[at + 1][0]].strip():
+            return True
+        after = self.words[at + 1]
+        if at + 1 in self.on | self.to or after.plain in _PARTICLES:
+            return True
+        return any(hits.get(at + 1, {}).values()) and _bare(after).plain not in _AFTER_ON
 
 
 def _named(read: _Read, name: Sequence[_Word]) -> set[int]:
@@ -294,6 +358,11 @@ def _named(read: _Read, name: Sequence[_Word]) -> set[int]:
     # What is joined to a name is joined to its first word: "سارة وأحمد" is two people.
     opening = {at: places for at, places in opening.items() if at not in hits}
     hits |= opening
+    hits = {
+        at: places
+        for at, places in hits.items()
+        if at not in read.to and (at not in read.on or read.names_ali(at, hits))
+    }
 
     run: list[int] = []
     for at in sorted(hits):
@@ -353,6 +422,9 @@ class _Kept:
         self._like: set[tuple[bool, str]] = set()
         self._sound: set[tuple[bool, str]] = set()
         for written in {match["word"].casefold() for match in _WORD.finditer(text)}:
+            # "On" and "to" are in most messages, and are not the person writing the name Ali.
+            if _ON.fullmatch(letters := _letters(written)) or _TO.fullmatch(letters):
+                continue
             word = _word(_plain(written))
             for form in (word, *map(_word, _unjoined(word))):
                 bare = _bare(form)
@@ -471,8 +543,12 @@ class NamesWithheld:
                 if names is None:
                     names = Names(await self._people(request), request)
                     request.withheld.names = names
-                # On a thread: a long message takes longer to read than the loop may be held.
-                asked = await asyncio.to_thread(names.without, request)
+                # On a thread: a long message takes longer to read than the loop may be held. One
+                # still waiting for its turn when the time is up is never read.
+                long = len(request.query) + len(request.typed or "") > LONG
+                asked = await asyncio.get_running_loop().run_in_executor(
+                    _LONG_READS if long else None, names.without, request
+                )
         except TimeoutError:
             if not limit.expired():
                 raise

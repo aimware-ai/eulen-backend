@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 from typing import Any
@@ -26,7 +28,7 @@ from eulen.agent.models import GroupRole, StudyGroup, StudyGroupMember
 from eulen.chat.models import Message, MessageRole, Thread
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
-from eulen.knowledge import retrieval
+from eulen.knowledge import names, retrieval
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
 from eulen.knowledge.names import Names, NamesWithheld, Person
 from eulen.knowledge.runtime import build_knowledge_runtime
@@ -100,6 +102,16 @@ def asked(query: str, *names: str, **overrides: Any) -> str | None:
         ("سارة أحمد", "خطة دراسة لسارة احمد في الأحياء", "خطة دراسة في الأحياء"),
         ("سارة أحمد", "ملخص سَارَة أحْمَد للأحياء", "ملخص للأحياء"),
         ("عبد الرحمن المصري", "بحث عبدالرحمن المصري عن الخلية", "بحث عن الخلية"),
+        # A last ى and ي are written for each other.
+        ("ليلى حداد", "ملخص ليلي حداد للأحياء", "ملخص للأحياء"),
+        ("ليلي حداد", "ملخص ليلى حداد للأحياء", "ملخص للأحياء"),
+        ("مصطفى حداد", "ملخص مصطفي حداد للأحياء", "ملخص للأحياء"),
+        ("سارة الزعبي", "ملخص سارة الزعبى للأحياء", "ملخص للأحياء"),
+        # "على" is Ali where it cannot be "on": before a word of the name, or before no noun.
+        ("علي حداد", "ملخص على حداد للأحياء", "ملخص للأحياء"),
+        ("على حداد", "ملخص علي حداد للأحياء", "ملخص للأحياء"),
+        ("محمد علي", "الانقسام، محمد على", "الانقسام،"),
+        ("سارة علي", "خطة سارة على في الأحياء", "خطة في الأحياء"),
     ],
 )
 def test_a_name_a_model_wrote_is_taken_out(name: str, query: str, left: str) -> None:
@@ -145,6 +157,14 @@ def test_a_name_spelled_another_way_or_in_the_other_script_is_taken_out(
         ("لينا صالح", "لأن السؤال صعب"),
         ("علي العمري", "بناء على المعايير"),
         ("سارة أحمد", "سارة وأحمد في القصة"),
+        ("علي حسن", "يعتمد على حسن الإدارة"),
+        ("علي حسن", "التدريب وعلى حسن التنظيم"),
+        ("علي المصري", "أثر النيل على المصري القديم"),
+        ("محمد علي", "نزول الوحي على محمد"),
+        ("محمد علي", "أثر محمد على العرب"),
+        ("Ali Hassan", "يعتمد على حسن الإدارة"),
+        ("Ali Masri", "العادات المـصريـة عـلى مر العصور"),
+        ("سارة حتي", "سارة حتى الفصل الثالث"),
         ("Mona Khalil", "من خلال التجربة"),
         ("Ali Awad", "على الأداء الأكاديمي"),
         ("Sara Ahmad", "Sara met her old friend Ahmad"),
@@ -187,6 +207,13 @@ def test_what_the_person_typed_themselves_stays() -> None:
     assert (
         asked("Omar Khayyam poetry", "Omar Khayyam", typed="Khayyam's poetry") == "Khayyam poetry"
     )
+
+
+def test_typing_the_word_on_does_not_keep_the_name_ali() -> None:
+    typed = "اشرح لي أثر الحرارة على الخلية"
+
+    assert asked("ملخص علي حداد", "علي حداد", typed=typed) == "ملخص"
+    assert asked("notes of Ali Haddad", "Ali Haddad", typed=typed) == "notes of"
 
 
 def test_the_course_and_the_university_a_question_is_about_are_never_changed() -> None:
@@ -472,22 +499,23 @@ async def test_the_names_are_read_once_for_all_the_sources_of_a_walk(
     assert len(reads) == 2
 
 
+class Known:
+    """Stands for the database: Sara asks."""
+
+    def session(self) -> Any:
+        return self
+
+    async def __aenter__(self) -> Any:
+        return self
+
+    async def __aexit__(self, *_: object) -> None: ...
+
+    async def execute(self, _: object) -> list[Any]:
+        return [SimpleNamespace(id=uuid.uuid4(), display_name="Sara Ahmad", email="s@x.test")]
+
+
 async def test_a_long_message_is_read_off_the_loop_and_within_the_rungs_time() -> None:
     """A message can hold two million characters, and its words are read to know which to keep."""
-
-    class Known:
-        """Stands for the database: Sara asks."""
-
-        def session(self) -> Any:
-            return self
-
-        async def __aenter__(self) -> Any:
-            return self
-
-        async def __aexit__(self, *_: object) -> None: ...
-
-        async def execute(self, _: object) -> list[Any]:
-            return [SimpleNamespace(id=uuid.uuid4(), display_name="Sara Ahmad", email="s@x.test")]
 
     typed = " ".join(f"word{number}" for number in range(200_000))
     outside, late = Outside(), 0.0
@@ -510,6 +538,53 @@ async def test_a_long_message_is_read_off_the_loop_and_within_the_rungs_time() -
     assert outside.asked == []
     assert outcome.not_checked_reason is NotCheckedReason.BUDGET_EXHAUSTED
     assert late < 0.3
+
+
+async def test_long_messages_hold_neither_the_shared_threads_nor_an_ordinary_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Uploads, storage and recall share the default threads, and reading cannot be stopped."""
+    done = threading.Event()
+    running = most = 0
+    read = Names.without
+
+    def without(self: Names, came: SourceRequest) -> SourceRequest | None:
+        nonlocal running, most
+        if came.typed == "mitosis":
+            return read(self, came)
+        running += 1
+        most = max(most, running)
+        done.wait(30)
+        running -= 1
+        return None
+
+    # What another test left running there.
+    await asyncio.get_running_loop().run_in_executor(names._LONG_READS, lambda: None)
+    monkeypatch.setattr(Names, "without", without)
+    asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(2))
+    outside = Outside()
+    source = NamesWithheld(outside, database=Known())  # type: ignore[arg-type]
+    typed = "cell " * 200_000
+    try:
+        waiting = [
+            asyncio.create_task(
+                source.search(
+                    request(typed, typed=typed, user_id=uuid.uuid4(), deadline_seconds=1.0)
+                )
+            )
+            for _ in range(16)
+        ]
+        await asyncio.sleep(0.1)
+        async with asyncio.timeout(0.8):
+            assert await asyncio.to_thread(lambda: "stored") == "stored"
+            await source.search(request("mitosis", typed="mitosis", user_id=uuid.uuid4()))
+        outcomes = await asyncio.gather(*waiting)
+    finally:
+        done.set()
+
+    assert [each.query for each in outside.asked] == ["mitosis"]
+    assert {each.not_checked_reason for each in outcomes} == {NotCheckedReason.BUDGET_EXHAUSTED}
+    assert most == 1
 
 
 async def test_every_source_outside_eulen_is_behind_it_in_the_product() -> None:
