@@ -23,6 +23,7 @@ column or query it is for.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -71,6 +72,14 @@ POOL_MAX_OVERFLOW: Final = 5
 
 APART_POOL_SIZE: Final = 3
 """Connections kept beside those for `Database.apart`, whose transactions last milliseconds."""
+
+QUEUED_SESSIONS: Final = 4
+"""How many of a process's connections `Database.queued` may hold at once: fewer than half of its
+ten, so that however many writers wait for each other, a turn that only reads is still served."""
+
+QUEUED_FIRST_SESSIONS: Final = 2
+"""Those `Database.queued_first` may hold beside them. Its writes are few, and with both kinds at
+their most, four of the ten are still left."""
 
 POOL_RECYCLE_SECONDS: Final = 1800
 """Age at which a pooled connection is replaced rather than reused.
@@ -255,6 +264,8 @@ class Database:
     def __init__(self, settings: AppSettings) -> None:
         self._engine: AsyncEngine | None = None
         self._apart: AsyncEngine | None = None
+        self._queued = asyncio.Semaphore(QUEUED_SESSIONS)
+        self._queued_first = asyncio.Semaphore(QUEUED_FIRST_SESSIONS)
         if settings.database_url is None:
             return
 
@@ -297,6 +308,26 @@ class Database:
         timed out. Nothing opens a session of either kind inside this one.
         """
         return _unit_of_work(self._apart)
+
+    @asynccontextmanager
+    async def queued(self) -> AsyncIterator[AsyncSession]:
+        """`session` for a write that may wait a long time for another transaction's lock.
+
+        At most `QUEUED_SESSIONS` of them hold a connection; the rest wait without one. One turn
+        writes the papers of two sources and its web pages at the same time, and ten turns of that
+        queueing on `corpus.lock_lexeme_statistics` held every connection the process had: web
+        searches failed for want of one (2026-12-31).
+        Nothing opens a second one inside the first.
+        """
+        async with self._queued, self.session() as session:
+            yield session
+
+    @asynccontextmanager
+    async def queued_first(self) -> AsyncIterator[AsyncSession]:
+        """`queued`, for a write that must not wait behind the ones queued there: a retraction,
+        which a turn's papers would hold back for as long as they hold `queued`."""
+        async with self._queued_first, self.session() as session:
+            yield session
 
     async def probe(self) -> None:
         """Readiness probe: take a connection from the pool and ask the server (§25.5).

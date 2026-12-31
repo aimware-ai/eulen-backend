@@ -17,9 +17,9 @@ gather was cancelled and **every** other provider's results were destroyed while
 recorded `error`. The fan-out now has three separate bounds, and the salvage follows from
 them:
 
-1. **Each provider call gets half the rung's remaining budget** (`_PROVIDER_SHARE`). One
-   provider's slowness can no longer consume the time the others need, and because they run
-   concurrently the fan-out as a whole finishes inside that half.
+1. **Each provider call gets most of the rung's remaining budget, and not all of it**
+   (`_PROVIDER_SHARE`). One provider's slowness can no longer consume the time the others
+   need, and because they run concurrently the fan-out as a whole finishes inside that share.
 2. **Ranking gets whatever is left of the rung's deadline** — which is not a formality: the
    ranking stage (language resolution, two `source_records` round trips, materialisation
    and a cross-encoder pass) used to run *outside* any timeout at all, so the rung could
@@ -118,7 +118,7 @@ from eulen.accounts.pricing.vendors import billed_as
 from eulen.data.engine import Database
 from eulen.knowledge.charging import charge_vendor, charger, clear_vendor, conclude_vendor
 from eulen.knowledge.external import candidate_ranking, plans, query
-from eulen.knowledge.external.credibility import CredibilityStore
+from eulen.knowledge.external.credibility import CredibilitySignals, CredibilityStore
 from eulen.knowledge.external.fusion import fuse
 from eulen.knowledge.external.language import LanguageResolver, primary
 from eulen.knowledge.external.materialise import ExternalCandidate
@@ -129,6 +129,7 @@ from eulen.knowledge.external.providers import (
     AcademicProvider,
     ProviderError,
     ProviderRateLimitedError,
+    candidates_in,
 )
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
 from eulen.knowledge.passages import Passage
@@ -137,14 +138,18 @@ from eulen.knowledge.sources import SourceKind, SourceOutcome, SourceRequest, el
 
 logger = logging.getLogger(__name__)
 
-_PROVIDER_SHARE: float = 0.5
-"""How much of the rung's remaining budget the network fan-out may take.
+_PROVIDER_SHARE: float = 0.65
+"""How much of the rung's remaining budget the network fan-out may take: 5.2 s of the 8-second
+descent default, which leaves 2.8 s to rank.
 
 The two stages have different variance: the fan-out is several third-party round trips whose
-worst case nobody can bound, while ranking is local work over a bounded candidate set. Giving
-the network half is what guarantees the other half exists — and at the 8-second descent
-default that is four seconds for the fan-out and four for ranking, against a rung that
-previously had no bound at all on the second.
+worst case nobody can bound, while ranking is local work over a bounded candidate set. The share
+is what guarantees the ranking has time at all.
+
+It was half, from when ranking wrote every candidate to the corpus first. Four seconds then cut
+off providers that were about to answer: of 17 baseline calls over seven questions, English and
+Arabic (2026-12-31, no bound), four took 4.0 to 4.7 s, all four answered, and on one question
+those were both of the providers asked, which is a rung recorded as `error`.
 """
 
 
@@ -192,6 +197,9 @@ class _ProviderOutcome:
     """The exception class that took a `FAILED` provider out — never its message, which can carry
     a response body (§21.1). `ProviderRateLimitedError` and `ProviderRejectedError` are what
     separate a vendor asking to be left alone from a credential that no longer works."""
+
+    reported: tuple[CredibilitySignals, ...] = ()
+    """The retracted works it named and has no text of (`AcademicProvider.search`)."""
 
 
 @dataclass(slots=True)
@@ -243,6 +251,12 @@ class _Harvest:
     and present in `outcomes` was consulted and left out."""
     consulted: tuple[str, ...] = ()
     """Every enrichment provider that was started this turn."""
+
+    @property
+    def reported(self) -> tuple[CredibilitySignals, ...]:
+        """Every retraction a provider reported without a candidate, whether or not its list was
+        fused in: a flag is a fact about the paper and no part of a ranking."""
+        return tuple(each for outcome in self.outcomes for each in outcome.reported)
 
     @property
     def asked(self) -> int:
@@ -417,7 +431,7 @@ class AcademicSource:
                 started,
                 reason=NotCheckedReason.NO_PROVIDER_SELECTED,
             )
-        if not harvest.candidates:
+        if not harvest.candidates and not harvest.reported:
             return self._outcome(CapabilityState.EMPTY, (), started)
 
         remaining = request.deadline_seconds - (time.monotonic() - started)
@@ -429,7 +443,12 @@ class AcademicSource:
             return self._outcome(CapabilityState.ERROR, (), started)
         try:
             passages = await asyncio.wait_for(
-                self._rank(request, harvest.candidates, deadline=time.monotonic() + remaining),
+                self._rank(
+                    request,
+                    harvest.candidates,
+                    reported=harvest.reported,
+                    deadline=time.monotonic() + remaining,
+                ),
                 timeout=remaining,
             )
         except TimeoutError:
@@ -821,6 +840,7 @@ class AcademicSource:
                 timeout_seconds=budget,
                 background=request.background,
                 authenticated=provider.name in self._authenticated,
+                unanswered=request.unanswered,
             ) as decision:
                 timing.wait_ms = (timing.wait_ms or 0) + elapsed_ms(started, time.monotonic())
                 if not decision.allowed:
@@ -833,7 +853,7 @@ class AcademicSource:
                     )
                 called = time.monotonic()
                 try:
-                    candidates = await asyncio.wait_for(
+                    found = await asyncio.wait_for(
                         provider.search(
                             plan,
                             policy=policy,
@@ -854,11 +874,12 @@ class AcademicSource:
                     # that took four seconds to fail is a slow vendor as much as one that answered.
                     timing.call_ms = (timing.call_ms or 0) + elapsed_ms(called, time.monotonic())
                 await self._record_vendor_call(provider.name, request, clearance=clearance)
-                return candidates, _ProviderOutcome(
+                return candidates_in(found), _ProviderOutcome(
                     source=policy.source,
                     disposition=_Disposition.ANSWERED,
                     wait_ms=timing.wait_ms,
                     call_ms=timing.call_ms,
+                    reported=tuple(each for each in found if isinstance(each, CredibilitySignals)),
                 )
         except BaseException as failure:
             # A vendor that refused a call did not bill it. Anything else, including a call
@@ -924,6 +945,7 @@ class AcademicSource:
         request: SourceRequest,
         candidates: Sequence[ExternalCandidate],
         *,
+        reported: Sequence[CredibilitySignals] = (),
         deadline: float | None = None,
     ) -> tuple[Passage, ...]:
         """Steps 3 through 7 of this module's docstring — `candidate_ranking.rank`, which
@@ -941,8 +963,10 @@ class AcademicSource:
             reranker=self._reranker,
             resolver=self._resolver,
             candidates=candidates,
+            retractions=reported,
             query=request.query,
             wanted=request.wanted,
+            met=request.papers,
             disclosure=self.kind.disclosure,
             english_configuration=self._english,
             arabic_configuration=self._arabic,

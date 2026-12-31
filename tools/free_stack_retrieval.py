@@ -55,7 +55,7 @@ from eulen.accounts.events.activity import Activity
 from eulen.knowledge.external import query
 from eulen.knowledge.external.fusion import fuse
 from eulen.knowledge.external.materialise import ExternalCandidate
-from eulen.knowledge.external.providers import AcademicProvider
+from eulen.knowledge.external.providers import AcademicProvider, candidates_in
 from eulen.knowledge.external.providers.arxiv import ArxivProvider
 from eulen.knowledge.external.providers.crossref import CrossrefProvider
 from eulen.knowledge.external.providers.doaj import DoajProvider
@@ -371,7 +371,7 @@ async def discover_before(
             return ()
         from eulen.knowledge.external.providers.crossref import _as_candidate
 
-        return tuple(
+        return candidates_in(
             candidate
             for item in ((response.json().get("message") or {}).get("items") or ())
             if (candidate := _as_candidate(item, language=language)) is not None
@@ -524,12 +524,14 @@ async def discover_after(
 
     async def one(policy: plans.ProviderPlan) -> tuple[ExternalCandidate, ...]:
         await limiters[policy.provider].acquire()
-        return await by_name[policy.provider].search(
-            plan,
-            policy=policy,
-            language=language,
-            limit=LIMIT,
-            timeout=30.0,
+        return candidates_in(
+            await by_name[policy.provider].search(
+                plan,
+                policy=policy,
+                language=language,
+                limit=LIMIT,
+                timeout=30.0,
+            )
         )
 
     started = time.perf_counter()

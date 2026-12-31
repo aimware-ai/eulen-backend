@@ -665,7 +665,8 @@ async def test_the_pacing_gate_reads_a_failed_search_as_the_vendors_own(
     vendor: str, answer: int | None, read_as: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The gate cools a vendor down for `ProviderError` and its kin alone (§32.73), so a client
-    that raised anything else would have the vendor that refused it asked again every turn."""
+    that raised anything else would have the vendor that refused it asked again every turn. The
+    one that did not answer is asked twice (§32.161), and that is one failure to everybody else."""
     import httpx
     from tavily import AsyncTavilyClient
 
@@ -698,7 +699,10 @@ async def test_the_pacing_gate_reads_a_failed_search_as_the_vendors_own(
     outcome = await _chain(provider, pacer=pacer).search(request())
 
     assert outcome.state is CapabilityState.ERROR
-    assert reported == [(vendor, read_as)]
+    assert reported == [
+        (vendor, read_as),
+        *([(vendor, "cancelled")] if read_as == "failure" else []),
+    ]
 
 
 async def test_a_provider_paced_out_is_skipped_before_anything_is_held_for_it() -> None:
@@ -708,9 +712,7 @@ async def test_a_provider_paced_out_is_skipped_before_anything_is_held_for_it() 
     from eulen.knowledge.external.pacing import PacingDecision
 
     class RefusesDeepSeek:
-        def reserve(
-            self, vendor: str, *, timeout_seconds: float, background: bool = False
-        ) -> object:
+        def reserve(self, vendor: str, **_: object) -> object:
             @asynccontextmanager
             async def decided() -> AsyncIterator[PacingDecision]:
                 yield PacingDecision(allowed=vendor != "deepseek")

@@ -377,7 +377,7 @@ def test_the_stop_statistic_receives_the_passages_own_words_and_nothing_wrapped_
 def test_the_block_overhead_is_what_the_renderer_adds() -> None:
     sample = _passage("x")
     assert (
-        len(passages.block([sample]) or "") - len(passages.render([sample]))
+        len(passages.block([sample], evidence_only=True) or "") - len(passages.render([sample]))
         == research_tools.BLOCK_OVERHEAD
     )
     assert research_tools.BLOCK_OVERHEAD > 0

@@ -90,11 +90,13 @@ class StubProvider:
     """One academic provider, scripted."""
 
     provider_name: str
-    candidates: tuple[ExternalCandidate, ...] = ()
+    candidates: tuple[ExternalCandidate | CredibilitySignals, ...] = ()
     is_available: bool = True
     fails: bool = False
     calls: list[QueryPlan] = field(default_factory=list)
-    by_language: dict[str, tuple[ExternalCandidate, ...]] = field(default_factory=dict)
+    by_language: dict[str, tuple[ExternalCandidate | CredibilitySignals, ...]] = field(
+        default_factory=dict
+    )
     """What the provider returns when asked in a given language, overriding `candidates`."""
     asked_in: list[str] = field(default_factory=list)
     """The language each call was planned in, in call order."""
@@ -114,7 +116,7 @@ class StubProvider:
         language: str,
         limit: int,
         timeout: float,
-    ) -> tuple[ExternalCandidate, ...]:
+    ) -> tuple[ExternalCandidate | CredibilitySignals, ...]:
         self.calls.append(plan)
         self.asked_in.append(policy.language)
         if self.fails:
@@ -632,7 +634,7 @@ class SlowProvider(StubProvider):
         language: str,
         limit: int,
         timeout: float,
-    ) -> tuple[ExternalCandidate, ...]:
+    ) -> tuple[ExternalCandidate | CredibilitySignals, ...]:
         self.calls.append(plan)
         await asyncio.sleep(self.delay)
         return self.candidates
@@ -1241,3 +1243,29 @@ async def test_a_tie_on_both_keeps_the_fused_order(database: Database) -> None:
         "The identifier that sorts first",
         "The identifier that sorts second",
     ]
+
+
+@pytest.mark.parametrize("alone", [True, False])
+async def test_a_retraction_reported_without_a_text_is_learnt_and_catalogued(
+    database: Database, alone: bool
+) -> None:
+    """Crossref knows the paper is retracted and has no abstract of it; another provider gives the
+    abstract and says nothing of the retraction. And where no provider gives any, another source of
+    the turn still can."""
+    withdrawn = candidate(RETRACTED_DOI, "Withdrawn", RETRACTED_TEXT)
+    source = academic(
+        StubProvider("crossref", (CredibilitySignals(doi=RETRACTED_DOI, retracted=True),)),
+        StubProvider("openalex", () if alone else (withdrawn,)),
+        database=database,
+    )
+    asked = request()
+    given_elsewhere = uuid.uuid4()
+    asked.papers.give(given_elsewhere, CredibilitySignals(doi=RETRACTED_DOI))
+
+    outcome = await source.search(asked)
+
+    assert (outcome.state, outcome.passages) == (CapabilityState.EMPTY, ())
+    assert asked.papers.retracted() == {given_elsewhere}
+    async with database.session() as session:
+        filed = await answers(session, [f"doi:{RETRACTED_DOI}"])
+    assert filed[f"doi:{RETRACTED_DOI}"].retracted

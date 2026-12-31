@@ -1645,10 +1645,18 @@ paper that carries it; the warning "Some identifiers name too many works to foll
    WHERE external_ids ? 'mag:0' OR external_ids @> '{"mag": "0"}';
    ```
 
+   For a PMCID, look for both spellings of the value, because an older row can hold only the one
+   with its `PMC`:
+
+   ```sql
+   WHERE external_ids ? 'pmcid:7' OR external_ids @> '{"pmcid": "7"}'
+      OR external_ids @> '{"pmcid": "PMC7"}';
+   ```
+
    Look the identifier up at its registry and decide which row it is wrong in. Removing it from the
    retracted paper's own row lets that paper be found by it again, so do not do that.
 2. **Remove it from that one row**, by the row's `id`. For a PMCID, list both spellings:
-   `IN ('pmcid:123', 'pmcid:PMC123')`.
+   `IN ('pmcid:7', 'pmcid:PMC7')`.
 
    ```sql
    UPDATE source_records
@@ -3564,6 +3572,20 @@ first release's commit, since its pre-deploy command is what runs the migration.
 only record of who turned web search off, and rolling forward again would give those people the
 default. Export the ids first (`SELECT id FROM users WHERE web_search_chosen AND NOT
 web_search_enabled`) and set the column for them again, or roll forward.
+
+**0117 (which paper a stored document is, over two releases; §32.163).** The rule of the entries above
+holds, because every service reads `corpus_documents`: the second release is merged only once the
+first is the active deployment of every service, and `api`'s active deployment must be the first
+release's commit.
+
+1. **0117, with no code.** `corpus_documents.source_name`, nullable, and `fastupdate = off` on
+   `ix_source_records_external_ids`, whose pending entries are filed in the same step. That release
+   neither reads nor writes the column.
+   - *The locks.* `ACCESS EXCLUSIVE` on the index, which stops every new query on `source_records`,
+     then on `corpus_documents`, both until the migration commits. No row is read or rewritten under
+     them. The entries, 4 MB at most, are filed before the index is locked. Each lock is waited for
+     five seconds at most; not getting one fails the deploy, which changes nothing and is run again.
+   - *Going back.* This release has no code, so there is nothing in it to roll back.
 
 **An institution's history survives a rollback past a new event kind, from this release on.**
 Postgres cannot drop an enum value, so a kind a later release adds to `institution_event_kind` stays

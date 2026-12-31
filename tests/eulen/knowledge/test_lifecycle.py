@@ -4,7 +4,7 @@
 _released_answer_cites_it`.** `message_citations.chunk_id` is a real foreign key, and every
 replacement path used to delete a document's chunks outright — so the first time a student
 cited an external source and that source's body later changed, Postgres raised a foreign-key
-violation on the request path, `materialise_all` logged "an external result could not be
+violation on the request path, `materialise_each` logged "an external result could not be
 materialised", and the source was gone for that student on every later turn, because the
 body would still differ next time (`eval/thinking/REPORT.md` §3.6).
 

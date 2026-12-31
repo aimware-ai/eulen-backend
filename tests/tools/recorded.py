@@ -44,6 +44,12 @@ CROSSREF_ITEM: dict[str, Any] = {
     "is-referenced-by-count": 12,
 }
 
+CROSSREF_RETRACTED: dict[str, Any] = {
+    "DOI": "10.1000/crossref.withdrawn",
+    "updated-by": [{"type": "retraction"}],
+}
+"""A retracted work with no abstract, which a search reports and which is no candidate."""
+
 SPRINGER_RECORD: dict[str, Any] = {
     "title": "A Springer paper",
     "abstract": "An open-access abstract about biology.",

@@ -48,6 +48,8 @@ from config import load_settings
 from eulen.accounts.events.activity import Activity
 from eulen.knowledge.external import query
 from eulen.knowledge.external.fusion import fuse
+from eulen.knowledge.external.materialise import ExternalCandidate
+from eulen.knowledge.external.providers import AcademicProvider, candidates_in
 from eulen.knowledge.external.providers.arxiv import ArxivProvider
 from eulen.knowledge.external.providers.crossref import CrossrefProvider
 from eulen.knowledge.external.providers.doaj import DoajProvider
@@ -261,7 +263,7 @@ async def translated_arm() -> int:
     async with clients.web(
         headers={"User-Agent": settings.fetch_user_agent}, timeout=60.0
     ) as client:
-        built: dict[str, Any] = {
+        built: dict[str, AcademicProvider | None] = {
             "openalex": None,
             "doaj": DoajProvider(client),
             "crossref": CrossrefProvider(client, contact_email=settings.crossref_contact_email),
@@ -288,19 +290,19 @@ async def translated_arm() -> int:
 
             async def one(
                 policy: plans.ProviderPlan, asked: query.QueryPlan = plan
-            ) -> tuple[Any, ...]:
+            ) -> tuple[ExternalCandidate, ...]:
                 await limiters[policy.provider].acquire()
                 provider = built[policy.provider]
                 assert provider is not None
                 found = await provider.search(
                     asked, policy=policy, language=ARABIC, limit=LIMIT, timeout=30.0
                 )
-                return tuple(found)
+                return candidates_in(found)
 
             started = time.perf_counter()
             harvest = await asyncio.gather(*(one(p) for p in usable), return_exceptions=True)
             elapsed = (time.perf_counter() - started) * 1000
-            ranked: dict[str, tuple[Any, ...]] = {
+            ranked: dict[str, tuple[ExternalCandidate, ...]] = {
                 # The recorded Arabic half, so the arm is the production topology and not four
                 # English providers on their own.
                 "openalex": _as_candidates(recorded.get(query_id, [])),
@@ -344,7 +346,7 @@ async def translated_arm() -> int:
     return 0
 
 
-def _as_candidates(works: list[Work]) -> tuple[Any, ...]:
+def _as_candidates(works: list[Work]) -> tuple[ExternalCandidate, ...]:
     """Recorded works back into the candidates `fusion.fuse` consumes.
 
     `as_candidate` is imported from the ablation tool rather than reimplemented: it already solves

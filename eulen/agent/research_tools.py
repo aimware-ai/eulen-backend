@@ -203,7 +203,7 @@ def _overhead() -> int:
         disclosure="",
         score=0.0,
     )
-    return len(passages.block([sample]) or "") - len(passages.render([sample]))
+    return len(passages.block([sample], evidence_only=True) or "") - len(passages.render([sample]))
 
 
 BLOCK_OVERHEAD: Final = _overhead()
@@ -586,7 +586,9 @@ async def run_searches(
                 budget.shown_in_round.setdefault(passage.chunk_id, budget.round_number)
             budget.asked[key] = tuple(passage.chunk_id for passage in selected)
             shown.extend(selected)
-            answers[index] = passages.block(selected, grounding.states() if grounding else ())
+            answers[index] = passages.block(
+                selected, grounding.states() if grounding else (), evidence_only=True
+            )
         elif grounding is not None and grounding.passages:
             found = tuple(item.chunk_id for item in grounding.passages)
             if all(item in budget.gathered or item in budget.known for item in found):
@@ -598,7 +600,9 @@ async def run_searches(
         else:
             budget.asked[key] = ()
             answers[index] = (
-                passages.block([], grounding.states()) if grounding is not None else None
+                passages.block([], grounding.states(), evidence_only=True)
+                if grounding is not None
+                else None
             ) or NOTHING_FOUND
     if observer is not None and shown:
         await observer.read(shown)
@@ -632,7 +636,7 @@ def _shown_again(earlier: Sequence[Passage], budget: ResearchBudget, otherwise: 
     budget.round_characters_remaining = room
     for passage in selected:
         budget.gathered[passage.chunk_id] = passage
-    return passages.block(selected) or otherwise
+    return passages.block(selected, evidence_only=True) or otherwise
 
 
 def build_search_tool(

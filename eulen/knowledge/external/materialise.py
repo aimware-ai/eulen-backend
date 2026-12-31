@@ -59,9 +59,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import time
 import uuid
 from collections import defaultdict
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 
@@ -69,7 +70,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.data.engine import storable
+from eulen.data.engine import Database, storable
 from eulen.knowledge import corpus, lifecycle
 from eulen.knowledge.external.boundary import chunk_text
 from eulen.knowledge.external.credibility import CredibilitySignals
@@ -125,21 +126,20 @@ class ExternalCandidate:
     that holds no record, has said nothing, and the source keeps the label it has."""
 
     disclosure: str | None = None
-    """This candidate's own §22.4 disclosure, overriding whatever `materialise_all`'s
+    """This candidate's own §22.4 disclosure, overriding whatever `materialise_each`'s
     caller passed as the batch default — or `None` to take that default, which is every
     candidate every rung produced before §33.1 item 6.
 
     **Exists because one rung's output stopped being uniform.** Every rung before Firecrawl's
     paper index describes its whole result set one way — "peer-reviewed or preprint
     literature", "a general web page" — so a single `disclosure` argument to
-    `materialise_all` was always the whole story. Rung 4 is the first rung whose own
+    `materialise_each` was always the whole story. Rung 4 is the first rung whose own
     candidates are not one kind of evidence: `search_papers` gives an abstract and
     `read_paper` gives a passage from inside the same paper, and §10.8's generalised rule —
     never imply full-text access that was not actually retrieved — means those two need
     different words in front of the model. Carrying the override on the candidate rather
-    than splitting one rung's materialisation into two calls keeps `materialise_all`'s
-    identity-ordered, one-candidate-per-SAVEPOINT write exactly as it is for every rung,
-    including this one."""
+    than splitting one rung's materialisation into two calls keeps one write path for every
+    rung, including this one."""
 
     def __post_init__(self) -> None:
         """In the characters it will be stored in (`data.engine.storable`). A JSON body can decode
@@ -265,6 +265,12 @@ async def standing_text(
     return standing
 
 
+def needs_a_write(candidate: ExternalCandidate, standing: Mapping[uuid.UUID, Standing]) -> bool:
+    """Whether storing this candidate writes anything. `standing` is `standing_text`'s answer."""
+    stored = standing.get(document_identity(candidate.canonical_id))
+    return stored is None or stored.changed_by(candidate)
+
+
 def _digest(body: str) -> str:
     """§10.10's content hash of a body — the same digest `boundary.ExtractedDocument.content_hash`
     takes of the text a rung retrieved.
@@ -328,6 +334,10 @@ async def materialise(
     draws for the cache, applied to the corpus the cache feeds. Another index's printing of a
     paper's abstract is not a change (`_printed_before`).
 
+    **One new document to a transaction** (`materialise_alone`). A new one takes the statistics
+    lock last, so a transaction that already holds it must not go on to insert another: that key
+    may be held by a writer that is waiting for the lock.
+
     Returns an empty tuple for a candidate with nothing quotable. That is `empty` from the
     rung's side, not an error: a record whose abstract is missing is a real record with
     nothing to ground on, and §10.11 keeps that distinct from a source that failed.
@@ -353,11 +363,10 @@ async def materialise(
         digest = document.content_sha256
         candidate = replace(candidate, title=document.title)
 
-    if document is None or _changes(document, candidate, digest=digest, preprint=preprint):
-        # Before this candidate's first write, so the turn holds no document, chunk or
-        # statistics row while it waits
-        # (`corpus.lock_lexeme_statistics`). A stored, unchanged result writes nothing and
-        # waits for no one.
+    if document is not None and _changes(document, candidate, digest=digest, preprint=preprint):
+        # Before the first write to rows that another writer may want too, so the turn holds none
+        # of them while it waits (`corpus.lock_lexeme_statistics`). A stored, unchanged result
+        # writes nothing and waits for no one.
         await corpus.lock_lexeme_statistics(session)
 
     if document is None:
@@ -374,10 +383,13 @@ async def materialise(
             content_sha256=digest,
             document_id=document_id,
         )
-        chunks = await _write_chunks(
+        # The lock is taken in here, once the chunks are written and lexed: only the counting and
+        # the commit are done while every other writer waits. Nobody who holds it can want this
+        # document's key, because a holder has done its inserting.
+        chunks = await corpus.add_chunks(
             session,
             document,
-            body,
+            chunk_text(body),
             english_configuration=english_configuration,
             arabic_configuration=arabic_configuration,
         )
@@ -406,14 +418,14 @@ async def materialise(
             #
             # This is the request path, and deleting here was §3.6's defect: a source whose
             # body had changed since a student cited it raised a foreign-key violation on
-            # `message_citations.chunk_id`, `materialise_all` logged "an external result
+            # `message_citations.chunk_id`, `materialise_each` logged "an external result
             # could not be materialised", and that source was lost for that student on
             # every subsequent turn, because the body would still differ next time.
             await lifecycle.supersede(session, document_id, now=now)
-            chunks = await _write_chunks(
+            chunks = await corpus.add_chunks(
                 session,
                 document,
-                body,
+                chunk_text(body),
                 english_configuration=english_configuration,
                 arabic_configuration=arabic_configuration,
             )
@@ -447,101 +459,21 @@ async def materialise(
     )
 
 
-async def _write_chunks(
-    session: AsyncSession,
-    document: CorpusDocument,
-    body: str,
-    *,
-    english_configuration: str,
-    arabic_configuration: str,
-) -> list[CorpusChunk]:
-    """Chunk a body and write every piece through `corpus.add_chunk`.
-
-    Through `corpus.add_chunk` rather than a direct insert, and that is not ceremony: it is
-    what computes `search_vector` under the configuration the *document's* language selects
-    and what measures `token_count`. A chunk inserted any other way is a chunk the lexical
-    arm cannot rank and §8.4's truncation cannot cost — and both fail silently, because a
-    null `tsvector` matches nothing rather than raising.
-    """
-    written: list[CorpusChunk] = []
-    for index, piece in enumerate(chunk_text(body)):
-        written.append(
-            await corpus.add_chunk(
-                session,
-                document,
-                body=piece,
-                order_index=index,
-                english_configuration=english_configuration,
-                arabic_configuration=arabic_configuration,
-            )
-        )
-    return written
-
-
 def raise_if_cancelled(error: Exception) -> None:
     """Raise the cancellation that `error` arrived in the place of, if there was one.
 
     A turn can be cancelled twice, by the time for its papers and then by the rung's own, the
-    second while the driver is still giving up the connection the first interrupted. The SAVEPOINT
-    cannot be rolled back then, and the error that says so is what the caller sees. Taken for a
-    bad record, it would leave the turn running past its time.
+    second while the driver is still giving up the connection the first interrupted. The error
+    from closing it is what the caller sees then. Taken for a bad record, it would leave the turn
+    running past its time.
     """
     task = asyncio.current_task()
     if task is not None and task.cancelling():
         raise asyncio.CancelledError from error
 
 
-async def materialise_all(
-    session: AsyncSession,
-    candidates: Sequence[ExternalCandidate],
-    *,
-    disclosure: str,
-    english_configuration: str,
-    arabic_configuration: str,
-    now: datetime,
-) -> tuple[Passage, ...]:
-    """`materialise` over a rung's whole result set.
-
-    One candidate failing does not fail the rung. §10.1.1 makes an unavailable source a
-    skipped rung rather than a failed process, and the same reasoning holds one level down:
-    four usable results out of five is four usable results, and discarding them because a
-    fifth had a malformed record would let one bad row from a provider veto a turn.
-
-    **Each candidate is its own SAVEPOINT**, which is what makes that paragraph true: a
-    failed flush otherwise poisons the whole session, so one failure would be logged and
-    every later candidate — and the caller's commit — would then fail with it.
-
-    **A cancellation is not a failed candidate** (`raise_if_cancelled`).
-
-    **Written in identity order, returned in the caller's.** Two turns meeting overlapping
-    results lock the shared document rows in the same sequence, so one waits for the other
-    rather than each waiting on the other. The rungs' own order is kept because the web and
-    paper rungs hand the result straight to the reranker.
-    """
-    written: dict[int, tuple[Passage, ...]] = {}
-    for index in sorted(range(len(candidates)), key=lambda i: candidates[i].canonical_id):
-        candidate = candidates[index]
-        try:
-            written[index] = await _materialise_isolated(
-                session,
-                candidate,
-                disclosure=disclosure,
-                english_configuration=english_configuration,
-                arabic_configuration=arabic_configuration,
-                now=now,
-            )
-        except Exception as error:
-            raise_if_cancelled(error)
-            logger.warning(
-                "An external result could not be materialised; the rung continues",
-                exc_info=True,
-                extra={"external_source": candidate.canonical_id.split(":", 1)[0]},
-            )
-    return tuple(passage for index in sorted(written) for passage in written[index])
-
-
-async def _materialise_isolated(
-    session: AsyncSession,
+async def materialise_alone(
+    database: Database,
     candidate: ExternalCandidate,
     *,
     disclosure: str,
@@ -549,37 +481,107 @@ async def _materialise_isolated(
     arabic_configuration: str,
     now: datetime,
 ) -> tuple[Passage, ...]:
-    """`materialise` in a SAVEPOINT, once more if another turn wrote the document first.
+    """`materialise` in a transaction of its own, committed when this returns.
 
-    A retry rather than a loop, because the race resolves in one step. The loser read no
-    document, waited until the winner committed, and its insert then met the winner's key, so
-    a second attempt finds that document and takes the reuse path. Where it waits is
-    `corpus.lock_lexeme_statistics`, which `materialise` takes before inserting. A second
-    conflict is not this race, and propagates.
+    One to a transaction, so what is written when a rung's time runs out is kept, the corpus's
+    statistics lock is given back between documents, and no writer inserts a document while it
+    holds that lock (`corpus.lock_lexeme_statistics`).
+
+    **Tried once more if another turn wrote the document first.** Two turns that meet one new
+    document at the same moment both find none. The second waits on the first's key until it
+    commits, its insert then fails, and a second attempt finds that document and reuses it. A
+    second conflict is not this race, and is a failure like any other.
+
+    **A stored result that needs no write is only read**, in an ordinary session: it takes no
+    lock, so it does not wait for a place among the writers that do (`Database.queued`).
     """
 
+    async def write(session: AsyncSession) -> tuple[Passage, ...]:
+        return await materialise(
+            session,
+            candidate,
+            disclosure=disclosure,
+            english_configuration=english_configuration,
+            arabic_configuration=arabic_configuration,
+            now=now,
+        )
+
     async def attempt() -> tuple[Passage, ...]:
-        async with session.begin_nested():
-            return await materialise(
-                session,
-                candidate,
-                disclosure=disclosure,
-                english_configuration=english_configuration,
-                arabic_configuration=arabic_configuration,
-                now=now,
-            )
+        async with database.session() as session:
+            if not needs_a_write(candidate, await standing_text(session, [candidate])):
+                return await write(session)
+        async with database.queued() as session:
+            return await write(session)
 
     try:
         return await attempt()
-    except IntegrityError:
+    except IntegrityError as error:
+        raise_if_cancelled(error)
         return await attempt()
+
+
+async def materialise_each(
+    database: Database,
+    candidates: Sequence[ExternalCandidate],
+    *,
+    until: float | None,
+    disclosure: str,
+    english_configuration: str,
+    arabic_configuration: str,
+    now: datetime,
+) -> list[Passage]:
+    """A rung's results, written one after another in the order given (`materialise_alone`), and
+    the passages of those that were stored by `until`, a `time.monotonic()` instant.
+
+    **A failed write costs its own result and no other**, and running out of time costs those not
+    yet written. §10.1.1 makes an unavailable source a skipped rung rather than a failed process,
+    and the same reasoning holds one level down: four usable results out of five is four usable
+    results.
+
+    **With nothing stored, what went wrong is raised.** Found and not kept is a source that
+    failed, not one that holds nothing (§10.11).
+    """
+    written: list[Passage] = []
+    failure: Exception | None = None
+    try:
+        async with asyncio.timeout(None if until is None else until - time.monotonic()):
+            for candidate in candidates:
+                try:
+                    stored = await materialise_alone(
+                        database,
+                        candidate,
+                        disclosure=disclosure,
+                        english_configuration=english_configuration,
+                        arabic_configuration=arabic_configuration,
+                        now=now,
+                    )
+                except Exception as error:
+                    raise_if_cancelled(error)
+                    failure = error
+                    logger.warning(
+                        "An external result could not be materialised; the rung continues",
+                        exc_info=True,
+                        extra={"external_source": candidate.canonical_id.split(":", 1)[0]},
+                    )
+                else:
+                    written += stored
+    except TimeoutError as error:
+        failure = error
+        logger.warning(
+            "The time ran out before every external result was written; those that were are kept",
+            extra={"results": len(candidates), "passages": len(written)},
+        )
+    if failure is not None and not written:
+        raise failure
+    return written
 
 
 __all__ = [
     "ExternalCandidate",
     "Standing",
     "materialise",
-    "materialise_all",
-    "raise_if_cancelled",
+    "materialise_alone",
+    "materialise_each",
+    "needs_a_write",
     "standing_text",
 ]

@@ -33,7 +33,7 @@ from eulen.chat import service
 from eulen.chat.models import Generation, Message, MessageCitation, MessageRole, Thread
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
 from eulen.chat.schemas import MAX_SCOPE_IDS, ScopeRequest
-from eulen.knowledge import corpus
+from eulen.knowledge import corpus, passages, retrieval
 from eulen.knowledge.models import (
     CapabilityState,
     CorpusChunk,
@@ -490,11 +490,60 @@ async def test_an_outside_search_is_not_told_the_name_a_classifier_wrote(
         json={"content": "How does mitosis separate chromosomes?"},
     )
 
-    [request] = asked
+    request, again = asked
     assert request.query == "How does mitosis separate chromosomes?"
     assert request.hint == "mitosis notes for"
     assert request.translated_terms == ("mitosis",)
     assert (request.thread_id, request.typed) == (uuid.UUID(thread), request.query)
+    # The second attempt is in the terms alone (§32.161), and they held the name too.
+    assert (again.query, again.hint) == ("mitosis", None)
+
+
+@pytest.mark.parametrize(
+    ("named", "eligible", "required"),
+    [
+        ([], None, set()),
+        ([SourceKind.ACADEMIC], {SourceKind.ACADEMIC, SourceKind.WEB_SEARCH}, set()),
+        ([SourceKind.WEB_SEARCH], {SourceKind.WEB_SEARCH}, {SourceKind.WEB_SEARCH}),
+    ],
+)
+async def test_every_turn_that_retrieves_may_ask_the_web(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    named: list[SourceKind],
+    eligible: set[SourceKind] | None,
+    required: set[SourceKind],
+) -> None:
+    """§32.161: whatever the router left out, and even where stored material fills the answer if
+    the router named it. The student's switch is the web rung's own to respect."""
+    install(
+        api_app,
+        responding(
+            routing=RoutingDecision(needs_retrieval=True, sources=named, detected_language="en"),
+            answers=["An answer."],
+        ),
+    )
+    asked: list[dict[str, Any]] = []
+    real = retrieval.descend
+
+    async def descend(*args: Any, **kwargs: Any) -> retrieval.Grounding:
+        asked.append(kwargs)
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(retrieval, "descend", descend)
+    identity.issue("web-turn", email="webturn@example.edu.jo")
+    thread = await _thread(api, "web-turn")
+    await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("web-turn"),
+        json={"content": "Who won the final yesterday?"},
+    )
+
+    [walk] = asked
+    assert (None if walk["eligible"] is None else set(walk["eligible"])) == eligible
+    assert set(walk["required"]) == required
 
 
 async def test_the_detected_language_is_stored_on_the_students_message(
@@ -1396,13 +1445,17 @@ async def test_a_turn_about_a_named_file_searches_it_and_nothing_else(
 ) -> None:
     """Naming a file says where the answer is to come from (§10.6). The classifier is shown only
     the words, and took these for conversation."""
-    runtime = install(
-        api_app,
-        responding(
-            routing=RoutingDecision(needs_retrieval=False),
-            answers=['It says "separates the chromosomes" [1, p. 41].'],
-        ),
+    respond = responding(
+        routing=RoutingDecision(needs_retrieval=False),
+        answers=['It says "separates the chromosomes" [1, p. 41].'],
     )
+    asked: list[bytes] = []
+
+    def keeping(request: httpx2.Request) -> httpx2.Response:
+        asked.append(request.content)
+        return respond(request)
+
+    runtime = install(api_app, keeping)
     chunk_id = await _corpus(runtime)
     async with runtime.database.session() as session:
         chunk = await session.get(CorpusChunk, chunk_id)
@@ -1428,6 +1481,10 @@ async def test_a_turn_about_a_named_file_searches_it_and_nothing_else(
     }
     assert outside.keys() >= {"academic", "web_search"}
     assert set(outside.values()) == {NotCheckedReason.SCOPE_EXCLUDED}
+    answering = [json.loads(body) for body in asked if json.loads(body).get("stream")]
+    told = "\n".join(str(message["content"]) for message in answering[0]["messages"])
+    assert passages.MISSING_FROM_FILES in told
+    assert passages.UNANSWERED_PART not in told
 
 
 async def test_a_chunk_written_with_a_bbox_keeps_its_page(

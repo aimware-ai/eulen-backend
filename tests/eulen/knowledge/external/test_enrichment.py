@@ -24,6 +24,7 @@ from config import Environment, load_settings
 from eulen.data.redis import RedisConnection
 from eulen.knowledge.external import plans
 from eulen.knowledge.external.academic import AcademicSource, _Disposition
+from eulen.knowledge.external.credibility import CredibilitySignals
 from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.external.pacing import (
@@ -88,7 +89,7 @@ class SlowStub(StubProvider):
         language: str,
         limit: int,
         timeout: float,
-    ) -> tuple[ExternalCandidate, ...]:
+    ) -> tuple[ExternalCandidate | CredibilitySignals, ...]:
         try:
             if self.after is not None:
                 await self.after.wait()

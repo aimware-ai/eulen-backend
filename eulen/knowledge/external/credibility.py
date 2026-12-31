@@ -62,7 +62,7 @@ from __future__ import annotations
 import math
 import re
 import uuid
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -383,13 +383,27 @@ def _spread[T](claims: Sequence[tuple[tuple[str, ...], T | None]]) -> dict[str, 
     return found
 
 
-def linked_names(
-    start: Iterable[CredibilitySignals], reported: Iterable[CredibilitySignals]
-) -> Collection[str]:
-    """Every name `reported` links to one of `start`'s."""
-    return _spread(
-        [*((each.keys, True) for each in start), *((each.keys, None) for each in reported)]
-    )
+def by_paper(reported: Sequence[CredibilitySignals]) -> list[list[CredibilitySignals]]:
+    """`reported`, those of one paper together and the paper reported first before the others. Two
+    are of one paper where a name links them, through however many of the others."""
+    names = [each.keys for each in reported]
+    holders: defaultdict[str, list[int]] = defaultdict(list)
+    for place, keys in enumerate(names):
+        for name in keys:
+            holders[name].append(place)
+    papers, seen = [], set[int]()
+    for first in range(len(reported)):
+        if first in seen:
+            continue
+        seen.add(first)
+        paper = [first]
+        for place in paper:  # It grows while it is read.
+            for name in names[place]:
+                new = [other for other in holders.pop(name, ()) if other not in seen]
+                seen.update(new)
+                paper += new
+        papers.append([reported[place] for place in paper])
+    return papers
 
 
 @dataclass(frozen=True, slots=True)
@@ -562,6 +576,48 @@ def _holders(rows: Iterable[SourceRecord]) -> dict[str, SourceRecord]:
 
 def _in_order(rows: Iterable[SourceRecord]) -> list[SourceRecord]:
     return sorted(rows, key=lambda row: (not row.retracted, row.doi is None, row.doi or ""))
+
+
+@dataclass(slots=True)
+class PapersMet:
+    """What the sources of one turn have learnt between them about the papers they met (§32.40).
+
+    They are asked at the same time, so one can have given a paper before another is told that it is
+    retracted, and a second attempt can learn it of a paper the first one gave. Each source
+    excludes what it knows of by itself. This is read once they have all answered, and holds
+    everything any of them read or was told, so nothing is given that they would have excluded
+    asked one after another.
+    """
+
+    _claims: list[tuple[tuple[str, ...], bool | None]] = field(default_factory=list)
+    _given: dict[uuid.UUID, tuple[tuple[str, ...], ...]] = field(default_factory=dict)
+
+    def learn(self, linked: Linked, reported: Iterable[CredibilitySignals]) -> None:
+        self._claims += [(_names(row), row.retracted or None) for row in linked.rows]
+        self._claims += [(each.keys, each.retracted or None) for each in reported]
+        self._claims += [((name,), True) for name in linked.unread]
+
+    def give(self, document_id: uuid.UUID, *readings: CredibilitySignals) -> None:
+        """This document may reach the answer, and is, or is part of, the paper `readings` names.
+
+        More than one where an address can be read in more than one way (`works.paper_at`). The
+        first that a row or a report of this turn names is the paper: a DOI that is known is never
+        read as a shorter one, which can be another paper's.
+        """
+        self._given[document_id] = tuple(each.keys for each in readings)
+
+    def retracted(self) -> set[uuid.UUID]:
+        """Every document given that a flag covers by now, or a name that could not be followed to
+        every row that holds it (`Linked.unread`), under any name of its paper."""
+        covered = _spread(self._claims)
+        known = {name for names, _ in self._claims for name in names}
+        return {
+            given
+            for given, readings in self._given.items()
+            if not covered.keys().isdisjoint(
+                next((names for names in readings if not known.isdisjoint(names)), ())
+            )
+        }
 
 
 class CredibilityStore:
@@ -759,9 +815,10 @@ __all__ = [
     "CredibilityStore",
     "FlaggedWork",
     "Linked",
+    "PapersMet",
     "adjustment",
+    "by_paper",
     "excluded",
     "known",
-    "linked_names",
     "normalise_doi",
 ]

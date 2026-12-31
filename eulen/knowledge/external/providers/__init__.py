@@ -50,7 +50,7 @@ import html
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from typing import Any, Final, Protocol, runtime_checkable
 
 import httpx2
@@ -108,9 +108,12 @@ class AcademicProvider(Protocol):
         language: str,
         limit: int,
         timeout: float,
-    ) -> tuple[ExternalCandidate, ...]: ...
+    ) -> tuple[ExternalCandidate | CredibilitySignals, ...]: ...
 
     """This provider's strongest question, given the rung's analysis and its own instructions.
+
+    **Signals by themselves are a retracted work it has no text of**: nothing to rank or cite, and
+    what keeps another source's copy of the paper out of the answer (§32.40).
 
     **A `QueryPlan` rather than a string, because the providers no longer want the same string.**
     Passing the student's sentence was the defect: OpenAlex reads `search` as a Boolean
@@ -558,12 +561,19 @@ def paper_candidate(
     )
 
 
-async def descend_rungs(
+def candidates_in(
+    found: Iterable[ExternalCandidate | CredibilitySignals],
+) -> tuple[ExternalCandidate, ...]:
+    """What a search found that can be ranked and cited, without the works it only reported."""
+    return tuple(each for each in found if isinstance(each, ExternalCandidate))
+
+
+async def descend_rungs[Found: ExternalCandidate | CredibilitySignals](
     rungs: Sequence[Rung],
     *,
     timeout: float,
-    consult: Callable[[Rung, float], Awaitable[tuple[ExternalCandidate, ...]]],
-) -> tuple[ExternalCandidate, ...]:
+    consult: Callable[[Rung, float], Awaitable[tuple[Found, ...]]],
+) -> tuple[Found, ...]:
     """Walk one provider's query rungs until one answers, on one shared deadline (§10.7).
 
     **This is not `retrieval.descend`.** That function walks §10.1.1's hierarchy of *source
@@ -581,17 +591,20 @@ async def descend_rungs(
     is not asked at all, which is why this breaks instead of making a zero-second call.
 
     `consult` returns what its rung produced, and an empty result means *ask the next one* —
-    the same outcome as a rung that had no query to send.
+    the same outcome as a rung that had no query to send. So does one that holds no candidate and
+    only reports a retraction, which is returned after whatever the next one found.
     """
     deadline = time.monotonic() + timeout
+    reported: tuple[Found, ...] = ()
     for rung in rungs:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
-        candidates = await consult(rung, remaining)
-        if candidates:
-            return candidates
-    return ()
+        found = await consult(rung, remaining)
+        if candidates_in(found):
+            return (*found, *reported)
+        reported += found
+    return reported
 
 
 __all__ = [
@@ -600,6 +613,7 @@ __all__ = [
     "ProviderError",
     "ProviderRateLimitedError",
     "ProviderRejectedError",
+    "candidates_in",
     "clean_abstract",
     "descend_rungs",
     "get_json",

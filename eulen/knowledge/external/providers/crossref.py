@@ -148,7 +148,7 @@ class CrossrefProvider:
         language: str,
         limit: int,
         timeout: float,
-    ) -> tuple[ExternalCandidate, ...]:
+    ) -> tuple[ExternalCandidate | CredibilitySignals, ...]:
         """Crossref metadata search, over `query.bibliographic`.
 
         **`query=` was the wrong parameter, and the probes say so.** Crossref's bare `query`
@@ -175,7 +175,9 @@ class CrossrefProvider:
         if not rungs:
             return ()
 
-        async def consult(rung: Rung, remaining: float) -> tuple[ExternalCandidate, ...]:
+        async def consult(
+            rung: Rung, remaining: float
+        ) -> tuple[ExternalCandidate | CredibilitySignals, ...]:
             members = members_for(plan, policy, rung, question_language=language)
             if not members:
                 return ()
@@ -187,7 +189,7 @@ class CrossrefProvider:
 
     async def _rung(
         self, terms: str, *, language: str, limit: int, timeout: float
-    ) -> tuple[ExternalCandidate, ...]:
+    ) -> tuple[ExternalCandidate | CredibilitySignals, ...]:
         """One rung, as one request.
 
         `select` narrows the response to the fields Eulen reads. Crossref's full work records
@@ -208,6 +210,9 @@ class CrossrefProvider:
         one of the fields outside the 59, so the same request cannot carry it; nothing
         here needs it, because `posted-content` names unreviewed material whatever subtype
         Crossref files it under.
+
+        **`updated-by` is where a retraction is said** (`_is_retracted`). It was not selected until
+        2026-12-31, so no search here ever learnt of one.
         """
         payload = await get_json(
             self._client,
@@ -216,7 +221,7 @@ class CrossrefProvider:
             params=self._params(
                 **{"query.bibliographic": terms},
                 rows=max(1, min(limit, ROWS_MAXIMUM)),
-                select="DOI,type,title,abstract,issued,is-referenced-by-count,URL",
+                select="DOI,type,title,abstract,issued,is-referenced-by-count,URL,updated-by",
             ),
             timeout=timeout,
         )
@@ -468,16 +473,17 @@ def _signals(item: dict[str, Any]) -> CredibilitySignals:
     )
 
 
-def _as_candidate(item: object, *, language: str) -> ExternalCandidate | None:
+def _as_candidate(item: object, *, language: str) -> ExternalCandidate | CredibilitySignals | None:
     if not isinstance(item, dict):
         return None
+    signals = _signals(item)
     abstract = clean_abstract(item.get("abstract"))
     if not abstract:
         # Crossref abstracts are sparse by design — it indexes metadata, not full text. A
         # record with none contributes no quotable span, which is why this source is a
-        # supplement to the stack's coverage rather than a pillar of it.
-        return None
-    signals = _signals(item)
+        # supplement to the stack's coverage rather than a pillar of it. A retraction is still
+        # reported: another provider may hold the paper's text and not know.
+        return signals if signals.retracted and signals.key is not None else None
     titles = item.get("title")
     title = titles[0] if isinstance(titles, list) and titles else ""
     content_type = text_field(item, "type")

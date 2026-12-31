@@ -17,7 +17,13 @@ from typing import Any
 import pytest
 
 from config.base import AppSettings
-from tests.tools.recorded import RecordedModel, RecordedWeb, install
+from tests.tools.recorded import (
+    CROSSREF_ITEM,
+    CROSSREF_RETRACTED,
+    RecordedModel,
+    RecordedWeb,
+    install,
+)
 from tools import free_stack_translation as translation
 from tools.spend import DevelopmentSpend, recorder
 
@@ -117,7 +123,15 @@ class TestTheArm:
 
             raise httpx2.ConnectError("down")
 
-        web = RecordedWeb(extra={"doaj.org": broken_doaj})
+        def crossref_with_a_retraction(request: Any) -> Any:
+            import httpx2
+
+            items = [CROSSREF_RETRACTED, CROSSREF_ITEM]
+            return httpx2.Response(200, json={"message": {"items": items}})
+
+        web = RecordedWeb(
+            extra={"doaj.org": broken_doaj, "api.crossref.org": crossref_with_a_retraction}
+        )
         terms_model = RecordedModel(answer=lambda body: json.dumps(TERMS))
         install(monkeypatch, web, terms_model)
 

@@ -100,8 +100,14 @@ class SourceRecord(Base):
         Index("uq_source_records_doi", "doi", unique=True),
         # `external_ids` is queried by containment (`@> {"pmid": "123"}`), because a provider
         # may name by its PMID alone a work another stored under its DOI, so the index is GIN
-        # over the document rather than B-tree over one key.
-        Index("ix_source_records_external_ids", "external_ids", postgresql_using="gin"),
+        # over the document rather than B-tree over one key. Written at once, because a pending
+        # list would be read through by every turn's search (0117).
+        Index(
+            "ix_source_records_external_ids",
+            "external_ids",
+            postgresql_using="gin",
+            postgresql_with={"fastupdate": "off"},
+        ),
         # §32.40's scheduled sweep reads the oldest-refreshed rows first, so the schedule
         # bounds staleness rather than re-reading whatever it happens to select.
         Index("ix_source_records_fetched_at", "fetched_at"),

@@ -38,6 +38,7 @@ from urllib.parse import quote
 import httpx2
 
 from config import load_settings
+from eulen.knowledge.external.providers import candidates_in
 from eulen.knowledge.external.providers.arxiv import QUERY_ENDPOINT as ARXIV_ENDPOINT
 from eulen.knowledge.external.providers.arxiv import _as_candidate as arxiv_candidate
 from eulen.knowledge.external.providers.crossref import WORKS_ENDPOINT as CROSSREF_ENDPOINT
@@ -207,7 +208,8 @@ async def crossref_shape(
     items = message.get("items") or []
     shape.total = message.get("total-results")
     shape.returned = len(items)
-    shape.kept = sum(1 for item in items if crossref_candidate(item, language="en") is not None)
+    found = (crossref_candidate(item, language="en") for item in items)
+    shape.kept = len(candidates_in(each for each in found if each is not None))
     return shape
 
 

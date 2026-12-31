@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -28,11 +28,12 @@ import pytest
 
 from eulen.accounts.credits import CallClearance
 from eulen.accounts.pricing.vendors import Vendor
-from eulen.knowledge.external import websearch
+from eulen.knowledge.external import materialise, websearch
 from eulen.knowledge.external.boundary import ExtractedDocument, RawResponse
 from eulen.knowledge.external.cache import CachedPage
 from eulen.knowledge.external.fetch import ThrottledError
 from eulen.knowledge.external.materialise import ExternalCandidate
+from eulen.knowledge.external.providers import ProviderError
 from eulen.knowledge.external.websearch import WebSearchSource
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.sources import SourceRequest
@@ -121,7 +122,7 @@ def source(ladder: _Ladder, cache: _Cache, *, database: _Database | None = None)
         ladder=ladder,  # type: ignore[arg-type]
         cache=cache,  # type: ignore[arg-type]
         database=database or _Database(),  # type: ignore[arg-type]
-        reranker=None,  # type: ignore[arg-type]
+        reranker=_InOrder(),
         metering=None,  # type: ignore[arg-type]
         pacer=None,  # type: ignore[arg-type]
         english_configuration="english",
@@ -154,13 +155,10 @@ def written(monkeypatch: pytest.MonkeyPatch) -> list[ExternalCandidate]:
     """What the rung hands the corpus, kept here instead of written."""
     kept: list[ExternalCandidate] = []
 
-    async def materialise_all(
-        session: object, candidates: Sequence[ExternalCandidate], **_: object
-    ) -> tuple[Passage, ...]:
-        kept.extend(candidates)
-        return ()
+    async def nothing(_: str) -> None:
+        return None
 
-    monkeypatch.setattr(websearch, "materialise_all", materialise_all)
+    _writes(monkeypatch, nothing, kept)
     return kept
 
 
@@ -370,6 +368,142 @@ async def test_pages_that_answered_nothing_with_one_still_unread_is_still_unfini
 
     with pytest.raises(TimeoutError):
         await read(web, results("a", "b", "c"), budget=0.3)
+
+
+# ------------------------------------------------- the pages, once they are written ---
+
+
+@dataclass
+class _InOrder:
+    """A reranker that leaves the passages as they came."""
+
+    given: list[Passage] = field(default_factory=list)
+
+    async def rerank(
+        self, query: str, passages: Sequence[Passage], **_: object
+    ) -> tuple[Passage, ...]:
+        self.given.extend(passages)
+        return tuple(passages)
+
+
+def _writes(
+    monkeypatch: pytest.MonkeyPatch,
+    before: Callable[[str], Awaitable[None]],
+    kept: list[ExternalCandidate] | None = None,
+) -> None:
+    async def materialise_alone(
+        _: object, candidate: ExternalCandidate, **__: object
+    ) -> tuple[Passage, ...]:
+        await before(candidate.title)
+        if kept is not None:
+            kept.append(candidate)
+        return (
+            Passage(
+                chunk_id=uuid.uuid4(),
+                document_id=uuid.uuid4(),
+                document_title=candidate.url or "",
+                text=candidate.text,
+                disclosure="d",
+                score=1.0,
+            ),
+        )
+
+    monkeypatch.setattr(materialise, "materialise_alone", materialise_alone)
+
+
+async def test_pages_that_were_read_and_could_not_be_written_are_not_an_empty_web(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§10.11: `search` records what this raises as an error."""
+
+    async def refused(_: str) -> None:
+        raise ConnectionResetError("the connection was lost")
+
+    _writes(monkeypatch, refused)
+
+    with pytest.raises(ConnectionResetError):
+        await consult(source(_Ladder(), _Cache()), results("a"))
+
+
+async def test_the_pages_written_before_the_time_ran_out_are_used(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """**The defect, one stage on**: the pages were written in one transaction, so one the
+    corpus kept waiting took with it the ones already written."""
+    monkeypatch.setattr(websearch, "RERANK_SECONDS", 0.2)
+    begun: list[str] = []
+
+    async def third_waits(_: str) -> None:
+        begun.append("page")
+        if len(begun) == 3:
+            await asyncio.Event().wait()
+
+    _writes(monkeypatch, third_waits)
+    ranked = _InOrder()
+    web = source(_Ladder(), _Cache())
+    web._reranker = ranked
+
+    await consult(web, results("a", "b", "c"), seconds=1.5)
+
+    assert [p.document_title for p in ranked.given] == results("a", "b")
+
+
+async def test_pages_read_in_the_little_time_a_slow_discovery_left_are_still_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One page uses all the time for reading. What is left after it is shared by the writing and
+    the ranking, not kept whole for the ranking."""
+    kept: list[ExternalCandidate] = []
+
+    async def takes_a_moment(_: str) -> None:
+        await asyncio.sleep(0.2)
+
+    _writes(monkeypatch, takes_a_moment, kept)
+    ladder = _Ladder(gates={"https://b.example.edu/p": asyncio.Event()})
+
+    await consult(source(ladder, _Cache()), results("a", "b"), seconds=2.9)
+
+    assert [candidate.url for candidate in kept] == results("a")
+
+
+async def test_with_no_page_written_in_time_the_rung_did_not_finish(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(websearch, "RERANK_SECONDS", 0.2)
+
+    async def waits(_: str) -> None:
+        await asyncio.Event().wait()
+
+    _writes(monkeypatch, waits)
+
+    with pytest.raises(TimeoutError):
+        await consult(source(_Ladder(), _Cache()), results("a"), seconds=1.0)
+
+
+async def test_a_provider_that_does_not_answer_leaves_the_next_one_its_time() -> None:
+    @dataclass
+    class Silent:
+        name: str = "unbilled"
+        bills_unanswered: bool = False
+
+        async def search(self, query: str, **_: object) -> tuple[str, ...]:
+            await asyncio.Event().wait()
+            return ()
+
+    request = SourceRequest(
+        query="q", language="en", embedding=None, wanted=3, deadline_seconds=1.0
+    )
+    started = time.monotonic()
+
+    with pytest.raises(ProviderError):
+        await source(_Ladder(), _Cache())._discover(
+            Silent(),  # type: ignore[arg-type]
+            request,
+            None,  # type: ignore[arg-type]
+            started + 1.0,
+        )
+
+    assert time.monotonic() - started < 0.7
 
 
 # ----------------------------------------------- what a billed read is asked for ---
