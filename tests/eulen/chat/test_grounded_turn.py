@@ -19,21 +19,30 @@ import json
 import uuid
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import httpx2
 import pytest
 from fastapi import FastAPI, status
+from sqlalchemy import select
 
+from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Tier
 from eulen.chat import service
 from eulen.chat.models import Generation, Message, MessageCitation, MessageRole, Thread
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
 from eulen.chat.schemas import MAX_SCOPE_IDS, ScopeRequest
 from eulen.knowledge import corpus
-from eulen.knowledge.models import CorpusChunk, DocumentKind, NotCheckedReason, RetrievalEvent
+from eulen.knowledge.models import (
+    CapabilityState,
+    CorpusChunk,
+    DocumentKind,
+    NotCheckedReason,
+    RetrievalEvent,
+)
 from eulen.knowledge.routing import RoutingDecision
-from eulen.knowledge.sources import ALWAYS_CONSULTED
+from eulen.knowledge.sources import ALWAYS_CONSULTED, SourceKind, SourceOutcome, SourceRequest
 from tests.conftest import bearer
 from tests.eulen.chat.conftest import frames, install
 from tests.eulen.inference.conftest import (
@@ -103,16 +112,12 @@ async def _corpus(runtime: ChatRuntime, *, page: int = 41) -> uuid.UUID:
 
 
 async def _events(runtime: ChatRuntime) -> list[RetrievalEvent]:
-    from sqlalchemy import select
-
     async with runtime.database.session() as session:
         found = await session.execute(select(RetrievalEvent))
         return list(found.scalars().all())
 
 
 async def _citations(runtime: ChatRuntime) -> list[MessageCitation]:
-    from sqlalchemy import select
-
     async with runtime.database.session() as session:
         found = await session.execute(select(MessageCitation))
         return list(found.scalars().all())
@@ -205,8 +210,6 @@ async def test_one_answers_citations_are_stored_in_the_order_its_markers_appear(
     says which marker came first — and it must be the marker's position, not the
     database's.
     """
-    from sqlalchemy import select
-
     runtime = install(
         api_app,
         responding(
@@ -255,8 +258,6 @@ async def test_a_bare_number_spends_no_ordinal_and_is_never_stored(
     two sources this answer does quote 0 and 2, leaving the exported list with a gap where a
     passage nobody quoted used to be.
     """
-    from sqlalchemy import select
-
     runtime = install(
         api_app,
         responding(
@@ -442,13 +443,65 @@ async def test_every_consulted_and_skipped_rung_is_recorded(
     assert {event.state.value for event in events} >= {"ok", "not_checked"}
 
 
+async def test_an_outside_search_is_not_told_the_name_a_classifier_wrote(
+    api: httpx2.AsyncClient, api_app: FastAPI, identity: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The topic and the English terms are written by a model that reads the conversation, and
+    the web is asked the topic (§32.162)."""
+    runtime = install(
+        api_app,
+        responding(
+            routing=RoutingDecision(
+                needs_retrieval=True,
+                detected_language="en",
+                scope_hint="mitosis notes for Sara Ahmad",
+                retrieval_terms=["mitosis", "Sara Ahmad"],
+            ),
+            answers=["Two nuclei."],
+        ),
+    )
+    identity.issue("grounded-names", email="grounded.names@example.edu.jo")
+    thread = await _thread(api, "grounded-names")
+    async with runtime.database.session() as session:
+        owner = await session.scalar(
+            select(User)
+            .join(Thread, Thread.user_id == User.id)
+            .where(Thread.id == uuid.UUID(thread))
+        )
+        assert owner is not None
+        owner.display_name = "Sara Ahmad"
+    asked: list[SourceRequest] = []
+
+    async def search(request: SourceRequest) -> SourceOutcome:
+        asked.append(request)
+        return SourceOutcome(source=SourceKind.ACADEMIC, rung=0, state=CapabilityState.EMPTY)
+
+    academic = next(
+        each.source
+        for each in runtime.knowledge.registry.ordered()
+        if each.kind is SourceKind.ACADEMIC
+    )
+    monkeypatch.setattr(academic, "available", lambda: True)
+    monkeypatch.setattr(academic, "_source", SimpleNamespace(kind=academic.kind, search=search))
+
+    await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("grounded-names"),
+        json={"content": "How does mitosis separate chromosomes?"},
+    )
+
+    [request] = asked
+    assert request.query == "How does mitosis separate chromosomes?"
+    assert request.hint == "mitosis notes for"
+    assert request.translated_terms == ("mitosis",)
+    assert (request.thread_id, request.typed) == (uuid.UUID(thread), request.query)
+
+
 async def test_the_detected_language_is_stored_on_the_students_message(
     api: httpx2.AsyncClient, grounded: FastAPI, identity: Any
 ) -> None:
     """§7.8: input language is stored per message and feeds language-specific retrieval and
     the per-language citation-failure rate, and nothing else."""
-    from sqlalchemy import select
-
     from eulen.chat.models import Message, MessageRole
 
     identity.issue("grounded-4", email="grounded4@example.edu.jo")
@@ -781,8 +834,6 @@ async def test_after_a_regeneration_the_sources_follow_the_released_answer_s_ord
     corrected one. The sources must follow the corrected answer's markers, so the released
     answer's spans are numbered before any earlier attempt's failure.
     """
-    from sqlalchemy import select
-
     runtime = install(
         api_app,
         responding(
@@ -847,8 +898,6 @@ async def test_the_corrective_regeneration_is_not_charged_to_the_student(
     is narrower and stronger — a turn that regenerated settles at *exactly* what a turn
     that did not settles at, because only the accepted generation is the student's.
     """
-    from sqlalchemy import select
-
     from eulen.accounts.metering import CreditLedgerEntry
 
     runtime = install(
@@ -934,8 +983,6 @@ async def test_stop_is_heard_while_an_answer_is_being_corrected(
 ) -> None:
     """The corrective regeneration is as long a wait as the answer was, and Stop ends any wait
     (§7.9). What was written is the student's, without the citations nothing had proved yet."""
-    from sqlalchemy import select
-
     correcting, never = asyncio.Event(), asyncio.Event()
     written = responding(
         routing=RoutingDecision(needs_retrieval=True, detected_language="en"),

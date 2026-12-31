@@ -1228,8 +1228,8 @@ has it by the date, by a deploy or by the notice.
 1. The column: the first release of 0116 (§8), on every service.
 2. The code: its second release, on every service. Only from here is turning web search off recorded
    as a choice as it is made. Of the accounts that turned it off earlier, 0116 marked those that had
-   searched the web; the others read as never having chosen (§32.160). Then run "Once the second
-   release runs", below.
+   searched the web; the others read as never having chosen (§32.160). What was then checked
+   is under "Once the second release ran", below.
 3. The app's release with "Keep it off" (`eulen-frontend` #168): in Settings, and in the consent step
    with the line that says what accepting does. It shows both where `GET /v1/me` gives
    `web_search_on_from`. The notice names the button in Settings. Check it with an account whose web
@@ -1243,27 +1243,27 @@ the founders first decide on it with terms that rule training out: that provider
 on what it is sent, and the Privacy Policy says otherwise (§32.11). Check that `api` and the workers
 do not have it.
 
-**Once the second release runs**, on every service:
+**Once the second release ran**, on every service:
 
 - *Accounts erased between the two releases.* The first release's code empties an erased account's
-  row without knowing the new column, so the mark can stay. Run this once, and look at the count:
+  row without knowing the new column, so the mark could stay. Checked in production after the release
+  of 2026-12-31: 0 rows, so this was not needed:
 
   ```sql
   UPDATE users SET web_search_chosen = false
   WHERE web_search_chosen AND email = id::text || '@erased.invalid';
   ```
 
-  Run again, it must change no row: from this release on, an erasure clears the column itself.
+  From this release on, an erasure clears the column itself.
 - *What is lost, and accepted.* A person who turned web search on and off again on the first release's
   code, without 0116 having marked them, reads as never having chosen. The most there can be is
-  whoever did both in the hours between the two deploys. Add those hours to §32.160.
+  whoever did both between the two deploys, whose merges were 1 h 10 min apart (§32.160).
 
-**Open, for the founders: people who join in the last 30 days.** Nobody has decided what they are owed
-(see the notice's own section, below). Until the cutoff, runs of the command a few days apart email
-whoever has joined since. Whoever joins after it gets no email. What they see instead is the line in
-Settings, with the day and "Keep it off", before the day, and on it the consent step, which says what
-accepting does, has the same button, and must be answered before the default applies to them. Get the
-decision before the cutoff.
+**People who join after 8 January 2027 get no email** (decided by a founder, 2026-12-31). Until the
+cutoff, runs of the command a few days apart email whoever has joined since. Whoever joins after it
+sees the line in Settings, with the day and "Keep it off", before the day, and on it the consent step,
+which says what accepting does and has the same button. They accept the new Terms before web search
+turns on for them.
 
 **On the day, not before 00:00 in Amman:**
 
@@ -1491,10 +1491,11 @@ a plan (14.2), Eulen stopping (15.3) or new Terms (17.1).
 8. **Run it again for whoever has joined since**, a few days apart and for the last time just before
    the 30-day cutoff. After it the command refuses.
 
-**Open, for the founders: people who join in the last 30 days.** The command does not tell them. What
-they are owed is not decided (being shown the change as they sign up, or keeping the old price or
-Terms until they have had 30 days). Decide it before each notice until it is decided for all of them.
-What they would see for the texts of 2027-02-08 is above, "8 February 2027".
+**People who join in the last 30 days are not told by the command.** For the texts of 2027-02-08 a
+founder decided on 2026-12-31 that they get no email; what they see instead is above, "8 February
+2027". That decision is for those texts: before the notice of any other change, a founder decides what
+they are owed (being shown the change as they sign up, or keeping the old price or Terms until they
+have had 30 days).
 
 **A mistake cannot be recalled.** Send a correction as a new notice with a new `key`.
 
