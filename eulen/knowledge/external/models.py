@@ -125,6 +125,11 @@ class SourceRecord(Base):
     """Every other identifier this work is known by — `openalex`, `pmid`, `pmcid`, `arxiv`,
     `doaj`.
 
+    **Each scheme's latest value, and every name the work ever had under a key of its own**:
+    `{"pmid": "32", "pmid:31": true, "pmid:32": true}`. A name is kept because a retraction flag
+    covers it (`credibility`), and as a key because Postgres's `||` then adds it to whatever
+    another writer has just stored. A row written before names were kept so holds the values alone.
+
     A document rather than a column each, because the set of providers is configuration
     (§10.1.1's hierarchy is registered, not compiled) and adding one must not be a
     migration. What is queried is containment, which the GIN index above serves.

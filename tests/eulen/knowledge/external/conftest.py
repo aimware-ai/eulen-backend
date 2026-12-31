@@ -18,7 +18,7 @@ import asyncio
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import cast
 
 import pytest
@@ -30,6 +30,7 @@ from eulen.accounts.events.activity import Activity
 from eulen.accounts.ledger import Purpose
 from eulen.accounts.metering import Action
 from eulen.accounts.pricing.vendors import Vendor
+from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from eulen.knowledge.external import candidate_ranking, plans
 from eulen.knowledge.external import materialise as materialise_module
@@ -169,6 +170,15 @@ def silent_registrants() -> PreprintResolver:
 async def answers(session: AsyncSession, keys: Sequence[str]) -> dict[str, SourceRecord]:
     """What a later turn is told of these names, having been told nothing new itself."""
     return known(await CredibilityStore().linked(session, keys), [])
+
+
+async def sweep(database: Database) -> None:
+    """Every flag the scheduled verification can ask about is found withdrawn."""
+    store, now = CredibilityStore(), datetime.now(UTC)
+    async with database.session() as session:
+        while held := await store.oldest_retractions(session, before=now, limit=500):
+            cleared = {work.id for work in held}
+            await store.settle_retractions(session, held, cleared, now=datetime.now(UTC))
 
 
 @pytest.fixture(autouse=True)

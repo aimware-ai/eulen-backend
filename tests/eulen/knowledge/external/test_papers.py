@@ -23,7 +23,7 @@ import asyncio
 import itertools
 import time
 import uuid
-from collections.abc import AsyncIterator, Iterator, Sequence
+from collections.abc import AsyncIterator, Iterable, Iterator, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -43,7 +43,7 @@ from eulen.inference.client import CredentialReference
 from eulen.knowledge import corpus
 from eulen.knowledge.external import candidate_ranking
 from eulen.knowledge.external.boundary import chunk_text
-from eulen.knowledge.external.credibility import CredibilitySignals, CredibilityStore
+from eulen.knowledge.external.credibility import CredibilitySignals, CredibilityStore, Linked
 from eulen.knowledge.external.firecrawl import (
     PaperMetadata,
     PaperPassage,
@@ -65,6 +65,7 @@ from tests.eulen.knowledge.external.conftest import (
     RecordingCredits,
     answers,
     silent_registrants,
+    sweep,
     unpaced,
 )
 from tests.eulen.knowledge.external.test_credibility import NAMES, Case, as_report, as_row, drawn
@@ -523,13 +524,13 @@ class _FlagStore(CredibilityStore):
     def __init__(self, *flagged: str) -> None:
         self._flagged = flagged
 
-    async def linked(self, session: AsyncSession, keys: Sequence[str]) -> list[SourceRecord]:
+    async def linked(self, session: AsyncSession, keys: Iterable[str]) -> Linked:
         found = []
         for key in set(keys) & set(self._flagged):
             scheme, _, value = key.partition(":")
-            named = {"doi": value} if scheme == "doi" else {"external_ids": {scheme: value}}
-            found.append(SourceRecord(id=uuid.uuid4(), retracted=True, **named))
-        return found
+            doi, ids = (value, {}) if scheme == "doi" else (None, {scheme: value})
+            found.append(SourceRecord(id=uuid.uuid4(), doi=doi, external_ids=ids, retracted=True))
+        return Linked(found)
 
     async def record(
         self, session: AsyncSession, reported: Sequence[CredibilitySignals], *, now: datetime
@@ -1344,8 +1345,8 @@ class _Gated(CredibilityStore):
         self.open = asyncio.Event()
         self.failing = False
 
-    async def linked(self, session: AsyncSession, keys: Sequence[str]) -> list[SourceRecord]:
-        return await super().linked(session, keys) if self.rows is None else list(self.rows)
+    async def linked(self, session: AsyncSession, keys: Iterable[str]) -> Linked:
+        return await super().linked(session, keys) if self.rows is None else Linked(self.rows)
 
     async def record(self, *reported: Any, **options: Any) -> None:
         await self.open.wait()
@@ -1459,6 +1460,28 @@ async def test_a_flag_whose_write_failed_is_filed_by_the_next_turn_that_meets_th
     assert admitted == []
 
 
+async def test_a_flag_whose_write_failed_is_written_once_and_then_the_sweeps_to_clear(
+    database: Database, admitted: list[ExternalCandidate]
+) -> None:
+    """Every later turn that met the paper by its DOI wrote the flag again, after the sweep had
+    cleared it, because one of the names the flag was held under was never written."""
+    failing, working = _Gated(), _Gated()
+    working.open.set()
+    failing.failing = True
+    flagged = CredibilitySignals(doi="10.1/x", external_ids={"pmid": "9"}, retracted=True)
+    await failing.let_through(await turn(failing, flagged, database=database))
+    await working.let_through(await turn(working, COUNTED, database=database))
+    async with database.session() as session:
+        assert (await answers(session, ["pmid:9"]))["pmid:9"].retracted
+
+    await sweep(database)
+    for _ in range(2):
+        await working.let_through(await turn(working, PLAIN, database=database))
+
+    assert [paper.signals for paper in admitted] == [PLAIN, PLAIN]
+    assert not candidate_ranking._unfiled
+
+
 async def test_a_write_releases_only_the_flags_it_stored(
     admitted: list[ExternalCandidate],
 ) -> None:
@@ -1563,7 +1586,9 @@ async def test_two_turns_writes_store_every_name_either_excluded_in_whichever_or
             }
         out = {name for name, record in found_by.items() if record and record.retracted}
         due = excluded_names(one) | excluded_names(other)
-        held = {name.removesuffix(suffix) for names in candidate_ranking._unfiled for name in names}
+        held = {
+            name.removesuffix(suffix) for each in candidate_ranking._unfiled for name in each.keys
+        }
         if failed:
             first, second = (
                 frozenset().union(*(names for names, _ in case.reported)) for case in (one, other)
@@ -1612,7 +1637,7 @@ async def test_the_flags_kept_in_memory_are_bounded(
         async def record(self, *_: object, **__: object) -> None:
             raise ConnectionResetError("the connection was lost")
 
-    monkeypatch.setattr(candidate_ranking, "UNFILED_WORKS", 2)
+    monkeypatch.setattr(candidate_ranking, "UNFILED_REPORTS", 2)
     flagged = [
         found(f"Paper {i}", CredibilitySignals(doi=f"10.1/{i}", retracted=True)) for i in range(3)
     ]

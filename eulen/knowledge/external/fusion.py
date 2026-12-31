@@ -195,6 +195,7 @@ def _merge_signals(
         left,
         doi=left.doi or right.doi,
         external_ids={**right.external_ids, **left.external_ids},
+        also=(*left.keys, *right.keys),
         in_doaj=left.in_doaj if left.in_doaj is not None else right.in_doaj,
         retracted=bool(left.retracted or right.retracted),
         citation_count=_larger(left.citation_count, right.citation_count),

@@ -16,23 +16,26 @@ from __future__ import annotations
 import asyncio
 import itertools
 import random
+import time
 import uuid
 from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import event, func, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.data.engine import Database
+from eulen.knowledge.external import credibility
 from eulen.knowledge.external.credibility import (
     CITATION_BOOST_CEILING,
     DOAJ_BOOST,
     RECENCY_BOOST_CEILING,
     CredibilitySignals,
     CredibilityStore,
+    Linked,
     adjustment,
     excluded,
     known,
@@ -40,7 +43,7 @@ from eulen.knowledge.external.credibility import (
 )
 from eulen.knowledge.external.models import SourceRecord
 from tests.conftest import until_waiting_on_a_lock
-from tests.eulen.knowledge.external.conftest import answers
+from tests.eulen.knowledge.external.conftest import answers, sweep
 
 NOW_YEAR = 2026
 NOW = datetime(2026, 9, 11, 12, 0, tzinfo=UTC)
@@ -390,7 +393,8 @@ async def test_a_turn_adds_to_what_another_wrote_while_it_waited(database: Datab
         await until_waiting_on_a_lock(database)
     found = await waiting
 
-    assert found.external_ids == {"openalex": "W1", "pmid": "31"}
+    names = {"openalex:W1": True, "pmid:31": True}
+    assert found.external_ids == {"openalex": "W1", "pmid": "31", **names}
     assert excluded(found)
 
 
@@ -577,7 +581,7 @@ def test_a_flag_covers_every_name_linked_to_it_before_anything_is_written() -> N
     wrong = []
     for case in itertools.chain(few(), drawn(6000)):
         met = sorted({name for names, _ in case.reported for name in names})
-        rows = [as_row(claim) for claim in case.stored]
+        rows = Linked([as_row(claim) for claim in case.stored])
         records = known(rows, [as_report(claim) for claim in case.reported])
         if told(records, met) != {name for name in met if case.excludes(name)}:
             wrong.append(case)
@@ -591,15 +595,19 @@ async def test_a_flag_covers_every_name_linked_to_it_once_it_is_written(
     """A later turn may find the paper by any one of its names. Every case has names of its own,
     so that hundreds share a transaction, and each name is looked up without the others."""
     store, cases = CredibilityStore(), [*random.Random(7).sample([*few()], 1000), *drawn(2000)]
-    wrong = []
-    for start in range(0, len(cases), 250):
-        batch = [(f"-{start + i}", case) for i, case in enumerate(cases[start : start + 250])]
+    wrong: list[tuple[object, ...]] = []
+    for start in range(0, len(cases), 100):
+        batch = [(f"-{start + i}", case) for i, case in enumerate(cases[start : start + 100])]
         reported = [as_report(claim, suffix) for suffix, case in batch for claim in case.reported]
         async with database.session() as session:
             session.add_all(
                 as_row(claim, suffix) for suffix, case in batch for claim in case.stored
             )
         async with database.session() as session:
+            # Autovacuum does this in a real database; here it would be most of the test's time.
+            await session.execute(
+                select(func.gin_clean_pending_list("ix_source_records_external_ids"))
+            )
             keys = [key for signals in reported for key in signals.keys]
             before = known(await store.linked(session, keys), reported)
             await store.record(session, reported, now=NOW)
@@ -609,6 +617,24 @@ async def test_a_flag_covers_every_name_linked_to_it_once_it_is_written(
                 asked = [name + suffix for suffix, _ in batch]
                 found = await answers(session, asked)
                 after |= {key: found[key] for key in asked if key in found}
+        await sweep(database)
+        checkable = [
+            (suffix, case)
+            for suffix, case in batch
+            if all(
+                "doi:" in "".join(names) or "openalex:" in "".join(names)
+                for names, flagged in (*case.stored, *case.reported)
+                if flagged
+            )
+        ]
+        assert len(checkable) > 10
+        async with database.session() as session:
+            later = [as_report((names, False), suffix) for suffix, _ in checkable for names in SAID]
+            await store.record(session, random.Random(start).sample(later, len(later)), now=NOW)
+        async with database.session() as session:
+            asked = [name + suffix for suffix, _ in checkable for name in NAMES]
+            if still := told(await answers(session, asked), asked):
+                wrong.append(("still out after the sweep", still))
         for suffix, case in batch:
             met = sorted({name for names, _ in case.reported for name in names})
             out = {name for name in NAMES if case.excludes(name)}
@@ -616,6 +642,166 @@ async def test_a_flag_covers_every_name_linked_to_it_once_it_is_written(
                 wrong.append((case, told(before, met, suffix), told(after, NAMES, suffix)))
 
     assert not wrong, (len(wrong), wrong[0])
+
+
+@pytest.mark.parametrize(
+    ("scheme", "first", "second"), [("pmid", "31", "32"), ("pmcid", "PMC7", "8"), ("s2", "a", "b")]
+)
+async def test_a_paper_that_changed_an_identifier_is_admitted_once_its_flag_is_cleared(
+    database: Database, scheme: str, first: str, second: str
+) -> None:
+    """The earlier identifier was left behind in a flagged row of its own, which no sweep could
+    ask about, and the next report that gave both names took the paper out for good."""
+    store = CredibilityStore()
+    by_first, by_second = (
+        CredibilitySignals(doi="10.1/x", external_ids={scheme: value}) for value in (first, second)
+    )
+    names = [*by_first.keys, *by_second.keys]
+    async with database.session() as session:
+        await store.record(session, [replace(by_first, retracted=True)], now=NOW)
+    async with database.session() as session:
+        await store.record(session, [by_second], now=NOW)
+        assert told(await answers(session, names), names) == {*names}
+
+    await sweep(database)
+    async with database.session() as session:
+        await store.record(session, [by_first], now=NOW)
+        assert told(await answers(session, names), names) == set()
+
+
+@pytest.mark.parametrize("stored", ["PMC7", "7"])
+@pytest.mark.parametrize("reported", ["PMC7", "7", "pmc7"])
+async def test_a_pmcid_is_one_name_however_it_is_spelt(
+    session: AsyncSession, stored: str, reported: str
+) -> None:
+    """Some providers write the `PMC` and some do not, and rows hold both."""
+    session.add(record(doi=None, external_ids={"pmcid": stored}, retracted=True))
+    await session.flush()
+    signals = CredibilitySignals(external_ids={"pmcid": reported})
+
+    found = await answers(session, signals.keys)
+    await CredibilityStore().record(session, [signals], now=NOW)
+
+    assert [*map(excluded, found.values())] == [True]
+    assert len((await session.execute(select(SourceRecord))).scalars().all()) == 1
+
+
+async def test_two_turns_that_rename_a_flagged_paper_at_once_lose_neither_name(
+    database: Database,
+) -> None:
+    """The second had read the row before the first wrote to it."""
+    store = CredibilityStore()
+    named = [
+        CredibilitySignals(doi="10.1/x", external_ids={"pmid": pmid}) for pmid in ("1", "2", "3")
+    ]
+    async with database.session() as setup:
+        await store.record(setup, [replace(named[0], retracted=True)], now=NOW)
+
+    async def second_turn() -> None:
+        async with database.session() as session:
+            await store.record(session, [named[2]], now=NOW)
+
+    async with database.session() as first:
+        await store.record(first, [named[1]], now=NOW)
+        waiting = asyncio.create_task(second_turn())
+        await until_waiting_on_a_lock(database)
+    await waiting
+
+    names = ["pmid:1", "pmid:2", "pmid:3"]
+    async with database.session() as session:
+        assert told(await answers(session, names), names) == {*names}
+
+
+async def test_a_long_chain_of_shared_names_ends_in_a_few_queries(database: Database) -> None:
+    """Three hundred rows, each linked to the next, took a query each. A paper whose links were not
+    followed to their end may be linked to a flag and is out; one beside it is not touched."""
+    rows = [
+        record(doi=f"10.1/{i}", external_ids={"pmid": f"{(i + 1) // 2}", "s2": f"{i // 2}"})
+        for i in range(300)
+    ]
+    rows[299].retracted = True
+    rows.append(record(doi="10.1/good", external_ids={"pmid": "good"}))
+    statements: list[str] = []
+
+    async with database.session() as session:
+        session.add_all(rows)
+    event.listen(
+        database.engine.sync_engine,
+        "before_cursor_execute",
+        lambda _c, _u, statement, *_: statements.append(statement),
+    )
+    names = ["doi:10.1/0", "doi:10.1/good"]
+    async with database.session() as session:
+        found = await answers(session, names)
+
+    assert told(found, names) == {"doi:10.1/0"}
+    assert len([each for each in statements if "source_records" in each]) < 10
+
+
+@pytest.mark.parametrize("count", [30, 3000])
+async def test_an_identifier_many_rows_share_costs_only_the_papers_that_carry_it(
+    database: Database, count: int
+) -> None:
+    async with database.session() as session:
+        await session.execute(
+            insert(SourceRecord),
+            [
+                {
+                    "doi": f"10.1/{i}",
+                    "external_ids": {"mag": "0", "pmid": f"{i}"},
+                    "retracted": i == count - 1,
+                    "fetched_at": NOW,
+                }
+                for i in range(count)
+            ],
+        )
+        session.add(record(doi="10.1/good", external_ids={"pmid": "good"}))
+    names = ["doi:10.1/0", "doi:10.1/1", "doi:10.1/good"]
+    async with database.session() as session:
+        started = time.monotonic()
+        found = await answers(session, names)
+        took = time.monotonic() - started
+
+    assert told(found, names) == {*names[:2]}
+    assert took < 1.5
+
+
+async def test_a_page_too_large_to_read_leaves_its_papers_out(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(credibility, "LINKED_ROWS", 3)
+    session.add_all(record(doi=f"10.1/{i}") for i in range(5))
+    await session.flush()
+    names = [f"doi:10.1/{i}" for i in range(5)]
+
+    assert told(await answers(session, names), names) == {*names}
+
+
+async def test_a_flagged_work_without_a_doi_is_still_asked_about_by_the_id_that_flagged_it(
+    session: AsyncSession,
+) -> None:
+    """OpenAlex can hold one paper twice and flag one of the two."""
+    store = CredibilityStore()
+    for identifier, retracted in (("W1", False), ("W2", True), ("W3", False)):
+        ids = {"pmid": "31", "openalex": identifier}
+        signals = CredibilitySignals(external_ids=ids, retracted=retracted)
+        await store.record(session, [signals], now=NOW)
+
+    held = await store.oldest_retractions(session, before=NOW + timedelta(days=1), limit=5)
+
+    assert [work.openalex for work in held] == ["W2"]
+
+
+async def test_the_names_one_row_keeps_are_bounded(session: AsyncSession) -> None:
+    store = CredibilityStore()
+    for i in range(80):
+        signals = CredibilitySignals(doi="10.1/x", external_ids={"core": f"{i}"})
+        await store.record(session, [signals], now=NOW)
+
+    row = (await session.execute(select(SourceRecord))).scalars().one()
+    assert len(row.external_ids) < 40
+    assert excluded((await answers(session, ["core:0"])).get("core:0")) is False
+    assert "core:0" in await answers(session, ["core:0"])
 
 
 async def test_the_retraction_sweep_writes_in_doi_order() -> None:
@@ -649,7 +835,10 @@ async def test_marking_a_known_paper_retracted_keeps_what_else_is_known_of_it(
     found = await answers(session, ["doi:10.1/a", "doi:10.1/unseen"])
     assert all(excluded(record) for record in found.values())
     known = found["doi:10.1/a"]
-    assert (known.external_ids, known.citation_count) == ({"openalex": "W1"}, 12)
+    assert (known.external_ids, known.citation_count) == (
+        {"openalex": "W1", "openalex:W1": True},
+        12,
+    )
     assert known.fetched_at == later
     assert "doi:10.1/unseen" in found
 

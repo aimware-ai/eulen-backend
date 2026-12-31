@@ -20,13 +20,14 @@ mitigated by that study having ranked fourth instead of first. `excluded` is the
 consulted *before* ranking, and a retracted record is removed from the candidate set rather
 than penalised inside it.
 
-**A flag covers every name the paper goes by.** Providers name one paper differently: by its DOI,
-by its PMID, by their own number. A stored row, or a provider's report in this turn, that gives two
-names together links them, and a flag under any name excludes every candidate linked to it,
-through however many rows and reports. What a turn reads (`known`) keeps to that, and what it
-writes (`_to_write`) lets a later turn do so too. A provider that wrongly gives two papers one name
-therefore takes both out, which is the side to err on: one source fewer, rather than a withdrawn
-study in a student's coursework.
+**A flag covers every name the paper goes by.** Providers name one paper differently: by its DOI, by
+its PMID, by their own number. A stored row, or a provider's report in this turn, that gives two
+names together links them, and a flag under any name excludes every candidate linked to it, through
+however many rows and reports. **A row never loses a name** (`SourceRecord.external_ids`), so what a
+turn writes tells a later one the same, and the one flag a provider or the sweep set is the one
+there is to clear: no name is ever flagged for being linked to it. A provider that wrongly gives two
+papers one name therefore takes both out, which is the side to err on: one source fewer, rather than
+a withdrawn study in a student's coursework.
 
 **The scheduled refresh is what makes exclusion hold over time** (§32.40, §24.1). A source
 can become retracted after Eulen first cited it, so a status read once at first encounter
@@ -58,14 +59,15 @@ from __future__ import annotations
 import math
 import re
 import uuid
+from collections import Counter
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Final
 from urllib.parse import unquote
 
-from sqlalchemy import ColumnElement, Select, case, func, or_, select
-from sqlalchemy.dialects.postgresql import Insert
+from sqlalchemy import Select, Text, and_, case, cast, func, not_, or_, select
+from sqlalchemy.dialects.postgresql import ARRAY, Insert
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
@@ -104,6 +106,19 @@ PUBLIC_SCHEMES: Final = ("pmid", "pmcid")
 """The identifiers other than a DOI that anybody can look a work up by, in the order they are
 preferred. Every other scheme is one vendor's own numbering."""
 
+ROW_NAMES: Final = 32
+"""The most names one row keeps besides its DOI, the earliest first. A paper goes by about six, and
+one repository may hold it under several numbers of its own. A name past this is not stored, so a
+provider that later gives it alone is not known to mean this paper."""
+
+NAME_ROWS: Final = 20
+LINK_ROUNDS: Final = 6
+LINKED_ROWS: Final = 2000
+"""How far `linked` follows names: the rows one name may bring, the queries in a row, and the rows
+one query reads. A name that names more works than that names none, and a link through more rows
+than that is a provider's mistake; without a bound either took all of a rung's time. Two or three
+queries follow every link between real records."""
+
 RECENCY_BOOST_CEILING: Final = 0.04
 RECENCY_HALF_LIFE_YEARS: Final = 8.0
 """§10.7's recency re-ranking, as a decay rather than a cliff.
@@ -130,13 +145,20 @@ class CredibilitySignals:
     retracted: bool = False
     citation_count: int | None = None
     year: int | None = None
+    also: tuple[str, ...] = ()
+    """Further names (`keys`), where several reports of one work are held as one and give it two of
+    a scheme."""
 
     def __post_init__(self) -> None:
-        """An arXiv id is a DOI: arXiv registers `10.48550/arXiv.<id>` for every deposit, and
+        """Each identifier in its one spelling, so that no caller has to see to it.
+
+        An arXiv id is a DOI: arXiv registers `10.48550/arXiv.<id>` for every deposit, and
         OpenAlex names a preprint by that DOI alone."""
-        arxiv = self.external_ids.get("arxiv")
-        if arxiv and not self.doi:
-            object.__setattr__(self, "doi", normalise_doi(f"10.48550/arXiv.{arxiv}"))
+        ids = {scheme: _spelt(scheme, value) for scheme, value in self.external_ids.items()}
+        ids = {scheme: value for scheme, value in ids.items() if value}
+        arxiv = f"10.48550/arXiv.{ids['arxiv']}" if "arxiv" in ids else None
+        object.__setattr__(self, "external_ids", ids)
+        object.__setattr__(self, "doi", normalise_doi(self.doi) or normalise_doi(arxiv))
 
     @property
     def keys(self) -> tuple[str, ...]:
@@ -152,7 +174,8 @@ class CredibilitySignals:
             ("doi", self.doi),
             *((scheme, self.external_ids.get(scheme)) for scheme in schemes),
         ]
-        return tuple(f"{scheme}:{value}" for scheme, value in named if value)
+        given = (f"{scheme}:{value}" for scheme, value in named if value)
+        return tuple(dict.fromkeys((*given, *self.also)))
 
     @property
     def key(self) -> str | None:
@@ -233,6 +256,13 @@ def normalise_doi(value: str | None) -> str | None:
     return candidate if _DOI_SHAPE.fullmatch(candidate) else None
 
 
+def _spelt(scheme: str, value: str) -> str:
+    """An identifier in the one spelling Eulen files it under.
+
+    PubMed Central's own number is written with and without its `PMC`, by the provider's habit."""
+    return re.sub(r"^PMC", "", value, flags=re.IGNORECASE) if scheme == "pmcid" else value
+
+
 def excluded(record: SourceRecord | None) -> bool:
     """Whether this source may not ground an answer at all (§32.40).
 
@@ -275,28 +305,42 @@ def adjustment(record: SourceRecord | None, *, now_year: int) -> float:
     return score
 
 
-def _naming(keys: Sequence[str]) -> Select[tuple[SourceRecord]]:
-    """The records these `scheme:value` keys name.
+def _naming(names: Sequence[str]) -> Select[tuple[SourceRecord]]:
+    """The records that hold one of these `scheme:value` names, up to one more than `LINKED_ROWS`.
 
-    Each is read as it is now: one this session has read before may have been written to while it
-    waited for another.
+    Under a key of its own or, in a row stored before names were kept so, as its scheme's value,
+    which for a PMCID may have its `PMC`. Each record is read as it is now: one this session has
+    read before may have been written to while it waited for another.
     """
-    dois = [key[4:] for key in keys if key.startswith("doi:")]
-    conditions: list[ColumnElement[bool]] = [SourceRecord.doi.in_(dois)] if dois else []
-    for key in keys:
-        scheme, _, value = key.partition(":")
-        if scheme != "doi":
-            conditions.append(SourceRecord.external_ids.contains({scheme: value}))
-    return select(SourceRecord).where(or_(*conditions)).execution_options(populate_existing=True)
-
-
-def _names(doi: str | None, external_ids: Mapping[str, Any] | None) -> tuple[str, ...]:
-    """The `scheme:value` names a row or a report gives a paper."""
-    others = (external_ids or {}).items()
+    parts = [name.split(":", 1) for name in names]
+    latest = [{scheme: value} for scheme, value in parts if scheme != "doi"]
+    latest += [{scheme: f"PMC{value}"} for scheme, value in parts if scheme == "pmcid"]
+    ids = SourceRecord.external_ids
     return (
-        *((f"doi:{doi}",) if doi else ()),
-        *(f"{scheme}:{value}" for scheme, value in others if isinstance(value, str) and value),
+        select(SourceRecord)
+        .where(
+            or_(
+                SourceRecord.doi.in_([value for scheme, value in parts if scheme == "doi"]),
+                ids.has_any(cast(names, ARRAY(Text))),
+                *(ids.contains(held) for held in latest),
+            )
+        )
+        .limit(LINKED_ROWS + 1)
+        .execution_options(populate_existing=True)
     )
+
+
+def _names(row: SourceRecord) -> tuple[str, ...]:
+    """The `scheme:value` names a row holds (`SourceRecord.external_ids`), the DOI first and then
+    those that have a key of their own."""
+    ids = row.external_ids or {}
+    own = [name for name, value in ids.items() if value is True]
+    latest = [
+        f"{scheme}:{_spelt(scheme, value)}"
+        for scheme, value in ids.items()
+        if isinstance(value, str) and value
+    ]
+    return tuple(dict.fromkeys((*([f"doi:{row.doi}"] if row.doi else ()), *own, *latest)))
 
 
 def _spread[T](claims: Sequence[tuple[tuple[str, ...], T | None]]) -> dict[str, T]:
@@ -320,6 +364,23 @@ def _spread[T](claims: Sequence[tuple[tuple[str, ...], T | None]]) -> dict[str, 
                 for name in names:
                     found.setdefault(name, reached)
     return found
+
+
+def linked_names(
+    start: CredibilitySignals, reported: Iterable[CredibilitySignals]
+) -> Collection[str]:
+    """Every name `reported` links to one of `start`'s."""
+    return _spread([(start.keys, True), *((each.keys, None) for each in reported)])
+
+
+@dataclass(frozen=True, slots=True)
+class Linked:
+    """What `CredibilityStore.linked` read."""
+
+    rows: Sequence[SourceRecord] = ()
+    unread: Collection[str] = ()
+    """The names it did not follow to every row that holds them. A paper linked to one may be
+    linked to a flag too, so it is not used."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -347,7 +408,7 @@ def _filed(rows: Sequence[SourceRecord], reported: Sequence[CredibilitySignals])
         if key is None:
             continue
         row = holders.get(key)
-        doi = normalise_doi(signals.doi) or (row.doi if row is not None else None)
+        doi = signals.doi or (row.doi if row is not None else None)
         if doi is not None:
             place = f"doi:{doi}"
         else:
@@ -363,86 +424,48 @@ def _filed(rows: Sequence[SourceRecord], reported: Sequence[CredibilitySignals])
     return list(filed.values())
 
 
-def _to_write(
-    rows: Sequence[SourceRecord], reported: Sequence[CredibilitySignals]
-) -> tuple[list[_Filed], list[SourceRecord]]:
-    """What to write so that `reported` is stored, and `rows` as they are once it is.
-
-    A row holds one name of each scheme, so a paper filed under a second PMID lets go of the
-    first, and a flag that covered a name through it no longer would. Where that happens, what is
-    left behind is flagged itself.
-    """
-    works = {work.id: work for work in _filed(rows, reported)}
-    after = {row.id: row for row in rows} | {work.id: _after(work) for work in works.values()}
-    flagged = _spread(
-        [
-            *((_names(row.doi, row.external_ids), row.retracted or None) for row in rows),
-            *(
-                (_names(normalise_doi(each.doi), each.external_ids), each.retracted or None)
-                for each in reported
-            ),
-        ]
-    )
-    covered = _covered(after.values()) if flagged else {}
-    for name in sorted(flagged):
-        if name in covered:
-            continue
-        row = _holders(after.values()).get(name)
-        if row is None:
-            scheme, _, value = name.partition(":")
-            left = CredibilitySignals(external_ids={scheme: value}, retracted=True)
-            work = _Filed(uuid.uuid4(), None, left, None)
-        elif (filed := works.get(row.id)) is not None:
-            work = replace(filed, signals=replace(filed.signals, retracted=True))
-        else:
-            work = _Filed(row.id, row.doi, CredibilitySignals(retracted=True), row)
-        works[work.id], after[work.id] = work, _after(work)
-        covered = _covered(after.values())
-    return list(works.values()), list(after.values())
+def _external_ids(work: _Filed) -> dict[str, str | bool]:
+    """What `work` adds to its row's `external_ids`: each scheme's latest value, and every name the
+    row or the providers gave under a key of its own, which no merge can overwrite."""
+    before = _names(work.row) if work.row is not None else ()
+    names = [
+        name for name in dict.fromkeys((*before, *work.signals.keys)) if name != f"doi:{work.doi}"
+    ]
+    return {**work.signals.external_ids, **dict.fromkeys(names[:ROW_NAMES], True)}
 
 
 def _after(work: _Filed) -> SourceRecord:
     """The row `work` belongs to, as it is once `work` is merged into it (`_merging`)."""
-    stored = CredibilitySignals()
-    if work.row is not None:
-        stored = CredibilitySignals(
-            external_ids=work.row.external_ids or {},
-            in_doaj=work.row.in_doaj,
-            retracted=work.row.retracted,
-            citation_count=work.row.citation_count,
-            year=work.row.year,
-        )
-    joined = _joined(stored, work.signals)
+    ids, said = _external_ids(work), work.signals
+    row = work.row or SourceRecord(external_ids={}, retracted=False)
+    kept = row.retracted and not said.retracted
     return SourceRecord(
         id=work.id,
         doi=work.doi,
-        external_ids=joined.external_ids,
-        in_doaj=joined.in_doaj,
-        retracted=joined.retracted,
-        citation_count=joined.citation_count,
-        year=joined.year,
+        external_ids={**ids, **row.external_ids} if kept else {**row.external_ids, **ids},
+        in_doaj=_later(row.in_doaj, said.in_doaj),
+        retracted=row.retracted or said.retracted,
+        citation_count=_later(row.citation_count, said.citation_count),
+        year=_later(row.year, said.year),
     )
+
+
+def _later[T](first: T | None, then: T | None) -> T | None:
+    return first if then is None else then
 
 
 def _joined(first: CredibilitySignals, then: CredibilitySignals) -> CredibilitySignals:
     """Two reports of one work as one: the later answer where both gave one, and a flag from
     either."""
-
-    def said[T](earlier: T | None, later: T | None) -> T | None:
-        return earlier if later is None else later
-
     return CredibilitySignals(
         doi=first.doi or then.doi,
-        external_ids={**first.external_ids, **_named(then)},
-        in_doaj=said(first.in_doaj, then.in_doaj),
+        external_ids={**first.external_ids, **then.external_ids},
+        in_doaj=_later(first.in_doaj, then.in_doaj),
         retracted=first.retracted or then.retracted,
-        citation_count=said(first.citation_count, then.citation_count),
-        year=said(first.year, then.year),
+        citation_count=_later(first.citation_count, then.citation_count),
+        year=_later(first.year, then.year),
+        also=(*first.keys, *then.keys),
     )
-
-
-def _named(signals: CredibilitySignals) -> dict[str, str]:
-    return {scheme: value for scheme, value in signals.external_ids.items() if value}
 
 
 def _merging(
@@ -456,7 +479,7 @@ def _merging(
                 # A row found by its DOI keeps its own id; this one is for a row that is new.
                 "id": work.id if work.doi is None else uuid.uuid4(),
                 "doi": work.doi,
-                "external_ids": _named(work.signals),
+                "external_ids": _external_ids(work),
                 "in_doaj": work.signals.in_doaj,
                 "retracted": work.signals.retracted,
                 "citation_count": work.signals.citation_count,
@@ -467,10 +490,15 @@ def _merging(
         ]
     )
     new = insert.excluded
+    ids = SourceRecord.external_ids
     return insert.on_conflict_do_update(
         index_elements=[conflict],
         set_={
-            "external_ids": SourceRecord.external_ids.op("||")(new.external_ids),
+            # A flagged work keeps the OpenAlex id it was flagged by, which the sweep asks for.
+            "external_ids": case(
+                (and_(SourceRecord.retracted, not_(new.retracted)), new.external_ids.op("||")(ids)),
+                else_=ids.op("||")(new.external_ids),
+            ),
             "in_doaj": func.coalesce(new.in_doaj, SourceRecord.in_doaj),
             "retracted": or_(SourceRecord.retracted, new.retracted),
             "citation_count": func.coalesce(new.citation_count, SourceRecord.citation_count),
@@ -482,24 +510,23 @@ def _merging(
     )
 
 
-def known(
-    rows: Sequence[SourceRecord], reported: Sequence[CredibilitySignals]
-) -> dict[str, SourceRecord]:
+def known(linked: Linked, reported: Sequence[CredibilitySignals]) -> dict[str, SourceRecord]:
     """Each name a turn met, and the record that answers for it, as it will be once `reported` is
-    written.
+    written: a retracted one where the name is linked to one (§32.40), or else one that holds it.
 
-    `rows` is what `linked` answers now, for every key of `reported`. The exclusion (§32.40) and
-    the order of a turn's papers rest on this and never on the write, so a catalogue that cannot be
+    `linked` is what the store answers now, for every key of `reported`. The exclusion and the
+    order of a turn's papers rest on this and never on the write, so a catalogue that cannot be
     written in time costs neither.
     """
-    return _answering(_to_write(rows, reported)[1])
-
-
-def _answering(rows: Iterable[SourceRecord]) -> dict[str, SourceRecord]:
-    """Each name `rows` hold, and the record that answers for it: a retracted one where the name
-    is linked to one (§32.40), or else one that holds it."""
-    rows = list(rows)
-    return {**_holders(rows), **_covered(rows)}
+    rows = {row.id: row for row in linked.rows}
+    rows |= {work.id: _after(work) for work in _filed(linked.rows, reported)}
+    return _holders(rows.values()) | _spread(
+        [
+            *((_names(row), row if row.retracted else None) for row in _in_order(rows.values())),
+            *((each.keys, None) for each in reported),
+            *(((name,), SourceRecord(retracted=True)) for name in linked.unread),
+        ]
+    )
 
 
 def _holders(rows: Iterable[SourceRecord]) -> dict[str, SourceRecord]:
@@ -508,19 +535,9 @@ def _holders(rows: Iterable[SourceRecord]) -> dict[str, SourceRecord]:
     the DOI."""
     found: dict[str, SourceRecord] = {}
     for row in _in_order(rows):
-        for name in _names(row.doi, row.external_ids):
+        for name in _names(row):
             found.setdefault(name, row)
     return found
-
-
-def _covered(rows: Iterable[SourceRecord]) -> dict[str, SourceRecord]:
-    """Each name a flag in `rows` covers, and the flagged row."""
-    return _spread(
-        [
-            (_names(row.doi, row.external_ids), row if row.retracted else None)
-            for row in _in_order(rows)
-        ]
-    )
 
 
 def _in_order(rows: Iterable[SourceRecord]) -> list[SourceRecord]:
@@ -537,24 +554,41 @@ class CredibilityStore:
     normally, it simply carries no boost.
     """
 
-    async def linked(self, session: AsyncSession, keys: Sequence[str]) -> list[SourceRecord]:
+    async def linked(self, session: AsyncSession, keys: Iterable[str]) -> Linked:
         """The records these `scheme:value` keys name, and every one linked to them by a name.
 
         One query for all the keys rather than one per candidate: a rung returns tens of results,
         and a lookup per result would put tens of round trips inside a turn's descent budget.
-        Another query follows only where the records found give a name that was not asked for.
+        Another query follows only where the records found give a name that was not asked for, and
+        within bounds (`LINK_ROUNDS`).
         """
+        # The planner prices a search for hundreds of names as it does one, and would read the
+        # whole table; and it would compile each search, which takes longer than the search.
+        settings = (func.set_config(name, "off", True) for name in ("enable_seqscan", "jit"))
+        await session.execute(select(*settings))
         rows: dict[uuid.UUID, SourceRecord] = {}
         asked: set[str] = set()
+        unread: set[str] = set()
         wanted = set(keys)
-        while wanted:
-            for row in (await session.execute(_naming(sorted(wanted)))).scalars():
-                rows[row.id] = row
+        for _ in range(LINK_ROUNDS):
+            if not wanted:
+                break
+            found = (await session.execute(_naming(sorted(wanted)))).scalars().all()
+            held = Counter(name for row in found for name in _names(row))
+            crowded = {name for name in wanted if held[name] > NAME_ROWS}
+            unread |= crowded
+            rows |= {
+                row.id: row for row in found if not crowded.issuperset({*_names(row)} & wanted)
+            }
+            if len(found) > LINKED_ROWS:
+                # Some rows of the other names may not be among these, so they are asked for again.
+                if not crowded:
+                    break
+                wanted -= crowded
+                continue
             asked |= wanted
-            wanted = {
-                name for row in rows.values() for name in _names(row.doi, row.external_ids)
-            } - asked
-        return list(rows.values())
+            wanted = {name for row in rows.values() for name in _names(row)} - asked - unread
+        return Linked([*rows.values()], unread | wanted)
 
     async def record(
         self, session: AsyncSession, reported: Sequence[CredibilitySignals], *, now: datetime
@@ -576,7 +610,7 @@ class CredibilityStore:
 
         **Two turns can meet one paper at the same moment**, new or known, so the merge is
         Postgres's own: the second waits for the first to commit and merges into the row as the
-        first left it, and both turns' signals are kept.
+        first left it, and both turns' signals and names are kept.
 
         **Two statements, however many works there are**, after the reads of `linked`, because a
         turn has little time and the works are up to `retrieval_candidate_limit` from every source
@@ -585,8 +619,8 @@ class CredibilityStore:
         wait for each other in turn and never both at once. Both are the row's own, because a
         PMID finds the row its paper's DOI was filed under.
         """
-        rows = await self.linked(session, [key for each in reported for key in each.keys])
-        filed, _ = _to_write(rows, reported)
+        linked = await self.linked(session, (key for each in reported for key in each.keys))
+        filed = _filed(linked.rows, reported)
         named = {work.doi: work for work in filed if work.doi is not None}
         others = [work for work in filed if work.doi is None]
         for conflict, works in (
@@ -704,8 +738,10 @@ __all__ = [
     "CredibilitySignals",
     "CredibilityStore",
     "FlaggedWork",
+    "Linked",
     "adjustment",
     "excluded",
     "known",
+    "linked_names",
     "normalise_doi",
 ]

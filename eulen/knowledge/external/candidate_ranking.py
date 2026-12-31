@@ -68,7 +68,7 @@ memory** (`_unfiled`) and read with the stored records, because the next rung of
 may find the paper by another name within the second. Another process does not see it until it is
 written: there the paper is excluded only if a provider reports the retraction again. One that
 could not be written is kept until the next turn that meets the paper writes it, this process ends,
-or `UNFILED_WORKS` newer ones push it out. The rest is optional: a work that is not catalogued
+or `UNFILED_REPORTS` newer ones push it out. The rest is optional: a work that is not catalogued
 carries no boost, and is catalogued by the next turn that meets it.
 
 **Bounded by the caller, and it knows by when.** `AcademicSource.search` wraps its call to
@@ -121,6 +121,7 @@ from eulen.knowledge.external.credibility import (
     adjustment,
     excluded,
     known,
+    linked_names,
 )
 from eulen.knowledge.external.fusion import merge
 from eulen.knowledge.external.language import LanguageResolver
@@ -165,16 +166,13 @@ three statements, so more than this is another writer holding one of the rows.""
 FLAG_SECONDS: Final = 30.0
 """How long a retraction reported just now may wait for its row, after the turn if need be."""
 
-UNFILED_WORKS: Final = 256
-"""The most works kept in memory because a flag on them is not written yet. A turn reports one or
-two; more than this is a database that has taken no writes for a long time."""
+UNFILED_REPORTS: Final = 256
+"""The most reports kept in memory because a flag on their works is not written yet. A turn has a
+few; more than this is a database that has taken no writes for a long time."""
 
-_unfiled: Final[dict[tuple[str, ...], CredibilitySignals]] = {}
-"""The reports of this process that a flag covers, by the names they gave, until they are written
-(`_catalogue`). The oldest first.
-
-**Each carries the flag itself, whoever reported it**, so none can take a flag's place, and letting
-one go uncovers no name that another holds."""
+_unfiled: Final[list[CredibilitySignals]] = []
+"""The reports of this process that a flag covers, as they were given, until they are written
+(`_catalogue`). The oldest first."""
 
 _cataloguing: Final[set[asyncio.Task[None]]] = set()
 """The catalogue writes under way. The event loop keeps no reference of its own."""
@@ -248,19 +246,14 @@ async def rank(
     try:
         reported = [candidate.signals for candidate in candidates if candidate.signals is not None]
         # Read before the rows are, so that a flag being written meanwhile is in one or the other.
-        told = [*_unfiled.values(), *reported]
+        told = [*_unfiled, *reported]
         async with database.session() as session:
-            rows = await store.linked(session, [key for each in told for key in each.keys])
-            records = known(rows, told)
-            # A flag that only memory knows is written with this turn's own reports, because that
-            # write is what releases it.
-            stated = known(rows, reported)
-            flagged = [
-                each if _covered(each, stated) else replace(each, retracted=True)
-                for each in reported
-                if _covered(each, records)
-            ]
-            _keep(flagged)
+            linked = await store.linked(session, (key for each in told for key in each.keys))
+            records = known(linked, told)
+            covered = [each for each in reported if _covered(each, records)]
+            # What another turn could not write is written with them, whole, and then let go.
+            flagged = [*_unfiled, *covered] if covered else []
+            _keep(covered)
             # §32.40: exclusion, not down-ranking, and *before* ranking. A retracted paper must
             # not be able to reach a student at all, so it is removed from the candidate set
             # rather than penalised inside it. It is looked for by every identifier the paper
@@ -271,6 +264,11 @@ async def rank(
                 records,
             )
             standing = await standing_text(session, admissible)
+        if linked.unread:
+            logger.warning(
+                "Some identifiers name too many works to follow; the papers they link are left out",
+                extra={"identifiers": len(linked.unread), "papers": len(covered)},
+            )
         others = [each for each in reported if not _covered(each, records)]
         catalogue = asyncio.create_task(_catalogue(database, store, flagged, others, now=now))
         _cataloguing.add(catalogue)
@@ -350,20 +348,18 @@ def _covered(signals: CredibilitySignals, records: Mapping[str, SourceRecord]) -
 
 
 def _keep(flagged: Sequence[CredibilitySignals]) -> None:
-    """Hold these until they are written (`_unfiled`), letting the oldest go past the bound."""
+    """Hold these until they are written (`_unfiled`), except one that says no more than one held.
+
+    Past the bound the oldest paper goes, with everything that names it: half of it would be a
+    flag that no longer covers all its names."""
     for each in flagged:
-        _unfiled.pop(each.keys, None)
-        _unfiled[each.keys] = replace(each, retracted=True)
-    while len(_unfiled) > UNFILED_WORKS:
-        del _unfiled[next(iter(_unfiled))]
-
-
-def _release(written: Sequence[CredibilitySignals]) -> None:
-    """Let go of what is held only under names these gave, whichever turn held it: a flag is now
-    stored under each of them (`credibility`)."""
-    names = {key for each in written for key in each.keys}
-    for keys in [keys for keys in _unfiled if names.issuperset(keys)]:
-        del _unfiled[keys]
+        if not any(
+            held.retracted >= each.retracted and {*held.keys} >= {*each.keys} for held in _unfiled
+        ):
+            _unfiled.append(each)
+    while len(_unfiled) > UNFILED_REPORTS:
+        gone = linked_names(_unfiled[0], _unfiled)
+        _unfiled[:] = [each for each in _unfiled if each.keys[0] not in gone]
 
 
 async def _catalogue(
@@ -393,7 +389,7 @@ async def _catalogue(
             )
         else:
             if signals is flagged:
-                _release(flagged)
+                _unfiled[:] = [each for each in _unfiled if each not in flagged]
 
 
 def _cited(
