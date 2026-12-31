@@ -522,7 +522,7 @@ async def judge_split(
                         model=judge.model, system=SYSTEM_PROMPT, user=prompt
                     )
                     usage, latency = reply["usage"], reply["latency_seconds"]
-                    await spend.record(usage_from(usage))
+                    await spend.record(usage_from(usage), model=judge.model)
                     if reply["finish_reason"] == "length":
                         raise ValueError(
                             "the judge's reply was truncated at max_tokens before it "
