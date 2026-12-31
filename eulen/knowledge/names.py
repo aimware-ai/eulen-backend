@@ -100,7 +100,8 @@ NAME_WORDS: Final = 8
 name may be of any length, chosen by its owner."""
 
 LONG: Final = 20_000
-"""How many characters are read apart from everything else. Fewer take milliseconds."""
+"""How many characters are read apart from everything else. Fewer take milliseconds, or up to
+half a second in a group of 50 where the message is little but "على" and a name."""
 
 _LONG_READS: Final = ThreadPoolExecutor(max_workers=1, thread_name_prefix="names")
 """Where long text is read, one at a time. Reading cannot be stopped once it starts, and the threads
@@ -377,17 +378,21 @@ def _hits(read: _Read, name: Sequence[_Word]) -> tuple[_Hits, set[int]]:
 
 
 def _as_written(read: _Read, name: Sequence[_Word]) -> set[int]:
-    """The words of an account that itself writes علي as "على", where they stand in its order."""
+    """The words of an account that itself writes علي as "على", where they stand in its order, with
+    or without the article but for the first."""
     words = [word for word in name if not word.links]
     found: set[int] = set()
     for one, other in itertools.combinations(words, 2):
         if not (one.small or other.small):
             continue
-        for at in (*read.plain.get(one.plain, ()), *read.joined.get(one.plain, ())):
+        stand = {*read.plain.get(one.plain, ()), *read.joined.get(one.plain, ())}
+        if one is not words[0]:
+            stand.update(read.bare_like.get((one.arabic, _bare(one).like), ()))
+        for at in stand:
             after = read.beside(at, 1)
             if (
                 after < len(read.words)
-                and read.words[after].plain == other.plain
+                and _bare(read.words[after]).plain == _bare(other).plain
                 and read.together(at, after)
             ):
                 found |= set(range(at, after + 1))
