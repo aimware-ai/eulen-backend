@@ -1257,7 +1257,7 @@ do not have it.
   From this release on, an erasure clears the column itself.
 - *What is lost, and accepted.* A person who turned web search on and off again on the first release's
   code, without 0116 having marked them, reads as never having chosen. The most there can be is
-  whoever did both between the two deploys, whose merges were 1 h 10 min apart (§32.160).
+  whoever did both between the two deploys, whose merges were 1 h 09 min apart (§32.160).
 
 **People who join after 8 January 2027 get no email** (decided by a founder, 2026-12-31). Until the
 cutoff, runs of the command a few days apart email whoever has joined since. Whoever joins after it

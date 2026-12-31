@@ -340,7 +340,10 @@ class Source(Protocol):
 
 @dataclass(slots=True)
 class Withheld:
-    """The names one walk's outside sources are not told, for them to read once between them."""
+    """The names one walk's outside sources are not told, for them to read once between them.
+
+    A request copied for another person or thread needs a new one: `replace` carries this one over,
+    with the names of the people it was made for."""
 
     names: Names | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
