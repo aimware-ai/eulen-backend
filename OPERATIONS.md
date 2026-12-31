@@ -3083,6 +3083,12 @@ uv run alembic downgrade -1        # development only
 A rollback is a deploy of the previous image, not a database operation. The schema the new
 version added is one the old version ignores.
 
+**The release step of an image from before a migration fails once that migration has run**:
+`alembic upgrade head` finds a revision it has no file for and stops with `Can't locate revision
+identified by`. Where the deploy runs that step, go back with a new commit that reverts the code and
+keeps every migration file, never with one that takes a migration file away. This holds for every
+entry below that calls a rollback a deploy of an earlier image.
+
 **0023 (the ingestion closure)** is expand-only: `corpus_documents.ingestion_version` (default
 `1`), `corpus_page_images`, `corpus_document_references`, `ingest_status_changed_at` on
 `attachments` and `library_items`, and a nullable `turn_requests.attachment_ids`. The previous
@@ -3278,6 +3284,35 @@ of every service, read from each service's log.
    this release is a deploy of the first release's image. **An image older than the first release
    can no longer run** once 0115 has: it selects columns that are gone. `alembic downgrade`
    restores both columns, null.
+
+**0116 (whether web search was the person's own choice, over two releases; §32.160).** The rule of
+the two entries above holds, because every service reads `users`: the second release is merged only
+once the first is the active deployment of every service, and `api`'s active deployment must be the
+first release's commit, since its pre-deploy command is what runs the migration.
+
+1. **This release: 0116, with no code.** `users.web_search_chosen`, not null and `false` by default,
+   and `true` for every account whose web search is on, and for every one whose web search is off
+   but that has a `web_search_call` in `credit_ledger`: a search is admitted only while it is on, so
+   they turned it off. No version reads or writes the column yet.
+   - *The locks.* The ledger is read first, without holding `users`. The migration then waits at
+     most five seconds for `users`, and requests that arrive meanwhile wait behind it. Not getting it
+     fails the deploy, which changes nothing and is run again. Once it has `users`, requests wait
+     until it commits. Measured on 2026-12-31, on a laptop, with 100,000 accounts and two million
+     ledger rows: under half a second to read the ledger, and about a second holding `users`.
+   - *Going back.* This release has no code, so there is nothing in it to roll back. If an older
+     version is needed for another reason, revert that code in a new commit and keep this migration's
+     file.
+2. **The next release, with no migration.** Its code will read and write the column. A rollback of it
+   is a deploy of this release's image, which has the migration's file and reads
+   `web_search_enabled` alone. Every release writes
+   that as the person set it, so whoever chose keeps their choice, and web search is off for whoever
+   only had it by default. A person who turns it off for the first time while this image runs is not
+   recorded as having chosen.
+
+**Do not run `alembic downgrade` past 0116 once the second release has served anybody.** It drops the
+only record of who turned web search off, and rolling forward again would give those people the
+default. Export the ids first (`SELECT id FROM users WHERE web_search_chosen AND NOT
+web_search_enabled`) and set the column for them again, or roll forward.
 
 **An institution's history survives a rollback past a new event kind, from this release on.**
 Postgres cannot drop an enum value, so a kind a later release adds to `institution_event_kind` stays
