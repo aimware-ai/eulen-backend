@@ -1482,6 +1482,93 @@ async def test_a_flag_whose_write_failed_is_written_once_and_then_the_sweeps_to_
     assert not candidate_ranking._unfiled
 
 
+def refused(**said: Any) -> CredibilitySignals:
+    """A flagged report that Postgres refuses, whatever is checked where reports are made."""
+    signals = CredibilitySignals(doi="10.1/bad", retracted=True)
+    for name, value in said.items():
+        object.__setattr__(signals, name, value)
+    return signals
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        refused(citation_count=3_000_000_000),
+        refused(
+            doi="10.1/" + "".join(str(uuid.uuid5(uuid.NAMESPACE_DNS, str(i))) for i in range(267))
+        ),
+    ],
+    ids=["count", "doi"],
+)
+@pytest.mark.parametrize("together", [True, False])
+async def test_a_report_the_database_refuses_keeps_no_other_flag_from_being_stored(
+    database: Database, admitted: list[ExternalCandidate], together: bool, bad: CredibilitySignals
+) -> None:
+    """Every later write of a flag held it too, and failed with it."""
+    store = _Gated()
+    store.open.set()
+    good = [CredibilitySignals(doi=f"10.1/{i}", retracted=True) for i in range(3)]
+    turns = [[good[0], bad, good[1]]] if together else [[bad]]
+
+    for reported in [*turns, [good[2]]]:
+        await asyncio.gather(*await turn(store, *reported, database=database))
+
+    names = [f"doi:10.1/{i}" for i in ((0, 1, 2) if together else (2,))]
+    async with database.session() as session:
+        found = await answers(session, names)
+    assert [name for name in names if name in found and found[name].retracted] == names
+    assert not candidate_ranking._unfiled
+
+
+async def test_a_turns_own_flag_is_stored_though_the_held_ones_cannot_be(
+    database: Database, admitted: list[ExternalCandidate]
+) -> None:
+    """The row of a held flag is locked by another writer for longer than a write may wait."""
+
+    class OnlyOwn(CredibilityStore):
+        async def record(self, *reported: Any, **options: Any) -> None:
+            if any(each.doi == "10.1/x" for each in reported[1]):
+                raise ConnectionResetError("the connection was lost")
+            await super().record(*reported, **options)
+
+    for signals in (FLAGGED, CredibilitySignals(doi="10.1/own", retracted=True)):
+        await asyncio.gather(*await turn(OnlyOwn(), signals, database=database))
+
+    async with database.session() as session:
+        assert (await answers(session, ["doi:10.1/own"]))["doi:10.1/own"].retracted
+    assert [each.doi for each in candidate_ranking._unfiled] == ["10.1/x"]
+
+
+async def test_a_paper_without_a_flag_of_its_own_in_memory_is_let_go_first(
+    admitted: list[ExternalCandidate], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its flag is stored already, and only a further name of it would be forgotten."""
+    monkeypatch.setattr(candidate_ranking, "UNFILED_REPORTS", 2)
+    store = _Gated(rows=[as_row((frozenset({"doi:10.1/stored"}), True))])
+    for signals in (
+        FLAGGED,
+        CredibilitySignals(doi="10.1/y", retracted=True),
+        CredibilitySignals(doi="10.1/stored", external_ids={"pmid": "9"}),
+    ):
+        await turn(store, signals)
+
+    assert [each.doi for each in candidate_ranking._unfiled] == ["10.1/x", "10.1/y"]
+
+
+async def test_the_identifiers_that_name_too_many_works_are_logged(
+    admitted: list[ExternalCandidate], caplog: pytest.LogCaptureFixture
+) -> None:
+    class Crowded(_Gated):
+        async def linked(self, session: AsyncSession, keys: Iterable[str]) -> Linked:
+            return Linked(unread={"mag:0"})
+
+    await turn(Crowded(rows=[]), CredibilitySignals(doi="10.1/a", external_ids={"mag": "0"}))
+
+    logged = [r for r in caplog.records if "too many works" in r.message]
+    assert [r.__dict__["identifiers"] for r in logged] == [["mag:0"]]
+    assert admitted == []
+
+
 async def test_a_write_releases_only_the_flags_it_stored(
     admitted: list[ExternalCandidate],
 ) -> None:
@@ -1666,7 +1753,7 @@ async def test_a_flag_is_filed_under_the_doi_another_provider_reported(
     ]
 
     await candidate_ranking._catalogue(
-        database, CredibilityStore(), reported, [], now=datetime.now(UTC)
+        database, CredibilityStore(), reported, [], [], now=datetime.now(UTC)
     )
 
     async with database.session() as after:

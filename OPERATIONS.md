@@ -1536,6 +1536,37 @@ Each item is its own transaction, and the objects it released are deleted once t
 before the next item, so an interrupted run leaves no row naming a deleted object and no object of an
 item it had finished. A student's bookmark of an erased document goes with it.
 
+### A good paper is left out because it carries a wrong identifier
+
+A retraction excludes every paper that is linked to it by an identifier (§32.40), and a row keeps
+every identifier its paper was ever given. Where a provider once gave a good paper an identifier that
+a retracted paper also has, the good paper stays out until that identifier is removed from its row.
+One identifier that more than 20 rows share, such as a placeholder `mag:0`, also leaves out every
+paper that carries it; the warning "Some identifiers name too many works to follow" names it.
+
+1. **See the rows that hold it.** Written as `scheme:value`, a PMCID without its `PMC`:
+
+   ```sql
+   SELECT id, doi, retracted, external_ids FROM source_records
+   WHERE external_ids ? 'mag:0' OR external_ids @> '{"mag": "0"}';
+   ```
+
+   Look the identifier up at its registry and decide which row it is wrong in. Removing it from the
+   retracted paper's own row lets that paper be found by it again, so do not do that.
+2. **Remove it from that one row**, by the row's `id`. For a PMCID, list both spellings:
+   `IN ('pmcid:123', 'pmcid:PMC123')`.
+
+   ```sql
+   UPDATE source_records
+   SET external_ids = external_ids - 'mag:0' - ARRAY(
+       SELECT key FROM jsonb_each_text(external_ids) WHERE key || ':' || value IN ('mag:0')
+   )
+   WHERE id = '<uuid>';
+   ```
+
+   It answers `UPDATE 1`, and the next turn reads the row without it. A provider that still gives
+   the paper that identifier puts it back, and then the provider has to correct its record.
+
 ### Erasing a deleted account, when its owner asks
 
 The Privacy Policy gives a person who has deleted their account the right to have what it left erased,

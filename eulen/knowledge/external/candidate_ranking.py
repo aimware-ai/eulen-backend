@@ -67,9 +67,11 @@ names, and goes on being tried after the turn has its papers. **Until it is writ
 memory** (`_unfiled`) and read with the stored records, because the next rung of the same descent
 may find the paper by another name within the second. Another process does not see it until it is
 written: there the paper is excluded only if a provider reports the retraction again. One that
-could not be written is kept until the next turn that meets the paper writes it, this process ends,
-or `UNFILED_REPORTS` newer ones push it out. The rest is optional: a work that is not catalogued
-carries no boost, and is catalogued by the next turn that meets it.
+could not be written is kept until a later turn that meets a retracted paper writes it, after its
+own and apart from them, this process ends, or `UNFILED_REPORTS` newer ones push it out. One whose
+values the database refuses is let go, because it would be refused every time. The rest is
+optional: a work that is not catalogued carries no boost, and is catalogued by the next turn that
+meets it.
 
 **Bounded by the caller, and it knows by when.** `AcademicSource.search` wraps its call to
 this stage in its own `asyncio.wait_for` against the rung's remaining budget, and
@@ -112,6 +114,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Final
+
+from sqlalchemy.exc import DBAPIError
 
 from eulen.data.engine import Database
 from eulen.knowledge.external.boundary import chunk_text
@@ -164,11 +168,18 @@ CATALOGUE_SECONDS: Final = 0.5
 three statements, so more than this is another writer holding one of the rows."""
 
 FLAG_SECONDS: Final = 30.0
-"""How long a retraction reported just now may wait for its row, after the turn if need be."""
+"""How long a retraction reported just now may wait for its row, after the turn if need be, and
+then how long those held from earlier turns may."""
 
 UNFILED_REPORTS: Final = 256
 """The most reports kept in memory because a flag on their works is not written yet. A turn has a
 few; more than this is a database that has taken no writes for a long time."""
+
+REFUSED: Final = frozenset({"22", "23", "54"})
+"""The classes of SQLSTATE that are about the values given: data, constraints, and size limits."""
+
+UNREAD_LOGGED: Final = 20
+"""How many of the identifiers that name too many works one warning carries."""
 
 _unfiled: Final[list[CredibilitySignals]] = []
 """The reports of this process that a flag covers, as they were given, until they are written
@@ -251,8 +262,8 @@ async def rank(
             linked = await store.linked(session, (key for each in told for key in each.keys))
             records = known(linked, told)
             covered = [each for each in reported if _covered(each, records)]
-            # What another turn could not write is written with them, whole, and then let go.
-            flagged = [*_unfiled, *covered] if covered else []
+            # What another turn could not write is written after them, and then let go.
+            held = [*_unfiled] if covered else []
             _keep(covered)
             # §32.40: exclusion, not down-ranking, and *before* ranking. A retracted paper must
             # not be able to reach a student at all, so it is removed from the candidate set
@@ -267,10 +278,14 @@ async def rank(
         if linked.unread:
             logger.warning(
                 "Some identifiers name too many works to follow; the papers they link are left out",
-                extra={"identifiers": len(linked.unread), "papers": len(covered)},
+                extra={
+                    "identifiers": sorted(linked.unread)[:UNREAD_LOGGED],
+                    "identifier_count": len(linked.unread),
+                    "papers": len(covered),
+                },
             )
         others = [each for each in reported if not _covered(each, records)]
-        catalogue = asyncio.create_task(_catalogue(database, store, flagged, others, now=now))
+        catalogue = asyncio.create_task(_catalogue(database, store, covered, held, others, now=now))
         _cataloguing.add(catalogue)
         catalogue.add_done_callback(_cataloguing.discard)
         catalogue_by = time.monotonic() + CATALOGUE_SECONDS
@@ -351,14 +366,17 @@ def _keep(flagged: Sequence[CredibilitySignals]) -> None:
     """Hold these until they are written (`_unfiled`), except one that says no more than one held.
 
     Past the bound the oldest paper goes, with everything that names it: half of it would be a
-    flag that no longer covers all its names."""
+    flag that no longer covers all its names. One without a flag here goes first, because its flag
+    is stored and only a further name of it is forgotten."""
     for each in flagged:
         if not any(
             held.retracted >= each.retracted and {*held.keys} >= {*each.keys} for held in _unfiled
         ):
             _unfiled.append(each)
     while len(_unfiled) > UNFILED_REPORTS:
-        gone = linked_names(_unfiled[0], _unfiled)
+        flagged_here = linked_names([each for each in _unfiled if each.retracted], _unfiled)
+        oldest = next((each for each in _unfiled if each.keys[0] not in flagged_here), _unfiled[0])
+        gone = linked_names([oldest], _unfiled)
         _unfiled[:] = [each for each in _unfiled if each.keys[0] not in gone]
 
 
@@ -366,30 +384,64 @@ async def _catalogue(
     database: Database,
     store: CredibilityStore,
     flagged: Sequence[CredibilitySignals],
+    held: Sequence[CredibilitySignals],
     others: Sequence[CredibilitySignals],
     *,
     now: datetime,
 ) -> None:
-    """File what the providers said of these works, those a flag covers first and by themselves.
+    """File what the providers said of these works: those a flag covers, then what an earlier turn
+    could not file of such works, then the rest.
 
-    Each part has a session of its own, so one that is cut short takes nothing else with it, and a
+    Each part is written by itself, so one that is cut short takes nothing else with it, and a
     failure is logged and raised to nobody: the turn's papers do not depend on it.
     """
-    for signals, seconds in ((flagged, FLAG_SECONDS), (others, CATALOGUE_SECONDS)):
-        if not signals:
-            continue
+    for signals, seconds in (
+        (flagged, FLAG_SECONDS),
+        (held, FLAG_SECONDS),
+        (others, CATALOGUE_SECONDS),
+    ):
         try:
-            async with asyncio.timeout(seconds), database.session() as session:
-                await store.record(session, signals, now=now)
+            async with asyncio.timeout(seconds):
+                await _file(database, store, signals, now=now)
         except Exception:
             logger.warning(
                 "What the providers said about some works could not be catalogued",
                 exc_info=True,
-                extra={"works": len(signals), "retracted": signals is flagged},
+                extra={"works": len(signals), "retracted": signals is not others},
             )
-        else:
-            if signals is flagged:
-                _unfiled[:] = [each for each in _unfiled if each not in flagged]
+
+
+async def _file(
+    database: Database,
+    store: CredibilityStore,
+    signals: Sequence[CredibilitySignals],
+    *,
+    now: datetime,
+) -> None:
+    """Write these together and let go of them (`_unfiled`); one by one where the database refuses
+    what one of them says, so that it keeps none of the others from being stored.
+
+    One that is refused by itself is let go too, because it would be refused every time. A database
+    that is away or busy has refused nothing, and the error is the caller's.
+    """
+    if not signals:
+        return
+    try:
+        async with database.session() as session:
+            await store.record(session, signals, now=now)
+    except DBAPIError as error:
+        if (getattr(error.orig, "sqlstate", None) or "")[:2] not in REFUSED:
+            raise
+        if len(signals) > 1:
+            for each in signals:
+                await _file(database, store, [each], now=now)
+            return
+        logger.warning(
+            "The database refuses what a provider said about a work; it is not catalogued",
+            exc_info=True,
+            extra={"identifiers": signals[0].keys, "retracted": signals[0].retracted},
+        )
+    _unfiled[:] = [each for each in _unfiled if each not in signals]
 
 
 def _cited(

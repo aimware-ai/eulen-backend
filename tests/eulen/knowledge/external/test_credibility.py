@@ -331,6 +331,24 @@ def test_a_source_with_no_identifier_at_all_is_not_storable() -> None:
     assert CredibilitySignals().key is None
 
 
+@pytest.mark.parametrize("count", [-1, 2**31, 3_000_000_000])
+def test_a_number_the_column_cannot_hold_was_not_given(count: int) -> None:
+    signals = CredibilitySignals(doi="10.1/x", citation_count=count, year=count)
+
+    assert (signals.citation_count, signals.year) == (None, None)
+    assert CredibilitySignals(citation_count=2**31 - 1).citation_count == 2**31 - 1
+
+
+def test_an_identifier_longer_than_any_real_one_was_not_given() -> None:
+    """Postgres refuses to index it, and the write of every other report with it."""
+    signals = CredibilitySignals(
+        doi="10.1/" + "x" * 9600, external_ids={"s2": "x" * 9600, "pmid": "31"}
+    )
+
+    assert signals.keys == ("pmid:31",)
+    assert normalise_doi("10.1/" + "x" * 500) is not None
+
+
 # ------------------------------------------------------------ concurrent encounters ---
 
 
@@ -790,6 +808,24 @@ async def test_a_flagged_work_without_a_doi_is_still_asked_about_by_the_id_that_
     held = await store.oldest_retractions(session, before=NOW + timedelta(days=1), limit=5)
 
     assert [work.openalex for work in held] == ["W2"]
+
+
+@pytest.mark.parametrize("flagged_first", [True, False])
+async def test_the_work_that_was_flagged_is_asked_about_where_one_page_names_two(
+    session: AsyncSession, flagged_first: bool
+) -> None:
+    """The last report's OpenAlex id was the one stored, and the sweep cleared the flag on what
+    OpenAlex said of the other work."""
+    page = [
+        CredibilitySignals(external_ids={"pmid": "31", "openalex": "W1"}, retracted=True),
+        CredibilitySignals(external_ids={"pmid": "31", "openalex": "W2"}),
+    ]
+    store = CredibilityStore()
+    await store.record(session, page if flagged_first else page[::-1], now=NOW)
+
+    held = await store.oldest_retractions(session, before=NOW + timedelta(days=1), limit=5)
+
+    assert [work.openalex for work in held] == ["W1"]
 
 
 async def test_the_names_one_row_keeps_are_bounded(session: AsyncSession) -> None:

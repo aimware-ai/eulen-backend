@@ -25,9 +25,12 @@ its PMID, by their own number. A stored row, or a provider's report in this turn
 names together links them, and a flag under any name excludes every candidate linked to it, through
 however many rows and reports. **A row never loses a name** (`SourceRecord.external_ids`), so what a
 turn writes tells a later one the same, and the one flag a provider or the sweep set is the one
-there is to clear: no name is ever flagged for being linked to it. A provider that wrongly gives two
-papers one name therefore takes both out, which is the side to err on: one source fewer, rather than
-a withdrawn study in a student's coursework.
+there is to clear: no name is ever flagged for being linked to it.
+
+**So a wrong identifier keeps a good paper out for good.** Where a provider once gave a good paper a
+name that a retracted one also has, both are out until that name is removed from the good paper's
+row by hand (`OPERATIONS.md` §5), although no provider gives it any more. That is accepted, and the
+side to err on: one source fewer, rather than a withdrawn study in a student's coursework.
 
 **The scheduled refresh is what makes exclusion hold over time** (§32.40, §24.1). A source
 can become retracted after Eulen first cited it, so a status read once at first encounter
@@ -119,6 +122,13 @@ one query reads. A name that names more works than that names none, and a link t
 than that is a provider's mistake; without a bound either took all of a rung's time. Two or three
 queries follow every link between real records."""
 
+NAME_LENGTH: Final = 512
+"""The longest DOI or other identifier. Real ones are far shorter, and Postgres refuses to index a
+DOI of a few thousand characters, with the write of every other report beside it."""
+
+COUNT_LIMIT: Final = 2**31
+"""What a citation count or a year is below, as Postgres's `integer` is."""
+
 RECENCY_BOOST_CEILING: Final = 0.04
 RECENCY_HALF_LIFE_YEARS: Final = 8.0
 """§10.7's recency re-ranking, as a decay rather than a cliff.
@@ -150,15 +160,20 @@ class CredibilitySignals:
     a scheme."""
 
     def __post_init__(self) -> None:
-        """Each identifier in its one spelling, so that no caller has to see to it.
+        """Each identifier in its one spelling, and nothing that cannot be stored, so that no
+        caller has to see to it.
 
         An arXiv id is a DOI: arXiv registers `10.48550/arXiv.<id>` for every deposit, and
         OpenAlex names a preprint by that DOI alone."""
         ids = {scheme: _spelt(scheme, value) for scheme, value in self.external_ids.items()}
-        ids = {scheme: value for scheme, value in ids.items() if value}
+        ids = {scheme: value for scheme, value in ids.items() if 0 < len(value) <= NAME_LENGTH}
         arxiv = f"10.48550/arXiv.{ids['arxiv']}" if "arxiv" in ids else None
         object.__setattr__(self, "external_ids", ids)
         object.__setattr__(self, "doi", normalise_doi(self.doi) or normalise_doi(arxiv))
+        for name in ("citation_count", "year"):
+            value = getattr(self, name)
+            if value is not None and not 0 <= value < COUNT_LIMIT:
+                object.__setattr__(self, name, None)
 
     @property
     def keys(self) -> tuple[str, ...]:
@@ -253,6 +268,8 @@ def normalise_doi(value: str | None) -> str | None:
         else:
             break
     candidate = candidate.casefold().strip("/")
+    if len(candidate) > NAME_LENGTH:
+        return None
     return candidate if _DOI_SHAPE.fullmatch(candidate) else None
 
 
@@ -367,10 +384,12 @@ def _spread[T](claims: Sequence[tuple[tuple[str, ...], T | None]]) -> dict[str, 
 
 
 def linked_names(
-    start: CredibilitySignals, reported: Iterable[CredibilitySignals]
+    start: Iterable[CredibilitySignals], reported: Iterable[CredibilitySignals]
 ) -> Collection[str]:
     """Every name `reported` links to one of `start`'s."""
-    return _spread([(start.keys, True), *((each.keys, None) for each in reported)])
+    return _spread(
+        [*((each.keys, True) for each in start), *((each.keys, None) for each in reported)]
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -456,10 +475,11 @@ def _later[T](first: T | None, then: T | None) -> T | None:
 
 def _joined(first: CredibilitySignals, then: CredibilitySignals) -> CredibilitySignals:
     """Two reports of one work as one: the later answer where both gave one, and a flag from
-    either."""
+    either, with the identifiers of the work it was put on (`oldest_retractions`)."""
+    earlier, latest = (then, first) if first.retracted and not then.retracted else (first, then)
     return CredibilitySignals(
         doi=first.doi or then.doi,
-        external_ids={**first.external_ids, **then.external_ids},
+        external_ids={**earlier.external_ids, **latest.external_ids},
         in_doaj=_later(first.in_doaj, then.in_doaj),
         retracted=first.retracted or then.retracted,
         citation_count=_later(first.citation_count, then.citation_count),
