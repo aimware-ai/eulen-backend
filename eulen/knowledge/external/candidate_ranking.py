@@ -127,9 +127,9 @@ from eulen.knowledge.external.credibility import (
     CredibilityStore,
     PapersMet,
     adjustment,
+    by_paper,
     excluded,
     known,
-    linked_names,
 )
 from eulen.knowledge.external.fusion import merge
 from eulen.knowledge.external.language import LanguageResolver
@@ -371,16 +371,23 @@ def _keep(flagged: Sequence[CredibilitySignals]) -> None:
     Past the bound the oldest paper goes, with everything that names it: half of it would be a
     flag that no longer covers all its names. One without a flag here goes first, because its flag
     is stored and only a further name of it is forgotten."""
+    held = [(each.retracted, {*each.keys}) for each in _unfiled]
     for each in flagged:
-        if not any(
-            held.retracted >= each.retracted and {*held.keys} >= {*each.keys} for held in _unfiled
-        ):
+        names = {*each.keys}
+        if not any(flag >= each.retracted and known_by >= names for flag, known_by in held):
             _unfiled.append(each)
-    while len(_unfiled) > UNFILED_REPORTS:
-        flagged_here = linked_names([each for each in _unfiled if each.retracted], _unfiled)
-        oldest = next((each for each in _unfiled if each.keys[0] not in flagged_here), _unfiled[0])
-        gone = linked_names([oldest], _unfiled)
-        _unfiled[:] = [each for each in _unfiled if each.keys[0] not in gone]
+            held.append((each.retracted, names))
+    excess = len(_unfiled) - UNFILED_REPORTS
+    if excess <= 0:
+        return
+    gone: set[str] = set()
+    # The sort keeps the order of age among those with a flag, and among those without.
+    for paper in sorted(by_paper(_unfiled), key=lambda paper: any(e.retracted for e in paper)):
+        if excess <= 0:
+            break
+        excess -= len(paper)
+        gone.update(each.keys[0] for each in paper)
+    _unfiled[:] = [each for each in _unfiled if each.keys[0] not in gone]
 
 
 async def _catalogue(

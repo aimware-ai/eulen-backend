@@ -62,7 +62,7 @@ from __future__ import annotations
 import math
 import re
 import uuid
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -383,13 +383,27 @@ def _spread[T](claims: Sequence[tuple[tuple[str, ...], T | None]]) -> dict[str, 
     return found
 
 
-def linked_names(
-    start: Iterable[CredibilitySignals], reported: Iterable[CredibilitySignals]
-) -> Collection[str]:
-    """Every name `reported` links to one of `start`'s."""
-    return _spread(
-        [*((each.keys, True) for each in start), *((each.keys, None) for each in reported)]
-    )
+def by_paper(reported: Sequence[CredibilitySignals]) -> list[list[CredibilitySignals]]:
+    """`reported`, those of one paper together and the paper reported first before the others. Two
+    are of one paper where a name links them, through however many of the others."""
+    names = [each.keys for each in reported]
+    holders: defaultdict[str, list[int]] = defaultdict(list)
+    for place, keys in enumerate(names):
+        for name in keys:
+            holders[name].append(place)
+    papers, seen = [], set[int]()
+    for first in range(len(reported)):
+        if first in seen:
+            continue
+        seen.add(first)
+        paper = [first]
+        for place in paper:  # It grows while it is read.
+            for name in names[place]:
+                new = [other for other in holders.pop(name, ()) if other not in seen]
+                seen.update(new)
+                paper += new
+        papers.append([reported[place] for place in paper])
+    return papers
 
 
 @dataclass(frozen=True, slots=True)
@@ -793,8 +807,8 @@ __all__ = [
     "Linked",
     "PapersMet",
     "adjustment",
+    "by_paper",
     "excluded",
     "known",
-    "linked_names",
     "normalise_doi",
 ]

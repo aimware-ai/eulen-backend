@@ -1642,6 +1642,31 @@ async def test_a_paper_without_a_flag_of_its_own_in_memory_is_let_go_first(
     assert [each.doi for each in candidate_ranking._unfiled] == ["10.1/x", "10.1/y"]
 
 
+async def test_a_turn_of_many_new_flags_pushes_out_whole_papers_and_no_more_than_it_must(
+    admitted: list[ExternalCandidate], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The oldest paper goes with the report that names it only through another one, and that makes
+    room for both of the new ones."""
+    monkeypatch.setattr(candidate_ranking, "UNFILED_REPORTS", 4)
+    store = _Gated(rows=[])
+    await turn(
+        store,
+        CredibilitySignals(doi="10.1/a", external_ids={"pmid": "1"}, retracted=True),
+        CredibilitySignals(doi="10.1/b", retracted=True),
+        CredibilitySignals(external_ids={"pmid": "1", "mag": "5"}),
+        CredibilitySignals(external_ids={"mag": "5", "openalex": "W5"}),
+    )
+    assert len(candidate_ranking._unfiled) == 4
+
+    await turn(
+        store,
+        CredibilitySignals(doi="10.1/c", retracted=True),
+        CredibilitySignals(doi="10.1/d", retracted=True),
+    )
+
+    assert [each.doi for each in candidate_ranking._unfiled] == ["10.1/b", "10.1/c", "10.1/d"]
+
+
 async def test_the_identifiers_that_name_too_many_works_are_logged(
     admitted: list[ExternalCandidate], caplog: pytest.LogCaptureFixture
 ) -> None:
