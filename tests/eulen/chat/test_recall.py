@@ -301,7 +301,7 @@ async def test_a_private_turn_reads_its_evidence_as_the_student(
 ) -> None:
     student = uuid.uuid4()
 
-    readers, found = await _asked_for(monkeypatch, user_id=student, content="the 1858 land code")
+    readers, found = await _asked_for(monkeypatch, user_id=student, words="the 1858 land code")
 
     assert readers == [student]
     assert [passage.document_title for passage in found] == ["Land Tenure"]
@@ -310,7 +310,7 @@ async def test_a_private_turn_reads_its_evidence_as_the_student(
 async def test_a_shared_turn_reads_only_what_belongs_to_no_one_student(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    readers, _ = await _asked_for(monkeypatch, shared=True, content="the 1858 land code")
+    readers, _ = await _asked_for(monkeypatch, shared=True, words="the 1858 land code")
 
     assert readers == [None]
 
@@ -320,7 +320,7 @@ async def test_a_turn_the_student_scoped_is_answered_from_that_scope_alone(
 ) -> None:
     scope = Scope(ScopeKind.LIBRARY_ITEM, (uuid.uuid4(),))
 
-    readers, found = await _asked_for(monkeypatch, scope=scope, content="the 1858 land code")
+    readers, found = await _asked_for(monkeypatch, scope=scope, words="the 1858 land code")
 
     assert (readers, found) == ([], ())
 
@@ -540,7 +540,7 @@ async def _opening(
     runner = _runner(_summaries())
     runner._database = _Database()  # type: ignore[assignment]
     prepared: Prepared = _prepared(
-        _thread(rows + 1), None, content="Where do I start on soil erosion?", **overrides
+        _thread(rows + 1), None, words="Where do I start on soil erosion?", **overrides
     )
     return await runner._recalled(prepared, RoutingDecision(needs_retrieval=False))
 

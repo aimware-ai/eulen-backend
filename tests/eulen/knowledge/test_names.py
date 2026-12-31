@@ -11,6 +11,7 @@ import asyncio
 import logging
 import uuid
 from dataclasses import dataclass, field, replace
+from types import SimpleNamespace
 from typing import Any
 
 import httpx2
@@ -27,7 +28,7 @@ from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
 from eulen.knowledge import retrieval
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
-from eulen.knowledge.names import NamesWithheld, Person, without_names
+from eulen.knowledge.names import Names, NamesWithheld, Person
 from eulen.knowledge.runtime import build_knowledge_runtime
 from eulen.knowledge.sources import (
     ALWAYS_CONSULTED,
@@ -52,6 +53,10 @@ def request(query: str, **overrides: Any) -> SourceRequest:
 
 def person(name: str | None, email: str = "s.ahmad@example.test") -> Person:
     return Person(id=uuid.UUID(int=7), name=name, email=email)
+
+
+def without_names(came: SourceRequest, people: list[Person]) -> SourceRequest | None:
+    return Names(people, came).without(came)
 
 
 def asked(query: str, *names: str, **overrides: Any) -> str | None:
@@ -79,6 +84,18 @@ def asked(query: str, *names: str, **overrides: Any) -> str | None:
         ("moh_1999", "revision for @Moh_1999's optics", "revision for @'s optics"),
         ("sara7", "revision for sara7 on optics", "revision for on optics"),
         ("نور_7", "خطة مراجعة نور_7 في البصريات", "خطة مراجعة في البصريات"),
+        # In another order, with others between, and run together.
+        ("Sara Ahmad", "Ahmad Sara mitosis", "mitosis"),
+        ("Sara Ahmad", "Ahmad, Sara: mitosis", ", : mitosis"),
+        ("Sara Ahmad", "Sara M. Ahmad mitosis", ". mitosis"),
+        ("Sara Ahmad", "notes Sara bint Ahmad", "notes"),
+        ("Sara Ahmad", "Sara Khaled Ahmad mitosis", "Khaled mitosis"),
+        ("Sara Ahmad", "Sara Khaled Yousef Ahmad mitosis", "Khaled Yousef mitosis"),
+        ("سارة أحمد", "سارة خالد أحمد الانقسام", "خالد الانقسام"),
+        ("Sara Ahmad", "Sara_Ahmad mitosis", "_ mitosis"),
+        ("Sara Ahmad", "SaraAhmad mitosis", "mitosis"),
+        ("Sara Ahmad", "mitosis by @ahmadsara", "mitosis by @"),
+        ("Sara A.", "mitosis notes, Sara A", "mitosis notes,"),
         # Arabic, with vowel marks, another hamza, and a letter joined to the front.
         ("سارة أحمد", "خطة دراسة لسارة احمد في الأحياء", "خطة دراسة في الأحياء"),
         ("سارة أحمد", "ملخص سَارَة أحْمَد للأحياء", "ملخص للأحياء"),
@@ -96,6 +113,8 @@ def test_a_name_a_model_wrote_is_taken_out(name: str, query: str, left: str) -> 
         ("سارة أحمد", "Sarah Ahmed mitosis"),
         ("عبد الله حسن", "Abdullah Hassan mitosis"),
         ("Abdul Rahman Al-Zoubi", "عبد الرحمن الزعبي mitosis"),
+        ("Sara Ahmad", "ملخص لسارة أحمد mitosis"),
+        ("سارة أحمد", "Ahmad, Sarah mitosis"),
         ("Mohammad Khaled", "Muhammed Khalid mitosis"),
         ("يوسف العمري", "Yousef Al-Omari mitosis"),
         # With and without the article.
@@ -109,7 +128,7 @@ def test_a_name_spelled_another_way_or_in_the_other_script_is_taken_out(
     left = asked(query, name, typed="what is mitosis?")
 
     assert left is not None
-    assert left.removeprefix("تلخيص").strip() == "mitosis"
+    assert left.removeprefix("تلخيص").removeprefix("ملخص").strip(", ") == "mitosis"
 
 
 @pytest.mark.parametrize(
@@ -122,6 +141,13 @@ def test_a_name_spelled_another_way_or_in_the_other_script_is_taken_out(
         ("عبد الرحمن المصري", "تفسير سورة الرحمن"),
         ("محمد علي", "نزول الوحي على محمد"),
         ("عمر علي", "أثر العمر على الذاكرة"),
+        ("هدى صالح", "ما معنى هذا السؤال"),
+        ("لينا صالح", "لأن السؤال صعب"),
+        ("علي العمري", "بناء على المعايير"),
+        ("سارة أحمد", "سارة وأحمد في القصة"),
+        ("Mona Khalil", "من خلال التجربة"),
+        ("Ali Awad", "على الأداء الأكاديمي"),
+        ("Sara Ahmad", "Sara met her old friend Ahmad"),
         # So is a whole name of one word, and removing it would ruin a search about the subject.
         ("Islam", "Islam and banking"),
         ("Hope", "hope in Emily Dickinson"),
@@ -189,8 +215,10 @@ def test_addresses_and_identifiers_are_taken_out() -> None:
     typed = without_names(
         request("who owns s.ahmad@example.test", typed="who owns s.ahmad@example.test"), [who]
     )
+    encoded = without_names(request("mitosis s.ahmad%40example.test", typed="mitosis"), [who])
 
     assert left is not None and left.query == "mitosis notes"
+    assert encoded is not None and encoded.query == "mitosis"
     assert typed is not None and typed.query == "who owns s.ahmad@example.test"
 
 
@@ -393,7 +421,7 @@ async def test_nothing_is_asked_when_the_names_cannot_be_read() -> None:
     assert outcome.state is CapabilityState.ERROR
 
 
-async def test_a_lookup_that_hangs_ends_with_the_rungs_time() -> None:
+async def test_a_lookup_that_uses_the_rungs_time_is_recorded_as_the_budget() -> None:
     class Hanging:
         def session(self) -> Any:
             return self
@@ -403,10 +431,85 @@ async def test_a_lookup_that_hangs_ends_with_the_rungs_time() -> None:
 
         async def __aexit__(self, *_: object) -> None: ...
 
-    with pytest.raises(TimeoutError):
-        await NamesWithheld(Outside(), database=Hanging()).search(  # type: ignore[arg-type]
-            replace(request("mitosis", user_id=uuid.uuid4()), deadline_seconds=0.01)
+    outside = Outside()
+
+    outcome = await NamesWithheld(outside, database=Hanging()).search(  # type: ignore[arg-type]
+        replace(request("mitosis", user_id=uuid.uuid4()), deadline_seconds=0.01)
+    )
+
+    assert outside.asked == []
+    assert outcome.state is CapabilityState.NOT_CHECKED
+    assert outcome.not_checked_reason is NotCheckedReason.BUDGET_EXHAUSTED
+
+
+async def test_the_names_are_read_once_for_all_the_sources_of_a_walk(
+    database: Database, group: Group, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kinds = sorted(set(SourceKind) - ALWAYS_CONSULTED)
+    outside = [Outside(kind) for kind in kinds]
+    registry = SourceRegistry(outside=lambda source: NamesWithheld(source, database=database))
+    for source in outside:
+        registry.register(source)
+    reads: list[object] = []
+    session = database.session
+
+    def counted() -> Any:
+        reads.append(None)
+        return session()
+
+    monkeypatch.setattr(database, "session", counted)
+
+    for _ in range(2):
+        await retrieval.descend(
+            registry,
+            request=request(ALL_THREE, typed="mitosis", user_id=group.asker),
+            budget=DescentBudget(rung_ceiling=5, seconds=5.0),
+            eligible=None,
+            top_k=8,
         )
+
+    assert [len(source.asked) for source in outside] == [2] * len(kinds)
+    assert len(reads) == 2
+
+
+async def test_a_long_message_is_read_off_the_loop_and_within_the_rungs_time() -> None:
+    """A message can hold two million characters, and its words are read to know which to keep."""
+
+    class Known:
+        """Stands for the database: Sara asks."""
+
+        def session(self) -> Any:
+            return self
+
+        async def __aenter__(self) -> Any:
+            return self
+
+        async def __aexit__(self, *_: object) -> None: ...
+
+        async def execute(self, _: object) -> list[Any]:
+            return [SimpleNamespace(id=uuid.uuid4(), display_name="Sara Ahmad", email="s@x.test")]
+
+    typed = " ".join(f"word{number}" for number in range(200_000))
+    outside, late = Outside(), 0.0
+
+    async def watch() -> None:
+        nonlocal late
+        while True:
+            before = asyncio.get_running_loop().time()
+            await asyncio.sleep(0.01)
+            late = max(late, asyncio.get_running_loop().time() - before - 0.01)
+
+    watching = asyncio.create_task(watch())
+    outcome = await NamesWithheld(outside, database=Known()).search(  # type: ignore[arg-type]
+        request(
+            typed, typed=typed, hint="for Sara Ahmad", user_id=uuid.uuid4(), deadline_seconds=0.3
+        )
+    )
+    watching.cancel()
+
+    assert outside.asked == []
+    assert outcome.not_checked_reason is NotCheckedReason.BUDGET_EXHAUSTED
+    assert late < 0.3
 
 
 async def test_every_source_outside_eulen_is_behind_it_in_the_product() -> None:

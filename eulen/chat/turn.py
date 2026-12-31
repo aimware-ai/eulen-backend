@@ -263,7 +263,14 @@ class Prepared:
     recently got wrong where it is about an exam (`workspace_reads.practice_block`)."""
 
     history: tuple[WireMessage, ...]
+    words: str
+    """The message as the person wrote it: what the turn is judged, searched and recalled by."""
+
     content: str
+    """The message as the model is shown it: `words`, marked in a shared thread with who sent it
+    (`assembly.attributed`). The mark is for the model alone. It is not something they wrote, and
+    it is their name."""
+
     memories: tuple[str, ...]
     embedding: tuple[float, ...] | None
     silo: Silo
@@ -1033,7 +1040,7 @@ class TurnRunner:
         in here: the router may add one for a category they left empty, so the turn's skills are
         known only once it has classified (`run`). What is checked here is that the floor fits
         with the most skill text the turn could still carry (`services.skills.worst_case`), and
-        what `Prepared.content` keeps is the student's own words — which is what is classified,
+        what `Prepared.words` keeps is the student's own words — which is what is classified,
         embedded and searched. A skill's instruction reaches only the answer's own call, and is
         never stored (§15.2, §32.50).
         """
@@ -1156,6 +1163,7 @@ class TurnRunner:
             or None,
             history=wire_history(history, label=label, attachments=carried),
             attachments=(*carried.get(written.id, ()), *documents),
+            words=content,
             content=effective_content,
             memories=tuple(entry.content for entry in selected),
             memory_selection=selected,
@@ -1315,7 +1323,7 @@ class TurnRunner:
             escalation=routing.escalation_applies(access),
             thread_id=str(prepared.thread.id),
             parent_id=prepared.parent_message_id,
-            content=prepared.content,
+            content=prepared.words,
             on_queued=on_queued,
             previous_skills=prepared.previous_skills,
             chosen_skills=prepared.skills,
@@ -1390,7 +1398,7 @@ class TurnRunner:
             return ()
         return await asyncio.to_thread(
             recall.evidence,
-            prepared.content,
+            prepared.words,
             (*decision.retrieval_phrases, *decision.retrieval_terms),
             [recall.Cited(passage, ago[passage.chunk_id]) for passage in found],
             held=held,
@@ -1406,7 +1414,7 @@ class TurnRunner:
         if prepared.summary is not None:
             return await asyncio.to_thread(
                 recall.excerpts,
-                prepared.content,
+                prepared.words,
                 hints,
                 prepared.history[: prepared.summarised_prefix],
             )
@@ -1455,7 +1463,7 @@ class TurnRunner:
             return None
         if not conversations:
             return None
-        return await asyncio.to_thread(recall.across, prepared.content, hints, conversations)
+        return await asyncio.to_thread(recall.across, prepared.words, hints, conversations)
 
     async def _descend(
         self,
@@ -1465,9 +1473,9 @@ class TurnRunner:
     ) -> retrieval.Grounding:
         """One walk down the sources this turn's classification allows (§10.1.1)."""
         request = SourceRequest(
-            query=prepared.content,
+            query=prepared.words,
             thread_id=prepared.thread.id,
-            typed=prepared.content,
+            typed=prepared.words,
             hint=decision.scope_hint,
             about=prepared.course_terms,
             place=prepared.place,
@@ -2123,7 +2131,7 @@ class TurnRunner:
         they are. The turn's own cost, like its other calls (§18.9)."""
         return script_guard.rewriter(
             metered.complete,
-            script_guard.asked((WireMessage.user(prepared.content),)),
+            prepared.words,
             self._metered.client.levels,
         )
 
@@ -2414,7 +2422,7 @@ def _written(prepared: Prepared) -> str:
     and this one, without a shared thread's mark of who sent each. The profile, the memories
     and the rest of what a turn is given reach the model in messages of the same role and are
     not their words (`script_guard.screens`)."""
-    return script_guard.asked((*prepared.history, WireMessage.user(prepared.content)))
+    return script_guard.asked((*prepared.history, WireMessage.user(prepared.words)))
 
 
 def _check(interrupt: Interrupt | None) -> None:

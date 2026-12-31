@@ -22,11 +22,15 @@ Sara" has not asked for a search about Sara.
 
 **What counts as a name**, where the two mistakes pull against each other:
 
-- **The whole name**, where it is more than one word, spelled as it is on the account whatever its
-  case, accents, vowel marks or hamza.
-- **Two or more words of a longer name, in its order**, whatever stands between them of "bin" or
-  "van". This also matches another spelling and the other script (Ahmad, Ahmed, أحمد), compared by
-  consonants, where the words are long enough together for that to mean anything (`SOUNDS_ALIKE`).
+- **Two or more words of one name**, in any order and beside each other: "Sara Ahmad", "Ahmad,
+  Sara", "Sara Al-Masri" of a longer name, "SaraAhmad". Up to `BETWEEN` other words may stand
+  between them where they are spelled as on the account ("Sara Khaled Ahmad"); those stay, but for
+  an initial or a "bin".
+- **Spelled as on the account** means whatever the case, accents, vowel marks or hamza. Words that
+  are only *like* the name's count too, where they are long enough together (`ENOUGH_SOUNDS`):
+  within the Latin script another way of writing the vowels (Ahmed, Mohammad), and across the
+  scripts the same consonants (Ahmad, أحمد). Arabic is spelled one way, so within it only the
+  article may differ: compared by consonants, "على المعايير" is علي العمري.
 - **One word alone is left**, whether it is all of a name or part of it. It does not say who is
   asking, and it is far more often somebody else or an ordinary word: Omar Khayyam, Islam, Hope,
   سورة الرحمن. Taking it out would ruin a search about that subject for the whole group.
@@ -42,9 +46,11 @@ import re
 import time
 import unicodedata
 import uuid
-from collections.abc import Iterable, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import cached_property
 from typing import Final
+from urllib.parse import unquote
 
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql
@@ -53,6 +59,7 @@ from eulen.accounts.models import User
 from eulen.accounts.reference import normalise
 from eulen.data.engine import Database
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
+from eulen.knowledge.retrieval import MINIMUM_RUNG_SECONDS
 from eulen.knowledge.sources import Source, SourceKind, SourceOutcome, SourceRequest, principal
 from eulen.knowledge.text import is_arabic
 
@@ -72,10 +79,20 @@ _MEMBERS: Final = sa.table(
 """Read by table name, for the reason `chat.service._MEMBERS` states: they belong to packages above
 this one, and this is a read."""
 
-SOUNDS_ALIKE: Final = 5
-"""How many sounds (`_Word.sound`) the matched words need between them before sounding alike is
-taken for being the same name. "Sara Ahmad" has six. "Omar Ali" has five, "Rana Zaid" four, which
-ordinary words reach together too often."""
+ENOUGH_SOUNDS: Final = 5
+"""How many consonants words that are only like a name's need between them to be taken for it.
+"Sara Ahmad" has six. "Omar Ali" has five, "Rana Zaid" four, which ordinary words reach together
+too often."""
+
+BETWEEN: Final = 2
+"""How many other words may stand between two words of one name."""
+
+RUN_TOGETHER: Final = 6
+"""How many letters two words of a name written as one ("SaraAhmad") need."""
+
+NAME_WORDS: Final = 8
+"""How many words of a display name are compared. A full name has four or five, and a provider's
+name may be of any length, chosen by its owner."""
 
 _LINKS: Final = frozenset(
     {"bin", "ben", "ibn", "bint", "van", "von", "der", "den", "de", "di", "da", "la"}
@@ -85,7 +102,7 @@ _LINKS: Final = frozenset(
 
 _HANDLE: Final = re.compile(r"(?=.*[\d_])(?=.*[^\W\d_])\S+")
 
-_GAP: Final = re.compile(r"[^\w]{1,3}")
+_GAP: Final = re.compile(r"[\W_]{1,3}")
 """What may stand between two words of one name."""
 
 _WORD: Final = re.compile(
@@ -112,9 +129,11 @@ _ARABIC_LETTERS: Final = str.maketrans(
     "اعءويېهحخجغشسصثتطذدضزظقكبفلمنر", "aaawyyhhxjj$sstttdddzzkkbflmnr"
 )
 _ARTICLE: Final = re.compile(r"(?:ال|[ae]l)(?=.{3})")
-_JOINED: Final = re.compile(r"[وف]?[بكل]?(?=.{3})")
+_JOINED: Final = re.compile(r"(?=.)[وف]?[بكل]?")
 """The article, and what Arabic joins to the front of a word: "and", "so", "by", "like", "to"."""
 
+_REPEATED: Final = re.compile(r"(.)\1+")
+_VOWELS: Final = re.compile("[awy]")
 _EMPTY_PAIRS: Final = re.compile(r"\"\s*\"|“\s*”|«\s*»|\(\s*\)|\[\s*\]")
 _SPACES: Final = re.compile(r"[^\S\n]+")
 
@@ -130,32 +149,27 @@ class Person:
 
 @dataclass(frozen=True, slots=True)
 class _Word:
-    start: int
-    end: int
     plain: str
     """The word without case, accents, vowel marks or hamza."""
 
+    arabic: bool
+    like: str
+    """What its other spellings in its own script share. Latin: its letters with every vowel
+    written alike, so "Ahmad" and "Ahmed" are one. Arabic: the word itself."""
+
     sound: str
     """Its consonants, one letter to each whichever script it is in, and whether it opens with a
-    vowel: "Ahmad", "Ahmed" and أحمد are all `ahmd`."""
-
-    bare: str
-    """`sound` without the article: people write Zoubi for الزعبي."""
+    vowel: "Ahmad" and أحمد are both `ahmd`."""
 
     @property
     def names(self) -> bool:
         """Whether it can be a word of a name that says whose it is."""
         return len(self.plain) > 1 and not self.plain.isdigit() and self.plain not in _LINKS
 
-
-def _words(text: str) -> list[_Word]:
-    return [
-        _word(_plain(match["word"]), match.start(), match.end()) for match in _WORD.finditer(text)
-    ]
-
-
-def _word(plain: str, start: int = 0, end: int = 0) -> _Word:
-    return _Word(start, end, plain, _sound(plain), _sound(_ARTICLE.sub("", plain, count=1)))
+    @property
+    def links(self) -> bool:
+        """Whether it is an initial, or a word that joins the others."""
+        return self.plain in _LINKS or (len(self.plain) == 1 and self.plain.isalpha())
 
 
 def _plain(word: str) -> str:
@@ -165,130 +179,272 @@ def _plain(word: str) -> str:
     return normalise(letters.replace("ى", "ې"))
 
 
-def _sound(plain: str) -> str:
-    once = re.sub(r"(.)\1", r"\1", plain)
-    if is_arabic(None, once):
-        heard = once.translate(_ARABIC_LETTERS)
+_PARTICLES: Final = frozenset(
+    map(
+        _plain,
+        ("من", "على", "إلى", "عن", "في", "هل", "لم", "لن", "لنا", "أن", "إن", "لأن", "هذا", "هذه"),
+    )
+)
+"""Arabic words that sound like a name written in Latin letters and never are one: "من خلال" is not
+Mona Khalil."""
+
+
+def _word(plain: str) -> _Word:
+    letters = _REPEATED.sub(r"\1", plain)
+    if arabic := is_arabic(None, plain):
+        like, heard = plain, letters.translate(_ARABIC_LETTERS)
     else:
         for written, sound in _LATIN_SOUNDS:
-            once = once.replace(written, sound)
-        heard = once.translate(_LATIN_LETTERS)
+            letters = letters.replace(written, sound)
+        letters = letters.translate(_LATIN_LETTERS)
+        heard = letters[:1] + letters[1:].replace("y", "a")
+        like = _REPEATED.sub(r"\1", heard).removesuffix("h")
     heard = heard.removesuffix("h")
-    return heard[:1] + re.sub("[awy]", "", heard[1:])
+    return _Word(plain, arabic, like, heard[:1] + _VOWELS.sub("", heard[1:]))
 
 
-def _typed(word: _Word, kept: Iterable[_Word]) -> bool:
-    """Whether the person wrote this word themselves, in whatever spelling or script. Two sounds are
-    enough to say so across the scripts; within one, "all" would keep "Ali"."""
-    forms = _forms(word)
-    for own in kept:
-        for form, other in itertools.product(forms, _forms(own)):
-            if form.plain == other.plain:
+def _bare(word: _Word) -> _Word:
+    """`word` without the article: people write Zoubi for الزعبي."""
+    without = _ARTICLE.sub("", word.plain, count=1)
+    return word if without == word.plain else _word(without)
+
+
+def _unjoined(word: _Word) -> list[str]:
+    """What an Arabic word may be without what is joined to its front."""
+    if not word.arabic:
+        return []
+    return [
+        word.plain[count:]
+        for count in (1, 2)
+        if len(word.plain) > count + 1 and _JOINED.fullmatch(word.plain[:count])
+    ]
+
+
+class _Read:
+    """A text's words, and where each way of writing one stands."""
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        matches = list(_WORD.finditer(text))
+        self.spans = [match.span() for match in matches]
+        known: dict[str, _Word] = {}
+        self.words = [
+            known.get(match["word"])
+            or known.setdefault(match["word"], _word(_plain(match["word"])))
+            for match in matches
+        ]
+        self.plain: dict[str, list[int]] = {}
+        self.joined: dict[str | tuple[bool, str], list[int]] = {}
+        self.like: dict[tuple[bool, str], list[int]] = {}
+        self.sound: dict[tuple[bool, str], list[int]] = {}
+        self.bare_like: dict[tuple[bool, str], list[int]] = {}
+        self.bare_sound: dict[tuple[bool, str], list[int]] = {}
+        for at, word in enumerate(self.words):
+            bare = _bare(word)
+            self.plain.setdefault(word.plain, []).append(at)
+            self.like.setdefault((word.arabic, word.like), []).append(at)
+            self.bare_like.setdefault((word.arabic, bare.like), []).append(at)
+            if word.plain not in _PARTICLES:
+                self.sound.setdefault((word.arabic, word.sound), []).append(at)
+                self.bare_sound.setdefault((word.arabic, bare.sound), []).append(at)
+            for form in map(_word, _unjoined(word)):
+                self.joined.setdefault(form.plain, []).append(at)
+                if form.plain not in _PARTICLES:
+                    self.joined.setdefault((word.arabic, form.sound), []).append(at)
+
+    def together(self, one: int, other: int) -> bool:
+        """Whether nothing but spaces and marks stands between these words and those between."""
+        return all(
+            _GAP.fullmatch(self.text, self.spans[at][1], self.spans[at + 1][0])
+            for at in range(one, other)
+        )
+
+
+def _named(read: _Read, name: Sequence[_Word]) -> set[int]:
+    """Which of the words read are `name`, by the rule in the module docstring."""
+    telling = [place for place, word in enumerate(name) if word.names]
+    if len(telling) < 2:
+        return _whole(read, name, telling)
+    found = {
+        at
+        for one, other in itertools.permutations(telling, 2)
+        if len(one_word := name[one].plain + name[other].plain) >= RUN_TOGETHER
+        for at in read.plain.get(one_word, ())
+    }
+    # Where a word of the name stands: which one, and whether it is spelled as on the account.
+    hits: dict[int, dict[int, bool]] = {}
+    for place in telling:
+        word, bare = name[place], _bare(name[place])
+        same, across = word.arabic, not word.arabic
+        for at in read.plain.get(word.plain, ()):
+            hits.setdefault(at, {})[place] = True
+        alike = [read.like.get((same, word.like)), read.sound.get((across, word.sound))]
+        if place > 0:
+            alike.append(read.bare_like.get((same, bare.like)))
+            alike.append(read.bare_sound.get((across, bare.sound)))
+        for at in itertools.chain.from_iterable(filter(None, alike)):
+            hits.setdefault(at, {}).setdefault(place, False)
+    opening: dict[int, dict[int, bool]] = {}
+    for place in telling:
+        word = name[place]
+        for at in read.joined.get((not word.arabic, word.sound), ()):
+            opening.setdefault(at, {}).setdefault(place, False)
+        for at in read.joined.get(word.plain, ()):
+            opening.setdefault(at, {})[place] = True
+    # What is joined to a name is joined to its first word: "سارة وأحمد" is two people.
+    opening = {at: places for at, places in opening.items() if at not in hits}
+    hits |= opening
+
+    run: list[int] = []
+    for at in sorted(hits):
+        if run and (at in opening or not _continues(read, run[-1], at, hits)):
+            found |= _run(read, run, hits, name)
+            run = []
+        run.append(at)
+    return found | _run(read, run, hits, name)
+
+
+def _whole(read: _Read, name: Sequence[_Word], telling: Sequence[int]) -> set[int]:
+    """`name` where only one of its words tells whose it is ("Sara A."): all of it, in order."""
+    if not telling or len(name) == 1:
+        return set()
+    plain = [word.plain for word in name]
+    return {
+        at
+        for hit in read.plain.get(plain[telling[0]], ())
+        if (first := hit - telling[0]) >= 0
+        and [word.plain for word in read.words[first : first + len(name)]] == plain
+        and read.together(first, first + len(name) - 1)
+        for at in range(first, first + len(name))
+    }
+
+
+def _continues(read: _Read, one: int, other: int, hits: Mapping[int, Mapping[int, bool]]) -> bool:
+    between = read.words[one + 1 : other]
+    if len(between) > BETWEEN:
+        return False
+    spelled = any(hits[one].values()) and any(hits[other].values())
+    return (spelled or all(word.links for word in between)) and read.together(one, other)
+
+
+def _run(
+    read: _Read, run: Sequence[int], hits: Mapping[int, Mapping[int, bool]], name: Sequence[_Word]
+) -> set[int]:
+    """The words of one run, with the initials and links inside it, or none where it is too little
+    of the name."""
+    used: dict[int, bool] = {}
+    sounds = 0
+    for at in run:
+        free = [place for place in hits[at] if place not in used]
+        if free:
+            place = max(free, key=hits[at].__getitem__)
+            used[place] = hits[at][place]
+            sounds += max(len(read.words[at].sound), len(name[place].sound))
+    if sum(used.values()) < 2 and (len(used) < 2 or sounds < ENOUGH_SOUNDS):
+        return set()
+    return {at for at in range(run[0], run[-1] + 1) if at in hits or read.words[at].links}
+
+
+class _Kept:
+    """The words that stay: the person's own, and the course's and the university's."""
+
+    def __init__(self, text: str) -> None:
+        self._plain: set[str] = set()
+        self._like: set[tuple[bool, str]] = set()
+        self._sound: set[tuple[bool, str]] = set()
+        for written in {match["word"].casefold() for match in _WORD.finditer(text)}:
+            word = _word(_plain(written))
+            for form in (word, *map(_word, _unjoined(word))):
+                bare = _bare(form)
+                self._plain.add(form.plain)
+                self._like.add((form.arabic, bare.like))
+                self._sound.add((form.arabic, bare.sound))
+
+    def holds(self, word: _Word) -> bool:
+        """Whether this word is among them, in whatever spelling or script."""
+        for form in (word, *map(_word, _unjoined(word))):
+            bare = _bare(form)
+            if (
+                form.plain in self._plain
+                or (form.arabic, bare.like) in self._like
+                # Of one consonant, half the words of the other script would do.
+                or (len(bare.sound) > 1 and (not form.arabic, bare.sound) in self._sound)
+            ):
                 return True
-            across = is_arabic(None, form.plain) != is_arabic(None, other.plain)
-            if form.bare == other.bare and len(form.bare) >= (2 if across else 3):
-                return True
-    return False
+        return False
 
 
-def _forms(word: _Word) -> tuple[_Word, ...]:
-    """An Arabic word as it stands, and without what is joined to its front."""
-    without = _JOINED.sub("", word.plain, count=1)
-    return (word,) if without == word.plain else (word, _word(without))
-
-
-def _named(text: str, words: Sequence[_Word], name: Sequence[_Word]) -> set[_Word]:
-    """The words of `text` that are `name`, by the rule in the module docstring."""
-    found: set[_Word] = set()
-    for first in range(len(words)):
-        run = [first]
-        pairs: list[tuple[_Word, _Word]] = []
-        following = 0
-        for index in range(first, len(words)):
-            word = words[index]
-            if index > first and not _GAP.fullmatch(text, words[index - 1].end, word.start):
-                break
-            # What Arabic joins to the front of a word is in front of the name's first.
-            joined = "" if index > first else "[وف]?[بكل]?"
-            place = next(
-                (
-                    place
-                    for place in range(following, len(name))
-                    if re.fullmatch(f"{joined}{re.escape(name[place].plain)}", word.plain)
-                    or (word.sound and word.sound == name[place].sound)
-                    or (place > 0 and word.bare and word.bare == name[place].bare)
-                ),
-                None,
-            )
-            if place is not None:
-                pairs.append((word, name[place]))
-                run = list(range(first, index + 1))
-                following = place + 1
-            elif not pairs or word.plain not in _LINKS:
-                break
-        if _is_name(pairs, name):
-            found.update(words[index] for index in run)
-    return found
-
-
-def _is_name(pairs: Sequence[tuple[_Word, _Word]], name: Sequence[_Word]) -> bool:
-    spelled = all(word.plain.endswith(own.plain) for word, own in pairs)
-    telling = [own for _, own in pairs if own.names]
-    if spelled and telling and len(pairs) == len(name) > 1:
-        return True
-    sounds = sum(max(len(word.sound), len(own.sound)) for word, own in pairs if own.names)
-    return len(telling) > 1 and (spelled or sounds >= SOUNDS_ALIKE)
-
-
-def _without(text: str, people: Sequence[Person], typed: str, about: str) -> str:
-    """`text` without what identifies any of `people`, but for the words `typed` or `about` hold."""
-    if text == typed:
-        return text
-    left = text
-    for person in people:
-        literals = [person.email, str(person.id), person.id.hex]
-        if _HANDLE.fullmatch(name := (person.name or "").strip()):
-            literals.append(name)
-        for literal in literals:
-            if literal.casefold() not in typed.casefold():
-                left = re.sub(
-                    rf"(?<![\w.+-]){re.escape(literal)}(?![\w-])", "", left, flags=re.IGNORECASE
-                )
-    words = _words(left)
-    named: set[_Word] = set()
-    for person in people:
-        named |= _named(left, words, _words(person.name or ""))
-    kept = _words(f"{typed} {about}") if named else []
-    for word in sorted(named, key=lambda word: word.start, reverse=True):
-        if not _typed(word, kept):
-            left = left[: word.start] + left[word.end :]
-    if left == text:
-        return text
-    return "\n".join(
-        _SPACES.sub(" ", line).strip() for line in _EMPTY_PAIRS.sub("", left).split("\n")
+def _literal(text: str) -> re.Pattern[str]:
+    """Finds `text` as it stands, or percent-encoded as in an address."""
+    letters = "".join(
+        letter if letter.isalnum() else f"(?:{re.escape(letter)}|%{ord(letter):02x})"
+        for letter in text
     )
+    return re.compile(rf"(?<![\w.+-]){letters}(?![\w-])", re.IGNORECASE)
 
 
-def without_names(request: SourceRequest, people: Sequence[Person]) -> SourceRequest | None:
-    """`request` as an outside source may be asked it, or `None` where taking the names out left
-    nothing to look for. What it is about (`about`, `place`) is never changed, and never asked
-    alone: it would find pages about a course's title."""
-    typed = request.typed or ""
-    about = " ".join(filter(None, (request.about, request.place)))
+class Names:
+    """What identifies the people one question could be about, and what of it the person asking
+    wrote themselves. Made once for a walk, for all its sources (`Withheld`)."""
 
-    def clean(text: str) -> str:
-        return _without(text, people, typed, about)
+    def __init__(self, people: Sequence[Person], request: SourceRequest) -> None:
+        self._typed = request.typed or ""
+        self._about = " ".join(filter(None, (request.about, request.place)))
+        self._names = []
+        self._literals: list[str] = []
+        for person in people:
+            name = (person.name or "").strip()
+            words = itertools.islice(_WORD.finditer(name), NAME_WORDS)
+            self._names.append([_word(_plain(match["word"])) for match in words])
+            self._literals += [person.email, str(person.id), person.id.hex]
+            if _HANDLE.fullmatch(name):
+                self._literals.append(name)
 
-    query = clean(request.query)
-    hint = clean(request.hint) if request.hint is not None else None
-    # Together, because they are asked together: a first name and a family name can be two terms.
-    terms = tuple(filter(None, clean("\n".join(request.translated_terms)).split("\n")))
-    if (query, hint, terms) == (request.query, request.hint, request.translated_terms):
-        return request
-    asked = next((each for each in (query, hint, " ".join(terms)) if each and _words(each)), None)
-    if asked is None:
-        return None
-    return replace(request, query=asked, hint=hint or None, translated_terms=terms)
+    @cached_property
+    def _kept(self) -> _Kept:
+        return _Kept(f"{self._typed} {self._about}")
+
+    def without(self, request: SourceRequest) -> SourceRequest | None:
+        """`request` as an outside source may be asked it, or `None` where taking the names out
+        left nothing to look for. What it is about (`about`, `place`) is never changed, and never
+        asked alone: it would find pages about a course's title."""
+        query = self._clean(request.query)
+        hint = self._clean(request.hint) if request.hint is not None else None
+        # Together, because they are asked together: a first and a family name can be two terms.
+        terms = tuple(
+            filter(_WORD.search, self._clean("\n".join(request.translated_terms)).split("\n"))
+        )
+        if (query, hint, terms) == (request.query, request.hint, request.translated_terms):
+            return request
+        asked = next(
+            (each for each in (query, hint, " ".join(terms)) if each and _WORD.search(each)), None
+        )
+        if asked is None:
+            return None
+        return replace(request, query=asked, hint=hint or None, translated_terms=terms)
+
+    def _clean(self, text: str) -> str:
+        """`text` without what identifies anybody here, but for the words that stay."""
+        if text == self._typed:
+            return text
+        left = text
+        folded = unquote(text).casefold()
+        for literal in self._literals:
+            if literal.casefold() in folded:
+                pattern = _literal(literal)
+                if not pattern.search(self._typed):
+                    left = pattern.sub("", left)
+        read = _Read(left)
+        named = set[int]().union(*(_named(read, name) for name in self._names))
+        for at in sorted(named, reverse=True):
+            if not self._kept.holds(read.words[at]):
+                start, end = read.spans[at]
+                left = left[:start] + left[end:]
+        if left == text:
+            return text
+        return "\n".join(
+            _SPACES.sub(" ", line).strip() for line in _EMPTY_PAIRS.sub("", left).split("\n")
+        )
 
 
 class NamesWithheld:
@@ -307,18 +463,31 @@ class NamesWithheld:
 
     async def search(self, request: SourceRequest) -> SourceOutcome:
         started = time.monotonic()
-        async with asyncio.timeout(request.deadline_seconds):
-            people = await self._people(request)
-        asked = without_names(request, people)
+        limit = asyncio.timeout(request.deadline_seconds)
+        try:
+            # One source at a time, so that the first does for all of them what is done once.
+            async with limit, request.withheld.lock:
+                names = request.withheld.names
+                if names is None:
+                    names = Names(await self._people(request), request)
+                    request.withheld.names = names
+                # On a thread: a long message takes longer to read than the loop may be held.
+                asked = await asyncio.to_thread(names.without, request)
+        except TimeoutError:
+            if not limit.expired():
+                raise
+            return self._not_asked(NotCheckedReason.BUDGET_EXHAUSTED)
         if asked is None:
-            return SourceOutcome(
-                source=self.kind,
-                rung=0,
-                state=CapabilityState.NOT_CHECKED,
-                not_checked_reason=NotCheckedReason.NO_PROVIDER_SELECTED,
-            )
+            return self._not_asked(NotCheckedReason.NO_PROVIDER_SELECTED)
         left = request.deadline_seconds - (time.monotonic() - started)
-        return await self._source.search(replace(asked, deadline_seconds=max(0.0, left)))
+        if left < MINIMUM_RUNG_SECONDS:
+            return self._not_asked(NotCheckedReason.BUDGET_EXHAUSTED)
+        return await self._source.search(replace(asked, deadline_seconds=left))
+
+    def _not_asked(self, reason: NotCheckedReason) -> SourceOutcome:
+        return SourceOutcome(
+            source=self.kind, rung=0, state=CapabilityState.NOT_CHECKED, not_checked_reason=reason
+        )
 
     async def _people(self, request: SourceRequest) -> list[Person]:
         """Whose names the words of this request could hold.
@@ -341,13 +510,12 @@ class NamesWithheld:
             .join(_THREADS, _THREADS.c.shared_thread_id == _MEMBERS.c.group_id)
             .where(_THREADS.c.id == request.thread_id)
         )
+        whose = sa.union(sa.select(sa.literal(user_id, _UUID)), wrote, members)
         async with self._database.session() as session:
             rows = await session.execute(
-                sa.select(User.id, User.display_name, User.email).where(
-                    sa.or_(User.id == user_id, User.id.in_(wrote.union(members)))
-                )
+                sa.select(User.id, User.display_name, User.email).where(User.id.in_(whose))
             )
             return [Person(id=row.id, name=row.display_name, email=row.email) for row in rows]
 
 
-__all__ = ["NamesWithheld", "Person", "without_names"]
+__all__ = ["Names", "NamesWithheld", "Person"]

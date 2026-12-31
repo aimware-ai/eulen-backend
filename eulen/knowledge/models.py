@@ -241,7 +241,8 @@ class NotCheckedReason(StrEnum):
     """§10.1.1's per-turn rung ceiling bound before this rung's turn came."""
 
     BUDGET_EXHAUSTED = "budget_exhausted"
-    """The descent's shared deadline passed before this rung's turn came."""
+    """The descent's shared deadline passed before this rung's turn came, or before what
+    may be asked outside Eulen was known (`names.NamesWithheld`)."""
 
     SATISFIED_HIGHER = "satisfied_higher"
     """A higher rung already satisfied the turn. §10.1.1: "Descent stops at the first

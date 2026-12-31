@@ -394,6 +394,7 @@ def _prepared(
         language=Language.EN,
         profile=assembly.Profile(),
         history=wire_history(rows[:-1]),
+        words="the question",
         content="the question",
         memories=(),
         embedding=None,
