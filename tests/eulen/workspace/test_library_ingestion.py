@@ -30,7 +30,12 @@ from eulen.knowledge.ingestion.parsers import DocumentParseError, PageImage, Par
 from eulen.knowledge.ingestion.pipeline import Pipeline
 from eulen.knowledge.ingestion.registry import IngestionRoute
 from eulen.knowledge.ingestion.staging import reading_for, staged_key
-from eulen.knowledge.ingestion.upload import IngestErrorReason, UploadOutcome, UploadSubject
+from eulen.knowledge.ingestion.upload import (
+    IngestErrorReason,
+    UploadJob,
+    UploadOutcome,
+    UploadSubject,
+)
 from eulen.knowledge.models import CorpusChunk, CorpusChunkEmbedding, CorpusDocument
 from eulen.workspace import library
 from eulen.workspace.ingestion import LibraryIngestor, LibraryStore
@@ -267,6 +272,48 @@ async def test_only_the_run_an_item_is_read_for_takes_it_or_fails_it(
 
     assert isinstance(await store.claim(identifier, second), UploadSubject)
     assert await store.mark_failed(identifier, IngestErrorReason.INTERRUPTED, second) is True
+
+
+@pytest.mark.parametrize(
+    ("status", "reason", "left"),
+    [
+        (
+            LibraryIngestStatus.FAILED,
+            IngestErrorReason.INSUFFICIENT_CREDITS,
+            IngestErrorReason.INSUFFICIENT_CREDITS,
+        ),
+        (LibraryIngestStatus.PENDING, None, IngestErrorReason.INTERRUPTED),
+        (LibraryIngestStatus.PROCESSING, None, IngestErrorReason.INTERRUPTED),
+    ],
+)
+async def test_a_job_whose_action_is_closed_never_replaces_the_reason_an_item_failed_for(
+    database: Database,
+    owner: uuid.UUID,
+    status: LibraryIngestStatus,
+    reason: str | None,
+    left: str,
+) -> None:
+    """A finished job can be delivered again. The student is still told what stopped their file;
+    only an item that nothing has ended yet ends as interrupted."""
+    document = born_digital_pdf(LINES)
+    identifier, key = await _item(database, owner, document)
+    ingestor = _ingestor(database, FakeStorage({key: document})).core
+    closed = uuid.uuid4()
+    async with database.session() as session:
+        item = await session.get(LibraryItem, identifier)
+        assert item is not None
+        item.ingest_engine = reading_for(closed)
+        item.ingest_status, item.error_reason = status, reason
+
+    async def requeue(waited: int, delay: float) -> None:
+        raise AssertionError("nothing is left to wait for")
+
+    ended = await UploadJob(ingestor=ingestor, database=database).run(
+        identifier, closed, language="en", waited=0, final_attempt=True, requeue=requeue
+    )
+
+    assert ended == "failed"
+    assert await _status(database, identifier) == ("failed", left)
 
 
 def _while_embedding(act: Callable[[], Awaitable[object]]) -> object:

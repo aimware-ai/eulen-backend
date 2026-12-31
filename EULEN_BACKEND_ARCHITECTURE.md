@@ -3008,7 +3008,7 @@ Every job is **idempotent**, because at-least-once execution is assumed:
 - Post-turn jobs key on `generation_id` or `source_turn_id`.
 - Scheduled runs key on `(task_id, scheduled_instant)` (§14.2).
 - Outbox deliveries key on `event_id` (§23.3).
-- Ingestion keys on the attachment's `sha256`, and on the reservation the upload is read for. Until an engine has read it, `ingest_engine` holds `reading:` and that reservation, on `attachments` and `library_items` alike, and it stays there when the reading fails. A job delivered again for an earlier reservation, once its student has sent the file again, neither reads the file, nor fails it, nor is paid for it. A file that was read is `ready` whichever job read it, and nothing takes that back.
+- Ingestion keys on the attachment's `sha256`, and on the reservation the upload is read for. Until an engine has read it, `ingest_engine` holds `reading:` and that reservation, on `attachments` and `library_items` alike, and it stays there when the reading fails. A job delivered again for an earlier reservation, once its student has sent the file again, neither reads the file, nor fails it, nor is paid for it. One delivered again with its reservation closed ends an upload still `pending` or `processing` as `interrupted`, and leaves one that had failed with the reason it failed for. A file that was read is `ready` whichever job read it, and nothing takes that back.
 
 Retries use bounded exponential backoff. A job that exhausts retries writes a durable failure record and, where a student is waiting on it, surfaces an honest failure state — never silence.
 

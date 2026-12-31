@@ -304,8 +304,8 @@ class UploadStore(Protocol):
     ) -> bool | None:
         """Record a terminal failure. `False` where the upload had become `ready` meanwhile: a late
         failure never undoes a success, and ends only a second reading that was for `action`.
-        `None` where there is nothing of `action`'s to fail: the upload was erased, or was sent
-        again since and is read for another."""
+        `None` where there is nothing of `action`'s to fail: the upload was erased, has failed
+        already and keeps its reason, or was sent again since and is read for another."""
         ...
 
 
@@ -538,8 +538,8 @@ class UploadIngestor:
     ) -> UploadOutcome:
         """The terminal state for an upload whose work never ran — one that never arrived after
         every look, or could not be dispatched at all (§24.3's durable failure record, never a
-        row left `processing`). A row that became `ready` meanwhile is left as it is, and so is
-        one that is no longer this action's, whose reading came to nothing."""
+        row left `processing`). A row that is `ready` or `failed` already is left as it is, and so
+        is one that is no longer this action's, whose reading came to nothing."""
         wrote = await self.store.mark_failed(subject_id, reason, action)
         if wrote is None:
             return UploadOutcome(ready=False)

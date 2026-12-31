@@ -986,6 +986,47 @@ async def test_a_job_whose_upload_is_read_for_another_action_leaves_it_and_close
     assert (await _ledger_entry(database, second.id)).status is LedgerStatus.RESERVED
 
 
+@pytest.mark.parametrize(
+    ("status", "reason", "left"),
+    [
+        (
+            IngestStatus.FAILED,
+            IngestErrorReason.INSUFFICIENT_CREDITS,
+            IngestErrorReason.INSUFFICIENT_CREDITS,
+        ),
+        (IngestStatus.PENDING, None, IngestErrorReason.INTERRUPTED),
+        (IngestStatus.PROCESSING, None, IngestErrorReason.INTERRUPTED),
+    ],
+)
+async def test_a_job_whose_action_is_closed_never_replaces_the_reason_an_upload_failed_for(
+    database: Database,
+    student: uuid.UUID,
+    metering: CreditService,
+    status: IngestStatus,
+    reason: str | None,
+    left: str,
+) -> None:
+    """A finished job can be delivered again. The student is still told what stopped their file;
+    only an upload that nothing has ended yet ends as interrupted."""
+    document = born_digital_pdf(LINES)
+    identifier, key = await _attachment(database, student, document)
+    ingestor = _ingestor(database, FakeStorage({key: document}), metering).core
+    subscription, reservation = await _admitted(database, metering, student)
+    async with database.session() as session:
+        row = await session.get(Attachment, identifier)
+        assert row is not None
+        row.ingest_engine = reading_for(reservation.id)
+        row.ingest_status, row.error_reason = status, reason
+    await ingestor.metering.close(subscription, reservation, succeeded=False)
+
+    assert await _run(ingestor, identifier, reservation) == "failed"
+
+    async with database.session() as session:
+        row = await session.get(Attachment, identifier)
+        assert row is not None
+        assert (row.ingest_status, row.error_reason) == (IngestStatus.FAILED, left)
+
+
 async def test_a_picture_there_is_no_room_to_read_is_still_shown(
     database: Database, student: uuid.UUID, database_settings: Any, redis: RedisConnection
 ) -> None:

@@ -155,6 +155,8 @@ class AttachmentStore:
             if attachment.ingest_status is IngestStatus.READY:
                 attachment.stop_reading_again(action)
                 return False
+            if attachment.ingest_status is IngestStatus.FAILED:
+                return None  # It already says why.
             if read_for(attachment.ingest_engine) not in (None, action):
                 return None
             attachment.ingest_status = IngestStatus.FAILED

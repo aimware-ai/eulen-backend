@@ -130,6 +130,8 @@ class LibraryStore:
                 return None
             if item.ingest_status is LibraryIngestStatus.READY:
                 return False
+            if item.ingest_status is LibraryIngestStatus.FAILED:
+                return None  # It already says why.
             if read_for(item.ingest_engine) not in (None, action):
                 return None
             item.ingest_status = LibraryIngestStatus.FAILED
