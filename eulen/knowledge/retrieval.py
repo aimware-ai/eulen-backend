@@ -35,7 +35,9 @@ turn — rung 3's academic stack and rung 4's paper index both key a DOI-identif
 `document_identity(f"doi:{doi}")` (§33.1 item 6). A passage whose `document_id` a
 higher-priority rung already contributed is dropped, since priority order already decided which
 of two sources' view of one paper the student sees. Without this, one paper could be cited
-twice under two numbers in one answer. **It says nothing about one rung's own passages**:
+twice under two numbers in one answer. Asked together, the two may also store one paper under two
+identities, each before it can see the other's record, so between those two one title is one
+paper. **It says nothing about one rung's own passages**:
 several passages of one textbook are several pieces of evidence, chosen by that rung's ranking,
 and a turn scoped to a single upload has nowhere else to get them.
 
@@ -99,6 +101,9 @@ SHARE: Final = 4
 """A quarter of the answer, 2 passages of 8: what an outside source is given room for beneath
 the others' best, what one the turn requires is sure of, and what a descent has to find to need
 no second attempt."""
+
+_PAPERS: Final = frozenset({SourceKind.ACADEMIC, SourceKind.PAPER_PASSAGES})
+"""The two sources of papers, between which one title is one paper (`_distinct`)."""
 
 _WORTH_ASKING: Final = frozenset(
     {
@@ -359,18 +364,27 @@ def _in_order(
 
 
 def _distinct(outcomes: Iterable[SourceOutcome]) -> list[tuple[SourceKind, list[Passage]]]:
-    """Each rung's passages, without those of a document a higher rung gave.
+    """Each rung's passages, without those of a document, or a paper, a higher rung gave.
 
     A rung's own `SourceOutcome` keeps its full, honest result; this only decides what can reach
     the model.
     """
     seen: set[uuid.UUID] = set()
+    papers: set[str] = set()
     distinct: list[tuple[SourceKind, list[Passage]]] = []
     for outcome in outcomes:
         added = [p for p in outcome.passages if p.document_id not in seen]
+        if outcome.source in _PAPERS:
+            added = [p for p in added if _title_key(p) not in papers]
+            papers.update(key for key in map(_title_key, added) if key)
         distinct.append((outcome.source, added))
         seen.update(passage.document_id for passage in added)
     return distinct
+
+
+def _title_key(passage: Passage) -> str:
+    """A title without its case, spacing and punctuation, in which two records of it differ."""
+    return "".join(filter(str.isalnum, passage.document_title.casefold()))
 
 
 def _chosen(

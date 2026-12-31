@@ -120,6 +120,17 @@ class Stub:
         )
 
 
+@dataclass
+class Titled(Stub):
+    """A rung that found one passage, of a document with this title."""
+
+    title: str = ""
+
+    async def search(self, request: SourceRequest) -> SourceOutcome:
+        found = (passage(self.title, self.kind),)
+        return SourceOutcome(source=self.kind, rung=0, state=CapabilityState.OK, passages=found)
+
+
 def request(**overrides: Any) -> SourceRequest:
     base: dict[str, Any] = {
         "query": "how does mitosis work",
@@ -311,6 +322,25 @@ async def test_accumulation_does_not_duplicate_one_document_across_two_rungs() -
     # The higher-priority rung's copy of the shared document is the one kept.
     kept = next(p for p in grounding.passages if p.document_id == shared)
     assert kept.disclosure == SourceKind.ACADEMIC.disclosure
+
+
+async def test_a_paper_the_two_paper_sources_stored_apart_is_cited_once() -> None:
+    """Asked together (§32.161), each may store one paper before it can see that the other has,
+    under a DOI and under a PMID: two documents with one title. A page of that name is no paper."""
+    registry = SourceRegistry()
+    for kind, title in (
+        (SourceKind.ACADEMIC, "Sleep and Memory: a Review"),
+        (SourceKind.PAPER_PASSAGES, "Sleep and memory - a review."),
+        (SourceKind.WEB_SEARCH, "Sleep and Memory: a Review"),
+    ):
+        registry.register(Titled(kind, title=title))
+
+    grounding = await walk(registry)
+
+    assert [p.disclosure for p in grounding.passages] == [
+        SourceKind.ACADEMIC.disclosure,
+        SourceKind.WEB_SEARCH.disclosure,
+    ]
 
 
 async def test_a_rung_fully_absorbed_by_deduplication_does_not_satisfy_the_turn() -> None:
