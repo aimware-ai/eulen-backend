@@ -32,7 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.ledger import Reservation
 from eulen.accounts.subscriptions import Subscription
-from eulen.chat.attachments import Attachment, IngestStatus
+from eulen.chat.attachments import READING_AGAIN, Attachment, IngestStatus
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
 from eulen.knowledge.corpus import EmbedManyFn
@@ -69,22 +69,29 @@ class AttachmentStore:
     def __init__(self, database: Database) -> None:
         self._database = database
 
-    async def claim(self, subject_id: uuid.UUID) -> UploadSubject | UploadOutcome | None:
+    async def claim(
+        self, subject_id: uuid.UUID, action: uuid.UUID | None
+    ) -> UploadSubject | UploadOutcome | None:
         async with self._database.session() as session:
             attachment = await session.get(Attachment, subject_id)
             if attachment is None:
                 return None
-            if attachment.ingest_status is IngestStatus.READY:
+            stored_key = None
+            if attachment.ingest_status is not IngestStatus.READY:
+                attachment.ingest_status = IngestStatus.PROCESSING
+                attachment.ingest_status_changed_at = datetime.now(UTC)
+                attachment.error_reason = None
+            elif attachment.read_again_for(action):
+                stored_key = attachment.storage_key
+            else:
                 # §24.3's at-least-once execution: a retry of a completed job is a no-op
-                # rather than a second corpus document.
+                # rather than a second corpus document. So is one that finds the picture being
+                # read again for another action, which is the one its student is to pay.
                 return UploadOutcome(
                     ready=True,
-                    engine=attachment.ingest_engine or "",
+                    engine="" if attachment.shown_unread else attachment.ingest_engine or "",
                     page_count=attachment.page_count,
                 )
-            attachment.ingest_status = IngestStatus.PROCESSING
-            attachment.ingest_status_changed_at = datetime.now(UTC)
-            attachment.error_reason = None
             return UploadSubject(
                 id=attachment.id,
                 owner_user_id=attachment.owner_user_id,
@@ -92,6 +99,8 @@ class AttachmentStore:
                 mime=attachment.mime,
                 bytes=attachment.bytes,
                 sha256=attachment.sha256,
+                stored_key=stored_key,
+                action=action,
             )
 
     async def owner_of(self, subject_id: uuid.UUID) -> uuid.UUID | None:
@@ -105,11 +114,21 @@ class AttachmentStore:
         attachment = await session.get(Attachment, subject_id, with_for_update={"key_share": True})
         return None if attachment is None else Standing()
 
-    async def mark_ready(self, subject_id: uuid.UUID, extraction: Extraction) -> None:
+    async def mark_ready(
+        self, subject_id: uuid.UUID, extraction: Extraction, action: uuid.UUID | None
+    ) -> None:
         async with self._database.session() as session:
-            attachment = await session.get(Attachment, subject_id)
+            attachment = await session.get(
+                Attachment, subject_id, with_for_update={"key_share": True}
+            )
             if attachment is None:
                 return
+            if (
+                not extraction.document.engine
+                and attachment.ingest_engine
+                and not attachment.read_again_for(action)
+            ):
+                return  # Another run read it, or is reading it.
             now = datetime.now(UTC)
             attachment.mime = extraction.entry.mime
             attachment.ingest_status = IngestStatus.READY
@@ -119,10 +138,17 @@ class AttachmentStore:
             attachment.error_reason = None
             attachment.ingested_at = now
 
-    async def mark_failed(self, subject_id: uuid.UUID, reason: str) -> bool:
+    async def mark_failed(
+        self, subject_id: uuid.UUID, reason: str, action: uuid.UUID | None
+    ) -> bool:
         async with self._database.session() as session:
-            attachment = await session.get(Attachment, subject_id)
-            if attachment is None or attachment.ingest_status is IngestStatus.READY:
+            attachment = await session.get(
+                Attachment, subject_id, with_for_update={"key_share": True}
+            )
+            if attachment is None:
+                return False
+            if attachment.ingest_status is IngestStatus.READY:
+                attachment.stop_reading_again(action)
                 return False
             attachment.ingest_status = IngestStatus.FAILED
             attachment.ingest_status_changed_at = datetime.now(UTC)
@@ -136,7 +162,18 @@ class AttachmentStore:
         `chat`'s, so the statement lives here and the sweep calls it through the shape it
         declares (`knowledge.jobs.StalledAttachments`) — with the sweep's own session, so both
         halves commit together.
+
+        A picture being read again is `ready` and stays so; what it lets go of is the reading.
         """
+        await session.execute(
+            update(Attachment)
+            .where(
+                Attachment.ingest_status == IngestStatus.READY,
+                Attachment.ingest_engine.startswith(READING_AGAIN),
+                Attachment.ingest_status_changed_at < cutoff,
+            )
+            .values(ingest_engine="")
+        )
         result = await session.execute(
             update(Attachment)
             .where(

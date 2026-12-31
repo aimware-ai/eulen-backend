@@ -46,11 +46,11 @@ from eulen.knowledge.ingestion.metering import UploadMetering
 from eulen.knowledge.ingestion.pipeline import Pipeline
 from eulen.knowledge.ingestion.plain import CitationParser, SpreadsheetParser, TextParser
 from eulen.knowledge.ingestion.registry import IngestionRoute
+from eulen.knowledge.ingestion.staging import staged_key
 from eulen.knowledge.ingestion.structural import DoclingParser
 from eulen.knowledge.ingestion.upload import (
     UPLOAD_GRACE_SECONDS,
     IngestErrorReason,
-    staged_key,
     upload_wait_delay,
 )
 from tests.eulen.chat.test_ingestion import FakeStorage

@@ -16,15 +16,23 @@ re-ingested to fix, and nothing fails while it is being written.
 from __future__ import annotations
 
 import io
+import json
+import logging
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
+from functools import partial
+from types import SimpleNamespace
 from typing import Any, cast
 
 import azure.ai.documentintelligence as sdk
 import pytest
+import requests
+import urllib3
 from azure.ai.documentintelligence.models import AnalyzeResult
 from azure.core.exceptions import HttpResponseError, ServiceRequestError
+from azure.core.pipeline.transport import RequestsTransport
 from PIL import Image
+from requests.adapters import HTTPAdapter
 
 from eulen.inference.client import CredentialReference
 from eulen.knowledge.ingestion import azure_ocr
@@ -32,7 +40,9 @@ from eulen.knowledge.ingestion.azure_ocr import (
     ANALYSIS_MODEL,
     API_VERSION,
     AZURE_DOCUMENT_INTELLIGENCE_ENGINE,
+    SERVICE_DOWN,
     AzureDocumentIntelligenceEngine,
+    OcrServiceError,
 )
 from eulen.knowledge.ingestion.checkpoint import PageOutcome
 from eulen.knowledge.ingestion.parsers import (
@@ -193,6 +203,16 @@ def _refused(status: int, headers: dict[str, str] | None = None) -> HttpResponse
     # importing azure-core's private `_HttpResponseCommonAPI` to make the stub satisfy it.
     failure.response = cast(Any, _Response(headers or {}))
     return failure
+
+
+def _answered(status: int, code: str, inner: str | None = None) -> HttpResponseError:
+    """A failure carrying the body the service documents, as the SDK raises it."""
+    error: dict[str, Any] = {"code": code, "message": "prose"}
+    if inner is not None:
+        error["innererror"] = {"code": inner, "message": "prose"}
+    body = json.dumps({"status": "failed", "error": error})
+    response = SimpleNamespace(status_code=status, reason="", headers={}, text=lambda: body)
+    return HttpResponseError(response=cast(Any, response))
 
 
 def _engine(**kwargs: Any) -> AzureDocumentIntelligenceEngine:
@@ -931,6 +951,165 @@ def test_a_transport_failure_is_the_document_s_problem_and_not_a_crash(
         _engine().recognise((_page(),))
 
     assert len(service.calls) == azure_ocr.PAGE_ATTEMPTS
+
+
+@pytest.mark.parametrize(
+    ("failure", "service_at_fault"),
+    [
+        (ServiceRequestError(message="no such host eulen-ocr.test"), True),
+        (_refused(401), True),
+        (_refused(403), True),
+        (_refused(404), True),
+        (_refused(429, {"Retry-After": "3600"}), True),
+        (_refused(500), True),
+        (_refused(402), True),
+        (_refused(405), True),
+        (_refused(410), True),
+        (_answered(400, "InvalidRequest", "NotSupportedApiVersion"), True),
+        (_answered(400, "InvalidRequest", "InvalidContentDimensions"), False),
+    ],
+)
+def test_an_operator_is_told_when_the_service_is_at_fault_and_not_when_a_page_is(
+    service: _Service,
+    caplog: pytest.LogCaptureFixture,
+    failure: Exception,
+    service_at_fault: bool,
+) -> None:
+    """One error a document, which is what alerts (§25.3), and it names no host. A page the
+    service will not read is that page's problem and wakes nobody."""
+    service.results = [failure] * 50
+
+    with pytest.raises(DocumentParseError) as raised:
+        _engine(concurrency=1, timeout_seconds=30).recognise((_page(1), _page(2)))
+
+    errors = [record for record in caplog.records if record.levelno >= logging.ERROR]
+    assert isinstance(raised.value, OcrServiceError) is service_at_fault
+    assert [record.message for record in errors] == [SERVICE_DOWN] * service_at_fault
+    assert "eulen-ocr" not in str([vars(record) for record in errors])
+
+
+@pytest.mark.parametrize(
+    ("stated", "service_at_fault"),
+    [
+        (("InternalServerError",), True),
+        (("InvalidRequest", "InvalidContent"), False),
+        (("InvalidRequest", "UnsupportedContent"), False),
+    ],
+)
+def test_an_analysis_that_was_accepted_and_then_failed_is_judged_by_what_the_service_says_of_it(
+    service: _Service,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    stated: tuple[str, ...],
+    service_at_fault: bool,
+) -> None:
+    """It arrives as a failure whose status is 200, so the status says nothing: the service's own
+    fault is tried again and alerts, and a page it cannot read does neither."""
+
+    def failed(self: _Poller, timeout: float | None = None) -> None:
+        raise _answered(200, *stated)
+
+    monkeypatch.setattr(_Poller, "result", failed)
+
+    with pytest.raises(DocumentParseError) as raised:
+        _engine().recognise((_page(),))
+
+    assert isinstance(raised.value, OcrServiceError) is service_at_fault
+    assert len(service.calls) == (azure_ocr.PAGE_ATTEMPTS if service_at_fault else 1)
+    assert raised.value.estimated_units == len(service.calls)
+    assert (SERVICE_DOWN in caplog.messages) is service_at_fault
+
+
+class _Wire(HTTPAdapter):
+    """The service's answers as bytes, beneath the real SDK."""
+
+    def __init__(self, status: int, body: str) -> None:
+        super().__init__()
+        self.status, self.body, self.asked = status, body, 0
+
+    def send(self, request: requests.PreparedRequest, *_: Any, **__: Any) -> requests.Response:
+        self.asked += 1
+        raw = urllib3.HTTPResponse(
+            io.BytesIO(self.body.encode()), status=self.status, preload_content=False
+        )
+        return self.build_response(request, raw)
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "service_at_fault", "asked"),
+    [
+        (503, "<html>Service Unavailable</html>", True, 3),
+        (403, "", True, 3),
+        (400, '{"error": {"code": "InvalidRequest", "message": "prose"}}', True, 1),
+        (400, '{"error": {"code": "InvalidArgument", "message": "prose"}}', True, 1),
+        (415, '{"error": {"code": "UnsupportedMediaType", "message": "prose"}}', True, 1),
+        (
+            400,
+            '{"error": {"code": "InvalidRequest", "message": "prose", '
+            '"innererror": {"code": "InvalidContent", "message": "prose"}}}',
+            False,
+            1,
+        ),
+    ],
+    ids=["gateway-page", "empty", "bare-request", "bare-argument", "media-type", "bad-image"],
+)
+def test_what_the_sdk_makes_of_an_answer_is_blamed_on_the_page_only_where_the_service_does(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    status: int,
+    body: str,
+    service_at_fault: bool,
+    asked: int,
+) -> None:
+    """Through the SDK itself, whose own objects these are. A gateway answers in HTML or with
+    nothing, which the SDK fails to parse: an answer lost, so it is asked for again and each
+    submission may have been billed (§32.110)."""
+    wire = _Wire(status, body)
+    session = requests.Session()
+    session.mount("https://", wire)
+    monkeypatch.setattr(
+        sdk,
+        "DocumentIntelligenceClient",
+        partial(
+            sdk.DocumentIntelligenceClient,
+            transport=RequestsTransport(session=session, session_owner=False),
+        ),
+    )
+
+    with pytest.raises(DocumentParseError) as raised:
+        _engine().recognise((_page(),))
+
+    assert isinstance(raised.value, OcrServiceError) is service_at_fault
+    assert (SERVICE_DOWN in caplog.messages) is service_at_fault
+    assert wire.asked == asked
+    assert raised.value.estimated_units == (asked if asked > 1 else 0)
+    assert "prose" not in raised.value.reason
+
+
+def test_a_fault_of_our_own_is_not_taken_for_the_services(
+    service: _Service, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*_: Any) -> None:
+        raise ValueError("a defect")
+
+    monkeypatch.setattr(AzureDocumentIntelligenceEngine, "_request", broken)
+
+    with pytest.raises(ValueError, match="a defect"):
+        _engine().recognise((_page(),))
+
+    assert service.calls == []
+    assert SERVICE_DOWN not in caplog.messages
+
+
+def test_a_key_that_is_not_a_key_and_an_answer_that_never_comes_are_the_services_failure(
+    service: _Service,
+) -> None:
+    with pytest.raises(OcrServiceError):
+        _engine(credential=_credential(["not a well formed key"])).recognise((_page(),))
+
+    service.finishes = False
+    with pytest.raises(OcrServiceError):
+        _engine().recognise((_page(),))
 
 
 def test_a_dropped_connection_is_tried_again_and_the_page_is_read(

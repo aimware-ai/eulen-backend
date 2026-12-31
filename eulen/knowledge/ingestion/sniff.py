@@ -42,6 +42,7 @@ from typing import Final
 from eulen.knowledge.ingestion.hardening import RecordingBytes
 from eulen.knowledge.ingestion.registry import (
     ACCEPTED_TYPES,
+    SIGNATURE_BYTES,
     AcceptedType,
     SniffKind,
     by_mime,
@@ -192,7 +193,7 @@ def _identify(data: bytes, expected: AcceptedType) -> AcceptedType | None:
     if is_zip(data[:4]):
         return _zip_member_type(data)
 
-    head = data[:512]
+    head = data[:SIGNATURE_BYTES]
     for entry in ACCEPTED_TYPES:
         if entry.sniff is not SniffKind.MAGIC:
             continue

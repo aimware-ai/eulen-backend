@@ -25,7 +25,7 @@ from eulen.chat.attachments import Attachment, IngestStatus
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage, StoragePrefix, content_addressed_key
 from eulen.knowledge import corpus
-from eulen.knowledge.ingestion.upload import staged_key
+from eulen.knowledge.ingestion.staging import staged_key
 from eulen.knowledge.models import CorpusChunk, CorpusDocument, CorpusPageImage, DocumentKind
 from eulen.workspace import erase, library
 from eulen.workspace.models import LibraryIngestStatus, LibraryItem, LibraryItemKind

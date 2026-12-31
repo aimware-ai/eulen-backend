@@ -17,9 +17,9 @@ presigned upload means the API never saw the bytes; the client declared a MIME t
 digest, and §7.6 refuses to trust any of them. This is the first and only place those claims meet
 the thing they describe — before any parser touches them.
 
-**A student's bytes wait in a place of their own until then** (`staged_key`). An object under its
-content address is shared by everyone who uploaded the same file (§32.22), so nothing but this
-flow writes one, and only from bytes it has verified: a URL that let a client write there would
+**A student's bytes wait in a place of their own until then** (`staging.staged_key`). An object
+under its content address is shared by everyone who uploaded the same file (§32.22), so nothing but
+this flow writes one, and only from bytes it has verified: a URL that let a client write there would
 let one student replace another's file, and an answer of "already stored" would tell anyone who
 knows a file's digest that somebody has it — and hand it to them.
 
@@ -48,7 +48,7 @@ import threading
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from typing import Annotated, Final, Protocol
 
@@ -62,7 +62,7 @@ from eulen.accounts.storage import still_named
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.data.engine import Database
-from eulen.data.objects import ObjectStorage, StoragePrefix, named_key, sha256_digest
+from eulen.data.objects import ObjectStorage, StoragePrefix, sha256_digest
 from eulen.knowledge import corpus, lifecycle
 from eulen.knowledge import text as text_config
 from eulen.knowledge.corpus import EmbedManyFn
@@ -81,8 +81,11 @@ from eulen.knowledge.ingestion.pipeline import (
     Pipeline,
     RouteUnavailableError,
 )
-from eulen.knowledge.ingestion.registry import IngestionRoute
+from eulen.knowledge.ingestion.registry import (
+    IngestionRoute,
+)
 from eulen.knowledge.ingestion.sniff import UnrecognisedUploadError
+from eulen.knowledge.ingestion.staging import staged_key
 from eulen.knowledge.models import (
     CorpusDocument,
     CorpusDocumentReferences,
@@ -117,14 +120,6 @@ CANCELLED_READ_SECONDS: Final = 10.0
 """How long a stopped job waits for the pages already being read to come back: a hosted page
 takes five to nine seconds, and one waited for is kept and on the ledger rather than bought
 again."""
-
-
-def staged_key(subject_id: uuid.UUID) -> str:
-    """Where a student's own copy of one upload waits to be read.
-
-    Named by the upload's row, so only the student whose row it is was ever given a URL to it, and
-    kept under `tmp/`, whose objects the bucket deletes after a day."""
-    return named_key(StoragePrefix.TEMPORARY, str(subject_id))
 
 
 async def awaited_upload(
@@ -237,6 +232,12 @@ class UploadSubject:
     mime: str
     bytes: int
     sha256: str
+    stored_key: str | None = None
+    """Where the file is kept, for one verified before and read again. Any other is the student's
+    staged copy (`staged_key`)."""
+
+    action: uuid.UUID | None = None
+    """The reservation of the run that claimed it, where the store tells one run from another."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,13 +261,23 @@ class UploadOutcome:
     """Pages an OCR engine read. Zero for every born-digital document, which is the
     instrument §10.3.2's verification asks for rather than an inspection of the code."""
 
+    @property
+    def read(self) -> bool:
+        """Whether an engine read the file, which is what its student is charged for. A picture
+        shown without its text (`Pipeline.unread_picture`) is ready and names no engine."""
+        return self.ready and bool(self.engine)
+
 
 class UploadStore(Protocol):
     """The one thing the two doors differ in: which row holds an upload's state."""
 
-    async def claim(self, subject_id: uuid.UUID) -> UploadSubject | UploadOutcome | None:
+    async def claim(
+        self, subject_id: uuid.UUID, action: uuid.UUID | None
+    ) -> UploadSubject | UploadOutcome | None:
         """Mark the upload `processing` and return it; return its outcome if it is already
-        `ready` (a retried job is a no-op); return `None` if there is no such upload."""
+        `ready` (a retried job is a no-op), unless it is a picture shown without its text that is
+        being read again for `action`, the run's reservation, and stays `ready` meanwhile; return
+        `None` if there is no such upload."""
         ...
 
     async def owner_of(self, subject_id: uuid.UUID) -> uuid.UUID | None:
@@ -280,11 +291,18 @@ class UploadStore(Protocol):
         meanwhile. What is written afterwards must not bring it back."""
         ...
 
-    async def mark_ready(self, subject_id: uuid.UUID, extraction: Extraction) -> None: ...
+    async def mark_ready(
+        self, subject_id: uuid.UUID, extraction: Extraction, action: uuid.UUID | None
+    ) -> None:
+        """Record what the upload came to. A picture no engine read (`Pipeline.unread_picture`)
+        never takes the place of one that was, nor ends a reading for another `action`."""
+        ...
 
-    async def mark_failed(self, subject_id: uuid.UUID, reason: str) -> bool:
-        """Record a terminal failure. `False` — and nothing written — where the upload had
-        become `ready` meanwhile: a late failure never undoes a success."""
+    async def mark_failed(
+        self, subject_id: uuid.UUID, reason: str, action: uuid.UUID | None
+    ) -> bool:
+        """Record a terminal failure. `False` where the upload had become `ready` meanwhile: a late
+        failure never undoes a success, and ends only a second reading that was for `action`."""
         ...
 
 
@@ -351,7 +369,8 @@ class UploadIngestor:
 
     shows_images: bool = False
     """Whether the model is shown an image that comes through this door as its pixels (§7.7), so
-    that a diagram with no word in it is content rather than an empty file."""
+    that a diagram with no word in it is content rather than an empty file, and a picture whose text
+    could not be read is ready without it."""
 
     async def run(
         self,
@@ -371,7 +390,9 @@ class UploadIngestor:
         figures), because the lexical index needs some configuration. It is never a claim about
         the document, and never reaches the branch, the gates, an OCR engine or a transcriber.
         """
-        claimed = await self.store.claim(subject_id)
+        claimed = await self.store.claim(
+            subject_id, None if reservation is None else reservation.id
+        )
         if claimed is None:
             logger.warning(
                 "Ingestion asked for an upload that does not exist",
@@ -385,9 +406,9 @@ class UploadIngestor:
         started = time.monotonic()
 
         staged = staged_key(subject.id)
-        if not await self.storage.exists(staged):
+        if subject.stored_key is None and not await self.storage.exists(staged):
             raise ObjectNotUploadedError(staged)
-        data = await self.storage.get(staged)
+        data = await self.storage.get(subject.stored_key or staged)
         stages["download"] = time.monotonic() - started
 
         if len(data) != subject.bytes or sha256_digest(data) != subject.sha256:
@@ -405,29 +426,58 @@ class UploadIngestor:
             raise
         except (UnrecognisedUploadError, SanitisationError, DocumentParseError) as failure:
             return await self._refuse(subject, failure)
+        # Its text is an addition: the model is shown the picture whether or not it can be read.
+        picture = self.shows_images and subject.mime.startswith("image/")
+        unread: str | None = None
+        extraction: Extraction | None = None
+        pages: Sequence[tuple[int, str, int, int]] = ()
         if await self.metering.paused(reservation, bound):
-            return await self._fail(subject, IngestErrorReason.ROUTE_UNAVAILABLE)
-        if not await self.metering.fits(
+            if not picture:
+                return await self._fail(subject, IngestErrorReason.ROUTE_UNAVAILABLE)
+            unread = "the OCR account is at its daily spend ceiling"
+        elif not await self.metering.fits(
             subscription, reservation, await self.metering.still_to_buy(reservation, bound)
         ):
-            return await self._fail(subject, IngestErrorReason.INSUFFICIENT_CREDITS)
+            if not picture:
+                return await self._fail(subject, IngestErrorReason.INSUFFICIENT_CREDITS)
+            unread = "the student's cost ceiling has no room for it"
 
         stage = time.monotonic()
-        reading = asyncio.create_task(self._read(subject, data, bound, reservation, cancel))
-        try:
-            extraction, pages = await asyncio.shield(reading)
-        except asyncio.CancelledError:
-            # The thread cannot be interrupted from outside: it keeps reading pages — and a
-            # hosted engine keeps billing for them — until it looks at this. Those already
-            # being read are waited for, so that they are kept and their cost is recorded.
-            cancel.set()
-            reading.add_done_callback(_ended)
-            await asyncio.wait((reading,), timeout=CANCELLED_READ_SECONDS)
-            raise
-        except ExtractionInterruptedError:
-            raise  # The next attempt reads on from the pages this one kept.
-        except (UnrecognisedUploadError, SanitisationError, DocumentParseError) as failure:
-            return await self._refuse(subject, failure)
+        if unread is None:
+            reading = asyncio.create_task(self._read(subject, data, bound, reservation, cancel))
+            try:
+                extraction, pages = await asyncio.shield(reading)
+            except asyncio.CancelledError:
+                # The thread cannot be interrupted from outside: it keeps reading pages — and a
+                # hosted engine keeps billing for them — until it looks at this. Those already
+                # being read are waited for, so that they are kept and their cost is recorded.
+                cancel.set()
+                reading.add_done_callback(_ended)
+                await asyncio.wait((reading,), timeout=CANCELLED_READ_SECONDS)
+                raise
+            except ExtractionInterruptedError:
+                raise  # The next attempt reads on from the pages this one kept.
+            except (
+                UnrecognisedUploadError,
+                SanitisationError,
+                RouteUnavailableError,
+            ) as refusal:
+                return await self._refuse(subject, refusal)
+            except DocumentParseError as failure:
+                if not picture:
+                    return await self._refuse(subject, failure)
+                unread = failure.reason
+        if extraction is None:
+            try:
+                extraction = await asyncio.to_thread(
+                    self.pipeline.unread_picture, data, declared_mime=subject.mime
+                )
+            except (UnrecognisedUploadError, DocumentParseError) as failure:
+                return await self._refuse(subject, failure)
+            logger.warning(
+                "A picture is shown without its text, which could not be read",
+                extra={"upload_id": str(subject.id), "ingestion_failure": unread},
+            )
         stages["extract"] = time.monotonic() - stage
 
         shown = self.shows_images and extraction.entry.route is IngestionRoute.IMAGE
@@ -444,18 +494,20 @@ class UploadIngestor:
         stages["store"] = time.monotonic() - stage
 
         stage = time.monotonic()
-        if not await self._write(
+        written = await self._write(
             subject,
             extraction=extraction,
             vectors=vectors,
             pages=pages,
             fallback_language=fallback_language,
-        ):
+        )
+        if written is None:
             await self._discard(subject, key)
             return UploadOutcome(ready=False)
+        extraction = written
         stages["write"] = time.monotonic() - stage
         await self._extract_references(subject, extraction)
-        await self.store.mark_ready(subject.id, extraction)
+        await self.store.mark_ready(subject.id, extraction, subject.action)
 
         logger.info(
             "Upload ingested",
@@ -478,12 +530,18 @@ class UploadIngestor:
             ocr_pages=extraction.ocr_billed,
         )
 
-    async def abandon(self, subject_id: uuid.UUID, reason: str) -> UploadOutcome:
+    async def abandon(
+        self, subject_id: uuid.UUID, reason: str, action: uuid.UUID | None
+    ) -> UploadOutcome:
         """The terminal state for an upload whose work never ran — one that never arrived after
         every look, or could not be dispatched at all (§24.3's durable failure record, never a
         row left `processing`). A row that became `ready` meanwhile is left as it is."""
-        wrote = await self.store.mark_failed(subject_id, reason)
-        return UploadOutcome(ready=not wrote, error_reason=reason if wrote else None)
+        if await self.store.mark_failed(subject_id, reason, action):
+            return UploadOutcome(ready=False, error_reason=reason)
+        async with self.database.session() as session:
+            document = await session.get(CorpusDocument, subject_id)
+            engine = document.parse_engine if document is not None else None
+        return UploadOutcome(ready=True, engine=engine or "")
 
     async def _read(
         self,
@@ -532,7 +590,7 @@ class UploadIngestor:
         return await self._fail(subject, failure_reason(failure))
 
     async def _fail(self, subject: UploadSubject, reason: str) -> UploadOutcome:
-        await self.store.mark_failed(subject.id, reason)
+        await self.store.mark_failed(subject.id, reason, subject.action)
         logger.warning(
             "Upload ingestion failed",
             extra={"upload_id": str(subject.id), "ingestion_reason": reason},
@@ -547,9 +605,14 @@ class UploadIngestor:
         vectors: Sequence[list[float]] | None,
         pages: Sequence[tuple[int, str, int, int]],
         fallback_language: str | None,
-    ) -> bool:
+    ) -> Extraction | None:
         """Write the corpus document, its chunks, its page addresses and its vectors
-        (§10.4, §32.21) — or nothing, and `False`, for an upload that has been erased.
+        (§10.4, §32.21), and return what now stands — or write nothing and return `None`, for an
+        upload that has been erased.
+
+        **A picture no engine read never replaces one that was.** Two runs of an upload can overlap,
+        and the later may be the one the service failed. Asked under the upload's row lock, which
+        every run writes under, so whichever wrote first is seen.
 
         **`document_id` is the upload's own id**, which is what makes §10.6's per-turn scope
         resolve without a lookup table: `knowledge/library.py` treats an upload id as the
@@ -568,8 +631,13 @@ class UploadIngestor:
         async with self.database.session() as session:
             standing = await self.store.standing(session, subject.id)
             if standing is None:
-                return False
+                return None
             existing = await session.get(CorpusDocument, subject.id)
+            if not extraction.document.engine and existing is not None and existing.parse_engine:
+                return replace(
+                    extraction,
+                    document=replace(extraction.document, engine=existing.parse_engine),
+                )
             if existing is not None:
                 # A re-run replaces rather than appends: appending would leave the previous
                 # run's chunks retrievable beside this run's, and a citation resolving to a
@@ -642,7 +710,7 @@ class UploadIngestor:
                     await corpus.add_embedding(
                         session, chunk, model=self.embedding_model, embedding=vector
                     )
-        return True
+        return extraction
 
     async def _discard(self, subject: UploadSubject, key: str) -> None:
         """Leave nothing of an upload that was erased while it was being read: neither the pages
@@ -764,7 +832,9 @@ class UploadJob:
             # The action is closed or was never opened. Running on would ingest a file for
             # nobody to pay for, so it does not: it ends the upload honestly, unless the upload
             # is already done (a redelivered job).
-            wrote = await self.ingestor.store.mark_failed(subject_id, IngestErrorReason.INTERRUPTED)
+            wrote = await self.ingestor.store.mark_failed(
+                subject_id, IngestErrorReason.INTERRUPTED, reservation_id
+            )
             logger.info(
                 "No open reservation for this ingestion",
                 extra={"upload_id": str(subject_id), "ingestion_settled": not wrote},
@@ -776,9 +846,11 @@ class UploadJob:
             may_use = await admitted(session, subscription.user_id)
         if not may_use:
             # Not started, so not read: nothing works for an account an operator has shut out
-            # (§5.8) or its owner has deleted. One already `ready` is charged for as it would be.
-            outcome = await self.ingestor.abandon(subject_id, IngestErrorReason.INTERRUPTED)
-            await self._close(subscription, reservation, succeeded=outcome.ready)
+            # (§5.8) or its owner has deleted. One already read is charged for as it would be.
+            outcome = await self.ingestor.abandon(
+                subject_id, IngestErrorReason.INTERRUPTED, reservation_id
+            )
+            await self._close(subscription, reservation, succeeded=outcome.read)
             return "ready" if outcome.ready else "failed"
         try:
             outcome = await self.ingestor.run(
@@ -792,7 +864,9 @@ class UploadJob:
             if delay is not None:
                 await requeue(waited + 1, delay)
                 return "waiting"
-            await self.ingestor.abandon(subject_id, IngestErrorReason.UPLOAD_NOT_RECEIVED)
+            await self.ingestor.abandon(
+                subject_id, IngestErrorReason.UPLOAD_NOT_RECEIVED, reservation_id
+            )
             await self._close(subscription, reservation, succeeded=False)
             logger.warning(
                 "Ingestion abandoned: the upload never arrived",
@@ -801,11 +875,13 @@ class UploadJob:
             return "failed"
         except Exception:
             if final_attempt:
-                await self.ingestor.abandon(subject_id, IngestErrorReason.INTERRUPTED)
+                await self.ingestor.abandon(
+                    subject_id, IngestErrorReason.INTERRUPTED, reservation_id
+                )
                 await self._close(subscription, reservation, succeeded=False)
             raise
 
-        await self._close(subscription, reservation, succeeded=outcome.ready)
+        await self._close(subscription, reservation, succeeded=outcome.read)
         if not outcome.ready:
             # The student's copy stays for as long as the bucket keeps it, so sending the same
             # file again after a failure needs no second transfer.
@@ -855,6 +931,5 @@ __all__ = [
     "UploadSubject",
     "awaited_upload",
     "failure_reason",
-    "staged_key",
     "upload_wait_delay",
 ]

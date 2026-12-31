@@ -204,6 +204,10 @@ class Signature:
         return head[self.offset : self.offset + len(self.prefix)] == self.prefix
 
 
+SIGNATURE_BYTES: Final = 512
+"""How much of a file's beginning its signature is looked for in."""
+
+
 def signature_matches(entry: AcceptedType, head: bytes) -> bool:
     """Whether `head` carries one of the row's signatures and all of its required ones."""
     return any(signature.matches(head) for signature in entry.signatures) and all(
