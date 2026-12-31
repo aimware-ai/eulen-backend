@@ -37,8 +37,9 @@ stalled-ingestion sweep reads to close a row whose worker died.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import StrEnum
+from typing import Final
 
 from sqlalchemy import ForeignKeyConstraint, Index, Integer, PrimaryKeyConstraint
 from sqlalchemy import text as sql_text
@@ -74,6 +75,11 @@ class IngestStatus(StrEnum):
 
     FAILED = "failed"
     """It will not become ready, and `error_reason` says why."""
+
+
+READING_AGAIN: Final = "reading:"
+"""What `Attachment.ingest_engine` starts with while a picture shown without its text is read again.
+No engine's name does."""
 
 
 class Attachment(Base):
@@ -158,7 +164,11 @@ class Attachment(Base):
     )
 
     ingest_engine: Mapped[str | None] = mapped_column(default=None)
-    """Which engine read it (§10.3.4), or null until one has.
+    """Which engine read it (§10.3.4), or null until one has. Empty for a picture that is `ready`
+    without its text, which is read again when its student sends it again (§7.7). While it is, this
+    is `READING_AGAIN` and the reservation it is read for: sending it once more meanwhile starts no
+    second reading, and a job delivered again for an earlier reservation neither reads it, so that
+    its student pays once, nor ends that reading.
 
     Text rather than an enum, for the reason `corpus_documents.parse_engine` is: the engine
     choice is settled by §10.3.4's bake-off, and a native enum would turn that outcome into a
@@ -194,7 +204,37 @@ class Attachment(Base):
     What the stalled-ingestion sweeper reads (`knowledge/jobs.py`): a row that has
     sat `pending` or `processing` for longer than any job can legitimately run is a row whose
     worker died, whose job was lost or whose time limit expired, and it needs a terminal state
-    rather than a spinner. Written wherever the status is, by the ingestion store."""
+    rather than a spinner. Written wherever the status is, by the ingestion store — and when a
+    picture is read again, whose reading the sweeper ends by it."""
+
+    @property
+    def shown_unread(self) -> bool:
+        """Whether this is a picture the model is shown without its text (§7.7)."""
+        return (
+            self.ingest_status is IngestStatus.READY
+            and self.mime.startswith("image/")
+            and (not self.ingest_engine or self.being_read_again)
+        )
+
+    @property
+    def being_read_again(self) -> bool:
+        """Whether a picture shown without its text is being read again."""
+        return (self.ingest_engine or "").startswith(READING_AGAIN)
+
+    def read_again(self, action: uuid.UUID) -> None:
+        """Take a picture shown without its text to be read again, for the reservation `action`. It
+        stays `ready`."""
+        self.ingest_engine = f"{READING_AGAIN}{action}"
+        self.ingest_status_changed_at = datetime.now(UTC)
+
+    def read_again_for(self, action: uuid.UUID | None) -> bool:
+        """Whether `action` is what it is being read again for."""
+        return self.ingest_engine == f"{READING_AGAIN}{action}"
+
+    def stop_reading_again(self, action: uuid.UUID | None) -> None:
+        """Let go of the reading for `action`, which ended without its text."""
+        if self.read_again_for(action):
+            self.ingest_engine = ""
 
 
 class MessageAttachment(Base):

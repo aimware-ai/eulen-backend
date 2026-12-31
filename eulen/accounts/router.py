@@ -29,7 +29,7 @@ from zoneinfo import available_timezones
 from fastapi import APIRouter, HTTPException, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.accounts import consent, content_language, errors, pictures
+from eulen.accounts import consent, content_language, errors, pictures, web_search
 from eulen.accounts.copy import CONTEXT_CHANGED_SIGNAL
 from eulen.accounts.dependencies import (
     DepartingPrincipalDep,
@@ -164,7 +164,8 @@ async def _me(
         university_unlisted=user.university_unlisted,
         profile_missing=missing_from(user),
         preferred_language=user.preferred_language,
-        web_search_enabled=user.web_search_enabled,
+        web_search_enabled=web_search.is_on(user, consent_standing),
+        web_search_on_from=web_search.on_from(user, consent_standing, now=datetime.now(UTC)),
         sounds_enabled=user.sounds_enabled,
         reduce_motion=user.reduce_motion,
         auto_resume=user.auto_resume,
@@ -317,16 +318,21 @@ async def update_preferences(
     Refusing the toggle for an Idle student would deny a capability their plan includes, and
     refusing it because their quota is spent would make a preference expire — a setting that
     silently reverts is the same lie as one that is silently downgraded.
+    Sent at all, it is the person's own choice, which the default never overrides (§32.160).
 
     **`sounds_enabled` and `reduce_motion` are checked against nothing either.** Each is a
     presentation preference the client applies; neither changes anything a plan includes, so no
     plan has a reason to refuse it. **Nor is `auto_resume`**: it decides when a plan's own
     allowance is used, never how much of it there is.
 
-    **Before consent, only the language and the time zone** (§5.7): the first is what the texts are
-    read in, and the app sends the second by itself.
+    **Before consent, only the language, the time zone and turning web search off** (§5.7): the
+    first is what the texts are read in, the app sends the second by itself, and the third only
+    narrows what Eulen does. Turning it on is refused with everything else.
     """
-    if not patch.model_fields_set <= SETTABLE_BEFORE_CONSENT:
+    asked = patch.model_fields_set
+    if patch.web_search_enabled is False:
+        asked = asked - {"web_search_enabled"}
+    if not asked <= SETTABLE_BEFORE_CONSENT:
         await require_consent(request, principal.user_id)
     levels = reasoning_levels(runtime_of(request).settings)
     capabilities = principal.entitlements.capabilities
