@@ -534,12 +534,16 @@ class Retrieval:
         self.vectors: list[tuple[float, ...] | None] = []
         """The query vector each search ranked with, or `None` for a lexical-only search."""
 
+        self.typed: set[tuple[uuid.UUID | None, str | None]] = set()
+        """The thread each search was made for, and the words in it the student typed."""
+
     async def descend(
         self, registry: Any, *, request: Any, eligible: Any = None, **_: Any
     ) -> Grounding:
         self.asked.append(request.query)
         self.eligible[request.query] = eligible
         self.vectors.append(request.embedding)
+        self.typed.add((request.thread_id, request.typed))
         return Grounding(passages=tuple(self.table.get(request.query, [])))
 
 

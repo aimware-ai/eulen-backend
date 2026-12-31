@@ -70,6 +70,8 @@ def index(monkeypatch: pytest.MonkeyPatch) -> _Index:
 KNOWLEDGE: Any = SimpleNamespace(registry=object(), budget=lambda: None)
 CONTEXT = SearchContext(
     user_id=uuid.uuid4(),
+    thread_id=None,
+    typed="cells",
     language="en",
     university_id=None,
     major_id=None,

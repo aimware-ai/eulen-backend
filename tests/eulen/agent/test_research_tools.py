@@ -37,6 +37,8 @@ def _context(
 
     return research_tools.SearchContext(
         user_id=uuid.uuid4(),
+        thread_id=None,
+        typed="cells",
         language="en",
         university_id=None,
         major_id=None,

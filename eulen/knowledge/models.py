@@ -224,8 +224,8 @@ class NotCheckedReason(StrEnum):
     source-level classifier declining to name the rung at all; this is a rung that *was*
     named and consulted, whose own plan then found no provider applicable to the turn.
     No provider the plan names was available in the deployment (`external/plans.select`), or the
-    message held nothing to search for, so nothing was asked of anybody. The academic stack is the
-    only rung with an internal plan, so it is the only one that can report this.
+    message held nothing to search for, so nothing was asked of anybody. A rung whose
+    question held only a name that may not leave Eulen reports it too (`names.NamesWithheld`).
 
     Recorded as `not_checked`, never `empty`, for the same reason `rate_limited` is. No
     provider was queried, so reporting "the literature had nothing" would be §10.11's false
@@ -241,7 +241,8 @@ class NotCheckedReason(StrEnum):
     """§10.1.1's per-turn rung ceiling bound before this rung's turn came."""
 
     BUDGET_EXHAUSTED = "budget_exhausted"
-    """The descent's shared deadline passed before this rung's turn came."""
+    """The descent's shared deadline passed before this rung's turn came, or before what
+    may be asked outside Eulen was known (`names.NamesWithheld`)."""
 
     SATISFIED_HIGHER = "satisfied_higher"
     """A higher rung already satisfied the turn. §10.1.1: "Descent stops at the first
