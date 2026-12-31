@@ -324,7 +324,7 @@ async def _open_reading(
                     )
                     session.add(attachment)
                 elif attachment.shown_unread:
-                    attachment.read_again()
+                    attachment.read_again(admitted.reservation_id)
                 else:
                     attachment.mime = entry.mime
                     attachment.bytes = body.bytes
@@ -428,7 +428,7 @@ async def _answered(
     existing = await _existing(session, user_id, digest)
     if existing is None or existing.ingest_status is IngestStatus.FAILED:
         return None
-    if existing.shown_unread and existing.ingest_engine is not None:
+    if existing.shown_unread and not existing.being_read_again:
         return None
     return _response(existing)
 
@@ -502,7 +502,7 @@ async def _enqueue(
             attachment.ingest_status = IngestStatus.FAILED
             attachment.error_reason = IngestErrorReason.NOT_DISPATCHED
         elif attachment is not None:
-            attachment.stop_reading_again()
+            attachment.stop_reading_again(reservation_id)
     return False
 
 

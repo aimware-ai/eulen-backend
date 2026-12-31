@@ -1537,17 +1537,18 @@ read` names its `upload_id`. None of them is charged.
 
 | `ingestion_failure` | Check |
 |---|---|
-| `ServiceRequestError`, `ServiceResponseError` | That the host in `INGESTION_OCR_ENDPOINT` resolves from the service that logged it. A deleted Azure resource leaves a name that no longer resolves: restore it, or create another and set both variables |
+| `ServiceResponseError` | The connection was dropped, or something in front of the service (a gateway, a firewall) answered with a page of its own, three times over: Azure's status page, then the resource's network rules |
+| `ServiceRequestError` | That the host in `INGESTION_OCR_ENDPOINT` resolves from the service that logged it. A deleted Azure resource leaves a name that no longer resolves: restore it, or create another and set both variables |
 | `(401)`, `(403)`, or a line naming `INGESTION_OCR_API_KEY` | The key: rotated or disabled in Azure, malformed, or another resource's |
 | `(404)` | The endpoint: another kind of resource, or a path left on the end of it |
 | `(200)` | The service accepted the page and then failed on its side, three times over: Azure's status page |
-| Any other status | What Azure documents for it. A refusal not known to be about the file is logged here, so it may be of the request itself, after an API version is retired |
+| Any other status | What Azure documents for it. Only a refusal that gives one of the service's codes for an unreadable file is taken to be about the file, so a `(400)` or `(415)` here is of the request itself, after an API version is retired for example |
 | `(429)`, `(5xx)`, "did not finish" | Azure's status page and the resource's tier and quota. A short spell passes by itself |
 
 `INGESTION_OCR_ENDPOINT` and `INGESTION_OCR_API_KEY` are set on `api`, every worker service and
 `ingest`: correct them on all of them, and redeploy. Files that failed meanwhile are uploaded again by
-their students. A picture that became `ready` without its text (its `ingest_engine` is empty) is read
-again when its student sends it again. Until then the model reads it from its pixels, but its words
+their students. A picture that became `ready` without its text (its `ingest_engine` is empty, or
+starts with `reading:` while it is being read again) is read again when its student sends it again. Until then the model reads it from its pixels, but its words
 are not found by search or quoted.
 
 ### A student reports a wrong or missing answer

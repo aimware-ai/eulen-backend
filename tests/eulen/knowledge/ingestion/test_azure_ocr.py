@@ -20,14 +20,19 @@ import json
 import logging
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
+from functools import partial
 from types import SimpleNamespace
 from typing import Any, cast
 
 import azure.ai.documentintelligence as sdk
 import pytest
+import requests
+import urllib3
 from azure.ai.documentintelligence.models import AnalyzeResult
 from azure.core.exceptions import HttpResponseError, ServiceRequestError
+from azure.core.pipeline.transport import RequestsTransport
 from PIL import Image
+from requests.adapters import HTTPAdapter
 
 from eulen.inference.client import CredentialReference
 from eulen.knowledge.ingestion import azure_ocr
@@ -961,10 +966,6 @@ def test_a_transport_failure_is_the_document_s_problem_and_not_a_crash(
         (_refused(405), True),
         (_refused(410), True),
         (_answered(400, "InvalidRequest", "NotSupportedApiVersion"), True),
-        (_refused(400), False),
-        (_refused(413), False),
-        (_refused(415), False),
-        (_refused(422), False),
         (_answered(400, "InvalidRequest", "InvalidContentDimensions"), False),
     ],
 )
@@ -1017,6 +1018,87 @@ def test_an_analysis_that_was_accepted_and_then_failed_is_judged_by_what_the_ser
     assert len(service.calls) == (azure_ocr.PAGE_ATTEMPTS if service_at_fault else 1)
     assert raised.value.estimated_units == len(service.calls)
     assert (SERVICE_DOWN in caplog.messages) is service_at_fault
+
+
+class _Wire(HTTPAdapter):
+    """The service's answers as bytes, beneath the real SDK."""
+
+    def __init__(self, status: int, body: str) -> None:
+        super().__init__()
+        self.status, self.body, self.asked = status, body, 0
+
+    def send(self, request: requests.PreparedRequest, *_: Any, **__: Any) -> requests.Response:
+        self.asked += 1
+        raw = urllib3.HTTPResponse(
+            io.BytesIO(self.body.encode()), status=self.status, preload_content=False
+        )
+        return self.build_response(request, raw)
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "service_at_fault", "asked"),
+    [
+        (503, "<html>Service Unavailable</html>", True, 3),
+        (403, "", True, 3),
+        (400, '{"error": {"code": "InvalidRequest", "message": "prose"}}', True, 1),
+        (400, '{"error": {"code": "InvalidArgument", "message": "prose"}}', True, 1),
+        (415, '{"error": {"code": "UnsupportedMediaType", "message": "prose"}}', True, 1),
+        (
+            400,
+            '{"error": {"code": "InvalidRequest", "message": "prose", '
+            '"innererror": {"code": "InvalidContent", "message": "prose"}}}',
+            False,
+            1,
+        ),
+    ],
+    ids=["gateway-page", "empty", "bare-request", "bare-argument", "media-type", "bad-image"],
+)
+def test_what_the_sdk_makes_of_an_answer_is_blamed_on_the_page_only_where_the_service_does(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    status: int,
+    body: str,
+    service_at_fault: bool,
+    asked: int,
+) -> None:
+    """Through the SDK itself, whose own objects these are. A gateway answers in HTML or with
+    nothing, which the SDK fails to parse: an answer lost, so it is asked for again and each
+    submission may have been billed (§32.110)."""
+    wire = _Wire(status, body)
+    session = requests.Session()
+    session.mount("https://", wire)
+    monkeypatch.setattr(
+        sdk,
+        "DocumentIntelligenceClient",
+        partial(
+            sdk.DocumentIntelligenceClient,
+            transport=RequestsTransport(session=session, session_owner=False),
+        ),
+    )
+
+    with pytest.raises(DocumentParseError) as raised:
+        _engine().recognise((_page(),))
+
+    assert isinstance(raised.value, OcrServiceError) is service_at_fault
+    assert (SERVICE_DOWN in caplog.messages) is service_at_fault
+    assert wire.asked == asked
+    assert raised.value.estimated_units == (asked if asked > 1 else 0)
+    assert "prose" not in raised.value.reason
+
+
+def test_a_fault_of_our_own_is_not_taken_for_the_services(
+    service: _Service, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*_: Any) -> None:
+        raise ValueError("a defect")
+
+    monkeypatch.setattr(AzureDocumentIntelligenceEngine, "_request", broken)
+
+    with pytest.raises(ValueError, match="a defect"):
+        _engine().recognise((_page(),))
+
+    assert service.calls == []
+    assert SERVICE_DOWN not in caplog.messages
 
 
 def test_a_key_that_is_not_a_key_and_an_answer_that_never_comes_are_the_services_failure(

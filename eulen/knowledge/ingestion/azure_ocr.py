@@ -87,7 +87,7 @@ from __future__ import annotations
 import io
 import logging
 import threading
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from time import monotonic, sleep
 from typing import TYPE_CHECKING, Any, Final
@@ -212,11 +212,9 @@ SERVER_ERROR: Final = 500
 PAGE_REFUSALS: Final[frozenset[str]] = frozenset(
     {"InvalidContent", "InvalidContentDimensions", "InvalidContentLength", "UnsupportedContent"}
 )
-"""The service's own codes for a page it cannot read, among those it documents
-(learn.microsoft.com/azure/ai-services/document-intelligence/how-to-guides/resolve-errors)."""
-
-PAGE_STATUSES: Final[frozenset[int]] = frozenset({400, 413, 415, 422})
-"""Refusals taken to be of the page where the service gives no code to say otherwise."""
+"""The service's own codes for a page it cannot read: every one it documents
+(learn.microsoft.com/azure/ai-services/document-intelligence/how-to-guides/resolve-errors), so a
+refusal without one, whatever its status, is of the request."""
 
 _FAILED_AFTER_ACCEPTANCE: Final = 200
 """The status of an analysis the service accepted and then reported as failed: that of the answer
@@ -245,9 +243,21 @@ def _refuses_page(error: Exception) -> bool:
         while isinstance(inner, Mapping):
             codes.append(inner.get("code"))
             inner = inner.get("innererror")
-    if any(code in PAGE_REFUSALS for code in codes):
-        return True
-    return len(codes) < 2 and error.status_code in PAGE_STATUSES
+    return any(code in PAGE_REFUSALS for code in codes)
+
+
+def _answer(ask: Callable[..., Any], *arguments: Any, **options: Any) -> Any:
+    """What the SDK's `ask` returns, with an answer it cannot parse raised as one that was lost.
+
+    Whatever the status, it parses the body as JSON, and what stands before the service (a gateway)
+    may answer in HTML or with nothing: a bare `ValueError`. Only the SDK's own call goes through
+    here, so that one of Eulen's is still a defect."""
+    from azure.core.exceptions import ServiceResponseError
+
+    try:
+        return ask(*arguments, **options)
+    except ValueError as error:
+        raise ServiceResponseError("The answer could not be parsed", error=error) from error
 
 
 class Unconfirmed:
@@ -626,7 +636,7 @@ class AzureDocumentIntelligenceEngine:
                 poller = self._submit(image, deadline, unconfirmed)
                 submitted = True
                 self._record_submission(poller, image, hooks)
-                result = poller.result(timeout=max(0.0, deadline - monotonic()))
+                result = _answer(poller.result, timeout=max(0.0, deadline - monotonic()))
                 # `result(timeout=...)` is not a deadline that raises — the SDK joins its
                 # polling thread with that timeout and then returns whatever resource it has,
                 # which for an unfinished analysis deserialises into an `AnalyzeResult` with
@@ -826,10 +836,12 @@ class AzureDocumentIntelligenceEngine:
         """
         from azure.core.exceptions import HttpResponseError
 
+        request = self._request(image)
         attempt = 0
         while True:
+            client = self._session()
             try:
-                return self._session().begin_analyze_document(ANALYSIS_MODEL, self._request(image))
+                return _answer(client.begin_analyze_document, ANALYSIS_MODEL, request)
             except HttpResponseError as error:
                 status = getattr(error, "status_code", None)
                 if status is not None and status >= SERVER_ERROR:

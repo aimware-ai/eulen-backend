@@ -190,7 +190,7 @@ async def test_an_item_becomes_citable_chunks_with_vectors_and_is_never_reingest
     again = await ingestor.run(identifier)
     assert again.status is LibraryIngestStatus.READY
     assert len(embedded) == 1
-    kept = await ingestor.core.abandon(identifier, IngestErrorReason.UPLOAD_NOT_RECEIVED)
+    kept = await ingestor.core.abandon(identifier, IngestErrorReason.UPLOAD_NOT_RECEIVED, None)
     assert kept.ready
     assert await _status(database, identifier) == ("ready", None)
 

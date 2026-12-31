@@ -494,6 +494,10 @@ async def test_a_picture_with_no_words_in_it_is_ready_to_be_shown(
     assert (result.status, result.chunks) == (IngestStatus.READY, 0)
 
 
+PAGE_CREDITS = Decimal(10)
+"""What one page costs a student."""
+
+
 class _BrokenOcr(CountingOcr):
     """The billed engine, reading `reads` images and then failing every one it is given."""
 
@@ -639,7 +643,7 @@ class _Overlapping(AttachmentStore):
         super().__init__(database)
         self.subject = subject
 
-    async def claim(self, subject_id: uuid.UUID) -> UploadSubject:
+    async def claim(self, subject_id: uuid.UUID, action: uuid.UUID | None) -> UploadSubject:
         return self.subject
 
 
@@ -689,7 +693,7 @@ async def test_a_reading_that_failed_never_replaces_one_that_did_not(
         database, storage, metering, pipeline=_image_pipeline(_BrokenOcr(reads=1))
     ).core
     fails = _ingestor(database, storage, metering, pipeline=_image_pipeline(_BrokenOcr())).core
-    subject = await fails.store.claim(identifier)
+    subject = await fails.store.claim(identifier, None)
     assert isinstance(subject, UploadSubject)
     subscription, first = await _admitted(database, metering, student)
     _, second = await _admitted(database, metering, student)
@@ -721,14 +725,14 @@ async def test_a_reading_that_failed_never_replaces_one_that_did_not(
 
     # A run that wrote its blank before the other wrote its text says so last, and changes nothing.
     blank = late.pipeline.unread_picture(picture, declared_mime="image/png")
-    await fails.store.mark_ready(identifier, blank)
+    await fails.store.mark_ready(identifier, blank, None)
     assert (await _picture_state(database, identifier))[1] == engine
 
 
 async def _unread(
     database: Database, metering: CreditService, student: uuid.UUID
 ) -> tuple[uuid.UUID, FakeStorage]:
-    """A picture shown without its text, then sent again (`attachment_router`)."""
+    """A picture shown without its text."""
     picture = png(1200, 900)
     identifier, key = await _attachment(
         database, student, picture, mime="image/png", filename="heart.png"
@@ -738,11 +742,110 @@ async def _unread(
     _, reservation = await _admitted(database, metering, student)
     assert await _run(broken, identifier, reservation) == "ready"
     assert key not in storage.objects
+    return identifier, storage
+
+
+async def _sent_again(
+    database: Database, metering: CreditService, student: uuid.UUID, identifier: uuid.UUID
+) -> tuple[Subscription, Reservation]:
+    """What `attachment_router` does when an unread picture is sent again."""
+    subscription, reservation = await _admitted(database, metering, student)
     async with database.session() as session:
         row = await session.get(Attachment, identifier)
         assert row is not None
-        row.ingest_engine = None
-    return identifier, storage
+        row.read_again(reservation.id)
+    return subscription, reservation
+
+
+@pytest.mark.parametrize("closed", [False, True], ids=["still-open", "closed"])
+async def test_only_the_run_a_picture_was_sent_again_for_reads_it_and_is_paid(
+    database: Database, student: uuid.UUID, metering: CreditService, closed: bool
+) -> None:
+    """The first run's worker died once the picture was ready, and the student sent it again. The
+    first job, delivered again meanwhile, reads nothing, charges nothing, and does not let another
+    reading start by ending one that is not its own."""
+    picture = png(1200, 900)
+    identifier, key = await _attachment(
+        database, student, picture, mime="image/png", filename="heart.png"
+    )
+    storage = FakeStorage({key: picture})
+    failing = _ingestor(database, storage, metering, pipeline=_image_pipeline(_BrokenOcr())).core
+    subscription, first = await _admitted(database, metering, student)
+    await failing.run(identifier, subscription=subscription, reservation=first)
+    if closed:
+        await failing.metering.close(subscription, first, succeeded=False)
+    _, second = await _sent_again(database, metering, student, identifier)
+    async with database.session() as session:
+        row = await session.get(Attachment, identifier)
+        assert row is not None
+        reading = row.ingest_engine
+    engine = _BrokenOcr(reads=9)
+    ingestor = _ingestor(database, storage, metering, pipeline=_image_pipeline(engine)).core
+
+    assert await _run(ingestor, identifier, first) == "ready"
+
+    assert engine.calls == 0
+    assert (await _picture_state(database, identifier))[:2] == (IngestStatus.READY, reading)
+    assert (await _ledger_entry(database, first.id)).charged_credits == Decimal(0)
+
+    assert await _run(ingestor, identifier, second) == "ready"
+    assert await _run(ingestor, identifier, first) == "ready"
+
+    name = AZURE_DOCUMENT_INTELLIGENCE_ENGINE
+    assert await _picture_state(database, identifier) == (IngestStatus.READY, name, name, 1)
+    assert engine.calls == 1
+    assert (await _ledger_entry(database, first.id)).charged_credits == Decimal(0)
+    assert (await _ledger_entry(database, second.id)).charged_credits == PAGE_CREDITS
+
+
+async def test_a_late_answer_that_a_picture_could_not_be_read_does_not_end_another_reading(
+    database: Database, student: uuid.UUID, metering: CreditService
+) -> None:
+    identifier, storage = await _unread(database, metering, student)
+    ingestor = _ingestor(database, storage, metering, pipeline=_image_pipeline(_BrokenOcr())).core
+    _, second = await _sent_again(database, metering, student, identifier)
+    before = await _picture_state(database, identifier)
+    blank = ingestor.pipeline.unread_picture(png(1200, 900), declared_mime="image/png")
+
+    await ingestor.store.mark_ready(identifier, blank, uuid.uuid4())
+    assert await _picture_state(database, identifier) == before
+
+    await ingestor.store.mark_ready(identifier, blank, second.id)
+    assert (await _picture_state(database, identifier))[1] == ""
+
+
+@pytest.mark.parametrize("lost", ["mark_ready", "close"])
+async def test_a_second_reading_tried_again_is_charged_once(
+    database: Database,
+    student: uuid.UUID,
+    metering: CreditService,
+    monkeypatch: pytest.MonkeyPatch,
+    lost: str,
+) -> None:
+    """Its worker died after its text was written, before it was marked ready or before it was
+    charged. The same job, delivered again, charges the page the student has the text of."""
+    identifier, storage = await _unread(database, metering, student)
+    engine = _BrokenOcr(reads=9)
+    ingestor = _ingestor(database, storage, metering, pipeline=_image_pipeline(engine)).core
+    subscription, second = await _sent_again(database, metering, student, identifier)
+
+    async def broken(*_: Any, **__: Any) -> None:
+        raise OSError("the database went away")
+
+    with monkeypatch.context() as patched:
+        if lost == "mark_ready":
+            patched.setattr(AttachmentStore, "mark_ready", broken)
+            with pytest.raises(OSError, match="went away"):
+                await ingestor.run(identifier, subscription=subscription, reservation=second)
+        else:
+            await ingestor.run(identifier, subscription=subscription, reservation=second)
+
+    assert await _run(ingestor, identifier, second) == "ready"
+    assert await _run(ingestor, identifier, second) == "ready"
+
+    name = AZURE_DOCUMENT_INTELLIGENCE_ENGINE
+    assert await _picture_state(database, identifier) == (IngestStatus.READY, name, name, 1)
+    assert (await _ledger_entry(database, second.id)).charged_credits == PAGE_CREDITS
 
 
 async def test_a_picture_sent_again_is_read_from_the_copy_already_stored(
@@ -752,7 +855,7 @@ async def test_a_picture_sent_again_is_read_from_the_copy_already_stored(
     identifier, storage = await _unread(database, metering, student)
     engine = _BrokenOcr(reads=1)
     ingestor = _ingestor(database, storage, metering, pipeline=_image_pipeline(engine)).core
-    _, reservation = await _admitted(database, metering, student)
+    _, reservation = await _sent_again(database, metering, student, identifier)
 
     assert await _run(ingestor, identifier, reservation) == "ready"
 
@@ -776,7 +879,7 @@ async def test_a_picture_sent_again_that_still_cannot_be_read_stays_as_it_was(
     """Shown throughout, charged nothing, and readable again the next time it is sent."""
     identifier, storage = await _unread(database, metering, student)
     ingestor = _ingestor(database, storage, metering, pipeline=_image_pipeline(_BrokenOcr())).core
-    _, reservation = await _admitted(database, metering, student)
+    _, reservation = await _sent_again(database, metering, student, identifier)
 
     if defect:
 
@@ -797,6 +900,7 @@ async def test_a_second_reading_whose_worker_died_is_let_go_by_the_sweep(
     database: Database, student: uuid.UUID, metering: CreditService
 ) -> None:
     identifier, _ = await _unread(database, metering, student)
+    await _sent_again(database, metering, student, identifier)
     now = datetime.now(UTC)
 
     async with database.session() as session:
