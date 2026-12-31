@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import difflib
+import logging
 import re
 import uuid
 from collections.abc import Sequence
@@ -59,6 +60,8 @@ from eulen.workspace.models import (
     RevisionOrigin,
 )
 from eulen.workspace.writer_content import Citation, DocContent, HeadingBlock
+
+logger = logging.getLogger(__name__)
 
 TITLE_MAX_CHARACTERS: Final = 300
 """The longest title a document may carry."""
@@ -989,20 +992,29 @@ async def retracted_sources(
 
     Said and never refused: the document is the student's, and refusing its next save because a
     paper it cites was retracted would leave them unable to edit it.
+
+    **Never raises, and never waits long.** It is asked once the document is stored, and a save that
+    answered an error would be sent again and refused as a conflict with itself. None are named
+    where it cannot be told, or not within `retraction.NOTE_SECONDS`. That limit may cancel a
+    query, because this session is its own and opened when the caller's has ended.
     """
     if kind is not EditorKind.DOC:
         return []
-    parsed = await asyncio.to_thread(DocContent.model_validate, content)
-    chunks = {citation.chunk_id for citation in writer_content.citations_in(parsed)}
-    references = writer_content.references_in(parsed)
-    if not chunks and not references:
+    try:
+        parsed = await asyncio.to_thread(DocContent.model_validate, content)
+        chunks = {citation.chunk_id for citation in writer_content.citations_in(parsed)}
+        references = writer_content.references_in(parsed)
+        if not chunks and not references:
+            return []
+        async with asyncio.timeout(retraction.NOTE_SECONDS), database.session() as session:
+            found = await session.execute(
+                select(CorpusChunk.id, CorpusChunk.document_id).where(CorpusChunk.id.in_(chunks))
+            )
+            documents = dict(found.tuples().all())
+            known = await retraction.retracted(session, {*documents.values(), *references})
+    except Exception:
+        logger.warning("Whether cited sources are retracted could not be read", exc_info=True)
         return []
-    async with database.session() as session:
-        found = await session.execute(
-            select(CorpusChunk.id, CorpusChunk.document_id).where(CorpusChunk.id.in_(chunks))
-        )
-        documents = dict(found.tuples().all())
-        known = await retraction.retracted(session, {*documents.values(), *references})
     return sorted(
         {chunk for chunk, document in documents.items() if document in known} | (references & known)
     )

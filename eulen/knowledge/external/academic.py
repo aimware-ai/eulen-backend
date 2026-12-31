@@ -967,6 +967,7 @@ class AcademicSource:
             query=request.query,
             wanted=request.wanted,
             met=request.papers,
+            saved_by=request.library_of,
             disclosure=self.kind.disclosure,
             english_configuration=self._english,
             arabic_configuration=self._arabic,

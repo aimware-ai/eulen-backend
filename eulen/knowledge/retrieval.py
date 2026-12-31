@@ -372,17 +372,24 @@ def _without_retracted(
 ) -> dict[SourceKind, SourceOutcome]:
     """`outcomes` without the passages of papers this turn has learnt are retracted (§32.40).
 
-    A source with nothing else is empty, as it is where it excludes the paper itself. The two
-    internal rungs keep theirs: a paper there is one the student saved, which is still used and
-    said to be retracted (§32.165), whatever another source of the turn found.
+    A source with nothing else is empty, as it is where it excludes the paper itself.
+
+    **A paper the student saved is still used, and says that it was retracted** (§32.165), whatever
+    source found it. The two internal rungs hold nothing else and say it themselves
+    (`retraction.noted`); elsewhere it is one of `papers.saved`, and is said only where it is known.
     """
-    retracted = papers.retracted()
+    retracted = papers.retracted() - papers.saved
+    noted = papers.known_retracted() & papers.saved
     left = dict(outcomes)
     for kind, outcome in outcomes.items():
         if kind in ALWAYS_CONSULTED:
             continue
-        kept = tuple(p for p in outcome.passages if p.document_id not in retracted)
-        if len(kept) < len(outcome.passages):
+        kept = tuple(
+            replace(p, retracted=True) if p.document_id in noted else p
+            for p in outcome.passages
+            if p.document_id not in retracted
+        )
+        if kept != outcome.passages:
             state = outcome.state if kept else CapabilityState.EMPTY
             left[kind] = replace(outcome, passages=kept, state=state)
     return left

@@ -242,8 +242,12 @@ _ARCHIVES: Final = {
 
 
 def doi_in_address(address: str) -> str | None:
-    """The DOI in a publisher's address (`…/doi/full/10.1002/abc`), or `None`."""
-    parts = urlsplit(address)
+    """The DOI in a publisher's address (`…/doi/full/10.1002/abc`), or `None`: also for what cannot
+    be read as an address, which an imported reference may hold as its own."""
+    try:
+        parts = urlsplit(address)
+    except ValueError:
+        return None
     found = _ADDRESS_DOI.search(unquote(parts.path)) or next(
         (
             named

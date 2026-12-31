@@ -145,7 +145,7 @@ from eulen.data.engine import Database
 from eulen.knowledge.charging import charger
 from eulen.knowledge.external import boundary, candidate_ranking
 from eulen.knowledge.external.cache import WebCache
-from eulen.knowledge.external.credibility import CredibilityStore, PapersMet
+from eulen.knowledge.external.credibility import CredibilityStore
 from eulen.knowledge.external.fetch import (
     AuthenticationWallError,
     FetchLadder,
@@ -1051,7 +1051,7 @@ class WebSearchSource:
             background=request.background,
             budget_seconds=(deadline - time.monotonic()) * READ_SHARE,
         )
-        documents = await self._admissible(documents, met=request.papers)
+        documents = await self._admissible(documents, request)
         if not documents:
             return ()
 
@@ -1085,13 +1085,14 @@ class WebSearchSource:
         return tuple(reranked[: max(1, request.wanted)])
 
     async def _admissible(
-        self, documents: tuple[boundary.ExtractedDocument, ...], *, met: PapersMet
+        self, documents: tuple[boundary.ExtractedDocument, ...], request: SourceRequest
     ) -> tuple[boundary.ExtractedDocument, ...]:
         """`documents` without the pages of papers known to be retracted (§32.40).
 
         A page is known for a paper's by its address alone (`works.paper_at`), so a copy on a site
         that numbers it another way is not. One whose paper another source of this turn is told
-        about later is left out by the descent (`PapersMet`).
+        about later is left out by the descent (`PapersMet`). One the student saved is kept, and the
+        descent says of it that it was retracted (§32.165).
         """
         pages = {document_identity(f"url:{page.url}"): page for page in documents}
         papers = {
@@ -1099,9 +1100,11 @@ class WebSearchSource:
         }
         if not papers:
             return documents
+        met = request.papers
         async with self._database.session() as session:
             await candidate_ranking.look_up(session, CredibilityStore(), papers, met=met)
-        retracted = met.retracted()
+            await candidate_ranking.learn_saved(session, papers, request.library_of, met=met)
+        retracted = met.retracted() - met.saved
         return tuple(page for page_id, page in pages.items() if page_id not in retracted)
 
     async def _read(

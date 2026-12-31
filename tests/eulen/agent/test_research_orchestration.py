@@ -28,7 +28,7 @@ from eulen.data.engine import Database
 from eulen.inference.client import CostCeilingReachedError, InferenceRequest, ProviderError
 from eulen.knowledge import retraction, retrieval
 from eulen.knowledge.external.credibility import CredibilityStore
-from eulen.knowledge.passages import Passage
+from eulen.knowledge.passages import RETRACTED_NOTE, Passage
 from tests.eulen.agent.harness import (
     Call,
     Embedder,
@@ -54,6 +54,7 @@ from tests.eulen.agent.test_run_lifecycle import (
     _student_credits,
 )
 from tests.eulen.knowledge.external.test_materialise import candidate, write_alone
+from tests.eulen.knowledge.external.test_retracted_notice import _bookmark
 
 ANGLES = ["How chromosomes separate", "How nuclei form", "What goes wrong"]
 SEPARATE, NUCLEI, ERRORS = "What pulls chromatids apart?", "What rebuilds the envelope?", "Errors?"
@@ -609,6 +610,33 @@ async def test_a_paper_retracted_after_the_last_round_is_not_in_the_report(
     report = _text(client.calls(SYNTHESIS_PURPOSE)[0])
     assert doubtful.text not in report
     assert SPINDLE.text in report
+
+
+async def test_a_saved_paper_retracted_after_it_was_found_reaches_the_report_saying_so(
+    world: World, doubtful: Passage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = world.client
+    client.say("plan", plan(task(1, SEPARATE)))
+    client.research(SEPARATE, Call(("doubtful", "spindle")), _note("They glue back", doubtful))
+    write = deep_research._Execution._report
+
+    async def later(run: Any) -> Any:
+        assert not run.budget.gathered[doubtful.chunk_id].retracted
+        await _bookmark(world.database, run.claimed.user_id, doubtful.document_id)
+        await _retract(world)
+        return await write(run)
+
+    monkeypatch.setattr(deep_research._Execution, "_report", later)
+    run_id = await _start(world)
+
+    await deep_research.execute(run_id, _collaborators(world, Embedder()))
+
+    report = _text(client.calls(SYNTHESIS_PURPOSE)[0])
+    assert doubtful.text in report
+    assert report.count(f", {RETRACTED_NOTE} — ") == 1
+    # A run that resumes from here says it too.
+    kept = (await _checkpoint(world, run_id)).passages
+    assert {p.chunk_id for p in kept if p.retracted} == {doubtful.chunk_id}
 
 
 @pytest.mark.parametrize("answers", [False, True])

@@ -470,7 +470,7 @@ async def read_thread(
         research_runs = await agent_reads().open_research_runs(session, thread_id=thread.id)
         council_sessions = await agent_reads().open_council_sessions(session, thread_id=thread.id)
         # At this read rather than when the answer was written, so an older one says it too.
-        retracted = await retraction.retracted(
+        retracted = await retraction.known(
             session, {citation.document_id for each in cited.values() for citation in each}
         )
         session.expunge_all()

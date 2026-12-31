@@ -1242,6 +1242,10 @@ async def _language(session: AsyncSession, owner_id: uuid.UUID) -> Language:
     return user.preferred_language if user is not None else DEFAULT_LANGUAGE
 
 
+RETRACTION_SECONDS: Final = 60.0
+"""The longest an export waits to learn which of its sources are retracted (`_sources`)."""
+
+
 async def _sources(
     session: AsyncSession,
     content: DocContent,
@@ -1309,7 +1313,10 @@ async def _sources(
             )
             if was_in is not None:
                 documents[source_chunk_id] = was_in
-    known = await retraction.retracted(session, set(documents.values()))
+    # Not `retraction.known`: the file is kept and passed on, so one that could not be marked is not
+    # written. The job fails, and is tried again.
+    async with asyncio.timeout(RETRACTION_SECONDS):
+        known = await retraction.retracted(session, set(documents.values()))
     return {
         chunk_id: replace(source, retracted=documents.get(chunk_id) in known)
         for chunk_id, source in sources.items()

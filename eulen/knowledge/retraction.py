@@ -14,9 +14,10 @@ import logging
 import uuid
 from collections.abc import Collection, Sequence
 from dataclasses import replace
+from itertools import batched
 from typing import Final
 
-from sqlalchemy import column, select, table, union_all
+from sqlalchemy import column, func, select, table, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.data.engine import Database
@@ -25,17 +26,21 @@ from eulen.knowledge.external.credibility import CredibilitySignals, Credibility
 from eulen.knowledge.external.works import paper_at
 from eulen.knowledge.models import CorpusDocument
 from eulen.knowledge.passages import Passage
+from eulen.knowledge.scope import saved_documents
 
 logger = logging.getLogger(__name__)
 
 NOTE_SECONDS: Final = 1.0
-"""The most a turn waits to learn whether its passages are of retracted papers (`noted`)."""
+"""The most a turn waits to learn whether its passages are of retracted papers (`noted`), and a page
+for each query that tells it (`known`)."""
+
+PAPERS_AT_ONCE: Final = 100
+"""How many papers one search of the records names. The rows a search reads are bounded
+(`credibility.LINKED_ROWS`), and past the bound a flag would be missed."""
 
 _LIBRARY_ITEMS = table(
     "library_items",
     column("id"),
-    column("user_id"),
-    column("deleted_at"),
     column("bookmarked_document_id"),
     column("source_document_id"),
     column("source_record_id"),
@@ -60,17 +65,12 @@ async def withdrawn(
     """
     if not document_ids:
         return set()
-    saved = select(_LIBRARY_ITEMS.c.bookmarked_document_id).where(
-        _LIBRARY_ITEMS.c.bookmarked_document_id == CorpusDocument.id,
-        _LIBRARY_ITEMS.c.user_id == user_id,
-        _LIBRARY_ITEMS.c.deleted_at.is_(None),
-    )
     async with database.session() as session:
         named = await session.execute(
             select(CorpusDocument.id, CorpusDocument.source_name).where(
                 CorpusDocument.id.in_(document_ids),
                 CorpusDocument.source_name.is_not(None),
-                ~saved.exists(),
+                CorpusDocument.id.not_in(saved_documents(user_id)),
             )
         )
         papers = {
@@ -126,8 +126,36 @@ async def retracted(session: AsyncSession, ids: Collection[uuid.UUID]) -> set[uu
     if not papers:
         return set()
     met = PapersMet()
-    await look_up(session, CredibilityStore(), papers, met=met)
+    for some in batched(papers.items(), PAPERS_AT_ONCE, strict=False):
+        await look_up(session, CredibilityStore(), dict(some), met=met)
     return met.known_retracted()
+
+
+async def known(session: AsyncSession, ids: Collection[uuid.UUID]) -> set[uuid.UUID]:
+    """`retracted`, for a page or a save, which must answer whether or not this can be told: none of
+    them where a query fails or takes longer than `NOTE_SECONDS`.
+
+    **In the caller's transaction, behind a savepoint.** On a connection of its own, each request
+    would hold two from a pool of few, and would not see an item its own transaction has just saved.
+    The savepoint is what keeps a failed query from ending the caller's transaction. It is always
+    rolled back, because nothing is written and that also puts the caller's settings back.
+
+    **The database keeps the limit.** Cancelling a query from here would close the connection, and
+    the caller's work with it. The limit is each query's, of which a hundred papers take two to
+    eight; a locked table stops the first.
+    """
+    if not ids:
+        return set()
+    attempt = await session.begin_nested()
+    try:
+        limit = f"{NOTE_SECONDS * 1000:.0f}ms"
+        await session.execute(select(func.set_config("statement_timeout", limit, True)))
+        return await retracted(session, ids)
+    except Exception:
+        logger.warning("Whether sources are retracted could not be read", exc_info=True)
+        return set()
+    finally:
+        await attempt.rollback()
 
 
 async def noted(database: Database, passages: Sequence[Passage]) -> tuple[Passage, ...]:
@@ -161,4 +189,4 @@ def _readings(source_name: str) -> tuple[CredibilitySignals, ...]:
     return (CredibilitySignals(external_ids={scheme: rest.strip()}),)
 
 
-__all__ = ["noted", "retracted", "withdrawn"]
+__all__ = ["known", "noted", "retracted", "withdrawn"]

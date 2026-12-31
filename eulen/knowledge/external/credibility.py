@@ -592,6 +592,8 @@ class PapersMet:
     _claims: list[tuple[tuple[str, ...], bool | None]] = field(default_factory=list)
     _unread: list[tuple[tuple[str, ...], bool | None]] = field(default_factory=list)
     _given: dict[uuid.UUID, tuple[tuple[str, ...], ...]] = field(default_factory=dict)
+    saved: set[uuid.UUID] = field(default_factory=set)
+    """The documents the person asking has saved in their own Library, of those met (§32.165)."""
 
     def learn(self, linked: Linked, reported: Iterable[CredibilitySignals]) -> None:
         self._claims += [(_names(row), row.retracted or None) for row in linked.rows]
@@ -610,16 +612,17 @@ class PapersMet:
     def retracted(self) -> set[uuid.UUID]:
         """Every document given that a flag covers by now, or a name that could not be followed to
         every row that holds it (`Linked.unread`), under any name of its paper."""
-        return self._covered([*self._claims, *self._unread])
+        return self._covered(_spread([*self._claims, *self._unread]))
 
     def known_retracted(self) -> set[uuid.UUID]:
         """Every document given that a flag covers. `retracted` also has those that could not be
         told, which is reason enough to leave a paper out and not to say it was retracted."""
-        return self._covered(self._claims)
+        return self._covered(_spread(self._claims))
 
-    def _covered(self, claims: Sequence[tuple[tuple[str, ...], bool | None]]) -> set[uuid.UUID]:
-        covered = _spread(claims)
-        known = {name for names, _ in claims for name in names}
+    def _covered(self, covered: Mapping[str, bool]) -> set[uuid.UUID]:
+        """The documents whose paper has a name in `covered`. Which paper it is never depends on
+        `covered`: a name that could not be read is still the whole of an address's DOI."""
+        known = {name for names, _ in (*self._claims, *self._unread) for name in names}
         return {
             given
             for given, readings in self._given.items()

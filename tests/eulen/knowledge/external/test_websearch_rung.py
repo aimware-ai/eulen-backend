@@ -55,12 +55,14 @@ from eulen.knowledge.external.models import WebCacheEntry, document_identity
 from eulen.knowledge.external.pacing import POLICIES, ProviderPacer, ProviderPolicy
 from eulen.knowledge.external.providers import ProviderError
 from eulen.knowledge.external.websearch import WebSearchSource
-from eulen.knowledge.models import CapabilityState, NotCheckedReason
+from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
 from eulen.knowledge.rerank import NoReranker
 from eulen.knowledge.sources import DescentBudget, SourceKind, SourceRegistry, SourceRequest
 from tests.conftest import catalog_pricing
 from tests.eulen.chat import windows
 from tests.eulen.knowledge.external.conftest import unpaced
+from tests.eulen.knowledge.external.test_materialise import candidate, write_alone
+from tests.eulen.knowledge.external.test_retracted_notice import _bookmark
 
 pytestmark = pytest.mark.usefixtures("database", "redis")
 
@@ -1161,6 +1163,17 @@ async def test_the_page_of_a_retracted_paper_reaches_no_answer(
     # And one that another source of the same turn is told about afterwards.
     asked.papers.learn(Linked(), [CredibilitySignals(doi="10.1000/sound", retracted=True)])
     assert asked.papers.retracted() >= {sound}
+
+    # A page the student saved is theirs to use, and the descent is told that it is (§32.165).
+    withdrawn = document_identity(f"url:{pages[0]}")
+    await write_alone(database, candidate(f"url:{pages[0]}", kind=DocumentKind.WEB))
+    await _bookmark(database, enabled_student, withdrawn)
+    again = request(enabled_student)
+    kept = await web.search(again)
+    assert withdrawn in {p.document_id for p in kept.passages}
+    assert again.papers.saved & again.papers.known_retracted() == {withdrawn}
+    group = await web.search(request(enabled_student, shared=True))
+    assert withdrawn not in {p.document_id for p in group.passages}
 
 
 @pytest.mark.parametrize(

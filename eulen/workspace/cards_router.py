@@ -211,7 +211,7 @@ async def _card_responses(
     paper, read once for all."""
     sources = {card.source_document_id for card, _ in rows if card.source_document_id is not None}
     files = await library.openable_files(session, viewer_id, sources)
-    retracted = await retraction.retracted(session, sources)
+    retracted = await retraction.known(session, sources)
     return [_card_response(card, schedule, files, retracted, now=now) for card, schedule in rows]
 
 
@@ -295,7 +295,7 @@ async def _set_responses(
     """Each set with its schedule status, read in one grouped query for the whole page."""
     now = datetime.now(UTC)
     found = await cards.statuses(session, [card_set.id for card_set in card_sets], now=now)
-    retracted = await retraction.retracted(
+    retracted = await retraction.known(
         session,
         {
             card_set.source_id

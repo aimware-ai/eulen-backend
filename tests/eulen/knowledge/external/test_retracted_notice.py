@@ -3,11 +3,14 @@ and Library items are known to be of a retracted paper, and that the model is to
 
 from __future__ import annotations
 
+import asyncio
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from sqlalchemy import insert, select, text, update
 
 from eulen.accounts.models import User
 from eulen.agent import checkpoint
@@ -19,12 +22,20 @@ from eulen.knowledge.external.credibility import (
     Linked,
     PapersMet,
 )
-from eulen.knowledge.models import CapabilityState, DocumentKind
+from eulen.knowledge.external.models import SourceRecord
+from eulen.knowledge.models import CapabilityState, CorpusDocument, DocumentKind
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import NoReranker
 from eulen.knowledge.scope import Scope, ScopeKind
-from eulen.knowledge.sources import SourceKind, SourceOutcome, SourceRequest
+from eulen.knowledge.sources import (
+    DescentBudget,
+    SourceKind,
+    SourceOutcome,
+    SourceRegistry,
+    SourceRequest,
+)
 from eulen.workspace.models import LibraryItem, LibraryItemKind, ReferenceImportRecord
+from tests.eulen.knowledge.external import test_hierarchy
 from tests.eulen.knowledge.external.test_materialise import candidate, write_alone
 
 DOI = "10.1016/j.withdrawn.2020.01"
@@ -148,6 +159,201 @@ def test_a_paper_that_could_not_be_told_is_left_out_and_never_called_retracted()
 
     assert met.retracted() == {document}
     assert met.known_retracted() == set()
+
+
+@pytest.mark.parametrize(
+    "address", ["http://[bad", "http://[see note] 10.1/x", "https://\u2100.org/x"]
+)
+async def test_an_address_nobody_can_read_hides_no_other_papers_retraction(
+    database: Database, address: str
+) -> None:
+    """An imported reference keeps the address it came with, whatever it says."""
+    owner = await _student(database)
+    unread = await _reference(database, owner, url=address)
+    page = await _paper(database, "10.1/page")
+    gone = await _reference(database, owner, doi=DOI)
+    await _retract(database, DOI)
+    async with database.session() as session:
+        await session.execute(
+            update(CorpusDocument)
+            .where(CorpusDocument.id == page)
+            .values(source_name=f"url:{address}")
+        )
+
+        assert await retraction.retracted(session, {unread, page, gone}) == {gone}
+
+
+def test_a_shorter_doi_does_not_stand_for_a_longer_one_that_could_not_be_read() -> None:
+    """The address names a chapter. The book it begins with is another work, and retracted."""
+    met, document = PapersMet(), uuid.uuid4()
+    chapter = CredibilitySignals(doi="10.1000/book/chapter")
+    book = CredibilitySignals(doi="10.1000/book", retracted=True)
+    met.learn(Linked((), {"doi:10.1000/book/chapter"}), [book])
+    met.give(document, chapter, book)
+
+    assert met.known_retracted() == set()
+    assert met.retracted() == {document}
+
+
+async def test_every_retracted_paper_of_a_long_list_is_known(database: Database) -> None:
+    """More of them than one search of the records reads (`credibility.LINKED_ROWS`)."""
+    dois = {uuid.uuid4(): f"10.1/long-{number}" for number in range(2_500)}
+    gone = set([*dois][::20])
+    now = datetime.now(UTC)
+    async with database.session() as session:
+        await session.execute(
+            insert(CorpusDocument),
+            [
+                {
+                    "id": each,
+                    "kind": DocumentKind.PAPER,
+                    "title": doi,
+                    "language": "en",
+                    "source_name": f"doi:{doi}",
+                }
+                for each, doi in dois.items()
+            ],
+        )
+        await session.execute(
+            insert(SourceRecord),
+            [
+                {"doi": doi, "retracted": each in gone, "fetched_at": now}
+                for each, doi in dois.items()
+            ],
+        )
+
+        assert await retraction.retracted(session, dois.keys()) == gone
+
+
+@pytest.mark.parametrize("asks", ["select 1 / 0", "select pg_sleep(30)"])
+async def test_a_look_up_that_fails_or_hangs_says_nothing_and_keeps_the_callers_transaction(
+    database: Database, monkeypatch: pytest.MonkeyPatch, asks: str
+) -> None:
+    async def broken(session: Any, *_: object, **__: object) -> None:
+        await session.execute(text(asks))
+
+    owner = await _student(database)
+    paper = await _paper(database, DOI)
+    monkeypatch.setattr(retraction, "look_up", broken)
+    monkeypatch.setattr(retraction, "NOTE_SECONDS", 0.2)
+
+    async with asyncio.timeout(10), database.session() as session:
+        session.add(
+            LibraryItem(
+                user_id=owner,
+                kind=LibraryItemKind.BOOKMARK,
+                title="Kept",
+                bookmarked_document_id=paper,
+            )
+        )
+        assert await retraction.known(session, {paper}) == set()
+        # The caller's own limit is what it was.
+        assert await session.scalar(text("show statement_timeout")) != "200ms"
+
+    async with database.session() as session:
+        assert await session.scalar(select(LibraryItem.title)) == "Kept"
+
+
+async def test_what_is_known_is_said_of_an_item_its_transaction_has_just_saved(
+    database: Database,
+) -> None:
+    owner = await _student(database)
+    paper = await _paper(database, DOI)
+    await _retract(database, DOI)
+
+    async with database.session() as session:
+        item = LibraryItem(
+            user_id=owner,
+            kind=LibraryItemKind.BOOKMARK,
+            title="Just saved",
+            bookmarked_document_id=paper,
+        )
+        session.add(item)
+        await session.flush()
+
+        assert await retraction.known(session, {item.id}) == {item.id}
+
+
+async def test_a_note_that_takes_too_long_is_left_off(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def slow(*_: object) -> set[uuid.UUID]:
+        await asyncio.sleep(30)
+        return set()
+
+    monkeypatch.setattr(retraction, "retracted", slow)
+    monkeypatch.setattr(retraction, "NOTE_SECONDS", 0.05)
+    shown = (_passage(),)
+
+    async with asyncio.timeout(5):
+        assert await retraction.noted(database, shown) == shown
+
+
+async def _asked_of_everything(
+    database: Database, source: Any, user_id: uuid.UUID, *, shared: bool = False
+) -> dict[uuid.UUID, bool]:
+    """The documents a question limited to nothing is answered from, and whether each says it."""
+    registry = SourceRegistry()
+    registry.register(source)
+    grounding = await retrieval.descend(
+        registry,
+        request=SourceRequest(
+            query="how does mitosis separate chromosomes",
+            language="en",
+            embedding=None,
+            wanted=8,
+            deadline_seconds=5.0,
+            user_id=user_id,
+            shared=shared,
+        ),
+        budget=DescentBudget(rung_ceiling=8, seconds=5.0),
+        eligible=(source.kind,),
+        top_k=8,
+    )
+    return {passage.document_id: passage.retracted for passage in grounding.passages}
+
+
+@pytest.mark.usefixtures("every_provider_planned")
+async def test_a_paper_a_search_finds_is_kept_for_the_student_who_saved_it_and_no_other(
+    database: Database,
+) -> None:
+    """The question names nothing, so only the search of papers can bring it."""
+    owner, other = await _student(database), await _student(database)
+    gone, sound = await _paper(database, DOI), await _paper(database, "10.1/sound")
+    item = await _bookmark(database, owner, gone)
+    await _retract(database, DOI)
+    found = tuple(test_hierarchy.candidate(doi, doi, BODY) for doi in (DOI, "10.1/sound"))
+    provider = test_hierarchy.StubProvider("arxiv", candidates=found)
+    rung = test_hierarchy.academic(provider, database=database)
+
+    assert await _asked_of_everything(database, rung, owner) == {gone: True, sound: False}
+    assert await _asked_of_everything(database, rung, other) == {sound: False}
+    assert await _asked_of_everything(database, rung, owner, shared=True) == {sound: False}
+
+    async with database.session() as session:
+        await session.execute(
+            update(LibraryItem).where(LibraryItem.id == item).values(deleted_at=datetime.now(UTC))
+        )
+    assert await _asked_of_everything(database, rung, owner) == {sound: False}
+
+
+def test_a_saved_paper_another_source_learns_of_is_kept_and_says_so() -> None:
+    """The source that found it had answered before. One nobody could read about says nothing."""
+    saved, unread, found = _passage(), _passage(), _passage()
+    papers = PapersMet()
+    papers.saved |= {saved.document_id, unread.document_id}
+    papers.learn(Linked((), {"doi:10.1/unread"}), [CredibilitySignals(doi=DOI, retracted=True)])
+    papers.give(saved.document_id, CredibilitySignals(doi=DOI))
+    papers.give(found.document_id, CredibilitySignals(doi=DOI))
+    papers.give(unread.document_id, CredibilitySignals(doi="10.1/unread"))
+    kind = SourceKind.ACADEMIC
+    outcome = SourceOutcome(
+        source=kind, rung=0, state=CapabilityState.OK, passages=(saved, unread, found)
+    )
+
+    left = retrieval._without_retracted({kind: outcome}, papers)
+
+    assert left[kind].passages == (replace(saved, retracted=True), unread)
 
 
 async def _named(database: Database, owner: uuid.UUID, *items: uuid.UUID) -> SourceOutcome:

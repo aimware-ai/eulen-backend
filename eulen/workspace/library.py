@@ -1313,7 +1313,7 @@ async def details(session: AsyncSession, items: Sequence[LibraryItem]) -> dict[u
         )
         with_references = set(found_lists.scalars())
 
-    retracted = await retraction.retracted(session, {item.id for item in items})
+    retracted = await retraction.known(session, {item.id for item in items})
 
     return {
         item.id: Details(

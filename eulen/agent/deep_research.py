@@ -1770,6 +1770,10 @@ class _Execution:
         if checkpoint.draft is None:
             # Not once there is a draft: its citations are numbered by the passages it was given.
             await self._leave_out_withdrawn()
+            # A saved paper stays. One found before its retraction was known does not say so yet.
+            shown = self.budget.gathered
+            said = await retraction.noted(self.c.database, tuple(shown.values()))
+            self.budget.gathered = dict(zip(shown, said, strict=True))
             checkpoint.capture(self.budget)
         gathered: tuple[Passage, ...] = tuple(self.budget.gathered.values())
         rendered = passages.block(list(gathered), evidence_only=True)

@@ -111,12 +111,13 @@ import math
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Final
 
+from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -142,8 +143,10 @@ from eulen.knowledge.external.materialise import (
 )
 from eulen.knowledge.external.models import SourceRecord, document_identity
 from eulen.knowledge.external.preprint_resolution import PreprintResolver
+from eulen.knowledge.models import CorpusDocument
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import Charge, Reranker
+from eulen.knowledge.scope import saved_documents
 
 logger = logging.getLogger(__name__)
 
@@ -203,6 +206,7 @@ async def rank(
     query: str,
     wanted: int,
     met: PapersMet,
+    saved_by: object | None = None,
     disclosure: str,
     english_configuration: str,
     arabic_configuration: str,
@@ -218,6 +222,9 @@ async def rank(
 
     `met` is told what this rung learnt of its papers and which of them it may give
     (`retrieval.descend` reads it once every rung has answered).
+
+    `saved_by` is the student whose own Library may hold a paper found here. One they saved is kept
+    once it is retracted, and the descent says that it was (§32.165).
 
     `retractions` are works a provider says are retracted and gives no text of. They are learnt and
     catalogued as a candidate's own signals are, and are ranked nowhere.
@@ -286,8 +293,18 @@ async def rank(
             # rather than penalised inside it. It is looked for by every identifier the paper
             # carries, because the flag may have been filed by a provider that names it another
             # way.
+            stored_as = [
+                document_identity(_named(candidate, records).canonical_id)
+                for candidate in candidates
+            ]
+            # Of every paper, because another source may be told of one after this has answered.
+            await learn_saved(session, stored_as, saved_by, met=met)
             admissible = _each_once(
-                [candidate for candidate in candidates if not _retracted(candidate, records)],
+                [
+                    candidate
+                    for candidate, document_id in zip(candidates, stored_as, strict=True)
+                    if document_id in met.saved or not _retracted(candidate, records)
+                ],
                 records,
             )
             for candidate in admissible:
@@ -346,6 +363,24 @@ async def rank(
     wait_until = catalogue_by if write_by is None else min(catalogue_by, write_by)
     await asyncio.wait({catalogue}, timeout=max(0.0, wait_until - time.monotonic()))
     return _cited(reranked, written, wanted=wanted)
+
+
+async def learn_saved(
+    session: AsyncSession,
+    document_ids: Collection[uuid.UUID],
+    saved_by: object | None,
+    *,
+    met: PapersMet,
+) -> None:
+    """Tell `met` which of these documents `saved_by` has saved in their own Library (§32.165)."""
+    if saved_by is not None and document_ids:
+        found = await session.scalars(
+            select(CorpusDocument.id).where(
+                CorpusDocument.id.in_(document_ids),
+                CorpusDocument.id.in_(saved_documents(saved_by)),
+            )
+        )
+        met.saved.update(found)
 
 
 async def look_up(
@@ -598,23 +633,30 @@ def _retracted(candidate: ExternalCandidate, records: Mapping[str, SourceRecord]
     return signals is not None and (signals.retracted or _covered(signals, records))
 
 
+def _named(candidate: ExternalCandidate, records: Mapping[str, SourceRecord]) -> ExternalCandidate:
+    """`candidate` under its DOI, where a record of it holds one. A passage read from inside a paper
+    keeps its own identity."""
+    record = records.get(candidate.work)
+    if record is None or not record.doi or candidate.signals is None:
+        return candidate
+    named = replace(candidate, signals=replace(candidate.signals, doi=record.doi))
+    if candidate.canonical_id != candidate.work:
+        return named
+    return replace(named, canonical_id=named.work)
+
+
 def _each_once(
     candidates: Sequence[ExternalCandidate], records: Mapping[str, SourceRecord]
 ) -> list[ExternalCandidate]:
-    """`candidates`, each paper once, and under its DOI where a record of it holds one.
+    """`candidates`, each paper once, and under its DOI where a record of it holds one (`_named`).
 
     The paper index knows some papers by their PMID alone. Filed under that, one that another
     provider names by its DOI would be two sources in one answer, and a preprint, which its DOI
-    or its registrant tells, would not be called one. A passage read from inside a paper keeps
-    its own identity.
+    or its registrant tells, would not be called one.
     """
     found: dict[str, ExternalCandidate] = {}
     for candidate in candidates:
-        record = records.get(candidate.work)
-        if record is not None and record.doi and candidate.signals is not None:
-            named = replace(candidate, signals=replace(candidate.signals, doi=record.doi))
-            whole = candidate.canonical_id == candidate.work
-            candidate = replace(named, canonical_id=named.work) if whole else named
+        candidate = _named(candidate, records)
         held = found.get(candidate.canonical_id)
         if held is not None:
             candidate = replace(merge(held, candidate), score=held.score)

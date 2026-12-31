@@ -215,6 +215,7 @@ class PaperPassageSource:
                     query=request.query,
                     wanted=request.wanted,
                     met=request.papers,
+                    saved_by=request.library_of,
                     disclosure=SourceKind.PAPER_PASSAGES.disclosure,
                     english_configuration=self._english,
                     arabic_configuration=self._arabic,
