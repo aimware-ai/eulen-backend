@@ -349,7 +349,7 @@ async def rank(
 
 
 async def look_up(
-    database: Database,
+    session: AsyncSession,
     store: CredibilityStore,
     papers: Mapping[uuid.UUID, Sequence[CredibilitySignals]],
     *,
@@ -362,8 +362,7 @@ async def look_up(
     """
     told = [*_unfiled]
     named = [*told, *(each for readings in papers.values() for each in readings)]
-    async with database.session() as session:
-        linked = await store.linked(session, (key for each in named for key in each.keys))
+    linked = await store.linked(session, (key for each in named for key in each.keys))
     met.learn(linked, told)
     for document_id, readings in papers.items():
         met.give(document_id, *readings)

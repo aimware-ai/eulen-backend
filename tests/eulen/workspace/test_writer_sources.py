@@ -4,12 +4,13 @@ and which of its citations survive."""
 from __future__ import annotations
 
 import uuid
+from dataclasses import replace
 from typing import Any
 
 import pytest
 
 from eulen.accounts.models import Language
-from eulen.knowledge.passages import Passage
+from eulen.knowledge.passages import RETRACTED_INSTRUCTION, RETRACTED_NOTE, Passage
 from eulen.workspace import drafting, writer_sources
 from eulen.workspace.models import Document, EditorKind
 from eulen.workspace.writer_content import DocContent
@@ -66,6 +67,15 @@ def test_the_words_of_a_source_cannot_end_the_block_they_are_in() -> None:
     assert block.count("[end of retrieved material]") == 1
     assert f"chunk_id {uuid.UUID(int=1)}: Cells, p. 7" in block
     assert str(CHUNK) not in block
+
+
+def test_a_draft_is_told_which_of_its_sources_was_retracted() -> None:
+    told = writer_sources.block([PASSAGE, replace(PASSAGE, retracted=True)])
+
+    assert RETRACTED_INSTRUCTION in told
+    assert f"{uuid.UUID(int=1)}: Cells, p. 7\n" in told
+    assert f"{uuid.UUID(int=2)}: Cells, p. 7 ({RETRACTED_NOTE})\n" in told
+    assert "retracted" not in writer_sources.block([PASSAGE])
 
 
 @pytest.mark.parametrize("passages", [(), (PASSAGE,)])

@@ -372,11 +372,15 @@ def _without_retracted(
 ) -> dict[SourceKind, SourceOutcome]:
     """`outcomes` without the passages of papers this turn has learnt are retracted (§32.40).
 
-    A source with nothing else is empty, as it is where it excludes the paper itself.
+    A source with nothing else is empty, as it is where it excludes the paper itself. The two
+    internal rungs keep theirs: a paper there is one the student saved, which is still used and
+    said to be retracted (§32.165), whatever another source of the turn found.
     """
     retracted = papers.retracted()
     left = dict(outcomes)
     for kind, outcome in outcomes.items():
+        if kind in ALWAYS_CONSULTED:
+            continue
         kept = tuple(p for p in outcome.passages if p.document_id not in retracted)
         if len(kept) < len(outcome.passages):
             state = outcome.state if kept else CapabilityState.EMPTY

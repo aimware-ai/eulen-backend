@@ -16,12 +16,13 @@ source, as a chat answer's is (§10.12), and is plainly uncited in the review.
 
 **Model-visible text:** the block `drafting` puts in a draft's user message (`block`): each passage
 under its stand-in `chunk_id`, its document's title and page and its text, inside the markers chat
-puts around retrieved material, with any copy of those markers in the text defused. The request
+puts around retrieved material, with any copy of those markers in the text defused. A passage of a
+saved paper known to be retracted says so, under `passages.RETRACTED_INSTRUCTION`. The request
 says what the block is and how to cite it (`drafting._SOURCES`, `drafting._CITE_SOURCES`).
 
 **Token effect:** measured with `inference/tokens.py`: 17 tokens of markers and about 30 for each
 passage beside its text. At most `retrieval_top_k` passages, and none unless the student names a
-source.
+source. About 60 more where one is of a retracted paper.
 
 **KV cache effect:** none on the shared prefix. The block is in the trailing user message.
 """
@@ -37,10 +38,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import Language
 from eulen.data.engine import Database
-from eulen.knowledge import ranking, retrieval
+from eulen.knowledge import ranking, retraction, retrieval
 from eulen.knowledge import text as text_tools
 from eulen.knowledge.models import RETRIEVABLE_KINDS, CorpusChunk, CorpusDocument
-from eulen.knowledge.passages import GROUNDING_CLOSE, GROUNDING_OPEN, Passage, defang
+from eulen.knowledge.passages import (
+    GROUNDING_CLOSE,
+    GROUNDING_OPEN,
+    RETRACTED_INSTRUCTION,
+    RETRACTED_NOTE,
+    Passage,
+    defang,
+)
 from eulen.knowledge.runtime import KnowledgeRuntime
 from eulen.knowledge.scope import Scope, ScopeKind
 from eulen.knowledge.sources import SourceKind, SourceRequest
@@ -147,9 +155,10 @@ async def found(
     if grounding.passages:
         return grounding.passages
     async with database.session() as session:
-        return await _read(
+        opening = await _read(
             session, owner_user_id, document_ids, CorpusChunk.order_index, limit=knowledge.top_k
         )
+    return await retraction.noted(database, opening)
 
 
 def _stand_in(number: int) -> uuid.UUID:
@@ -162,11 +171,13 @@ def block(passages: Sequence[Passage]) -> str:
     shown = []
     for number, passage in enumerate(passages, start=1):
         page = f", p. {passage.page}" if passage.page is not None else ""
+        note = f" ({RETRACTED_NOTE})" if passage.retracted else ""
         shown.append(
-            f"chunk_id {_stand_in(number)}: {defang(passage.document_title[:200])}{page}\n"
+            f"chunk_id {_stand_in(number)}: {defang(passage.document_title[:200])}{page}{note}\n"
             f"{defang(passage.text)}"
         )
-    return "\n\n".join((GROUNDING_OPEN, *shown, GROUNDING_CLOSE))
+    said = (RETRACTED_INSTRUCTION,) if any(passage.retracted for passage in passages) else ()
+    return "\n\n".join((GROUNDING_OPEN, *said, *shown, GROUNDING_CLOSE))
 
 
 def cited(content: Any, passages: Sequence[Passage]) -> Any:

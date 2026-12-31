@@ -13,7 +13,7 @@ import asyncio
 import logging
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
@@ -29,6 +29,7 @@ from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage, StoragePrefix, sha256_digest
 from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.data.scheduling import DueWorkRepository
+from eulen.knowledge import retraction
 from eulen.knowledge.external.credibility import normalise_doi
 from eulen.knowledge.external.preprint_resolution import PreprintResolver
 from eulen.knowledge.ingestion.upload import UploadJob, upload_wait_delay
@@ -1266,12 +1267,14 @@ async def _sources(
     **The `deleted_at` filter is what makes reconnection automatic.** A removed document is
     excluded here, so its citations render as removed; a restored one is included again, so the
     very same citations render normally without anything being rewired (§16.1).
+
+    **A paper known to be retracted is marked** (§32.165), whether it is still held or gone.
     """
     chunk_ids = {citation.chunk_id for citation in citations_in(content)}
     if not chunk_ids:
         return {}
     statement = (
-        select(CorpusChunk.id, CorpusChunk.page, CorpusDocument.title)
+        select(CorpusChunk.id, CorpusChunk.page, CorpusDocument.title, CorpusDocument.id)
         .join(CorpusDocument, CorpusDocument.id == CorpusChunk.document_id)
         .where(CorpusChunk.id.in_(chunk_ids), CorpusDocument.deleted_at.is_(None))
     )
@@ -1280,28 +1283,37 @@ async def _sources(
             or_(CorpusDocument.owner_user_id.is_(None), CorpusDocument.owner_user_id == owner_id)
         )
     found = await session.execute(statement)
-    sources = {
-        chunk_id: references.Source(title=title, page=page) for chunk_id, page, title in found.all()
-    }
+    sources: dict[uuid.UUID, references.Source] = {}
+    documents: dict[uuid.UUID, uuid.UUID] = {}
+    for chunk_id, page, title, held in found.tuples():
+        sources[chunk_id] = references.Source(title=title, page=page)
+        documents[chunk_id] = held
     missing = chunk_ids - sources.keys()
-    if not missing or document_id is None:
-        return sources
-    snapshots = await session.execute(
-        select(
-            DocumentCitation.source_chunk_id,
-            DocumentCitation.source_title,
-            DocumentCitation.page,
-        ).where(
-            DocumentCitation.document_id == document_id,
-            DocumentCitation.source_chunk_id.in_(missing),
+    if missing and document_id is not None:
+        snapshots = await session.execute(
+            select(
+                DocumentCitation.source_chunk_id,
+                DocumentCitation.source_title,
+                DocumentCitation.page,
+                DocumentCitation.source_document_id,
+            ).where(
+                DocumentCitation.document_id == document_id,
+                DocumentCitation.source_chunk_id.in_(missing),
+            )
         )
-    )
-    for source_chunk_id, source_title, page in snapshots.all():
-        if source_chunk_id in missing and source_title:
+        for source_chunk_id, source_title, page, was_in in snapshots.tuples():
+            if source_chunk_id is None or not source_title:
+                continue
             sources[source_chunk_id] = references.Source(
                 title=source_title, page=page, removed=True
             )
-    return sources
+            if was_in is not None:
+                documents[source_chunk_id] = was_in
+    known = await retraction.retracted(session, set(documents.values()))
+    return {
+        chunk_id: replace(source, retracted=documents.get(chunk_id) in known)
+        for chunk_id, source in sources.items()
+    }
 
 
 async def _render_doc(

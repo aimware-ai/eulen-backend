@@ -99,6 +99,7 @@ from eulen.inference.prompt import region_a
 from eulen.inference.reasoning import ReasoningLevels, effort_for
 from eulen.inference.tokens import count_text
 from eulen.inference.wire import Message as WireMessage
+from eulen.knowledge import retraction
 from eulen.knowledge.corpus import EmbedManyFn
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.runtime import KnowledgeRuntime
@@ -1047,7 +1048,8 @@ async def sources_of(
         database=database,
         owner_user_id=owner_user_id,
         document_ids=document_ids,
-        longest=longest,
+        # Said here as the draft will say it, because the draft's cost is predicted from these.
+        longest=await retraction.noted(database, longest),
         knowledge=knowledge,
         embed=embed,
     )

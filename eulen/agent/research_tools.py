@@ -194,10 +194,10 @@ NOTHING_FOUND: Final = "Nothing was found for this query."
 EMPTY_QUERY_NOTICE: Final = "A search query cannot be empty."
 
 
-def _overhead() -> int:
+def _overhead(*, retracted: bool = False) -> int:
     """The characters `passages.block` adds around its passages — the grounding delimiters and
-    the two fixed instructions — which every non-empty result carries and the round's room pays
-    for, measured from the renderer rather than written down."""
+    the fixed instructions — which the round's room pays for on every non-empty result, measured
+    from the renderer rather than written down. More with a passage of a `retracted` paper."""
     sample = Passage(
         chunk_id=uuid.UUID(int=0),
         document_id=uuid.UUID(int=0),
@@ -205,16 +205,21 @@ def _overhead() -> int:
         text="",
         disclosure="",
         score=0.0,
+        retracted=retracted,
     )
     return len(passages.block([sample], evidence_only=True) or "") - len(passages.render([sample]))
 
 
 BLOCK_OVERHEAD: Final = _overhead()
 
+_RETRACTED_OVERHEAD: Final = _overhead(retracted=True) - BLOCK_OVERHEAD
+"""What a block asks beside its first passage of a retracted paper (`RETRACTED_INSTRUCTION`)."""
+
 
 def passage_cost(passage: Passage) -> int:
     """What showing `passage` costs the round's room, in characters."""
-    return len(passages.render([passage])) + 2  # the blank line between passages
+    asked = _RETRACTED_OVERHEAD if passage.retracted else 0
+    return len(passages.render([passage])) + 2 + asked  # the blank line between passages
 
 
 def evidence_of(shown: tuple[Passage, ...]) -> tuple[Evidence, ...]:

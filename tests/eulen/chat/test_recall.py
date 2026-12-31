@@ -24,6 +24,7 @@ from eulen.knowledge.external.credibility import CredibilityStore
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.routing import RoutingDecision
 from eulen.knowledge.scope import Scope, ScopeKind
+from eulen.workspace.models import LibraryItem, LibraryItemKind
 from tests.eulen.chat.test_compaction import _prepared, _runner, _summaries, _thread
 from tests.eulen.knowledge.external.test_materialise import candidate, write_alone
 
@@ -415,6 +416,19 @@ async def test_a_paper_retracted_since_it_was_cited_is_not_evidence_again(
         await CredibilityStore().set_retracted(session, ["10.1/gone"], now=datetime.now(UTC))
 
     assert await evidence() == {"Kept"}
+
+    # Saved in the student's own Library, it is used again and says what became of it (§32.165).
+    async with database.session() as session:
+        session.add(
+            LibraryItem(
+                user_id=reader,
+                kind=LibraryItemKind.BOOKMARK,
+                title="Gone",
+                bookmarked_document_id=gone[0].document_id,
+            )
+        )
+    found = await runner._cited(prepared, RoutingDecision(needs_retrieval=False), held=())
+    assert {p.document_title: p.retracted for p in found} == {"Kept": False, "Gone": True}
 
 
 # ----------------------------------------------------------- what a turn brings back ---

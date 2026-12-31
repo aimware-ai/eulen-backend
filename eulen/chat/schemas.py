@@ -167,6 +167,12 @@ class CitationResponse(BaseModel):
     """Where the quote sits inside the passage, so the highlight is the sentence rather
     than the page."""
 
+    source_retracted: bool = False
+    """Whether the paper quoted is known, at this read, to have been retracted (§32.165).
+
+    False says nothing about the source: it may be a file or a page Eulen cannot ask about, so a
+    client shows nothing for it, and never that the source was checked."""
+
 
 class CitationMarker(BaseModel):
     """Where one citation marker stands in an answer's `content`, and the sources it names.

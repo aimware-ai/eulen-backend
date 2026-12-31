@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx2
@@ -14,10 +15,12 @@ import pytest
 from fastapi import status
 
 from eulen.accounts.subscriptions import Subscription, Tier
+from eulen.knowledge.external.credibility import CredibilityStore
 from eulen.workspace import cards
 from eulen.workspace.runtime import WorkspaceRuntime
 from tests.conftest import StubIdentityProvider, bearer, catalogue_course
 from tests.eulen.agent.conftest import Provider, answer, signed_in_fresh
+from tests.eulen.knowledge.external.test_materialise import candidate, write_alone
 from tests.eulen.workspace.test_reader import PAGE_SIX, _upload
 
 pytestmark = pytest.mark.usefixtures("api_app")
@@ -135,12 +138,47 @@ class TestGenerating:
             "page": 6,
             "title": "chapter-7.pdf",
             "file": {"kind": "library_item", "id": str(item)},
+            "source_retracted": False,
         }
         assert second["evidence"] is None
         assert (made.json()["source"]["first_page"], made.json()["source"]["last_page"]) == (
             None,
             None,
         )
+
+    async def test_a_saved_paper_retracted_since_says_so_wherever_it_is_shown(
+        self,
+        api: httpx2.AsyncClient,
+        workspace: WorkspaceRuntime,
+        student: uuid.UUID,
+        answering: Provider,
+    ) -> None:
+        """§32.165: on the Library item, on the set made from it and on each card."""
+        [paper] = await write_alone(
+            workspace.database, candidate("doi:10.1/gone", text="Ubiquitin marks a protein.")
+        )
+        saved = await api.post(
+            "/v1/library/items/bookmark",
+            json={"document_id": str(paper.document_id)},
+            headers=AUTH,
+        )
+        item = saved.json()["id"]
+        answering.say("agent_task", _generated(UBIQUITIN))
+        made = (await _generate(api, item)).json()
+
+        async def said() -> list[bool]:
+            listed = (await api.get("/v1/library/items", headers=AUTH)).json()
+            one = (await api.get(f"/v1/library/items/{item}", headers=AUTH)).json()
+            sets = (await api.get("/v1/card-sets", headers=AUTH)).json()
+            [card] = await _cards(api, made["id"])
+            shown = (listed[0], one, sets[0]["source"], card["evidence"])
+            return [each["source_retracted"] for each in shown]
+
+        assert await said() == [False] * 4
+        async with workspace.database.session() as session:
+            await CredibilityStore().set_retracted(session, ["10.1/gone"], now=datetime.now(UTC))
+
+        assert await said() == [True] * 4
 
     async def test_a_removed_file_leaves_the_words_and_takes_the_link(
         self,

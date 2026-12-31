@@ -25,7 +25,7 @@ from typing import Any
 import httpx2
 import pytest
 from fastapi import FastAPI, status
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Tier
@@ -34,9 +34,11 @@ from eulen.chat.models import Generation, Message, MessageCitation, MessageRole,
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
 from eulen.chat.schemas import MAX_SCOPE_IDS, ScopeRequest
 from eulen.knowledge import corpus, passages, retrieval
+from eulen.knowledge.external.credibility import CredibilityStore
 from eulen.knowledge.models import (
     CapabilityState,
     CorpusChunk,
+    CorpusDocument,
     DocumentKind,
     NotCheckedReason,
     RetrievalEvent,
@@ -197,6 +199,34 @@ async def test_the_citation_is_returned_with_its_document_and_rectangle(
     assert citation["document_title"] == "Introduction to Cell Biology"
     assert citation["page"] == 41
     assert citation["bbox"]["width"] == 0.5
+
+
+async def test_an_answer_already_given_says_that_its_paper_was_retracted_since(
+    api: httpx2.AsyncClient, grounded: FastAPI, identity: Any
+) -> None:
+    """§32.165. Read when the conversation is, so an answer from before the retraction says it."""
+    identity.issue("grounded-9", email="grounded9@example.edu.jo")
+    thread = await _thread(api, "grounded-9")
+    await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("grounded-9"),
+        json={"content": "How does mitosis separate chromosomes?"},
+    )
+
+    async def said() -> list[bool]:
+        detail = await api.get(f"/v1/threads/{thread}", headers=bearer("grounded-9"))
+        return [
+            citation["source_retracted"]
+            for message in detail.json()["messages"]
+            for citation in message["citations"]
+        ]
+
+    assert await said() == [False]
+    async with getattr(grounded.state, STATE_ATTRIBUTE).database.session() as session:
+        await session.execute(update(CorpusDocument).values(source_name="doi:10.1/gone"))
+        await CredibilityStore().set_retracted(session, ["10.1/gone"], now=datetime.now(UTC))
+
+    assert await said() == [True]
 
 
 async def test_one_answers_citations_are_stored_in_the_order_its_markers_appear(

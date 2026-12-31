@@ -41,8 +41,10 @@ from eulen.accounts.copy import SAVED_ANSWER_TITLE
 from eulen.accounts.models import User
 from eulen.chat import service as chat_service
 from eulen.chat.models import Message, MessageRole
-from eulen.knowledge import corpus
+from eulen.data.engine import Database
+from eulen.knowledge import corpus, retraction
 from eulen.knowledge import text as text_tools
+from eulen.knowledge.models import CorpusChunk
 from eulen.services import pagination
 from eulen.workspace import exports, writer_content
 from eulen.workspace.export.message_content import document_from, editable
@@ -977,6 +979,33 @@ async def _check_citations(
             and (citation.chunk_id, citation.quote) not in accepted
         ):
             raise CitationVerificationError(f"chunk {citation.chunk_id} does not exist")
+
+
+async def retracted_sources(
+    database: Database, kind: EditorKind, content: dict[str, Any]
+) -> list[uuid.UUID]:
+    """The sources `content` cites that are papers known to be retracted, by the names it cites them
+    by: a passage's `chunk_id` and a Library reference's id (§32.165).
+
+    Said and never refused: the document is the student's, and refusing its next save because a
+    paper it cites was retracted would leave them unable to edit it.
+    """
+    if kind is not EditorKind.DOC:
+        return []
+    parsed = await asyncio.to_thread(DocContent.model_validate, content)
+    chunks = {citation.chunk_id for citation in writer_content.citations_in(parsed)}
+    references = writer_content.references_in(parsed)
+    if not chunks and not references:
+        return []
+    async with database.session() as session:
+        found = await session.execute(
+            select(CorpusChunk.id, CorpusChunk.document_id).where(CorpusChunk.id.in_(chunks))
+        )
+        documents = dict(found.tuples().all())
+        known = await retraction.retracted(session, {*documents.values(), *references})
+    return sorted(
+        {chunk for chunk, document in documents.items() if document in known} | (references & known)
+    )
 
 
 async def checked_content(

@@ -36,7 +36,7 @@ from __future__ import annotations
 import logging
 import time
 import uuid
-from collections.abc import AsyncGenerator, Mapping, Sequence
+from collections.abc import AsyncGenerator, Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Annotated
 
@@ -107,6 +107,7 @@ from eulen.chat.streaming import (
     NotificationStream,
     ThreadActivity,
 )
+from eulen.knowledge import retraction
 from eulen.knowledge import scope as scoping
 from eulen.knowledge.scope import Scope
 from eulen.memory import service as memory_service
@@ -127,6 +128,7 @@ def _message(
     viewer: uuid.UUID,
     branch: service.Branch,
     citations: Sequence[service.CitedPassage] = (),
+    retracted: Collection[uuid.UUID] = (),
     attachments: Sequence[Attachment] = (),
     stopped_by: uuid.UUID | None = None,
     report: ReportKind | None = None,
@@ -154,7 +156,7 @@ def _message(
         branch_previous_id=branch.previous_id,
         branch_next_id=branch.next_id,
         attachments=tuple(_attachment(attachment, viewer) for attachment in attachments),
-        citations=tuple(_citation(cited) for cited in citations),
+        citations=tuple(_citation(cited, retracted) for cited in citations),
         citation_markers=tuple(
             CitationMarker(start=marker.start, end=marker.end, citation_ids=marker.citation_ids)
             for marker in service.citation_markers(message.content, citations)
@@ -221,7 +223,7 @@ def _attachment(attachment: Attachment, viewer: uuid.UUID) -> MessageAttachmentR
     )
 
 
-def _citation(cited: service.CitedPassage) -> CitationResponse:
+def _citation(cited: service.CitedPassage, retracted: Collection[uuid.UUID]) -> CitationResponse:
     """One verified span, as §6.2's "exactly where the claim came from" (§10.12).
 
     Nothing here names a source, a silo or a tier (§26.3) — the document's own title and
@@ -236,6 +238,7 @@ def _citation(cited: service.CitedPassage) -> CitationResponse:
         bbox=cited.bbox,
         char_start=cited.char_start,
         char_end=cited.char_end,
+        source_retracted=cited.document_id in retracted,
     )
 
 
@@ -466,6 +469,10 @@ async def read_thread(
         turns = await conductor.turns_of(session, thread.id)
         research_runs = await agent_reads().open_research_runs(session, thread_id=thread.id)
         council_sessions = await agent_reads().open_council_sessions(session, thread_id=thread.id)
+        # At this read rather than when the answer was written, so an older one says it too.
+        retracted = await retraction.retracted(
+            session, {citation.document_id for each in cited.values() for citation in each}
+        )
         session.expunge_all()
     return ThreadDetail(
         thread=ThreadResponse.of(thread),
@@ -476,6 +483,7 @@ async def read_thread(
                 viewer=principal.user_id,
                 branch=tree.branch(message),
                 citations=cited.get(message.id, ()),
+                retracted=retracted,
                 attachments=carried.get(service.origin(message), ()),
                 stopped_by=stopped.get(message.id),
                 report=reports.get(message.id),

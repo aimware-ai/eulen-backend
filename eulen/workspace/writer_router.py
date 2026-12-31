@@ -21,6 +21,7 @@ from eulen.accounts.dependencies import (
 )
 from eulen.accounts.entitlements import WriterAccess
 from eulen.accounts.models import Language
+from eulen.data.engine import Database
 from eulen.inference.audience import audience_of
 from eulen.services import pagination
 from eulen.services import skills as skill_library
@@ -91,9 +92,13 @@ class DocumentResponse(BaseModel):
     updated_at: datetime
     course_id: uuid.UUID | None
     """The course it is filed under, or null."""
+    retracted_sources: list[uuid.UUID]
+    """The sources `content` cites that are papers known, at this read, to have been retracted
+    (§32.165), each by the id the content cites it by: a citation's `chunk_id` or a `reference`.
+    Nothing is said of a source that is not here."""
 
 
-def _response(document: Document) -> DocumentResponse:
+async def _response(database: Database, document: Document) -> DocumentResponse:
     return DocumentResponse(
         id=document.id,
         kind=document.kind,
@@ -102,6 +107,7 @@ def _response(document: Document) -> DocumentResponse:
         version=document.version,
         updated_at=document.updated_at,
         course_id=document.course_id,
+        retracted_sources=await writer.retracted_sources(database, document.kind, document.content),
     )
 
 
@@ -215,7 +221,7 @@ async def create_document(
         raise errors.context_too_large() from error
     except (ContentValidationError, writer.CitationVerificationError) as error:
         raise errors.invalid_scope(str(error)) from error
-    return _response(document)
+    return await _response(runtime.database, document)
 
 
 class CopyDocumentRequest(BaseModel):
@@ -252,7 +258,7 @@ async def copy_document(
         raise errors.context_too_large() from error
     except ContentValidationError as error:
         raise errors.invalid_scope(str(error)) from error
-    return _response(document)
+    return await _response(runtime.database, document)
 
 
 class SaveAnswerRequest(BaseModel):
@@ -288,7 +294,7 @@ async def save_answer(
         raise errors.context_too_large() from error
     except ContentValidationError as error:
         raise errors.invalid_scope(str(error)) from error
-    return _response(document)
+    return await _response(runtime.database, document)
 
 
 @router.get("/documents/{document_id}", summary="One Writer document")
@@ -299,7 +305,7 @@ async def read_document(
     async with runtime.database.session() as session:
         document = await writer.get_document(session, principal.user_id, document_id)
         session.expunge_all()
-    return _response(document)
+    return await _response(runtime.database, document)
 
 
 class UpdateDocumentRequest(BaseModel):
@@ -361,7 +367,7 @@ async def update_document(
         raise errors.context_too_large() from error
     except (ContentValidationError, writer.CitationVerificationError) as error:
         raise errors.invalid_scope(str(error)) from error
-    return _response(document)
+    return await _response(runtime.database, document)
 
 
 @router.delete(
@@ -394,7 +400,7 @@ async def restore_document(
     async with runtime.database.session() as session:
         document = await writer.restore_document(session, principal.user_id, document_id)
         session.expunge_all()
-    return _response(document)
+    return await _response(runtime.database, document)
 
 
 class DraftRequest(BaseModel):
@@ -502,7 +508,7 @@ async def draft_into_document(
         # would. The document is untouched, any charge released, and the refusal names the reason
         # because the student can act on it.
         raise errors.invalid_scope(error.reason) from error
-    return _response(document)
+    return await _response(runtime.database, document)
 
 
 ProposalStatus = Literal["proposed", "applied", "discarded"]
@@ -714,7 +720,7 @@ async def accept_proposal(
         raise errors.context_too_large() from error
     except (ContentValidationError, writer.CitationVerificationError) as error:
         raise errors.invalid_scope(str(error)) from error
-    return _response(document)
+    return await _response(runtime.database, document)
 
 
 @router.post(
@@ -1000,7 +1006,7 @@ async def revert_document(
         # were validated, a list citation nothing verified — is refused as the edit it would
         # be, never served back unchecked.
         raise errors.invalid_scope(str(error)) from error
-    return _response(document)
+    return await _response(runtime.database, document)
 
 
 class RevisionDetail(RevisionResponse):

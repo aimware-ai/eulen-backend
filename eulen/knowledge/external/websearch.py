@@ -1099,7 +1099,8 @@ class WebSearchSource:
         }
         if not papers:
             return documents
-        await candidate_ranking.look_up(self._database, CredibilityStore(), papers, met=met)
+        async with self._database.session() as session:
+            await candidate_ranking.look_up(session, CredibilityStore(), papers, met=met)
         retracted = met.retracted()
         return tuple(page for page_id, page in pages.items() if page_id not in retracted)
 

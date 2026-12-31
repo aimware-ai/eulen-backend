@@ -2017,6 +2017,7 @@ ignore_imports = [
     "eulen.memory.** -> eulen.knowledge.reembed",
     "eulen.agent.** -> eulen.knowledge.retraction",
     "eulen.chat.** -> eulen.knowledge.retraction",
+    "eulen.workspace.** -> eulen.knowledge.retraction",
     "eulen.agent.** -> eulen.knowledge.retrieval",
     "eulen.chat.** -> eulen.knowledge.retrieval",
     # A Writer draft from the student's own sources retrieves from them as a scoped chat turn
