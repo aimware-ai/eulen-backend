@@ -107,11 +107,21 @@ def asked(query: str, *names: str, **overrides: Any) -> str | None:
         ("ليلي حداد", "ملخص ليلى حداد للأحياء", "ملخص للأحياء"),
         ("مصطفى حداد", "ملخص مصطفي حداد للأحياء", "ملخص للأحياء"),
         ("سارة الزعبي", "ملخص سارة الزعبى للأحياء", "ملخص للأحياء"),
-        # "على" is Ali where it cannot be "on": before a word of the name, or before no noun.
-        ("علي حداد", "ملخص على حداد للأحياء", "ملخص للأحياء"),
+        # "على" is Ali with two more words of the name, after "bin", and after a word of the name
+        # where no noun follows.
+        ("علي حسن الزعبي", "ملخص على حسن الزعبي للأحياء", "ملخص للأحياء"),
+        ("محمد علي حداد", "ملخص محمد على حداد للأحياء", "ملخص للأحياء"),
+        ("علي حسن", "ملخص حسن بن على للأحياء", "ملخص للأحياء"),
         ("على حداد", "ملخص علي حداد للأحياء", "ملخص للأحياء"),
         ("محمد علي", "الانقسام، محمد على", "الانقسام،"),
         ("سارة علي", "خطة سارة على في الأحياء", "خطة في الأحياء"),
+        # And where the account writes it so, in the account's order.
+        ("محمد على", "ملخص محمد على للأحياء", "ملخص للأحياء"),
+        ("محمد على", "ملخص لمحمد على للأحياء", "ملخص للأحياء"),
+        ("محمد على", "ملخص محمد بن على للأحياء", "ملخص للأحياء"),
+        ("على حسن", "ملخص على حسن للأحياء", "ملخص للأحياء"),
+        ("على حسن الزعبي", "ملخص على الزعبي للأحياء", "ملخص للأحياء"),
+        ("سارة حتى", "ملخص سارة حتى للأحياء", "ملخص للأحياء"),
     ],
 )
 def test_a_name_a_model_wrote_is_taken_out(name: str, query: str, left: str) -> None:
@@ -159,6 +169,17 @@ def test_a_name_spelled_another_way_or_in_the_other_script_is_taken_out(
         ("سارة أحمد", "سارة وأحمد في القصة"),
         ("علي حسن", "يعتمد على حسن الإدارة"),
         ("علي حسن", "التدريب وعلى حسن التنظيم"),
+        ("علي عمر", "أثر التدخين على عمر الإنسان"),
+        ("علي كامل", "ينتشر على كامل الجسم"),
+        ("علي زيادة", "تعمل على زيادة الإنتاج"),
+        ("علي قطر", "العقوبات على قطر"),
+        ("علي رضا", "أثر السعر على رضا العملاء"),
+        ("عمر علي", "يعتمد عمر الإنسان على؟"),
+        ("عمر علي", "يعتمد العمر على ____ و عمر على ..."),
+        ("محمد علي", "رد محمد على «النص» ثم محمد على هذا"),
+        ("محمد علي", "اتفق محمد على أن يكتب"),
+        ("محمد على", "نزول الوحي على محمد"),
+        ("علي أ.", "يعتمد الناتج على أ"),
         ("علي المصري", "أثر النيل على المصري القديم"),
         ("محمد علي", "نزول الوحي على محمد"),
         ("محمد علي", "أثر محمد على العرب"),
@@ -209,11 +230,23 @@ def test_what_the_person_typed_themselves_stays() -> None:
     )
 
 
-def test_typing_the_word_on_does_not_keep_the_name_ali() -> None:
-    typed = "اشرح لي أثر الحرارة على الخلية"
-
-    assert asked("ملخص علي حداد", "علي حداد", typed=typed) == "ملخص"
-    assert asked("notes of Ali Haddad", "Ali Haddad", typed=typed) == "notes of"
+@pytest.mark.parametrize(
+    ("name", "typed", "hint", "left"),
+    [
+        ("Mohammad Ali", "من هو محمد على باشا؟", "Muhammad Ali Pasha Egypt", None),
+        ("محمد علي", "من هو محمد على باشا؟", "محمد علي باشا مصر", None),
+        ("Ali Haddad", "من هو على حداد؟", "Ali Haddad biography", None),
+        ("علي حسن", "اشرح صلح الحسن بن على", "Hasan ibn Ali treaty", "Hasan Ali treaty"),
+        ("حسن علي", "اشرح صلح الحسن بن على", "Hasan ibn Ali treaty", "Hasan Ali treaty"),
+        # In most messages it is the word "on".
+        ("علي حداد", "أثر الحرارة على الخلية", "ملخص علي حداد", "ملخص"),
+        ("Ali Haddad", "أثر الحرارة على الخلية", "notes of Ali Haddad", "notes of"),
+    ],
+)
+def test_on_is_ali_typed_beside_another_word_of_the_name(
+    name: str, typed: str, hint: str, left: str | None
+) -> None:
+    assert asked(hint, name, typed=typed) == (left or hint)
 
 
 def test_the_course_and_the_university_a_question_is_about_are_never_changed() -> None:
