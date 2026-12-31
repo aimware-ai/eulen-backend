@@ -5,13 +5,17 @@
 
 **Model-visible text:** one user-role message per grounded turn. It carries
 `GROUNDING_OPEN` / `GROUNDING_CLOSE`, `CITATION_INSTRUCTION`, `DISCLOSURE_INSTRUCTION`,
-each passage's own text with a number, its source's plain-language description and its
-document title and page, and — where nothing was retrieved — `NOTHING_FOUND` plus one
-`STATE_NOTES` sentence per source that was consulted.
+`UNANSWERED_PART`, each passage's own text with a number, its source's plain-language
+description and its document title and page. Where nothing was retrieved it carries
+`NOTHING_FOUND` and one `STATE_NOTES` sentence per source instead. Deep Research's blocks carry
+neither `UNANSWERED_PART` nor `NOTHING_FOUND`: its report rests on what it gathered. A turn limited
+to files the person named carries `MISSING_FROM_FILES` or `NOTHING_IN_FILES` in their place.
 
-**Token effect:** the framing is about 250 tokens (213 by `inference.context`'s count before
+**Token effect:** the framing is about 300 tokens (`UNANSWERED_PART`, added 2026-12-31, is
+about 50 of them; before it, about 250: 213 by `inference.context`'s count before
 the 2026-10-23 rule that a number follows only a quotation, which adds 35; 182 before the
-2026-10-22 rule that the label line above a passage is not quotable); the passages
+2026-10-22 rule that the label line above a passage is not quotable). With nothing retrieved,
+`NOTHING_FOUND` is about 130 (55 before 2026-12-31) and the notes about 20 a source. The passages
 are whatever was retrieved, bounded by `retrieval_top_k` and by §8.4's priority-4 truncation,
 so on the order of 2,000–4,000 tokens on a grounded turn at eight passages and near zero on an
 ungrounded one. The framing earns its cost twice over: `CITATION_INSTRUCTION` is what
@@ -137,11 +141,25 @@ textbook" is a judgement only the writer of the sentence can make, so it is aske
 here.
 """
 
+UNANSWERED_PART: Final = (
+    "Where these passages leave part of the question unanswered, answer that part from what "
+    "you reliably know and say that it does not rest on them. Say you do not know only where "
+    "you know nothing reliable, and then say what would settle it."
+)
+"""What to do about the part of a question the passages do not reach (§32.161).
+
+Kept out of `DISCLOSURE_INSTRUCTION`, which card generation also sends: a card is made from the
+student's material alone."""
+
 NOTHING_FOUND: Final = (
-    "Nothing in the material available to you answered this question. Say so plainly, in "
-    "ordinary words, rather than answering with the same confidence you would use for "
-    "something you had a source for. Answer from general knowledge only if that is "
-    "genuinely useful, and make clear that is what you are doing."
+    "No material was found for this question. If nothing else you were given answers it, answer "
+    "it as fully as you reliably can from what you know, and say once, in ordinary words, that "
+    "the answer does not rest on a source. For anything recent, say that what you know may be "
+    "out of date. Do not say you do not know where you know something useful. Where you know "
+    "nothing reliable, say so plainly, and say what would settle it: a particular document, "
+    "office or kind of source to check. Never say you searched or checked anything the notes "
+    "below do not list as searched, and never invent a source, a figure or a certainty you do "
+    "not have."
 )
 """§10.12's "when nothing grounds an answer" clause, and §6.2's forbidden failure.
 
@@ -149,11 +167,34 @@ NOTHING_FOUND: Final = (
 either way. The decision that Eulen says so plainly is already made; this backend's part
 is emitting the capability states that let the response say *why* — which is what
 `STATE_NOTES` below carries.
+
+**It asks for the answer first** (founder, 2026-12-31, §32.161). It used to say to state that
+nothing was found, and to use general knowledge "only if that is genuinely useful", which reads
+as a reason to stop at "I don't know". What the answer rests on is still said, every time.
 """
+
+MISSING_FROM_FILES: Final = (
+    "The person limited this question to files they named. Answer it from these passages, and "
+    "not from what you know. Where they leave part of it unanswered, say in ordinary words that "
+    "the files do not say."
+)
+"""`UNANSWERED_PART`, for a turn limited to named files (`Scope.names_files`, §10.6)."""
+
+NOTHING_IN_FILES: Final = (
+    "The person limited this question to files they named, and nothing that answers it was found "
+    "in them. If nothing else you were given answers it, say in ordinary words that the files do "
+    "not say, or, where the notes below say they could not be reached, that they could not be "
+    "read this time. Answer from what you were given and not from what you know, and never "
+    "invent what a file holds."
+)
+"""`NOTHING_FOUND`, for a turn limited to named files."""
 
 STATE_NOTES: Final[dict[CapabilityState, str]] = {
     CapabilityState.OK: "{source}: searched, and what it returned is listed above.",
-    CapabilityState.EMPTY: "{source}: searched, and it genuinely had nothing on this.",
+    CapabilityState.EMPTY: (
+        "{source}: searched, and the search found nothing on this. That does not show that "
+        "nothing exists."
+    ),
     CapabilityState.ABSENT: (
         "{source}: there is no such material for this person at all — not that it was "
         "searched and came back empty."
@@ -298,7 +339,11 @@ def render(passages: Sequence[Passage]) -> str:
 
 
 def block(
-    passages: Sequence[Passage], states: Sequence[tuple[str, CapabilityState]] = ()
+    passages: Sequence[Passage],
+    states: Sequence[tuple[str, CapabilityState]] = (),
+    *,
+    evidence_only: bool = False,
+    files_only: bool = False,
 ) -> str | None:
     """Region B's second message, or `None` where there is nothing to say.
 
@@ -311,13 +356,22 @@ def block(
     Returns `None` for an ungrounded turn: no passages and no consulted source is a turn
     the router said needed no retrieval, and a block explaining that nothing was searched
     would be framing around no content, paid for on every casual exchange.
+
+    `evidence_only` is Deep Research's, which gathers what was found and reports on that alone:
+    neither `UNANSWERED_PART` nor `NOTHING_FOUND` asks it to answer from what it knows.
+    `files_only` is a turn the person limited to files they named, which is told to say what the
+    files do not.
     """
+    unanswered, nothing = (
+        (MISSING_FROM_FILES, NOTHING_IN_FILES) if files_only else (UNANSWERED_PART, NOTHING_FOUND)
+    )
     if passages:
         return "\n\n".join(
             (
                 GROUNDING_OPEN,
                 CITATION_INSTRUCTION,
                 DISCLOSURE_INSTRUCTION,
+                *(() if evidence_only else (unanswered,)),
                 render(passages),
                 GROUNDING_CLOSE,
             )
@@ -328,7 +382,9 @@ def block(
     notes = "\n".join(
         f"- {STATE_NOTES[state].format(source=description)}" for description, state in states
     )
-    return "\n\n".join((GROUNDING_OPEN, NOTHING_FOUND, notes, GROUNDING_CLOSE))
+    return "\n\n".join(
+        (GROUNDING_OPEN, *(() if evidence_only else (nothing,)), notes, GROUNDING_CLOSE)
+    )
 
 
 __all__ = [
@@ -337,8 +393,11 @@ __all__ = [
     "GROUNDING_CLOSE",
     "GROUNDING_OPEN",
     "MAX_TITLE_CHARACTERS",
+    "MISSING_FROM_FILES",
     "NOTHING_FOUND",
+    "NOTHING_IN_FILES",
     "STATE_NOTES",
+    "UNANSWERED_PART",
     "Passage",
     "block",
     "defang",

@@ -1552,10 +1552,18 @@ paper that carries it; the warning "Some identifiers name too many works to foll
    WHERE external_ids ? 'mag:0' OR external_ids @> '{"mag": "0"}';
    ```
 
+   For a PMCID, look for both spellings of the value, because an older row can hold only the one
+   with its `PMC`:
+
+   ```sql
+   WHERE external_ids ? 'pmcid:7' OR external_ids @> '{"pmcid": "7"}'
+      OR external_ids @> '{"pmcid": "PMC7"}';
+   ```
+
    Look the identifier up at its registry and decide which row it is wrong in. Removing it from the
    retracted paper's own row lets that paper be found by it again, so do not do that.
 2. **Remove it from that one row**, by the row's `id`. For a PMCID, list both spellings:
-   `IN ('pmcid:123', 'pmcid:PMC123')`.
+   `IN ('pmcid:7', 'pmcid:PMC7')`.
 
    ```sql
    UPDATE source_records

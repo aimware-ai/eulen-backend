@@ -295,8 +295,8 @@ async def session(database: Database) -> AsyncIterator[AsyncSession]:
 LOCK_WAIT_TIMEOUT_SECONDS = 10.0
 
 
-async def until_waiting_on_a_lock(database: Database) -> None:
-    """Return once some session in this database is blocked waiting on a lock.
+async def until_waiting_on_a_lock(database: Database, *, sessions: int = 1) -> None:
+    """Return once `sessions` sessions in this database are blocked waiting on a lock.
 
     How a race test proves it staged the interleaving it claims to. Holding the first
     transaction open and starting the second is not enough on its own — the second might
@@ -316,7 +316,7 @@ async def until_waiting_on_a_lock(database: Database) -> None:
                     )
                 )
             ).scalar_one()
-        if waiting:
+        if waiting >= sessions:
             return
         if loop.time() > deadline:
             raise AssertionError("No session ever blocked on a lock; the race was not staged.")

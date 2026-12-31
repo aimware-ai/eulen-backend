@@ -46,6 +46,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import TYPE_CHECKING, Final, Protocol, runtime_checkable
 
+from eulen.knowledge.external.credibility import PapersMet
 from eulen.knowledge.external.language import ENGLISH_SUBTAG, primary
 from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
 from eulen.knowledge.passages import Passage
@@ -208,7 +209,8 @@ class DescentBudget:
 
     Two bounds rather than one, because they fail differently. The **rung ceiling** is how
     many sources a turn may consult, all five by default (§32.148); the **deadline** stops a
-    single slow rung from doubling a turn's latency while the others wait behind it. A rung
+    slow rung from doubling a turn's latency. The outside rungs are asked together, so each has
+    all of the time that is left and none waits behind another (§32.161). A rung
     skipped for either reason is recorded with which (§10.11), so "we stopped early" and "we
     ran out of time" stay distinguishable in the one place §25.3 looks.
 
@@ -438,6 +440,14 @@ class SourceRequest:
     """The university a message asks about, by name (`inference.campus`), for the web rung alone:
     its own pages are on the web, and in no book or paper."""
 
+    unanswered: set[str] = field(default_factory=set, compare=False)
+    """The vendors that have failed this turn, which `ProviderPacer.reserve` adds to and reads. The
+    second attempt's request is made from the first's, so it carries the same set."""
+
+    papers: PapersMet = field(default_factory=PapersMet, compare=False)
+    """What this turn's sources have learnt of the papers they met. Every attempt's request is made
+    from the first's, so all of them carry this one."""
+
     translated_terms: tuple[str, ...] = ()
     """§10.2's retrieval terms: the English representation of the question.
 
@@ -481,6 +491,13 @@ class SourceRequest:
         if primary(self.language) == ENGLISH_SUBTAG:
             return ""
         return " ".join(dict.fromkeys(self.translated_terms))
+
+    @property
+    def for_the_web(self) -> str:
+        """What the web is asked: the topic, or else the question. The names lead, because a
+        provider's bound cuts a long question at its end."""
+        asked = (self.hint or "").strip() or self.query
+        return " ".join(part for part in (self.place, self.about, asked) if part)
 
 
 @dataclass(frozen=True, slots=True)

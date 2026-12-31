@@ -15,27 +15,34 @@ that holds for the extracted text and is false for everything downstream of it.
 from __future__ import annotations
 
 import asyncio
+import random
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import User
 from eulen.chat.models import Message, MessageCitation, MessageRole, Thread
-from eulen.data.engine import Database
+from eulen.data.engine import QUEUED_SESSIONS, Database
 from eulen.knowledge import corpus, ranking
-from eulen.knowledge.external import materialise as materialise_module
 from eulen.knowledge.external.boundary import chunk_text
 from eulen.knowledge.external.materialise import (
     ExternalCandidate,
     materialise,
-    materialise_all,
+    materialise_alone,
+    materialise_each,
 )
 from eulen.knowledge.external.models import document_identity
-from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind
+from eulen.knowledge.models import (
+    CorpusChunk,
+    CorpusDocument,
+    CorpusLexemeFrequency,
+    CorpusLexemeTotal,
+    DocumentKind,
+)
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.sources import PREPRINT_NOTE, SourceKind
 from tests.conftest import LOCK_WAIT_TIMEOUT_SECONDS, until_waiting_on_a_lock
@@ -82,6 +89,50 @@ async def write(session: AsyncSession, item: ExternalCandidate) -> tuple[Passage
         arabic_configuration="arabic",
         now=NOW,
     )
+
+
+async def write_alone(database: Database, item: ExternalCandidate) -> tuple[Passage, ...]:
+    """As a rung writes it: in a transaction of its own."""
+    return await materialise_alone(
+        database,
+        item,
+        disclosure=SourceKind.ACADEMIC.disclosure,
+        english_configuration="english",
+        arabic_configuration="arabic",
+        now=NOW,
+    )
+
+
+async def assert_statistics_are_exact(database: Database) -> None:
+    """Every stored count is what counting the shared corpus's current chunks again gives."""
+    async with database.session() as session:
+        counted = await session.execute(
+            text(
+                "SELECT c.search_config, t.word, count(*) FROM corpus_chunks AS c "
+                "JOIN unnest(c.search_vector) AS t(word, positions, weights) ON TRUE "
+                "WHERE c.superseded_at IS NULL GROUP BY 1, 2"
+            )
+        )
+        totals = await session.execute(
+            text(
+                "SELECT search_config, count(*) FROM corpus_chunks "
+                "WHERE superseded_at IS NULL GROUP BY 1"
+            )
+        )
+        expected = {(config, word): count for config, word, count in counted}
+        expected_totals = dict(totals.tuples().all())
+        frequencies = await session.execute(
+            select(
+                CorpusLexemeFrequency.config_name,
+                CorpusLexemeFrequency.lexeme,
+                CorpusLexemeFrequency.chunk_count,
+            )
+        )
+        assert {(config, word): count for config, word, count in frequencies} == expected
+        stored = await session.execute(
+            select(CorpusLexemeTotal.config_name, CorpusLexemeTotal.chunk_count)
+        )
+        assert dict(stored.tuples().all()) == expected_totals
 
 
 # ------------------------------------------------------------------ citable at all ---
@@ -563,39 +614,34 @@ async def test_a_page_that_goes_back_to_an_earlier_text_is_stored_as_it_reads_no
 
 
 async def test_a_changed_source_no_longer_fails_when_a_released_answer_cites_it(
-    session: AsyncSession,
+    database: Database,
 ) -> None:
     """§3.6's defect, as the regression test it never had.
 
     This is the sharpest of the paths that deleted chunks, because it is the **request
     path**: a student meets an external source, its body has changed since somebody cited
     it, and the delete violates `fk_message_citations_chunk_id_corpus_chunks`.
-    `materialise_all` catches that as "an external result could not be materialised" and
+    `materialise_alone` catches that as "an external result could not be materialised" and
     the rung continues without it — so the student silently loses the source, and loses it
     again on every later turn, because the body still differs.
 
     The assertion is deliberately end-to-end rather than on the lifecycle call: what
     regressed was not `supersede`, it was whether this path reaches it at all.
     """
-    first = await write(session, candidate())
+    first = await write_alone(database, candidate())
     assert first
-    await _cite(session, first[0].chunk_id)
+    async with database.session() as session:
+        await _cite(session, first[0].chunk_id)
 
     revised = ABSTRACT.replace("1,200 participants", "1,450 participants")
-    passages = await materialise_all(
-        session,
-        (candidate(text=revised),),
-        disclosure=SourceKind.ACADEMIC.disclosure,
-        english_configuration="english",
-        arabic_configuration="arabic",
-        now=NOW,
-    )
+    passages = await write_alone(database, candidate(text=revised))
 
     # Before the fix this was `()` — the violation was swallowed and the source vanished.
     assert passages
     assert "1,450 participants" in " ".join(passage.text for passage in passages)
     # And the citation that caused the violation still resolves to what it quoted.
-    resolved = await corpus.chunk_texts(session, [first[0].chunk_id])
+    async with database.session() as session:
+        resolved = await corpus.chunk_texts(session, [first[0].chunk_id])
     assert "1,200 participants" in resolved[first[0].chunk_id][0]
 
 
@@ -733,187 +779,161 @@ async def test_a_candidate_with_no_text_yields_nothing(session: AsyncSession) ->
     assert await write(session, candidate(text="   ")) == ()
 
 
-async def test_one_bad_candidate_does_not_cost_the_batch(session: AsyncSession) -> None:
+async def test_a_candidate_the_database_refuses_costs_only_itself(database: Database) -> None:
     """§10.1.1's tolerance for a missing source, one level down: four usable results out of
-    five is four usable results."""
-    passages = await materialise_all(
-        session,
-        [candidate("doi:10.1/a"), candidate("doi:10.1/b", text=""), candidate("doi:10.1/c")],
-        disclosure=SourceKind.ACADEMIC.disclosure,
-        english_configuration="english",
-        arabic_configuration="arabic",
-        now=NOW,
-    )
-
-    assert {p.document_id for p in passages} == {
-        document_identity("doi:10.1/a"),
-        document_identity("doi:10.1/c"),
-    }
-
-
-async def test_a_candidate_the_database_refuses_does_not_poison_the_batch(
-    session: AsyncSession,
-) -> None:
-    """**The failure the test above cannot reach.** An empty body returns before any write;
-    a row Postgres refuses fails the *flush*, and without a SAVEPOINT that leaves the whole
-    session unusable — every later candidate, and the caller's commit, fail with it. A document
-    without a language is such a row.
-    """
+    five is four usable results. A document without a language is a row Postgres refuses."""
     refused = replace(candidate("doi:10.1/b"), language=None)  # type: ignore[arg-type]
-    passages = await materialise_all(
-        session,
-        [
-            candidate("doi:10.1/a"),
-            refused,
-            candidate("doi:10.1/c"),
-        ],
-        disclosure=SourceKind.ACADEMIC.disclosure,
+
+    written = await materialise_each(
+        database,
+        [candidate("doi:10.1/a"), refused, candidate("doi:10.1/c")],
+        until=None,
+        disclosure="",
         english_configuration="english",
         arabic_configuration="arabic",
         now=NOW,
     )
-    await session.commit()
 
-    assert {p.document_id for p in passages} == {
+    assert [p.document_id for p in written] == [
         document_identity("doi:10.1/a"),
         document_identity("doi:10.1/c"),
-    }
-    assert await session.get(CorpusDocument, document_identity("doi:10.1/b")) is None
-
-
-async def test_writes_go_in_identity_order_and_passages_come_back_in_the_callers(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Identity order is what stops two turns with overlapping results deadlocking on each
-    other's rows; the caller's order is what the web and paper rungs rerank from."""
-    written: list[str] = []
-    real = materialise_module.materialise
-
-    async def recording(
-        session: AsyncSession, item: ExternalCandidate, **options: object
-    ) -> tuple[Passage, ...]:
-        written.append(item.canonical_id)
-        return await real(session, item, **options)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(materialise_module, "materialise", recording)
-
-    passages = await materialise_all(
-        session,
-        [candidate("doi:10.9/z"), candidate("doi:10.1/a")],
-        disclosure=SourceKind.ACADEMIC.disclosure,
-        english_configuration="english",
-        arabic_configuration="arabic",
-        now=NOW,
-    )
-
-    assert written == ["doi:10.1/a", "doi:10.9/z"]
-    assert passages[0].document_id == document_identity("doi:10.9/z")
-    assert passages[-1].document_id == document_identity("doi:10.1/a")
-
-
-async def test_a_document_another_turn_is_writing_is_reused_rather_than_lost(
-    database: Database,
-) -> None:
-    """**Two turns meeting one uncached paper at the same moment.** The second finds no
-    document and waits, on the statistics lock it takes before inserting, until the first
-    commits. Its insert then meets the first's key. It must then reuse what the first wrote —
-    not log a failure and lose the passage."""
-    item = candidate("doi:10.1/shared")
-
-    async def second_turn() -> tuple[Passage, ...]:
-        async with database.session() as session:
-            return await materialise_all(
-                session,
-                [item],
-                disclosure=SourceKind.ACADEMIC.disclosure,
-                english_configuration="english",
-                arabic_configuration="arabic",
-                now=NOW,
-            )
-
-    async with database.session() as first:
-        await write(first, item)
-        racing = asyncio.create_task(second_turn())
-        await until_waiting_on_a_lock(database)
-    passages = await racing
-
-    assert passages
-    assert {p.document_id for p in passages} == {document_identity("doi:10.1/shared")}
+    ]
     async with database.session() as session:
-        documents = await session.scalar(
-            select(func.count())
-            .select_from(CorpusDocument)
-            .where(CorpusDocument.id == document_identity("doi:10.1/shared"))
+        assert await session.get(CorpusDocument, document_identity("doi:10.1/b")) is None
+
+
+async def test_a_new_document_waits_for_the_statistics_only_once_it_is_written(
+    database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lock is one for the whole corpus. Taken before the document it was held over about
+    seventeen statements, 0.15 to 0.4 s a paper, and ten turns at once spent their time in it."""
+    lexed: list[int | None] = []
+    real = corpus.lock_lexeme_statistics
+
+    async def counting(session: AsyncSession) -> None:
+        lexed.append(
+            await session.scalar(
+                select(func.count())
+                .select_from(CorpusChunk)
+                .where(CorpusChunk.search_vector.is_not(None))
+            )
         )
-    assert documents == 1
+        await real(session)
+
+    monkeypatch.setattr(corpus, "lock_lexeme_statistics", counting)
+
+    passages = await write_alone(database, candidate(text=f"{ABSTRACT} " * 40))
+
+    assert len(passages) > 1
+    assert lexed == [len(passages)]
 
 
 async def test_two_turns_meeting_one_new_document_take_turns_rather_than_deadlocking(
     database: Database,
 ) -> None:
-    """**The second cycle the corpus statistics allowed.** The first turn has written one result,
-    so it holds the statistics rows it counted. The second writes a document the first has not
-    reached yet, then waits for those rows. The first then meets that same document and waits on
-    the key the second holds. Each waits for the other, and Postgres aborts one. The second must
-    wait before it writes anything, so the first writes the document and the second reuses it."""
+    """**The cycle a lock taken late could close.** The first turn has inserted the paper and waits
+    for the statistics lock while it holds the paper's key; the second waits for that key. The
+    holder of the lock wants neither, so the first goes on, and the second reuses what it wrote."""
     shared = candidate("doi:10.1/shared")
 
-    async def second_turn() -> tuple[Passage, ...]:
-        async with database.session() as session:
-            return await materialise_all(
-                session,
-                [shared],
-                disclosure=SourceKind.ACADEMIC.disclosure,
-                english_configuration="english",
-                arabic_configuration="arabic",
-                now=NOW,
-            )
+    async with database.session() as holder:
+        await corpus.lock_lexeme_statistics(holder)
+        turns = [asyncio.create_task(write_alone(database, shared)) for _ in range(2)]
+        await until_waiting_on_a_lock(database, sessions=2)
+    first, second = await asyncio.gather(*turns)
 
-    async with database.session() as first:
-        await write(first, candidate("doi:10.1/first"))
-        racing = asyncio.create_task(second_turn())
-        await until_waiting_on_a_lock(database)
-        await write(first, shared)
-    passages = await racing
-
-    assert passages
-    assert {p.document_id for p in passages} == {document_identity("doi:10.1/shared")}
+    assert first
+    assert [p.chunk_id for p in first] == [p.chunk_id for p in second]
     async with database.session() as session:
-        documents = await session.scalar(
-            select(func.count())
-            .select_from(CorpusDocument)
-            .where(CorpusDocument.id == document_identity("doi:10.1/shared"))
-        )
-    assert documents == 1
+        assert await session.scalar(select(func.count()).select_from(CorpusDocument)) == 1
+    await assert_statistics_are_exact(database)
+
+
+async def test_many_turns_writing_at_once_lose_nothing_and_count_exactly(
+    database: Database,
+) -> None:
+    """The outside sources of one turn are asked together (§32.161), so several turns are twice as
+    many writers. Each writes documents of its own, three that every other one also met, in an
+    order of its own, and one that every turn met with a different text."""
+
+    async def turn(number: int) -> list[int]:
+        items = [
+            *(candidate(f"doi:10.{number}/{index}") for index in range(4)),
+            *(candidate(f"doi:10.1/shared-{index}") for index in range(3)),
+            candidate("url:https://a.test/", kind=DocumentKind.WEB, text=f"{ABSTRACT} {number}"),
+        ]
+        random.Random(number).shuffle(items)
+        return [len(await write_alone(database, item)) for item in items]
+
+    written = await asyncio.gather(*(turn(number) for number in range(100, 108)))
+
+    assert written == [[1] * 8] * 8
+    await assert_statistics_are_exact(database)
+
+
+async def test_new_documents_waiting_for_the_statistics_leave_connections_for_the_rest(
+    database: Database,
+) -> None:
+    """Each waits while it holds a connection, so only `QUEUED_SESSIONS` of them may at once."""
+    async with database.session() as writer:
+        await corpus.lock_lexeme_statistics(writer)
+        waiting = [
+            asyncio.create_task(write_alone(database, candidate(f"doi:10.1/new-{index}")))
+            for index in range(QUEUED_SESSIONS + 2)
+        ]
+        await until_waiting_on_a_lock(database, sessions=QUEUED_SESSIONS)
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.5):
+                await until_waiting_on_a_lock(database, sessions=QUEUED_SESSIONS + 1)
+    await asyncio.gather(*waiting)
+
+
+async def test_a_changed_document_waits_for_the_statistics_before_it_touches_its_rows(
+    database: Database,
+) -> None:
+    """Another writer can want the rows of a stored document, and one that waited for the lock with
+    those rows held would close a cycle with it (`corpus.lock_lexeme_statistics`). The label is
+    written before the text is, which takes the lock itself."""
+    await write_alone(database, candidate())
+    revised = replace(
+        candidate(text=ABSTRACT.replace("1,200 participants", "1,450 participants")),
+        registrant_preprint=True,
+    )
+
+    async with database.session() as other:
+        await corpus.lock_lexeme_statistics(other)
+        changing = asyncio.create_task(write_alone(database, revised))
+        await until_waiting_on_a_lock(database)
+        # Refused at once if the waiting turn held any of them.
+        await other.execute(select(CorpusDocument.id).with_for_update(nowait=True))
+        await other.execute(select(CorpusChunk.id).with_for_update(nowait=True))
+    changed = await changing
+
+    assert "1,450 participants" in changed[0].text
+    await assert_statistics_are_exact(database)
 
 
 async def test_a_turn_that_only_reuses_stored_results_does_not_wait_for_a_writer(
     database: Database,
 ) -> None:
     """A turn whose results are all stored and unchanged writes nothing, so it must not queue
-    behind a writer: another turn's new pages, or a book being ingested with its embedding calls
-    inside the transaction. Whatever orders the writers must be taken before a write, never at
-    the start of every turn."""
+    behind a writer: another turn's new pages, or a book being ingested. Nor behind the turns that
+    do wait for it, who may hold every place `Database.queued` has."""
     stored = candidate("doi:10.1/stored")
-    async with database.session() as setup:
-        await write(setup, stored)
-
-    async def reusing_turn() -> tuple[Passage, ...]:
-        async with database.session() as session:
-            return await materialise_all(
-                session,
-                [stored],
-                disclosure=SourceKind.ACADEMIC.disclosure,
-                english_configuration="english",
-                arabic_configuration="arabic",
-                now=NOW,
-            )
+    await write_alone(database, stored)
 
     async with database.session() as writer:
-        await write(writer, candidate("doi:10.1/new"))
-        passages = await asyncio.wait_for(reusing_turn(), timeout=LOCK_WAIT_TIMEOUT_SECONDS)
+        await corpus.lock_lexeme_statistics(writer)
+        waiting = [
+            asyncio.create_task(write_alone(database, candidate(f"doi:10.1/new-{index}")))
+            for index in range(QUEUED_SESSIONS + 1)
+        ]
+        await until_waiting_on_a_lock(database, sessions=QUEUED_SESSIONS)
+        passages = await asyncio.wait_for(
+            write_alone(database, stored), timeout=LOCK_WAIT_TIMEOUT_SECONDS
+        )
+    await asyncio.gather(*waiting)
 
-    assert passages
     assert {p.document_id for p in passages} == {document_identity("doi:10.1/stored")}
 
 

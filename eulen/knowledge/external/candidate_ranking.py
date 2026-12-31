@@ -64,14 +64,15 @@ and another writer can hold one of its rows for longer than the turn has, so the
 only briefly. A retraction reported just now is the one part a later turn could need and might not
 be told again, so it is written first and by itself, with whatever links it to the paper's other
 names, and goes on being tried after the turn has its papers. **Until it is written it is kept in
-memory** (`_unfiled`) and read with the stored records, because the next rung of the same descent
-may find the paper by another name within the second. Another process does not see it until it is
-written: there the paper is excluded only if a provider reports the retraction again. One that
-could not be written is kept until a later turn that meets a retracted paper writes it, after its
-own and apart from them, this process ends, or `UNFILED_REPORTS` newer ones push it out. One whose
-values the database refuses is let go, because it would be refused every time. The rest is
-optional: a work that is not catalogued carries no boost, and is catalogued by the next turn that
-meets it.
+memory** (`_unfiled`) and read with the stored records, because the next turn, or the second
+attempt of this one, may find the paper by another name within the second. A rung asked beside this
+one may have given it already, which is what `PapersMet` is for. Another process does not see it
+until it is written: there the paper is excluded only if a provider reports the retraction again.
+One that could not be written is kept until a later turn that meets a retracted paper writes it,
+after its own and apart from them, this process ends, or `UNFILED_REPORTS` newer ones push it out.
+One whose values the database refuses is let go, because it would be refused every time. The rest
+is optional: a work that is not catalogued carries no boost, and is catalogued by the next turn
+that meets it.
 
 **Bounded by the caller, and it knows by when.** `AcademicSource.search` wraps its call to
 this stage in its own `asyncio.wait_for` against the rung's remaining budget, and
@@ -81,7 +82,7 @@ is given up first: the label, then the rerank, which ends `WRITE_SECONDS` before
 not yet written, so that running short costs the papers their best order before it costs any paper.
 
 **Disclosure travels on the candidate when the candidate has one, and on the call
-otherwise.** `materialise_all` takes one `disclosure` string as its default, which is all
+otherwise.** `materialise_each` takes one `disclosure` string as its default, which is all
 every existing caller has ever needed — a whole rung's output described one way. Rung 4 is
 the first caller whose own candidates are not uniform: an abstract found by `search_papers`
 and a passage found by `read_paper` are different kinds of evidence about the same paper,
@@ -110,30 +111,33 @@ import math
 import time
 import uuid
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Final
 
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.data.engine import Database
 from eulen.knowledge.external.boundary import chunk_text
 from eulen.knowledge.external.credibility import (
     CredibilitySignals,
     CredibilityStore,
+    PapersMet,
     adjustment,
+    by_paper,
     excluded,
     known,
-    linked_names,
 )
 from eulen.knowledge.external.fusion import merge
 from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.external.materialise import (
     ExternalCandidate,
     Standing,
-    materialise_all,
-    raise_if_cancelled,
+    materialise_each,
+    needs_a_write,
     standing_text,
 )
 from eulen.knowledge.external.models import SourceRecord, document_identity
@@ -198,9 +202,11 @@ async def rank(
     candidates: Sequence[ExternalCandidate],
     query: str,
     wanted: int,
+    met: PapersMet,
     disclosure: str,
     english_configuration: str,
     arabic_configuration: str,
+    retractions: Sequence[CredibilitySignals] = (),
     rerank_ceiling: int = 0,
     charge: Charge | None = None,
     preprints: PreprintResolver | None = None,
@@ -209,6 +215,12 @@ async def rank(
     """§10.5's stages 3 through 7, over one rung's candidates.
 
     `deadline` is the `time.monotonic()` instant the rung stops waiting at.
+
+    `met` is told what this rung learnt of its papers and which of them it may give
+    (`retrieval.descend` reads it once every rung has answered).
+
+    `retractions` are works a provider says are retracted and gives no text of. They are learnt and
+    catalogued as a candidate's own signals are, and are ranked nowhere.
 
     `rerank_ceiling` bounds how many candidates the cross-encoder sees, taking the
     highest-scoring prefix of the ordered list. Zero means unbounded, which is right for a rung
@@ -222,7 +234,7 @@ async def rank(
     """
     now = datetime.now(UTC)
 
-    if not candidates:
+    if not candidates and not retractions:
         return ()
 
     write_by = stop_asking = None
@@ -255,11 +267,15 @@ async def rank(
         else None
     )
     try:
-        reported = [candidate.signals for candidate in candidates if candidate.signals is not None]
+        reported = [
+            *(candidate.signals for candidate in candidates if candidate.signals is not None),
+            *retractions,
+        ]
         # Read before the rows are, so that a flag being written meanwhile is in one or the other.
         told = [*_unfiled, *reported]
         async with database.session() as session:
             linked = await store.linked(session, (key for each in told for key in each.keys))
+            met.learn(linked, told)
             records = known(linked, told)
             covered = [each for each in reported if _covered(each, records)]
             # What another turn could not write is written after them, and then let go.
@@ -274,6 +290,9 @@ async def rank(
                 [candidate for candidate in candidates if not _retracted(candidate, records)],
                 records,
             )
+            for candidate in admissible:
+                if candidate.signals is not None:
+                    met.give(document_identity(candidate.canonical_id), candidate.signals)
             standing = await standing_text(session, admissible)
         if linked.unread:
             logger.warning(
@@ -312,49 +331,42 @@ async def rank(
     chosen = dict.fromkeys(passage.document_id for passage in reranked[:wanted])
     found = {document_identity(paper.canonical_id): paper for paper in admissible}
     papers = _preprinted(_resolved(resolver, [found[each] for each in chosen]), answers)
-    papers.sort(key=lambda paper: _needs_a_write(paper, standing))
-    written: list[Passage] = []
-    failure: Exception | None = None
-    try:
-        async with asyncio.timeout(
-            None if deadline is None else deadline - HANDOVER_SECONDS - time.monotonic()
-        ):
-            for paper in papers:
-                try:
-                    async with database.session() as session:
-                        stored_as = await materialise_all(
-                            session,
-                            [paper],
-                            disclosure=disclosure,
-                            english_configuration=english_configuration,
-                            arabic_configuration=arabic_configuration,
-                            now=now,
-                        )
-                except Exception as error:
-                    raise_if_cancelled(error)
-                    failure = error
-                    logger.warning("A paper could not be written", exc_info=True)
-                else:
-                    written += stored_as
-    except TimeoutError as error:
-        failure = error
-        if written:
-            logger.info(
-                "The time ran out before every paper was written; the ones that were are kept",
-                extra={"papers": len(papers), "passages": len(written)},
-            )
-    if failure is not None and not written:
-        raise failure
-    # The next rung of this descent reads what this one catalogued, so it is worth the moment it
+    papers.sort(key=lambda paper: needs_a_write(paper, standing))
+    written = await materialise_each(
+        database,
+        papers,
+        until=None if deadline is None else deadline - HANDOVER_SECONDS,
+        disclosure=disclosure,
+        english_configuration=english_configuration,
+        arabic_configuration=arabic_configuration,
+        now=now,
+    )
+    # A second attempt of this descent reads what this one catalogued, so it is worth the moment it
     # takes, and no more than that. The write itself goes on (`_catalogue`).
     wait_until = catalogue_by if write_by is None else min(catalogue_by, write_by)
     await asyncio.wait({catalogue}, timeout=max(0.0, wait_until - time.monotonic()))
     return _cited(reranked, written, wanted=wanted)
 
 
-def _needs_a_write(paper: ExternalCandidate, standing: Mapping[uuid.UUID, Standing]) -> bool:
-    stored = standing.get(document_identity(paper.canonical_id))
-    return stored is None or stored.changed_by(paper)
+async def look_up(
+    database: Database,
+    store: CredibilityStore,
+    papers: Mapping[uuid.UUID, Sequence[CredibilitySignals]],
+    *,
+    met: PapersMet,
+) -> None:
+    """Tell `met` what is known of these papers, each by the document it would be given as, and
+    each in every way it can be read (`PapersMet.give`).
+
+    For a source that finds papers and says nothing of them itself: a web page can be one.
+    """
+    told = [*_unfiled]
+    named = [*told, *(each for readings in papers.values() for each in readings)]
+    async with database.session() as session:
+        linked = await store.linked(session, (key for each in named for key in each.keys))
+    met.learn(linked, told)
+    for document_id, readings in papers.items():
+        met.give(document_id, *readings)
 
 
 def _covered(signals: CredibilitySignals, records: Mapping[str, SourceRecord]) -> bool:
@@ -368,16 +380,23 @@ def _keep(flagged: Sequence[CredibilitySignals]) -> None:
     Past the bound the oldest paper goes, with everything that names it: half of it would be a
     flag that no longer covers all its names. One without a flag here goes first, because its flag
     is stored and only a further name of it is forgotten."""
+    held = [(each.retracted, {*each.keys}) for each in _unfiled]
     for each in flagged:
-        if not any(
-            held.retracted >= each.retracted and {*held.keys} >= {*each.keys} for held in _unfiled
-        ):
+        names = {*each.keys}
+        if not any(flag >= each.retracted and known_by >= names for flag, known_by in held):
             _unfiled.append(each)
-    while len(_unfiled) > UNFILED_REPORTS:
-        flagged_here = linked_names([each for each in _unfiled if each.retracted], _unfiled)
-        oldest = next((each for each in _unfiled if each.keys[0] not in flagged_here), _unfiled[0])
-        gone = linked_names([oldest], _unfiled)
-        _unfiled[:] = [each for each in _unfiled if each.keys[0] not in gone]
+            held.append((each.retracted, names))
+    excess = len(_unfiled) - UNFILED_REPORTS
+    if excess <= 0:
+        return
+    gone: set[str] = set()
+    # The sort keeps the order of age among those with a flag, and among those without.
+    for paper in sorted(by_paper(_unfiled), key=lambda paper: any(e.retracted for e in paper)):
+        if excess <= 0:
+            break
+        excess -= len(paper)
+        gone.update(each.keys[0] for each in paper)
+    _unfiled[:] = [each for each in _unfiled if each.keys[0] not in gone]
 
 
 async def _catalogue(
@@ -395,14 +414,15 @@ async def _catalogue(
     Each part is written by itself, so one that is cut short takes nothing else with it, and a
     failure is logged and raised to nobody: the turn's papers do not depend on it.
     """
-    for signals, seconds in (
-        (flagged, FLAG_SECONDS),
-        (held, FLAG_SECONDS),
-        (others, CATALOGUE_SECONDS),
+    for signals, seconds, session_of in (
+        # They may wait long for a row, and never behind the turns' papers.
+        (flagged, FLAG_SECONDS, database.queued_first),
+        (held, FLAG_SECONDS, database.queued_first),
+        (others, CATALOGUE_SECONDS, database.session),
     ):
         try:
             async with asyncio.timeout(seconds):
-                await _file(database, store, signals, now=now)
+                await _file(session_of, store, signals, now=now)
         except Exception:
             logger.warning(
                 "What the providers said about some works could not be catalogued",
@@ -412,7 +432,7 @@ async def _catalogue(
 
 
 async def _file(
-    database: Database,
+    session_of: Callable[[], AbstractAsyncContextManager[AsyncSession]],
     store: CredibilityStore,
     signals: Sequence[CredibilitySignals],
     *,
@@ -427,14 +447,14 @@ async def _file(
     if not signals:
         return
     try:
-        async with database.session() as session:
+        async with session_of() as session:
             await store.record(session, signals, now=now)
     except DBAPIError as error:
         if (getattr(error.orig, "sqlstate", None) or "")[:2] not in REFUSED:
             raise
         if len(signals) > 1:
             for each in signals:
-                await _file(database, store, [each], now=now)
+                await _file(session_of, store, [each], now=now)
             return
         logger.warning(
             "The database refuses what a provider said about a work; it is not catalogued",

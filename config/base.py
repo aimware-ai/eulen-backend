@@ -823,9 +823,11 @@ class AppSettings(ProcessSettings):
     A cap on the *selection*, not a consequence of the budget running out — the same
     discipline §11.5 applies to memory, for the same reason: passages that arrive because
     there was room are passages nothing decided to include. Eight is the working figure
-    §10.13's harness tunes; it is also the count at which descent through §10.1.1's
-    hierarchy stops, because a turn with eight relevant passages has been satisfied and
-    walking a further rung would spend latency for material nothing will read."""
+    §10.13's harness tunes; it is also the count at which the course books and the student's
+    own files are enough for §10.1.1's hierarchy to ask nothing outside, because a turn with
+    eight relevant passages has been satisfied. A question the router sends to the web is the
+    exception (§32.161). A quarter of it is what a source that found something is sure of, or
+    has room for (`retrieval.SHARE`)."""
 
     retrieval_candidate_limit: int = Field(default=50, ge=1)
     """How many candidates the hybrid arms produce before the cross-encoder (§10.5).
@@ -846,18 +848,25 @@ class AppSettings(ProcessSettings):
     Five, which is every one (founder, 2026-12-25, §32.148). It was three, and the student's
     course books and own files are always searched, so a question that needed papers never
     reached the web however little had been found. What bounds the walk now is what the turn
-    needs: it stops at `retrieval_top_k` passages, at the deadline below, and at the sources
-    the router chose. Lower this to stop it sooner; a skipped rung is recorded with its
+    needs: the outside sources are not asked once the first two hold `retrieval_top_k`
+    passages, and the deadline below bounds them all. Lower this to ask fewer: the outside
+    sources are asked together, so the places left go to them by priority before any answers,
+    and the web, the last, is the first to lose its own. A skipped rung is recorded with its
     reason (§10.11)."""
 
     retrieval_descent_timeout_seconds: float = Field(default=8.0, gt=0.0)
-    """The wall-clock deadline the whole descent shares, in seconds.
+    """The wall-clock deadline of one walk down the hierarchy, in seconds.
 
-    The other half of §10.1.1's bounded descent. A rung that has not answered by the
-    deadline reports `error` — never `empty`, which would be a false statement about the
-    student's coursework (§10.11) — and the remaining rungs are recorded as skipped for
-    budget. Eight seconds sits under the provider call it precedes rather than doubling a
-    turn's latency."""
+    The other half of §10.1.1's bounded descent. The course books and the student's own files
+    are asked first; every outside source is then asked at the same time, each with all of what
+    is left, so a slow one takes nothing from another (§32.161). A rung that has not answered by
+    the deadline reports `error` — never `empty`, which would be a false statement about the
+    student's coursework (§10.11). Eight seconds sits under the provider call it precedes rather
+    than doubling a turn's latency.
+
+    A walk that found next to nothing is followed by one more attempt, in other words, with a
+    bound of its own (`retrieval.SECOND_ATTEMPT_SECONDS`, five seconds), so the longest a turn
+    waits is the two together."""
 
     retrieval_relevance_floor: float = Field(default=0.42, ge=0.0, le=1.0)
     """The relevance beneath which a candidate is not a result at all (§10.11).

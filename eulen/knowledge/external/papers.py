@@ -214,6 +214,7 @@ class PaperPassageSource:
                     candidates=candidates,
                     query=request.query,
                     wanted=request.wanted,
+                    met=request.papers,
                     disclosure=SourceKind.PAPER_PASSAGES.disclosure,
                     english_configuration=self._english,
                     arabic_configuration=self._arabic,
@@ -264,7 +265,10 @@ class PaperPassageSource:
             part for part in ((request.hint or "").strip() or asked, request.about) if part
         )
         async with self._pacer.reserve(
-            FIRECRAWL, timeout_seconds=request.deadline_seconds, background=request.background
+            FIRECRAWL,
+            timeout_seconds=request.deadline_seconds,
+            background=request.background,
+            unanswered=request.unanswered,
         ) as decision:
             if not decision.allowed:
                 logger.info(
@@ -377,7 +381,10 @@ class PaperPassageSource:
         refusal is.
         """
         async with self._pacer.reserve(
-            FIRECRAWL, timeout_seconds=request.deadline_seconds, background=request.background
+            FIRECRAWL,
+            timeout_seconds=request.deadline_seconds,
+            background=request.background,
+            unanswered=request.unanswered,
         ) as decision:
             if not decision.allowed:
                 logger.info(

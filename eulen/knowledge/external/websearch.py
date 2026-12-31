@@ -15,7 +15,7 @@ that fixed order, so a search the first provider cannot answer — paced out, fa
 still has two independent providers to ask. Brave comes before Tavily on the measurement
 §33.1 item 7 took over 50 Arabic and 50 English queries: both found something readable for
 almost every question, and Brave's Arabic discovery p95 was 728 ms against Tavily's 4,531 ms, on
-a rung that is last in a descent sharing one 8-second budget. Bing's classic Search API is
+a rung with 8 seconds to discover, read and rank. Bing's classic Search API is
 retired (HTTP 410 since 2025-08-11), so it is not a candidate.
 
 **Brave and Tavily share a policy, not a connection pool, and that is deliberate.**
@@ -143,8 +143,9 @@ from eulen.accounts.models import User
 from eulen.accounts.pricing.vendors import Vendor, billed_as
 from eulen.data.engine import Database
 from eulen.knowledge.charging import charger
-from eulen.knowledge.external import boundary
+from eulen.knowledge.external import boundary, candidate_ranking
 from eulen.knowledge.external.cache import WebCache
+from eulen.knowledge.external.credibility import CredibilityStore, PapersMet
 from eulen.knowledge.external.fetch import (
     AuthenticationWallError,
     FetchLadder,
@@ -152,7 +153,7 @@ from eulen.knowledge.external.fetch import (
     ThrottledError,
 )
 from eulen.knowledge.external.guard import SSRFRejectedError, normalise_url
-from eulen.knowledge.external.materialise import ExternalCandidate, materialise_all
+from eulen.knowledge.external.materialise import ExternalCandidate, materialise_each
 from eulen.knowledge.external.models import document_identity
 from eulen.knowledge.external.pacing import ProviderPacer
 from eulen.knowledge.external.providers import (
@@ -161,6 +162,7 @@ from eulen.knowledge.external.providers import (
     ProviderRejectedError,
     raise_for_status,
 )
+from eulen.knowledge.external.works import paper_at
 from eulen.knowledge.models import (
     CapabilityState,
     CorpusDocument,
@@ -180,8 +182,8 @@ from eulen.knowledge.text import dominant_language
 
 logger = logging.getLogger(__name__)
 
-DISCOVERY_TIMEOUT_MARGIN: Final = 0.8
-"""The share of a rung's deadline a discovery call may take.
+DISCOVERY_TIMEOUT_MARGIN: Final = 0.4
+"""The share of the time left that one provider's discovery call may take.
 
 Named for the stage rather than for a vendor: it was `TAVILY_TIMEOUT_MARGIN` while Tavily was
 primary, which stopped being accurate the moment §33.1 item 7 moved the default to Brave.
@@ -190,6 +192,10 @@ Discovery is the cheap half; the fetches that follow are what actually cost time
 A search allowed the whole deadline would leave nothing to read what it found, which is the
 one failure shape that produces a rung reporting `empty` while having been perfectly
 successful at finding URLs.
+
+Per provider, and less than half, because the next one has to be left the time to answer and to
+be read: at 0.8 a first provider that did not answer left the other two 1.6 of 8 seconds. An
+answer takes 0.7 to 1.3 s (measured 2026-12-31).
 """
 
 BRAVE_SEARCH_LANGUAGES: Final[frozenset[str]] = frozenset(
@@ -274,13 +280,20 @@ empty page does not lose the rung, and few enough that a web-search call has a b
 the separate web-search quota (§18.2) can honestly represent.
 """
 
-READ_SHARE: Final = 0.75
+READ_SHARE: Final = 0.65
 """The share of the time left after discovery that the pages are given to be read.
 
 The rest is for what comes after them, which is database writes and the reranker (itself
 bounded at three seconds). A page not read by then is dropped and the pages that were read go
 on; before §32.82 the rung had one deadline for everything, and a page that ran past it took
-the pages already read with it."""
+the pages already read with it. It was 0.75, under which a search with one slow page ended 40 ms
+after its eight seconds (measured 2026-12-31)."""
+
+RERANK_SECONDS: Final = 1.0
+"""What the page writes leave at the end of the rung, so that the passages are ranked and not
+only cut: a page is up to dozens of passages, and unranked the first page's first ones win. Half of
+what is left where that is less than two seconds: a slow discovery and a page that took its whole
+time leave about one, and with all of it kept for the ranking nothing would be stored to rank."""
 
 
 class WebSearch(Protocol):
@@ -620,6 +633,16 @@ _NEVER_SENT: Final = (
 )
 
 
+def _did_not_answer(error: Exception) -> bool:
+    """Whether a discovery call that failed is worth making again: a timeout, a broken connection
+    or a server error, and not a refusal or a request to slow down, which stand."""
+    return (
+        isinstance(error, ProviderError)
+        and not isinstance(error, (ProviderRateLimitedError, ProviderRejectedError))
+        and (error.status is None or error.status >= SERVER_ERROR)
+    )
+
+
 def may_have_been_billed(error: BaseException) -> bool:
     """Whether a discovery call that raised may still be on the vendor's invoice (§32.110).
 
@@ -761,6 +784,9 @@ class WebSearchSource:
         Holding the gate open across the call is what lets a provider's `429` or rejected
         credential cool it down, because the exception passes through the gate before discovery
         moves on. Only when every provider is paced out is the rung `rate_limited`.
+
+        **A provider with no other behind it is asked once more** if it did not answer, in what
+        time is left: production has one (2026-12-31), and its single timeout was the whole web.
         """
         started = time.monotonic()
         permission = await self._permitted(request)
@@ -774,7 +800,8 @@ class WebSearchSource:
         passages: tuple[Passage, ...] = ()
         try:
             answered: tuple[str, ...] | None = None
-            for provider in self._usable(datetime.now(UTC)):
+            asking = list(self._usable(datetime.now(UTC)))
+            for provider in asking:
                 if time.monotonic() >= deadline:
                     break
                 try:
@@ -782,6 +809,7 @@ class WebSearchSource:
                         provider.name,
                         timeout_seconds=max(0.0, deadline - time.monotonic()),
                         background=request.background,
+                        unanswered=request.unanswered,
                     ) as decision:
                         if not decision.allowed:
                             paced_out = True
@@ -812,7 +840,9 @@ class WebSearchSource:
                         if not await self._approved(meter, provider):
                             continue
                         results = await self._discover(provider, request, meter, deadline)
-                except Exception:
+                except Exception as error:
+                    if len(asking) == 1 and _did_not_answer(error):
+                        asking.append(provider)
                     logger.warning(
                         "A web-search provider failed; the next one is asked",
                         exc_info=True,
@@ -973,27 +1003,17 @@ class WebSearchSource:
         self, provider: WebSearch, request: SourceRequest, meter: SearchMeter, deadline: float
     ) -> tuple[str, ...]:
         """One provider's discovery call, recorded as its vendor bills it (§32.110)."""
-        # The names lead, because a provider's bound cuts a long question at its end.
-        query = " ".join(
-            part
-            for part in (
-                request.place,
-                request.about,
-                (request.hint or "").strip() or request.query,
-            )
-            if part
-        )
         vendor = billed_as(provider.name)
-        remaining = max(0.0, deadline - time.monotonic())
+        allowed = max(0.0, deadline - time.monotonic()) * DISCOVERY_TIMEOUT_MARGIN
         try:
             results = await asyncio.wait_for(
                 provider.search(
-                    query,
+                    request.for_the_web,
                     language=request.language,
                     limit=max(MAX_FETCHES, request.wanted),
-                    timeout=remaining * DISCOVERY_TIMEOUT_MARGIN,
+                    timeout=allowed,
                 ),
-                timeout=remaining,
+                timeout=allowed,
             )
         except BaseException as error:
             # A refusal is not an invoice. A search that reached a vendor that bills unanswered
@@ -1031,6 +1051,7 @@ class WebSearchSource:
             background=request.background,
             budget_seconds=(deadline - time.monotonic()) * READ_SHARE,
         )
+        documents = await self._admissible(documents, met=request.papers)
         if not documents:
             return ()
 
@@ -1047,21 +1068,40 @@ class WebSearchSource:
             )
             for document in documents
         )
-        async with self._database.session() as session:
-            passages = await materialise_all(
-                session,
-                candidates,
-                disclosure=self.kind.disclosure,
-                english_configuration=self._english,
-                arabic_configuration=self._arabic,
-                now=now,
-            )
-        if not passages:  # pragma: no cover — boundary.extract guarantees non-blank text
-            return ()
+        # Best result first, each in its own transaction, so the pages written when the time runs
+        # out are used and the paper rungs asked beside this one get the corpus's lock in between.
+        passages = await materialise_each(
+            self._database,
+            candidates,
+            until=deadline - min(RERANK_SECONDS, (deadline - time.monotonic()) / 2),
+            disclosure=self.kind.disclosure,
+            english_configuration=self._english,
+            arabic_configuration=self._arabic,
+            now=now,
+        )
         reranked = await self._reranker.rerank(
             request.query, passages, charge=charger(self._credits, request), deadline=deadline
         )
         return tuple(reranked[: max(1, request.wanted)])
+
+    async def _admissible(
+        self, documents: tuple[boundary.ExtractedDocument, ...], *, met: PapersMet
+    ) -> tuple[boundary.ExtractedDocument, ...]:
+        """`documents` without the pages of papers known to be retracted (§32.40).
+
+        A page is known for a paper's by its address alone (`works.paper_at`), so a copy on a site
+        that numbers it another way is not. One whose paper another source of this turn is told
+        about later is left out by the descent (`PapersMet`).
+        """
+        pages = {document_identity(f"url:{page.url}"): page for page in documents}
+        papers = {
+            page_id: readings for page_id, page in pages.items() if (readings := paper_at(page.url))
+        }
+        if not papers:
+            return documents
+        await candidate_ranking.look_up(self._database, CredibilityStore(), papers, met=met)
+        retracted = met.retracted()
+        return tuple(page for page_id, page in pages.items() if page_id not in retracted)
 
     async def _read(
         self,

@@ -61,7 +61,7 @@ from eulen.data.engine import Database
 from eulen.inference.client import CredentialReference
 from eulen.knowledge import rerank
 from eulen.knowledge.external import candidate_ranking
-from eulen.knowledge.external.credibility import CredibilityStore
+from eulen.knowledge.external.credibility import CredibilityStore, PapersMet
 from eulen.knowledge.external.fusion import fuse
 from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.external.materialise import ExternalCandidate
@@ -257,6 +257,7 @@ async def rank_query(
         candidates=candidates,
         query=query,
         wanted=wanted,
+        met=PapersMet(),
         disclosure=DISCLOSURE,
         english_configuration=settings.retrieval_text_search_config_en,
         arabic_configuration=settings.retrieval_text_search_config_ar,

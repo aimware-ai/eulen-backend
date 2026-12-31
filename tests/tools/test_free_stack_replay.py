@@ -23,7 +23,7 @@ from datetime import UTC, datetime
 
 from eulen.data.engine import Database
 from eulen.knowledge.external import candidate_ranking
-from eulen.knowledge.external.credibility import CredibilitySignals, CredibilityStore
+from eulen.knowledge.external.credibility import CredibilitySignals, CredibilityStore, PapersMet
 from eulen.knowledge.external.fusion import fuse
 from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.external.materialise import ExternalCandidate
@@ -104,6 +104,7 @@ async def production_titles(
         candidates=fused,
         query="photosynthesis light reactions",
         wanted=10_000,
+        met=PapersMet(),
         disclosure="peer-reviewed or preprint literature",
         english_configuration="english",
         arabic_configuration="arabic",

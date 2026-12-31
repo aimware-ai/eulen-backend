@@ -797,6 +797,7 @@ class ProviderPacer:
         background: bool = False,
         authenticated: bool = False,
         credit_hold: int = 0,
+        unanswered: set[str] | None = None,
     ) -> AsyncIterator[PacingDecision]:
         """Reserve the right to make one call, and report what happened to it.
 
@@ -821,7 +822,9 @@ class ProviderPacer:
 
         **Only the provider-error family is read as a verdict on the vendor.** A `429` or a
         rejected credential is a signal and cools the vendor down at once; a transport
-        failure or one of our own slice timeouts counts towards `failure_threshold`; anything
+        failure or one of our own slice timeouts counts towards `failure_threshold`, once for
+        each turn: `unanswered` is the vendors that have failed the caller's turn, and a second
+        failure of one of them says nothing new about it to everybody else; anything
         else — a bug in this process, a database failure on the way to the call, a cancelled
         turn — leaves the vendor's state exactly as it was. That last rule is why a
         credit-reservation failure can sit inside the manager without being misread as a
@@ -865,6 +868,10 @@ class ProviderPacer:
             raise
         except ProviderError:
             outcome = _Report.FAILURE
+            if unanswered is not None:
+                if vendor in unanswered:
+                    outcome = _Report.CANCELLED
+                unanswered.add(vendor)
             raise
         except Exception:
             outcome = _Report.CANCELLED

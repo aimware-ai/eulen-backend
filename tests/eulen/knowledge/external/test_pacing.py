@@ -666,6 +666,28 @@ async def test_our_own_failures_have_to_repeat_before_anything_changes(
     assert await field(redis, "fails") == 0
 
 
+async def test_one_turn_s_failures_of_a_vendor_count_as_one(redis: RedisConnection) -> None:
+    """A turn asks a vendor again when it did not answer, and once more in other words (§32.161).
+    Counted each time, two unlucky turns paused the web for every student."""
+    await fresh(redis)
+    gate = pacer(redis, rate=100.0, burst=20, penalty=60.0, threshold=3)
+
+    async def turn(asks: int) -> None:
+        unanswered: set[str] = set()
+        for _ in range(asks):
+            with pytest.raises(ProviderError):
+                async with gate.reserve(VENDOR, timeout_seconds=1.0, unanswered=unanswered):
+                    raise ProviderError(VENDOR, "boom")
+
+    await turn(4)
+    assert await field(redis, "fails") == 1
+    await turn(2)
+    assert (await field(redis, "fails"), await field(redis, "cooldown_until")) == (2, 0)
+
+    await turn(1)
+    assert await field(redis, "cooldown_until") > 0
+
+
 async def test_a_success_clears_the_failure_count(redis: RedisConnection) -> None:
     await fresh(redis)
     gate = pacer(redis, rate=100.0, burst=20)

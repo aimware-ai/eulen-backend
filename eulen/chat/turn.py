@@ -137,7 +137,7 @@ from eulen.knowledge.corpus import Embedded
 from eulen.knowledge.runtime import KnowledgeRuntime
 from eulen.knowledge.scope import Scope, ScopeKind
 from eulen.knowledge.silos import Silo
-from eulen.knowledge.sources import SourceRequest
+from eulen.knowledge.sources import SourceKind, SourceRequest
 from eulen.memory import service as memory_service
 from eulen.services import skills as skill_library
 from eulen.services.diagrams import inline_diagrams
@@ -1471,7 +1471,13 @@ class TurnRunner:
         decision: routing.RoutingDecision,
         reservation_id: uuid.UUID | None,
     ) -> retrieval.Grounding:
-        """One walk down the sources this turn's classification allows (§10.1.1)."""
+        """One walk down the sources this turn's classification allows (§10.1.1).
+
+        **The web is one of them whatever the router named** (§32.161): a turn that retrieves is
+        asking what is out there, and the student's own switch and allowance are what decide
+        whether the web may be asked. Where the router did name it, the question is about
+        something current, so it is asked even if stored material fills the answer.
+        """
         request = SourceRequest(
             query=prepared.words,
             thread_id=prepared.thread.id,
@@ -1498,8 +1504,9 @@ class TurnRunner:
             self._knowledge.registry,
             request=request,
             budget=self._knowledge.budget(),
-            eligible=decision.sources or None,
+            eligible=(*decision.sources, SourceKind.WEB_SEARCH) if decision.sources else None,
             top_k=self._knowledge.top_k,
+            required={SourceKind.WEB_SEARCH} & set(decision.sources),
         )
 
     def assemble(
@@ -1525,9 +1532,10 @@ class TurnRunner:
         was pending.
         """
         states = grounding.states()
+        files_only = prepared.scope is not None and prepared.scope.names_files
 
         def render(count: int) -> str | None:
-            return passages.block(grounding.passages[:count], states)
+            return passages.block(grounding.passages[:count], states, files_only=files_only)
 
         return assembly.assemble(
             language=prepared.language,

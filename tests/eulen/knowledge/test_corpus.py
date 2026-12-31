@@ -112,6 +112,79 @@ async def test_a_chunk_is_lexed_on_the_way_in(session: AsyncSession) -> None:
     assert "mitosi" in str(stored)
 
 
+async def test_chunks_written_together_are_the_ones_add_chunk_would_write(
+    session: AsyncSession,
+) -> None:
+    """The same vectors, configurations and measures, and the same shared counts."""
+
+    async def counted() -> dict[tuple[str, str], int]:
+        rows = await session.execute(
+            select(
+                CorpusLexemeFrequency.config_name,
+                CorpusLexemeFrequency.lexeme,
+                CorpusLexemeFrequency.chunk_count,
+            )
+        )
+        totals = await session.execute(
+            select(CorpusLexemeTotal.config_name, CorpusLexemeTotal.chunk_count)
+        )
+        return {(a, b): n for a, b, n in rows} | {(a, "*"): n for a, n in totals}
+
+    async def stored(document: CorpusDocument) -> list[tuple[Any, ...]]:
+        rows = await session.execute(
+            select(
+                CorpusChunk.order_index,
+                CorpusChunk.text,
+                CorpusChunk.token_count,
+                CorpusChunk.search_config,
+                CorpusChunk.search_vector,
+            )
+            .where(CorpusChunk.document_id == document.id)
+            .order_by(CorpusChunk.order_index)
+        )
+        return [tuple(row) for row in rows]
+
+    bodies = [ENGLISH, ARABIC, ENGLISH]
+    one_by_one, together = await _document(session), await _document(session)
+
+    start = await counted()
+    for index, body in enumerate(bodies):
+        await corpus.add_chunk(
+            session,
+            one_by_one,
+            body=body,
+            order_index=index,
+            english_configuration="english",
+            arabic_configuration="arabic",
+        )
+    middle = await counted()
+    chunks = await corpus.add_chunks(
+        session,
+        together,
+        bodies,
+        english_configuration="english",
+        arabic_configuration="arabic",
+    )
+    end = await counted()
+
+    assert await stored(together) == await stored(one_by_one)
+    assert [chunk.text for chunk in chunks] == bodies
+    first = {key: middle[key] - start.get(key, 0) for key in middle}
+    assert {key: end[key] - middle[key] for key in end} == first
+    assert any(first.values())
+
+
+async def test_no_chunks_is_nothing_to_write(session: AsyncSession) -> None:
+    document = await _document(session)
+
+    assert (
+        await corpus.add_chunks(
+            session, document, [], english_configuration="english", arabic_configuration="arabic"
+        )
+        == []
+    )
+
+
 async def test_an_arabic_document_is_lexed_with_the_arabic_configuration(
     session: AsyncSession,
 ) -> None:

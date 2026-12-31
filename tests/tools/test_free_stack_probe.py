@@ -16,7 +16,7 @@ import pytest
 
 from config.base import AppSettings
 from tests.eulen.knowledge.external.test_providers import DOAJ_ARTICLE, OPENALEX_WORK, PMC_XML
-from tests.tools.recorded import CROSSREF_ITEM, RecordedWeb, install
+from tests.tools.recorded import CROSSREF_ITEM, CROSSREF_RETRACTED, RecordedWeb, install
 from tools import free_stack_probe as probe
 
 
@@ -38,7 +38,8 @@ def _answering(web: RecordedWeb) -> RecordedWeb:
 
     def crossref(request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(
-            200, json={"message": {"total-results": 99, "items": [CROSSREF_ITEM]}}
+            200,
+            json={"message": {"total-results": 99, "items": [CROSSREF_ITEM, CROSSREF_RETRACTED]}},
         )
 
     def pubmed(request: httpx2.Request) -> httpx2.Response:
@@ -109,7 +110,8 @@ def test_every_provider_is_probed_under_every_shape(
         "shipping (query=)",
         "bibliographic",
     ]
-    assert crossref[0]["total"] == 99
+    # A retraction reported without an abstract is no candidate, so it is not kept.
+    assert (crossref[0]["total"], crossref[0]["returned"], crossref[0]["kept"]) == (99, 2, 1)
 
     pubmed = by[("pubmed", "en")]["shapes"]
     assert pubmed[0]["returned"] == 2

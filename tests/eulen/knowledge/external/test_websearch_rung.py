@@ -18,10 +18,12 @@ The three properties, in the order a turn meets them:
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
+from typing import Any
 
 import httpx2
 import pytest
@@ -43,17 +45,19 @@ from eulen.accounts.subscriptions import (
 )
 from eulen.data.engine import Database
 from eulen.data.redis import RedisConnection
+from eulen.knowledge import retrieval
 from eulen.knowledge.external.boundary import RawResponse
 from eulen.knowledge.external.cache import GONE_TTL, WebCache, url_hash
+from eulen.knowledge.external.credibility import CredibilitySignals, CredibilityStore, Linked
 from eulen.knowledge.external.fetch import AuthenticationWallError, LadderMeter, ThrottledError
 from eulen.knowledge.external.guard import SSRFRejectedError
-from eulen.knowledge.external.models import WebCacheEntry
+from eulen.knowledge.external.models import WebCacheEntry, document_identity
 from eulen.knowledge.external.pacing import POLICIES, ProviderPacer, ProviderPolicy
 from eulen.knowledge.external.providers import ProviderError
 from eulen.knowledge.external.websearch import WebSearchSource
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
 from eulen.knowledge.rerank import NoReranker
-from eulen.knowledge.sources import SourceKind, SourceRequest
+from eulen.knowledge.sources import DescentBudget, SourceKind, SourceRegistry, SourceRequest
 from tests.conftest import catalog_pricing
 from tests.eulen.chat import windows
 from tests.eulen.knowledge.external.conftest import unpaced
@@ -326,6 +330,98 @@ def test_availability_is_about_configuration_rather_than_consent(
     assert not unconfigured.available()
 
 
+@pytest.mark.parametrize("spent", [False, True])
+async def test_a_required_web_still_respects_the_switch_and_the_allowance(
+    database: Database,
+    metering: CreditService,
+    enabled_student: uuid.UUID,
+    disabled_student: uuid.UUID,
+    spent: bool,
+) -> None:
+    """§32.161 makes the web eligible on every turn, and a second attempt possible. Neither
+    asks it for a student who switched it off or has none of it left."""
+    if spent:
+        await windows.overdraw(database, metering, enabled_student, pool=Pool.WEB_SEARCH)
+    provider = StubSearch(results=("https://a.test/1",))
+    registry = SourceRegistry()
+    registry.register(
+        rung(database=database, metering=metering, provider=provider, ladder=StubLadder())
+    )
+
+    grounding = await retrieval.descend(
+        registry,
+        request=request(enabled_student if spent else disabled_student, hint="photosynthesis"),
+        budget=DescentBudget(rung_ceiling=5, seconds=5.0),
+        eligible=None,
+        top_k=8,
+        required={SourceKind.WEB_SEARCH},
+    )
+
+    [outcome] = grounding.consultation.outcomes
+    assert outcome.not_checked_reason is (
+        NotCheckedReason.QUOTA_EXHAUSTED if spent else NotCheckedReason.NOT_ENTITLED
+    )
+    assert provider.calls == []
+
+
+async def test_a_stopped_descent_releases_the_searchs_reservation(
+    database: Database,
+    metering: CreditService,
+    enabled_student: uuid.UUID,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from eulen.accounts import subscriptions
+
+    asked = asyncio.Event()
+
+    @dataclass
+    class Waiting(StubSearch):
+        async def search(
+            self, query: str, *, language: str, limit: int, timeout: float
+        ) -> tuple[str, ...]:
+            asked.set()
+            await asyncio.Event().wait()
+            return ()
+
+    released: list[object] = []
+    release = metering.release
+
+    async def recorded(*args: Any, **kwargs: Any) -> None:
+        released.append(kwargs["reservation"])
+        await release(*args, **kwargs)
+
+    monkeypatch.setattr(metering, "release", recorded)
+
+    async def left() -> Decimal:
+        async with database.session() as db:
+            subscription = await subscriptions.resolve(db, enabled_student)
+            usage = await metering.usage(db, subscription, datetime.now(UTC))
+            return Decimal(str(usage.web_search.remaining_5h))
+
+    before = await left()
+    registry = SourceRegistry()
+    registry.register(
+        rung(database=database, metering=metering, provider=Waiting(), ladder=StubLadder())
+    )
+    walking = asyncio.create_task(
+        retrieval.descend(
+            registry,
+            request=request(enabled_student),
+            budget=DescentBudget(rung_ceiling=5, seconds=30.0),
+            eligible=None,
+            top_k=8,
+        )
+    )
+    await asyncio.wait_for(asked.wait(), timeout=10)
+
+    walking.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await walking
+
+    assert len(released) == 1
+    assert await left() == pytest.approx(before, rel=Decimal("1e-6"))
+
+
 # --------------------------------------------------------------------- budget ---
 
 
@@ -561,6 +657,43 @@ async def test_a_failed_search_returns_its_reservation(
 
 
 @pytest.mark.parametrize(
+    ("failure", "asked"),
+    [
+        (httpx2.ReadTimeout("slow"), 2),
+        (ProviderError("brave", "HTTP 503", status=503), 2),
+        (ProviderError("brave", "HTTP 422", status=422), 1),
+    ],
+)
+async def test_the_only_provider_is_asked_once_more_when_it_did_not_answer(
+    database: Database,
+    metering: CreditService,
+    enabled_student: uuid.UUID,
+    failure: Exception,
+    asked: int,
+) -> None:
+    """Production has one provider and no other to turn to (2026-12-31), so its one timeout was
+    the whole web. A request it refused would be refused again."""
+
+    @dataclass
+    class FailsOnce(StubSearch):
+        async def search(
+            self, query: str, *, language: str, limit: int, timeout: float
+        ) -> tuple[str, ...]:
+            self.calls.append(query)
+            if len(self.calls) == 1:
+                raise failure
+            return ("https://a.test/1",)
+
+    provider = FailsOnce()
+    outcome = await rung(
+        database=database, metering=metering, provider=provider, ladder=StubLadder()
+    ).search(request(enabled_student))
+
+    assert len(provider.calls) == asked
+    assert outcome.state is (CapabilityState.OK if asked == 2 else CapabilityState.ERROR)
+
+
+@pytest.mark.parametrize(
     ("failure", "recorded"),
     [
         (ProviderError("brave", "HTTP 503", status=503), True),
@@ -578,7 +711,8 @@ async def test_a_failed_search_that_may_have_been_billed_is_on_the_record_as_eul
     recorded: bool,
 ) -> None:
     """§32.110: Brave says nothing about failed searches, so one that reached it and ended
-    without an answer is recorded at its one request, as Eulen's, flagged as an estimate."""
+    without an answer is recorded at its one request, as Eulen's, flagged as an estimate: twice
+    here, because a provider with no other behind it is asked once more."""
     from sqlalchemy import select
 
     from eulen.accounts.metering import LedgerLine
@@ -602,9 +736,10 @@ async def test_a_failed_search_that_may_have_been_billed_is_on_the_record_as_eul
         )
     assert outcome.state is CapabilityState.ERROR
     if recorded:
-        [line] = lines
-        assert (line.vendor, line.units, line.estimated) == ("brave", 1, True)
-        assert line.attribution.value == "platform"
+        assert [(line.vendor, line.units, line.estimated) for line in lines] == [
+            ("brave", 1, True)
+        ] * 2
+        assert {line.attribution.value for line in lines} == {"platform"}
     else:
         assert lines == []
 
@@ -993,3 +1128,113 @@ async def test_a_settlement_that_fails_never_fails_a_search_that_ran(
 
     assert outcome.state is CapabilityState.OK
     assert outcome.passages
+
+
+async def test_the_page_of_a_retracted_paper_reaches_no_answer(
+    database: Database, metering: CreditService, enabled_student: uuid.UUID
+) -> None:
+    """§32.40 is about the paper, not about which source found it. The record here holds the DOI,
+    and another one links it to the PMID that the second address carries."""
+    store = CredibilityStore()
+    async with database.session() as setup:
+        linked = CredibilitySignals(doi="10.1000/withdrawn", external_ids={"pmid": "31"})
+        await store.record(setup, [linked], now=datetime.now(UTC))
+        await store.set_retracted(setup, ["10.1000/withdrawn"], now=datetime.now(UTC))
+    pages = (
+        "https://journal.test/doi/full/10.1000/withdrawn",
+        "https://pubmed.ncbi.nlm.nih.gov/31/",
+        "https://journal.test/doi/full/10.1000/sound",
+    )
+    web = rung(
+        database=database,
+        metering=metering,
+        provider=StubSearch(results=pages),
+        ladder=StubLadder(),
+    )
+    asked = request(enabled_student)
+
+    outcome = await web.search(asked)
+
+    sound = document_identity(f"url:{pages[2]}")
+    assert outcome.state is CapabilityState.OK
+    assert {p.document_id for p in outcome.passages} == {sound}
+    # And one that another source of the same turn is told about afterwards.
+    asked.papers.learn(Linked(), [CredibilitySignals(doi="10.1000/sound", retracted=True)])
+    assert asked.papers.retracted() >= {sound}
+
+
+@pytest.mark.parametrize(
+    ("doi", "address"),
+    [
+        (
+            "10.1371/journal.pone.0123456",
+            "https://journals.plos.org/plosone/article?id=10.1371/journal.pone.0123456",
+        ),
+        (
+            "10.64898/2026.01.02.123456",
+            "https://www.biorxiv.org/content/10.64898/2026.01.02.123456v1.full",
+        ),
+        (
+            "10.1101/2020.01.30.927871",
+            "https://www.biorxiv.org/content/10.1101/2020.01.30.927871v1.supplementary-material",
+        ),
+        (
+            "10.1093/brain/awaa001",
+            "https://academic.oup.com/brain/advance-article/doi/10.1093/brain/awaa001/5736064",
+        ),
+        ("10.1186/s1-2", "https://b.biomedcentral.com/articles/10.1186/s1-2/figures/1"),
+    ],
+)
+async def test_a_retracted_paper_is_known_by_every_address_its_publisher_gives_it(
+    database: Database,
+    metering: CreditService,
+    enabled_student: uuid.UUID,
+    doi: str,
+    address: str,
+) -> None:
+    async with database.session() as setup:
+        await CredibilityStore().set_retracted(setup, [doi], now=datetime.now(UTC))
+    web = rung(
+        database=database,
+        metering=metering,
+        provider=StubSearch(results=(address,)),
+        ladder=StubLadder(),
+    )
+
+    outcome = await web.search(request(enabled_student))
+
+    assert outcome.passages == ()
+
+
+async def test_a_shortened_doi_leaves_out_no_other_paper(
+    database: Database, metering: CreditService, enabled_student: uuid.UUID
+) -> None:
+    """A DOI can begin with another paper's. Where the longer one is known it is the one the
+    address names, and neither says anything of the other."""
+    store = CredibilityStore()
+    now = datetime.now(UTC)
+    async with database.session() as setup:
+        await store.set_retracted(setup, ["10.5000/a", "10.7000/b/2"], now=now)
+        await store.record(setup, [CredibilitySignals(doi="10.5000/a/2")], now=now)
+    pages = (
+        "https://journal.test/doi/10.5000/a/2",  # good, and it begins with a retracted one
+        "https://journal.test/doi/10.7000/b/2",  # retracted, and it begins with a good one
+        "https://journal.test/doi/10.7000/b/3",
+    )
+    web = rung(
+        database=database,
+        metering=metering,
+        provider=StubSearch(results=pages),
+        ladder=StubLadder(),
+    )
+    asked = request(enabled_student)
+    shorter = uuid.uuid4()
+    asked.papers.give(shorter, CredibilitySignals(doi="10.7000/b"))
+
+    outcome = await web.search(asked)
+
+    assert {p.document_id for p in outcome.passages} == {
+        document_identity(f"url:{pages[0]}"),
+        document_identity(f"url:{pages[2]}"),
+    }
+    assert shorter not in asked.papers.retracted()
