@@ -187,7 +187,7 @@ async def _process(
             event = await session.get(StripeEvent, event_id, with_for_update=True)
             if event is None:
                 logger.warning(
-                    "Stripe event vanished before processing",
+                    "Payment event vanished before processing",
                     extra={"stripe_event_id": event_id},
                 )
                 return False
@@ -223,13 +223,13 @@ async def _process(
             # whole path that no further retry will pick up on its own, so it has to be
             # something an operator is told about rather than something they may query for.
             logger.error(
-                "Stripe event exhausted its recovery budget; it will not be retried",
+                "Payment event exhausted its recovery budget; it will not be retried",
                 extra={"stripe_event_id": event_id},
             )
         raise
 
     logger.info(
-        "Stripe event processed",
+        "Payment event processed",
         extra={"stripe_event_id": event_id, "stripe_event_type": event_type},
     )
     if named is not None:
@@ -311,12 +311,12 @@ async def sweep_stripe_events(ctx: dict[str, Any]) -> int:
             # one is attempted; ARQ's retry is for the per-event job, and this loop's job is
             # to make progress on everything else.
             logger.exception(
-                "Stripe event processing failed during sweep",
+                "Payment event processing failed during sweep",
                 extra={"stripe_event_id": event_id},
             )
 
     if processed:
-        logger.info("Swept unprocessed Stripe events", extra={"processed_count": processed})
+        logger.info("Swept unprocessed payment events", extra={"processed_count": processed})
     return processed
 
 

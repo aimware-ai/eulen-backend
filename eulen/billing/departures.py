@@ -54,8 +54,8 @@ from eulen.accounts.subscriptions import (
     personal_plan_in_force,
     resolve,
 )
+from eulen.billing.gateway import PaymentGateway, ProcessorNotConfiguredError
 from eulen.billing.seats import withdraw_consent
-from eulen.billing.stripe_gateway import StripeGateway, StripeNotConfiguredError
 from eulen.data.engine import Database
 
 logger = logging.getLogger(__name__)
@@ -77,7 +77,7 @@ def idempotency_key(subscription_id: str, attempt: str) -> str:
 
 
 async def end_plan(
-    database: Database, gateway: StripeGateway, user_id: uuid.UUID, *, attempt: str
+    database: Database, gateway: PaymentGateway, user_id: uuid.UUID, *, attempt: str
 ) -> bool:
     """Have Stripe end a deleted account's plan at its period end, and record that it will.
 
@@ -102,9 +102,9 @@ async def end_plan(
         ended = await gateway.end_at_period_end(
             subscription_id, idempotency_key=idempotency_key(subscription_id, attempt)
         )
-    except StripeNotConfiguredError:
+    except ProcessorNotConfiguredError:
         logger.error(
-            "A deleted account's plan could not be ended: Stripe is not configured",
+            "A deleted account's plan could not be ended: no payment processor is configured",
             extra={"user_id": str(user_id)},
         )
         return False
@@ -123,7 +123,7 @@ async def end_plan(
     return True
 
 
-def departure(database: Database, gateway: StripeGateway) -> Departure:
+def departure(database: Database, gateway: PaymentGateway) -> Departure:
     """Billing's part in an account deletion (`accounts.service.register_departure`)."""
 
     async def leave(
@@ -141,7 +141,7 @@ def departure(database: Database, gateway: StripeGateway) -> Departure:
     return leave
 
 
-async def sweep(database: Database, gateway: StripeGateway, now: datetime, deadline: float) -> int:
+async def sweep(database: Database, gateway: PaymentGateway, now: datetime, deadline: float) -> int:
     """End the plans of deleted accounts that Stripe has not yet confirmed will end, until
     `deadline` (a `time.monotonic` instant). How many it ended."""
     pending = (

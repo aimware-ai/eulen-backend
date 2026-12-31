@@ -281,7 +281,11 @@ ELSEWHERE: Final[tuple[tuple[str, str], ...]] = (
         "Delete its user record: the email, the password and linked sign-ins. Then delete its audit"
         " log rows, which outlive the record and hold the email, the name and the IP address.",
     ),
-    ("Stripe", "Delete the customer's personal data. Invoices stay for the period the law sets."),
+    (
+        "Stripe and Dodo Payments",
+        "Delete the customer's personal data at whichever took the account's payments. Invoices"
+        " stay for the period the law sets.",
+    ),
     ("Resend", "Delete the emails sent to the address."),
     ("Tinybird", "Delete the rows that carry the account's id from every data source."),
     ("DeepSeek", "Erase what is held under the answering id."),

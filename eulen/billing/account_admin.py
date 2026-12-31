@@ -61,13 +61,13 @@ from eulen.accounts.subscriptions import (
     resolve,
 )
 from eulen.billing.admin import Evidence, Operator, SignedRequest
+from eulen.billing.gateway import (
+    PaymentGateway,
+    ProcessorNotConfiguredError,
+    ProcessorUnavailableError,
+)
 from eulen.billing.models import PlanRenewalStop
 from eulen.billing.runtime import billing_runtime
-from eulen.billing.stripe_gateway import (
-    StripeGateway,
-    StripeNotConfiguredError,
-    StripeUnavailableError,
-)
 from eulen.data.base import shown, unknown_label
 
 logger = logging.getLogger(__name__)
@@ -132,8 +132,8 @@ _GRANT_REFUSALS: Final[dict[Refusal, tuple[int, Refused, str]]] = {
     Refusal.CUSTOMER_CHANGED: (
         status.HTTP_503_SERVICE_UNAVAILABLE,
         Refused.STRIPE_UNAVAILABLE,
-        "The account's billing details changed while Stripe was being asked about them, so "
-        "nothing was granted. Send the request again.",
+        "The account's billing details changed while the payment processor was being asked "
+        "about them, so nothing was granted. Send the request again.",
     ),
 }
 """What a staff member is told for each reason `accounts.grants` refuses a grant.
@@ -420,7 +420,7 @@ async def grant_plan(request: Request, user_id: uuid.UUID, body: GrantRequest) -
     return PlanActResponse(changed=changed, account=await _overview(accounts, user_id))
 
 
-async def _nothing_live_at_stripe(gateway: StripeGateway, customer_id: str) -> None:
+async def _nothing_live_at_stripe(gateway: PaymentGateway, customer_id: str) -> None:
     """Refuse a grant while Stripe still runs a subscription for the account's customer, or
     cannot say (§19.7).
 
@@ -430,27 +430,28 @@ async def _nothing_live_at_stripe(gateway: StripeGateway, customer_id: str) -> N
     """
     try:
         live = await gateway.live_subscriptions(customer_id)
-    except StripeNotConfiguredError as error:
+    except ProcessorNotConfiguredError as error:
         raise _stripe_unavailable(
-            "This account has a Stripe customer, and this deployment has no Stripe key to ask "
-            "about it with. Nothing was granted."
+            "This account has a customer at the payment processor, and this deployment has no "
+            "key to ask about it with. Nothing was granted."
         ) from error
-    except StripeUnavailableError as error:
+    except ProcessorUnavailableError as error:
         logger.warning(
-            "Stripe could not say what a customer is subscribed to; a grant was refused",
+            "The processor could not say what a customer is subscribed to; a grant was refused",
             extra={"stripe_error": str(error)},
         )
         raise _stripe_unavailable(
-            "Stripe could not be asked whether this account still has a subscription, so "
-            "nothing was granted. Try again in a minute."
+            "The payment processor could not be asked whether this account still has a "
+            "subscription, so nothing was granted. Try again in a minute."
         ) from error
     if live:
         raise _refused(
             status.HTTP_409_CONFLICT,
             Refused.STRIPE_SUBSCRIPTION_LIVE,
-            f"Stripe still runs a subscription for this account's customer ({', '.join(live)}) "
-            "that Eulen does not show as its plan. Granting now would leave a card charged "
-            "beside a free plan. Cancel it in Stripe, or wait for it to end, and grant again.",
+            "The payment processor still runs a subscription for this account's customer "
+            f"({', '.join(live)}) that Eulen does not show as its plan. Granting now would leave "
+            "a card charged beside a free plan. Cancel it there, or wait for it to end, and "
+            "grant again.",
         )
 
 
@@ -513,14 +514,15 @@ async def stop_renewal(request: Request, user_id: uuid.UUID, body: ActRequest) -
                 subscription_id,
                 idempotency_key=f"staff-renewal-stop:{subscription_id}:{uuid.uuid4().hex}",
             )
-        except StripeNotConfiguredError as error:
+        except ProcessorNotConfiguredError as error:
             raise _stripe_unavailable(
-                "This deployment has no Stripe key, so the plan's renewal was not stopped."
+                "This deployment has no payment processor key, so the plan's renewal was not "
+                "stopped."
             ) from error
         if not stopped:
             raise _stripe_unavailable(
-                "Stripe did not confirm that the plan will end, so nothing was recorded and "
-                "the plan still renews. Try again in a minute."
+                "The payment processor did not confirm that the plan will end, so nothing was "
+                "recorded and the plan still renews. Try again in a minute."
             )
         async with accounts.database.session() as session:
             session.add(

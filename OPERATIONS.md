@@ -1214,6 +1214,8 @@ until people have come back. Consents to earlier versions stay in `consents`.
 ### The billing portal's settings
 
 Set in the Stripe Dashboard, under Settings, Billing, Customer portal. They hold for every account.
+While Dodo Payments is the processor in use ("Changing the payment processor", below) the portal is
+Dodo's own and always opens whole, so none of these settings applies.
 
 - **Cancel subscriptions: on, at the end of the period.** An account that has not accepted the texts
   in force is sent straight to its plan's cancellation, with the rest of the portal hidden. With this
@@ -1349,6 +1351,74 @@ can leave the holder paused on a seat that is paid for again: each read the othe
 too early. Nothing is charged and nothing is lost. Grant the account any plan and revoke the grant
 at once: ending a grant puts the account back on a seat that is paid for (step 4). The institution
 does not need to be renewed again, to a later date or at all.
+
+### Changing the payment processor
+
+Stripe and Dodo Payments are both supported and a deployment uses one, named by `BILLING_PROVIDER`
+(`stripe`, the default, or `dodo`; architecture §19.1, §32.158). Only the processor in use is built:
+the other's webhook path answers `404` and its variables are read by nothing, so both sets stay
+configured and the switch is one value. **Every service reads the setting and refuses to start
+without the secrets of the processor it names** (§6), so the variables go on every service that
+holds the Stripe pair today, and all of them are redeployed together.
+
+**Setting up Dodo Payments, once.**
+
+1. **Products.** One per plan and interval, and one for overage credits. Each plan product is a
+   subscription priced in US dollars at exactly the plan's configured price (§32.107), billed every
+   1 month or every 1 year, with a **subscription period far longer than the billing interval**
+   (Dodo's documentation recommends 20 years: a period equal to the interval ends the subscription
+   after one payment). No discount on the product, purchasing-power parity off, and one price for
+   every country and currency. The overage product is a one-time price in US dollars. A product set
+   up otherwise is not sold: `GET /v1/plans` leaves it out and an error names what is wrong with it.
+2. **Variables.** `DODO_PRODUCT_PLUS_MONTH`, `DODO_PRODUCT_PLUS_YEAR`, `DODO_PRODUCT_PRO_MONTH`,
+   `DODO_PRODUCT_PRO_YEAR`, `DODO_PRODUCT_MAX_MONTH`, `DODO_PRODUCT_MAX_YEAR` and
+   `DODO_PRODUCT_OVERAGE_CREDITS` take the product ids. `DODO_PAYMENTS_API_KEY` is the API key,
+   and `DODO_PAYMENTS_ENVIRONMENT` is `live_mode` (the default) or `test_mode`, matching the key.
+   `DODO_PAYMENTS_METADATA_SECRETS` is a secret of Eulen's own making (`openssl rand -base64 48`):
+   it signs the account on every checkout, and a payment without that signature moves nobody's
+   plan (§32.158). The return pages are the same three `BILLING_*_URL` variables as Stripe's.
+3. **The webhook.** In Dodo's dashboard add the endpoint `https://<the API's domain>/webhooks/dodo`
+   with every `subscription.*` event, `payment.succeeded`, `refund.succeeded` and every `dispute.*`
+   event, and put its signing secret in `DODO_PAYMENTS_WEBHOOK_KEY`. Any other event sent is stored
+   and acknowledged.
+4. **Subscription settings.** With Dodo's grace period on, a subscription whose renewal fails is
+   `past_due` and keeps its plan while Dodo retries; without it, or once the retries end, it is
+   `on_hold` and the plan pauses (§19.5). Either is supported.
+5. **A test-mode run before the first live sale** (§32.158 lists what Dodo's documentation does not
+   state): a plan bought and its event applied; a plan cancelled from the portal and the event that
+   reports it; a failed renewal and its recovery; an overage purchase granted once Dodo posts its
+   fee; a refund; and that the plan's subscription carries the checkout's metadata.
+
+**Before changing the processor on a deployment that has paying customers.** The ids on file are
+those of the processor that wrote them, and the other does not know them. After the change the
+previous processor's webhooks are not received and nothing Eulen does reaches it: a staff stop, a
+deleted account's end of plan and a refund's clawback all go to the processor in use. A plan the
+previous processor still charges stays on file as it was, whatever happens to it there.
+
+1. **Count the plans the processor in use still charges:**
+   `SELECT count(*) FROM subscriptions WHERE stripe_subscription_id IS NOT NULL AND status IN ('active', 'past_due');`
+2. **If there are any, end each at the processor** (set to cancel at its period end, in its
+   dashboard or by "Stop a card plan's renewal" above) **and change the processor only after the
+   last period has ended** and its event has been applied. Each person then buys again under the
+   new processor when they choose to. Changing earlier leaves those accounts on their plan with
+   nothing to end it, while the previous processor goes on charging them until it is told to stop
+   there.
+3. **Refunds and disputes of purchases the previous processor took** arrive at its dashboard only.
+   Overage credits they should take back are adjusted by hand.
+
+**The change.** Set `BILLING_PROVIDER` on every service and redeploy them together. Then check:
+`GET /v1/plans` lists every plan with its price; the previous processor's webhook path answers
+`404` and the new one's answers `400` to an unsigned request; and a purchase in the app completes
+and moves the plan. Disable the previous processor's webhook endpoint in its dashboard, or it
+reports the `404`s as a failing endpoint. An account whose customer id is the previous processor's
+is opened a checkout as a new customer; its portal answers `billing_unavailable` until it buys.
+
+**While Dodo Payments is in use** the seat's personal-card fallback is not offered whatever
+`INSTITUTIONAL_CARD_FALLBACK_ENABLED` says, the portal opens whole rather than at a cancellation,
+and an institution's invoice events are not recorded (§32.158).
+
+**Changing back** is the same procedure with the two processors exchanged. No migration runs in
+either direction.
 
 ### Telling every account about a change
 
@@ -1576,6 +1646,8 @@ that wrote it (it is in that account's archive, §25.4).
 ## 6. Secret rotation
 
 **Every secret is an environment variable and none is in source control** (§21.1, §32.66).
+Of the two payment processors' secrets, production requires those of the one `BILLING_PROVIDER`
+names (§5, "Changing the payment processor").
 Rotation is therefore: set the new value, restart the processes that read it, revoke the
 old value at the provider. The order matters where a credential is verified rather than
 presented — those rows say so.
@@ -1587,6 +1659,9 @@ presented — those rows say so.
 | `INFERENCE_API_KEY` | `api`, workers | Mint a new provider key, redeploy, revoke the old | Generations fail honestly and release their reservations (§20.5) |
 | `STRIPE_SECRET_KEY` | `api`, `worker-post-turn` | Roll in Stripe, redeploy, revoke | Checkout and portal refuse with `billing_unavailable`; **nothing is charged** |
 | `STRIPE_WEBHOOK_SECRET` | `api` | **Add** the new endpoint secret in Stripe first, redeploy, then remove the old | A mismatch rejects webhooks; the sweeper (`sweep_stripe_events`) is the backstop |
+| `DODO_PAYMENTS_API_KEY` | `api`, `worker-post-turn` | Create a new key in Dodo Payments, redeploy, revoke the old | Checkout and portal refuse with `billing_unavailable`; **nothing is charged** |
+| `DODO_PAYMENTS_WEBHOOK_KEY` | `api` | Replace the endpoint's signing secret in Dodo Payments, set it, redeploy | A delivery signed with the other secret is refused with `400`, and Dodo Payments delivers it again |
+| `DODO_PAYMENTS_METADATA_SECRETS` | `api` | Put the new secret **first** and keep the old after it, separated by `\|`; redeploy. **The old one stays** for as long as any subscription bought under it renews | Removing a secret a live subscription was signed with stops its events moving the plan: they are stored as `dodo.*` and logged |
 | `TRACK_A_SHARED_SECRET` | `api`, `worker-scheduled` | **Coordinate with Track A** — it verifies signatures and authenticates §23.4 reads | Deliveries fail with `http_401`-shaped retries and drain once both sides agree; nothing is lost |
 | `ADMIN_API_SECRET` | `api`, `console` | Change on `api` and redeploy `api` and `console` together: `console`'s is a reference to `api`'s (§1, "The staff console") | §19.6's provisioning and §25.4's export are refused until operators have the new value. Between the two redeploys the staff console answers every operation `api_refused` and changes nothing |
 | `CONSOLE_SESSION_SECRET` | `console` | Generate a new one (`openssl rand -base64 48`), set it, redeploy | **Signs every staff member out**, and ends any sign-in in progress: they sign in again. Nothing else is affected. Rotate it when a session cookie may have been taken; to end one person's access, remove their address instead |
@@ -2084,7 +2159,7 @@ Nothing else below is recorded as observed on Railway itself.
 | Every request outside `PUBLIC_PATHS` (`eulen/accounts/dependencies.py`) | **The backend**, once per ten minutes, or every 30 seconds while a refresh fails or a token names a key it does not hold: it fetches the JWKS (`<issuer>/.well-known/jwks.json`), caches it, and verifies each bearer token locally (signature, `exp`, `aud`, `iss`) | Only through the cached key set: an outage blocks sign-in and refresh but **does not stop a student whose token is still valid**, and a failed JWKS refresh keeps using the cached keys |
 | First request of a new student | The backend creates the account from the verified token's `sub` and `email` (`accounts/dependencies.py`), after the abuse ladder (§6.3) | Reads two claims, nothing more |
 | Every account email — sign-up confirmation, password reset, sign-in link, email change, reauthentication code | **The identity service calls the backend**: `POST /webhooks/account-email`, signed with the shared Standard Webhooks secret (§32.115). The backend renders the message in the student's language and sends it through Resend | **Yes, in reverse** — a backend that cannot answer within five seconds, or cannot send, fails the student's sign-up or reset request (they retry); no token is minted without its email |
-| `/health`, `/webhooks/stripe`, `/webhooks/account-email`, `/internal/*`, the Zotero and Mendeley callbacks, `/v1/notifications/unsubscribe` | Nobody with a bearer token | **No** — signature-authenticated, no token (`PUBLIC_PATHS`) |
+| `/health`, `/webhooks/stripe`, `/webhooks/dodo`, `/webhooks/account-email`, `/internal/*`, the Zotero and Mendeley callbacks, `/v1/notifications/unsubscribe` | Nobody with a bearer token | **No** — signature-authenticated, no token (`PUBLIC_PATHS`) |
 | `GET /v1/plans` | The marketing site's pricing page, and anyone | **No** — public by design, reads no token and no account, counted per address (`PUBLIC_PATHS`) |
 | Chat, library, billing, memory, agent, everything student-facing | Nobody directly | Transitively: each needs the principal above |
 

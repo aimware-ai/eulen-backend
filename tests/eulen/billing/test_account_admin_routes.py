@@ -47,8 +47,9 @@ from eulen.accounts.subscriptions import (
     resolve,
     transition,
 )
+from eulen.billing.gateway import ProcessorUnavailableError
 from eulen.billing.models import PlanRenewalStop
-from eulen.billing.stripe_gateway import StripeGateway, StripeUnavailableError
+from eulen.billing.stripe_gateway import StripeGateway
 from eulen.data.engine import Database
 from tests.conftest import StubIdentityProvider, admin_signature, bearer
 from tests.eulen.accounts.institution_terms import contract
@@ -144,7 +145,7 @@ class Stripe:
         if self.during is not None:
             await self.during()
         if self.unreachable:
-            raise StripeUnavailableError("APIConnectionError")
+            raise ProcessorUnavailableError("APIConnectionError")
         return self.live
 
     async def end_at_period_end(self, subscription_id: str, *, idempotency_key: str) -> bool:

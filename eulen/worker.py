@@ -73,7 +73,7 @@ from eulen.analytics.jobs import (
 from eulen.analytics.manifest import MANIFEST as ANALYTICS
 from eulen.analytics.sender import OutboxSender
 from eulen.billing.account_rows import BillingAccountRows
-from eulen.billing.factories import build_overage_rate, build_stripe_gateway
+from eulen.billing.factories import build_gateway, build_overage_rate
 from eulen.billing.jobs import (
     CONTEXT_BILLING,
     CONTEXT_SEATS,
@@ -704,7 +704,7 @@ async def on_startup(
 
     redis = RedisConnection(settings)
     ctx[_CONTEXT_REDIS] = redis
-    gateway = build_stripe_gateway(settings, redis)
+    gateway = build_gateway(settings, redis)
     # One bucket engine for the process: an overage grant and a metered spend move the same
     # Redis ledger, and registering its scripts twice would buy nothing.
     engine = BucketEngine(redis)

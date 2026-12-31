@@ -61,9 +61,9 @@ from eulen.accounts.subscriptions import (
     transition,
 )
 from eulen.accounts.subscriptions import resolve as resolve_subscription
-from eulen.billing.catalogue import StripeCatalogue
+from eulen.billing.catalogue import PlanCatalogue
 from eulen.billing.factories import build_stripe_gateway
-from eulen.billing.stripe_gateway import PRICE_CACHE_SEGMENT
+from eulen.billing.stripe_gateway import StripeGateway
 from eulen.data.engine import Database
 from eulen.data.redis import Cache
 from eulen.workspace.card_generation import GENERATION_ACTION
@@ -592,12 +592,15 @@ async def test_a_configured_price_is_published_with_its_daily_equivalent(
     )
     # Stripe's terms as the gateway caches them: $89.00, in dollars, active, once a year.
     await Cache(api_app.state.redis).set(
-        PRICE_CACHE_SEGMENT, PLUS_YEAR, value="89.00|USD|1|year", ttl=timedelta(minutes=5)
+        StripeGateway.PRICE_CACHE_SEGMENT,
+        PLUS_YEAR,
+        value="89.00|USD|1|year",
+        ttl=timedelta(minutes=5),
     )
     setattr(
         api_app.state,
         STATE_ATTRIBUTE,
-        replace(accounts, plans=StripeCatalogue(gateway)),
+        replace(accounts, plans=PlanCatalogue(gateway)),
     )
 
     body = await _capabilities(api)
@@ -667,7 +670,7 @@ def _priced(api_app: FastAPI) -> str:
     setattr(
         api_app.state,
         STATE_ATTRIBUTE,
-        replace(accounts, plans=StripeCatalogue(gateway)),
+        replace(accounts, plans=PlanCatalogue(gateway)),
     )
     return price_id
 
@@ -706,7 +709,10 @@ async def test_plans_say_exactly_what_capabilities_says_about_every_plan(
     cannot disagree — priced, so the comparison covers the amounts too."""
     price_id = _priced(api_app)
     await Cache(api_app.state.redis).set(
-        PRICE_CACHE_SEGMENT, price_id, value="89.00|USD|1|year", ttl=timedelta(minutes=5)
+        StripeGateway.PRICE_CACHE_SEGMENT,
+        price_id,
+        value="89.00|USD|1|year",
+        ttl=timedelta(minutes=5),
     )
 
     public = (await api.get("/v1/plans")).json()
@@ -746,13 +752,13 @@ async def test_every_plan_is_published_with_its_daily_and_monthly_equivalents(
     setattr(
         api_app.state,
         STATE_ATTRIBUTE,
-        replace(accounts, plans=StripeCatalogue(gateway)),
+        replace(accounts, plans=PlanCatalogue(gateway)),
     )
     cache = Cache(api_app.state.redis)
     for (tier, interval), price_id in price_ids.items():
         amount = terms[(tier, interval)][0]
         await cache.set(
-            PRICE_CACHE_SEGMENT,
+            StripeGateway.PRICE_CACHE_SEGMENT,
             price_id,
             value=f"{amount}|USD|1|{interval}",
             ttl=timedelta(minutes=5),

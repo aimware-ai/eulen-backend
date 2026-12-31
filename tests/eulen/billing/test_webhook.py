@@ -41,6 +41,7 @@ from eulen.accounts.subscriptions import (
 )
 from eulen.analytics.models import AccountErasure
 from eulen.billing.factories import build_stripe_gateway
+from eulen.billing.gateway import SettledCharge
 from eulen.billing.jobs import (
     CONTEXT_BILLING,
     SWEEP_STRIPE_EVENTS,
@@ -51,7 +52,6 @@ from eulen.billing.models import OveragePurchase, StripeEvent
 from eulen.billing.runtime import STATE_ATTRIBUTE as BILLING_STATE
 from eulen.billing.runtime import BillingRuntime
 from eulen.billing.service import EventProcessor, OverageRate
-from eulen.billing.stripe_gateway import SettledCharge
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWork
 from eulen.security.jobs import CONTEXT_DATABASE

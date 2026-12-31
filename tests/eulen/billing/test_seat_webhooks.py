@@ -51,6 +51,7 @@ from eulen.accounts.subscriptions import (
     resolve,
     transition,
 )
+from eulen.billing.gateway import ProcessorUnavailableError
 from eulen.billing.models import SeatFallbackCharge, SeatFallbackState, StripeEvent
 from eulen.billing.runtime import STATE_ATTRIBUTE as BILLING_STATE
 from eulen.billing.service import (
@@ -59,7 +60,6 @@ from eulen.billing.service import (
     METADATA_USER_ID,
     PURPOSE_SEAT_FALLBACK,
 )
-from eulen.billing.stripe_gateway import StripeUnavailableError
 from eulen.data.engine import Database
 from tests.conftest import stripe_signature
 from tests.eulen.accounts.institution_terms import contract
@@ -444,7 +444,7 @@ async def test_a_setup_stripe_could_not_adopt_is_retried_rather_than_dropped(
     retry and the sweeper."""
 
     async def adopt_setup(setup_intent_id: str) -> bool:
-        raise StripeUnavailableError("APIConnectionError")
+        raise ProcessorUnavailableError("APIConnectionError")
 
     _gateway_of(billing_app).adopt_setup = adopt_setup
     session = checkout_object(student, purpose=PURPOSE_SEAT_FALLBACK)
@@ -453,7 +453,7 @@ async def test_a_setup_stripe_could_not_adopt_is_retried_rather_than_dropped(
     await post(api, payload, stripe_signature(payload))
     event_id = json.loads(payload)["id"]
 
-    with pytest.raises(StripeUnavailableError):
+    with pytest.raises(ProcessorUnavailableError):
         await _run(billing_app, database, event_id)
 
     async with database.session() as db:
@@ -461,7 +461,7 @@ async def test_a_setup_stripe_could_not_adopt_is_retried_rather_than_dropped(
         assert stored is not None
         assert stored.processed_at is None
         assert stored.last_error is not None
-        assert stored.last_error.startswith("StripeUnavailableError")
+        assert stored.last_error.startswith("ProcessorUnavailableError")
 
 
 async def _charge(database: Database, seat_id: uuid.UUID, state: SeatFallbackState) -> uuid.UUID:

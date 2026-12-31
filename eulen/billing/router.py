@@ -1,4 +1,8 @@
-"""§26.2's billing routes, and the Stripe webhook receiver (§19.2, §19.6).
+"""§26.2's billing routes, and the payment processor's webhook receiver (§19.2, §19.6).
+
+**One processor is in use per deployment** (`BILLING_PROVIDER`, `billing.gateway`), and the
+routes below are the same whichever it is. Where they say "Stripe", read the processor in
+use; each processor has its own webhook path, and only the one in use is answered.
 
 **The webhook follows the Track A discipline exactly** (§19.2), and the order is the
 whole point:
@@ -31,14 +35,12 @@ processor's own.
 
 from __future__ import annotations
 
-import json
 import logging
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Final, Literal
 
-import stripe
 from arq import ArqRedis
 from fastapi import APIRouter, Query, Request, Response, status
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
@@ -69,6 +71,14 @@ from eulen.accounts.subscriptions import (
     record_identity,
     resolve,
 )
+from eulen.billing.dodo_gateway import DodoGateway
+from eulen.billing.gateway import (
+    PaymentGateway,
+    Price,
+    ProcessorUnavailableError,
+    UnsellablePriceError,
+    WebhookRejectedError,
+)
 from eulen.billing.jobs import PROCESS_STRIPE_EVENT
 from eulen.billing.models import StripeEvent
 from eulen.billing.runtime import billing_runtime
@@ -91,12 +101,7 @@ from eulen.billing.service import (
     PURPOSE_SEAT_FALLBACK,
     PURPOSE_SUBSCRIPTION,
 )
-from eulen.billing.stripe_gateway import (
-    SIGNATURE_HEADER,
-    Price,
-    StripeUnavailableError,
-    UnsellablePriceError,
-)
+from eulen.billing.stripe_gateway import StripeGateway
 from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.security.abuse import attributable_address
 
@@ -585,15 +590,16 @@ async def _fallback_terms(request: Request, principal: Principal) -> tuple[HeldS
     """The seat the fallback would stand in for and the price it would charge, or `None`
     where it is not on offer to this student (§32.101).
 
-    On offer only when all of it holds: the fallback is switched on, Stripe can open a
-    setup, the student's plan *is* a seat that is still paid for — one waiting behind a
-    personal plan has nothing to fall back from — and the seat's tier has a monthly price.
+    On offer only when all of it holds: the fallback is switched on, the processor can save
+    a card and open a setup, the student's plan *is* a seat that is still paid for — one
+    waiting behind a personal plan has nothing to fall back from — and the seat's tier has a
+    monthly price.
     """
     runtime = billing_runtime(request)
     accounts = runtime_of(request)
     if not accounts.settings.institutional_card_fallback_enabled:
         return None
-    if not runtime.gateway.can_checkout:
+    if runtime.gateway.saved_cards is None or not runtime.gateway.can_checkout:
         return None
     async with accounts.database.session() as session:
         current = await resolve(session, principal.user_id)
@@ -630,13 +636,11 @@ async def read_seat_fallback(
     shown = display_price(price, principal.user.preferred_language)
     card_on_file: bool | None = False
     customer_id = principal.entitlements.subscription.stripe_customer_id
-    if customer_id is not None:
+    cards = billing_runtime(request).gateway.saved_cards
+    if customer_id is not None and cards is not None:
         try:
-            card_on_file = (
-                await billing_runtime(request).gateway.default_payment_method(customer_id)
-                is not None
-            )
-        except StripeUnavailableError:
+            card_on_file = await cards.default_payment_method(customer_id) is not None
+        except ProcessorUnavailableError:
             card_on_file = None
     content_language.mark(response.headers, [principal.user.preferred_language])
     return SeatFallbackResponse(
@@ -671,7 +675,8 @@ async def consent_to_seat_fallback(
     accounts = runtime_of(request)
     if not accounts.settings.institutional_card_fallback_enabled:
         raise errors.billing_unavailable()
-    if not runtime.gateway.can_checkout:
+    cards = runtime.gateway.saved_cards
+    if cards is None or not runtime.gateway.can_checkout:
         raise errors.billing_unavailable()
     terms = await _fallback_terms(request, principal)
     if terms is None:
@@ -681,7 +686,7 @@ async def consent_to_seat_fallback(
     user_id = principal.user_id
     customer_id = principal.entitlements.subscription.stripe_customer_id
     if customer_id is None:
-        customer_id = await runtime.gateway.create_customer(
+        customer_id = await cards.create_customer(
             email=principal.user.email,
             metadata={METADATA_USER_ID: str(user_id)},
             idempotency_key=f"eulen-customer:{user_id}",
@@ -705,14 +710,14 @@ async def consent_to_seat_fallback(
         )
 
     try:
-        card = await runtime.gateway.default_payment_method(customer_id)
-    except StripeUnavailableError:
+        card = await cards.default_payment_method(customer_id)
+    except ProcessorUnavailableError:
         # Whether a card is on file could not be read; offering the setup page is the
         # answer that is right either way — saving a card again only replaces the default.
         card = None
     setup_url: str | None = None
     if card is None:
-        setup_url = await runtime.gateway.setup_session(
+        setup_url = await cards.setup_session(
             customer_id=customer_id,
             metadata={METADATA_USER_ID: str(user_id), METADATA_PURPOSE: PURPOSE_SEAT_FALLBACK},
         )
@@ -749,59 +754,48 @@ async def withdraw_from_seat_fallback(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.post(
-    "/webhooks/stripe",
-    summary="Stripe webhook receiver",
-    include_in_schema=False,
-)
-async def receive_webhook(request: Request) -> Response:
+async def _receive(request: Request, gateway: type[PaymentGateway]) -> Response:
     """Verify, persist, acknowledge, dispatch (§19.2).
 
-    `include_in_schema=False` because this is Stripe's endpoint, not a client's: it takes
-    no bearer token, its body shape is Stripe's, and publishing it in the API schema
-    would advertise a route no client should ever call.
+    **Only the processor in use is answered.** A delivery on the other processor's path is a
+    `404`: this deployment does not take its payments, holds no secret to verify it with, and
+    must not record it as though it did.
 
     **A bad signature is a `400` and nothing else happens** — no row, no dispatch. §19.2
     makes an unverified webhook an unauthenticated write to entitlement state, so this
     check is the authentication for this route and it comes first, over the raw bytes.
 
     **A duplicate delivery is a `200`**, because it is not an error: at-least-once
-    delivery is assumed, the primary key refuses the second insert, and telling Stripe
+    delivery is assumed, the primary key refuses the second insert, and telling the processor
     anything other than "received" would make it keep trying.
     """
     runtime = billing_runtime(request)
+    if not isinstance(runtime.gateway, gateway):
+        return Response(status_code=status.HTTP_404_NOT_FOUND)
     if not runtime.gateway.can_verify_webhooks:
         # No signing secret means nothing here can be trusted. Refusing is the only
         # honest answer: accepting unverified writes to entitlement state would be worse
         # than being unavailable (§32.44, §21.1).
-        logger.error("Stripe webhook received with no signing secret configured")
+        logger.error("Payment webhook received with no signing secret configured")
         return Response(status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
 
-    payload = await request.body()
-    signature = request.headers.get(SIGNATURE_HEADER)
-    if signature is None:
-        return Response(status_code=status.HTTP_400_BAD_REQUEST)
-
     try:
-        event = runtime.gateway.construct_event(payload, signature)
-    except (stripe.SignatureVerificationError, ValueError):
+        event = runtime.gateway.verify_webhook(await request.body(), request.headers)
+    except WebhookRejectedError:
         # One response for a forged signature and for a malformed body. Neither came
-        # from Stripe, and distinguishing them would only help whoever sent them.
-        logger.warning("Stripe webhook signature verification failed")
+        # from the processor, and distinguishing them would only help whoever sent them.
+        logger.warning("Payment webhook signature verification failed")
         return Response(status_code=status.HTTP_400_BAD_REQUEST)
 
     accounts = runtime_of(request)
-    envelope = json.loads(payload)
+    envelope = event.envelope
     stored = True
     try:
         async with accounts.database.session() as session:
             session.add(
                 StripeEvent(
-                    stripe_event_id=event.id,
-                    event_type=event.type,
-                    # The raw verified bytes, parsed once. Not `dict(event)`: the SDK
-                    # wraps nested objects in its own types, which do not serialise to
-                    # JSONB cleanly and would store the SDK's shape rather than Stripe's.
+                    stripe_event_id=event.event_id,
+                    event_type=event.event_type,
                     # §19.2 asks for the envelope as sent, and this is it, but for an account
                     # already erased: its payments are kept and its details are not (§4.6).
                     payload=(
@@ -814,11 +808,30 @@ async def receive_webhook(request: Request) -> Response:
     except IntegrityError:
         # The primary key did its job: this is a redelivery. Acknowledged, not retried.
         stored = False
-        logger.info("Stripe event redelivered", extra={"stripe_event_id": event.id})
+        logger.info("Payment event redelivered", extra={"stripe_event_id": event.event_id})
 
     if stored:
-        await _dispatch(runtime.queue, runtime.queue_of, event.id)
+        await _dispatch(runtime.queue, runtime.queue_of, event.event_id)
     return Response(status_code=status.HTTP_200_OK)
+
+
+@router.post(StripeGateway.WEBHOOK_PATH, summary="Stripe webhook receiver", include_in_schema=False)
+async def receive_webhook(request: Request) -> Response:
+    """Stripe's webhooks (`_receive`).
+
+    `include_in_schema=False` because this is Stripe's endpoint, not a client's: it takes
+    no bearer token, its body shape is Stripe's, and publishing it in the API schema
+    would advertise a route no client should ever call.
+    """
+    return await _receive(request, StripeGateway)
+
+
+@router.post(
+    DodoGateway.WEBHOOK_PATH, summary="Dodo Payments webhook receiver", include_in_schema=False
+)
+async def receive_dodo_webhook(request: Request) -> Response:
+    """Dodo Payments' webhooks (`_receive`); out of the schema for `receive_webhook`'s reason."""
+    return await _receive(request, DodoGateway)
 
 
 async def _dispatch(
@@ -843,6 +856,6 @@ async def _dispatch(
         )
     except Exception:
         logger.warning(
-            "Stripe event dispatch failed; the sweeper will collect it",
+            "Payment event dispatch failed; the sweeper will collect it",
             extra={"stripe_event_id": event_id},
         )

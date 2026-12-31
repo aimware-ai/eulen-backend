@@ -1,10 +1,15 @@
 """Production profile — refuses to boot without the secrets that must never fall back.
 
 §30.3 names the variables production requires and local/test do not: `DATABASE_URL`,
-`REDIS_URL`, the provider key, both Stripe secrets, and the Track A shared secret. Each
-is narrowed here from `str | None` to `str`, which makes a missing one a validation error
-at construction -- the process exits before serving a request rather than starting up and
-discovering the gap under load.
+`REDIS_URL`, the provider key, both payment processor secrets, and the Track A shared
+secret. Each is narrowed here from `str | None` to `str`, which makes a missing one a
+validation error at construction -- the process exits before serving a request rather than
+starting up and discovering the gap under load.
+
+**The payment processor's two are required by a validator rather than by narrowing**
+(`_the_processor_in_use_carries_its_secrets`), because which two depends on
+`BILLING_PROVIDER`: a deployment on Dodo Payments must not be made to invent a Stripe key,
+and one on Stripe must not start without its own.
 
 Why these and not every variable: each one, if silently absent, produces a backend that
 appears to work while doing something other than what it believes it is doing -- running
@@ -40,11 +45,23 @@ below implements; there is no separate runtime check that could disagree with it
 
 from __future__ import annotations
 
-from typing import ClassVar, Self
+from typing import ClassVar, Final, Self
 
 from pydantic import model_validator
 
 from config.base import AppSettings, Environment
+
+PROCESSOR_SECRETS: Final[dict[str, tuple[str, ...]]] = {
+    "stripe": ("stripe_secret_key", "stripe_webhook_secret"),
+    "dodo": (
+        "dodo_payments_api_key",
+        "dodo_payments_webhook_key",
+        "dodo_payments_metadata_secrets",
+    ),
+}
+"""What production requires of the payment processor in use, by `billing_provider`: its API
+key, its webhook signing secret and, for Dodo Payments, the secret its checkouts are signed
+with. The other processor's are not asked for: nothing reads them."""
 
 
 class ProductionSettings(AppSettings):
@@ -55,8 +72,6 @@ class ProductionSettings(AppSettings):
     database_url: str
     redis_url: str
     inference_api_key: str
-    stripe_secret_key: str
-    stripe_webhook_secret: str
     track_a_shared_secret: str
     ingestion_ocr_endpoint: str
     ingestion_ocr_api_key: str
@@ -84,6 +99,28 @@ class ProductionSettings(AppSettings):
             raise ValueError(
                 "OAUTH_TOKEN_ENCRYPTION_KEYS is required when a Zotero or Mendeley application "
                 "is configured: a student's token is never stored unencrypted"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _the_processor_in_use_carries_its_secrets(self) -> Self:
+        """A production deployment holds the secrets of the payment processor it uses
+        (`PROCESSOR_SECRETS`, §30.3).
+
+        Without the API key it takes no payment while appearing to; without the webhook
+        signing secret every webhook is refused, so a payment taken never reaches the plan it
+        paid for; and without the secret Dodo Payments' checkouts are signed with, none is
+        opened.
+        """
+        missing = [
+            name.upper()
+            for name in PROCESSOR_SECRETS[self.billing_provider]
+            if getattr(self, name) is None
+        ]
+        if missing:
+            raise ValueError(
+                f"{', '.join(missing)} is required while BILLING_PROVIDER is "
+                f"{self.billing_provider}"
             )
         return self
 
@@ -181,13 +218,12 @@ REQUIRED_IN_PRODUCTION: tuple[str, ...] = (
     "database_url",
     "redis_url",
     "inference_api_key",
-    "stripe_secret_key",
-    "stripe_webhook_secret",
     "track_a_shared_secret",
     "ingestion_ocr_endpoint",
     "ingestion_ocr_api_key",
 )
-"""The fields `ProductionSettings` narrows to required.
+"""The fields `ProductionSettings` narrows to required. The payment processor's secrets are
+required too, by `_the_processor_in_use_carries_its_secrets`: which ones depends on a value.
 
 Declared as data as well as as annotations so the property can be asserted directly:
 `tests/config/test_settings.py` checks that this tuple and the set of fields actually

@@ -1,6 +1,6 @@
 """The per-process billing collaborators, assembled once (§19.2, §30.1).
 
-The same shape `AccountsRuntime` takes and for the same reason: a Stripe client rebuilt
+The same shape `AccountsRuntime` takes and for the same reason: a processor client rebuilt
 per request would rebuild an HTTP connection pool per request, and a price cache that
 lived on a request would never be a cache.
 
@@ -16,8 +16,8 @@ from dataclasses import dataclass
 from arq import ArqRedis
 from fastapi import Request
 
+from eulen.billing.gateway import PaymentGateway
 from eulen.billing.service import EventProcessor
-from eulen.billing.stripe_gateway import StripeGateway
 
 STATE_ATTRIBUTE = "billing"
 """Where the runtime lives on `app.state`."""
@@ -27,7 +27,7 @@ STATE_ATTRIBUTE = "billing"
 class BillingRuntime:
     """What the billing routes need."""
 
-    gateway: StripeGateway
+    gateway: PaymentGateway
     processor: EventProcessor
     queue: ArqRedis | None
     """The ARQ connection webhook processing is dispatched onto, or `None`.

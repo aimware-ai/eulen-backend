@@ -1,8 +1,9 @@
 """The billing block's manifest (`EULEN_MODULAR_MONOLITH.md` §5).
 
-Stripe subscriptions, overage credits and institutional seats (§19). Stripe is the sole processor
-and the sole source of truth for money (§19.1); what a student is charged for their *usage* is the
-kernel's credit engine, so this block holds no metered action of its own.
+Subscriptions, overage credits and institutional seats (§19). The payment processor in use —
+Stripe or Dodo Payments, by `BILLING_PROVIDER` — is the sole source of truth for money (§19.1);
+what a student is charged for their *usage* is the kernel's credit engine, so this block holds no
+metered action of its own.
 """
 
 from __future__ import annotations
@@ -42,6 +43,18 @@ MANIFEST: Final = BlockManifest(
             "billing_checkout_success_url",
             "billing_portal_return_url",
             "billing_price_cache_seconds",
+            "billing_provider",
+            "dodo_payments_api_key",
+            "dodo_payments_environment",
+            "dodo_payments_metadata_secrets",
+            "dodo_payments_webhook_key",
+            "dodo_product_max_month",
+            "dodo_product_max_year",
+            "dodo_product_overage_credits",
+            "dodo_product_plus_month",
+            "dodo_product_plus_year",
+            "dodo_product_pro_month",
+            "dodo_product_pro_year",
             "institutional_card_fallback_enabled",
             "overage_price_multiplier",
             "stripe_api_base",

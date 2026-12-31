@@ -179,7 +179,7 @@ One-way, push-only, signed. Eulen sends usage and health events to Track A's rec
 | Reference extraction | **Grobid** (separate small JVM service) | [ARCHITECTURE — §32.13] |
 | Embeddings | Provider-served embedding model, dimension ≤ 2000 | [ARCHITECTURE — §32.14] |
 | Reranking | **hosted GPU rerank route** (`rerankers` retained as the in-process alternative) | [EVIDENCE — synthesis §4.3; ARCHITECTURE — 2026-09-29] |
-| Payments | **Stripe** (sole processor), official `stripe` SDK | [DECIDED — §4.9.4] |
+| Payments | **Stripe** or **Dodo Payments**, one in use per deployment (§19.1); the official `stripe` and `dodopayments` SDKs | [DECIDED — founder, 2026-12-31, §32.158, superseding §4.9.4] |
 | Transactional email | **Resend**, behind an internal mail interface; account emails rendered by the backend and handed over by the identity provider's send-email hook | [ARCHITECTURE — §32.15; DECIDED — founder D20, §32.115] |
 | CAPTCHA | **Cloudflare Turnstile** | [ARCHITECTURE — §32.16] |
 | Product analytics sink | **Tinybird** | [DECIDED — §4.4.3] |
@@ -2633,7 +2633,9 @@ Queue priority by tier — Standard (Idle), Priority (Plus and Pro), Highest (Ma
 
 ### 19.1 Processor
 
-**Stripe is the sole payment processor. No MENA/regional-specific payment rails are required.** **[DECIDED — §4.9.4]**
+**Two payment processors are supported, Stripe and Dodo Payments, and a deployment uses exactly one**, named by `BILLING_PROVIDER` (`stripe`, the default, or `dodo`). **[DECIDED — founder, 2026-12-31, §32.158, superseding §4.9.4's "Stripe is the sole payment processor"]** No MENA/regional-specific payment rails are required. **[DECIDED — §4.9.4]**
+
+Only the processor in use is served: its checkout, its portal and its webhook path. The other's path answers `404` and its variables are read by nothing. What §19.2–§19.7 say of Stripe holds for whichever processor is in use, in Stripe's vocabulary, which is the one events are stored in; §32.158 lists what differs under Dodo Payments. Moving a deployment that has paying customers from one to the other is an operator's procedure (`OPERATIONS.md` §5, "Changing the payment processor").
 
 ### 19.2 Subscriptions
 
@@ -2641,14 +2643,14 @@ Four plans: **Idle (free, one session), Plus ($9/month or $89/year), Pro ($19/mo
 
 Stripe integration follows the same discipline Track A applies to its own Stripe feed, for the same reasons:
 
-- Webhook receipt is **verified with `stripe.Webhook.construct_event`**, then the **raw verified envelope is persisted synchronously — one indexed insert — before acknowledging with 200**, then processing is dispatched to a worker. Assigning all storage to the worker would lose an event outright if Redis were unavailable at the moment of receipt, and would remove the unique constraint that makes duplicate delivery safe.
-- **Idempotency is keyed on the Stripe event id** with upsert semantics; at-least-once delivery is assumed.
+- Webhook receipt is **verified with `stripe.Webhook.construct_event`** (Dodo Payments: Standard Webhooks' signature, over the same raw bytes), then the **raw verified envelope is persisted synchronously — one indexed insert — before acknowledging with 200**, then processing is dispatched to a worker. Assigning all storage to the worker would lose an event outright if Redis were unavailable at the moment of receipt, and would remove the unique constraint that makes duplicate delivery safe.
+- **Idempotency is keyed on the Stripe event id** (Dodo Payments: the delivery's `webhook-id`, repeated on every retry) with upsert semantics; at-least-once delivery is assumed.
 - **Unknown event types are stored and acknowledged, never rejected** — refusing an unrecognised type converts a delivery into an infinite retry.
 - **An event may be processed before the one it depends on.** One about a subscription, a purchase or a dispute not yet on file changes nothing then, and is applied again as soon as its subject is recorded (`EventProcessor._apply_again`).
 
 **[DERIVED from `AIMWARE_BACKEND_ARCHITECTURE.md` §8.1–§8.3, §14.5, applied to Eulen's own receiver]**
 
-**Stripe is the sole source of truth for money.** Eulen's own tables record entitlement state, never a parallel revenue figure, and the Track A event vocabulary deliberately carries no revenue type (§23.2).
+**The processor in use is the sole source of truth for money.** Eulen's own tables record entitlement state, never a parallel revenue figure, and the Track A event vocabulary deliberately carries no revenue type (§23.2).
 
 ### 19.3 Tier presentation
 
@@ -3128,7 +3130,7 @@ A versioned REST + SSE API under `/v1`, OpenAPI-documented by FastAPI's own sche
 | Notifications | `GET /v1/notifications` (newest first, `unread_only`, cursor-paginated, `limit` 1–200; each row's `thread_id`), `GET /v1/notifications/unread-count`, `POST /v1/notifications/read` (`{"through": id}`: that row and everything before it; answers `count` and the one `read_at` it wrote), `PATCH /v1/notifications/{id}` (one), `GET/PATCH /v1/notifications/preferences` (§17.4), `GET /v1/events` (SSE) |
 | Announcements | `GET /v1/announcements` (published, not withdrawn and not dismissed by this account, in its language), `PUT /v1/announcements/{id}/dismissal` (idempotent; one row per account and announcement; `not_found` for an unknown id) (D28) |
 | Institutional admin | `GET /v1/institution/seats` (with the institution's `status` and `paid_through`), `GET /v1/institution/usage` (per seat, only what the seat paid for, with `total_actions` and `total_credits_spent`), `GET /v1/institution/usage/export` (the same rows as a CSV file, each download audited) (single admin account, §19.6) |
-| Webhooks (inbound) | `POST /webhooks/stripe` |
+| Webhooks (inbound) | `POST /webhooks/stripe`, `POST /webhooks/dodo`: the one of the processor in use; the other answers `404` (§19.1) |
 | Internal | `GET /internal/v1/events` (§23.4); institutions: `POST /internal/v1/admin/institutions`, `GET …/institutions/quote`, `GET …/institutions/{id}`, `POST …/institutions/{id}/lapse`, `POST …/institutions/{id}/renew` (§19.6, §32.101), `PUT …/institutions/{id}/admin` (designate the admin account, §19.6), `PUT …/institutions/{id}/seats` (add seats) and `POST …/institutions/{id}/keys` (replace unredeemed keys, §32.145); announcements: `POST /internal/v1/admin/announcements`, `GET …/announcements`, `POST …/announcements/{id}/withdraw` (D28); pictures: `GET /internal/v1/admin/accounts/{id}/picture`, `POST …/picture/remove`, `POST …/picture/suspend`, `POST …/picture/restore` (§16.6); standing: `GET /internal/v1/admin/accounts/{id}/standing`, `POST …/standing/suspend`, `POST …/standing/close`, `POST …/standing/reopen` (§5.8); account exports: `POST /internal/v1/exports/accounts`, `GET /internal/v1/exports/accounts`, `GET …/exports/accounts/{id}` (§25.4); the staff console's reads and plan acts (§19.7): `GET /internal/v1/admin/accounts?email=` (accounts by exact address), `GET …/accounts/{id}` (one account: plan, payer, usage, plan history, grants, renewal stops), `POST …/accounts/{id}/plan/grant`, `POST …/accounts/{id}/plan/grant/revoke`, `POST …/accounts/{id}/plan/renewal/stop`, `GET …/institutions` (every institution) |
 
 ### 26.3 Cross-cutting rules
@@ -3397,7 +3399,7 @@ Every architectural decision this document makes or carries, in one place. **Bas
 | 58 | Admit, then charge | An action is admitted while its windows have something left and charged against provider `usage` once it has finished; nothing is reserved before the work, which superseded reserve-then-settle on 2026-12-29 | DERIVED / ARCHITECTURE §32.65, §32.155 |
 | 59 | Auxiliary model calls | **Billed to the triggering turn**, charged exactly per call; the additive `w_aux` is superseded | DECIDED founder 2026-08-21, 2026-09-27 / §32.68, §32.75 |
 | 60 | Overage | 1.4× markup; offered only at the moment of block | DECIDED unit economics §10.2 |
-| 61 | Billing | Stripe sole processor; annual + monthly, annual default; verify → persist raw → 200 → dispatch | DECIDED §4.9.4 / DERIVED |
+| 61 | Billing | Stripe or Dodo Payments, one in use (§32.158); annual + monthly, annual default; verify → persist raw → 200 → dispatch | DECIDED founder 2026-12-31 / DERIVED |
 | 62 | Downgrade | Paused and resumable; dormancy computed, never materialised destructively | DECIDED blueprint §10.8 / ARCHITECTURE §32.58 |
 | 63 | Institutional | Sales-assisted only; hashed single-use keys; annual seat at one tier; 10/20/30/35–40% discounts; one admin | DECIDED §4.9.3 |
 | 64 | Saturation | Priority admission control with aging; genuine queued state; **no ETA, ever** | DECIDED §4.14 / ARCHITECTURE §32.59 |
@@ -3818,7 +3820,7 @@ Each record states the decision, the constraint that determines it, the alternat
 |---|---|---|
 | **Per-participant (as built)** | **Adopted** | Every credit a turn, its title, its memory work and its Deep Research run costs is held, charged and refused against the participant who asked — verified in `conductor._start` (the reservation is the author's subscription), `chat.jobs` (post-turn calls charge the turn's own reservation) and `deep_research.start`. A hard block is always the blocked student's own window, visible in their own usage widget (§18.8, §26.3's `window_exhausted`). The per-account closed-form worst case that §18.1 sizes every window against holds whatever groups an account is in |
 | Owner pays (sponsor) | Rejected | One Escape account's windows drained by up to 49 others: the worst case becomes 50× the half-price bound on which the credit peg was re-decided, and an owner's exhaustion would block everyone for a reason none of them can see. Whose entitlements govern a Mach member's turn on an Escape wallet is a second question with no clean answer |
-| Pooled group wallet | Rejected | A new financial entity: contributions, refunds on leaving, free-riding, and a billing relationship Stripe (the sole processor, §19) does not model. Its only benefit — a light user's unspent credit reaching a heavy one's turn — is a discount, and §18 prices every window per account |
+| Pooled group wallet | Rejected | A new financial entity: contributions, refunds on leaving, free-riding, and a billing relationship Stripe (the sole processor when this was rejected, §19) does not model. Its only benefit — a light user's unspent credit reaching a heavy one's turn — is a discount, and §18 prices every window per account |
 | Owner-set per-member allowances | Rejected | The owner would be configuring Eulen's cost model. It re-creates pooling with a dial, and a member's block would again arrive for a reason they cannot control |
 
 Two costs of the adopted model were examined and accepted: a member reading a long shared thread pays for that history in their own prompt (the same cost as continuing any long private thread, priced exactly and disclosed before the block), and a student whose window is spent can still read every thread but cannot ask in one until it refills.
@@ -4190,6 +4192,14 @@ No other document required an edit, and none was made to one.
 | `AIMWARE_CONCEPT.md` §4.12 | Stage 1: "TypeScript + Vite + shadcn/ui" | **Stale in "shadcn/ui" only** — same record |
 | `EULEN_BACKEND_ARCHITECTURE.md` §1 (platform scope), §10.4 | Restate the stage-1 stack and the shadcn/ui-exclusivity constraint | Marked superseded in place, 2026-12-04 |
 | `EULEN_REPO_RESEARCH_SYNTHESIS.md` §2.1, §4.4; `docs/evaluations/diligence/GROUP4_PDFCN_OPENDATALOADER.md` §3.2 | Assess frontend packages against the shadcn/ui-exclusivity constraint | Stale as a criterion; the evidence on each package stands — unchanged |
+
+**"Stripe is the sole payment processor" is stale by the founder decision of 2026-12-31** (§32.158): Dodo Payments is supported beside Stripe, and a deployment uses one of the two.
+
+| Document | Says | Status |
+|---|---|---|
+| `AIMWARE_CONCEPT.md` §4.9.4 | "**Stripe** is the sole payment processor" | **Stale — superseded 2026-12-31.** The founders' text is left as written; the supersession is recorded in `AIMWARE_CONCEPT.provenance.md`. "No MENA/regional-specific payment rails are required" stands |
+| `EULEN_BACKEND_ARCHITECTURE.md` §19.1, the technology table and the decision register's row 61 | Restated it | Rewritten in place, 2026-12-31 |
+| `EULEN_BACKEND_IMPLEMENTATION_PLAN.md` Phase 4; `docs/evaluations/tally/lago.md` R9, R24 | Plan and assess against a sole processor | Stale as a description of today; each is a record of what was planned or assessed then — unchanged |
 
 ### 32.83 Hosted reranking is charged to the action that asked for it — *superseding 2026-10-14's platform-borne decision*
 **Superseded decision (founder, 2026-10-14).** Hosted cross-encoder reranking was platform-borne compute in §18.9 Group C, never charged to the student.
@@ -5170,6 +5180,42 @@ And Deep Research wrote its report from passages alone, without its plan or its 
 **What is discarded.** Nothing: no release gave either column a value. What a run or a session cost is its action on `credit_ledger` (§18.6), found by `reservation_id`. An account's archive copies every mapped column (§25.4), so from the first release a run and a session in it no longer carry the key, which was always null.
 **Rollback.** From the first release, a deploy of the image before it. From the second, a deploy of the first release's image, which maps neither column and needs no downgrade. Once 0115 has run, an image older than the first release cannot run against the database. The downgrade of 0115 restores both columns, null.
 **Governs.** §12.3, §13.2, §30.4, `eulen/agent/models.py`, migration 0115, `OPERATIONS.md` §8.
+
+### 32.158 Two payment processors, one in use: Dodo Payments beside Stripe
+**Decision** (founder, 2026-12-31): Eulen supports Dodo Payments alongside Stripe, each natively and in full, with exactly one in use at a time, chosen by an environment variable. Dodo Payments is the one to use now, and Stripe stays one setting away. This supersedes §4.9.4's "Stripe is the sole payment processor" (§19.1).
+**One setting.** `BILLING_PROVIDER` is `stripe` (the default, so a deployment that sets nothing is unchanged) or `dodo`. The processor it names is the only one built: its checkout, its portal and its webhook path are served, the other's path answers `404`, and the other's variables are read by nothing, so both sets can stay configured. Production requires the secrets of the processor in use and asks nothing of the other (`config/production.py`).
+**One boundary, two implementations.** `billing/gateway.py`'s `PaymentGateway` is everything the backend asks of a processor: prices and whether one may be sold, a checkout, the portal, webhook verification, what a payment settled, refund totals, an account's live subscriptions, and ending a plan at its period end. `StripeGateway` and `DodoGateway` implement it, `factories.build_gateway` builds the one in use, and nothing outside `eulen/billing` knows which. What only Stripe has, a card saved without a purchase, is a separate capability (`PaymentGateway.saved_cards`) that a processor either offers or does not.
+**One event vocabulary, and it is Stripe's.** A verified Dodo webhook is restated at receipt as the Stripe event that means the same thing (`billing/dodo_events.py`) and stored in `stripe_events` under the delivery's `webhook-id`, with Dodo's own body kept beside it. There is therefore one state machine (§19.2, §19.5), one set of queries over stored events and one erasure allow-list (§4.6), and none of them was rewritten. An erased account's event drops Dodo's body, which holds the name, the email and the address.
+
+| Dodo Payments sends | Stored as | Effect |
+|---|---|---|
+| `subscription.active` | `customer.subscription.created` | The plan starts, or starts again after a hold; the customer and the subscription are recorded |
+| any other `subscription.*` whose status is `active`, `past_due`, `on_hold` or `paused` | `customer.subscription.updated`, status `active`, `past_due`, `unpaid`, `paused` | `past_due` is Dodo's grace period and keeps the plan; `on_hold` (renewals stopped) pauses it (§19.5) |
+| any `subscription.*` whose status is `cancelled` or `expired` | `customer.subscription.deleted` | The plan pauses (§19.5) |
+| any `subscription.*` whose status is `pending` or `failed` | `dodo.<type>` | None: it never was a plan |
+| `payment.succeeded` for an overage purchase | `checkout.session.completed`, paid | Credits are granted from what settled (§18.7) |
+| `refund.succeeded` | `charge.refunded` | The refunded share is taken back; the total refunded is read from the payment |
+| `dispute.opened` | `charge.dispute.created` | The disputed share is held |
+| `dispute.won`, `dispute.cancelled` | `charge.dispute.closed`, won | The held share is returned |
+| `dispute.lost`, `dispute.accepted` | `charge.dispute.closed`, lost | The held share is kept |
+| everything else, Dodo's `invoice.*` included | `dodo.<type>` | None: stored and acknowledged (§19.2) |
+
+**A later `subscription.active` for the subscription on file is applied.** Dodo sends the same event when a subscription first starts and when one on hold is paid again. A creation was applied only while nothing newer was on file; it is now also applied when it is itself newer than what is on file. Stripe sends one creation per subscription, so nothing changes for it.
+**No schema change.** `subscriptions.stripe_customer_id`, `stripe_subscription_id`, `stripe_events`, `overage_purchases.stripe_payment_intent_id` and the rest keep their names and hold the ids of whichever processor wrote them. Renaming them is a migration across two releases (§30.4) that changes no behaviour. The cost is that a row does not say which processor wrote it, which is what makes changing processors with paying customers an operator's procedure (below).
+**The account on a Dodo checkout is signed (security).** Every active Dodo product has a public payment link, which cannot be turned off and which takes metadata from its address. So the account a Dodo payment names can be typed by whoever pays, and Dodo's own documentation says not to rely on metadata alone. Eulen therefore adds its own signature to the metadata of every checkout it opens (HMAC-SHA256 over the purpose and the account, keyed by `DODO_PAYMENTS_METADATA_SECRETS`), and acts on a Dodo subscription or payment only where that signature verifies. One that does not is stored as `dodo.<type>`, logged, and moves nobody's plan or credits. The variable takes two secrets separated by `|` while one replaces the other: the first signs and each verifies, because a subscription carries its signature for as long as it renews. It is a secret of its own because the API key and the webhook key cannot do this job, and it is required in production while Dodo is in use. *What remains:* a person who obtained their own signed metadata could attach it to a payment link, which buys their own account the product they paid for.
+**What differs while Dodo Payments is in use.**
+- **Dodo is the merchant of record.** It collects and keeps the sales tax as well as its fee, so an overage grant is sized from the settled amount less both. Dodo posts a payment's fee some time after the payment succeeds (its documentation says up to about an hour), and the grant waits for it: the event is retried until the fee is there (§19.2's recovery budget spans two days).
+- **A plan is a Dodo product**, which carries one price. It is sold only if it bills the configured amount in US dollars monthly or yearly (§32.107), does not discount itself, does not price by country or currency, and does not end after one payment. Discount codes are switched off on every checkout.
+- **The seat's personal-card fallback (§19.6, §32.101) is not offered.** Dodo has no way to save a card without a purchase. The offer is not shown, consent is refused with `billing_unavailable`, and every seat that ends pauses. The switch is off by default under either processor.
+- **The portal opens whole.** Dodo has no link to one subscription's cancellation, so an account sent to cancel (§19.2) gets the portal, where cancelling is available.
+- **An institution's invoice events are not recorded.** Dodo's `invoice.*` events are stored without action. §19.6 already makes them informational: nothing lapses or renews on them.
+- **A dispute that expires undecided** (`dispute.expired`) is stored without action: the held credits stay held. Dodo's documentation does not say where the money went.
+- **The quantity on Dodo's hosted checkout cannot be locked.** Overage is granted from the amount paid, so a larger quantity buys proportionally more. A plan bought at a quantity above one is one plan paid for more than once, and is refunded by hand.
+
+**What Dodo's documentation does not state** (read 2026-12-31), and is therefore handled conservatively and is to be confirmed in Dodo's test mode before launch: which event reports a subscription set to cancel at its period end (any `subscription.*` event carrying the flag is read); whether a session's metadata is copied onto the subscription (shown by example only; the signature check stores the event without action if it is not); the unit of a dispute's amount (read as the currency's smallest unit, and left out if it is not a whole number); the response to a checkout naming a customer Dodo does not know (any refusal of a request that named a customer is retried once without it). **Nothing here was run against Dodo Payments**: the repository holds no Dodo credential, and the tests replace Dodo's client with recorded responses in its SDK's shapes, with real webhook signatures.
+**Changing the processor on a deployment with paying customers.** The ids on file belong to the processor that wrote them and the other does not know them. After a change, the previous processor's webhooks are not received, so a plan it still charges stays as it was on file whatever happens to it there, and nothing Eulen does (a staff stop, an account deletion's end of plan) reaches it. A checkout for an account whose customer is the previous processor's is opened as a new customer; the portal for one answers `billing_unavailable` until the account buys again. So the previous processor's subscriptions are ended there before the change, and its refunds and disputes are handled by hand afterwards (`OPERATIONS.md` §5, "Changing the payment processor"). A column naming each row's processor would remove this procedure and is not built: it was not asked for, and it is a founder decision if a deployment is ever to run customers of both.
+**Rollback.** Set `BILLING_PROVIDER` back and redeploy. No migration ran, and no stored row changed shape.
+**Governs.** §4.2, §19.1, §19.2, §19.6, §30.3, `eulen/billing/gateway.py`, `stripe_gateway.py`, `dodo_gateway.py`, `dodo_events.py`, `factories.py`, `config/base.py`, `config/production.py`, `OPERATIONS.md` §5 and §6.
 
 ---
 

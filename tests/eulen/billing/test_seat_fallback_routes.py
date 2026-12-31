@@ -54,11 +54,12 @@ from eulen.accounts.subscriptions import (
     resolve,
     transition,
 )
+from eulen.billing.factories import build_dodo_gateway
+from eulen.billing.gateway import Cadence, Price, PriceRef, ProcessorUnavailableError
 from eulen.billing.models import SeatFallbackCharge, SeatFallbackConsent, SeatFallbackState
 from eulen.billing.runtime import STATE_ATTRIBUTE as BILLING_STATE
 from eulen.billing.runtime import BillingRuntime
 from eulen.billing.service import METADATA_PURPOSE, METADATA_USER_ID, PURPOSE_SEAT_FALLBACK
-from eulen.billing.stripe_gateway import Cadence, Price, PriceRef, StripeUnavailableError
 from eulen.data.engine import Database
 from eulen.data.redis import Cache, RedisConnection
 from tests.conftest import StubIdentityProvider, bearer
@@ -538,6 +539,52 @@ async def test_nothing_is_offered_while_the_fallback_is_switched_off(
     assert "content-language" not in response.headers
 
 
+async def test_nothing_is_offered_and_no_consent_is_taken_where_no_card_can_be_saved(
+    api_app: FastAPI,
+    api: httpx2.AsyncClient,
+    database: Database,
+    switch: Callable[[bool], None],
+    student: uuid.UUID,
+    keys: Keys,
+) -> None:
+    """The fallback charges a card saved without a purchase, which Dodo Payments does not have
+    (`PaymentGateway.saved_cards`, §19.1). While it is the processor in use the switch being on
+    changes nothing: no offer is shown, and a consent that could never be honoured is not
+    recorded."""
+    accounts = getattr(api_app.state, STATE_ATTRIBUTE)
+    assert isinstance(accounts, AccountsRuntime)
+    cardless = build_dodo_gateway(
+        accounts.settings.model_copy(
+            update={
+                "dodo_payments_api_key": "dodo_test_unreachable",
+                "dodo_payments_metadata_secrets": "a-signing-secret",
+                "dodo_product_plus_month": PLUS_MONTH,
+                "billing_checkout_success_url": "https://app.eulen.ai/billing/done",
+                "billing_checkout_cancel_url": "https://app.eulen.ai/billing/cancelled",
+            }
+        ),
+        api_app.state.redis,
+    )
+    assert cardless.can_checkout is True
+    runtime = getattr(api_app.state, BILLING_STATE)
+    assert isinstance(runtime, BillingRuntime)
+    setattr(api_app.state, BILLING_STATE, replace(runtime, gateway=cardless, queue=None))
+    switch(True)
+    await _hold(database, (await keys())[0], student)
+
+    offer = await api.get("/v1/billing/seat-fallback", headers=bearer(TOKEN))
+    consent = await api.post(
+        "/v1/billing/seat-fallback",
+        headers=bearer(TOKEN),
+        json={"wording_version": SEAT_FALLBACK_CONSENT_VERSION},
+    )
+
+    assert offer.json()["available"] is False
+    assert consent.status_code == 503
+    assert _code(consent) == ErrorCode.BILLING_UNAVAILABLE
+    assert await _consents(database, student) == []
+
+
 async def test_nothing_is_offered_to_a_student_who_is_not_on_a_seat(
     api: httpx2.AsyncClient,
     gateway: FallbackGateway,
@@ -634,7 +681,7 @@ async def test_a_card_that_cannot_be_checked_is_reported_as_unknown(
     )
 
     async def unreachable(customer_id: str) -> str | None:
-        raise StripeUnavailableError("APIConnectionError")
+        raise ProcessorUnavailableError("APIConnectionError")
 
     monkeypatch.setattr(gateway, "default_payment_method", unreachable)
     response = await api.get("/v1/billing/seat-fallback", headers=bearer(TOKEN))

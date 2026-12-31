@@ -33,11 +33,12 @@ SWAPPABLE_VENDOR_NAMES = (
 """Vendors sitting behind an interface or a connection string, whose names must never
 appear in a variable name (§30.3, §32.67).
 
-Deliberately *not* here: `stripe` (§19.1 the sole processor),
+Deliberately *not* here: `stripe` and `dodo` (§19.1's two processors, each configured under
+its own name, with `BILLING_PROVIDER` naming the one in use),
 `firecrawl` (§32.42 hosted-only), `sentry` (§32.17), `turnstile` (§32.16), `grobid`
 (§32.13), and the named academic sources of §10.7. For each of those the vendor *is* the
 capability, decided as such, so the vendor name is the honest name -- a variable called
-`PAYMENT_PROCESSOR_KEY` would imply a swappability the architecture does not have.
+`PAYMENT_PROCESSOR_KEY` would name neither of the two keys it could hold.
 """
 
 SCANNED_PACKAGES = ("eulen", "tools", "vendors")

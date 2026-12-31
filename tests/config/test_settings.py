@@ -19,6 +19,7 @@ from pydantic import ValidationError
 from config import (
     ENVIRONMENT_VARIABLE,
     HOSTED_MARKER,
+    PROCESSOR_SECRETS,
     REQUIRED_IN_PRODUCTION,
     BlankConfigurationValueError,
     Environment,
@@ -37,8 +38,12 @@ from config.test import TestSettings as AutomatedTestProfile
 from tests.conftest import REPOSITORY_ROOT
 
 
-def _set_all_required(monkeypatch: pytest.MonkeyPatch, *, omit: str | None = None) -> None:
-    for name in REQUIRED_IN_PRODUCTION:
+def _set_all_required(
+    monkeypatch: pytest.MonkeyPatch, *, omit: str | None = None, processor: str = "stripe"
+) -> None:
+    """Everything production needs to start: the narrowed fields, and the secrets of the
+    payment processor in use."""
+    for name in (*REQUIRED_IN_PRODUCTION, *PROCESSOR_SECRETS[processor]):
         if name != omit:
             monkeypatch.setenv(name.upper(), f"value-for-{name}")
 
@@ -352,12 +357,55 @@ def test_required_set_is_exactly_what_production_refuses_to_boot_without() -> No
         "database_url",
         "redis_url",
         "inference_api_key",
-        "stripe_secret_key",
-        "stripe_webhook_secret",
         "track_a_shared_secret",
         "ingestion_ocr_endpoint",
         "ingestion_ocr_api_key",
     }
+
+
+@pytest.mark.parametrize(
+    ("processor", "omitted"),
+    [(processor, name) for processor, names in PROCESSOR_SECRETS.items() for name in names],
+)
+def test_production_refuses_to_boot_without_a_secret_of_the_processor_in_use(
+    monkeypatch: pytest.MonkeyPatch, processor: str, omitted: str
+) -> None:
+    """§30.3's payment secrets are the ones of the processor `BILLING_PROVIDER` names (§19.1).
+    Without its API key a deployment takes no payment while appearing to; without its webhook
+    secret no payment reaches the plan it paid for; and without the secret Dodo Payments'
+    checkouts are signed with, none is opened. Each is named in the refusal."""
+    monkeypatch.setenv("BILLING_PROVIDER", processor)
+    _set_all_required(monkeypatch, omit=omitted, processor=processor)
+
+    with pytest.raises(ValidationError, match=omitted.upper()):
+        load_settings(Environment.PRODUCTION)
+
+
+@pytest.mark.parametrize(("processor", "other"), [("stripe", "dodo"), ("dodo", "stripe")])
+def test_production_asks_nothing_of_the_processor_it_does_not_use(
+    monkeypatch: pytest.MonkeyPatch, processor: str, other: str
+) -> None:
+    """A deployment on Dodo Payments is not made to invent a Stripe key, nor the reverse: the
+    other processor's variables are read by nothing, so none of them is required."""
+    monkeypatch.setenv("BILLING_PROVIDER", processor)
+    _set_all_required(monkeypatch, processor=processor)
+
+    settings = load_settings(Environment.PRODUCTION)
+
+    assert settings.billing_provider == processor
+    assert all(getattr(settings, name) is None for name in PROCESSOR_SECRETS[other])
+
+
+def test_the_processor_is_stripe_unless_named_and_only_one_of_the_two(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Unset, a deployment stays on the processor it was already on. A name that is neither
+    is refused rather than read as one of them."""
+    assert load_settings(Environment.LOCAL).billing_provider == "stripe"
+
+    monkeypatch.setenv("BILLING_PROVIDER", "paddle")
+    with pytest.raises(ValidationError):
+        load_settings(Environment.LOCAL)
 
 
 def test_an_unconfigured_ocr_service_would_accept_a_scanned_pdf_and_then_refuse_it() -> None:

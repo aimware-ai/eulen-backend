@@ -1,10 +1,11 @@
 """Plan state: `subscriptions`, `entitlement_snapshots`, and the pause that is not a
 delete (§4.2, §19.2, §19.5, §32.58).
 
-**Nothing here records money.** Stripe is the sole processor and the sole source of
+**Nothing here records money.** The payment processor in use is the sole source of
 truth for money (§19.1, §19.2), so these tables carry *entitlement* state and the two
-Stripe identifiers needed to talk to it — never a price, never an amount, never a
-revenue figure. A parallel revenue number in this schema would be a second source of
+identifiers needed to talk to it — never a price, never an amount, never a
+revenue figure. The columns are named for Stripe and hold the ids of whichever processor
+wrote them (§32.158). A parallel revenue number in this schema would be a second source of
 truth that can disagree with the first, and §23.2 deliberately gives the Track A event
 vocabulary no revenue type for exactly the same reason.
 
@@ -616,7 +617,7 @@ async def record_identity(
         subscription.subscription_event_at = None
         await session.flush()
         logger.warning(
-            "A second Stripe subscription replaced the one on file",
+            "A second subscription replaced the one on file",
             extra={"user_id": str(user_id)},
         )
         return Identity.SUPERSEDED
