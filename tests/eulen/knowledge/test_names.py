@@ -75,9 +75,10 @@ def asked(query: str, *names: str, **overrides: Any) -> str | None:
         ("Jan van der Berg", "thesis of Jan van der Berg", "thesis of"),
         ("Sean O'Brien", "Sean O’Brien mitosis", "mitosis"),
         ("José Martín", "Jose Martin mitosis", "mitosis"),
-        # A whole name of one word.
-        ("Nour", "revision for Nour on optics", "revision for on optics"),
-        ("نور", "خطة مراجعة لنور في البصريات", "خطة مراجعة في البصريات"),
+        # A handle is nobody else's, and no word.
+        ("moh_1999", "revision for @Moh_1999's optics", "revision for @'s optics"),
+        ("sara7", "revision for sara7 on optics", "revision for on optics"),
+        ("نور_7", "خطة مراجعة نور_7 في البصريات", "خطة مراجعة في البصريات"),
         # Arabic, with vowel marks, another hamza, and a letter joined to the front.
         ("سارة أحمد", "خطة دراسة لسارة احمد في الأحياء", "خطة دراسة في الأحياء"),
         ("سارة أحمد", "ملخص سَارَة أحْمَد للأحياء", "ملخص للأحياء"),
@@ -121,19 +122,21 @@ def test_a_name_spelled_another_way_or_in_the_other_script_is_taken_out(
         ("عبد الرحمن المصري", "تفسير سورة الرحمن"),
         ("محمد علي", "نزول الوحي على محمد"),
         ("عمر علي", "أثر العمر على الذاكرة"),
-        ("علي", "أثر السكر على القلب"),
-        # Inside another word, or with the article, it is another word.
-        ("Ann", "annual planning and Anna Karenina"),
-        ("نور", "النور وانكساره"),
-        ("أمل", "كامل المعادلات"),
+        # So is a whole name of one word, and removing it would ruin a search about the subject.
+        ("Islam", "Islam and banking"),
+        ("Hope", "hope in Emily Dickinson"),
+        ("نور", "انكسار نور الشمس"),
+        ("عبد الرحمن", "سياسة عبد الرحمن الداخل"),
+        # Inside another word it is another word.
+        ("sara7", "sara77 and xsara7"),
         ("Sara Ahmad", "Saraswati Ahmadabad"),
         # Alike in sound and not the name.
         ("Rana Salem", "Iran Islam"),
         ("Nour Hasan", "near houses"),
-        ("Ali", "all of it"),
         # Nothing that can be told apart from ordinary text.
         ("A", "vitamin A deficiency"),
         ("🌸", "flowers 🌸"),
+        ("1984", "themes of 1984"),
     ],
 )
 def test_other_words_are_left_alone(name: str, query: str) -> None:
@@ -168,7 +171,7 @@ def test_the_course_and_the_university_a_question_is_about_are_never_changed() -
             place="Al-Hussein Bin Talal University Hussein Talal",
             about="Ibn Khaldun and history",
         ),
-        [person("Hussein Talal"), person("Khaldun")],
+        [person("Hussein Talal"), person("Ibn Khaldun")],
     )
 
     assert left is not None

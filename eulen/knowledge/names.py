@@ -22,14 +22,16 @@ Sara" has not asked for a search about Sara.
 
 **What counts as a name**, where the two mistakes pull against each other:
 
-- **The whole name**, spelled as it is on the account whatever its case, accents, vowel marks or
-  hamza. A name of one word is matched by itself, though it may be an ordinary word (Islam, Hope,
-  نور): it is all there is on record.
+- **The whole name**, where it is more than one word, spelled as it is on the account whatever its
+  case, accents, vowel marks or hamza.
 - **Two or more words of a longer name, in its order**, whatever stands between them of "bin" or
   "van". This also matches another spelling and the other script (Ahmad, Ahmed, أحمد), compared by
   consonants, where the words are long enough together for that to mean anything (`SOUNDS_ALIKE`).
-- **One word of a longer name is left.** Alone it says little about who is asking, and it is far
-  more often somebody else or an ordinary word: Omar Khayyam, Islam, سورة الرحمن.
+- **One word alone is left**, whether it is all of a name or part of it. It does not say who is
+  asking, and it is far more often somebody else or an ordinary word: Omar Khayyam, Islam, Hope,
+  سورة الرحمن. Taking it out would ruin a search about that subject for the whole group.
+- **A name that is a handle is taken out as it stands**: one word with a digit or an underscore
+  among its letters (moh_1999), which is nobody else's and no word.
 """
 
 from __future__ import annotations
@@ -80,6 +82,8 @@ _LINKS: Final = frozenset(
     | {"بن", "ابن", "بنت"}
 )
 """What joins the words of a name and identifies nobody: "van der" is also in "van der Waals"."""
+
+_HANDLE: Final = re.compile(r"(?=.*[\d_])(?=.*[^\W\d_])\S+")
 
 _GAP: Final = re.compile(r"[^\w]{1,3}")
 """What may stand between two words of one name."""
@@ -204,14 +208,13 @@ def _named(text: str, words: Sequence[_Word], name: Sequence[_Word]) -> set[_Wor
             word = words[index]
             if index > first and not _GAP.fullmatch(text, words[index - 1].end, word.start):
                 break
-            # A letter joined to the front of an Arabic word. In front of a name of one word it is
-            # as likely the start of another word (كامل is not "like Amal"), but for "to".
-            joined = "" if index > first else "ل" if len(name) == 1 else "[وف]?[بكل]?"
+            # What Arabic joins to the front of a word is in front of the name's first.
+            joined = "" if index > first else "[وف]?[بكل]?"
             place = next(
                 (
                     place
                     for place in range(following, len(name))
-                    if re.fullmatch(f"(?:{joined})?{re.escape(name[place].plain)}", word.plain)
+                    if re.fullmatch(f"{joined}{re.escape(name[place].plain)}", word.plain)
                     or (word.sound and word.sound == name[place].sound)
                     or (place > 0 and word.bare and word.bare == name[place].bare)
                 ),
@@ -231,7 +234,7 @@ def _named(text: str, words: Sequence[_Word], name: Sequence[_Word]) -> set[_Wor
 def _is_name(pairs: Sequence[tuple[_Word, _Word]], name: Sequence[_Word]) -> bool:
     spelled = all(word.plain.endswith(own.plain) for word, own in pairs)
     telling = [own for _, own in pairs if own.names]
-    if spelled and telling and len(pairs) == len(name):
+    if spelled and telling and len(pairs) == len(name) > 1:
         return True
     sounds = sum(max(len(word.sound), len(own.sound)) for word, own in pairs if own.names)
     return len(telling) > 1 and (spelled or sounds >= SOUNDS_ALIKE)
@@ -243,7 +246,10 @@ def _without(text: str, people: Sequence[Person], typed: str, about: str) -> str
         return text
     left = text
     for person in people:
-        for literal in (person.email, str(person.id), person.id.hex):
+        literals = [person.email, str(person.id), person.id.hex]
+        if _HANDLE.fullmatch(name := (person.name or "").strip()):
+            literals.append(name)
+        for literal in literals:
             if literal.casefold() not in typed.casefold():
                 left = re.sub(
                     rf"(?<![\w.+-]){re.escape(literal)}(?![\w-])", "", left, flags=re.IGNORECASE
