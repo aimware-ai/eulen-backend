@@ -343,6 +343,19 @@ def test_an_address_names_the_paper_it_is_a_page_of(address: str, key: str | Non
             "https://www.biorxiv.org/content/10.1101/2020.01.02.123456v2.full.pdf+html",
             ["10.1101/2020.01.02.123456v2", "10.1101/2020.01.02.123456"],
         ),
+        *(
+            (
+                f"https://www.biorxiv.org/content/{doi}v1.{tab}",
+                [f"{doi}v1.{tab}", doi],
+            )
+            for doi in ("10.1101/2020.01.30.927871", "10.64898/2026.01.02.123456")
+            for tab in (
+                "supplementary-material",
+                "article-metrics",
+                "article-info",
+                "external-links",
+            )
+        ),
         (
             "https://academic.oup.com/brain/advance-article/doi/10.1093/brain/awaa001/5736064",
             ["10.1093/brain/awaa001/5736064", "10.1093/brain/awaa001", "10.1093/brain"],

@@ -217,8 +217,9 @@ _ADDRESS_SUFFIX: Final = re.compile(
 )
 """What publishers write after a DOI in an address, which is no part of it."""
 
-_PREPRINT_VERSION: Final = re.compile(r"(?<=\d)v\d+$")
-"""What bioRxiv and medRxiv write after a DOI: `10.64898/2026.01.02.123456v2`."""
+_PREPRINT_VERSION: Final = re.compile(r"(?<=\d)v\d+(?:\.[a-z.-]+)?$")
+"""What bioRxiv and medRxiv write after a DOI: `10.64898/2026.01.02.123456v2`, and after that the
+tab the reader is on, `.supplementary-material`."""
 
 _ARCHIVES: Final = {
     "pmid": re.compile(

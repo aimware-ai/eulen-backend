@@ -1175,6 +1175,10 @@ async def test_the_page_of_a_retracted_paper_reaches_no_answer(
             "https://www.biorxiv.org/content/10.64898/2026.01.02.123456v1.full",
         ),
         (
+            "10.1101/2020.01.30.927871",
+            "https://www.biorxiv.org/content/10.1101/2020.01.30.927871v1.supplementary-material",
+        ),
+        (
             "10.1093/brain/awaa001",
             "https://academic.oup.com/brain/advance-article/doi/10.1093/brain/awaa001/5736064",
         ),
