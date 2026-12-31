@@ -81,7 +81,7 @@ is given up first: the label, then the rerank, which ends `WRITE_SECONDS` before
 not yet written, so that running short costs the papers their best order before it costs any paper.
 
 **Disclosure travels on the candidate when the candidate has one, and on the call
-otherwise.** `materialise_all` takes one `disclosure` string as its default, which is all
+otherwise.** `materialise_each` takes one `disclosure` string as its default, which is all
 every existing caller has ever needed — a whole rung's output described one way. Rung 4 is
 the first caller whose own candidates are not uniform: an abstract found by `search_papers`
 and a passage found by `read_paper` are different kinds of evidence about the same paper,
@@ -110,12 +110,14 @@ import math
 import time
 import uuid
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Final
 
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.data.engine import Database
 from eulen.knowledge.external.boundary import chunk_text
@@ -132,8 +134,8 @@ from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.external.materialise import (
     ExternalCandidate,
     Standing,
-    materialise_all,
-    raise_if_cancelled,
+    materialise_each,
+    needs_a_write,
     standing_text,
 )
 from eulen.knowledge.external.models import SourceRecord, document_identity
@@ -312,49 +314,21 @@ async def rank(
     chosen = dict.fromkeys(passage.document_id for passage in reranked[:wanted])
     found = {document_identity(paper.canonical_id): paper for paper in admissible}
     papers = _preprinted(_resolved(resolver, [found[each] for each in chosen]), answers)
-    papers.sort(key=lambda paper: _needs_a_write(paper, standing))
-    written: list[Passage] = []
-    failure: Exception | None = None
-    try:
-        async with asyncio.timeout(
-            None if deadline is None else deadline - HANDOVER_SECONDS - time.monotonic()
-        ):
-            for paper in papers:
-                try:
-                    async with database.session() as session:
-                        stored_as = await materialise_all(
-                            session,
-                            [paper],
-                            disclosure=disclosure,
-                            english_configuration=english_configuration,
-                            arabic_configuration=arabic_configuration,
-                            now=now,
-                        )
-                except Exception as error:
-                    raise_if_cancelled(error)
-                    failure = error
-                    logger.warning("A paper could not be written", exc_info=True)
-                else:
-                    written += stored_as
-    except TimeoutError as error:
-        failure = error
-        if written:
-            logger.info(
-                "The time ran out before every paper was written; the ones that were are kept",
-                extra={"papers": len(papers), "passages": len(written)},
-            )
-    if failure is not None and not written:
-        raise failure
+    papers.sort(key=lambda paper: needs_a_write(paper, standing))
+    written = await materialise_each(
+        database,
+        papers,
+        until=None if deadline is None else deadline - HANDOVER_SECONDS,
+        disclosure=disclosure,
+        english_configuration=english_configuration,
+        arabic_configuration=arabic_configuration,
+        now=now,
+    )
     # The next rung of this descent reads what this one catalogued, so it is worth the moment it
     # takes, and no more than that. The write itself goes on (`_catalogue`).
     wait_until = catalogue_by if write_by is None else min(catalogue_by, write_by)
     await asyncio.wait({catalogue}, timeout=max(0.0, wait_until - time.monotonic()))
     return _cited(reranked, written, wanted=wanted)
-
-
-def _needs_a_write(paper: ExternalCandidate, standing: Mapping[uuid.UUID, Standing]) -> bool:
-    stored = standing.get(document_identity(paper.canonical_id))
-    return stored is None or stored.changed_by(paper)
 
 
 def _covered(signals: CredibilitySignals, records: Mapping[str, SourceRecord]) -> bool:
@@ -395,14 +369,15 @@ async def _catalogue(
     Each part is written by itself, so one that is cut short takes nothing else with it, and a
     failure is logged and raised to nobody: the turn's papers do not depend on it.
     """
-    for signals, seconds in (
-        (flagged, FLAG_SECONDS),
-        (held, FLAG_SECONDS),
-        (others, CATALOGUE_SECONDS),
+    for signals, seconds, session_of in (
+        # They may wait long for a row, and never behind the turns' papers.
+        (flagged, FLAG_SECONDS, database.queued_first),
+        (held, FLAG_SECONDS, database.queued_first),
+        (others, CATALOGUE_SECONDS, database.session),
     ):
         try:
             async with asyncio.timeout(seconds):
-                await _file(database, store, signals, now=now)
+                await _file(session_of, store, signals, now=now)
         except Exception:
             logger.warning(
                 "What the providers said about some works could not be catalogued",
@@ -412,7 +387,7 @@ async def _catalogue(
 
 
 async def _file(
-    database: Database,
+    session_of: Callable[[], AbstractAsyncContextManager[AsyncSession]],
     store: CredibilityStore,
     signals: Sequence[CredibilitySignals],
     *,
@@ -427,14 +402,14 @@ async def _file(
     if not signals:
         return
     try:
-        async with database.session() as session:
+        async with session_of() as session:
             await store.record(session, signals, now=now)
     except DBAPIError as error:
         if (getattr(error.orig, "sqlstate", None) or "")[:2] not in REFUSED:
             raise
         if len(signals) > 1:
             for each in signals:
-                await _file(database, store, [each], now=now)
+                await _file(session_of, store, [each], now=now)
             return
         logger.warning(
             "The database refuses what a provider said about a work; it is not catalogued",

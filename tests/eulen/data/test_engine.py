@@ -9,6 +9,7 @@ that decision exists to remove. So every shape a host actually emits is asserted
 
 from __future__ import annotations
 
+import asyncio
 import ssl
 
 import pytest
@@ -20,12 +21,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config import Environment, load_settings
 from eulen.data.engine import (
     DRIVER,
+    QUEUED_SESSIONS,
     Database,
     DatabaseNotConfiguredError,
     UnsupportedDatabaseUrlError,
     normalise_database_url,
     storable,
 )
+from tests.conftest import until_waiting_on_a_lock
 
 BARE = "postgresql://user:secret@host:5432/eulen"
 
@@ -180,6 +183,33 @@ BROKEN = "one\x00two \ud83dthree 🙂 ثلاثة \\u0000"
 emoji, Arabic, and the six characters a student writes to ask what a NUL is."""
 
 WHOLE = "one two three 🙂 ثلاثة \\u0000"
+
+
+async def test_writers_waiting_for_a_lock_leave_connections_for_everyone_else(
+    database: Database,
+) -> None:
+    """Ten turns writing what they found held every connection the process had while they waited
+    for one lock, and a web search could not read the setting that allows it (2026-12-31)."""
+    lock = text("SELECT pg_advisory_xact_lock(1)")
+
+    async def write() -> None:
+        async with database.queued() as session:
+            await session.execute(lock)
+
+    async with database.session() as holder:
+        await holder.execute(lock)
+        writers = [asyncio.create_task(write()) for _ in range(30)]
+        await until_waiting_on_a_lock(database, sessions=QUEUED_SESSIONS)
+        async with asyncio.timeout(5.0), database.session() as reader:
+            waiting = await reader.scalar(
+                text(
+                    "SELECT count(*) FROM pg_stat_activity "
+                    "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+                )
+            )
+    await asyncio.gather(*writers)
+
+    assert waiting == QUEUED_SESSIONS
 
 
 def test_what_postgres_cannot_store_is_taken_out_of_any_value() -> None:

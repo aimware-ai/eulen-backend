@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import pytest
@@ -125,9 +125,10 @@ class Titled(Stub):
     """A rung that found one passage, of a document with this title."""
 
     title: str = ""
+    text: str = ""
 
     async def search(self, request: SourceRequest) -> SourceOutcome:
-        found = (passage(self.title, self.kind),)
+        found = (replace(passage(self.title, self.kind), text=self.text),)
         return SourceOutcome(source=self.kind, rung=0, state=CapabilityState.OK, passages=found)
 
 
@@ -326,14 +327,15 @@ async def test_accumulation_does_not_duplicate_one_document_across_two_rungs() -
 
 async def test_a_paper_the_two_paper_sources_stored_apart_is_cited_once() -> None:
     """Asked together (§32.161), each may store one paper before it can see that the other has,
-    under a DOI and under a PMID: two documents with one title. A page of that name is no paper."""
+    under a DOI and under a PMID: two documents, one title and the same words, which one index may
+    print differently or cut short. A page of that name is no paper."""
     registry = SourceRegistry()
-    for kind, title in (
-        (SourceKind.ACADEMIC, "Sleep and Memory: a Review"),
-        (SourceKind.PAPER_PASSAGES, "Sleep and memory - a review."),
-        (SourceKind.WEB_SEARCH, "Sleep and Memory: a Review"),
+    for kind, title, words in (
+        (SourceKind.ACADEMIC, "Sleep and Memory: a Review", "Sleep helps memory. It is long."),
+        (SourceKind.PAPER_PASSAGES, "Sleep and memory - a review.", "Sleep  helps memory."),
+        (SourceKind.WEB_SEARCH, "Sleep and Memory: a Review", "Sleep helps memory."),
     ):
-        registry.register(Titled(kind, title=title))
+        registry.register(Titled(kind, title=title, text=words))
 
     grounding = await walk(registry)
 
@@ -341,6 +343,20 @@ async def test_a_paper_the_two_paper_sources_stored_apart_is_cited_once() -> Non
         SourceKind.ACADEMIC.disclosure,
         SourceKind.WEB_SEARCH.disclosure,
     ]
+
+
+@pytest.mark.parametrize("title", ["Introduction", "Editorial", "Sleep and Memory: a Review"])
+async def test_two_papers_that_only_share_a_title_are_both_cited(title: str) -> None:
+    """Two editorials, two chapters called "Introduction", or a paper and its correction."""
+    registry = SourceRegistry()
+    registry.register(Titled(SourceKind.ACADEMIC, title=title, text="Sleep helps memory."))
+    registry.register(
+        Titled(SourceKind.PAPER_PASSAGES, title=title, text="We correct the dose given in Table 2.")
+    )
+
+    grounding = await walk(registry)
+
+    assert len(grounding.passages) == 2
 
 
 async def test_a_rung_fully_absorbed_by_deduplication_does_not_satisfy_the_turn() -> None:
@@ -771,6 +787,8 @@ async def test_a_question_nothing_answered_is_asked_once_more_in_other_words() -
         ("how does mitosis work", "how mitosis works"),
         ("mitosis cell division", None),
     ]
+    # Both know which vendors have failed the turn, so that one is not counted against twice.
+    assert web.consulted[0].unanswered is web.consulted[1].unanswered
     assert len(academic.consulted) == 2
     assert counted(grounding) == {"web_search": 2}
     # One record for each source, whichever attempt answered.

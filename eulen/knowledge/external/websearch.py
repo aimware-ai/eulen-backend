@@ -152,7 +152,7 @@ from eulen.knowledge.external.fetch import (
     ThrottledError,
 )
 from eulen.knowledge.external.guard import SSRFRejectedError, normalise_url
-from eulen.knowledge.external.materialise import ExternalCandidate, materialise_all
+from eulen.knowledge.external.materialise import ExternalCandidate, materialise_each
 from eulen.knowledge.external.models import document_identity
 from eulen.knowledge.external.pacing import ProviderPacer
 from eulen.knowledge.external.providers import (
@@ -805,6 +805,7 @@ class WebSearchSource:
                         provider.name,
                         timeout_seconds=max(0.0, deadline - time.monotonic()),
                         background=request.background,
+                        unanswered=request.unanswered,
                     ) as decision:
                         if not decision.allowed:
                             paced_out = True
@@ -1072,47 +1073,21 @@ class WebSearchSource:
             )
             for document in documents
         )
-        passages = await self._write(candidates, now=now, deadline=deadline)
-        if not passages:  # pragma: no cover — boundary.extract guarantees non-blank text
-            return ()
+        # Best result first, each in its own transaction, so the pages written when the time runs
+        # out are used and the paper rungs asked beside this one get the corpus's lock in between.
+        passages = await materialise_each(
+            self._database,
+            candidates,
+            until=deadline - RERANK_SECONDS,
+            disclosure=self.kind.disclosure,
+            english_configuration=self._english,
+            arabic_configuration=self._arabic,
+            now=now,
+        )
         reranked = await self._reranker.rerank(
             request.query, passages, charge=charger(self._credits, request), deadline=deadline
         )
         return tuple(reranked[: max(1, request.wanted)])
-
-    async def _write(
-        self, candidates: Sequence[ExternalCandidate], *, now: datetime, deadline: float
-    ) -> list[Passage]:
-        """The pages, written to the corpus one after another, best result first.
-
-        **Each in its own transaction**, so the pages written when the time runs out are used and
-        only the one being written is lost. Together, the third page took the first two with it.
-        It also gives the corpus's statistics lock back between pages, which the paper rungs
-        asked beside this one may be waiting for (`corpus.lock_lexeme_statistics`).
-        """
-        passages: list[Passage] = []
-        for candidate in candidates:
-            try:
-                async with asyncio.timeout(deadline - RERANK_SECONDS - time.monotonic()):
-                    async with self._database.session() as session:
-                        written = await materialise_all(
-                            session,
-                            (candidate,),
-                            disclosure=self.kind.disclosure,
-                            english_configuration=self._english,
-                            arabic_configuration=self._arabic,
-                            now=now,
-                        )
-            except TimeoutError:
-                logger.warning(
-                    "Pages not written by the write deadline were dropped",
-                    extra={"retrieval_source": self.kind.value},
-                )
-                if not passages:
-                    raise
-                break
-            passages.extend(written)
-        return passages
 
     async def _read(
         self,

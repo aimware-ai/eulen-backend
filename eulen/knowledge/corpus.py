@@ -393,9 +393,9 @@ async def add_chunks(
 
     For a document written while a turn waits (`external.materialise`). `add_chunk` is four
     statements or more for each chunk, so a long web page was hundreds of round trips: 1.0 to
-    1.7 s of the web rung's time (measured 2026-12-31), all of it under
-    `lock_lexeme_statistics`, for which every other new paper and page waits. This is a handful
-    of statements however long the text is.
+    1.7 s of the web rung's time (measured 2026-12-31). This is a handful of statements however long
+    the text is, and `lock_lexeme_statistics`, for which every other new paper and page waits, is
+    taken only for the last two.
     """
     chunks: list[CorpusChunk] = []
     lexed_under: dict[str, list[uuid.UUID]] = {}
@@ -480,9 +480,12 @@ async def lock_lexeme_statistics(session: AsyncSession) -> None:
     count chunks in both. Two per-configuration locks taken in chunk order would be a cycle of
     their own. The price is that an Arabic writer now also waits for an English one.
 
-    **A caller that writes more than statistics takes it before its first corpus write**
-    (`external.materialise`). A turn that inserted a document and then waited here would hold
-    that document's key while the holder might be about to write the same document.
+    **A transaction that waits here must hold nothing a holder may still want.** One that changes a
+    stored document takes the lock before it touches the row. One that inserts a new document takes
+    it last, after the document and its chunks, so that nobody waits while those are written; that
+    is safe because no transaction inserts a shared document once it holds the lock, so none can be
+    waiting for the key (`external.materialise.materialise_alone`; a book is one document,
+    inserted before its chunks, `ingestion.batch`).
 
     Transaction-scoped (`pg_advisory_xact_lock`), so it ends with the commit or the rollback and
     there is nothing to release. Taking it again in the same transaction returns at once, so

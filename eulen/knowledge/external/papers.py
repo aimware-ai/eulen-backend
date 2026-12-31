@@ -264,7 +264,10 @@ class PaperPassageSource:
             part for part in ((request.hint or "").strip() or asked, request.about) if part
         )
         async with self._pacer.reserve(
-            FIRECRAWL, timeout_seconds=request.deadline_seconds, background=request.background
+            FIRECRAWL,
+            timeout_seconds=request.deadline_seconds,
+            background=request.background,
+            unanswered=request.unanswered,
         ) as decision:
             if not decision.allowed:
                 logger.info(
@@ -377,7 +380,10 @@ class PaperPassageSource:
         refusal is.
         """
         async with self._pacer.reserve(
-            FIRECRAWL, timeout_seconds=request.deadline_seconds, background=request.background
+            FIRECRAWL,
+            timeout_seconds=request.deadline_seconds,
+            background=request.background,
+            unanswered=request.unanswered,
         ) as decision:
             if not decision.allowed:
                 logger.info(

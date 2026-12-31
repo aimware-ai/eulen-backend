@@ -436,6 +436,10 @@ class SourceRequest:
     """The university a message asks about, by name (`inference.campus`), for the web rung alone:
     its own pages are on the web, and in no book or paper."""
 
+    unanswered: set[str] = field(default_factory=set, compare=False)
+    """The vendors that have failed this turn, which `ProviderPacer.reserve` adds to and reads. The
+    second attempt's request is made from the first's, so it carries the same set."""
+
     translated_terms: tuple[str, ...] = ()
     """§10.2's retrieval terms: the English representation of the question.
 

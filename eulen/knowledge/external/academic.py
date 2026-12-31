@@ -825,6 +825,7 @@ class AcademicSource:
                 timeout_seconds=budget,
                 background=request.background,
                 authenticated=provider.name in self._authenticated,
+                unanswered=request.unanswered,
             ) as decision:
                 timing.wait_ms = (timing.wait_ms or 0) + elapsed_ms(started, time.monotonic())
                 if not decision.allowed:

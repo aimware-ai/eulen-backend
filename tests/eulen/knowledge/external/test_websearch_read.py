@@ -28,7 +28,7 @@ import pytest
 
 from eulen.accounts.credits import CallClearance
 from eulen.accounts.pricing.vendors import Vendor
-from eulen.knowledge.external import websearch
+from eulen.knowledge.external import materialise, websearch
 from eulen.knowledge.external.boundary import ExtractedDocument, RawResponse
 from eulen.knowledge.external.cache import CachedPage
 from eulen.knowledge.external.fetch import ThrottledError
@@ -122,7 +122,7 @@ def source(ladder: _Ladder, cache: _Cache, *, database: _Database | None = None)
         ladder=ladder,  # type: ignore[arg-type]
         cache=cache,  # type: ignore[arg-type]
         database=database or _Database(),  # type: ignore[arg-type]
-        reranker=None,  # type: ignore[arg-type]
+        reranker=_InOrder(),
         metering=None,  # type: ignore[arg-type]
         pacer=None,  # type: ignore[arg-type]
         english_configuration="english",
@@ -155,13 +155,10 @@ def written(monkeypatch: pytest.MonkeyPatch) -> list[ExternalCandidate]:
     """What the rung hands the corpus, kept here instead of written."""
     kept: list[ExternalCandidate] = []
 
-    async def materialise_all(
-        session: object, candidates: Sequence[ExternalCandidate], **_: object
-    ) -> tuple[Passage, ...]:
-        kept.extend(candidates)
-        return ()
+    async def nothing(_: str) -> None:
+        return None
 
-    monkeypatch.setattr(websearch, "materialise_all", materialise_all)
+    _writes(monkeypatch, nothing, kept)
     return kept
 
 
@@ -389,13 +386,18 @@ class _InOrder:
         return tuple(passages)
 
 
-def _writes(monkeypatch: pytest.MonkeyPatch, before: Callable[[str], Awaitable[None]]) -> None:
-    async def materialise_all(
-        session: object, candidates: Sequence[ExternalCandidate], **_: object
+def _writes(
+    monkeypatch: pytest.MonkeyPatch,
+    before: Callable[[str], Awaitable[None]],
+    kept: list[ExternalCandidate] | None = None,
+) -> None:
+    async def materialise_alone(
+        _: object, candidate: ExternalCandidate, **__: object
     ) -> tuple[Passage, ...]:
-        for candidate in candidates:
-            await before(candidate.title)
-        return tuple(
+        await before(candidate.title)
+        if kept is not None:
+            kept.append(candidate)
+        return (
             Passage(
                 chunk_id=uuid.uuid4(),
                 document_id=uuid.uuid4(),
@@ -403,11 +405,24 @@ def _writes(monkeypatch: pytest.MonkeyPatch, before: Callable[[str], Awaitable[N
                 text=candidate.text,
                 disclosure="d",
                 score=1.0,
-            )
-            for candidate in candidates
+            ),
         )
 
-    monkeypatch.setattr(websearch, "materialise_all", materialise_all)
+    monkeypatch.setattr(materialise, "materialise_alone", materialise_alone)
+
+
+async def test_pages_that_were_read_and_could_not_be_written_are_not_an_empty_web(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§10.11: `search` records what this raises as an error."""
+
+    async def refused(_: str) -> None:
+        raise ConnectionResetError("the connection was lost")
+
+    _writes(monkeypatch, refused)
+
+    with pytest.raises(ConnectionResetError):
+        await consult(source(_Ladder(), _Cache()), results("a"))
 
 
 async def test_the_pages_written_before_the_time_ran_out_are_used(

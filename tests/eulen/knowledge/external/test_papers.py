@@ -38,10 +38,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.ledger import ModelCall
-from eulen.data.engine import Database
+from eulen.data.engine import QUEUED_SESSIONS, Database
 from eulen.inference.client import CredentialReference
 from eulen.knowledge import corpus
-from eulen.knowledge.external import candidate_ranking
+from eulen.knowledge.external import candidate_ranking, materialise
 from eulen.knowledge.external.boundary import chunk_text
 from eulen.knowledge.external.credibility import CredibilitySignals, CredibilityStore, Linked
 from eulen.knowledge.external.firecrawl import (
@@ -51,8 +51,8 @@ from eulen.knowledge.external.firecrawl import (
     PaperSearchHit,
 )
 from eulen.knowledge.external.language import LanguageResolution, LanguageResolver
-from eulen.knowledge.external.materialise import ExternalCandidate, Standing, materialise_all
-from eulen.knowledge.external.models import SourceRecord
+from eulen.knowledge.external.materialise import ExternalCandidate, Standing, materialise_alone
+from eulen.knowledge.external.models import SourceRecord, document_identity
 from eulen.knowledge.external.pacing import POLICIES, PacingDecision, ProviderPolicy
 from eulen.knowledge.external.papers import ABSTRACT_DISCLOSURE, MAX_PAPERS_READ, PaperPassageSource
 from eulen.knowledge.external.preprints import is_preprint
@@ -60,7 +60,7 @@ from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReas
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import HostedReranker, NoReranker
 from eulen.knowledge.sources import PREPRINT_NOTE, SourceKind, SourceRequest
-from tests.conftest import until_waiting_on_a_lock
+from tests.conftest import LOCK_WAIT_TIMEOUT_SECONDS, until_waiting_on_a_lock
 from tests.eulen.knowledge.external.conftest import (
     RecordingCredits,
     answers,
@@ -286,7 +286,7 @@ class _AlwaysRefusesPacer:
     about this rung's response to being refused.
     """
 
-    def reserve(self, vendor: str, *, timeout_seconds: float, background: bool = False) -> object:
+    def reserve(self, vendor: str, **_: object) -> object:
         @asynccontextmanager
         async def _refused() -> AsyncIterator[PacingDecision]:
             yield PacingDecision(allowed=False)
@@ -543,14 +543,23 @@ def grounded(monkeypatch: pytest.MonkeyPatch) -> list[ExternalCandidate]:
     """The candidates that got as far as the corpus."""
     written: list[ExternalCandidate] = []
 
-    async def record(_: object, candidates: Sequence[ExternalCandidate], **__: object) -> tuple[()]:
-        written.extend(candidates)
-        return ()
+    async def record(_: object, paper: ExternalCandidate, **__: object) -> tuple[Passage, ...]:
+        written.append(paper)
+        return (
+            Passage(
+                chunk_id=uuid.uuid4(),
+                document_id=document_identity(paper.canonical_id),
+                document_title=paper.title,
+                text=paper.text,
+                disclosure="",
+                score=paper.score,
+            ),
+        )
 
     async def nothing_stored(*_: object) -> dict[uuid.UUID, Standing]:
         return {}
 
-    monkeypatch.setattr(candidate_ranking, "materialise_all", record)
+    monkeypatch.setattr(materialise, "materialise_alone", record)
     monkeypatch.setattr(candidate_ranking, "standing_text", nothing_stored)
     return written
 
@@ -1086,13 +1095,13 @@ async def test_the_papers_already_written_are_kept_when_the_time_runs_out(
     the ones before it too. With none written the source failed, and was not empty (§10.11)."""
 
     async def blocked(
-        session: AsyncSession, papers: Sequence[ExternalCandidate], **options: object
+        database: Database, paper: ExternalCandidate, **options: object
     ) -> tuple[Passage, ...]:
-        if any(paper.title == stuck for paper in papers):
+        if paper.title == stuck:
             await asyncio.Event().wait()
-        return await materialise_all(session, papers, **options)  # type: ignore[arg-type]
+        return await materialise_alone(database, paper, **options)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(candidate_ranking, "materialise_all", blocked)
+    monkeypatch.setattr(materialise, "materialise_alone", blocked)
 
     outcome = await rung(StubFirecrawl(hits=many(4)), database=database).search(
         request(deadline_seconds=2.0)
@@ -1150,13 +1159,13 @@ async def test_a_paper_whose_write_fails_costs_only_itself(
     lost = {"Paper 2"}
 
     async def failing(
-        session: AsyncSession, papers: Sequence[ExternalCandidate], **options: object
+        database: Database, paper: ExternalCandidate, **options: object
     ) -> tuple[Passage, ...]:
-        if any(paper.title in lost for paper in papers):
+        if paper.title in lost:
             raise ConnectionResetError("the connection was lost")
-        return await materialise_all(session, papers, **options)  # type: ignore[arg-type]
+        return await materialise_alone(database, paper, **options)  # type: ignore[arg-type]
 
-    monkeypatch.setattr(candidate_ranking, "materialise_all", failing)
+    monkeypatch.setattr(materialise, "materialise_alone", failing)
     source = rung(StubFirecrawl(hits=many(4)), database=database)
 
     outcome = await source.search(request(deadline_seconds=30.0))
@@ -1255,6 +1264,29 @@ async def ranking(
         arabic_configuration="arabic",
         deadline=deadline,
     )
+
+
+async def test_a_flag_does_not_wait_behind_the_turns_papers(database: Database) -> None:
+    """Other turns' new papers wait for the corpus's lock in every place `Database.queued` has. The
+    flag needs none of what they wait for, and is stored while they do."""
+    withdrawn = found("Withdrawn", CredibilitySignals(doi="10.1/withdrawn", retracted=True))
+    async with database.session() as ingestion:
+        await corpus.lock_lexeme_statistics(ingestion)
+        waiting = [
+            asyncio.create_task(
+                ranking(database, CredibilityStore(), [found("New", CredibilitySignals(doi=doi))])
+            )
+            for doi in (f"10.1/new-{index}" for index in range(QUEUED_SESSIONS + 1))
+        ]
+        await until_waiting_on_a_lock(database, sessions=QUEUED_SESSIONS)
+        async with asyncio.timeout(LOCK_WAIT_TIMEOUT_SECONDS):
+            await ranking(database, CredibilityStore(), [withdrawn])
+            await asyncio.gather(*candidate_ranking._cataloguing)
+        async with database.session() as another_process:
+            stored = await answers(another_process, ["doi:10.1/withdrawn"])
+    await asyncio.gather(*waiting)
+
+    assert stored["doi:10.1/withdrawn"].retracted
 
 
 async def test_a_locked_catalogue_costs_no_paper_and_hides_no_flag(database: Database) -> None:
@@ -1391,7 +1423,7 @@ async def turn(
     """One turn that meets these, and its catalogue's write."""
     before = set(candidate_ranking._cataloguing)
     papers = [found(str(place), signals) for place, signals in enumerate(reported)]
-    offline = SimpleNamespace(session=nullcontext)
+    offline = SimpleNamespace(session=nullcontext, queued_first=nullcontext)
     await ranking(database or offline, store, papers, deadline=time.monotonic())
     return candidate_ranking._cataloguing - before
 
@@ -1701,7 +1733,7 @@ async def test_a_flag_met_by_a_turn_that_is_then_lost_is_still_known(
     async def lost(*_: object) -> dict[uuid.UUID, Standing]:
         raise ConnectionResetError("the connection was lost")
 
-    offline, store = SimpleNamespace(session=nullcontext), _FlagStore()
+    offline, store = SimpleNamespace(session=nullcontext, queued_first=nullcontext), _FlagStore()
     with monkeypatch.context() as during:
         during.setattr(candidate_ranking, "standing_text", lost)
         flagged = found("Flagged", CredibilitySignals(doi="10.1/a", retracted=True))
@@ -1728,7 +1760,7 @@ async def test_the_flags_kept_in_memory_are_bounded(
     flagged = [
         found(f"Paper {i}", CredibilitySignals(doi=f"10.1/{i}", retracted=True)) for i in range(3)
     ]
-    offline = SimpleNamespace(session=nullcontext)
+    offline = SimpleNamespace(session=nullcontext, queued_first=nullcontext)
 
     await ranking(offline, Refusing(), flagged)
     # Neither a paper no flag covers nor a second report of a covered one takes a flag's place.
@@ -1821,7 +1853,7 @@ class _SearchOnlyPacer:
     def policy(self, vendor: str) -> ProviderPolicy:
         return POLICIES[vendor]
 
-    def reserve(self, vendor: str, *, timeout_seconds: float, background: bool = False) -> object:
+    def reserve(self, vendor: str, **_: object) -> object:
         self.reservations += 1
         allowed = self.reservations == 1
 

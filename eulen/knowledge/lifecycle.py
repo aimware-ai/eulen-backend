@@ -16,7 +16,7 @@ holds a real foreign key onto `corpus_chunks` (§4.2), deliberately: §6.2 promi
 passage, not just a title — exactly where the claim came from", and a citation that
 resolves to nothing cannot keep that promise, so the schema refuses to hold one. Before
 this module, every replacement path deleted the old chunks outright — and when a released
-answer had cited one, Postgres raised a foreign-key violation, `materialise_all` logged
+answer had cited one, Postgres raised a foreign-key violation, `materialise_each` logged
 "an external result could not be materialised", and the student lost that source silently
 and permanently, because the body would still differ on the next turn
 (`eval/thinking/REPORT.md` §3.6).

@@ -103,7 +103,7 @@ the others' best, what one the turn requires is sure of, and what a descent has 
 no second attempt."""
 
 _PAPERS: Final = frozenset({SourceKind.ACADEMIC, SourceKind.PAPER_PASSAGES})
-"""The two sources of papers, between which one title is one paper (`_distinct`)."""
+"""The two sources of papers, which may each have stored one paper (`_same_paper`)."""
 
 _WORTH_ASKING: Final = frozenset(
     {
@@ -370,21 +370,35 @@ def _distinct(outcomes: Iterable[SourceOutcome]) -> list[tuple[SourceKind, list[
     the model.
     """
     seen: set[uuid.UUID] = set()
-    papers: set[str] = set()
+    papers: list[Passage] = []
     distinct: list[tuple[SourceKind, list[Passage]]] = []
     for outcome in outcomes:
         added = [p for p in outcome.passages if p.document_id not in seen]
         if outcome.source in _PAPERS:
-            added = [p for p in added if _title_key(p) not in papers]
-            papers.update(key for key in map(_title_key, added) if key)
+            added = [p for p in added if not any(_same_paper(p, paper) for paper in papers)]
+            papers += added
         distinct.append((outcome.source, added))
         seen.update(passage.document_id for passage in added)
     return distinct
 
 
-def _title_key(passage: Passage) -> str:
-    """A title without its case, spacing and punctuation, in which two records of it differ."""
-    return "".join(filter(str.isalnum, passage.document_title.casefold()))
+def _same_paper(one: Passage, other: Passage) -> bool:
+    """Whether two passages are one paper's, stored once under a DOI and once under a PMID.
+
+    By title and words together. A title alone is not enough: two editorials, two chapters called
+    "Introduction" and a paper and its correction each share one, and the second would be lost. The
+    same words under the same title are the same evidence, whichever record holds them. One may
+    hold the other, because an index can cut an abstract short.
+    """
+    if _letters(one.document_title) != _letters(other.document_title):
+        return False
+    words = sorted((_letters(one.text), _letters(other.text)), key=len)
+    return words[0] in words[1]
+
+
+def _letters(text: str) -> str:
+    """`text` without its case, spacing and punctuation, in which two records of it differ."""
+    return "".join(filter(str.isalnum, text.casefold()))
 
 
 def _chosen(
