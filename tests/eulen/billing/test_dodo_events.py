@@ -388,8 +388,8 @@ def test_an_opened_dispute_states_its_amount_in_minor_units(sent: Any, held: int
 @pytest.mark.parametrize("sent", ["4.50", "12.00", "four", "", "-4", -4, None, True, 4.5, "NaN"])
 def test_an_amount_that_is_not_whole_minor_units_is_left_out(sent: Any) -> None:
     """Not guessed at — one written with a decimal point is in some other unit, and `"12.00"`
-    read as twelve cents would hold a hundredth of the purchase. `billing.service` holds nothing
-    back for a dispute with no amount, and says so."""
+    read as twelve cents would hold a hundredth of the purchase. `billing.service` holds all
+    the purchase has left for a dispute with no amount."""
     envelope = restated("dispute.opened", dispute(sent), signed=False)
 
     assert envelope["data"]["object"]["amount"] is None

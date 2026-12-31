@@ -910,6 +910,10 @@ class EventProcessor:
 
         Named for the dispute, `dispute_hold:{dispute}`: a payment can be disputed more than
         once, and each dispute holds its own share, once however often it is delivered.
+
+        A dispute whose amount cannot be read holds everything the purchase has left. The
+        share is then unknown, and holding nothing would leave the credits of a payment its
+        buyer is taking back free to spend; what is held is returned if the dispute is won.
         """
         dispute = _object(payload)
         purchase = await self._purchase(session, dispute.get("payment_intent"))
@@ -918,23 +922,23 @@ class EventProcessor:
         dispute_id = dispute.get("id")
         disputed = dispute.get("amount")
         charge_id = dispute.get("charge")
-        if (
-            not isinstance(dispute_id, str)
-            or not isinstance(disputed, int)
-            or not isinstance(charge_id, str)
-        ):
-            logger.warning("A dispute carried no id, amount or charge; nothing held back")
+        if not isinstance(dispute_id, str) or not isinstance(charge_id, str):
+            logger.warning("A dispute carried no id or charge; nothing held back")
             return
-        currency = dispute.get("currency")
-        charged = await self._gateway.charge_amount_minor(
-            charge_id, currency if isinstance(currency, str) else None
-        )
-        if charged is None:
-            raise ChargeNotSettledError("The disputed charge could not be read; retried.")
-        held = min(
-            _share(purchase.credits_granted, disputed, charged),
-            purchase.credits_granted - purchase.credits_refunded - purchase.credits_disputed,
-        )
+        held = purchase.credits_granted - purchase.credits_refunded - purchase.credits_disputed
+        if isinstance(disputed, int):
+            currency = dispute.get("currency")
+            charged = await self._gateway.charge_amount_minor(
+                charge_id, currency if isinstance(currency, str) else None
+            )
+            if charged is None:
+                raise ChargeNotSettledError("The disputed charge could not be read; retried.")
+            held = min(_share(purchase.credits_granted, disputed, charged), held)
+        else:
+            logger.error(
+                "A dispute's amount could not be read; all the purchase has left is held",
+                extra={"user_id": str(purchase.user_id)},
+            )
         if held <= 0 or not await self._movements.queue(
             session,
             op_id=f"dispute_hold:{dispute_id}",

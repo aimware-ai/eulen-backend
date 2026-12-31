@@ -548,3 +548,56 @@ async def test_a_refund_takes_back_its_share_of_the_grant(
     await applied(dodo_app, api, database, "refund.succeeded", refund, after=61)
 
     assert await _balance(database, student) == "4309.523809"
+
+
+def dispute(payments: RecordedPayments, amount: str) -> dict[str, Any]:
+    return {
+        "payload_type": "Dispute",
+        "dispute_id": "dsp_1",
+        "payment_id": payments.payment.payment_id,
+        "amount": amount,
+        "currency": "USD",
+        "dispute_status": "dispute_opened",
+    }
+
+
+async def test_a_dispute_holds_its_share_and_returns_it_when_it_is_won(
+    dodo_app: FastAPI,
+    api: httpx2.AsyncClient,
+    database: Database,
+    student: uuid.UUID,
+    payments: RecordedPayments,
+) -> None:
+    """§18.7. $6.00 of the $12.00 charged is half the grant, held while the dispute is open
+    and returned when Eulen keeps the money."""
+    await applied(dodo_app, api, database, "payment.succeeded", overage_payment(student, payments))
+    opened = dispute(payments, "600")
+
+    await applied(dodo_app, api, database, "dispute.opened", opened, after=60)
+    held = await _balance(database, student)
+    await applied(dodo_app, api, database, "dispute.won", opened, after=120)
+
+    assert held == "3232.142857"
+    assert await _balance(database, student) == "6464.285714"
+
+
+async def test_a_dispute_whose_amount_cannot_be_read_holds_all_the_purchase_has_left(
+    dodo_app: FastAPI,
+    api: httpx2.AsyncClient,
+    database: Database,
+    student: uuid.UUID,
+    payments: RecordedPayments,
+) -> None:
+    """Dodo's documentation does not state the unit of a dispute's amount. One that is not a
+    whole number of minor units is not guessed at, and holding nothing would leave the credits
+    of a payment its buyer is taking back free to spend: everything left is held, and a
+    dispute that is lost keeps it."""
+    await applied(dodo_app, api, database, "payment.succeeded", overage_payment(student, payments))
+    opened = dispute(payments, "12.00")
+
+    await applied(dodo_app, api, database, "dispute.opened", opened, after=60)
+    held = await _balance(database, student)
+    await applied(dodo_app, api, database, "dispute.lost", opened, after=120)
+
+    assert Decimal(held) == 0
+    assert Decimal(await _balance(database, student)) == 0

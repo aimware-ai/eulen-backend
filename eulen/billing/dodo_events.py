@@ -250,8 +250,8 @@ def _minor_units(value: Any) -> int | None:
     Dodo's schema types it a string and its own tooling sends a number; its documentation does
     not state the unit. It is read as the currency's smallest unit, as every other amount Dodo
     sends is, and only where it is written as a whole number: one with a decimal point is in
-    some other unit, and is left out rather than guessed at. The dispute then holds nothing
-    back, and says so.
+    some other unit, and is left out rather than guessed at. `billing.service` then holds
+    everything the purchase has left, which is returned if the dispute is won.
     """
     if isinstance(value, bool):
         return None
