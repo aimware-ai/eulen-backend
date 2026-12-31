@@ -53,7 +53,7 @@ Read these statements as history, not as decisions.
 - **Stripe as the sole payment processor (§4.9.4), superseded 2026-12-31** by a founder decision.
   Dodo Payments is supported beside Stripe, each in full, and a deployment uses exactly one of the
   two, named by `BILLING_PROVIDER`. "No MENA/regional-specific payment rails are required" stands
-  (`EULEN_BACKEND_ARCHITECTURE.md` §19.1, §32.158).
+  (`EULEN_BACKEND_ARCHITECTURE.md` §19.1, §32.163).
 
 This list is not complete: `EULEN_BACKEND_ARCHITECTURE.md` marks each supersession where it applies.
 

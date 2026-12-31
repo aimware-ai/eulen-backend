@@ -29,6 +29,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 
 import httpx2
@@ -64,7 +65,7 @@ from eulen.knowledge.models import (
     RetrievalEvent,
 )
 from eulen.knowledge.routing import RoutingDecision
-from eulen.knowledge.sources import SourceKind
+from eulen.knowledge.sources import ALWAYS_CONSULTED, SourceKind, SourceOutcome, SourceRequest
 from eulen.memory.lifecycle import MemoryAction
 from eulen.memory.models import MemoryCategory, MemoryStatus, UserMemory
 from eulen.services import skills as skill_library
@@ -1264,6 +1265,80 @@ async def test_a_turn_in_a_shared_thread_leaves_the_students_uploads_unread(
         personal = {str(thread_id): (state, reason) for thread_id, state, reason in found.all()}
     assert personal[shared] == (CapabilityState.NOT_CHECKED, NotCheckedReason.SHARED_THREAD)
     assert personal[private] == (CapabilityState.OK, None)
+
+
+@pytest.mark.parametrize(
+    ("name", "typed", "hint", "terms", "searched"),
+    [
+        (
+            "Sara Ahmad",
+            "How does mitosis work?",
+            "mitosis notes for Sara Ahmad",
+            ["mitosis", "Sara Ahmad"],
+            "mitosis notes for",
+        ),
+        (
+            "سارة أحمد",
+            "كيف يحدث الانقسام المتساوي؟",
+            "ملخص الانقسام المتساوي لسارة أحمد",
+            ["mitosis", "Sarah Ahmed"],
+            "ملخص الانقسام المتساوي",
+        ),
+        # The mark is in another script than the message.
+        (
+            "Sara Ahmad",
+            "ما وظيفة الغشاء في الخلية؟",
+            "الخلية Sara Ahmad",
+            ["mitosis", "Ahmad, Sara"],
+            "الخلية",
+        ),
+    ],
+)
+async def test_no_outside_search_is_told_who_asks_in_a_shared_thread(
+    api: httpx2.AsyncClient,
+    api_app: FastAPI,
+    identity: StubIdentityProvider,
+    subscribe: Subscribe,
+    agent: AgentRuntime,
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    typed: str,
+    hint: str,
+    terms: list[str],
+    searched: str,
+) -> None:
+    """A shared thread's message reaches the model marked with who sent it. That mark is not what
+    they typed: no source is asked it, and the name in it does not count as one they wrote."""
+    bodies: list[dict[str, Any]] = []
+    decision = RoutingDecision(needs_retrieval=True, scope_hint=hint, retrieval_terms=terms)
+    runtime = install_chat(api_app, provider_for(routing=decision, bodies=bodies))
+    circle = await _circle(api, identity, subscribe)
+    await _name(runtime, circle.member_id, name)
+    thread_id = await _shared_thread(api, circle)
+    asked: dict[SourceKind, SourceRequest] = {}
+    outside = set(SourceKind) - ALWAYS_CONSULTED
+
+    def answering_nothing(kind: SourceKind) -> SimpleNamespace:
+        async def search(request: SourceRequest) -> SourceOutcome:
+            asked[kind] = request
+            return SourceOutcome(source=kind, rung=0, state=CapabilityState.EMPTY)
+
+        return SimpleNamespace(kind=kind, search=search, available=lambda: True)
+
+    for each in runtime.knowledge.registry.ordered():
+        if each.kind in outside:
+            monkeypatch.setattr(each.source, "_source", answering_nothing(each.kind))
+
+    sent = await _send(api, thread_id, MEMBER, typed)
+
+    assert sent.status_code == status.HTTP_200_OK, sent.text
+    assert asked.keys() == outside
+    for request in asked.values():
+        assert (request.query, request.hint) == (typed, searched)
+        assert request.translated_terms == ("mitosis",)
+    assert {request.language for request in asked.values()} == {"en" if typed.isascii() else "ar"}
+    # The model is still told who is speaking.
+    assert f"[from {name}]\n{typed}" in _shown([body for body in bodies if body.get("stream")][-1])
 
 
 # --------------------------------------------------------------- post-turn attribution ---

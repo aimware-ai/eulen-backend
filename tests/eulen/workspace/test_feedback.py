@@ -9,7 +9,9 @@ from typing import Any
 import pytest
 
 from eulen.accounts.models import Language, Role
+from eulen.chat import script_guard
 from eulen.inference.audience import STANCES, Audience
+from eulen.inference.client import Completion, InferenceRequest
 from eulen.workspace import feedback
 from eulen.workspace.feedback import Criterion, Feedback, GeneratedFeedback, Level, Point
 from eulen.workspace.models import Document, EditorKind
@@ -111,6 +113,75 @@ def test_an_earlier_reading_says_which_of_its_words_are_still_there() -> None:
     assert '(about "Ubiquitin is the tag that marks them.", still there)' in prompt
     assert '(about "Proteins are removed somehow.", changed or removed)' in prompt
     assert "- Next step: Cite one source." in prompt
+
+
+@pytest.mark.parametrize(
+    ("language", "named", "other"),
+    [
+        (Language.EN, "They read Eulen in English,", "Arabic"),
+        (Language.AR, "They read Eulen in Arabic,", "in English"),
+    ],
+)
+def test_the_last_thing_said_is_the_language_to_write_in(
+    language: Language, named: str, other: str
+) -> None:
+    """After the text, the rubric and the earlier reading, whatever language those are in."""
+    prompt = _prompt(
+        language=language, instructions="اشرح المسار.", rubric="Rigour", before=EARLIER
+    )
+    last = prompt.split("\n\n")[-1]
+
+    assert last.startswith(named)
+    assert other not in last
+    assert "whatever language the text, the assignment or this request is in" in last
+    assert "keeps its own name" in last
+    assert "a quotation stays word for word in the text's own language" in last
+
+
+def test_arabic_feedback_is_asked_for_in_the_modern_standard_register() -> None:
+    assert "clear, simple Modern Standard Arabic" in _prompt(language=Language.AR)
+    assert "Modern Standard Arabic" not in _prompt(language=Language.EN)
+
+
+def test_a_reading_is_one_to_compare_with_only_in_the_language_asked_for() -> None:
+    arabic = EARLIER.model_copy(update={"summary": "بداية جيدة تشرح آلية وسم البروتينات."})
+    # Terms in the other script do not change what a summary is written in, nor does its length.
+    mixed = EARLIER.model_copy(update={"summary": "يشرح النص دور ubiquitin في وسم البروتينات."})
+    short = EARLIER.model_copy(update={"summary": "بداية جيدة."})
+
+    assert feedback._written_in(EARLIER, Language.EN)
+    assert not feedback._written_in(EARLIER, Language.AR)
+    for reading in (arabic, mixed, short):
+        assert feedback._written_in(reading, Language.AR)
+        assert not feedback._written_in(reading, Language.EN)
+
+
+async def test_arabic_feedback_on_an_english_text_passes_the_checks_as_written() -> None:
+    """Neither the script check nor the quotation check minds a language that is not the text's."""
+    said = _said("Ubiquitin is the tag that marks them.").model_copy(
+        update={"summary": "يشرح النص الآلية بوضوح."}
+    )
+    request = feedback._request(
+        document=Document(id=uuid.uuid4(), kind=EditorKind.DOC, title="Essay", content={}),
+        text=ESSAY,
+        instructions=None,
+        rubric=None,
+        before=None,
+        language=Language.AR,
+        levels=LEVELS,
+        audience=None,
+    )
+
+    async def never(_: InferenceRequest) -> Completion:
+        raise AssertionError("nothing was to be written again")
+
+    guard = script_guard.Guard(
+        script_guard.shown(request.messages), request.purpose, never, LEVELS, person=ESSAY
+    )
+    kept = feedback._checked(await guard.value(said), ESSAY, None)
+
+    assert kept.summary == "يشرح النص الآلية بوضوح."
+    assert kept.criteria[0].points[0].quote == "Ubiquitin is the tag that marks them."
 
 
 def test_only_the_documents_own_words_are_kept_as_quoted() -> None:

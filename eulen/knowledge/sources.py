@@ -38,16 +38,20 @@ source is never tolerance for misrepresenting which one answered.
 
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Final, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Final, Protocol, runtime_checkable
 
 from eulen.knowledge.external.language import ENGLISH_SUBTAG, primary
 from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
 from eulen.knowledge.passages import Passage
+
+if TYPE_CHECKING:
+    from eulen.knowledge.names import Names
 
 
 class SourceKind(StrEnum):
@@ -332,6 +336,17 @@ class Source(Protocol):
     async def search(self, request: SourceRequest) -> SourceOutcome: ...
 
 
+@dataclass(slots=True)
+class Withheld:
+    """The names one walk's outside sources are not told, for them to read once between them.
+
+    A request copied for another person or thread needs a new one: `replace` carries this one over,
+    with the names of the people it was made for."""
+
+    names: Names | None = None
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
 @dataclass(frozen=True, slots=True)
 class SourceRequest:
     """What a rung is asked for.
@@ -392,6 +407,15 @@ class SourceRequest:
     to the group, while automatic retrieval choosing it for them would publish a private
     upload's passages and title to everyone in the thread. Recorded as
     `NotCheckedReason.SHARED_THREAD`, never as `empty`."""
+
+    thread_id: uuid.UUID | None = None
+    typed: str | None = None
+    """The conversation this is asked in, and what the person asking wrote in the message being
+    answered. A source outside Eulen is not told whom a conversation is with, unless they wrote
+    it there themselves (`names.NamesWithheld`)."""
+
+    withheld: Withheld = field(default_factory=Withheld, compare=False, repr=False)
+    """Carried over by `replace`, so every source of a walk holds the same one."""
 
     hint: str | None = None
     """§10.2's `scope_hint` — the topic worth searching for, in the student's own words.
@@ -484,7 +508,10 @@ class SourceRegistry:
     non-failing.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, outside: Callable[[Source], Source] = lambda source: source) -> None:
+        """`outside` is what every source beyond Eulen's own library and the student's files is put
+        behind (`names.NamesWithheld`), here so that none can be registered without it."""
+        self._outside = outside
         self._registrations: dict[SourceKind, Registration] = {}
 
     def register(self, source: Source, *, rung: int | None = None) -> None:
@@ -497,7 +524,8 @@ class SourceRegistry:
         if source.kind in self._registrations:
             raise DuplicateSourceError(source.kind)
         self._registrations[source.kind] = Registration(
-            source=source, rung=rung if rung is not None else default_rung(source.kind)
+            source=source if source.kind in ALWAYS_CONSULTED else self._outside(source),
+            rung=rung if rung is not None else default_rung(source.kind),
         )
 
     def ordered(self) -> tuple[Registration, ...]:

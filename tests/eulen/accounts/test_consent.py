@@ -14,7 +14,7 @@ from sqlalchemy import insert, select
 
 from eulen.accounts import consent
 from eulen.accounts.copy import CONSENT_REQUIRED
-from eulen.accounts.models import Consent, Language
+from eulen.accounts.models import Consent, Language, User
 from eulen.data.engine import Database
 from tests.conftest import StubIdentityProvider, bearer
 
@@ -189,12 +189,17 @@ async def test_a_person_who_does_not_agree_can_read_choose_a_language_and_leave(
     "patch",
     [
         {"study_reminder_time": "18:00:00"},
-        {"web_search_enabled": False},
+        {"web_search_enabled": True},
+        {"web_search_enabled": None},
+        {"web_search_enabled": False, "auto_resume": True},
         {"preferred_language": "ar", "auto_resume": True},
     ],
 )
-async def test_only_the_language_and_the_time_zone_are_set_before_consent(
-    api: httpx2.AsyncClient, identity: StubIdentityProvider, patch: dict[str, Any]
+async def test_nothing_that_needs_agreement_is_set_before_consent(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    database: Database,
+    patch: dict[str, Any],
 ) -> None:
     identity.issue("new", agreed=False)
     allowed = {"preferred_language": "en", "timezone": "Asia/Amman"}
@@ -206,6 +211,28 @@ async def test_only_the_language_and_the_time_zone_are_set_before_consent(
     assert refused.status_code == 403
     assert refused.json()["error"]["code"] == "consent_required"
     assert (await api.get("/v1/me", headers=bearer("new"))).json()["preferred_language"] == "en"
+    async with database.session() as session:
+        assert await session.scalar(select(User.web_search_chosen)) is False
+
+
+@pytest.mark.parametrize("beside", [{}, {"preferred_language": "ar", "timezone": "Asia/Amman"}])
+async def test_web_search_can_be_kept_off_before_consent(
+    api: httpx2.AsyncClient,
+    identity: StubIdentityProvider,
+    database: Database,
+    beside: dict[str, Any],
+) -> None:
+    """It only narrows what Eulen does, so it needs no agreement."""
+    identity.issue("new", agreed=False)
+
+    kept = await api.patch(
+        "/v1/me/preferences", headers=bearer("new"), json={"web_search_enabled": False, **beside}
+    )
+
+    assert kept.status_code == 200, kept.text
+    assert (kept.json()["consent"]["required"], kept.json()["web_search_enabled"]) == (True, False)
+    async with database.session() as session:
+        assert await session.scalar(select(User.web_search_chosen)) is True
 
 
 async def test_a_person_who_does_not_agree_still_sees_diagrams_and_citations(

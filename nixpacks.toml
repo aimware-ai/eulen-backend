@@ -1,16 +1,22 @@
-# System packages the deployed image needs beyond Python's own (Railway, Nixpacks builder).
+# What the deployed image needs beyond Python's own packages (Railway, Nixpacks builder).
 #
-# PDF export (§16.4, §32.18) renders through WeasyPrint, which shapes text with Pango and
-# HarfBuzz — system libraries, not Python packages — and Arabic needs a font that carries it:
-# `fonts-noto-core` supplies Noto Sans and Noto Naskh Arabic, the faces
-# `eulen/workspace/export/pdf_export.py` names. Without these the worker cannot import
-# WeasyPrint at all, and every PDF export fails.
+# PDF export (§16.4, §32.18) renders through WeasyPrint, which loads GLib, Pango, HarfBuzz and
+# Fontconfig when it is imported. They are **Nix libraries, not apt packages**, because the
+# image's Python is Nix's: its loader never looks in Ubuntu's library directories, so a library
+# `apt` installs is on the disk and cannot be found, and every PDF export fails. `nixLibs` puts
+# them on `LD_LIBRARY_PATH`, built against the same C library as the interpreter. Ubuntu's
+# directory must never be put there instead: it would hand Nix's Python Ubuntu's own.
 #
-# The same packages, by the same names, are installed and import-checked by the Test job in
-# `.github/workflows/ci.yml`, which is where the list is verified. `"..."` keeps the Python
-# provider's own defaults rather than replacing them.
+# The fonts are files, so they come from `apt`: `fonts-noto-core` supplies Noto Sans and Noto
+# Naskh Arabic, the faces `eulen/workspace/export/pdf_export.py` names, and `fontconfig-config`
+# the `/etc/fonts` that says where they are.
+#
+# CI's `Deployed image` job builds this file into an image and renders Arabic in it
+# (`tools/image_pdf_check.py`). `"..."` keeps the Python provider's own defaults rather than
+# replacing them.
 [phases.setup]
-aptPkgs = ["...", "libpango-1.0-0", "libpangoft2-1.0-0", "libharfbuzz-subset0", "fonts-noto-core"]
+nixLibs = ["...", "glib", "pango", "harfbuzz", "fontconfig"]
+aptPkgs = ["...", "fontconfig-config", "fonts-noto-core"]
 
 # The document-processing group, installed only by the services that parse documents (§32.1,
 # §32.44, §27). Nixpacks' Python provider installs the base set with

@@ -135,7 +135,7 @@ import httpx
 import httpx2
 
 from config.base import AppSettings, WebSearchProvider
-from eulen.accounts import subscriptions
+from eulen.accounts import consent, subscriptions, web_search
 from eulen.accounts.credits import CreditService, VendorUse
 from eulen.accounts.ledger import Purpose, Reservation
 from eulen.accounts.metering import Action
@@ -877,7 +877,7 @@ class WebSearchSource:
         )
 
     async def _permitted(self, request: SourceRequest) -> NotCheckedReason | None:
-        """Whether the student has switched this source on (§4.10.1, §10.9).
+        """Whether this source is on for the student (`accounts.web_search`, §10.9).
 
         A turn with no principal is not permitted: `user_id` is absent on the evaluation
         harness's own requests and on anything that is not a student's turn, and the safe
@@ -888,7 +888,9 @@ class WebSearchSource:
             return NotCheckedReason.NOT_ENTITLED
         async with self._database.session() as session:
             user = await session.get(User, user_id)
-            enabled = bool(user is not None and user.web_search_enabled)
+            enabled = user is not None and web_search.is_on(
+                user, await consent.standing(session, user_id)
+            )
         return None if enabled else NotCheckedReason.NOT_ENTITLED
 
     async def _reserve(self, request: SourceRequest, provider: WebSearch) -> Reservation | None:

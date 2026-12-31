@@ -1,7 +1,7 @@
-"""The deployed image's dependency groups and its build step for Docling's models (§27, §32.1,
-§32.44, §32.89).
+"""The deployed image's system libraries, its dependency groups and its build step for Docling's
+models (§27, §32.1, §32.18, §32.44, §32.89).
 
-`nixpacks.toml` is shared by every Railway service, so both additions are **opt-in** and cannot
+`nixpacks.toml` is shared by every Railway service, so the last two are **opt-in** and cannot
 touch a service that did not ask: a build command that ran `python` unconditionally would fail
 every service whose image lacks the ingestion group, and an install command that always named
 `--group ingest` would put Docling, torch and the OCR SDK into every image that never parses an
@@ -9,8 +9,8 @@ upload. What `api` cannot do without the group is start at all in production: it
 extension is `REFUSES`, so an image with no Azure SDK exits in the lifespan rather than serving
 a product with no attachments.
 
-The invocation itself (that `python` and `uv` resolve in Nixpacks' phases) is confirmed by an
-actual build in CI's `Image install and startup` job; `OPERATIONS.md` records it.
+What only a build can say (that the file is one Nixpacks can build, and that the image's Python
+loads the libraries) is CI's `Deployed image` job, which builds it and renders PDFs in it.
 """
 
 from __future__ import annotations
@@ -52,6 +52,21 @@ def _install_commands() -> list[str]:
     phases = _phases()
     commands: list[str] = phases["install"]["cmds"]  # type: ignore[assignment]
     return [command for command in commands if command != "..."]
+
+
+def test_the_libraries_a_pdf_needs_are_nix_libraries_and_the_fonts_are_apt_files() -> None:
+    """The image's Python is Nix's, and its loader does not look where `apt` puts a library: a
+    PDF library declared under `aptPkgs` is installed and never found (2026-12-30). The defaults
+    stay, because they are what numpy and pandas load."""
+    setup = _phases()["setup"]
+    libraries = cast(list[str], setup["nixLibs"])
+    packages = cast(list[str], setup["aptPkgs"])
+
+    assert libraries[0] == "..."
+    assert {"glib", "pango", "harfbuzz", "fontconfig"} <= set(libraries)
+    assert packages[0] == "..."
+    assert {"fontconfig-config", "fonts-noto-core"} <= set(packages)
+    assert [name for name in packages if name.startswith("lib")] == []
 
 
 def test_the_build_phase_extends_nixpacks_defaults_and_adds_one_command() -> None:

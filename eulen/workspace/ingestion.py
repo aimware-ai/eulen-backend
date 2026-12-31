@@ -61,7 +61,9 @@ class LibraryStore:
     def __init__(self, database: Database) -> None:
         self._database = database
 
-    async def claim(self, subject_id: uuid.UUID) -> UploadSubject | UploadOutcome | None:
+    async def claim(
+        self, subject_id: uuid.UUID, action: uuid.UUID | None
+    ) -> UploadSubject | UploadOutcome | None:
         async with self._database.session() as session:
             item = await session.get(LibraryItem, subject_id)
             if item is None:
@@ -100,7 +102,9 @@ class LibraryStore:
         item = await session.get(LibraryItem, subject_id, with_for_update={"key_share": True})
         return None if item is None else Standing(removed_at=item.deleted_at)
 
-    async def mark_ready(self, subject_id: uuid.UUID, extraction: Extraction) -> None:
+    async def mark_ready(
+        self, subject_id: uuid.UUID, extraction: Extraction, action: uuid.UUID | None
+    ) -> None:
         async with self._database.session() as session:
             item = await session.get(LibraryItem, subject_id)
             if item is None:
@@ -114,7 +118,9 @@ class LibraryStore:
             item.error_reason = None
             item.ingested_at = now
 
-    async def mark_failed(self, subject_id: uuid.UUID, reason: str) -> bool:
+    async def mark_failed(
+        self, subject_id: uuid.UUID, reason: str, action: uuid.UUID | None
+    ) -> bool:
         async with self._database.session() as session:
             item = await session.get(LibraryItem, subject_id)
             if item is None or item.ingest_status is LibraryIngestStatus.READY:

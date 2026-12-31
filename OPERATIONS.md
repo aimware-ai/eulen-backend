@@ -698,13 +698,18 @@ happens to one file after another, the service is short of memory.
 
 **System packages, not only Python ones.** PDF export (§16.4) renders on
 `worker-long-running` through WeasyPrint, which shapes text with Pango and HarfBuzz and needs
-a font carrying Arabic. `nixpacks.toml` installs `libpango-1.0-0`, `libpangoft2-1.0-0`,
-`libharfbuzz-subset0` and `fonts-noto-core` into the image; without them the worker cannot
-import WeasyPrint and every PDF export ends `failed` with the render-failed reason, while
-DOCX, XLSX, PPTX, CSV, BibTeX and RIS keep working. CI installs the same list and imports
-WeasyPrint before its suite, which is where the list is verified — **it has not yet been
-verified on a Railway build**, so the first deploy after this change should export one PDF
-and check it opens.
+a font carrying Arabic. The image's Python is Nix's and does not see a library `apt` installs, so
+`nixpacks.toml` takes the libraries from Nix (`nixLibs`: `glib`, `pango`, `harfbuzz`,
+`fontconfig`), which Nixpacks puts on `LD_LIBRARY_PATH`, and only the fonts and `/etc/fonts` from
+`apt` (`fonts-noto-core`, `fontconfig-config`). Never put Ubuntu's `/usr/lib/x86_64-linux-gnu` on
+that path: Nix's Python would load Ubuntu's C library. Without the libraries the worker logs
+`Export render failed` with `cannot load library 'libgobject-2.0-0'` and every PDF export ends
+`failed` with the render-failed reason, and so does a DOCX or PPTX that holds a drawn chart, or a
+DOCX that holds a formula, because WeasyPrint draws those pictures too. Every other export keeps
+working. Production was found so on 2026-12-30: the libraries came from `apt`, and the suite, on a
+runner's own Python, passed. CI's **Deployed image** job builds the image with Nixpacks and
+renders English and Arabic in it (`tools/image_pdf_check.py`). *Still to check:* one PDF exported
+on the first Railway deploy that carries this.
 
 ### Test assets: the two things `uv sync` does not bring
 
@@ -878,10 +883,11 @@ until it is set a breach is only a line in the log.
 | Academic provider answer time | A provider's `academic_call_ms` drifting up | A vendor slowing before it fails (C4). The `Academic fan-out complete` line carries, per provider, `academic_call_ms` (the vendor's own answer time), `academic_wait_ms` (the time Eulen's pacer made it wait) and `academic_failures` (the exception class of each provider that failed — `ProviderRateLimitedError` is a vendor asking to be left alone, `ProviderRejectedError` a credential or identity fault). Every map is keyed `provider-language` (`openalex-en`, `openalex-ar`, `crossref-en`) — one key per call, since an Arabic question asks OpenAlex twice. `academic_paced_out` lists the calls Eulen's pacer refused. A provider absent from a map never reached that phase | Compare with the campaign's `latency` block (`eval/launch/free-stack-v2/heldout.json`). A rising `academic_wait_ms` with a flat `academic_call_ms` is Eulen's pacing, not the vendor |
 | Enrichment | `academic_enrichment` maps each enrichment provider consulted this turn to `delivered` or `left_out`; `academic_dispositions` shows `abandoned` for one cancelled at the end of the grace | `left_out` is routine: the providers are best-effort and arrive in time on only 28–44 % of turns at the default grace. An **abandoned** disposition is Eulen's impatience, not a vendor failure, and never counts towards a provider's failure threshold. A sustained `failed` (not `abandoned`) for one provider is a vendor or credential problem; empty `RETRIEVAL_ENRICHMENT_PROVIDERS` or set `DISABLED_RETRIEVAL_PROVIDERS` to stop asking it | Nothing on its own |
 | Retrieval attempts | `academic_attempts` names a source that needed more than one | A provider that retried inside its share (Semantic Scholar's `attempts = 3`); a sustained rise is the vendor shedding load, not Eulen's rate | Nothing on its own; fires only while Semantic Scholar is named as enrichment |
-| Candidate language relabels | A sustained rise in `language_corrections` (e.g. `{"ar->en": n}`) | A provider's language labels getting worse (C4). `Candidate languages resolved from their own text` is logged once per ranking with the count of works whose label was corrected, by `declared->resolved`. Nothing is dropped for language; a relabel only changes the text-search configuration a work is chunked under | Nothing on its own. Compare the rate against the campaign's `language_check_failed` counts; OpenAlex's `ar->en` is the known, expected one |
+| Candidate language relabels | A sustained rise in `language_corrections` (e.g. `{"ar->en": n}`) | A provider's language labels getting worse (C4). `Candidate languages resolved from their own text` is logged once per ranking that corrected any, with the count of works whose label was corrected, by `declared->resolved`, out of `papers`, the works the answer carries (since 2026-12-31; before, `candidates`, every work found, so older counts are several times larger). Nothing is dropped for language; a relabel only changes the text-search configuration a work is chunked under | Nothing on its own. Compare `language_corrections` over `papers`, not the bare count, with the campaign's `language_check_failed` rate, and against its own past more than as an absolute: a ranking with nothing to correct logs no line, so that share leaves those papers out and overstates the overall rate; OpenAlex's `ar->en` is the known, expected one |
 | Routing decision | `router_latency_ms`, `router_needs_retrieval`, `router_language_from_model` | The router's own behaviour (C4). `Routing classified` carries its latency, whether it asked for retrieval, the terms and phrases it produced, the language it reported and whether the model or the script measure supplied it | A `router_needs_retrieval` false rate far above the 18.5 % the held-out round measured, or a p50 far above ≈ 7 s, is the router changing — `FREE_STACK_RETRIEVAL_FINAL_REPORT.md` §13.8 |
 | Cached-vs-uncached ratio | Falling | A prefix-cache regression — a silent cost increase (§9.4) | Look for a prepended message; §32.32 requires auxiliary calls to append |
 | Queue depth / in-flight | Rising | Capacity pressure (§20) | Re-run `tools.load_test`; the semaphore is `INFERENCE_MAX_CONCURRENCY` (400, founder 2026-11-07), beneath DeepSeek's documented 2,500 per account |
+| OCR service (`The OCR service cannot be used`) | Any `error` | Scans fail and pictures are shown without their text | §"The OCR service cannot be used" |
 | OCR routing rate / parse confidence | Moving together | The ingestion cost model drifting (§10.3.3) | Confidence falling with a flat routing rate is a parser regression, not a triage one |
 
 **Two of these are reported differently from how §25.3 words them, and both differences are
@@ -1205,11 +1211,104 @@ them. What an operator may need to know:
 ### Publishing a new version of the Terms or the Privacy Policy
 
 The two texts share one version, the date they print. `accounts.consent.VERSION` and the site's
-`LEGAL_VERSION` hold it. On the day new texts come into force, release the site with them first and
-this backend, with the new date, straight after. Every account is then asked to accept
+`DAY_IN_FORCE` (`site/src/legal-days.ts`) hold it. On the day new texts come into force, release the
+site with them first and this backend, with the new date, straight after. Every account is then asked to accept
 (`consent.reason` is `outdated`) and can change nothing until it has. Its scheduled tasks, queued
 messages, weekly recaps and study reminders wait for the same answer (§5.7), so expect fewer of them
 until people have come back. Consents to earlier versions stay in `consents`.
+
+### 8 February 2027: web search on by default
+
+From the texts of 2027-02-08, Eulen searches the web unless the person turns it off (§32.160). Moving
+`VERSION` is the whole change here: the default follows the version each account accepted, so nobody
+has it by the date, by a deploy or by the notice.
+
+**Before the notice goes**, in this order, each live before the next:
+
+1. The column: the first release of 0116 (§8), on every service.
+2. The code: its second release, on every service. Only from here is turning web search off recorded
+   as a choice as it is made. Of the accounts that turned it off earlier, 0116 marked those that had
+   searched the web; the others read as never having chosen (§32.160). What was then checked
+   is under "Once the second release ran", below.
+3. The app's release with "Keep it off" (`eulen-frontend` #168): in Settings, and in the consent step
+   with the line that says what accepting does. It shows both where `GET /v1/me` gives
+   `web_search_on_from`. The notice names the button in Settings. Check it with an account whose web
+   search was never set: `web_search_on_from` is `2027-02-08`, and null after the button is used.
+4. The site's new texts, readable at the four addresses the notice gives, beside the texts in force.
+5. The notice (`python -m eulen.retention.notices`, below). The last moment an email can go is 9
+   January 2027, 00:00 in Amman (8 January, 21:00 UTC); after it the command refuses.
+
+**`WEB_SEARCH_FALLBACK_API_KEY` must not be set in production**, before the day or after it, unless
+the founders first decide on it with terms that rule training out: that provider's terms let it train
+on what it is sent, and the Privacy Policy says otherwise (§32.11). Check that `api` and the workers
+do not have it.
+
+**Once the second release ran**, on every service:
+
+- *Accounts erased between the two releases.* The first release's code empties an erased account's
+  row without knowing the new column, so the mark could stay. Checked in production after the release
+  of 2026-12-31: 0 rows, so this was not needed:
+
+  ```sql
+  UPDATE users SET web_search_chosen = false
+  WHERE web_search_chosen AND email = id::text || '@erased.invalid';
+  ```
+
+  From this release on, an erasure clears the column itself.
+- *What is lost, and accepted.* A person who turned web search on and off again on the first release's
+  code, without 0116 having marked them, reads as never having chosen. The most there can be is
+  whoever did both between the two deploys, whose merges were 1 h 09 min apart (§32.160).
+
+**People who join after 8 January 2027 get no email** (decided by a founder, 2026-12-31). Until the
+cutoff, runs of the command a few days apart email whoever has joined since. Whoever joins after it
+sees the line in Settings, with the day and "Keep it off", before the day, and on it the consent step,
+which says what accepting does and has the same button. They accept the new Terms before web search
+turns on for them.
+
+**On the day, not before 00:00 in Amman:**
+
+1. Release the site with 2027-02-08 as its version in force. Check that `/terms`, `/privacy`,
+   `/ar/terms` and `/ar/privacy` show that date and say that the web is searched unless the person
+   turns that off.
+2. Straight after, move `VERSION` in `eulen/accounts/consent.py` to `date(2027, 2, 8)`, and nothing
+   else, and deploy every service. `WEB_SEARCH_DEFAULT_VERSION` is that date already and does not move.
+   From 00:00 in Amman until this runs, `web_search_on_from` is null and Settings shows no line: the
+   day has come and the texts have not. If the release is late, it stays so and nothing false is said.
+3. **Check it** with an account of your own whose web search was never set. `GET /v1/me` answers
+   `consent.version` `2027-02-08`, `consent.reason` `outdated`, `web_search_enabled` `false` and
+   `web_search_on_from` `2027-02-08`. Accept in the app: `web_search_enabled` is then `true`,
+   `web_search_on_from` null, and the switch in Settings shows it on. With a second such account, use
+   "Keep it off" in the consent step and then accept: `web_search_enabled` is still `false`, as it is
+   for an account that turned it off beforehand.
+4. **Watch who has it by default**, and how much is searched and spent (`retrieval_events`, source
+   `web_search`):
+
+   ```sql
+   SELECT count(*) FROM users u
+   WHERE NOT u.web_search_chosen AND NOT u.web_search_enabled AND u.deleted_at IS NULL
+     AND EXISTS (SELECT 1 FROM consents c WHERE c.user_id = u.id AND c.version >= '2027-02-08');
+   ```
+
+**To undo it**, on the day or after it. No row changes in any of these, and nobody's own choice does.
+
+- *Stop asking.* Release the site with 2026-12-26 in force again, then move `VERSION` back to
+  `date(2026, 12, 26)` in a new commit and deploy every service. Nobody else gets the default. Whoever
+  accepted meanwhile keeps it: they agreed to those texts. **Leave `WEB_SEARCH_DEFAULT_VERSION` where
+  it is.** Its day has begun, so `web_search_on_from` is null for everyone and no day is announced; a
+  later date put there would be shown to people as the day web search turns on.
+- *Take the default from those who accepted, too.* In the same commit, end `is_on`
+  (`eulen/accounts/web_search.py`) with `return False` in place of the comparison, and change its tests
+  with it. Web search is then on only for whoever turned it on. Never do this while `VERSION` is
+  2027-02-08: the consent step would go on saying that accepting turns web search on.
+- *Try again on another day.* Only once the new texts, their date and the notice are decided: set
+  `WEB_SEARCH_DEFAULT_VERSION` to that date then, and follow this section again.
+- *Stop every web search at once*, whoever chose it included: set `DISABLED_RETRIEVAL_PROVIDERS` to
+  `["deepseek","brave","tavily"]` (added to whatever it holds) on `api` and every worker, and redeploy
+  them. It does not touch the chat model, which is configured apart. **`GET /v1/me` does not
+  change**: `web_search_enabled` still says what each person chose or accepted, and
+  `web_search_on_from` the day, because both are about permission and not about whether search works. So
+  Settings can show web search on while nothing is searched, and answers then come without it. Set it
+  back to what it held to resume. If it is to last, step back as above as well.
 
 ### The billing portal's settings
 
@@ -1355,13 +1454,15 @@ does not need to be renewed again, to a later date or at all.
 ### Changing the payment processor
 
 Stripe and Dodo Payments are both supported and a deployment uses one, named by `BILLING_PROVIDER`
-(`stripe`, the default, or `dodo`; architecture §19.1, §32.158). Only the processor in use is built:
+(`stripe`, the default, or `dodo`; architecture §19.1, §32.163). Only the processor in use is built:
 the other's webhook path answers `404` and its variables are read by nothing, so both sets stay
 configured and the switch is one value. **Every service reads the setting and refuses to start
 without the secrets of the processor it names** (§6), so the variables go on every service that
 holds the Stripe pair today, and all of them are redeployed together.
 
-**Setting up Dodo Payments, once.**
+**Setting up Dodo Payments, once.** Sell Eulen from a Dodo Payments business that sells nothing
+else: a person's Dodo customer is found by email address on a product's payment link, and a
+customer of another product would not be on file here to be told apart (§32.163).
 
 1. **Products.** One per plan and interval, and one for overage credits. Each plan product is a
    subscription priced in US dollars at exactly the plan's configured price (§32.107), billed every
@@ -1376,7 +1477,7 @@ holds the Stripe pair today, and all of them are redeployed together.
    and `DODO_PAYMENTS_ENVIRONMENT` is `live_mode` (the default) or `test_mode`, matching the key.
    `DODO_PAYMENTS_METADATA_SECRETS` is a secret of Eulen's own making (`openssl rand -base64 48`):
    it signs the account on every checkout, and a payment without that signature moves nobody's
-   plan (§32.158). The return pages are the same three `BILLING_*_URL` variables as Stripe's.
+   plan (§32.163). The return pages are the same three `BILLING_*_URL` variables as Stripe's.
 3. **The webhook.** In Dodo's dashboard add the endpoint `https://<the API's domain>/webhooks/dodo`
    with every `subscription.*` event, `payment.succeeded`, `refund.succeeded` and every `dispute.*`
    event, and put its signing secret in `DODO_PAYMENTS_WEBHOOK_KEY`. Any other event sent is stored
@@ -1384,7 +1485,7 @@ holds the Stripe pair today, and all of them are redeployed together.
 4. **Subscription settings.** With Dodo's grace period on, a subscription whose renewal fails is
    `past_due` and keeps its plan while Dodo retries; without it, or once the retries end, it is
    `on_hold` and the plan pauses (§19.5). Either is supported.
-5. **A test-mode run before the first live sale** (§32.158 lists what Dodo's documentation does not
+5. **A test-mode run before the first live sale** (§32.163 lists what Dodo's documentation does not
    state): a plan bought and its event applied; a plan cancelled from the portal and the event that
    reports it; a failed renewal and its recovery; an overage purchase granted once Dodo posts its
    fee; a refund; and that the plan's subscription carries the checkout's metadata.
@@ -1415,7 +1516,7 @@ is opened a checkout as a new customer; its portal answers `billing_unavailable`
 
 **While Dodo Payments is in use** the seat's personal-card fallback is not offered whatever
 `INSTITUTIONAL_CARD_FALLBACK_ENABLED` says, the portal opens whole rather than at a cancellation,
-and an institution's invoice events are not recorded (§32.158).
+and an institution's invoice events are not recorded (§32.163).
 
 **Changing back** is the same procedure with the two processors exchanged. No migration runs in
 either direction.
@@ -1462,9 +1563,11 @@ a plan (14.2), Eulen stopping (15.3) or new Terms (17.1).
 8. **Run it again for whoever has joined since**, a few days apart and for the last time just before
    the 30-day cutoff. After it the command refuses.
 
-**Open, for the founders: people who join in the last 30 days.** The command does not tell them, and
-nothing else does. What they are owed is not decided (being shown the change as they sign up, or
-keeping the old price or Terms until they have had 30 days). Decide it before the first notice.
+**People who join in the last 30 days are not told by the command.** For the texts of 2027-02-08 a
+founder decided on 2026-12-31 that they get no email; what they see instead is above, "8 February
+2027". That decision is for those texts: before the notice of any other change, a founder decides what
+they are owed (being shown the change as they sign up, or keeping the old price or Terms until they
+have had 30 days).
 
 **A mistake cannot be recalled.** Send a correction as a new notice with a new `key`.
 
@@ -1505,6 +1608,37 @@ deliberately: the decision is a person's.
 Each item is its own transaction, and the objects it released are deleted once that commits and
 before the next item, so an interrupted run leaves no row naming a deleted object and no object of an
 item it had finished. A student's bookmark of an erased document goes with it.
+
+### A good paper is left out because it carries a wrong identifier
+
+A retraction excludes every paper that is linked to it by an identifier (§32.40), and a row keeps
+every identifier its paper was ever given. Where a provider once gave a good paper an identifier that
+a retracted paper also has, the good paper stays out until that identifier is removed from its row.
+One identifier that more than 20 rows share, such as a placeholder `mag:0`, also leaves out every
+paper that carries it; the warning "Some identifiers name too many works to follow" names it.
+
+1. **See the rows that hold it.** Written as `scheme:value`, a PMCID without its `PMC`:
+
+   ```sql
+   SELECT id, doi, retracted, external_ids FROM source_records
+   WHERE external_ids ? 'mag:0' OR external_ids @> '{"mag": "0"}';
+   ```
+
+   Look the identifier up at its registry and decide which row it is wrong in. Removing it from the
+   retracted paper's own row lets that paper be found by it again, so do not do that.
+2. **Remove it from that one row**, by the row's `id`. For a PMCID, list both spellings:
+   `IN ('pmcid:123', 'pmcid:PMC123')`.
+
+   ```sql
+   UPDATE source_records
+   SET external_ids = external_ids - 'mag:0' - ARRAY(
+       SELECT key FROM jsonb_each_text(external_ids) WHERE key || ':' || value IN ('mag:0')
+   )
+   WHERE id = '<uuid>';
+   ```
+
+   It answers `UPDATE 1`, and the next turn reads the row without it. A provider that still gives
+   the paper that identifier puts it back, and then the provider has to correct its record.
 
 ### Erasing a deleted account, when its owner asks
 
@@ -1572,12 +1706,12 @@ names the cause in the product's own vocabulary and never a vendor's. What each 
 
 | `error_reason` | Meaning | Action |
 |---|---|---|
-| `insufficient_credits` | The student's 31-day cost ceiling has no room for what reading the file can cost (architecture §18.5) | None — the ceiling lifts as earlier spending passes 31 days, and purchased credits pay past it; the student uploads the same file again |
+| `insufficient_credits` | The student's 31-day cost ceiling has no room for what reading the file can cost (architecture §18.5); never a picture sent in a chat, which is shown without its text | None — the ceiling lifts as earlier spending passes 31 days, and purchased credits pay past it; the student uploads the same file again |
 | `upload_not_received` | The presigned `PUT` had not landed half an hour after it was issued | None — the student uploads again |
 | `not_dispatched` | The queue was unreachable when the row was created | Check Redis (below); the student uploads again |
 | `interrupted` | A worker died mid-run, or the job was killed at its one-hour ceiling; the sweep closed the row | Look at the `worker-long-running` logs for the attachment id; the action was released and nothing was charged; OCR pages already billed are Eulen's |
 | `digest_mismatch` | The bytes stored are not the bytes declared (a corrupted or substituted `PUT`) | The student uploads again |
-| `type_rejected`, `not_sanitisable`, `parse_failed`, `no_content` | The file itself: not an accepted type or not the declared one; active content that could not be removed, or a container built to hurt its reader (an encrypted or over-limit PDF or archive); unreadable; nothing quotable in it (a picture sent in a chat is shown to the model instead) | Not retryable as the same bytes |
+| `type_rejected`, `not_sanitisable`, `parse_failed`, `no_content` | The file itself: not an accepted type or not the declared one; active content that could not be removed, or a container built to hurt its reader (an encrypted or over-limit PDF or archive); unreadable; nothing quotable in it (a picture sent in a chat is shown to the model instead). `parse_failed` on scans and Library pictures is also what an OCR outage looks like | Look for `The OCR service cannot be used` (below) first; otherwise not retryable as the same bytes |
 | `route_unavailable` | No engine here serves the file's type (a client that ignored `GET /v1/capabilities/attachments`) | Check the OCR/transcription configuration |
 
 **Retrying is uploading the same bytes again**: the row and the document id are reused, a fresh hold
@@ -1587,6 +1721,33 @@ logs its stage timings (download, extract, store, write) under the attachment or
 where a slow upload is diagnosed. A scanned PDF that fails part-way has already paid for the pages
 the OCR service read; that spend is recorded against Eulen, not the student, and appears in the cost
 ledger as such.
+
+### The OCR service cannot be used
+
+`The OCR service cannot be used`, at `error`, is logged once for each document that met it, with
+`ingestion_failure`: the kind of failure and, where the service answered, its status. The fault is the
+service's or its configuration's, never the file's. A file the service refuses for itself does not
+log it.
+
+While it lasts, scanned PDFs and Library pictures fail as `parse_failed`. A picture in a chat does not:
+it is `ready`, the model is shown it, and `A picture is shown without its text, which could not be
+read` names its `upload_id`. None of them is charged.
+
+| `ingestion_failure` | Check |
+|---|---|
+| `ServiceResponseError` | The connection was dropped, or something in front of the service (a gateway, a firewall) answered with a page of its own, three times over: Azure's status page, then the resource's network rules |
+| `ServiceRequestError` | That the host in `INGESTION_OCR_ENDPOINT` resolves from the service that logged it. A deleted Azure resource leaves a name that no longer resolves: restore it, or create another and set both variables |
+| `(401)`, `(403)`, or a line naming `INGESTION_OCR_API_KEY` | The key: rotated or disabled in Azure, malformed, or another resource's |
+| `(404)` | The endpoint: another kind of resource, or a path left on the end of it |
+| `(200)` | The service accepted the page and then failed on its side, three times over: Azure's status page |
+| Any other status | What Azure documents for it. Only a refusal that gives one of the service's codes for an unreadable file is taken to be about the file, so a `(400)` or `(415)` here is of the request itself, after an API version is retired for example |
+| `(429)`, `(5xx)`, "did not finish" | Azure's status page and the resource's tier and quota. A short spell passes by itself |
+
+`INGESTION_OCR_ENDPOINT` and `INGESTION_OCR_API_KEY` are set on `api`, every worker service and
+`ingest`: correct them on all of them, and redeploy. Files that failed meanwhile are uploaded again by
+their students. A picture that became `ready` without its text (its `ingest_engine` is empty, or
+starts with `reading:` while it is being read again) is read again when its student sends it again. Until then the model reads it from its pixels, but its words
+are not found by search or quoted.
 
 ### A student reports a wrong or missing answer
 
@@ -1673,7 +1834,7 @@ presented — those rows say so.
 | `TURNSTILE_SECRET_KEY` | `api` | Rotate in Cloudflare, redeploy. The widget's hostnames are listed in Cloudflare, per environment (§1, "The Turnstile widget's hostnames") | §6.3's checkpoint refuses; signup is affected, sign-in is not |
 | `SENTRY_DSN` | all | Rotate, redeploy | Error reporting is disabled and nothing else changes |
 | `ANALYTICS_TOKEN` | `api`, workers | Rotate in Tinybird, redeploy | Every stream is a skipped sink; the Postgres ledger is unaffected (§25.2) |
-| `INGESTION_OCR_API_KEY` | ingest images | Rotate, redeploy | Scanned-document ingestion fails; born-digital is unaffected. A page already read when the key stops working is still billed, and is recorded as such |
+| `INGESTION_OCR_API_KEY` | ingest images | Rotate, redeploy | Scanned documents and Library pictures fail, a picture in a chat is shown to the model without its text, and `The OCR service cannot be used` is logged; born-digital is unaffected. A page already read when the key stops working is still billed, and is recorded as such |
 | `FIRECRAWL_API_KEY`, `WEB_SEARCH_API_KEY`, `WEB_SEARCH_FALLBACK_API_KEY`, `OPENALEX_API_KEY`, `SPRINGER_NATURE_API_KEY`, `PUBMED_API_KEY`, `CORE_API_KEY`, `SEMANTIC_SCHOLAR_API_KEY` | `api`, workers | Rotate, redeploy | A skipped rung of §10.1.1's hierarchy, never a failure |
 | `ZOTERO_CLIENT_SECRET`, `MENDELEY_CLIENT_SECRET` | `api`, `worker-long-running` | Rotate at the vendor, redeploy | New connections fail; §16.1's file import is unaffected |
 | `OAUTH_TOKEN_ENCRYPTION_KEYS` | `api`, workers, and **whatever runs `alembic upgrade`** | `id:base64key[,…]`, first seals, all open. **Add the new key in front, redeploy, run `python -m eulen.workspace.reference_manager.rotate` until it reports `connections_changed=0`, then drop the old key.** A connection no key in the list opens is counted in `connections_unreadable` and makes the command exit 1: put its key back and run it again. Generate one with `python -c "import secrets,base64;print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())"` | **Required to boot when `ZOTERO_*` or `MENDELEY_*` is set** (§32.44: a vendor is never offered with nowhere safe to put its tokens). Without it a connection is refused, never stored in the clear. **Losing every key loses every stored grant**: students reconnect, nothing else is lost. A sync that meets a token no key in the ring opens records `tokens_unreadable` on the connection and leaves it `connected` — put the key back and the next sync works. Migration `0028` encrypts existing tokens and **refuses to run without the key** when there are any |
@@ -3153,6 +3314,12 @@ uv run alembic downgrade -1        # development only
 A rollback is a deploy of the previous image, not a database operation. The schema the new
 version added is one the old version ignores.
 
+**The release step of an image from before a migration fails once that migration has run**:
+`alembic upgrade head` finds a revision it has no file for and stops with `Can't locate revision
+identified by`. Where the deploy runs that step, go back with a new commit that reverts the code and
+keeps every migration file, never with one that takes a migration file away. This holds for every
+entry below that calls a rollback a deploy of an earlier image.
+
 **0023 (the ingestion closure)** is expand-only: `corpus_documents.ingestion_version` (default
 `1`), `corpus_page_images`, `corpus_document_references`, `ingest_status_changed_at` on
 `attachments` and `library_items`, and a nullable `turn_requests.attachment_ids`. The previous
@@ -3348,6 +3515,34 @@ of every service, read from each service's log.
    this release is a deploy of the first release's image. **An image older than the first release
    can no longer run** once 0115 has: it selects columns that are gone. `alembic downgrade`
    restores both columns, null.
+
+**0116 (whether web search was the person's own choice, over two releases; §32.160).** The rule of
+the two entries above holds, because every service reads `users`: the second release is merged only
+once the first is the active deployment of every service, and `api`'s active deployment must be the
+first release's commit, since its pre-deploy command is what runs the migration.
+
+1. **0116, with no code.** `users.web_search_chosen`, not null and `false` by default, and `true`
+   for every account whose web search is on, and for every one whose web search is off but that has a
+   `web_search_call` in `credit_ledger`: a search is admitted only while it is on, so they turned it
+   off. That release neither reads nor writes the column.
+   - *The locks.* The ledger is read first, without holding `users`. The migration then waits at
+     most five seconds for `users`, and requests that arrive meanwhile wait behind it. Not getting it
+     fails the deploy, which changes nothing and is run again. Once it has `users`, requests wait
+     until it commits. Measured on 2026-12-31, on a laptop, with 100,000 accounts and two million
+     ledger rows: under half a second to read the ledger, and about a second holding `users`.
+   - *Going back.* This release has no code, so there is nothing in it to roll back. If an older
+     version is needed for another reason, revert that code in a new commit and keep this migration's
+     file.
+2. **No migration.** The code reads and writes the column. A rollback of it is a deploy of the first
+   release's image, which has the migration's file and reads `web_search_enabled` alone. Every
+   release writes that as the person set it, so whoever chose keeps their choice, and web search is
+   off for whoever only had it by default. A person who turns it off for the first time while that
+   image runs is not recorded as having chosen.
+
+**Do not run `alembic downgrade` past 0116 once the second release has served anybody.** It drops the
+only record of who turned web search off, and rolling forward again would give those people the
+default. Export the ids first (`SELECT id FROM users WHERE web_search_chosen AND NOT
+web_search_enabled`) and set the column for them again, or roll forward.
 
 **An institution's history survives a rollback past a new event kind, from this release on.**
 Postgres cannot drop an enum value, so a kind a later release adds to `institution_event_kind` stays

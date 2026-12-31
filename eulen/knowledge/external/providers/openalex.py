@@ -26,7 +26,7 @@ false positives** — one titled "ggplot2", one a 2006 paper on electrical imped
 tomography. A peer-reviewed assessment (arXiv:2409.10633, manual validation of 6,836
 articles) concludes the metadata "is not always accurate", overestimating English and
 underestimating other languages. This module therefore *asks* with the filter and never
-*trusts* the answer: `language.LanguageResolver` runs over every candidate's own title and
+*trusts* the answer: `language.LanguageResolver` runs over a paper's own title and
 abstract before it can ground anything.
 
 **Abstracts arrive as an inverted index and are reconstructed here.** OpenAlex publishes
@@ -383,7 +383,7 @@ def _signals(item: dict[str, Any]) -> CredibilitySignals:
 
     `is_retracted` is read and carried, but OpenAlex is **not** the retraction authority
     here — §32.40 names Crossref/Retraction Watch, and this is a corroborating signal that
-    can only ever set the flag (`CredibilityStore.upsert` is `True`-sticky for exactly that
+    can only ever set the flag (`CredibilityStore.record` is `True`-sticky for exactly that
     reason). Clearing needs both voices: the sweep re-asks Crossref and OpenAlex
     (`retraction_status`) and clears a flag only when neither holds it any more. OpenAlex marks
     retraction *notices* retracted and keeps marking them, so they stay excluded; and it flags

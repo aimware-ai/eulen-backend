@@ -54,11 +54,10 @@ import sys
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any, Final
-from zoneinfo import ZoneInfo
 
 import httpx2
 from babel.dates import format_date
@@ -69,6 +68,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config import get_settings
 from eulen.accounts.account_email import AccountMailer, Delivery
+from eulen.accounts.consent import begins
 from eulen.accounts.copy import LocalisedText, in_arabic_digits
 from eulen.accounts.email_layout import (
     APP_ICON,
@@ -89,9 +89,6 @@ logger = logging.getLogger(__name__)
 
 NOTICE_PERIOD: Final = timedelta(days=30)
 """What the Terms promise, counted to the start of the day the change takes effect."""
-
-JORDAN: Final = ZoneInfo("Asia/Amman")
-"""Where that day starts: the Terms are made under Jordan's law."""
 
 SAFE_TO_REPEAT: Final = timedelta(hours=23)
 """How long after its first attempt an email may be attempted again. The mail provider remembers an
@@ -194,8 +191,7 @@ class Notice(BaseModel):
 
     def in_time(self, now: datetime) -> bool:
         """Whether somebody told at `now` still has the whole notice period."""
-        takes_effect = datetime.combine(self.effective_on, time.min, JORDAN)
-        return takes_effect - now >= NOTICE_PERIOD
+        return begins(self.effective_on) - now >= NOTICE_PERIOD
 
 
 def _as_written(words: str) -> Sentence:

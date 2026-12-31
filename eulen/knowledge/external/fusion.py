@@ -186,15 +186,19 @@ def _merge_signals(
 
     `None` on the left is a provider that said nothing rather than a provider that said "no", so
     it never overwrites a value; where both said nothing the answer is `None`, not a default.
+    Where only one is flagged its identifiers stand, because the sweep asks about the work they
+    name (`CredibilityStore.oldest_retractions`).
     """
     if left is None:
         return right
     if right is None:
         return left
+    first, then = (right, left) if right.retracted and not left.retracted else (left, right)
     return replace(
         left,
         doi=left.doi or right.doi,
-        external_ids={**right.external_ids, **left.external_ids},
+        external_ids={**then.external_ids, **first.external_ids},
+        also=(*left.keys, *right.keys),
         in_doaj=left.in_doaj if left.in_doaj is not None else right.in_doaj,
         retracted=bool(left.retracted or right.retracted),
         citation_count=_larger(left.citation_count, right.citation_count),

@@ -81,6 +81,7 @@ from eulen.knowledge.external.reader import MarkupReader
 from eulen.knowledge.external.throttle import HostThrottle
 from eulen.knowledge.external.works import WorkFinder
 from eulen.knowledge.models import VISUAL_EMBEDDING_DIMENSIONS
+from eulen.knowledge.names import NamesWithheld
 from eulen.knowledge.rerank import Reranker
 from eulen.knowledge.routing import Router
 from eulen.knowledge.sources import DescentBudget, SourceRegistry
@@ -505,7 +506,7 @@ def build_knowledge_runtime(
         reader=reader,
     )
 
-    registry = SourceRegistry()
+    registry = SourceRegistry(outside=partial(NamesWithheld, database=database))
     registry.register(
         library.book_library_visual(
             database=database,
@@ -562,6 +563,7 @@ def build_knowledge_runtime(
             # takes one, rather than a second number this rung alone would need tuning.
             candidate_limit=settings.retrieval_candidate_limit,
             disabled=disabled,
+            rerank_ceiling=settings.retrieval_rerank_candidates,
             preprints=preprints,
         )
     )

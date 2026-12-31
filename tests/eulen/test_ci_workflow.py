@@ -224,6 +224,26 @@ def test_the_image_job_installs_the_ingest_group_and_starts_a_production_api() -
     assert "needs.image.result == 'success'" in jobs["build"]["if"]
 
 
+def test_the_deployed_image_is_built_and_renders_a_pdf_on_every_run() -> None:
+    """The suite's PDF tests run on the runner's Python and passed while every PDF export failed
+    in production, so the image itself is asked (`tools/image_pdf_check.py`)."""
+    jobs = _workflow()["jobs"]
+    job = jobs["deployed-image"]
+    steps = {step["name"]: step for step in job["steps"] if "name" in step}
+
+    assert "if" not in job, "no event skips it"
+    assert "environment" not in job
+    assert "secrets." not in yaml.safe_dump(job)
+    assert "sha256sum --check" in steps["Install Nixpacks"]["run"]
+    assert "NIXPACKS_UV_VERSION=${UV_VERSION}" in steps["Build the image"]["run"]
+    assert "UV_PROJECT_ENVIRONMENT=/opt/venv" in steps["Build the image"]["run"]
+    render = steps["It renders English and Arabic PDFs"]["run"]
+    assert "--entrypoint" not in render, "the image's own, as a service starts"
+    assert "python -m tools.image_pdf_check" in render
+    assert "deployed-image" in jobs["build"]["needs"]
+    assert "needs.deployed-image.result == 'success'" in jobs["build"]["if"]
+
+
 def test_the_account_email_end_to_end_run_gates_every_build_and_reads_no_secret() -> None:
     """§32.115: the only path to a confirmed address runs end to end on every push and pull
     request, before anything is built, with nothing but what it generates for itself."""

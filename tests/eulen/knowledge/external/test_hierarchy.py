@@ -42,7 +42,7 @@ from eulen.knowledge.external.academic import AcademicSource
 from eulen.knowledge.external.credibility import CredibilitySignals, CredibilityStore
 from eulen.knowledge.external.language import LanguageResolver
 from eulen.knowledge.external.materialise import ExternalCandidate
-from eulen.knowledge.external.models import SourceRecord, document_identity
+from eulen.knowledge.external.models import document_identity
 from eulen.knowledge.external.pacing import (
     POLICIES,
     PacingDecision,
@@ -69,7 +69,7 @@ from eulen.knowledge.sources import (
     UnavailableSource,
 )
 from tests.conftest import until_waiting_on_a_lock
-from tests.eulen.knowledge.external.conftest import RecordingCredits
+from tests.eulen.knowledge.external.conftest import RecordingCredits, answers, silent_registrants
 from tests.eulen.knowledge.external.test_papers import StubFirecrawl, hit
 
 RETRACTED_DOI = "10.1016/j.retracted.2019.01"
@@ -300,7 +300,7 @@ async def test_a_paper_a_provider_reports_retracted_cannot_ground_the_turn_that_
     assert "1,200 participants" in quoted
     # Excluded from this turn's ranking and catalogued all the same, so a later turn that meets
     # the paper through a provider that does not report the flag still refuses it.
-    recorded = await CredibilityStore().load(session, [f"doi:{RETRACTED_DOI}"])
+    recorded = await answers(session, [f"doi:{RETRACTED_DOI}"])
     assert recorded[f"doi:{RETRACTED_DOI}"].retracted is True
     later = await academic(
         StubProvider(
@@ -675,6 +675,41 @@ async def test_ranking_that_outlasts_the_rung_is_an_error_rather_than_an_empty(
     assert outcome.state is CapabilityState.ERROR
 
 
+async def test_papers_are_returned_when_the_registrants_and_the_corpus_are_slow(
+    session: AsyncSession, database: object, slow_writes: list[str]
+) -> None:
+    """**The loss of 2026-12-30**, in this rung: fifty found papers, a registrant that never
+    answers, and a corpus that takes 50 ms a paper. The label and the forty-two papers the
+    answer would not carry are what is given up. A machine too busy to write all eight in the time
+    keeps the best of them, so how many there are is not asserted."""
+    found = tuple(candidate(f"10.1000/slow.{i:02}", f"Paper {i:02}", SOUND_TEXT) for i in range(50))
+    source = academic(StubProvider("crossref", candidates=found), database=database)
+    source._preprints = silent_registrants()
+
+    outcome = await source.search(request(deadline_seconds=4.0))
+
+    assert outcome.state is CapabilityState.OK
+    kept = [p.document_title for p in outcome.passages]
+    assert kept
+    assert kept == [f"Paper {i:02}" for i in range(8)][: len(kept)]
+    assert len(slow_writes) <= 8
+
+
+async def test_an_answer_carries_as_many_papers_as_it_was_asked_for(
+    session: AsyncSession, database: object, slow_writes: list[str]
+) -> None:
+    """All eight, where there is time for them, and none of the other forty-two is written."""
+    found = tuple(candidate(f"10.1000/full.{i:02}", f"Paper {i:02}", SOUND_TEXT) for i in range(50))
+
+    outcome = await academic(StubProvider("crossref", candidates=found), database=database).search(
+        request(deadline_seconds=60.0)
+    )
+
+    assert outcome.state is CapabilityState.OK
+    assert [p.document_title for p in outcome.passages] == [f"Paper {i:02}" for i in range(8)]
+    assert len(slow_writes) == 8
+
+
 @pytest.mark.parametrize("failure", ["hangs", "raises"])
 async def test_a_rung_whose_own_code_fails_is_an_error_and_the_descent_continues(
     session: AsyncSession, database: object, monkeypatch: pytest.MonkeyPatch, failure: str
@@ -793,7 +828,8 @@ async def test_the_corrections_the_language_step_made_are_logged_per_turn(
 ) -> None:
     """A defect that removed every English abstract from every Arabic turn went unseen because the
     step that did it dropped candidates without saying how many. It now says how many it relabelled,
-    and from what to what, once per turn — a provider that starts mislabelling is visible there."""
+    and from what to what, once per turn, among the papers the turn's answer carries: a provider
+    that starts mislabelling is visible there."""
     english = candidate("10.1/elearning", "Electronic learning", ENGLISH_ABSTRACT, language="ar")
     arabic = candidate("10.1/arabic", "أثر التعليم الإلكتروني", ARABIC_TEXT, language="ar")
 
@@ -808,7 +844,7 @@ async def test_the_corrections_the_language_step_made_are_logged_per_turn(
         if r.getMessage() == "Candidate languages resolved from their own text"
     ]
     assert record.__dict__["language_corrections"] == {"ar->en": 1}
-    assert record.__dict__["candidates"] == 2
+    assert record.__dict__["papers"] == 2
 
 
 async def test_a_turn_whose_labels_were_all_right_logs_no_correction(
@@ -955,8 +991,8 @@ async def test_a_paper_another_turn_is_cataloguing_still_grounds(database: Datab
     )
 
     async with database.session() as first:
-        await CredibilityStore().upsert(
-            first, CredibilitySignals(doi=SOUND_DOI, citation_count=40), now=datetime.now(UTC)
+        await CredibilityStore().record(
+            first, [CredibilitySignals(doi=SOUND_DOI, citation_count=40)], now=datetime.now(UTC)
         )
         racing = asyncio.create_task(source.search(request()))
         await until_waiting_on_a_lock(database)
@@ -964,36 +1000,6 @@ async def test_a_paper_another_turn_is_cataloguing_still_grounds(database: Datab
 
     assert outcome.state is CapabilityState.OK
     assert "1,200 participants" in " ".join(passage.text for passage in outcome.passages)
-
-
-async def test_the_rung_writes_credibility_in_key_order(
-    database: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Providers return papers in their own order, so two turns sharing papers would
-    otherwise lock the shared rows in opposite orders and wait on each other."""
-    written: list[str | None] = []
-    real = CredibilityStore.upsert
-
-    async def recording(
-        self: CredibilityStore, session: AsyncSession, signals: CredibilitySignals, *, now: datetime
-    ) -> SourceRecord | None:
-        written.append(signals.key)
-        return await real(self, session, signals, now=now)
-
-    monkeypatch.setattr(CredibilityStore, "upsert", recording)
-    later, earlier = "10.9/zeta.2024", "10.1/alpha.2024"
-    provider = StubProvider(
-        "arxiv",
-        candidates=(
-            candidate(later, "A replication", SOUND_TEXT),
-            candidate(earlier, "The original finding", RETRACTED_TEXT),
-        ),
-    )
-
-    outcome = await academic(provider, database=database).search(request())
-
-    assert outcome.state is CapabilityState.OK
-    assert written == [f"doi:{earlier}", f"doi:{later}"]
 
 
 async def test_two_turns_naming_shared_papers_differently_take_turns(database: Database) -> None:
@@ -1004,7 +1010,7 @@ async def test_two_turns_naming_shared_papers_differently_take_turns(database: D
     async with database.session() as setup:
         for doi, pmid in ((first_doi, "2"), (last_doi, "1")):
             signals = CredibilitySignals(doi=doi, external_ids={"pmid": pmid})
-            await store.upsert(setup, signals, now=now)
+            await store.record(setup, [signals], now=now)
     named_by_pmid = StubProvider(
         "pubmed",
         candidates=tuple(
@@ -1018,10 +1024,10 @@ async def test_two_turns_naming_shared_papers_differently_take_turns(database: D
     )
 
     async with database.session() as first:
-        await store.upsert(first, CredibilitySignals(doi=first_doi, citation_count=1), now=now)
+        await store.record(first, [CredibilitySignals(doi=first_doi, citation_count=1)], now=now)
         racing = asyncio.create_task(academic(named_by_pmid, database=database).search(request()))
         await until_waiting_on_a_lock(database)
-        await store.upsert(first, CredibilitySignals(doi=last_doi, citation_count=1), now=now)
+        await store.record(first, [CredibilitySignals(doi=last_doi, citation_count=1)], now=now)
     outcome = await racing
 
     assert outcome.state is CapabilityState.OK
