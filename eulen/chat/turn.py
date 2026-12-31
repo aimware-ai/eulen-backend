@@ -1466,6 +1466,8 @@ class TurnRunner:
         """One walk down the sources this turn's classification allows (§10.1.1)."""
         request = SourceRequest(
             query=prepared.content,
+            thread_id=prepared.thread.id,
+            typed=prepared.content,
             hint=decision.scope_hint,
             about=prepared.course_terms,
             place=prepared.place,

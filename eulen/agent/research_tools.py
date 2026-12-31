@@ -360,6 +360,11 @@ class SearchContext:
     asking, held once and reused across every call in the run."""
 
     user_id: uuid.UUID
+    thread_id: uuid.UUID | None
+    typed: str
+    """The run's question as the student wrote it: the model writes every search made for it
+    (`SourceRequest.typed`)."""
+
     language: str
     university_id: uuid.UUID | None
     major_id: uuid.UUID | None
@@ -469,6 +474,8 @@ async def _search_one(
         university_id=context.university_id,
         major_id=context.major_id,
         user_id=context.user_id,
+        thread_id=context.thread_id,
+        typed=context.typed,
         reservation_id=context.reservation_id,
         shared=context.shared,
         background=True,

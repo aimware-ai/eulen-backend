@@ -1634,6 +1634,12 @@ async def test_exam_preparation_for_a_course_is_told_retrieved_and_filed_for_it(
     [request] = asked
     assert request.scope.course_id == course
     assert request.about == "Wave Mechanics ميكانيكا الموجات WAV 210"
+    # Whose names an outside source must not be told, and which words are the person's own.
+    assert request.typed == "my statistics final"
+    async with agent.database.session() as session:
+        assert request.thread_id == await session.scalar(
+            select(ScheduledTask.thread_id).where(ScheduledTask.id == task_id)
+        )
     async with agent.database.session() as session:
         university = await session.scalar(select(Course.university_id).where(Course.id == course))
         [card_set] = (

@@ -1,0 +1,426 @@
+"""No outside search is told who is asking (§10.9, §32.162).
+
+The Privacy Policy says a search service receives the search words and never who the person is.
+No account data is attached to a request, so what is guarded here is the words: a model writes
+some of them after reading a conversation, and could put a name into them.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import uuid
+from dataclasses import dataclass, field, replace
+from typing import Any
+
+import httpx2
+import pytest
+
+from config import Environment, load_settings
+from eulen.accounts.buckets import BucketEngine
+from eulen.accounts.credits import CreditService
+from eulen.accounts.events.tinybird import CostLedgerStream
+from eulen.accounts.models import User
+from eulen.agent.models import GroupRole, StudyGroup, StudyGroupMember
+from eulen.chat.models import Message, MessageRole, Thread
+from eulen.data.engine import Database
+from eulen.data.redis import RedisConnection
+from eulen.knowledge import retrieval
+from eulen.knowledge.models import CapabilityState, NotCheckedReason
+from eulen.knowledge.names import NamesWithheld, Person, without_names
+from eulen.knowledge.runtime import build_knowledge_runtime
+from eulen.knowledge.sources import (
+    ALWAYS_CONSULTED,
+    DescentBudget,
+    SourceKind,
+    SourceOutcome,
+    SourceRegistry,
+    SourceRequest,
+)
+
+
+def request(query: str, **overrides: Any) -> SourceRequest:
+    base: dict[str, Any] = {
+        "query": query,
+        "language": "en",
+        "embedding": None,
+        "wanted": 8,
+        "deadline_seconds": 5.0,
+    }
+    return SourceRequest(**(base | overrides))
+
+
+def person(name: str | None, email: str = "s.ahmad@example.test") -> Person:
+    return Person(id=uuid.UUID(int=7), name=name, email=email)
+
+
+def asked(query: str, *names: str, **overrides: Any) -> str | None:
+    """The question an outside source is asked, or `None` where it is not asked."""
+    left = without_names(request(query, **overrides), [person(name) for name in names])
+    return None if left is None else left.query
+
+
+# ------------------------------------------------------------------------- the names ---
+
+
+@pytest.mark.parametrize(
+    ("name", "query", "left"),
+    [
+        ("Sara Ahmad", "exam plan for Sara Ahmad on mitosis", "exam plan for on mitosis"),
+        ("Sara Ahmad", "SARA  AHMAD's notes on mitosis", "notes on mitosis"),
+        ("Sara Ahmad", 'notes by "Sara Ahmad" on mitosis', "notes by on mitosis"),
+        # Two words of a longer name, in its order, say who it is as surely as all of them.
+        ("Sara Ahmad Al-Masri", "Sara Al-Masri mitosis", "mitosis"),
+        ("Sara Ahmad Al-Masri", "Sara Al Masri mitosis", "mitosis"),
+        ("Jan van der Berg", "thesis of Jan van der Berg", "thesis of"),
+        ("Sean O'Brien", "Sean O’Brien mitosis", "mitosis"),
+        ("José Martín", "Jose Martin mitosis", "mitosis"),
+        # A whole name of one word.
+        ("Nour", "revision for Nour on optics", "revision for on optics"),
+        ("نور", "خطة مراجعة لنور في البصريات", "خطة مراجعة في البصريات"),
+        # Arabic, with vowel marks, another hamza, and a letter joined to the front.
+        ("سارة أحمد", "خطة دراسة لسارة احمد في الأحياء", "خطة دراسة في الأحياء"),
+        ("سارة أحمد", "ملخص سَارَة أحْمَد للأحياء", "ملخص للأحياء"),
+        ("عبد الرحمن المصري", "بحث عبدالرحمن المصري عن الخلية", "بحث عن الخلية"),
+    ],
+)
+def test_a_name_a_model_wrote_is_taken_out(name: str, query: str, left: str) -> None:
+    assert asked(query, name, typed="what is mitosis?") == left
+
+
+@pytest.mark.parametrize(
+    ("name", "query"),
+    [
+        ("Sara Ahmad", "تلخيص سارة أحمد mitosis"),
+        ("سارة أحمد", "Sarah Ahmed mitosis"),
+        ("عبد الله حسن", "Abdullah Hassan mitosis"),
+        ("Abdul Rahman Al-Zoubi", "عبد الرحمن الزعبي mitosis"),
+        ("Mohammad Khaled", "Muhammed Khalid mitosis"),
+        ("يوسف العمري", "Yousef Al-Omari mitosis"),
+        # With and without the article.
+        ("Sara Zoubi", "سارة الزعبي mitosis"),
+        ("سارة الزعبي", "Sara Zoubi mitosis"),
+    ],
+)
+def test_a_name_spelled_another_way_or_in_the_other_script_is_taken_out(
+    name: str, query: str
+) -> None:
+    left = asked(query, name, typed="what is mitosis?")
+
+    assert left is not None
+    assert left.removeprefix("تلخيص").strip() == "mitosis"
+
+
+@pytest.mark.parametrize(
+    ("name", "query"),
+    [
+        # One word of a longer name is as likely another person, or an ordinary word.
+        ("Omar Haddad", "Omar Khayyam quatrains"),
+        ("Islam Mansour", "Islam and banking"),
+        ("Jan van der Berg", "van der Waals forces"),
+        ("عبد الرحمن المصري", "تفسير سورة الرحمن"),
+        ("محمد علي", "نزول الوحي على محمد"),
+        ("عمر علي", "أثر العمر على الذاكرة"),
+        ("علي", "أثر السكر على القلب"),
+        # Inside another word, or with the article, it is another word.
+        ("Ann", "annual planning and Anna Karenina"),
+        ("نور", "النور وانكساره"),
+        ("أمل", "كامل المعادلات"),
+        ("Sara Ahmad", "Saraswati Ahmadabad"),
+        # Alike in sound and not the name.
+        ("Rana Salem", "Iran Islam"),
+        ("Nour Hasan", "near houses"),
+        ("Ali", "all of it"),
+        # Nothing that can be told apart from ordinary text.
+        ("A", "vitamin A deficiency"),
+        ("🌸", "flowers 🌸"),
+    ],
+)
+def test_other_words_are_left_alone(name: str, query: str) -> None:
+    assert asked(query, name, typed="") == query
+
+
+def test_what_the_person_typed_themselves_stays() -> None:
+    """A student named like an author must still be able to ask about them."""
+    typed = "What did Omar Khayyam write?"
+
+    assert asked(typed, "Omar Khayyam", typed=typed) == typed
+    assert (
+        asked("Omar Khayyam Rubaiyat", "Omar Khayyam", typed="who was omar khayyam")
+        == "Omar Khayyam Rubaiyat"
+    )
+    # Typed in one script and searched for in the other.
+    assert (
+        asked("Omar Khayyam Rubaiyat", "Omar Khayyam", typed="اشرح لي قصائد لعمر الخيام")
+        == "Omar Khayyam Rubaiyat"
+    )
+    # Only the word they typed: the rest of the name came from somewhere else.
+    assert (
+        asked("Omar Khayyam poetry", "Omar Khayyam", typed="Khayyam's poetry") == "Khayyam poetry"
+    )
+
+
+def test_the_course_and_the_university_a_question_is_about_are_never_changed() -> None:
+    left = without_names(
+        request(
+            "Hussein Talal University admission",
+            typed="how do I apply?",
+            place="Al-Hussein Bin Talal University Hussein Talal",
+            about="Ibn Khaldun and history",
+        ),
+        [person("Hussein Talal"), person("Khaldun")],
+    )
+
+    assert left is not None
+    assert left.query == "Hussein Talal University admission"
+    assert left.place == "Al-Hussein Bin Talal University Hussein Talal"
+    assert left.about == "Ibn Khaldun and history"
+
+
+def test_addresses_and_identifiers_are_taken_out() -> None:
+    who = person("Sara Ahmad", email="S.Ahmad@Example.test")
+
+    left = without_names(
+        request(f"mitosis s.ahmad@example.test {who.id} notes", typed="mitosis"), [who]
+    )
+    typed = without_names(
+        request("who owns s.ahmad@example.test", typed="who owns s.ahmad@example.test"), [who]
+    )
+
+    assert left is not None and left.query == "mitosis notes"
+    assert typed is not None and typed.query == "who owns s.ahmad@example.test"
+
+
+# --------------------------------------------------------- every part of the request ---
+
+
+def test_every_model_written_part_is_read() -> None:
+    """The topic and the English terms are the parts a model writes on an ordinary turn. The terms
+    are joined into one search, so a name split over two of them is still a name."""
+    typed = "اشرح لي الانقسام"
+    left = without_names(
+        request(
+            typed,
+            language="ar",
+            typed=typed,
+            hint="mitosis notes for Nour Haddad",
+            translated_terms=("cell division", "Sara", "Ahmad", "mitosis"),
+        ),
+        [person("سارة أحمد"), person("Nour Haddad")],
+    )
+
+    assert left is not None
+    assert left.query == typed
+    assert left.hint == "mitosis notes for"
+    assert left.in_english == "cell division mitosis"
+
+
+def test_a_request_without_a_name_in_it_is_passed_on_as_it_came() -> None:
+    came = request("mitosis  phases", typed="mitosis", hint=" cell ")
+
+    assert without_names(came, [person("Sara Ahmad")]) is came
+    assert without_names(came, []) is came
+
+
+def test_a_question_that_was_only_a_name_is_asked_by_what_is_left() -> None:
+    assert asked("Sara Ahmad", "Sara Ahmad", hint="mitosis") == "mitosis"
+    assert asked("Sara Ahmad", "Sara Ahmad", translated_terms=("cell", "cycle")) == "cell cycle"
+    # A course or a university alone would find pages about its name.
+    assert asked('"Sara Ahmad"?', "Sara Ahmad", about="Biology 101", place="Yarmouk") is None
+
+
+# ------------------------------------------------------------------ whose names, and when ---
+
+
+@dataclass
+class Outside:
+    """An outside source, holding what it was asked."""
+
+    kind: SourceKind = SourceKind.WEB_SEARCH
+    asked: list[SourceRequest] = field(default_factory=list)
+
+    def available(self) -> bool:
+        return True
+
+    async def search(self, request: SourceRequest) -> SourceOutcome:
+        self.asked.append(request)
+        return SourceOutcome(source=self.kind, rung=0, state=CapabilityState.EMPTY)
+
+
+@dataclass(frozen=True)
+class Group:
+    """A shared thread: Sara asks in it, Omar wrote in it and left, Lina has not written."""
+
+    asker: uuid.UUID
+    thread: uuid.UUID
+
+
+async def _account(database: Database, name: str) -> uuid.UUID:
+    async with database.session() as session:
+        user = User(email=f"{uuid.uuid4().hex}@example.test", display_name=name)
+        session.add(user)
+        await session.flush()
+        return user.id
+
+
+@pytest.fixture
+async def group(database: Database) -> Group:
+    sara = await _account(database, "Sara Ahmad")
+    omar = await _account(database, "Omar Haddad")
+    lina = await _account(database, "Lina Nasser")
+    async with database.session() as session:
+        made = StudyGroup(owner_user_id=sara, name="Biology")
+        session.add(made)
+        await session.flush()
+        session.add(StudyGroupMember(group_id=made.id, user_id=sara, role=GroupRole.OWNER))
+        session.add(StudyGroupMember(group_id=made.id, user_id=lina, role=GroupRole.READER))
+        thread = Thread(user_id=sara, shared_thread_id=made.id)
+        session.add(thread)
+        await session.flush()
+        first = uuid.uuid4()
+        session.add(
+            Message(
+                id=first,
+                branch_root_id=first,
+                thread_id=thread.id,
+                author_user_id=omar,
+                role=MessageRole.USER,
+                content="hello",
+                sequence=1,
+            )
+        )
+        return Group(asker=sara, thread=thread.id)
+
+
+ALL_THREE = "Sara Ahmad, Omar Haddad, Lina Nasser, Rami Saleh: mitosis"
+
+
+async def _search(database: Database, **overrides: Any) -> tuple[SourceOutcome, Outside]:
+    outside = Outside()
+    outcome = await NamesWithheld(outside, database=database).search(
+        request(ALL_THREE, typed="what is mitosis?", **overrides)
+    )
+    return outcome, outside
+
+
+async def test_a_shared_thread_withholds_its_members_and_everyone_who_wrote_in_it(
+    database: Database, group: Group
+) -> None:
+    _, outside = await _search(database, user_id=group.asker, thread_id=group.thread, shared=True)
+
+    [came] = outside.asked
+    assert came.query == ", , , Rami Saleh: mitosis"
+    assert 0 < came.deadline_seconds <= 5.0
+
+
+async def test_a_private_question_withholds_the_person_asking(
+    database: Database, group: Group
+) -> None:
+    _, outside = await _search(database, user_id=group.asker)
+
+    [came] = outside.asked
+    assert came.query == ", Omar Haddad, Lina Nasser, Rami Saleh: mitosis"
+
+
+async def test_a_shared_question_that_does_not_say_which_thread_is_not_asked(
+    database: Database, group: Group
+) -> None:
+    """The members' names cannot be known, so nothing may leave."""
+    outside = Outside()
+
+    with pytest.raises(ValueError, match="thread"):
+        await NamesWithheld(outside, database=database).search(
+            request("mitosis", user_id=group.asker, shared=True)
+        )
+
+    assert outside.asked == []
+
+
+async def test_a_search_with_nothing_left_to_ask_is_not_made(
+    database: Database, group: Group
+) -> None:
+    outside = Outside()
+
+    outcome = await NamesWithheld(outside, database=database).search(
+        request("Sara Ahmad", user_id=group.asker)
+    )
+
+    assert outside.asked == []
+    assert outcome.source is SourceKind.WEB_SEARCH
+    assert outcome.state is CapabilityState.NOT_CHECKED
+    assert outcome.not_checked_reason is NotCheckedReason.NO_PROVIDER_SELECTED
+
+
+async def test_neither_the_names_nor_the_words_are_logged(
+    database: Database, group: Group, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.DEBUG, logger="eulen"):
+        await _search(database, user_id=group.asker, thread_id=group.thread, shared=True)
+
+    assert not any(word in caplog.text for word in ("Sara", "Haddad", "mitosis"))
+
+
+# --------------------------------------------------------------------- no way around it ---
+
+
+class Unreadable:
+    """A database that cannot say whose names to withhold."""
+
+    def session(self) -> Any:
+        raise ConnectionError("no database")
+
+
+async def test_nothing_is_asked_when_the_names_cannot_be_read() -> None:
+    outside = Outside()
+    registry = SourceRegistry(
+        outside=lambda source: NamesWithheld(source, database=Unreadable())  # type: ignore[arg-type]
+    )
+    registry.register(outside)
+
+    grounding = await retrieval.descend(
+        registry,
+        request=request("mitosis", user_id=uuid.uuid4()),
+        budget=DescentBudget(rung_ceiling=5, seconds=5.0),
+        eligible=None,
+        top_k=8,
+    )
+
+    assert outside.asked == []
+    [outcome] = grounding.consultation.outcomes
+    assert outcome.state is CapabilityState.ERROR
+
+
+async def test_a_lookup_that_hangs_ends_with_the_rungs_time() -> None:
+    class Hanging:
+        def session(self) -> Any:
+            return self
+
+        async def __aenter__(self) -> None:
+            await asyncio.sleep(60)
+
+        async def __aexit__(self, *_: object) -> None: ...
+
+    with pytest.raises(TimeoutError):
+        await NamesWithheld(Outside(), database=Hanging()).search(  # type: ignore[arg-type]
+            replace(request("mitosis", user_id=uuid.uuid4()), deadline_seconds=0.01)
+        )
+
+
+async def test_every_source_outside_eulen_is_behind_it_in_the_product() -> None:
+    """The registry puts it there, so a source added later is behind it as well."""
+    settings = load_settings(Environment.TEST).model_copy(
+        update={"database_url": None, "redis_url": None}
+    )
+    database, redis = Database(settings), RedisConnection(settings)
+    async with httpx2.AsyncClient() as client:
+        metering = CreditService(
+            settings,
+            BucketEngine(redis),
+            CostLedgerStream(client, api_url=None, token=None, datasource="unused"),
+            database=database,
+            overage_purchasable=False,
+        )
+        registry = build_knowledge_runtime(settings, database, redis, metering, client).registry
+
+    guarded = {each.kind for each in registry.ordered() if isinstance(each.source, NamesWithheld)}
+    assert guarded == set(SourceKind) - ALWAYS_CONSULTED == registry.kinds() - ALWAYS_CONSULTED

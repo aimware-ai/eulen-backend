@@ -2225,6 +2225,8 @@ async def _run_deadline_prep(
             # The student's own instruction, never the skill body folded in: this is the
             # retrieval query, and Eulen's skill text is not course material to search on.
             query=instruction,
+            thread_id=thread_id,
+            typed=instruction,
             language=language.value,
             embedding=vector,
             wanted=knowledge.top_k,

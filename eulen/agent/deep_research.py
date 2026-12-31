@@ -1156,6 +1156,8 @@ class _Execution:
 
         self.search_context = SearchContext(
             user_id=claimed.user_id,
+            thread_id=claimed.thread_id,
+            typed=claimed.query,
             shared=claimed.shared,
             language=claimed.language.value,
             university_id=claimed.university_id,

@@ -181,6 +181,9 @@ async def test_a_run_investigates_in_parallel_replans_from_findings_and_reports_
         "lamins": None,
     }
 
+    # Every search says which words were the student's, and whose names must stay out of it.
+    assert _index(world).typed == {(run.thread_id, run.query)}
+
     # The second plan was made from the first round's findings, and the third saw the dead end.
     _, second, third = client.calls(PLAN_PURPOSE)
     assert second.messages[-1].content == deep_research.REPLANNING_INSTRUCTION
