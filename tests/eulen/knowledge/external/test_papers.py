@@ -20,13 +20,16 @@ in the student's language.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import time
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
 
 import asyncpg  # type: ignore[import-untyped]
 import httpx2
@@ -64,6 +67,7 @@ from tests.eulen.knowledge.external.conftest import (
     silent_registrants,
     unpaced,
 )
+from tests.eulen.knowledge.external.test_credibility import NAMES, Case, as_report, as_row, drawn
 
 ABSTRACT = (
     "Chloroplast thylakoid membranes convert absorbed light into a proton gradient that "
@@ -1231,7 +1235,11 @@ def found(title: str, signals: CredibilitySignals) -> ExternalCandidate:
 
 
 async def ranking(
-    database: object, store: CredibilityStore, papers: Sequence[ExternalCandidate]
+    database: object,
+    store: CredibilityStore,
+    papers: Sequence[ExternalCandidate],
+    *,
+    deadline: float | None = None,
 ) -> tuple[Passage, ...]:
     return await candidate_ranking.rank(
         database=database,  # type: ignore[arg-type]
@@ -1244,6 +1252,7 @@ async def ranking(
         disclosure="",
         english_configuration="english",
         arabic_configuration="arabic",
+        deadline=deadline,
     )
 
 
@@ -1327,6 +1336,251 @@ async def test_a_flag_still_waiting_for_its_row_is_known_to_the_next_rung(
     assert not candidate_ranking._unfiled
 
 
+class _Gated(CredibilityStore):
+    """A store whose writes wait until they are let through, or fail."""
+
+    def __init__(self, rows: Sequence[SourceRecord] | None = None) -> None:
+        self.rows = rows
+        self.open = asyncio.Event()
+        self.failing = False
+
+    async def linked(self, session: AsyncSession, keys: Sequence[str]) -> list[SourceRecord]:
+        return await super().linked(session, keys) if self.rows is None else list(self.rows)
+
+    async def record(self, *reported: Any, **options: Any) -> None:
+        await self.open.wait()
+        if self.failing:
+            raise ConnectionResetError("the connection was lost")
+        if self.rows is None:
+            await super().record(*reported, **options)
+
+    async def let_through(self, writes: set[asyncio.Task[None]]) -> None:
+        self.open.set()
+        await asyncio.gather(*writes)
+
+
+@pytest.fixture
+async def admitted(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[list[ExternalCandidate]]:
+    """The candidates the exclusion let through. Nothing is ranked after it, and no turn waits for
+    its catalogue."""
+    through: list[ExternalCandidate] = []
+
+    def seen(papers: Sequence[ExternalCandidate], _: object) -> list[ExternalCandidate]:
+        through.extend(papers)
+        return []
+
+    monkeypatch.setattr(candidate_ranking, "_each_once", seen)
+    monkeypatch.setattr(candidate_ranking, "standing_text", AsyncMock(return_value={}))
+    monkeypatch.setattr(candidate_ranking, "CATALOGUE_SECONDS", 30.0)
+    yield through
+    await given_up()
+
+
+async def given_up() -> None:
+    """End every write that is still held back."""
+    writes = [*candidate_ranking._cataloguing]
+    for write in writes:
+        write.cancel()
+    await asyncio.gather(*writes, return_exceptions=True)
+
+
+async def turn(
+    store: CredibilityStore, *reported: CredibilitySignals, database: object = None
+) -> set[asyncio.Task[None]]:
+    """One turn that meets these, and its catalogue's write."""
+    before = set(candidate_ranking._cataloguing)
+    papers = [found(str(place), signals) for place, signals in enumerate(reported)]
+    offline = SimpleNamespace(session=nullcontext)
+    await ranking(database or offline, store, papers, deadline=time.monotonic())
+    return candidate_ranking._cataloguing - before
+
+
+FLAGGED = CredibilitySignals(doi="10.1/x", retracted=True)
+COUNTED = CredibilitySignals(doi="10.1/x", citation_count=3)
+PLAIN = CredibilitySignals(doi="10.1/x")
+
+
+@pytest.mark.parametrize(
+    "turns",
+    [
+        [(FLAGGED, COUNTED)],
+        [(COUNTED, FLAGGED)],
+        [(FLAGGED,), (COUNTED,)],
+        [(FLAGGED,), (COUNTED,), (PLAIN, COUNTED)],
+    ],
+)
+async def test_a_report_without_the_flag_does_not_take_a_waiting_flag_away(
+    admitted: list[ExternalCandidate], turns: list[tuple[CredibilitySignals, ...]]
+) -> None:
+    """Two providers name one paper by its DOI, and one of them knows it is retracted. The other's
+    report took the place of the flag, in either turn."""
+    store = _Gated(rows=[])
+    for reported in turns:
+        await turn(store, *reported)
+
+    await turn(store, PLAIN)
+
+    assert admitted == []
+
+
+async def test_a_write_that_finishes_leaves_what_another_turn_still_holds(
+    admitted: list[ExternalCandidate],
+) -> None:
+    first, second = _Gated(rows=[]), _Gated(rows=[])
+    writing = await turn(first, FLAGGED)
+    waiting = await turn(
+        second, COUNTED, CredibilitySignals(external_ids={"pmid": "9"}, retracted=True)
+    )
+
+    await first.let_through(writing)
+    await turn(_Gated(rows=[]), CredibilitySignals(external_ids={"pmid": "9"}))
+    assert admitted == []
+
+    await second.let_through(waiting)
+    assert not candidate_ranking._unfiled
+
+
+async def test_a_flag_whose_write_failed_is_filed_by_the_next_turn_that_meets_the_paper(
+    database: Database, admitted: list[ExternalCandidate]
+) -> None:
+    """That turn's own reports carry no flag, and it releases the name: the flag must be stored by
+    then, and nothing is kept for good after it is."""
+    failing, working = _Gated(), _Gated()
+    failing.failing = True
+    await failing.let_through(await turn(failing, FLAGGED, database=database))
+    assert candidate_ranking._unfiled
+
+    await working.let_through(await turn(working, COUNTED, database=database))
+
+    assert not candidate_ranking._unfiled
+    async with database.session() as session:
+        record = (await answers(session, ["doi:10.1/x"]))["doi:10.1/x"]
+    assert (record.retracted, record.citation_count) == (True, 3)
+    assert admitted == []
+
+
+async def test_a_write_releases_only_the_flags_it_stored(
+    admitted: list[ExternalCandidate],
+) -> None:
+    """The first turn met the paper before anybody said it is retracted, and its write ends while
+    the flag of the second still waits."""
+    first, second = _Gated(rows=[]), _Gated(rows=[])
+    writing = await turn(first, COUNTED)
+    waiting = await turn(second, CredibilitySignals(doi="10.1/x", retracted=True))
+    admitted.clear()
+
+    await first.let_through(writing)
+    await turn(_Gated(rows=[]), PLAIN)
+    assert admitted == []
+
+    await second.let_through(waiting)
+    assert not candidate_ranking._unfiled
+
+
+async def test_a_flag_is_released_when_a_wider_report_of_the_paper_is_written(
+    admitted: list[ExternalCandidate],
+) -> None:
+    failing, working = _Gated(rows=[]), _Gated(rows=[])
+    failing.failing = True
+    await failing.let_through(await turn(failing, FLAGGED))
+
+    wider = CredibilitySignals(doi="10.1/x", external_ids={"pmid": "9"})
+    await working.let_through(await turn(working, wider))
+
+    assert not candidate_ranking._unfiled
+
+
+def excluded_names(case: Case) -> frozenset[str]:
+    return frozenset(name for name in NAMES if case.excludes(name))
+
+
+def two_turns(count: int) -> Iterator[tuple[Case, Case]]:
+    """Two turns over the same rows, where a report of the second names a work the first excluded.
+    The second is defined by the rows, what it is told itself, and every name the first one
+    excluded, flagged by itself."""
+    cases = drawn(20 * count)
+    pairs = (
+        (one, Case((*one.stored, *((frozenset({name}), True) for name in sorted(out))), told))
+        for one, other in zip(cases[::2], cases[1::2], strict=True)
+        if (out := excluded_names(one))
+        and (told := other.reported)
+        and any(names & out and not flag for names, flag in told)
+    )
+    chosen = [*itertools.islice(pairs, count)]
+    assert len(chosen) == count
+    yield from chosen
+
+
+async def test_what_one_turn_excluded_the_next_does_too_while_nothing_is_written(
+    admitted: list[ExternalCandidate],
+) -> None:
+    wrong: list[tuple[Any, ...]] = []
+    for one, other in two_turns(1500):
+        store = _Gated([as_row(claim) for claim in one.stored])
+        let_in = []
+        for case in (one, other):
+            admitted.clear()
+            await turn(store, *(as_report(claim) for claim in case.reported))
+            let_in.append([int(paper.title) for paper in admitted])
+        due = [
+            [
+                place
+                for place, (names, _) in enumerate(case.reported)
+                if not any(case.excludes(name) for name in names)
+            ]
+            for case in (one, other)
+        ]
+        if let_in != due:
+            wrong.append((one, other, let_in, due))
+        await given_up()
+        candidate_ranking._unfiled.clear()
+
+    assert not wrong, (len(wrong), wrong[0])
+
+
+async def test_two_turns_writes_store_every_name_either_excluded_in_whichever_order(
+    database: Database, admitted: list[ExternalCandidate]
+) -> None:
+    """And no more than the rows and both turns' reports give reason for. Where the first turn's
+    write fails, the second's stores the flag of every work it met itself, and a name of the first
+    that is not stored is still held. Each case has names of its own."""
+    wrong: list[tuple[Any, ...]] = []
+    for place, (one, other) in enumerate(two_turns(150)):
+        suffix = f"-{place}"
+        async with database.session() as session:
+            session.add_all(as_row(claim, suffix) for claim in one.stored)
+        turns = []
+        for case in (one, other):
+            store = _Gated()
+            reported = [as_report(claim, suffix) for claim in case.reported]
+            turns.append((store, await turn(store, *reported, database=database)))
+        failed = turns[0][0].failing = place % 3 == 0
+        for store, writes in turns if place % 2 else reversed(turns):
+            await store.let_through(writes)
+        async with database.session() as session:
+            found_by = {
+                name: (await answers(session, [name + suffix])).get(name + suffix) for name in NAMES
+            }
+        out = {name for name, record in found_by.items() if record and record.retracted}
+        due = excluded_names(one) | excluded_names(other)
+        held = {name.removesuffix(suffix) for names in candidate_ranking._unfiled for name in names}
+        if failed:
+            first, second = (
+                frozenset().union(*(names for names, _ in case.reported)) for case in (one, other)
+            )
+            if not excluded_names(one) & first <= out | held:
+                wrong.append((one, other, out, held))
+            due &= second
+        elif held:
+            wrong.append((one, other, held))
+        most = excluded_names(Case(one.stored, (*one.reported, *other.reported)))
+        if not due <= out <= most:
+            wrong.append((one, other, out, due, most))
+        candidate_ranking._unfiled.clear()
+
+    assert not wrong, (len(wrong), wrong[0])
+
+
 async def test_a_flag_met_by_a_turn_that_is_then_lost_is_still_known(
     grounded: list[ExternalCandidate], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1365,6 +1619,10 @@ async def test_the_flags_kept_in_memory_are_bounded(
     offline = SimpleNamespace(session=nullcontext)
 
     await ranking(offline, Refusing(), flagged)
+    # Neither a paper no flag covers nor a second report of a covered one takes a flag's place.
+    for doi in ("10.1/other", "10.1/2"):
+        await ranking(offline, Refusing(), [found(doi, CredibilitySignals(doi=doi))])
+    grounded.clear()
     await ranking(
         offline, Refusing(), [found(f"{i}", CredibilitySignals(doi=f"10.1/{i}")) for i in range(3)]
     )
