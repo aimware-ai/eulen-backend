@@ -502,9 +502,9 @@ async def flag(
     at: datetime = OLD,
 ) -> None:
     """A retraction flag a provider set, as a turn would have stored it."""
-    await CredibilityStore().upsert(
+    await CredibilityStore().record(
         session,
-        CredibilitySignals(doi=doi, external_ids=external_ids or {}, retracted=True),
+        [CredibilitySignals(doi=doi, external_ids=external_ids or {}, retracted=True)],
         now=at,
     )
     await session.commit()

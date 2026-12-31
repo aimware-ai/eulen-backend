@@ -20,9 +20,12 @@ regressions are the ones that would spend money or a latency budget to find in p
 
 from __future__ import annotations
 
+import asyncio
+import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from contextlib import asynccontextmanager
-from typing import cast
+from dataclasses import replace
+from typing import Any, ClassVar, cast
 
 import httpx2
 
@@ -419,6 +422,41 @@ async def test_a_crossref_failure_still_lets_datacite_be_asked() -> None:
     answered = await study.resolve(["doi:10.5281/zenodo.1"])
 
     assert answered == {"doi:10.5281/zenodo.1": True}
+
+
+async def test_a_caller_that_stops_waiting_keeps_what_was_answered_and_blames_nobody() -> None:
+    """A turn's ranking ends when it ends. DataCite is cut off mid-request, as a cancellation,
+    which the gate counts neither way; three failures in a row would take it from the next turns
+    (§32.73). Crossref had answered by then, and its answer stands."""
+
+    class Watching(StubPacer):
+        ended: ClassVar[list[str]] = []
+
+        @asynccontextmanager
+        async def reserve(self, vendor: str, **options: Any) -> AsyncIterator[PacingDecision]:
+            try:
+                async with super().reserve(vendor, **options) as decision:
+                    yield decision
+            except BaseException as error:
+                self.ended.append(f"{vendor}: {type(error).__name__}")
+                raise
+
+    class Silent:
+        async def content_types(self, dois: Sequence[str], *, timeout: float) -> dict[str, str]:
+            await asyncio.Event().wait()
+            return {}
+
+    study, _pacer, _seen = resolver(crossref_only({"10.5194/acp-2019-10": "posted-content"}))
+    study = replace(
+        study, datacite=cast(DataCiteProvider, Silent()), pacer=cast(ProviderPacer, Watching())
+    )
+
+    answered = await study.resolve(
+        ["doi:10.5194/acp-2019-10", "doi:10.5281/zenodo.1"], until=time.monotonic() + 0.3
+    )
+
+    assert answered == {"doi:10.5194/acp-2019-10": True}
+    assert Watching.ended == [f"{DATACITE}: CancelledError"]
 
 
 async def test_nothing_to_ask_costs_nothing() -> None:

@@ -7,8 +7,10 @@ report never overwrites one another did, and a retraction is sticky.
 
 from __future__ import annotations
 
+import pytest
+
 from eulen.knowledge.external.credibility import CredibilitySignals
-from eulen.knowledge.external.fusion import RRF_K, fuse
+from eulen.knowledge.external.fusion import RRF_K, fuse, merge
 from eulen.knowledge.external.materialise import ExternalCandidate
 from eulen.knowledge.models import DocumentKind
 
@@ -144,6 +146,36 @@ def test_a_merge_keeps_the_longest_text_and_every_reported_signal() -> None:
     assert (merged.signals.citation_count, merged.signals.year) == (7, 2021)
     assert merged.signals.retracted is True
     assert merged.registrant_preprint is True
+
+
+def test_a_merge_keeps_both_identifiers_where_two_providers_differ() -> None:
+    """Either may be the only name a flag, or a later provider, knows the paper by."""
+    merged = merge(
+        _candidate(
+            "doi:10.1/x", signals=CredibilitySignals(doi="10.1/x", external_ids={"pmid": "31"})
+        ),
+        _candidate(
+            "doi:10.1/x", signals=CredibilitySignals(doi="10.1/x", external_ids={"pmid": "32"})
+        ),
+    )
+
+    assert merged.signals is not None
+    assert {*merged.signals.keys} == {"doi:10.1/x", "pmid:31", "pmid:32"}
+
+
+@pytest.mark.parametrize("flagged_text", ["short", "much longer"])
+def test_a_merge_keeps_the_identifier_that_was_flagged_as_the_works_own(flagged_text: str) -> None:
+    """The sweep asks OpenAlex about that one (`CredibilityStore.oldest_retractions`)."""
+
+    def told(identifier: str, text: str, *, retracted: bool) -> ExternalCandidate:
+        ids = {"pmid": "31", "openalex": identifier}
+        signals = CredibilitySignals(external_ids=ids, retracted=retracted)
+        return _candidate("pmid:31", text, signals=signals)
+
+    merged = merge(told("W1", flagged_text, retracted=True), told("W2", "longer", retracted=False))
+
+    assert merged.signals is not None
+    assert merged.signals.external_ids["openalex"] == "W1"
 
 
 def test_two_reported_counts_and_years_resolve_to_the_larger_and_the_earlier() -> None:

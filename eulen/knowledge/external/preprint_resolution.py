@@ -41,9 +41,11 @@ waiting for; a background caller passes `True` and cannot spend it.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from collections.abc import Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Final
 
@@ -79,8 +81,8 @@ number the founder decision names — a label is never worth holding a write ope
 buys is bounded: past this, the works still unresolved keep the generic label, which is still
 true of them.
 
-A caller with a shorter budget passes that instead: a turn's rung gives it no more than a share
-of the time it has left (`candidate_ranking.REGISTRANT_SHARE`)."""
+A turn asks beside its ranking and may have to stop sooner, which `until` says: that is Eulen's
+impatience and not a silence of the registrant's, and only the second counts against it."""
 
 MAXIMUM_BATCHES: Final = 4
 """How many requests one resolution may make in each direction.
@@ -112,6 +114,7 @@ class PreprintResolver:
         ids: Sequence[str],
         *,
         timeout: float = RESOLVE_TIMEOUT_SECONDS,
+        until: float | None = None,
         background: bool = False,
     ) -> dict[str, bool]:
         """The record rung's answer for each identifier a registrant spoke about.
@@ -123,15 +126,55 @@ class PreprintResolver:
 
         `timeout` bounds the **whole** resolution, not each request: what a slow or unreachable
         registrant may cost is the label, never the write.
+
+        `until` is the `time.monotonic()` instant the caller stops waiting at. A request still
+        open then is cancelled, which the pacing gate counts neither for nor against the
+        registrant (§32.73), and what has already been answered is returned.
         """
         asking = self._to_ask(ids)
         if not asking:
             return {}
 
-        deadline = time.monotonic() + timeout
-        ordered = sorted(asking)
         crossref_types: dict[str, str] = {}
         datacite_types: dict[str, DataCiteTypes] = {}
+        with suppress(TimeoutError):
+            async with asyncio.timeout(None if until is None else until - time.monotonic()):
+                await self._ask(
+                    sorted(asking),
+                    crossref_types,
+                    datacite_types,
+                    timeout=timeout,
+                    background=background,
+                )
+
+        answers: dict[str, bool] = {}
+        for doi, identities in asking.items():
+            if doi in crossref_types:
+                verdict = registrant_is_preprint(crossref_type=crossref_types[doi])
+            elif doi in datacite_types:
+                declared = datacite_types[doi]
+                verdict = registrant_is_preprint(
+                    datacite_general=declared.resource_type_general,
+                    datacite_specific=declared.resource_type,
+                )
+            else:
+                continue
+            for identity in identities:
+                answers[identity] = verdict
+        return answers
+
+    async def _ask(
+        self,
+        ordered: Sequence[str],
+        crossref_types: dict[str, str],
+        datacite_types: dict[str, DataCiteTypes],
+        *,
+        timeout: float,
+        background: bool,
+    ) -> None:
+        """Ask both registrants about `ordered`, filing each answer as it comes, so that a caller
+        that stops waiting has the ones already given."""
+        deadline = time.monotonic() + timeout
         for offset in range(0, min(len(ordered), MAXIMUM_BATCHES * RESOLVE_BATCH), RESOLVE_BATCH):
             chunk = ordered[offset : offset + RESOLVE_BATCH]
             left = deadline - time.monotonic()
@@ -159,22 +202,6 @@ class PreprintResolver:
             datacite_types.update(
                 await self._datacite_types(rest, timeout=left, background=background)
             )
-
-        answers: dict[str, bool] = {}
-        for doi, identities in asking.items():
-            if doi in crossref_types:
-                verdict = registrant_is_preprint(crossref_type=crossref_types[doi])
-            elif doi in datacite_types:
-                declared = datacite_types[doi]
-                verdict = registrant_is_preprint(
-                    datacite_general=declared.resource_type_general,
-                    datacite_specific=declared.resource_type,
-                )
-            else:
-                continue
-            for identity in identities:
-                answers[identity] = verdict
-        return answers
 
     @staticmethod
     def _to_ask(ids: Sequence[str]) -> dict[str, list[str]]:

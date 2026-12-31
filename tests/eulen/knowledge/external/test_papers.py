@@ -20,36 +20,55 @@ in the student's language.
 from __future__ import annotations
 
 import asyncio
+import itertools
+import time
 import uuid
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Iterable, Iterator, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
 
+import asyncpg  # type: ignore[import-untyped]
+import httpx2
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts.ledger import ModelCall
+from eulen.data.engine import Database
+from eulen.inference.client import CredentialReference
+from eulen.knowledge import corpus
 from eulen.knowledge.external import candidate_ranking
-from eulen.knowledge.external.credibility import CredibilitySignals, CredibilityStore
+from eulen.knowledge.external.boundary import chunk_text
+from eulen.knowledge.external.credibility import CredibilitySignals, CredibilityStore, Linked
 from eulen.knowledge.external.firecrawl import (
     PaperMetadata,
     PaperPassage,
     PaperRead,
     PaperSearchHit,
 )
-from eulen.knowledge.external.language import LanguageResolver
-from eulen.knowledge.external.materialise import ExternalCandidate
+from eulen.knowledge.external.language import LanguageResolution, LanguageResolver
+from eulen.knowledge.external.materialise import ExternalCandidate, Standing, materialise_all
 from eulen.knowledge.external.models import SourceRecord
 from eulen.knowledge.external.pacing import POLICIES, PacingDecision, ProviderPolicy
 from eulen.knowledge.external.papers import ABSTRACT_DISCLOSURE, MAX_PAPERS_READ, PaperPassageSource
 from eulen.knowledge.external.preprints import is_preprint
 from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReason
 from eulen.knowledge.passages import Passage
-from eulen.knowledge.rerank import NoReranker
+from eulen.knowledge.rerank import HostedReranker, NoReranker
 from eulen.knowledge.sources import PREPRINT_NOTE, SourceKind, SourceRequest
-from tests.eulen.knowledge.external.conftest import RecordingCredits, unpaced
+from tests.conftest import until_waiting_on_a_lock
+from tests.eulen.knowledge.external.conftest import (
+    RecordingCredits,
+    answers,
+    silent_registrants,
+    sweep,
+    unpaced,
+)
+from tests.eulen.knowledge.external.test_credibility import NAMES, Case, as_report, as_row, drawn
 
 ABSTRACT = (
     "Chloroplast thylakoid membranes convert absorbed light into a proton gradient that "
@@ -104,6 +123,7 @@ def rung(
     candidate_limit: int = 20,
     ledger: RecordingCredits | None = None,
     pacer: object = None,
+    rerank_ceiling: int = 0,
 ) -> PaperPassageSource:
     return PaperPassageSource(
         firecrawl=firecrawl,  # type: ignore[arg-type]
@@ -115,6 +135,7 @@ def rung(
         english_configuration="english",
         arabic_configuration="arabic",
         candidate_limit=candidate_limit,
+        rerank_ceiling=rerank_ceiling,
     )
 
 
@@ -501,16 +522,20 @@ class _FlagStore(CredibilityStore):
     """The retraction flags of `source_records`, without the database."""
 
     def __init__(self, *flagged: str) -> None:
-        self._flagged = set(flagged)
+        self._flagged = flagged
 
-    async def load(self, session: AsyncSession, keys: Sequence[str]) -> dict[str, SourceRecord]:
-        return {key: SourceRecord(retracted=True) for key in keys if key in self._flagged}
+    async def linked(self, session: AsyncSession, keys: Iterable[str]) -> Linked:
+        found = []
+        for key in set(keys) & set(self._flagged):
+            scheme, _, value = key.partition(":")
+            doi, ids = (value, {}) if scheme == "doi" else (None, {scheme: value})
+            found.append(SourceRecord(id=uuid.uuid4(), doi=doi, external_ids=ids, retracted=True))
+        return Linked(found)
 
-    async def upsert(
-        self, session: AsyncSession, signals: CredibilitySignals, *, now: datetime
+    async def record(
+        self, session: AsyncSession, reported: Sequence[CredibilitySignals], *, now: datetime
     ) -> None:
-        if signals.retracted:
-            self._flagged.update(signals.keys)
+        pass
 
 
 @pytest.fixture
@@ -522,19 +547,23 @@ def grounded(monkeypatch: pytest.MonkeyPatch) -> list[ExternalCandidate]:
         written.extend(candidates)
         return ()
 
+    async def nothing_stored(*_: object) -> dict[uuid.UUID, Standing]:
+        return {}
+
     monkeypatch.setattr(candidate_ranking, "materialise_all", record)
+    monkeypatch.setattr(candidate_ranking, "standing_text", nothing_stored)
     return written
 
 
 class _Registrants:
-    """A registrant lookup that takes all the time it is given and calls every DOI a preprint."""
+    """A registrant lookup that takes a while and calls every DOI a preprint."""
 
-    async def resolve(self, ids: Sequence[str], *, timeout: float = 1.5) -> dict[str, bool]:
-        await asyncio.sleep(timeout)
+    async def resolve(self, ids: Sequence[str], *, until: float | None = None) -> dict[str, bool]:
+        await asyncio.sleep(0.1)
         return {identity: True for identity in ids if identity.startswith("doi:")}
 
 
-async def test_a_slow_registrant_costs_a_label_and_never_the_papers(
+async def test_a_registrant_that_answers_after_the_ranking_still_labels_the_papers(
     grounded: list[ExternalCandidate],
 ) -> None:
     """And what it says of a paper is said of a passage read from inside it too (§22.4)."""
@@ -548,7 +577,7 @@ async def test_a_slow_registrant_costs_a_label_and_never_the_papers(
     source._store = _FlagStore()
     source._preprints = _Registrants()  # type: ignore[assignment]
 
-    await source.search(request(deadline_seconds=0.4))
+    await source.search(request(deadline_seconds=2.0))
 
     assert {found.text: found.registrant_preprint for found in grounded} == {
         ABSTRACT: True,
@@ -606,17 +635,7 @@ def test_two_copies_of_a_paper_are_one_with_what_each_knows() -> None:
 
 
 def test_a_non_finite_score_counts_as_no_relevance() -> None:
-    def scored(score: float) -> Passage:
-        return Passage(
-            chunk_id=uuid.uuid4(),
-            document_id=uuid.uuid4(),
-            document_title="A paper",
-            text=ABSTRACT,
-            disclosure="",
-            score=score,
-        )
-
-    assert [candidate_ranking._relevance(scored(score)) for score in (0.4, -1.0, float("nan"))] == [
+    assert [candidate_ranking._relevance(score) for score in (0.4, -1.0, float("nan"))] == [
         0.4,
         0.0,
         0.0,
@@ -826,6 +845,971 @@ async def test_ranking_that_outlasts_the_rung_is_an_error_not_an_empty(
     outcome = await rung(StubFirecrawl(hits=(hit("p1"),))).search(request(deadline_seconds=0.2))
 
     assert outcome.state is CapabilityState.ERROR
+
+
+# ------------------------------------------- a ranking window most of which is gone ---
+
+
+@dataclass
+class _Reranker:
+    """A rerank stage that notes what it was given, and prefers the last of it."""
+
+    seen: list[tuple[Passage, ...]] = field(default_factory=list)
+    deadlines: list[float | None] = field(default_factory=list)
+
+    async def rerank(
+        self,
+        query: str,
+        passages: Sequence[Passage],
+        *,
+        charge: object = None,
+        deadline: float | None = None,
+    ) -> tuple[Passage, ...]:
+        self.seen.append(tuple(passages))
+        self.deadlines.append(deadline)
+        return tuple(reversed(passages))
+
+
+def many(count: int) -> tuple[PaperSearchHit, ...]:
+    return tuple(
+        hit(f"p{i}", title=f"Paper {i}", doi=f"10.1000/many.{i}", score=1.0 - i / 100)
+        for i in range(count)
+    )
+
+
+async def test_papers_are_returned_when_a_registrant_never_answers(
+    session: AsyncSession, database: object
+) -> None:
+    """**The loss of 2026-12-30.** The label is optional (§22.4) and the papers are not."""
+    source = rung(StubFirecrawl(hits=many(3)), database=database)
+    source._preprints = silent_registrants()
+
+    outcome = await source.search(request(deadline_seconds=2.0))
+
+    assert outcome.state is CapabilityState.OK
+    assert [p.document_title for p in outcome.passages] == ["Paper 0", "Paper 1", "Paper 2"]
+    assert all(p.disclosure == ABSTRACT_DISCLOSURE for p in outcome.passages)
+
+
+async def test_only_the_papers_an_answer_will_carry_are_written(
+    session: AsyncSession, database: object, slow_writes: list[str]
+) -> None:
+    """Fifty found papers took longer to write than the rung had left, and every one was lost."""
+    outcome = await rung(StubFirecrawl(hits=many(50)), database=database).search(
+        request(deadline_seconds=3.0)
+    )
+
+    assert outcome.state is CapabilityState.OK
+    assert [p.document_title for p in outcome.passages] == [f"Paper {i}" for i in range(8)]
+    assert sorted(slow_writes) == [f"Paper {i}" for i in range(8)]
+
+
+async def test_a_slow_rerank_keeps_the_order_the_papers_had_and_is_not_charged(
+    session: AsyncSession, database: object, slow_writes: list[str]
+) -> None:
+    """The real stage against a route that never answers: it gives up in time for the write, and
+    a call that brought back no receipt charges nobody."""
+
+    async def never(_: httpx2.Request) -> httpx2.Response:
+        await asyncio.Event().wait()
+        return httpx2.Response(200)
+
+    charged: list[ModelCall] = []
+
+    async def record(call: ModelCall) -> None:
+        charged.append(call)
+
+    source = rung(StubFirecrawl(hits=many(50)), database=database)
+    source._reranker = HostedReranker(
+        base_url="https://gateway.test",
+        model="a-reranker",
+        credential=CredentialReference(entry_point="TEST", read=lambda: "key"),
+        timeout_seconds=5.0,
+        max_retries=0,
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(never)),
+        record=record,
+    )
+
+    outcome = await source.search(request(deadline_seconds=3.0))
+
+    assert outcome.state is CapabilityState.OK
+    assert [p.document_title for p in outcome.passages] == [f"Paper {i}" for i in range(8)]
+    assert charged == []
+
+
+async def test_the_reranker_is_given_the_best_of_the_papers_and_leaves_time_for_the_write(
+    session: AsyncSession, database: object
+) -> None:
+    """§10.5: bounded by `retrieval_rerank_candidates`, whichever rung found them."""
+    source = rung(StubFirecrawl(hits=many(12)), database=database, rerank_ceiling=10)
+    reranker = _Reranker()
+    source._reranker = reranker
+    started = time.monotonic()
+
+    outcome = await source.search(request(deadline_seconds=5.0, wanted=2))
+
+    [shortlist] = reranker.seen
+    assert [p.document_title for p in shortlist] == [f"Paper {i}" for i in range(10)]
+    [deadline] = reranker.deadlines
+    assert deadline is not None
+    assert deadline <= started + 5.0 - candidate_ranking.WRITE_SECONDS + 0.1
+    assert [p.document_title for p in outcome.passages] == ["Paper 9", "Paper 8"]
+
+
+async def test_what_is_returned_is_what_is_stored(session: AsyncSession, database: object) -> None:
+    """Ranked before it is written, a passage is still the stored chunk a citation points to
+    (§10.12): every piece of a long paper, in the order the ranking gave them."""
+    body = " ".join(f"Sentence {i} is about the thylakoid membrane." for i in range(90))
+    source = rung(StubFirecrawl(hits=(hit("p1", doi="10.1000/long", abstract=body),)))
+    source._database = database  # type: ignore[assignment]
+    source._reranker = _Reranker()
+
+    outcome = await source.search(request())
+
+    stored = await corpus.chunk_texts(session, [p.chunk_id for p in outcome.passages])
+    assert len(outcome.passages) > 1
+    assert [stored[p.chunk_id][0] for p in outcome.passages] == [p.text for p in outcome.passages]
+    assert [p.text for p in outcome.passages] == list(reversed(chunk_text(body)))
+
+
+async def test_a_retracted_paper_is_kept_out_however_little_time_is_left(
+    session: AsyncSession, database: object
+) -> None:
+    """§32.40 on the path that gives up the label and the rerank."""
+    await CredibilityStore().set_retracted(session, ["10.1000/many.0"], now=datetime.now(UTC))
+    await session.commit()
+    source = rung(StubFirecrawl(hits=many(3)), database=database)
+    source._preprints = silent_registrants()
+
+    outcome = await source.search(request(deadline_seconds=1.5))
+
+    assert outcome.state is CapabilityState.OK
+    assert [p.document_title for p in outcome.passages] == ["Paper 1", "Paper 2"]
+
+
+@pytest.mark.parametrize(("left", "asked_for"), [(0.4, None), (1.0, None), (1.5, 0.5), (6.0, 3.0)])
+async def test_the_registrants_are_never_waited_for_in_the_last_second(
+    grounded: list[ExternalCandidate], left: float, asked_for: float | None
+) -> None:
+    """A label waited for with half a second left lost the papers it was to describe."""
+    limits: list[float | None] = []
+
+    class Asked(_Registrants):
+        async def resolve(
+            self, ids: Sequence[str], *, until: float | None = None
+        ) -> dict[str, bool]:
+            limits.append(until)
+            return {}
+
+    signals = CredibilitySignals(doi="10.5281/zenodo.1")
+    found = ExternalCandidate(
+        canonical_id="doi:10.5281/zenodo.1",
+        title="A paper",
+        text=ABSTRACT,
+        language="en",
+        kind=DocumentKind.PAPER,
+        signals=signals,
+    )
+    started = time.monotonic()
+    deadline = started + left
+    await candidate_ranking.rank(
+        database=SimpleNamespace(session=nullcontext),  # type: ignore[arg-type]
+        store=_FlagStore(),
+        reranker=NoReranker(),
+        resolver=LanguageResolver(arabic_ratio=0.25),
+        candidates=[found],
+        query="a question",
+        wanted=8,
+        disclosure="",
+        english_configuration="english",
+        arabic_configuration="arabic",
+        preprints=Asked(),  # type: ignore[arg-type]
+        deadline=deadline,
+    )
+
+    assert len(grounded) == 1
+    if asked_for is None:
+        assert limits == []
+    else:
+        [limit] = limits
+        assert limit is not None
+        assert started + asked_for - 1e-6 <= limit
+        assert limit <= deadline - candidate_ranking.LABELS_END_SECONDS
+
+
+async def test_only_the_papers_that_will_be_written_have_their_language_resolved(
+    grounded: list[ExternalCandidate], caplog: pytest.LogCaptureFixture
+) -> None:
+    """Reading eighty-two abstracts letter by letter held every other turn in the process, and only
+    a paper that is written has any use for the label. The log counts those papers and no other."""
+    read: list[str] = []
+
+    class Reading(LanguageResolver):
+        def resolve(
+            self, declared: str, *, title: str = "", abstract: str = ""
+        ) -> LanguageResolution:
+            read.append(title)
+            return super().resolve(declared, title=title, abstract=abstract)
+
+    source = rung(StubFirecrawl(hits=many(50)), database=SimpleNamespace(session=nullcontext))
+    source._store = _FlagStore("doi:10.1000/many.1")
+    source._resolver = Reading(arabic_ratio=0.25)
+
+    with caplog.at_level("INFO", logger="eulen.knowledge.external.candidate_ranking"):
+        await source.search(request(language="ar", wanted=2))
+
+    assert read == ["Paper 0", "Paper 2"]
+    assert [(paper.title, paper.language) for paper in grounded] == [
+        ("Paper 0", "en"),
+        ("Paper 2", "en"),
+    ]
+    [logged] = [r.__dict__ for r in caplog.records if "resolved from their own" in r.getMessage()]
+    assert (logged["papers"], logged["language_corrections"]) == (2, {"ar->en": 2})
+
+
+@pytest.mark.parametrize(
+    ("stuck", "state", "kept"),
+    [
+        ("Paper 2", CapabilityState.OK, ["Paper 0", "Paper 1"]),
+        ("Paper 0", CapabilityState.ERROR, []),
+    ],
+)
+async def test_the_papers_already_written_are_kept_when_the_time_runs_out(
+    session: AsyncSession,
+    database: object,
+    monkeypatch: pytest.MonkeyPatch,
+    stuck: str,
+    state: CapabilityState,
+    kept: list[str],
+) -> None:
+    """Every writer of the shared corpus waits for one lock, and one paper that never got it took
+    the ones before it too. With none written the source failed, and was not empty (§10.11)."""
+
+    async def blocked(
+        session: AsyncSession, papers: Sequence[ExternalCandidate], **options: object
+    ) -> tuple[Passage, ...]:
+        if any(paper.title == stuck for paper in papers):
+            await asyncio.Event().wait()
+        return await materialise_all(session, papers, **options)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(candidate_ranking, "materialise_all", blocked)
+
+    outcome = await rung(StubFirecrawl(hits=many(4)), database=database).search(
+        request(deadline_seconds=2.0)
+    )
+
+    assert outcome.state is state
+    assert [p.document_title for p in outcome.passages] == kept
+    stored = await corpus.chunk_texts(session, [p.chunk_id for p in outcome.passages])
+    assert len(stored) == len(kept)
+
+
+async def test_a_paper_already_stored_does_not_wait_behind_one_that_is_not(
+    session: AsyncSession, database: Database
+) -> None:
+    """A book's ingestion can hold the lock for minutes. A stored paper takes no lock, so it still
+    grounds the answer, though a new one ranks above it."""
+    new, stored = many(2)
+    await rung(StubFirecrawl(hits=(stored,)), database=database).search(request())
+
+    async with database.session() as ingestion:
+        await corpus.lock_lexeme_statistics(ingestion)
+        outcome = await rung(StubFirecrawl(hits=(new, stored)), database=database).search(
+            request(deadline_seconds=2.0)
+        )
+
+    assert outcome.state is CapabilityState.OK
+    assert [p.document_title for p in outcome.passages] == ["Paper 1"]
+
+
+async def test_a_stored_paper_that_needs_a_write_waits_behind_one_that_needs_none(
+    session: AsyncSession, database: Database
+) -> None:
+    """A stored paper found under another title is written, so it takes the lock too."""
+    retitled, unchanged = many(2)
+    await rung(StubFirecrawl(hits=(retitled, unchanged)), database=database).search(request())
+    found = (replace(retitled, title="Another title"), unchanged)
+
+    async with database.session() as ingestion:
+        await corpus.lock_lexeme_statistics(ingestion)
+        outcome = await rung(StubFirecrawl(hits=found), database=database).search(
+            request(deadline_seconds=2.0)
+        )
+
+    assert outcome.state is CapabilityState.OK
+    assert [p.document_title for p in outcome.passages] == ["Paper 1"]
+
+
+async def test_a_paper_whose_write_fails_costs_only_itself(
+    session: AsyncSession,
+    database: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A connection lost on the third paper took the two that were already committed. With none
+    kept the source failed, and is not called empty (§10.11)."""
+    lost = {"Paper 2"}
+
+    async def failing(
+        session: AsyncSession, papers: Sequence[ExternalCandidate], **options: object
+    ) -> tuple[Passage, ...]:
+        if any(paper.title in lost for paper in papers):
+            raise ConnectionResetError("the connection was lost")
+        return await materialise_all(session, papers, **options)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(candidate_ranking, "materialise_all", failing)
+    source = rung(StubFirecrawl(hits=many(4)), database=database)
+
+    outcome = await source.search(request(deadline_seconds=30.0))
+
+    assert outcome.state is CapabilityState.OK
+    assert [p.document_title for p in outcome.passages] == ["Paper 0", "Paper 1", "Paper 3"]
+    lost |= {"Paper 0", "Paper 1", "Paper 3"}
+    with pytest.raises(ConnectionResetError):
+        await source.search(request(deadline_seconds=30.0))
+
+
+async def test_half_of_a_surrogate_pair_costs_no_paper(
+    session: AsyncSession, database: object
+) -> None:
+    """A JSON body can decode to one, and it has no UTF-8 form. What is stored is without it
+    (`data.engine.storable`), so what is ranked, hashed and cited is too."""
+    broken = replace(many(1)[0], abstract=f"{ABSTRACT} \ud800", title="Paper \udfff0")
+    await rung(StubFirecrawl(hits=many(1)), database=database).search(request())
+
+    outcome = await rung(StubFirecrawl(hits=(broken, *many(3)[1:])), database=database).search(
+        request(deadline_seconds=30.0)
+    )
+
+    assert outcome.state is CapabilityState.OK
+    assert [(p.document_title, p.text) for p in outcome.passages] == [
+        (f"Paper {i}", ABSTRACT) for i in range(3)
+    ]
+
+
+async def test_a_turn_cancelled_again_while_its_connection_closes_ends_there(
+    database: Database, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The time for the papers ends, and before the driver has given the connection up the rung's
+    own does. The savepoint cannot be rolled back then, and that error took the cancellation's
+    place: it was logged as one bad paper, and the turn went on."""
+    closing, close = asyncio.Event(), asyncio.Event()
+
+    async def slow(
+        self: asyncpg.connection.Connection, waiter: asyncio.Future[None], *_: object
+    ) -> None:
+        closing.set()
+        await close.wait()
+        self.terminate()
+        if not waiter.done():
+            waiter.set_result(None)
+        self._cancellations.discard(asyncio.current_task())
+
+    monkeypatch.setattr(asyncpg.connection.Connection, "_cancel", slow)
+    paper = found("Waiting", CredibilitySignals(doi="10.1/waiting"))
+
+    async with database.session() as holder:
+        await corpus.lock_lexeme_statistics(holder)
+        with caplog.at_level("INFO"):
+            turn = asyncio.create_task(ranking(database, CredibilityStore(), [paper]))
+            await until_waiting_on_a_lock(database)
+            turn.cancel()
+            await closing.wait()
+            await asyncio.sleep(0.05)
+            turn.cancel()
+            await asyncio.sleep(0)
+            close.set()
+            with pytest.raises(asyncio.CancelledError):
+                await turn
+
+    assert [r.getMessage() for r in caplog.records if r.name.startswith("eulen.knowledge")] == []
+
+
+def found(title: str, signals: CredibilitySignals) -> ExternalCandidate:
+    return ExternalCandidate(
+        canonical_id=signals.key or title,
+        title=title,
+        text=ABSTRACT,
+        kind=DocumentKind.PAPER,
+        language="en",
+        signals=signals,
+    )
+
+
+async def ranking(
+    database: object,
+    store: CredibilityStore,
+    papers: Sequence[ExternalCandidate],
+    *,
+    deadline: float | None = None,
+) -> tuple[Passage, ...]:
+    return await candidate_ranking.rank(
+        database=database,  # type: ignore[arg-type]
+        store=store,
+        reranker=NoReranker(),
+        resolver=LanguageResolver(arabic_ratio=0.25),
+        candidates=papers,
+        query="a question",
+        wanted=8,
+        disclosure="",
+        english_configuration="english",
+        arabic_configuration="arabic",
+        deadline=deadline,
+    )
+
+
+async def test_a_locked_catalogue_costs_no_paper_and_hides_no_flag(database: Database) -> None:
+    """Another writer holds one of the works' records for longer than the rung has. The flag one
+    provider reported still covers the paper's other name (§32.40), and is filed when it can be."""
+
+    withdrawn = CredibilitySignals(
+        doi="10.1/withdrawn", external_ids={"pmid": "31"}, retracted=True
+    )
+    store = CredibilityStore()
+    async with database.session() as setup:
+        await store.set_retracted(setup, ["10.1/known"], now=datetime.now(UTC))
+        setup.add(SourceRecord(doi="10.1/held", external_ids={}, fetched_at=datetime.now(UTC)))
+        setup.add(SourceRecord(doi="10.1/withdrawn", external_ids={}, fetched_at=datetime.now(UTC)))
+
+    async with database.session() as other:
+        await other.execute(
+            select(SourceRecord)
+            .where(SourceRecord.doi.in_(["10.1/held", "10.1/withdrawn"]))
+            .with_for_update()
+        )
+        passages = await asyncio.wait_for(
+            candidate_ranking.rank(
+                database=database,
+                store=store,
+                reranker=NoReranker(),
+                resolver=LanguageResolver(arabic_ratio=0.25),
+                candidates=[
+                    found("Held", CredibilitySignals(doi="10.1/held")),
+                    found("Known to be retracted", CredibilitySignals(doi="10.1/known")),
+                    found("By its PMID", CredibilitySignals(external_ids={"pmid": "31"})),
+                    found("By its DOI", withdrawn),
+                    found("Fresh", CredibilitySignals(doi="10.1/fresh")),
+                ],
+                query="a question",
+                wanted=8,
+                disclosure="",
+                english_configuration="english",
+                arabic_configuration="arabic",
+                deadline=time.monotonic() + 2.0,
+            ),
+            timeout=2.0,
+        )
+    assert [p.document_title for p in passages] == ["Held", "Fresh"]
+
+    await asyncio.gather(*candidate_ranking._cataloguing)
+    async with database.session() as after:
+        flagged = (await answers(after, ["pmid:31"]))["pmid:31"]
+    assert flagged.retracted and flagged.doi == "10.1/withdrawn"
+
+
+async def test_a_flag_still_waiting_for_its_row_is_known_to_the_next_rung(
+    database: Database,
+) -> None:
+    """The next rung found the paper by its other name while the flag waited behind another
+    writer, and grounded the answer in it."""
+    store = CredibilityStore()
+    withdrawn = CredibilitySignals(external_ids={"pmid": "31"}, retracted=True)
+    link = CredibilitySignals(doi="10.1/withdrawn", external_ids={"pmid": "31"})
+    async with database.session() as setup:
+        setup.add(SourceRecord(doi="10.1/withdrawn", external_ids={}, fetched_at=datetime.now(UTC)))
+
+    async with database.session() as other:
+        await other.execute(select(SourceRecord).with_for_update())
+        first = await ranking(database, store, [found("Flagged", withdrawn), found("Named", link)])
+        waiting = [*candidate_ranking._cataloguing]
+        second = await ranking(
+            database,
+            store,
+            [
+                found("By its DOI", CredibilitySignals(doi="10.1/withdrawn")),
+                found("Another", CredibilitySignals(doi="10.1/another")),
+            ],
+        )
+    assert waiting
+    assert first == ()
+    assert [p.document_title for p in second] == ["Another"]
+
+    await asyncio.gather(*candidate_ranking._cataloguing)
+    assert not candidate_ranking._unfiled
+
+
+class _Gated(CredibilityStore):
+    """A store whose writes wait until they are let through, or fail."""
+
+    def __init__(self, rows: Sequence[SourceRecord] | None = None) -> None:
+        self.rows = rows
+        self.open = asyncio.Event()
+        self.failing = False
+
+    async def linked(self, session: AsyncSession, keys: Iterable[str]) -> Linked:
+        return await super().linked(session, keys) if self.rows is None else Linked(self.rows)
+
+    async def record(self, *reported: Any, **options: Any) -> None:
+        await self.open.wait()
+        if self.failing:
+            raise ConnectionResetError("the connection was lost")
+        if self.rows is None:
+            await super().record(*reported, **options)
+
+    async def let_through(self, writes: set[asyncio.Task[None]]) -> None:
+        self.open.set()
+        await asyncio.gather(*writes)
+
+
+@pytest.fixture
+async def admitted(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[list[ExternalCandidate]]:
+    """The candidates the exclusion let through. Nothing is ranked after it, and no turn waits for
+    its catalogue."""
+    through: list[ExternalCandidate] = []
+
+    def seen(papers: Sequence[ExternalCandidate], _: object) -> list[ExternalCandidate]:
+        through.extend(papers)
+        return []
+
+    monkeypatch.setattr(candidate_ranking, "_each_once", seen)
+    monkeypatch.setattr(candidate_ranking, "standing_text", AsyncMock(return_value={}))
+    monkeypatch.setattr(candidate_ranking, "CATALOGUE_SECONDS", 30.0)
+    yield through
+    await given_up()
+
+
+async def given_up() -> None:
+    """End every write that is still held back."""
+    writes = [*candidate_ranking._cataloguing]
+    for write in writes:
+        write.cancel()
+    await asyncio.gather(*writes, return_exceptions=True)
+
+
+async def turn(
+    store: CredibilityStore, *reported: CredibilitySignals, database: object = None
+) -> set[asyncio.Task[None]]:
+    """One turn that meets these, and its catalogue's write."""
+    before = set(candidate_ranking._cataloguing)
+    papers = [found(str(place), signals) for place, signals in enumerate(reported)]
+    offline = SimpleNamespace(session=nullcontext)
+    await ranking(database or offline, store, papers, deadline=time.monotonic())
+    return candidate_ranking._cataloguing - before
+
+
+FLAGGED = CredibilitySignals(doi="10.1/x", retracted=True)
+COUNTED = CredibilitySignals(doi="10.1/x", citation_count=3)
+PLAIN = CredibilitySignals(doi="10.1/x")
+
+
+@pytest.mark.parametrize(
+    "turns",
+    [
+        [(FLAGGED, COUNTED)],
+        [(COUNTED, FLAGGED)],
+        [(FLAGGED,), (COUNTED,)],
+        [(FLAGGED,), (COUNTED,), (PLAIN, COUNTED)],
+    ],
+)
+async def test_a_report_without_the_flag_does_not_take_a_waiting_flag_away(
+    admitted: list[ExternalCandidate], turns: list[tuple[CredibilitySignals, ...]]
+) -> None:
+    """Two providers name one paper by its DOI, and one of them knows it is retracted. The other's
+    report took the place of the flag, in either turn."""
+    store = _Gated(rows=[])
+    for reported in turns:
+        await turn(store, *reported)
+
+    await turn(store, PLAIN)
+
+    assert admitted == []
+
+
+async def test_a_write_that_finishes_leaves_what_another_turn_still_holds(
+    admitted: list[ExternalCandidate],
+) -> None:
+    first, second = _Gated(rows=[]), _Gated(rows=[])
+    writing = await turn(first, FLAGGED)
+    waiting = await turn(
+        second, COUNTED, CredibilitySignals(external_ids={"pmid": "9"}, retracted=True)
+    )
+
+    await first.let_through(writing)
+    await turn(_Gated(rows=[]), CredibilitySignals(external_ids={"pmid": "9"}))
+    assert admitted == []
+
+    await second.let_through(waiting)
+    assert not candidate_ranking._unfiled
+
+
+async def test_a_flag_whose_write_failed_is_filed_by_the_next_turn_that_meets_the_paper(
+    database: Database, admitted: list[ExternalCandidate]
+) -> None:
+    """That turn's own reports carry no flag, and it releases the name: the flag must be stored by
+    then, and nothing is kept for good after it is."""
+    failing, working = _Gated(), _Gated()
+    failing.failing = True
+    await failing.let_through(await turn(failing, FLAGGED, database=database))
+    assert candidate_ranking._unfiled
+
+    await working.let_through(await turn(working, COUNTED, database=database))
+
+    assert not candidate_ranking._unfiled
+    async with database.session() as session:
+        record = (await answers(session, ["doi:10.1/x"]))["doi:10.1/x"]
+    assert (record.retracted, record.citation_count) == (True, 3)
+    assert admitted == []
+
+
+async def test_a_flag_whose_write_failed_is_written_once_and_then_the_sweeps_to_clear(
+    database: Database, admitted: list[ExternalCandidate]
+) -> None:
+    """Every later turn that met the paper by its DOI wrote the flag again, after the sweep had
+    cleared it, because one of the names the flag was held under was never written."""
+    failing, working = _Gated(), _Gated()
+    working.open.set()
+    failing.failing = True
+    flagged = CredibilitySignals(doi="10.1/x", external_ids={"pmid": "9"}, retracted=True)
+    await failing.let_through(await turn(failing, flagged, database=database))
+    await working.let_through(await turn(working, COUNTED, database=database))
+    async with database.session() as session:
+        assert (await answers(session, ["pmid:9"]))["pmid:9"].retracted
+
+    await sweep(database)
+    for _ in range(2):
+        await working.let_through(await turn(working, PLAIN, database=database))
+
+    assert [paper.signals for paper in admitted] == [PLAIN, PLAIN]
+    assert not candidate_ranking._unfiled
+
+
+def refused(**said: Any) -> CredibilitySignals:
+    """A flagged report that Postgres refuses, whatever is checked where reports are made."""
+    signals = CredibilitySignals(doi="10.1/bad", retracted=True)
+    for name, value in said.items():
+        object.__setattr__(signals, name, value)
+    return signals
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        refused(citation_count=3_000_000_000),
+        refused(
+            doi="10.1/" + "".join(str(uuid.uuid5(uuid.NAMESPACE_DNS, str(i))) for i in range(267))
+        ),
+    ],
+    ids=["count", "doi"],
+)
+@pytest.mark.parametrize("together", [True, False])
+async def test_a_report_the_database_refuses_keeps_no_other_flag_from_being_stored(
+    database: Database, admitted: list[ExternalCandidate], together: bool, bad: CredibilitySignals
+) -> None:
+    """Every later write of a flag held it too, and failed with it."""
+    store = _Gated()
+    store.open.set()
+    good = [CredibilitySignals(doi=f"10.1/{i}", retracted=True) for i in range(3)]
+    turns = [[good[0], bad, good[1]]] if together else [[bad]]
+
+    for reported in [*turns, [good[2]]]:
+        await asyncio.gather(*await turn(store, *reported, database=database))
+
+    names = [f"doi:10.1/{i}" for i in ((0, 1, 2) if together else (2,))]
+    async with database.session() as session:
+        found = await answers(session, names)
+    assert [name for name in names if name in found and found[name].retracted] == names
+    assert not candidate_ranking._unfiled
+
+
+async def test_a_turns_own_flag_is_stored_though_the_held_ones_cannot_be(
+    database: Database, admitted: list[ExternalCandidate]
+) -> None:
+    """The row of a held flag is locked by another writer for longer than a write may wait."""
+
+    class OnlyOwn(CredibilityStore):
+        async def record(self, *reported: Any, **options: Any) -> None:
+            if any(each.doi == "10.1/x" for each in reported[1]):
+                raise ConnectionResetError("the connection was lost")
+            await super().record(*reported, **options)
+
+    for signals in (FLAGGED, CredibilitySignals(doi="10.1/own", retracted=True)):
+        await asyncio.gather(*await turn(OnlyOwn(), signals, database=database))
+
+    async with database.session() as session:
+        assert (await answers(session, ["doi:10.1/own"]))["doi:10.1/own"].retracted
+    assert [each.doi for each in candidate_ranking._unfiled] == ["10.1/x"]
+
+
+async def test_a_paper_without_a_flag_of_its_own_in_memory_is_let_go_first(
+    admitted: list[ExternalCandidate], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its flag is stored already, and only a further name of it would be forgotten."""
+    monkeypatch.setattr(candidate_ranking, "UNFILED_REPORTS", 2)
+    store = _Gated(rows=[as_row((frozenset({"doi:10.1/stored"}), True))])
+    for signals in (
+        FLAGGED,
+        CredibilitySignals(doi="10.1/y", retracted=True),
+        CredibilitySignals(doi="10.1/stored", external_ids={"pmid": "9"}),
+    ):
+        await turn(store, signals)
+
+    assert [each.doi for each in candidate_ranking._unfiled] == ["10.1/x", "10.1/y"]
+
+
+async def test_the_identifiers_that_name_too_many_works_are_logged(
+    admitted: list[ExternalCandidate], caplog: pytest.LogCaptureFixture
+) -> None:
+    class Crowded(_Gated):
+        async def linked(self, session: AsyncSession, keys: Iterable[str]) -> Linked:
+            return Linked(unread={"mag:0"})
+
+    await turn(Crowded(rows=[]), CredibilitySignals(doi="10.1/a", external_ids={"mag": "0"}))
+
+    logged = [r for r in caplog.records if "too many works" in r.message]
+    assert [r.__dict__["identifiers"] for r in logged] == [["mag:0"]]
+    assert admitted == []
+
+
+async def test_a_write_releases_only_the_flags_it_stored(
+    admitted: list[ExternalCandidate],
+) -> None:
+    """The first turn met the paper before anybody said it is retracted, and its write ends while
+    the flag of the second still waits."""
+    first, second = _Gated(rows=[]), _Gated(rows=[])
+    writing = await turn(first, COUNTED)
+    waiting = await turn(second, CredibilitySignals(doi="10.1/x", retracted=True))
+    admitted.clear()
+
+    await first.let_through(writing)
+    await turn(_Gated(rows=[]), PLAIN)
+    assert admitted == []
+
+    await second.let_through(waiting)
+    assert not candidate_ranking._unfiled
+
+
+async def test_a_flag_is_released_when_a_wider_report_of_the_paper_is_written(
+    admitted: list[ExternalCandidate],
+) -> None:
+    failing, working = _Gated(rows=[]), _Gated(rows=[])
+    failing.failing = True
+    await failing.let_through(await turn(failing, FLAGGED))
+
+    wider = CredibilitySignals(doi="10.1/x", external_ids={"pmid": "9"})
+    await working.let_through(await turn(working, wider))
+
+    assert not candidate_ranking._unfiled
+
+
+def excluded_names(case: Case) -> frozenset[str]:
+    return frozenset(name for name in NAMES if case.excludes(name))
+
+
+def two_turns(count: int) -> Iterator[tuple[Case, Case]]:
+    """Two turns over the same rows, where a report of the second names a work the first excluded.
+    The second is defined by the rows, what it is told itself, and every name the first one
+    excluded, flagged by itself."""
+    cases = drawn(20 * count)
+    pairs = (
+        (one, Case((*one.stored, *((frozenset({name}), True) for name in sorted(out))), told))
+        for one, other in zip(cases[::2], cases[1::2], strict=True)
+        if (out := excluded_names(one))
+        and (told := other.reported)
+        and any(names & out and not flag for names, flag in told)
+    )
+    chosen = [*itertools.islice(pairs, count)]
+    assert len(chosen) == count
+    yield from chosen
+
+
+async def test_what_one_turn_excluded_the_next_does_too_while_nothing_is_written(
+    admitted: list[ExternalCandidate],
+) -> None:
+    wrong: list[tuple[Any, ...]] = []
+    for one, other in two_turns(1500):
+        store = _Gated([as_row(claim) for claim in one.stored])
+        let_in = []
+        for case in (one, other):
+            admitted.clear()
+            await turn(store, *(as_report(claim) for claim in case.reported))
+            let_in.append([int(paper.title) for paper in admitted])
+        due = [
+            [
+                place
+                for place, (names, _) in enumerate(case.reported)
+                if not any(case.excludes(name) for name in names)
+            ]
+            for case in (one, other)
+        ]
+        if let_in != due:
+            wrong.append((one, other, let_in, due))
+        await given_up()
+        candidate_ranking._unfiled.clear()
+
+    assert not wrong, (len(wrong), wrong[0])
+
+
+async def test_two_turns_writes_store_every_name_either_excluded_in_whichever_order(
+    database: Database, admitted: list[ExternalCandidate]
+) -> None:
+    """And no more than the rows and both turns' reports give reason for. Where the first turn's
+    write fails, the second's stores the flag of every work it met itself, and a name of the first
+    that is not stored is still held. Each case has names of its own."""
+    wrong: list[tuple[Any, ...]] = []
+    for place, (one, other) in enumerate(two_turns(150)):
+        suffix = f"-{place}"
+        async with database.session() as session:
+            session.add_all(as_row(claim, suffix) for claim in one.stored)
+        turns = []
+        for case in (one, other):
+            store = _Gated()
+            reported = [as_report(claim, suffix) for claim in case.reported]
+            turns.append((store, await turn(store, *reported, database=database)))
+        failed = turns[0][0].failing = place % 3 == 0
+        for store, writes in turns if place % 2 else reversed(turns):
+            await store.let_through(writes)
+        async with database.session() as session:
+            found_by = {
+                name: (await answers(session, [name + suffix])).get(name + suffix) for name in NAMES
+            }
+        out = {name for name, record in found_by.items() if record and record.retracted}
+        due = excluded_names(one) | excluded_names(other)
+        held = {
+            name.removesuffix(suffix) for each in candidate_ranking._unfiled for name in each.keys
+        }
+        if failed:
+            first, second = (
+                frozenset().union(*(names for names, _ in case.reported)) for case in (one, other)
+            )
+            if not excluded_names(one) & first <= out | held:
+                wrong.append((one, other, out, held))
+            due &= second
+        elif held:
+            wrong.append((one, other, held))
+        most = excluded_names(Case(one.stored, (*one.reported, *other.reported)))
+        if not due <= out <= most:
+            wrong.append((one, other, out, due, most))
+        candidate_ranking._unfiled.clear()
+
+    assert not wrong, (len(wrong), wrong[0])
+
+
+async def test_a_flag_met_by_a_turn_that_is_then_lost_is_still_known(
+    grounded: list[ExternalCandidate], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rung's time can end while the stored texts are read, before any write has begun."""
+
+    async def lost(*_: object) -> dict[uuid.UUID, Standing]:
+        raise ConnectionResetError("the connection was lost")
+
+    offline, store = SimpleNamespace(session=nullcontext), _FlagStore()
+    with monkeypatch.context() as during:
+        during.setattr(candidate_ranking, "standing_text", lost)
+        flagged = found("Flagged", CredibilitySignals(doi="10.1/a", retracted=True))
+        with pytest.raises(ConnectionResetError):
+            await ranking(offline, store, [flagged])
+
+    papers = [found(name, CredibilitySignals(doi=f"10.1/{name}")) for name in ("a", "b")]
+    await ranking(offline, store, papers)
+
+    assert [paper.title for paper in grounded] == ["b"]
+
+
+async def test_the_flags_kept_in_memory_are_bounded(
+    grounded: list[ExternalCandidate], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A database that takes no writes must not fill the process. One that could not be filed is
+    still known here, and the oldest is let go first."""
+
+    class Refusing(_FlagStore):
+        async def record(self, *_: object, **__: object) -> None:
+            raise ConnectionResetError("the connection was lost")
+
+    monkeypatch.setattr(candidate_ranking, "UNFILED_REPORTS", 2)
+    flagged = [
+        found(f"Paper {i}", CredibilitySignals(doi=f"10.1/{i}", retracted=True)) for i in range(3)
+    ]
+    offline = SimpleNamespace(session=nullcontext)
+
+    await ranking(offline, Refusing(), flagged)
+    # Neither a paper no flag covers nor a second report of a covered one takes a flag's place.
+    for doi in ("10.1/other", "10.1/2"):
+        await ranking(offline, Refusing(), [found(doi, CredibilitySignals(doi=doi))])
+    grounded.clear()
+    await ranking(
+        offline, Refusing(), [found(f"{i}", CredibilitySignals(doi=f"10.1/{i}")) for i in range(3)]
+    )
+
+    assert [paper.title for paper in grounded] == ["0"]
+
+
+async def test_a_flag_is_filed_under_the_doi_another_provider_reported(
+    database: Database,
+) -> None:
+    """The one that knows of the retraction names the paper by its PMID alone. A later turn that
+    finds it by its DOI alone must still be told (§32.40)."""
+    reported = [
+        CredibilitySignals(external_ids={"pmid": "31"}, retracted=True),
+        CredibilitySignals(doi="10.1/other", external_ids={"pmid": "31"}),
+    ]
+
+    await candidate_ranking._catalogue(
+        database, CredibilityStore(), reported, [], [], now=datetime.now(UTC)
+    )
+
+    async with database.session() as after:
+        found = await answers(after, ["doi:10.1/other"])
+    assert found["doi:10.1/other"].retracted
+
+
+async def test_a_paper_that_keeps_its_stored_text_is_ranked_and_cited_by_it(
+    session: AsyncSession, database: object
+) -> None:
+    """An index's shorter printing comes back after the fuller one was stored, and the fuller one
+    stands. What is cited is the piece the reranker scored, not the one in the same place."""
+    short = "Sentence 0 is about the thylakoid membrane."
+    full = " ".join(f"Sentence {i} is about the thylakoid membrane." for i in range(90))
+    for printing in (short, full):
+        await rung(
+            StubFirecrawl(hits=(hit("p1", doi="10.1000/twice", abstract=printing),)),
+            database=database,
+        ).search(request())
+    source = rung(
+        StubFirecrawl(hits=(hit("p1", doi="10.1000/twice", abstract=short),)), database=database
+    )
+    reranker = _Reranker()
+    source._reranker = reranker
+
+    outcome = await source.search(request(wanted=1))
+
+    pieces = chunk_text(full)
+    assert [p.text for p in reranker.seen[0]] == list(pieces)
+    assert [p.text for p in outcome.passages] == [pieces[-1]]
+
+
+def test_a_chunk_that_does_not_hold_the_ranked_text_is_not_cited_under_its_score() -> None:
+    """Another turn may rewrite a paper between the ranking and the write. The next ranked piece
+    that is stored takes the place, so an answer is not left short."""
+
+    def passage(document: uuid.UUID, text: str, score: float = 0.0) -> Passage:
+        return Passage(
+            chunk_id=uuid.uuid4(),
+            document_id=document,
+            document_title="",
+            text=text,
+            disclosure="",
+            score=score,
+        )
+
+    changed, kept = uuid.uuid4(), uuid.uuid4()
+    ranked = [passage(changed, "old", 0.9), passage(kept, "one", 0.8), passage(kept, "two", 0.7)]
+    written = [passage(changed, "new"), passage(kept, "one"), passage(kept, "two")]
+
+    cited = candidate_ranking._cited(ranked, written, wanted=2)
+
+    assert [(p.chunk_id, p.score) for p in cited] == [
+        (written[1].chunk_id, 0.8),
+        (written[2].chunk_id, 0.7),
+    ]
 
 
 class _SearchOnlyPacer:

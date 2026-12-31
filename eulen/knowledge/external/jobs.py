@@ -23,7 +23,7 @@ difference is the difference between a stale exclusion list and no exclusion lis
 
 **Idempotent, as §24.3 requires.** Running it twice marks the same DOIs retracted twice,
 which is the same state; the successor insert is `ON CONFLICT DO NOTHING`; and
-`CredibilityStore.upsert` is `True`-sticky on `retracted`, so a re-run cannot un-retract
+`CredibilityStore.record` is `True`-sticky on `retracted`, so a re-run cannot un-retract
 anything. The one thing that clears a flag is the verification pass below, and running that
 twice asks Crossref the same question twice.
 

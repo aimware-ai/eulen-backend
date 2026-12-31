@@ -883,7 +883,7 @@ until it is set a breach is only a line in the log.
 | Academic provider answer time | A provider's `academic_call_ms` drifting up | A vendor slowing before it fails (C4). The `Academic fan-out complete` line carries, per provider, `academic_call_ms` (the vendor's own answer time), `academic_wait_ms` (the time Eulen's pacer made it wait) and `academic_failures` (the exception class of each provider that failed — `ProviderRateLimitedError` is a vendor asking to be left alone, `ProviderRejectedError` a credential or identity fault). Every map is keyed `provider-language` (`openalex-en`, `openalex-ar`, `crossref-en`) — one key per call, since an Arabic question asks OpenAlex twice. `academic_paced_out` lists the calls Eulen's pacer refused. A provider absent from a map never reached that phase | Compare with the campaign's `latency` block (`eval/launch/free-stack-v2/heldout.json`). A rising `academic_wait_ms` with a flat `academic_call_ms` is Eulen's pacing, not the vendor |
 | Enrichment | `academic_enrichment` maps each enrichment provider consulted this turn to `delivered` or `left_out`; `academic_dispositions` shows `abandoned` for one cancelled at the end of the grace | `left_out` is routine: the providers are best-effort and arrive in time on only 28–44 % of turns at the default grace. An **abandoned** disposition is Eulen's impatience, not a vendor failure, and never counts towards a provider's failure threshold. A sustained `failed` (not `abandoned`) for one provider is a vendor or credential problem; empty `RETRIEVAL_ENRICHMENT_PROVIDERS` or set `DISABLED_RETRIEVAL_PROVIDERS` to stop asking it | Nothing on its own |
 | Retrieval attempts | `academic_attempts` names a source that needed more than one | A provider that retried inside its share (Semantic Scholar's `attempts = 3`); a sustained rise is the vendor shedding load, not Eulen's rate | Nothing on its own; fires only while Semantic Scholar is named as enrichment |
-| Candidate language relabels | A sustained rise in `language_corrections` (e.g. `{"ar->en": n}`) | A provider's language labels getting worse (C4). `Candidate languages resolved from their own text` is logged once per ranking with the count of works whose label was corrected, by `declared->resolved`. Nothing is dropped for language; a relabel only changes the text-search configuration a work is chunked under | Nothing on its own. Compare the rate against the campaign's `language_check_failed` counts; OpenAlex's `ar->en` is the known, expected one |
+| Candidate language relabels | A sustained rise in `language_corrections` (e.g. `{"ar->en": n}`) | A provider's language labels getting worse (C4). `Candidate languages resolved from their own text` is logged once per ranking that corrected any, with the count of works whose label was corrected, by `declared->resolved`, out of `papers`, the works the answer carries (since 2026-12-31; before, `candidates`, every work found, so older counts are several times larger). Nothing is dropped for language; a relabel only changes the text-search configuration a work is chunked under | Nothing on its own. Compare `language_corrections` over `papers`, not the bare count, with the campaign's `language_check_failed` rate, and against its own past more than as an absolute: a ranking with nothing to correct logs no line, so that share leaves those papers out and overstates the overall rate; OpenAlex's `ar->en` is the known, expected one |
 | Routing decision | `router_latency_ms`, `router_needs_retrieval`, `router_language_from_model` | The router's own behaviour (C4). `Routing classified` carries its latency, whether it asked for retrieval, the terms and phrases it produced, the language it reported and whether the model or the script measure supplied it | A `router_needs_retrieval` false rate far above the 18.5 % the held-out round measured, or a p50 far above ≈ 7 s, is the router changing — `FREE_STACK_RETRIEVAL_FINAL_REPORT.md` §13.8 |
 | Cached-vs-uncached ratio | Falling | A prefix-cache regression — a silent cost increase (§9.4) | Look for a prepended message; §32.32 requires auxiliary calls to append |
 | Queue depth / in-flight | Rising | Capacity pressure (§20) | Re-run `tools.load_test`; the semaphore is `INFERENCE_MAX_CONCURRENCY` (400, founder 2026-11-07), beneath DeepSeek's documented 2,500 per account |
@@ -1536,6 +1536,37 @@ deliberately: the decision is a person's.
 Each item is its own transaction, and the objects it released are deleted once that commits and
 before the next item, so an interrupted run leaves no row naming a deleted object and no object of an
 item it had finished. A student's bookmark of an erased document goes with it.
+
+### A good paper is left out because it carries a wrong identifier
+
+A retraction excludes every paper that is linked to it by an identifier (§32.40), and a row keeps
+every identifier its paper was ever given. Where a provider once gave a good paper an identifier that
+a retracted paper also has, the good paper stays out until that identifier is removed from its row.
+One identifier that more than 20 rows share, such as a placeholder `mag:0`, also leaves out every
+paper that carries it; the warning "Some identifiers name too many works to follow" names it.
+
+1. **See the rows that hold it.** Written as `scheme:value`, a PMCID without its `PMC`:
+
+   ```sql
+   SELECT id, doi, retracted, external_ids FROM source_records
+   WHERE external_ids ? 'mag:0' OR external_ids @> '{"mag": "0"}';
+   ```
+
+   Look the identifier up at its registry and decide which row it is wrong in. Removing it from the
+   retracted paper's own row lets that paper be found by it again, so do not do that.
+2. **Remove it from that one row**, by the row's `id`. For a PMCID, list both spellings:
+   `IN ('pmcid:123', 'pmcid:PMC123')`.
+
+   ```sql
+   UPDATE source_records
+   SET external_ids = external_ids - 'mag:0' - ARRAY(
+       SELECT key FROM jsonb_each_text(external_ids) WHERE key || ':' || value IN ('mag:0')
+   )
+   WHERE id = '<uuid>';
+   ```
+
+   It answers `UPDATE 1`, and the next turn reads the row without it. A provider that still gives
+   the paper that identifier puts it back, and then the provider has to correct its record.
 
 ### Erasing a deleted account, when its owner asks
 

@@ -56,10 +56,12 @@ paginated corpus Phase 9 ingests.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import uuid
-from collections.abc import Sequence
+from collections import defaultdict
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 
@@ -67,6 +69,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.data.engine import storable
 from eulen.knowledge import corpus, lifecycle
 from eulen.knowledge.external.boundary import chunk_text
 from eulen.knowledge.external.credibility import CredibilitySignals
@@ -138,6 +141,13 @@ class ExternalCandidate:
     identity-ordered, one-candidate-per-SAVEPOINT write exactly as it is for every rung,
     including this one."""
 
+    def __post_init__(self) -> None:
+        """In the characters it will be stored in (`data.engine.storable`). A JSON body can decode
+        to half of a surrogate pair, which has no UTF-8 form: hashing one paper that carried it
+        lost every paper of the turn, and a passage ranked with it matches no stored chunk."""
+        for name in ("canonical_id", "title", "text"):
+            object.__setattr__(self, name, storable(getattr(self, name)))
+
     @property
     def work(self) -> str:
         """The identity of the work this is, or is part of: what its credibility record and its
@@ -164,7 +174,24 @@ async def _existing_chunks(session: AsyncSession, document_id: uuid.UUID) -> lis
     return list(rows.scalars())
 
 
-async def _printed_before(session: AsyncSession, document_id: uuid.UUID, body: str) -> bool:
+_Chunks = list[tuple[str, datetime | None]]
+"""Every chunk a document has had, in order: its text, and when it was superseded."""
+
+
+async def _every_chunk(
+    session: AsyncSession, document_ids: Collection[uuid.UUID]
+) -> defaultdict[uuid.UUID, _Chunks]:
+    found: defaultdict[uuid.UUID, _Chunks] = defaultdict(list)
+    for document_id, text, superseded_at in await session.execute(
+        select(CorpusChunk.document_id, CorpusChunk.text, CorpusChunk.superseded_at)
+        .where(CorpusChunk.document_id.in_(document_ids))
+        .order_by(CorpusChunk.document_id, CorpusChunk.order_index)
+    ):
+        found[document_id].append((text, superseded_at))
+    return found
+
+
+def _printed_before(stored: _Chunks, body: str) -> bool:
     """Whether a paper has already held `body`, and holds a text no shorter now.
 
     Every index prints an abstract its own way, and which of them finds a paper changes from
@@ -172,20 +199,70 @@ async def _printed_before(session: AsyncSession, document_id: uuid.UUID, body: s
     comes back is not news, and rewriting it at every meeting would retire chunks without end:
     it is taken again only where it is the fuller one.
     """
-    stored = await session.execute(
-        select(CorpusChunk.text, CorpusChunk.superseded_at).where(
-            CorpusChunk.document_id == document_id
-        )
-    )
-    retired: set[str] = set()
-    current = 0
-    for text, superseded_at in stored:
-        if superseded_at is None:
-            current += len(text)
-        else:
-            retired.add(text)
+    retired = {text for text, superseded_at in stored if superseded_at is not None}
+    current = sum(len(text) for text, superseded_at in stored if superseded_at is None)
     pieces = chunk_text(body)
     return retired.issuperset(pieces) and sum(map(len, pieces)) <= current
+
+
+@dataclass(frozen=True, slots=True)
+class Standing:
+    """A stored document whose text `materialise` would leave as it is."""
+
+    texts: tuple[str, ...]
+    """Its current chunks."""
+    title: str
+    preprint: bool
+    another_printing: bool
+    """Whether the candidate's text is not the one stored, in which case its title is not taken
+    either."""
+
+    def changed_by(self, candidate: ExternalCandidate) -> bool:
+        """Whether `materialise` would still write this candidate's title or preprint label, and
+        so wait for the corpus's lock."""
+        if self.another_printing:
+            candidate = replace(candidate, title=self.title)
+        return _described_otherwise(
+            self, candidate, preprint=_label(candidate, stored=self.preprint)
+        )
+
+
+async def standing_text(
+    session: AsyncSession, candidates: Sequence[ExternalCandidate]
+) -> dict[uuid.UUID, Standing]:
+    """The current chunks of each stored document whose text `materialise` would leave as it is.
+
+    What a ranking must read for such a paper, whose found text may be another index's printing:
+    a passage is cited as the stored chunk (§10.12), so that is what has to be scored. A document
+    that is absent here will be stored as its candidate's own text.
+    """
+    met = {document_identity(candidate.canonical_id): candidate for candidate in candidates}
+    documents = (
+        await session.execute(
+            select(
+                CorpusDocument.id,
+                CorpusDocument.content_sha256,
+                CorpusDocument.title,
+                CorpusDocument.preprint,
+            ).where(CorpusDocument.id.in_(met), CorpusDocument.content_sha256.is_not(None))
+        )
+    ).all()
+    if not documents:
+        return {}
+    chunks = await _every_chunk(session, [document.id for document in documents])
+    standing: dict[uuid.UUID, Standing] = {}
+    for document_id, digest, title, preprint in documents:
+        candidate, stored = met[document_id], chunks[document_id]
+        body = candidate.text.strip()
+        same = digest == _digest(body)
+        if same or (candidate.kind is DocumentKind.PAPER and _printed_before(stored, body)):
+            standing[document_id] = Standing(
+                texts=tuple(text for text, retired_at in stored if not retired_at),
+                title=title,
+                preprint=preprint,
+                another_printing=not same,
+            )
+    return standing
 
 
 def _digest(body: str) -> str:
@@ -209,12 +286,28 @@ def _changes(
     would happen without `corpus.lock_lexeme_statistics` held first, and that order is what
     the lock is for.
     """
-    title = candidate.title.strip()
-    return (
-        document.preprint != preprint
-        or document.content_sha256 != digest
-        or bool(title and document.title != title)
+    return document.content_sha256 != digest or _described_otherwise(
+        document, candidate, preprint=preprint
     )
+
+
+def _described_otherwise(
+    stored: CorpusDocument | Standing, candidate: ExternalCandidate, *, preprint: bool
+) -> bool:
+    title = candidate.title.strip()
+    return stored.preprint != preprint or bool(title and stored.title != title)
+
+
+def _label(candidate: ExternalCandidate, *, stored: bool) -> bool:
+    """Whether this work is a preprint, for a document whose label is `stored`.
+
+    Venue first, record only where the venue is silent (§22.4). `is_preprint` is decisive wherever
+    it fires; the registrant's own type is what reaches the preprints a general repository holds.
+    An unconsulted registrant is `None`, and silence must not decide the label either way, so the
+    stored one stands.
+    """
+    stated = is_preprint(candidate.work) or candidate.registrant_preprint
+    return stated if stated is not None else stored
 
 
 async def materialise(
@@ -246,12 +339,7 @@ async def materialise(
     document_id = document_identity(candidate.canonical_id)
     digest = _digest(body)
     document = await session.get(CorpusDocument, document_id)
-    # Venue first, record only where the venue is silent (§22.4). `is_preprint` is decisive
-    # wherever it fires; the registrant's own type is what reaches the preprints a general
-    # repository holds. An unconsulted registrant is `None`, and silence must not decide the
-    # label either way, so the stored one stands.
-    stated = is_preprint(candidate.work) or candidate.registrant_preprint
-    preprint = stated if stated is not None else document is not None and document.preprint
+    preprint = _label(candidate, stored=document is not None and document.preprint)
     chunks: Sequence[CorpusChunk]
 
     if (
@@ -259,7 +347,7 @@ async def materialise(
         and candidate.kind is DocumentKind.PAPER
         and document.content_sha256 is not None
         and document.content_sha256 != digest
-        and await _printed_before(session, document_id, body)
+        and _printed_before((await _every_chunk(session, [document_id]))[document_id], body)
     ):
         # The text that is stored stands, and so does the title it came with.
         digest = document.content_sha256
@@ -390,6 +478,19 @@ async def _write_chunks(
     return written
 
 
+def raise_if_cancelled(error: Exception) -> None:
+    """Raise the cancellation that `error` arrived in the place of, if there was one.
+
+    A turn can be cancelled twice, by the time for its papers and then by the rung's own, the
+    second while the driver is still giving up the connection the first interrupted. The SAVEPOINT
+    cannot be rolled back then, and the error that says so is what the caller sees. Taken for a
+    bad record, it would leave the turn running past its time.
+    """
+    task = asyncio.current_task()
+    if task is not None and task.cancelling():
+        raise asyncio.CancelledError from error
+
+
 async def materialise_all(
     session: AsyncSession,
     candidates: Sequence[ExternalCandidate],
@@ -410,6 +511,8 @@ async def materialise_all(
     failed flush otherwise poisons the whole session, so one failure would be logged and
     every later candidate — and the caller's commit — would then fail with it.
 
+    **A cancellation is not a failed candidate** (`raise_if_cancelled`).
+
     **Written in identity order, returned in the caller's.** Two turns meeting overlapping
     results lock the shared document rows in the same sequence, so one waits for the other
     rather than each waiting on the other. The rungs' own order is kept because the web and
@@ -427,7 +530,8 @@ async def materialise_all(
                 arabic_configuration=arabic_configuration,
                 now=now,
             )
-        except Exception:
+        except Exception as error:
+            raise_if_cancelled(error)
             logger.warning(
                 "An external result could not be materialised; the rung continues",
                 exc_info=True,
@@ -471,4 +575,11 @@ async def _materialise_isolated(
         return await attempt()
 
 
-__all__ = ["ExternalCandidate", "materialise", "materialise_all"]
+__all__ = [
+    "ExternalCandidate",
+    "Standing",
+    "materialise",
+    "materialise_all",
+    "raise_if_cancelled",
+    "standing_text",
+]
