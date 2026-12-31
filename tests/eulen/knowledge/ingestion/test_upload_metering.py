@@ -363,7 +363,7 @@ async def test_a_page_the_bucket_refuses_fails_the_run_that_has_filed_its_readin
         sha256=sha256_digest(scan),
     )
 
-    async def claim(subject_id: uuid.UUID) -> UploadSubject:
+    async def claim(subject_id: uuid.UUID, action: uuid.UUID | None) -> UploadSubject:
         return subject
 
     bucket, ledger = _Bucket(scan), Credits()

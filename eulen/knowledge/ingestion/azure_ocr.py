@@ -87,7 +87,7 @@ from __future__ import annotations
 import io
 import logging
 import threading
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from time import monotonic, sleep
 from typing import TYPE_CHECKING, Any, Final
@@ -208,6 +208,56 @@ same refusal on the next attempt, so waiting for it only delays an honest failur
 """
 
 SERVER_ERROR: Final = 500
+
+PAGE_REFUSALS: Final[frozenset[str]] = frozenset(
+    {"InvalidContent", "InvalidContentDimensions", "InvalidContentLength", "UnsupportedContent"}
+)
+"""The service's own codes for a page it cannot read: every one it documents
+(learn.microsoft.com/azure/ai-services/document-intelligence/how-to-guides/resolve-errors), so a
+refusal without one, whatever its status, is of the request."""
+
+_FAILED_AFTER_ACCEPTANCE: Final = 200
+"""The status of an analysis the service accepted and then reported as failed: that of the answer
+which reported it."""
+
+SERVICE_DOWN: Final = "The OCR service cannot be used"
+"""What an operator is alerted by (`OPERATIONS.md`, "The OCR service cannot be used")."""
+
+
+class OcrServiceError(DocumentParseError):
+    """The service could not be reached, did not answer in time, was failing, or refused Eulen's
+    account: a fault in the service or its configuration, never in the page it was given."""
+
+
+def _refuses_page(error: Exception) -> bool:
+    """Whether `error` is about the page it was given. Anything not known to be is the service's or
+    its configuration's, so that a fault nobody foresaw alerts rather than passes for a bad file."""
+    from azure.core.exceptions import HttpResponseError
+
+    if not isinstance(error, HttpResponseError):
+        return False
+    codes: list[object] = []
+    if error.error is not None:
+        codes.append(error.error.code)
+        inner: object = error.error.innererror
+        while isinstance(inner, Mapping):
+            codes.append(inner.get("code"))
+            inner = inner.get("innererror")
+    return any(code in PAGE_REFUSALS for code in codes)
+
+
+def _answer(ask: Callable[..., Any], *arguments: Any, **options: Any) -> Any:
+    """What the SDK's `ask` returns, with an answer it cannot parse raised as one that was lost.
+
+    Whatever the status, it parses the body as JSON, and what stands before the service (a gateway)
+    may answer in HTML or with nothing: a bare `ValueError`. Only the SDK's own call goes through
+    here, so that one of Eulen's is still a defect."""
+    from azure.core.exceptions import ServiceResponseError
+
+    try:
+        return ask(*arguments, **options)
+    except ValueError as error:
+        raise ServiceResponseError("The answer could not be parsed", error=error) from error
 
 
 class Unconfirmed:
@@ -518,6 +568,13 @@ class AzureDocumentIntelligenceEngine:
             if isinstance(failure, DocumentParseError):
                 failure.billed_units += len(completed)
                 failure.estimated_units += unconfirmed.count
+            if isinstance(failure, OcrServiceError):
+                # An error, because that is what alerts (§25.3): until an operator acts, scans
+                # fail and pictures are shown to the model without their text.
+                logger.error(
+                    SERVICE_DOWN,
+                    extra={"ingestion_engine": self.name, "ingestion_failure": failure.reason},
+                )
             raise failure
 
         ordered = [completed[number] for number in order]
@@ -579,7 +636,7 @@ class AzureDocumentIntelligenceEngine:
                 poller = self._submit(image, deadline, unconfirmed)
                 submitted = True
                 self._record_submission(poller, image, hooks)
-                result = poller.result(timeout=max(0.0, deadline - monotonic()))
+                result = _answer(poller.result, timeout=max(0.0, deadline - monotonic()))
                 # `result(timeout=...)` is not a deadline that raises — the SDK joins its
                 # polling thread with that timeout and then returns whatever resource it has,
                 # which for an unfinished analysis deserialises into an `AnalyzeResult` with
@@ -588,7 +645,7 @@ class AzureDocumentIntelligenceEngine:
                 if not poller.done():
                     # Accepted, so it finishes and is billed whether or not it is read (§32.110).
                     unconfirmed.add()
-                    raise DocumentParseError(
+                    raise OcrServiceError(
                         self.name, f"the analysis did not finish in {self._timeout:.0f}s"
                     )
             except AzureError as error:
@@ -602,8 +659,11 @@ class AzureDocumentIntelligenceEngine:
                 # `_submit` counted its own `5xx`.
                 if submitted or isinstance(error, ServiceResponseError):
                     unconfirmed.add()
-                transient = status in RETRYABLE_STATUSES or isinstance(
-                    error, (ServiceRequestError, ServiceResponseError)
+                refused = _refuses_page(error)
+                transient = not refused and (
+                    status in RETRYABLE_STATUSES
+                    or (submitted and status == _FAILED_AFTER_ACCEPTANCE)
+                    or isinstance(error, (ServiceRequestError, ServiceResponseError))
                 )
                 if transient and attempt < PAGE_ATTEMPTS:
                     logger.info(
@@ -613,14 +673,15 @@ class AzureDocumentIntelligenceEngine:
                     sleep(min(2.0**attempt, 8.0))
                     continue
                 detail = f"{type(error).__name__} ({status})" if status else type(error).__name__
-                raise DocumentParseError(self.name, detail) from error
+                failure = DocumentParseError if refused else OcrServiceError
+                raise failure(self.name, detail) from error
             except CredentialError as error:
                 # A credential that is set but malformed passes `available()` and fails here.
                 # Converted rather than propagated so a misconfigured deployment produces an
                 # honest `failed` ingest status instead of a job that retries forever — and
                 # the message names the entry point, which is the only thing §21.1 permits it
                 # to name.
-                raise DocumentParseError(self.name, str(error)) from error
+                raise OcrServiceError(self.name, str(error)) from error
 
             return self._mapped(result, image, hooks)
 
@@ -775,10 +836,12 @@ class AzureDocumentIntelligenceEngine:
         """
         from azure.core.exceptions import HttpResponseError
 
+        request = self._request(image)
         attempt = 0
         while True:
+            client = self._session()
             try:
-                return self._session().begin_analyze_document(ANALYSIS_MODEL, self._request(image))
+                return _answer(client.begin_analyze_document, ANALYSIS_MODEL, request)
             except HttpResponseError as error:
                 status = getattr(error, "status_code", None)
                 if status is not None and status >= SERVER_ERROR:
@@ -794,7 +857,7 @@ class AzureDocumentIntelligenceEngine:
                 )
                 attempt += 1
                 if wait >= deadline - monotonic():
-                    raise DocumentParseError(
+                    raise OcrServiceError(
                         self.name,
                         f"{type(error).__name__} ({status}): throttled, and waiting {wait:.0f}s "
                         f"more would pass the {self._timeout:.0f}s analysis deadline",
@@ -903,5 +966,7 @@ __all__ = [
     "MINIMUM_SIDE_PIXELS",
     "RESULT_MAPPING_VERSION",
     "RETRYABLE_STATUSES",
+    "SERVICE_DOWN",
     "AzureDocumentIntelligenceEngine",
+    "OcrServiceError",
 ]

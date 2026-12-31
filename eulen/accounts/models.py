@@ -575,7 +575,11 @@ class User(Base):
     web_search_enabled: Mapped[bool] = mapped_column(
         Boolean, server_default=text("false"), nullable=False
     )
-    """§4.10.1's one user-toggleable retrieval capability, persisted per user (§10.9).
+    """§4.10.1's one user-toggleable retrieval capability, as last written (§10.9).
+
+    **Not the answer to whether the web may be searched**: `accounts.web_search.is_on` is, and
+    nothing else reads this. It is a person's own choice where `web_search_chosen` says so, and the
+    column's default otherwise.
 
     **The only source in §10.1.1's hierarchy a student switches on or off.** The academic
     stack and Firecrawl are native, non-toggleable infrastructure invoked by the router when
@@ -584,19 +588,23 @@ class User(Base):
     is an exception about *consent to reach the open web on the student's behalf* rather
     than about capability.
 
-    **Off by default, and that is not a paywall.** Every tier includes web search — Idle
-    capped, Plus higher, Pro highest — and the differentiation is the separate quota of
-    §18.2, not this flag. What the default expresses is that Eulen does not go out to the
-    general web until asked: the hierarchy's honest posture is that a web page is a lower
-    rung than a student's own course material (§22.4), and switching it on is the student
-    saying they want that rung consulted.
+    **Not a paywall.** Every tier includes web search — Idle capped, Plus higher, Pro highest —
+    and the differentiation is the separate quota of §18.2, not this flag.
 
-    **Not null, for the reason `preferred_language` is not.** Every turn either may reach
-    the web or may not, so "unset" would mean the answer is decided somewhere else while a
-    student's stored preference silently disagrees with what they were served. A rung the
-    student has not enabled is recorded `not_checked` with `not_entitled` rather than
-    omitted (§10.11), so an answer that could have been better with web search says so
-    instead of quietly being worse.
+    **Not null**, although a person may never have chosen: a release from before
+    `web_search_chosen` returns it as a boolean and may run beside this one or be rolled back to
+    (§32.160).
+    """
+
+    web_search_chosen: Mapped[bool] = mapped_column(
+        Boolean, server_default=text("false"), nullable=False
+    )
+    """Whether the person set `web_search_enabled` themselves (§32.160).
+
+    Set by any edit that carries it, one that changes nothing on their screen included. Without it
+    a person who turned web search off could not be told from one who never touched it, and the
+    default would override a choice. False for an account that turned it off before the column
+    existed (migration 0116): nothing recorded that.
     """
 
     sounds_enabled: Mapped[bool] = mapped_column(
@@ -610,8 +618,8 @@ class User(Base):
     from.
 
     **On by default, the founders' decision**, so an existing row reads `true` the moment the
-    column exists. Not null, for the reason `web_search_enabled` is not: a client either plays
-    its sounds or does not, and there is no third state for a null to mean. No tier gate: it
+    column exists. Not null: a client either plays its sounds or does not, and there is no third
+    state for a null to mean. No tier gate: it
     changes nothing about what a plan includes.
     """
 

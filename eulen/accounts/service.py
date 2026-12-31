@@ -569,7 +569,10 @@ async def apply_preference_edit(
     if council_reasoning_default is not None:
         user.council_reasoning_default = council_reasoning_default
     if web_search_enabled is not None:
+        # A choice even where it changes nothing: off, said by somebody whose web search is off by
+        # default, keeps it off when the default is on (§32.160).
         user.web_search_enabled = web_search_enabled
+        user.web_search_chosen = True
     if sounds_enabled is not None:
         user.sounds_enabled = sounds_enabled
     if reduce_motion is not None:

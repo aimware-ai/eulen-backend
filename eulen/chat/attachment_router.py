@@ -53,6 +53,7 @@ from eulen.accounts import errors
 from eulen.accounts.dependencies import (
     ConsumingPrincipalDep,
     IdempotencyKey,
+    Principal,
     PrincipalDep,
     admit_for_worker,
 )
@@ -280,6 +281,26 @@ async def create_attachment(
             allowance=accounts.settings.storage_allowance_bytes,
         )
 
+    try:
+        return await _open_reading(request, principal, body, entry, digest)
+    except errors.ApiError:
+        # A picture shown without its text needs no reading to be sent and shown again.
+        async with runtime.database.session() as session:
+            attachment = await _existing(session, principal.user_id, digest)
+            if attachment is None or not attachment.shown_unread:
+                raise
+            return _response(attachment)
+
+
+async def _open_reading(
+    request: Request,
+    principal: Principal,
+    body: AttachmentRequest,
+    entry: AcceptedType,
+    digest: str,
+) -> AttachmentResponse:
+    """Admit the reading of one upload and hand it to a worker (§18.5)."""
+    runtime = runtime_of(request)
     async with admit_for_worker(
         request, principal.entitlements.subscription, action=Action.ATTACHMENT_PROCESSING
     ) as admitted:
@@ -302,6 +323,8 @@ async def create_attachment(
                         ingest_status=IngestStatus.PENDING,
                     )
                     session.add(attachment)
+                elif attachment.shown_unread:
+                    attachment.read_again(admitted.reservation_id)
                 else:
                     attachment.mime = entry.mime
                     attachment.bytes = body.bytes
@@ -317,7 +340,7 @@ async def create_attachment(
                 reservation_id=admitted.reservation_id,
                 language=principal.user.preferred_language.value,
             )
-            if not admitted.taken:
+            if not admitted.taken and answer.ingest_status is not IngestStatus.READY:
                 # Failed rather than pending, with nothing to upload to: the response says what
                 # the row now says.
                 return answer.model_copy(
@@ -388,7 +411,8 @@ async def _answered(
     session: AsyncSession, user_id: uuid.UUID, digest: str
 ) -> AttachmentResponse | None:
     """The answer this student's row for these bytes already is, or `None` where the file is to be
-    read: there is no row, or its last reading failed (§32.22).
+    read: there is no row, its last reading failed, or it is a picture shown without its text that
+    nothing is reading again (§7.7, §32.22).
 
     **A failed upload is retried by uploading it again, not returned.** Returning the dead row would
     make every failure permanent: a transient one (`not_dispatched` after a broker blip,
@@ -403,6 +427,8 @@ async def _answered(
     await lock_content_address(session, str(user_id), digest)
     existing = await _existing(session, user_id, digest)
     if existing is None or existing.ingest_status is IngestStatus.FAILED:
+        return None
+    if existing.shown_unread and not existing.being_read_again:
         return None
     return _response(existing)
 
@@ -469,10 +495,14 @@ async def _enqueue(
             extra={"attachment_id": str(attachment_id)},
         )
     async with runtime.database.session() as session:
-        attachment = await session.get(Attachment, attachment_id)
+        attachment = await session.get(
+            Attachment, attachment_id, with_for_update={"key_share": True}
+        )
         if attachment is not None and attachment.ingest_status is IngestStatus.PENDING:
             attachment.ingest_status = IngestStatus.FAILED
             attachment.error_reason = IngestErrorReason.NOT_DISPATCHED
+        elif attachment is not None:
+            attachment.stop_reading_again(reservation_id)
     return False
 
 

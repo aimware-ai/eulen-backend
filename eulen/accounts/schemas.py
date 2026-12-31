@@ -134,7 +134,8 @@ class ConsentResponse(BaseModel):
 
     required: bool
     """Whether to ask. While true, a request that would change something is refused with
-    `consent_required`; reading, exporting, cancelling and deleting are not."""
+    `consent_required`; reading, exporting, cancelling, deleting and keeping web search off are
+    not."""
 
     reason: ConsentReason | None
     """`not_given` where the account accepted no version, `outdated` where it accepted an older
@@ -211,13 +212,25 @@ class MeResponse(BaseModel):
 
     preferred_language: Language
     web_search_enabled: bool
-    """§10.9's toggle, as the student last set it.
+    """Whether Eulen searches the web for this person (§10.9): as they last set it, or, where they
+    never have, whether the texts they accepted say it does unless they turn it off (§32.160).
 
     Returned beside the other preferences so a client renders the switch in its real
     position without a second request. What it *costs* is a different question, answered by
     `GET /v1/capabilities`'s `budgets.web_search` — §18.2's separate pool, which a client
     shows as its own bar rather than folded into the general one, so a student who is out of
     web searches is never told they are out of messages.
+    """
+
+    web_search_on_from: date | None
+    """The day of the texts that turn web search on, for a person whose accepting them would turn it
+    on: they never chose, and have not accepted texts that new (§32.160).
+
+    A client shown a date can say what is coming and offer to keep web search off, which is a
+    `PATCH /v1/me/preferences` of `web_search_enabled: false`, answered before consent too. It is
+    set before the day, in Settings, and once those texts are in force, in the consent step
+    (`consent.required`). Null once the person has chosen either way or accepted, and where the day
+    has come while older texts are still in force.
     """
 
     sounds_enabled: bool
@@ -398,6 +411,10 @@ class PreferencesPatch(BaseModel):
     A plain boolean rather than a mode: once enabled, invocation within it is agentic and
     per-turn, and **the student never fires individual queries** (§4.10.1). What they set is
     whether the router may reach the general web on their behalf at all, not when.
+
+    **Either value is recorded as their choice, the one already showing included** (§32.160): a
+    `false` sent while web search is off by default keeps it off once the default is on. `false` is
+    taken before consent as well (§5.7), and holds when the person accepts.
     """
 
     sounds_enabled: bool | None = Field(default=None)
