@@ -24,7 +24,7 @@ import threading
 import uuid
 from collections.abc import Sequence
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -48,12 +48,13 @@ from eulen.accounts.pricing.vendors import Vendor
 from eulen.accounts.subscriptions import Subscription
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat.attachments import Attachment, IngestStatus
-from eulen.chat.ingestion import AttachmentIngestor
+from eulen.chat.ingestion import AttachmentIngestor, AttachmentStore
 from eulen.data.engine import Database
 from eulen.data.objects import StoragePrefix, content_addressed_key, sha256_digest
 from eulen.data.redis import RedisConnection
 from eulen.knowledge import corpus
 from eulen.knowledge.corpus import Embedded
+from eulen.knowledge.ingestion import upload
 from eulen.knowledge.ingestion.azure_ocr import AZURE_DOCUMENT_INTELLIGENCE_ENGINE
 from eulen.knowledge.ingestion.grobid import GrobidClient
 from eulen.knowledge.ingestion.metering import UploadMetering
@@ -72,6 +73,7 @@ from eulen.knowledge.ingestion.upload import (
     ObjectNotUploadedError,
     UploadIngestor,
     UploadJob,
+    UploadSubject,
     staged_key,
 )
 from eulen.knowledge.models import (
@@ -628,6 +630,252 @@ async def test_a_picture_is_shown_while_the_text_service_is_past_its_daily_ceili
 
     assert (result.status, result.chunks) == (IngestStatus.READY, 0)
     assert engine.calls == 0
+
+
+class _Overlapping(AttachmentStore):
+    """The store as a run that had claimed the upload before another finished it sees it."""
+
+    def __init__(self, database: Database, subject: UploadSubject) -> None:
+        super().__init__(database)
+        self.subject = subject
+
+    async def claim(self, subject_id: uuid.UUID) -> UploadSubject:
+        return self.subject
+
+
+async def _run(ingestor: UploadIngestor, identifier: uuid.UUID, reservation: Reservation) -> str:
+    return await UploadJob(ingestor=ingestor, database=ingestor.database).run(
+        identifier,
+        reservation.id,
+        language="en",
+        waited=0,
+        final_attempt=True,
+        requeue=_never_requeued,
+    )
+
+
+async def _picture_state(
+    database: Database, identifier: uuid.UUID
+) -> tuple[IngestStatus, str | None, str | None, int]:
+    """The row's status and engine, the document's engine, and how many chunks stand."""
+    async with database.session() as session:
+        row = await session.get(Attachment, identifier)
+        document = await session.get(CorpusDocument, identifier)
+        assert row is not None and document is not None
+        chunks = await session.execute(
+            select(CorpusChunk.id).where(
+                CorpusChunk.document_id == identifier, CorpusChunk.superseded_at.is_(None)
+            )
+        )
+        return row.ingest_status, row.ingest_engine, document.parse_engine, len(chunks.all())
+
+
+@pytest.mark.parametrize("marked", [True, False], ids=["ready", "written-not-yet-ready"])
+async def test_a_reading_that_failed_never_replaces_one_that_did_not(
+    database: Database,
+    student: uuid.UUID,
+    metering: CreditService,
+    monkeypatch: pytest.MonkeyPatch,
+    marked: bool,
+) -> None:
+    """Two runs of one upload overlap; the first reads the picture and the second cannot. What was
+    read stands, wherever the first had got to, and only the page that was read is paid for."""
+    picture = png(1200, 900)
+    identifier, key = await _attachment(
+        database, student, picture, mime="image/png", filename="heart.png"
+    )
+    storage = FakeStorage({key: picture})
+    reads = _ingestor(
+        database, storage, metering, pipeline=_image_pipeline(_BrokenOcr(reads=1))
+    ).core
+    fails = _ingestor(database, storage, metering, pipeline=_image_pipeline(_BrokenOcr())).core
+    subject = await fails.store.claim(identifier)
+    assert isinstance(subject, UploadSubject)
+    subscription, first = await _admitted(database, metering, student)
+    _, second = await _admitted(database, metering, student)
+
+    if marked:
+        assert await _run(reads, identifier, first) == "ready"
+    else:
+
+        async def lost(*_: Any) -> None:
+            raise OSError("the database went away")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(AttachmentStore, "mark_ready", lost)
+            with pytest.raises(OSError, match="went away"):
+                await reads.run(
+                    identifier,
+                    subscription=subscription,
+                    reservation=first,
+                )
+    storage.objects[key] = picture
+    late = replace(fails, store=_Overlapping(database, subject))
+    assert await _run(late, identifier, second) == "ready"
+
+    engine = AZURE_DOCUMENT_INTELLIGENCE_ENGINE
+    assert await _picture_state(database, identifier) == (IngestStatus.READY, engine, engine, 1)
+    entry = await _ledger_entry(database, second.id)
+    assert entry.charged_credits == Decimal(0)
+    assert Attribution.STUDENT not in await _read_pages(database, second.id)
+
+    # A run that wrote its blank before the other wrote its text says so last, and changes nothing.
+    blank = late.pipeline.unread_picture(picture, declared_mime="image/png")
+    await fails.store.mark_ready(identifier, blank)
+    assert (await _picture_state(database, identifier))[1] == engine
+
+
+async def _unread(
+    database: Database, metering: CreditService, student: uuid.UUID
+) -> tuple[uuid.UUID, FakeStorage]:
+    """A picture shown without its text, then sent again (`attachment_router`)."""
+    picture = png(1200, 900)
+    identifier, key = await _attachment(
+        database, student, picture, mime="image/png", filename="heart.png"
+    )
+    storage = FakeStorage({key: picture})
+    broken = _ingestor(database, storage, metering, pipeline=_image_pipeline(_BrokenOcr())).core
+    _, reservation = await _admitted(database, metering, student)
+    assert await _run(broken, identifier, reservation) == "ready"
+    assert key not in storage.objects
+    async with database.session() as session:
+        row = await session.get(Attachment, identifier)
+        assert row is not None
+        row.ingest_engine = None
+    return identifier, storage
+
+
+async def test_a_picture_sent_again_is_read_from_the_copy_already_stored(
+    database: Database, student: uuid.UUID, metering: CreditService
+) -> None:
+    """Once the service is back, its text joins the picture under the same id, paid for once."""
+    identifier, storage = await _unread(database, metering, student)
+    engine = _BrokenOcr(reads=1)
+    ingestor = _ingestor(database, storage, metering, pipeline=_image_pipeline(engine)).core
+    _, reservation = await _admitted(database, metering, student)
+
+    assert await _run(ingestor, identifier, reservation) == "ready"
+
+    name = AZURE_DOCUMENT_INTELLIGENCE_ENGINE
+    assert await _picture_state(database, identifier) == (IngestStatus.READY, name, name, 1)
+    assert await _read_pages(database, reservation.id) == {Attribution.STUDENT: 1}
+    _, again = await _admitted(database, metering, student)
+    assert await _run(ingestor, identifier, again) == "ready"
+    assert engine.calls == 1
+    assert (await _ledger_entry(database, again.id)).charged_credits == Decimal(0)
+
+
+@pytest.mark.parametrize("defect", [False, True], ids=["service-down", "defect"])
+async def test_a_picture_sent_again_that_still_cannot_be_read_stays_as_it_was(
+    database: Database,
+    student: uuid.UUID,
+    metering: CreditService,
+    monkeypatch: pytest.MonkeyPatch,
+    defect: bool,
+) -> None:
+    """Shown throughout, charged nothing, and readable again the next time it is sent."""
+    identifier, storage = await _unread(database, metering, student)
+    ingestor = _ingestor(database, storage, metering, pipeline=_image_pipeline(_BrokenOcr())).core
+    _, reservation = await _admitted(database, metering, student)
+
+    if defect:
+
+        async def broken(*_: Any, **__: Any) -> None:
+            raise OSError("the database went away")
+
+        monkeypatch.setattr(UploadIngestor, "_write", broken)
+        with pytest.raises(OSError, match="went away"):
+            await _run(ingestor, identifier, reservation)
+    else:
+        assert await _run(ingestor, identifier, reservation) == "ready"
+
+    assert await _picture_state(database, identifier) == (IngestStatus.READY, "", "", 0)
+    assert (await _ledger_entry(database, reservation.id)).charged_credits == Decimal(0)
+
+
+async def test_a_second_reading_whose_worker_died_is_let_go_by_the_sweep(
+    database: Database, student: uuid.UUID, metering: CreditService
+) -> None:
+    identifier, _ = await _unread(database, metering, student)
+    now = datetime.now(UTC)
+
+    async with database.session() as session:
+        ended = await AttachmentStore(database).end_stalled(
+            session, cutoff=now + timedelta(hours=1), now=now
+        )
+
+    assert ended == 0
+    assert (await _picture_state(database, identifier))[:2] == (IngestStatus.READY, "")
+
+
+@pytest.mark.parametrize("read", [True, False], ids=["read", "unread"])
+async def test_an_upload_finished_before_its_account_was_shut_out_is_charged_only_if_read(
+    database: Database,
+    student: uuid.UUID,
+    metering: CreditService,
+    monkeypatch: pytest.MonkeyPatch,
+    read: bool,
+) -> None:
+    """The run that finished it died before closing its action, and the next may not start. A
+    page an earlier run bought is the student's where it gave them its text, and not otherwise."""
+    picture = png(1200, 900)
+    identifier, key = await _attachment(
+        database, student, picture, mime="image/png", filename="heart.png"
+    )
+    storage = FakeStorage({key: picture})
+    subscription, reservation = await _admitted(database, metering, student)
+    engine = _BrokenOcr(reads=1)
+    ingestor = _ingestor(database, storage, metering, pipeline=_image_pipeline(engine)).core
+    if not read:
+
+        async def lost(*_: Any, **__: Any) -> bool:
+            raise OSError("the database went away")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(UploadIngestor, "_write", lost)
+            with pytest.raises(OSError, match="went away"):
+                await ingestor.run(identifier, subscription=subscription, reservation=reservation)
+    await ingestor.run(identifier, subscription=subscription, reservation=reservation)
+
+    async def shut_out(*_: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(upload, "admitted", shut_out)
+    assert await _run(ingestor, identifier, reservation) == "ready"
+
+    entry = await _ledger_entry(database, reservation.id)
+    assert (entry.charged_credits != Decimal(0)) is read
+
+
+async def test_a_picture_there_is_no_room_to_read_is_still_shown(
+    database: Database, student: uuid.UUID, database_settings: Any, redis: RedisConnection
+) -> None:
+    """The cost ceiling keeps its text from being bought (§32.108). Showing it needs none."""
+    served = database_settings.model_copy(update={"inference_model": CATALOGUED_CHAT_MODEL})
+    metering = _metering(served, redis, database)
+    engine = _BrokenOcr(reads=1)
+    picture = png(1200, 900)
+    identifier, key = await _attachment(
+        database, student, picture, mime="image/png", filename="heart.png"
+    )
+    ingestor = _ingestor(
+        database, FakeStorage({key: picture}), metering, pipeline=_image_pipeline(engine)
+    ).core
+    subscription, reservation = await _admitted(database, metering, student)
+    clearance = await metering.open_call(
+        subscription,
+        reservation_id=reservation.id,
+        bound=Decimal(745),  # Idle's whole cost ceiling is 750, and a page is 10
+        absorbed=False,
+        now=datetime.now(UTC),
+        exposure=uuid.uuid4(),
+    )
+    assert clearance.allowed
+
+    assert await _run(ingestor, identifier, reservation) == "ready"
+
+    assert engine.calls == 0
+    assert await _read_pages(database, reservation.id) == {}
 
 
 async def test_a_picture_that_cannot_be_decoded_still_fails(

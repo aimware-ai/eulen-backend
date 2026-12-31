@@ -1508,7 +1508,7 @@ names the cause in the product's own vocabulary and never a vendor's. What each 
 
 | `error_reason` | Meaning | Action |
 |---|---|---|
-| `insufficient_credits` | The student's 31-day cost ceiling has no room for what reading the file can cost (architecture §18.5) | None — the ceiling lifts as earlier spending passes 31 days, and purchased credits pay past it; the student uploads the same file again |
+| `insufficient_credits` | The student's 31-day cost ceiling has no room for what reading the file can cost (architecture §18.5); never a picture sent in a chat, which is shown without its text | None — the ceiling lifts as earlier spending passes 31 days, and purchased credits pay past it; the student uploads the same file again |
 | `upload_not_received` | The presigned `PUT` had not landed half an hour after it was issued | None — the student uploads again |
 | `not_dispatched` | The queue was unreachable when the row was created | Check Redis (below); the student uploads again |
 | `interrupted` | A worker died mid-run, or the job was killed at its one-hour ceiling; the sweep closed the row | Look at the `worker-long-running` logs for the attachment id; the action was released and nothing was charged; OCR pages already billed are Eulen's |
@@ -1540,12 +1540,15 @@ read` names its `upload_id`. None of them is charged.
 | `ServiceRequestError`, `ServiceResponseError` | That the host in `INGESTION_OCR_ENDPOINT` resolves from the service that logged it. A deleted Azure resource leaves a name that no longer resolves: restore it, or create another and set both variables |
 | `(401)`, `(403)`, or a line naming `INGESTION_OCR_API_KEY` | The key: rotated or disabled in Azure, malformed, or another resource's |
 | `(404)` | The endpoint: another kind of resource, or a path left on the end of it |
+| `(200)` | The service accepted the page and then failed on its side, three times over: Azure's status page |
+| Any other status | What Azure documents for it. A refusal not known to be about the file is logged here, so it may be of the request itself, after an API version is retired |
 | `(429)`, `(5xx)`, "did not finish" | Azure's status page and the resource's tier and quota. A short spell passes by itself |
 
 `INGESTION_OCR_ENDPOINT` and `INGESTION_OCR_API_KEY` are set on `api`, every worker service and
 `ingest`: correct them on all of them, and redeploy. Files that failed meanwhile are uploaded again by
-their students. A picture that became `ready` without its text stays so (its `ingest_engine` is
-empty): the model reads it from its pixels, but its words are not found by search or quoted.
+their students. A picture that became `ready` without its text (its `ingest_engine` is empty) is read
+again when its student sends it again. Until then the model reads it from its pixels, but its words
+are not found by search or quoted.
 
 ### A student reports a wrong or missing answer
 

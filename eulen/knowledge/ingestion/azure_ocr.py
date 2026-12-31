@@ -87,7 +87,7 @@ from __future__ import annotations
 import io
 import logging
 import threading
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from time import monotonic, sleep
 from typing import TYPE_CHECKING, Any, Final
@@ -209,9 +209,18 @@ same refusal on the next attempt, so waiting for it only delays an honest failur
 
 SERVER_ERROR: Final = 500
 
-ACCOUNT_REFUSALS: Final[frozenset[int]] = frozenset({401, 403, 404})
-"""Refusals of Eulen's key or of its address, which any page would have met. A refusal that is
-neither one of these, a `5xx`, nor worth another attempt is of the page itself."""
+PAGE_REFUSALS: Final[frozenset[str]] = frozenset(
+    {"InvalidContent", "InvalidContentDimensions", "InvalidContentLength", "UnsupportedContent"}
+)
+"""The service's own codes for a page it cannot read, among those it documents
+(learn.microsoft.com/azure/ai-services/document-intelligence/how-to-guides/resolve-errors)."""
+
+PAGE_STATUSES: Final[frozenset[int]] = frozenset({400, 413, 415, 422})
+"""Refusals taken to be of the page where the service gives no code to say otherwise."""
+
+_FAILED_AFTER_ACCEPTANCE: Final = 200
+"""The status of an analysis the service accepted and then reported as failed: that of the answer
+which reported it."""
 
 SERVICE_DOWN: Final = "The OCR service cannot be used"
 """What an operator is alerted by (`OPERATIONS.md`, "The OCR service cannot be used")."""
@@ -220,6 +229,25 @@ SERVICE_DOWN: Final = "The OCR service cannot be used"
 class OcrServiceError(DocumentParseError):
     """The service could not be reached, did not answer in time, was failing, or refused Eulen's
     account: a fault in the service or its configuration, never in the page it was given."""
+
+
+def _refuses_page(error: Exception) -> bool:
+    """Whether `error` is about the page it was given. Anything not known to be is the service's or
+    its configuration's, so that a fault nobody foresaw alerts rather than passes for a bad file."""
+    from azure.core.exceptions import HttpResponseError
+
+    if not isinstance(error, HttpResponseError):
+        return False
+    codes: list[object] = []
+    if error.error is not None:
+        codes.append(error.error.code)
+        inner: object = error.error.innererror
+        while isinstance(inner, Mapping):
+            codes.append(inner.get("code"))
+            inner = inner.get("innererror")
+    if any(code in PAGE_REFUSALS for code in codes):
+        return True
+    return len(codes) < 2 and error.status_code in PAGE_STATUSES
 
 
 class Unconfirmed:
@@ -621,8 +649,11 @@ class AzureDocumentIntelligenceEngine:
                 # `_submit` counted its own `5xx`.
                 if submitted or isinstance(error, ServiceResponseError):
                     unconfirmed.add()
-                transient = status in RETRYABLE_STATUSES or isinstance(
-                    error, (ServiceRequestError, ServiceResponseError)
+                refused = _refuses_page(error)
+                transient = not refused and (
+                    status in RETRYABLE_STATUSES
+                    or (submitted and status == _FAILED_AFTER_ACCEPTANCE)
+                    or isinstance(error, (ServiceRequestError, ServiceResponseError))
                 )
                 if transient and attempt < PAGE_ATTEMPTS:
                     logger.info(
@@ -632,9 +663,8 @@ class AzureDocumentIntelligenceEngine:
                     sleep(min(2.0**attempt, 8.0))
                     continue
                 detail = f"{type(error).__name__} ({status})" if status else type(error).__name__
-                if transient or status in ACCOUNT_REFUSALS or (status or 0) >= SERVER_ERROR:
-                    raise OcrServiceError(self.name, detail) from error
-                raise DocumentParseError(self.name, detail) from error
+                failure = DocumentParseError if refused else OcrServiceError
+                raise failure(self.name, detail) from error
             except CredentialError as error:
                 # A credential that is set but malformed passes `available()` and fails here.
                 # Converted rather than propagated so a misconfigured deployment produces an

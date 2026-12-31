@@ -74,7 +74,14 @@ class AttachmentStore:
             attachment = await session.get(Attachment, subject_id)
             if attachment is None:
                 return None
-            if attachment.ingest_status is IngestStatus.READY:
+            stored_key = None
+            if attachment.ingest_status is not IngestStatus.READY:
+                attachment.ingest_status = IngestStatus.PROCESSING
+                attachment.ingest_status_changed_at = datetime.now(UTC)
+                attachment.error_reason = None
+            elif attachment.shown_unread:
+                stored_key = attachment.storage_key
+            else:
                 # §24.3's at-least-once execution: a retry of a completed job is a no-op
                 # rather than a second corpus document.
                 return UploadOutcome(
@@ -82,9 +89,6 @@ class AttachmentStore:
                     engine=attachment.ingest_engine or "",
                     page_count=attachment.page_count,
                 )
-            attachment.ingest_status = IngestStatus.PROCESSING
-            attachment.ingest_status_changed_at = datetime.now(UTC)
-            attachment.error_reason = None
             return UploadSubject(
                 id=attachment.id,
                 owner_user_id=attachment.owner_user_id,
@@ -92,6 +96,7 @@ class AttachmentStore:
                 mime=attachment.mime,
                 bytes=attachment.bytes,
                 sha256=attachment.sha256,
+                stored_key=stored_key,
             )
 
     async def owner_of(self, subject_id: uuid.UUID) -> uuid.UUID | None:
@@ -107,9 +112,13 @@ class AttachmentStore:
 
     async def mark_ready(self, subject_id: uuid.UUID, extraction: Extraction) -> None:
         async with self._database.session() as session:
-            attachment = await session.get(Attachment, subject_id)
+            attachment = await session.get(
+                Attachment, subject_id, with_for_update={"key_share": True}
+            )
             if attachment is None:
                 return
+            if not extraction.document.engine and attachment.ingest_engine:
+                return  # Another run read it, and marked it so.
             now = datetime.now(UTC)
             attachment.mime = extraction.entry.mime
             attachment.ingest_status = IngestStatus.READY
@@ -121,8 +130,13 @@ class AttachmentStore:
 
     async def mark_failed(self, subject_id: uuid.UUID, reason: str) -> bool:
         async with self._database.session() as session:
-            attachment = await session.get(Attachment, subject_id)
-            if attachment is None or attachment.ingest_status is IngestStatus.READY:
+            attachment = await session.get(
+                Attachment, subject_id, with_for_update={"key_share": True}
+            )
+            if attachment is None:
+                return False
+            if attachment.ingest_status is IngestStatus.READY:
+                attachment.stop_reading_again()
                 return False
             attachment.ingest_status = IngestStatus.FAILED
             attachment.ingest_status_changed_at = datetime.now(UTC)
@@ -136,7 +150,19 @@ class AttachmentStore:
         `chat`'s, so the statement lives here and the sweep calls it through the shape it
         declares (`knowledge.jobs.StalledAttachments`) — with the sweep's own session, so both
         halves commit together.
+
+        A picture being read again is `ready` and stays so; what it lets go of is the reading.
         """
+        await session.execute(
+            update(Attachment)
+            .where(
+                Attachment.ingest_status == IngestStatus.READY,
+                Attachment.ingest_engine.is_(None),
+                Attachment.mime.like("image/%"),
+                Attachment.ingest_status_changed_at < cutoff,
+            )
+            .values(ingest_engine="")
+        )
         result = await session.execute(
             update(Attachment)
             .where(

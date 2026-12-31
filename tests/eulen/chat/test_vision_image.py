@@ -87,8 +87,8 @@ async def test_an_image_is_read_and_decoded_once_per_process() -> None:
     storage = _Storage(_png(64, 48))
     row = _row(uuid.uuid4().hex)
 
-    first = await attachment_context._image(storage, row)  # type: ignore[arg-type]
-    again = await attachment_context._image(storage, row)  # type: ignore[arg-type]
+    first = await attachment_context._image(None, storage, row)  # type: ignore[arg-type]
+    again = await attachment_context._image(None, storage, row)  # type: ignore[arg-type]
 
     assert first is not None
     assert first == again
@@ -98,7 +98,7 @@ async def test_an_image_is_read_and_decoded_once_per_process() -> None:
 async def test_an_image_that_cannot_be_decoded_goes_as_its_text_alone() -> None:
     storage = _Storage(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64)
 
-    assert await attachment_context._image(storage, _row(uuid.uuid4().hex)) is None  # type: ignore[arg-type]
+    assert await attachment_context._image(None, storage, _row(uuid.uuid4().hex)) is None  # type: ignore[arg-type]
 
 
 def test_a_turn_reads_no_pixels_where_no_object_storage_is_configured() -> None:

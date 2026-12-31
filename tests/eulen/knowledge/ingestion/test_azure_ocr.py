@@ -16,9 +16,11 @@ re-ingested to fix, and nothing fails while it is being written.
 from __future__ import annotations
 
 import io
+import json
 import logging
 from datetime import UTC, datetime, timedelta
 from email.utils import format_datetime
+from types import SimpleNamespace
 from typing import Any, cast
 
 import azure.ai.documentintelligence as sdk
@@ -196,6 +198,16 @@ def _refused(status: int, headers: dict[str, str] | None = None) -> HttpResponse
     # importing azure-core's private `_HttpResponseCommonAPI` to make the stub satisfy it.
     failure.response = cast(Any, _Response(headers or {}))
     return failure
+
+
+def _answered(status: int, code: str, inner: str | None = None) -> HttpResponseError:
+    """A failure carrying the body the service documents, as the SDK raises it."""
+    error: dict[str, Any] = {"code": code, "message": "prose"}
+    if inner is not None:
+        error["innererror"] = {"code": inner, "message": "prose"}
+    body = json.dumps({"status": "failed", "error": error})
+    response = SimpleNamespace(status_code=status, reason="", headers={}, text=lambda: body)
+    return HttpResponseError(response=cast(Any, response))
 
 
 def _engine(**kwargs: Any) -> AzureDocumentIntelligenceEngine:
@@ -945,9 +957,16 @@ def test_a_transport_failure_is_the_document_s_problem_and_not_a_crash(
         (_refused(404), True),
         (_refused(429, {"Retry-After": "3600"}), True),
         (_refused(500), True),
+        (_refused(402), True),
+        (_refused(405), True),
+        (_refused(410), True),
+        (_answered(400, "InvalidRequest", "NotSupportedApiVersion"), True),
         (_refused(400), False),
+        (_refused(413), False),
+        (_refused(415), False),
+        (_refused(422), False),
+        (_answered(400, "InvalidRequest", "InvalidContentDimensions"), False),
     ],
-    ids=["unreachable", "key", "forbidden", "no-resource", "throttled", "failing", "bad-image"],
 )
 def test_an_operator_is_told_when_the_service_is_at_fault_and_not_when_a_page_is(
     service: _Service,
@@ -966,6 +985,38 @@ def test_an_operator_is_told_when_the_service_is_at_fault_and_not_when_a_page_is
     assert isinstance(raised.value, OcrServiceError) is service_at_fault
     assert [record.message for record in errors] == [SERVICE_DOWN] * service_at_fault
     assert "eulen-ocr" not in str([vars(record) for record in errors])
+
+
+@pytest.mark.parametrize(
+    ("stated", "service_at_fault"),
+    [
+        (("InternalServerError",), True),
+        (("InvalidRequest", "InvalidContent"), False),
+        (("InvalidRequest", "UnsupportedContent"), False),
+    ],
+)
+def test_an_analysis_that_was_accepted_and_then_failed_is_judged_by_what_the_service_says_of_it(
+    service: _Service,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    stated: tuple[str, ...],
+    service_at_fault: bool,
+) -> None:
+    """It arrives as a failure whose status is 200, so the status says nothing: the service's own
+    fault is tried again and alerts, and a page it cannot read does neither."""
+
+    def failed(self: _Poller, timeout: float | None = None) -> None:
+        raise _answered(200, *stated)
+
+    monkeypatch.setattr(_Poller, "result", failed)
+
+    with pytest.raises(DocumentParseError) as raised:
+        _engine().recognise((_page(),))
+
+    assert isinstance(raised.value, OcrServiceError) is service_at_fault
+    assert len(service.calls) == (azure_ocr.PAGE_ATTEMPTS if service_at_fault else 1)
+    assert raised.value.estimated_units == len(service.calls)
+    assert (SERVICE_DOWN in caplog.messages) is service_at_fault
 
 
 def test_a_key_that_is_not_a_key_and_an_answer_that_never_comes_are_the_services_failure(

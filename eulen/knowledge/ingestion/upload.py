@@ -48,7 +48,7 @@ import threading
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from typing import Annotated, Final, Protocol
 
@@ -81,8 +81,13 @@ from eulen.knowledge.ingestion.pipeline import (
     Pipeline,
     RouteUnavailableError,
 )
-from eulen.knowledge.ingestion.registry import IngestionRoute
-from eulen.knowledge.ingestion.sniff import UnrecognisedUploadError, sniff
+from eulen.knowledge.ingestion.registry import (
+    SIGNATURE_BYTES,
+    IngestionRoute,
+    by_mime,
+    signature_matches,
+)
+from eulen.knowledge.ingestion.sniff import UnrecognisedUploadError
 from eulen.knowledge.models import (
     CorpusDocument,
     CorpusDocumentReferences,
@@ -130,15 +135,17 @@ def staged_key(subject_id: uuid.UUID) -> str:
 async def declared_copy(
     storage: ObjectStorage, subject_id: uuid.UUID, *, mime: str, sha256: str
 ) -> bytes:
-    """A student's own copy of an upload that has not been read yet, held to what they declared of
-    it as `UploadIngestor.run` holds it. Raises `ValueError` where it is another file."""
+    """A student's own copy of an image that has not been read yet, held to what they declared of
+    it. Raises `ValueError` where it is another file.
+
+    Told by its declared type's own signature, never by `sniff`, which opens a container to learn
+    what it holds: a request waits for this, and a container can take seconds to open."""
     data = await storage.get(staged_key(subject_id))
-    if sha256_digest(data) != sha256:
+    entry = by_mime(mime)
+    if entry is None or not signature_matches(entry, data[:SIGNATURE_BYTES]):
+        raise ValueError("the bytes are not of the declared type")
+    if await asyncio.to_thread(sha256_digest, data) != sha256:
         raise ValueError("the bytes are not the ones declared")
-    try:
-        sniff(data, declared=mime)
-    except UnrecognisedUploadError as error:
-        raise ValueError("the bytes are not of the declared type") from error
     return data
 
 
@@ -252,6 +259,9 @@ class UploadSubject:
     mime: str
     bytes: int
     sha256: str
+    stored_key: str | None = None
+    """Where the file is kept, for one verified before and read again. Any other is the student's
+    staged copy (`staged_key`)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -287,7 +297,8 @@ class UploadStore(Protocol):
 
     async def claim(self, subject_id: uuid.UUID) -> UploadSubject | UploadOutcome | None:
         """Mark the upload `processing` and return it; return its outcome if it is already
-        `ready` (a retried job is a no-op); return `None` if there is no such upload."""
+        `ready` (a retried job is a no-op), unless it is a picture shown without its text, which
+        is read again and stays `ready` meanwhile; return `None` if there is no such upload."""
         ...
 
     async def owner_of(self, subject_id: uuid.UUID) -> uuid.UUID | None:
@@ -301,7 +312,10 @@ class UploadStore(Protocol):
         meanwhile. What is written afterwards must not bring it back."""
         ...
 
-    async def mark_ready(self, subject_id: uuid.UUID, extraction: Extraction) -> None: ...
+    async def mark_ready(self, subject_id: uuid.UUID, extraction: Extraction) -> None:
+        """Record what the upload came to. A picture no engine read (`Pipeline.unread_picture`)
+        never takes the place of one that was."""
+        ...
 
     async def mark_failed(self, subject_id: uuid.UUID, reason: str) -> bool:
         """Record a terminal failure. `False` — and nothing written — where the upload had
@@ -407,9 +421,9 @@ class UploadIngestor:
         started = time.monotonic()
 
         staged = staged_key(subject.id)
-        if not await self.storage.exists(staged):
+        if subject.stored_key is None and not await self.storage.exists(staged):
             raise ObjectNotUploadedError(staged)
-        data = await self.storage.get(staged)
+        data = await self.storage.get(subject.stored_key or staged)
         stages["download"] = time.monotonic() - started
 
         if len(data) != subject.bytes or sha256_digest(data) != subject.sha256:
@@ -439,7 +453,9 @@ class UploadIngestor:
         elif not await self.metering.fits(
             subscription, reservation, await self.metering.still_to_buy(reservation, bound)
         ):
-            return await self._fail(subject, IngestErrorReason.INSUFFICIENT_CREDITS)
+            if not picture:
+                return await self._fail(subject, IngestErrorReason.INSUFFICIENT_CREDITS)
+            unread = "the student's cost ceiling has no room for it"
 
         stage = time.monotonic()
         if unread is None:
@@ -493,15 +509,17 @@ class UploadIngestor:
         stages["store"] = time.monotonic() - stage
 
         stage = time.monotonic()
-        if not await self._write(
+        written = await self._write(
             subject,
             extraction=extraction,
             vectors=vectors,
             pages=pages,
             fallback_language=fallback_language,
-        ):
+        )
+        if written is None:
             await self._discard(subject, key)
             return UploadOutcome(ready=False)
+        extraction = written
         stages["write"] = time.monotonic() - stage
         await self._extract_references(subject, extraction)
         await self.store.mark_ready(subject.id, extraction)
@@ -531,8 +549,12 @@ class UploadIngestor:
         """The terminal state for an upload whose work never ran — one that never arrived after
         every look, or could not be dispatched at all (§24.3's durable failure record, never a
         row left `processing`). A row that became `ready` meanwhile is left as it is."""
-        wrote = await self.store.mark_failed(subject_id, reason)
-        return UploadOutcome(ready=not wrote, error_reason=reason if wrote else None)
+        if await self.store.mark_failed(subject_id, reason):
+            return UploadOutcome(ready=False, error_reason=reason)
+        async with self.database.session() as session:
+            document = await session.get(CorpusDocument, subject_id)
+            engine = document.parse_engine if document is not None else None
+        return UploadOutcome(ready=True, engine=engine or "")
 
     async def _read(
         self,
@@ -596,9 +618,14 @@ class UploadIngestor:
         vectors: Sequence[list[float]] | None,
         pages: Sequence[tuple[int, str, int, int]],
         fallback_language: str | None,
-    ) -> bool:
+    ) -> Extraction | None:
         """Write the corpus document, its chunks, its page addresses and its vectors
-        (§10.4, §32.21) — or nothing, and `False`, for an upload that has been erased.
+        (§10.4, §32.21), and return what now stands — or write nothing and return `None`, for an
+        upload that has been erased.
+
+        **A picture no engine read never replaces one that was.** Two runs of an upload can overlap,
+        and the later may be the one the service failed. Asked under the upload's row lock, which
+        every run writes under, so whichever wrote first is seen.
 
         **`document_id` is the upload's own id**, which is what makes §10.6's per-turn scope
         resolve without a lookup table: `knowledge/library.py` treats an upload id as the
@@ -617,8 +644,13 @@ class UploadIngestor:
         async with self.database.session() as session:
             standing = await self.store.standing(session, subject.id)
             if standing is None:
-                return False
+                return None
             existing = await session.get(CorpusDocument, subject.id)
+            if not extraction.document.engine and existing is not None and existing.parse_engine:
+                return replace(
+                    extraction,
+                    document=replace(extraction.document, engine=existing.parse_engine),
+                )
             if existing is not None:
                 # A re-run replaces rather than appends: appending would leave the previous
                 # run's chunks retrievable beside this run's, and a citation resolving to a
@@ -691,7 +723,7 @@ class UploadIngestor:
                     await corpus.add_embedding(
                         session, chunk, model=self.embedding_model, embedding=vector
                     )
-        return True
+        return extraction
 
     async def _discard(self, subject: UploadSubject, key: str) -> None:
         """Leave nothing of an upload that was erased while it was being read: neither the pages
@@ -825,9 +857,9 @@ class UploadJob:
             may_use = await admitted(session, subscription.user_id)
         if not may_use:
             # Not started, so not read: nothing works for an account an operator has shut out
-            # (§5.8) or its owner has deleted. One already `ready` is charged for as it would be.
+            # (§5.8) or its owner has deleted. One already read is charged for as it would be.
             outcome = await self.ingestor.abandon(subject_id, IngestErrorReason.INTERRUPTED)
-            await self._close(subscription, reservation, succeeded=outcome.ready)
+            await self._close(subscription, reservation, succeeded=outcome.read)
             return "ready" if outcome.ready else "failed"
         try:
             outcome = await self.ingestor.run(

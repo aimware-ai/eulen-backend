@@ -26,6 +26,8 @@ from fastapi import FastAPI, status
 from sqlalchemy import select
 
 from config import Environment, load_settings
+from eulen.accounts import errors
+from eulen.accounts.credits import CreditService
 from eulen.accounts.errors import ErrorCode
 from eulen.accounts.metering import Action, CreditLedgerEntry, LedgerStatus
 from eulen.blocks import JobQueue
@@ -39,7 +41,8 @@ from eulen.data.objects import (
     content_addressed_key,
     sha256_digest,
 )
-from eulen.knowledge.ingestion.registry import AUDIO_MAX_BYTES, DOCUMENT_MAX_BYTES
+from eulen.knowledge.ingestion.registry import ACCEPTED_TYPES, AUDIO_MAX_BYTES, DOCUMENT_MAX_BYTES
+from eulen.knowledge.ingestion.runtime import IngestionRuntime
 from eulen.knowledge.ingestion.upload import staged_key
 from eulen.knowledge.models import CorpusDocument, CorpusDocumentReferences, DocumentKind
 from tests.conftest import StubIdentityProvider, bearer, unreachable_broker
@@ -873,6 +876,79 @@ async def test_a_pending_or_ready_upload_is_still_returned_not_re_ingested(
     again = (await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))).json()
 
     assert again["id"] == first["id"]
+    assert len(queue.jobs) == 1
+
+
+@pytest.fixture
+def offers_pictures(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The registry of a deployment with an OCR engine, which this one has none of."""
+    monkeypatch.setattr(IngestionRuntime, "accepted_types", lambda _: ACCEPTED_TYPES)
+
+
+async def _shown_unread(
+    api: httpx2.AsyncClient, database: Database, queue: RecordingQueue
+) -> dict[str, object]:
+    """A picture whose text could not be read, as ingestion leaves it: its body, as first sent."""
+    body = _body(mime="image/png", filename="heart.png")
+    sent = (await api.post("/v1/attachments", json=body, headers=bearer(TOKEN))).json()
+    async with database.session() as session:
+        row = await session.get(Attachment, uuid.UUID(sent["id"]))
+        assert row is not None
+        row.ingest_status, row.ingest_engine = IngestStatus.READY, ""
+    queue.jobs.clear()
+    return body
+
+
+@pytest.mark.usefixtures("offers_pictures")
+async def test_a_picture_shown_without_its_text_is_read_again_when_it_is_sent_again(
+    api: httpx2.AsyncClient, student: uuid.UUID, database_from: Database, queue: RecordingQueue
+) -> None:
+    """It stays ready while it is, so the message that holds it still shows it, and sending it a
+    third time meanwhile starts no second reading."""
+    body = await _shown_unread(api, database_from, queue)
+
+    again = await api.post("/v1/attachments", json=body, headers=bearer(TOKEN))
+    third = await api.post("/v1/attachments", json=body, headers=bearer(TOKEN))
+
+    for answer in (again, third):
+        assert answer.status_code == status.HTTP_201_CREATED
+        assert answer.json()["ingest_status"] == IngestStatus.READY.value
+        assert answer.json()["upload"] is None
+    assert len(queue.jobs) == 1
+
+
+@pytest.mark.usefixtures("offers_pictures")
+@pytest.mark.parametrize("refused", [True, False], ids=["not-admitted", "no-broker"])
+async def test_a_picture_that_cannot_be_read_again_now_is_answered_as_it_is(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    database_from: Database,
+    queue: RecordingQueue,
+    monkeypatch: pytest.MonkeyPatch,
+    refused: bool,
+) -> None:
+    """It can still be sent and shown, and the next time it is sent it is tried again."""
+    body = await _shown_unread(api, database_from, queue)
+
+    async def unreachable(name: str, *arguments: str, _queue_name: str) -> None:
+        raise ConnectionError
+
+    with monkeypatch.context() as patched:
+        if refused:
+
+            async def refuse(*_: object, **__: object) -> None:
+                raise errors.too_many_actions()
+
+            patched.setattr(CreditService, "reserve", refuse)
+        else:
+            patched.setattr(queue, "enqueue_job", unreachable)
+        answer = await api.post("/v1/attachments", json=body, headers=bearer(TOKEN))
+
+    assert answer.status_code == status.HTTP_201_CREATED
+    assert answer.json()["ingest_status"] == IngestStatus.READY.value
+    assert answer.json()["error_reason"] is None
+    assert queue.jobs == []
+    await api.post("/v1/attachments", json=body, headers=bearer(TOKEN))
     assert len(queue.jobs) == 1
 
 

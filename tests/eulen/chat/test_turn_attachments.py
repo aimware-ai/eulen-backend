@@ -15,13 +15,16 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import threading
 import uuid
+import zipfile
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
 import httpx2
 import pytest
+from botocore.exceptions import ClientError
 from fastapi import FastAPI, status
 from sqlalchemy import select
 from sqlalchemy.pool import QueuePool
@@ -34,12 +37,14 @@ from eulen.chat.models import Message, MessageRole, Thread, TurnRequest
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
 from eulen.chat.streaming import EventKind
 from eulen.data.engine import Database
-from eulen.data.objects import StoragePrefix, content_addressed_key
+from eulen.data.objects import StoragePrefix, content_addressed_key, sha256_digest
 from eulen.inference.wire import (
     ATTACHMENT_PENDING,
     ATTACHMENT_UNREADABLE,
     AttachmentState,
 )
+from eulen.knowledge.ingestion import sniff as sniffing
+from eulen.knowledge.ingestion import upload
 from eulen.knowledge.ingestion.upload import staged_key
 from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind
 from tests.conftest import bearer
@@ -535,6 +540,107 @@ async def test_a_picture_still_being_read_is_shown_from_the_students_own_copy(
         assert "SOMEONE-ELSES" not in shown.image
     else:
         assert (shown.state, shown.image) == (AttachmentState.PENDING, None)
+
+
+async def _carrying(
+    api: httpx2.AsyncClient, database: Database, student: str, data: bytes, status_: IngestStatus
+) -> tuple[uuid.UUID, uuid.UUID]:
+    """A message that carries `data`, declared as a PNG; the message's id and the file's."""
+    picture = await _file(
+        database, uuid.UUID(student), status_, text=None, filename="graph.png", mime="image/png"
+    )
+    thread_id = await _thread(api)
+    async with database.session() as session:
+        row = await session.get(Attachment, picture)
+        thread = await session.get(Thread, uuid.UUID(thread_id))
+        assert row is not None and thread is not None
+        row.sha256 = hashlib.sha256(data).hexdigest()
+        message = await service.append(
+            session,
+            thread,
+            role=MessageRole.USER,
+            content="What does it show?",
+            parent=None,
+            author=uuid.UUID(student),
+        )
+        await attachment_context.attach(session, message.id, [picture])
+    return message.id, picture
+
+
+async def test_a_container_declared_as_a_picture_is_refused_unopened_and_holds_up_nobody(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A zip of half a million entries takes seconds to list, and hashing a large file takes long
+    enough to notice. Neither may be done where every other turn is waiting."""
+    database = _runtime(api_app).database
+    archive = io.BytesIO()
+    with zipfile.ZipFile(archive, "w") as made:
+        made.writestr("a", "b")
+
+    def opened(*_: Any, **__: Any) -> None:
+        raise AssertionError("a container was opened")
+
+    monkeypatch.setattr(sniffing, "_zip_member_type", opened)
+    monkeypatch.setattr(sniffing, "_is_recording", opened)
+    recording = b"\x00\x00\x00\x18ftypisom" + bytes(64)
+    for hostile in (archive.getvalue(), recording):
+        message, _ = await _carrying(api, database, student, hostile, IngestStatus.PROCESSING)
+        carried = await attachment_context.wire_attachments(
+            database,
+            [message],
+            byte_budget=65_536,
+            storage=_Storage(hostile),  # type: ignore[arg-type]
+        )
+        assert carried[message][0].state is AttachmentState.PENDING
+
+    threads: list[threading.Thread] = []
+
+    def digest(data: bytes) -> str:
+        threads.append(threading.current_thread())
+        return sha256_digest(data)
+
+    monkeypatch.setattr(upload, "sha256_digest", digest)
+    data = _png()
+    message, _ = await _carrying(api, database, student, data, IngestStatus.PROCESSING)
+    carried = await attachment_context.wire_attachments(
+        database,
+        [message],
+        byte_budget=65_536,
+        storage=_Storage(data),  # type: ignore[arg-type]
+    )
+    assert carried[message][0].image is not None
+    assert threads and threading.main_thread() not in threads
+
+
+async def test_a_picture_that_became_ready_during_the_turn_is_shown_from_where_it_is_kept(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str
+) -> None:
+    """Its staged copy goes once it is read, which may be after this turn looked at the row."""
+    database = _runtime(api_app).database
+    data = _png()
+    message, picture = await _carrying(api, database, student, data, IngestStatus.PROCESSING)
+
+    class Finished(_Storage):
+        async def get(self, key: str) -> bytes:
+            if key != staged_key(picture):
+                return await super().get(key)
+            async with database.session() as session:
+                row = await session.get(Attachment, picture)
+                assert row is not None
+                row.ingest_status = IngestStatus.READY
+            raise ClientError({"Error": {"Code": "NoSuchKey"}}, "GetObject")
+
+    attachment_context._rendered.clear()
+    storage = Finished(data)
+    carried = await attachment_context.wire_attachments(
+        database,
+        [message],
+        byte_budget=65_536,
+        storage=storage,  # type: ignore[arg-type]
+    )
+
+    assert carried[message][0].image is not None
+    assert len(storage.reads) == 1
 
 
 async def test_a_pdf_is_never_read_from_storage_for_the_model(

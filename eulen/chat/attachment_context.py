@@ -61,7 +61,7 @@ import time
 import uuid
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Final
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -341,7 +341,7 @@ async def wire_attachments(
             if len(images) >= MAXIMUM_IMAGES_PER_REQUEST:
                 displaced.add(row.attachment_id)
                 continue
-            image = await _image(storage, row)
+            image = await _image(database, storage, row)
             if image is not None:
                 images[row.attachment_id] = image
 
@@ -353,7 +353,7 @@ async def wire_attachments(
     return {message_id: tuple(items) for message_id, items in grouped.items()}
 
 
-async def _image(storage: ObjectStorage, row: _Row) -> str | None:
+async def _image(database: Database, storage: ObjectStorage, row: _Row) -> str | None:
     """`row`'s image as `vision_image` renders it, or `None` where it cannot be had.
 
     Rendered once per process for each upload (`_rendered`): an upload is immutable and
@@ -361,7 +361,8 @@ async def _image(storage: ObjectStorage, row: _Row) -> str | None:
 
     Until ingestion has verified an upload, its digest and type are only what its sender said. So
     its own staged copy is read, never the shared object or a rendering that another student's file
-    may have left under that digest, and it is held to both claims first, as ingestion holds it."""
+    may have left under that digest, and it is held to both claims first. That copy is gone once it
+    has been read, which may be since `row` was: it is then shown from where it is kept."""
     verified = row.status is IngestStatus.READY
     cached = _rendered.get(row.sha256) if verified else None
     if cached is not None:
@@ -375,6 +376,13 @@ async def _image(storage: ObjectStorage, row: _Row) -> str | None:
         )
         image = await asyncio.to_thread(vision_image, data)
     except (BotoCoreError, ClientError, PageRenderError, OSError, ValueError) as error:
+        if not verified and isinstance(error, ClientError):
+            async with database.session() as session:
+                current = await session.scalar(
+                    select(Attachment.ingest_status).where(Attachment.id == row.attachment_id)
+                )
+            if current is IngestStatus.READY:
+                return await _image(database, storage, replace(row, status=current))
         logger.warning(
             "An image attachment goes to the model without its pixels",
             extra={"attachment_id": str(row.attachment_id), "reason": type(error).__name__},
