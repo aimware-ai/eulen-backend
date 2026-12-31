@@ -14,8 +14,11 @@ the same in one column, but the version running while this migration runs return
 that cannot be null, so `GET /v1/me` would fail for every account made null.
 
 **What the existing rows become.** A stored `true` was always chosen, because nothing but the person
-writes it, and is marked so. A stored `false` cannot be told from the default: the row has no
-time of change, and no other table or event records a change of preference. It reads as not chosen.
+writes it, and is marked so. A stored `false` was chosen by whoever has a `web_search_call` in
+`credit_ledger`: a search is admitted there only after the switch was found on, so they turned it on
+and later off. Any other `false` cannot be told from the default. The row has no time of change and
+no event records one, so somebody who turned web search on and off again without a search being
+admitted in between reads as never having chosen.
 
 **A release ahead of the code that needs it**, for the reason 0113 gives. Only `api` runs
 migrations, the scheduler and the workers start on their own, and every one of them reads `users`:
@@ -27,15 +30,21 @@ inserts takes the default. What it writes to `web_search_enabled` meanwhile stay
 person: a `true` is a choice whether or not it is marked, and turning off a switch marked here
 leaves it marked.
 
-**It does not wait long for the table.** Adding a column needs `users` to itself for an instant,
-and every request reads `users`. Rather than queue them behind itself, the migration gives up after
-`LOCK_TIMEOUT` and fails the deploy, changing nothing. The deploy is run again.
+**The ledger is read before `users` is locked.** `ADD COLUMN` takes `users` for itself until the
+migration commits, and every request reads `users`. No index serves the ledger by action, so finding
+who searched reads the whole table. That goes into a temporary table first, while requests carry on;
+what then happens under the lock is the column and the marking. Somebody whose first search and
+turning off both fall between that read and the lock is missed.
 
-**Renderable offline.** One `ADD COLUMN` with a constant default, which rewrites no row, and one
-`UPDATE` of the accounts with web search on.
+**It does not wait long for `users`.** Requests that arrive while it waits stand behind it. After
+`LOCK_TIMEOUT` it gives up and fails the deploy, changing nothing, so they wait no longer than that
+for it to begin. The deploy is run again.
 
-**Rollback.** A deploy of the previous image needs no downgrade. The downgrade drops the column,
-and with it which people turned web search off themselves (`OPERATIONS.md` §8).
+**Renderable offline.** `ADD COLUMN` with a constant default rewrites no row.
+
+**Rollback.** There is no code here to go back from, and a version without this file cannot run
+`alembic upgrade head` against a database that has the column (`OPERATIONS.md` §8). The downgrade
+drops the column, and with it which people turned web search off themselves.
 """
 
 from __future__ import annotations
@@ -51,12 +60,16 @@ branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 LOCK_TIMEOUT = "5s"
-"""How long the migration waits for the table before it fails the deploy instead of queueing
-requests behind itself."""
+"""How long the migration waits for a table, and so how long requests can stand behind it before it
+has the table, until it fails the deploy."""
 
 
 def upgrade() -> None:
     op.execute(f"SELECT set_config('lock_timeout', '{LOCK_TIMEOUT}', true)")
+    op.execute(
+        "CREATE TEMPORARY TABLE searched_the_web AS "
+        "SELECT DISTINCT user_id FROM credit_ledger WHERE action = 'web_search_call'"
+    )
     op.add_column(
         "users",
         sa.Column(
@@ -64,6 +77,11 @@ def upgrade() -> None:
         ),
     )
     op.execute("UPDATE users SET web_search_chosen = true WHERE web_search_enabled")
+    op.execute(
+        "UPDATE users SET web_search_chosen = true FROM searched_the_web "
+        "WHERE users.id = searched_the_web.user_id AND NOT users.web_search_enabled"
+    )
+    op.execute("DROP TABLE searched_the_web")
 
 
 def downgrade() -> None:
