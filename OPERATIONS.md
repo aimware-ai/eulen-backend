@@ -801,7 +801,7 @@ to a job that exhausted its retries comes back on the next restart.
 | `sweep_stripe_events` | Configured | Immediately | §19.2's webhook sweeper |
 | `sweep_institutional_seats` | 15m | Immediately | §32.101: raises the seven-day `billing` notice before a seat ends, ends every seat whose `paid_through` has passed — §19.6's monthly fallback on the student's own card where they consented, were told by that notice, and the switch is on, otherwise §19.5's pause (`seat_lapsed`) — and sets a fallback that a late renewal made redundant to end at its period end. Logs `notified paused charged refused retrying fallbacks_ended` |
 | `sweep_departed_plans` | 15m | Immediately | BLK-4: asks Stripe to end, at its period end, the card plan of every deleted account that is still on one Stripe has not confirmed will end. The account-deletion hook asks at the time; this catches a Stripe outage at that moment, a checkout completed after the deletion, a plan set to renew again, and accounts deleted before it existed. Every request is `cancel_at_period_end`, so it is one cancellation however often it is asked. Logs `Deleted accounts' plans set to end` with `ended_count`; a deployment with no Stripe key logs an `error` per plan it cannot end, and so does a plan Stripe refuses to end while it still runs (`Stripe refused to end a subscription that still runs`): end that one in Stripe by hand |
-| `refresh_retractions` | Configured | Immediately | §32.40's retraction exclusion: reads the last seven days of Crossref's retraction feed, then re-checks the flags checked longest ago. It reads the whole feed, about ten minutes, on a new deployment and every seven days; a second row, reference `refresh_retractions:whole`, says when that is next due, and deleting it makes the next run read everything again |
+| `refresh_retractions` | Configured | Immediately | §32.40's retraction exclusion: reads the last seven days of Crossref's retraction feed, then re-checks the flags checked longest ago. It reads the whole feed, about ten minutes, on a new deployment and every seven days, and then the retracted works OpenAlex holds no abstract of, about 335 requests at one a second (§32.163); a second row, reference `refresh_retractions:whole`, says when that is next due, and deleting it makes the next run read everything again |
 | `deliver_outbound_events` | 30s | Immediately | §23.3's Track A outbox drain |
 | `snapshot_health` | 15m | Immediately | §25.3's metrics + §23.2's health event |
 | `roll_usage_windows` | 1h | Immediately | §4.5's usage rollups + §23.2's window summary |
@@ -3108,7 +3108,8 @@ asking; resume after the UTC day turns.
 §13.8). Every question asks it in English and an Arabic question once more in Arabic. The daily
 allowance is `OPENALEX_DAILY_SEARCH_CALLS` (default 900 — the $1/day free allowance less 10%); when it is
 spent the pacer refuses OpenAlex, the turn retrieves from Crossref alone and `academic_paced_out` names
-the refusal. At 10,000 turns a day the default serves ≈ 7% of turns with OpenAlex; serving all of them
+the refusal. On one day a week the retraction sweep takes about 500 of them (§32.163), and 160 on
+the others. At 10,000 turns a day the default serves ≈ 7% of turns with OpenAlex; serving all of them
 costs ≈ $12.83 a day (`decision.json`, `operations.capacity`). Raise the setting to buy participation.
 
 **What the held-out set may and may not be used for.** It confirms decisions frozen before it was
@@ -3488,6 +3489,16 @@ release's commit.
      them. The entries, 4 MB at most, are filed before the index is locked. Each lock is waited for
      five seconds at most; not getting one fails the deploy, which changes nothing and is run again.
    - *Going back.* This release has no code, so there is nothing in it to roll back.
+2. **0118, and the code that writes and reads the column.** 0118 names the papers and web pages
+   stored by then, from the identifiers in `source_records` and the addresses in `web_cache`. It
+   reads both tables in full: about six seconds with 150,000 rows and 50,000 documents.
+   - *The locks.* Row locks alone, on the documents it names, until it commits. It waits for
+     nobody: a document a turn is writing is passed over and is named when a search next finds it.
+   - *Going back.* Redeploy the release before. It ignores the names, checks earlier evidence no
+     more, and leaves the documents it stores unnamed. Leave the migration in place.
+   - *What is still unnamed*, and so is not checked when it is used again:
+     `SELECT count(*) FROM corpus_documents WHERE source_name IS NULL AND kind IN ('paper', 'web')
+     AND owner_user_id IS NULL;`
 
 **An institution's history survives a rollback past a new event kind, from this release on.**
 Postgres cannot drop an enum value, so a kind a later release adds to `institution_event_kind` stays

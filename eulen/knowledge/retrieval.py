@@ -43,7 +43,8 @@ and a turn scoped to a single upload has nowhere else to get them.
 
 **A retracted paper is left out whichever source gave it** (§32.40, `_without_retracted`). Each
 source excludes the papers it knows are retracted, but asked together one can answer before another
-learns it, so what they learnt between them is applied again once they have all answered.
+learns it, so what they learnt between them is applied again once they have all answered. Evidence
+that is used again later is checked again then (`retraction.withdrawn`, §32.163).
 
 **The router narrows which external rungs are eligible; it never reorders them, and it never
 narrows away the internal two** (`sources.ALWAYS_CONSULTED`, founder decision 2026-10-21).

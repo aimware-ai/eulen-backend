@@ -87,8 +87,8 @@ import asyncio
 import logging
 import math
 import uuid
-from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from typing import Any, Final, Protocol
 
 from eulen.accounts.ledger import ModelCall
@@ -158,6 +158,9 @@ own material are always consulted as well (`sources.ALWAYS_CONSULTED`)."""
 
 EmbedFn = Callable[[str], Awaitable[Embedded]]
 """How a search query becomes a vector, and what that cost (`chat.runtime.build_embedder`)."""
+
+WithdrawnFn = Callable[[Collection[uuid.UUID]], Awaitable[Collection[uuid.UUID]]]
+"""Which of these documents may not be used, because their papers are retracted. It never raises."""
 
 
 QUERY_BUDGET_EXHAUSTED: Final = (
@@ -327,6 +330,15 @@ class ResearchBudget:
                     self.shown_in_round[chunk_id] = self.round_number
                     self.results_remaining = max(0, self.results_remaining - 1)
 
+    def leave_out(self, documents: Collection[uuid.UUID]) -> set[uuid.UUID]:
+        """Take these documents' passages out of what the run gathered, and say which they were.
+        The searches and results they were found with stay spent."""
+        gone = {c for c, passage in self.gathered.items() if passage.document_id in documents}
+        for chunk_id in gone:
+            del self.gathered[chunk_id]
+            self.shown_in_round.pop(chunk_id, None)
+        return gone
+
     @property
     def exhausted(self) -> bool:
         """Whether the run can search no more: its queries, results or tool calls are spent."""
@@ -382,6 +394,9 @@ class SearchContext:
 
     eligible: tuple[SourceKind, ...] | None = None
     """Which kinds of source the searches may reach, or `None` for every one (§10.2)."""
+
+    withdrawn: WithdrawnFn | None = None
+    """Which of the papers a search found are known by now to be retracted (§32.163)."""
 
 
 class SearchObserver(Protocol):
@@ -557,7 +572,9 @@ async def run_searches(
     # that is left.
     entitled = len(admitted) / max(1, queries_before_admission)
     round_results = min(budget.round_results_remaining, budget.results_remaining)
-    groundings = [None if isinstance(item, BaseException) else item for item in outcomes]
+    groundings = await _without_withdrawn(
+        [None if isinstance(item, BaseException) else item for item in outcomes], context
+    )
     chosen = _merge_round_robin(
         [grounding.passages if grounding is not None else () for grounding in groundings],
         taken=set(budget.gathered) | set(budget.known),
@@ -607,6 +624,25 @@ async def run_searches(
     if observer is not None and shown:
         await observer.read(shown)
     return [answer or "" for answer in answers]
+
+
+async def _without_withdrawn(
+    groundings: Sequence[retrieval.Grounding | None], context: SearchContext
+) -> list[retrieval.Grounding | None]:
+    """What each search found, without the papers another has learnt are retracted meanwhile.
+
+    A search leaves out what it knows of by itself (`retrieval.descend`), and one beside it, in this
+    turn or in another task, can learn more before it ends."""
+    if context.withdrawn is None:
+        return list(groundings)
+    found = {p.document_id for each in groundings if each is not None for p in each.passages}
+    gone = await context.withdrawn(found)
+    return [
+        each
+        if each is None
+        else replace(each, passages=tuple(p for p in each.passages if p.document_id not in gone))
+        for each in groundings
+    ]
 
 
 def _known(budget: ResearchBudget, found: Sequence[uuid.UUID]) -> list[Passage]:

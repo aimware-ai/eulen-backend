@@ -252,6 +252,8 @@ class OpenAlexProvider:
         if not rendered.strip():
             return ()
 
+        # So a retracted work without one never comes back: the sweep asks for those
+        # (`retracted_without_abstract`).
         filters = ["has_abstract:true"]
         if policy.language == ARABIC_SUBTAG and rung.name != "broad":
             # The language flag is auto-detected and demonstrably wrong in both directions
@@ -349,6 +351,32 @@ class OpenAlexProvider:
                 )
                 _answered(alone, found)
         return RetractionAnswer(found, billed)
+
+    async def retracted_without_abstract(
+        self, *, cursor: str, timeout: float
+    ) -> tuple[tuple[CredibilitySignals, ...], str | None]:
+        """One page of the works OpenAlex flags and holds no abstract of, with every identifier it
+        has for each, and the next page's cursor or `None` after the last (§32.163).
+
+        A search never returns them, because it asks for works that can be quoted. One billed list
+        request, and only of a keyed deployment (`available`)."""
+        params: dict[str, Any] = {
+            "filter": "is_retracted:true,has_abstract:false",
+            "per-page": PER_PAGE_MAXIMUM,
+            "cursor": cursor,
+            "select": "id,doi,ids,is_retracted",
+            "api_key": self._api_key,
+        }
+        if self._mailto:
+            params["mailto"] = self._mailto
+        payload = await get_json(self._client, NAME, WORKS_ENDPOINT, params=params, timeout=timeout)
+        results = payload.get("results") if isinstance(payload, dict) else None
+        if not isinstance(results, list):
+            raise ProviderError(NAME, "the response carried no results array")
+        flagged = tuple(_signals(item) for item in results if isinstance(item, dict))
+        meta = payload.get("meta")
+        following = text_field(meta, "next_cursor") if isinstance(meta, dict) else ""
+        return flagged, following if results and following not in ("", cursor) else None
 
 
 @dataclass(frozen=True, slots=True)

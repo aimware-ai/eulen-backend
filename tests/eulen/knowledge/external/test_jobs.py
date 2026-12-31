@@ -464,11 +464,14 @@ def openalex_answering(
     """OpenAlex's list route as the verification uses it.
 
     `flags` maps `doi:<doi>` or `openalex:<id>` to `is_retracted`; a work not in it is one
-    OpenAlex does not return. The filter is `doi:a|b` or `openalex:W1|W2`.
+    OpenAlex does not return. The filter is `doi:a|b` or `openalex:W1|W2`. It lists no retracted
+    work without an abstract, and is not recorded as asked for them.
     """
     seen: list[httpx2.Request] = []
 
     def handler(request: httpx2.Request) -> httpx2.Response:
+        if "cursor" in request.url.params:
+            return httpx2.Response(200, json={"results": []})
         seen.append(request)
         if status != 200:
             return httpx2.Response(status, text="unavailable")
@@ -697,7 +700,8 @@ async def test_the_billed_openalex_requests_are_recorded_as_eulens_spend(
 
     await refresh_retractions(sweep(database, crossref, openalex, ledger=ledger))
 
-    [recorded] = ledger.vendor_calls
+    listed, recorded = ledger.vendor_calls
+    assert listed.units == 1, "the page of retracted works without an abstract"
     assert recorded.vendor is Vendor.OPENALEX
     assert recorded.units == 2
     assert recorded.reservation_id is None and recorded.user_id is None
@@ -757,3 +761,78 @@ def test_only_every_voice_agreeing_withdraws_a_flag() -> None:
     assert sweep_jobs._withdrawn(without, {}, {"openalex:W2": False})
     assert not sweep_jobs._withdrawn(without, {}, {"openalex:W2": True})
     assert not sweep_jobs._withdrawn(without, {}, {})
+
+
+# ---------------------------------------- what OpenAlex flags and holds no abstract of ---
+
+
+def openalex_listing(
+    *pages: list[dict[str, Any]] | None,
+) -> tuple[OpenAlexProvider, list[httpx2.Request]]:
+    """OpenAlex with these pages of retracted works that have no abstract, one that is `None`
+    failing, and with no answer about any flag."""
+    seen: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if "cursor" not in request.url.params:
+            return httpx2.Response(200, json={"results": []})
+        seen.append(request)
+        number = int(request.url.params["cursor"].replace("*", "0"))
+        # As OpenAlex ends a walk: an empty page after the last, with no cursor.
+        page = pages[number] if number < len(pages) else []
+        if page is None:
+            return httpx2.Response(503, text="unavailable")
+        following = str(number + 1) if page else None
+        return httpx2.Response(200, json={"results": page, "meta": {"next_cursor": following}})
+
+    provider = OpenAlexProvider(
+        httpx2.AsyncClient(transport=httpx2.MockTransport(handler)), api_key="k", mailto=None
+    )
+    return provider, seen
+
+
+def unquotable(number: int, doi: str | None = None) -> dict[str, Any]:
+    return {
+        "id": f"https://openalex.org/W{number}",
+        "doi": f"https://doi.org/{doi}" if doi else None,
+        "ids": {"pmid": f"https://pubmed.ncbi.nlm.nih.gov/{number}"},
+        "is_retracted": True,
+    }
+
+
+async def test_what_openalex_flags_without_an_abstract_is_learnt_with_the_whole_feed(
+    session: AsyncSession, database: Database
+) -> None:
+    """A search asks for works with an abstract, so it never returns these, and Crossref lists
+    neither. Another provider may hold the text of one under any of its names."""
+    openalex, asked = openalex_listing([unquotable(1, SECOND)], [unquotable(2)])
+    ledger = RecordingCredits()
+
+    for _ in range(2):
+        await refresh_retractions(sweep(database, crossref_returning(), openalex, ledger=ledger))
+
+    linked = await CredibilityStore().linked(session, [f"doi:{SECOND}", "pmid:1", "pmid:2"])
+    assert len(linked.rows) == 2
+    assert all(record.retracted for record in linked.rows)
+    # Read once, by the run that read the whole feed, and paid for by Eulen.
+    assert [r.url.params["cursor"] for r in asked] == ["*", "1", "2"]
+    assert {r.url.params["filter"] for r in asked} == {"is_retracted:true,has_abstract:false"}
+    assert ledger.vendor_calls[0].units == len(asked)
+
+
+async def test_openalex_failing_part_way_keeps_what_it_gave_and_costs_the_sweep_nothing(
+    session: AsyncSession, database: Database
+) -> None:
+    openalex, _ = openalex_listing([unquotable(1, SECOND)], None)
+
+    await refresh_retractions(
+        sweep(
+            database,
+            crossref_returning({"message": {"items": []}}, {"message": {"items": [notice(THIRD)]}}),
+            openalex,
+        )
+    )
+
+    assert excluded(await stored(session, SECOND))
+    assert excluded(await stored(session, THIRD))
+    assert await pending(session) == [REFRESH_RETRACTIONS, WHOLE_FEED]

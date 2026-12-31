@@ -132,7 +132,7 @@ import asyncio
 import hashlib
 import logging
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -238,7 +238,7 @@ from eulen.inference.structured import StructuredOutput
 from eulen.inference.tokens import count_text
 from eulen.inference.wire import Message as WireMessage
 from eulen.knowledge import citations as citation_rules
-from eulen.knowledge import corpus, passages
+from eulen.knowledge import corpus, passages, retraction
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.runtime import KnowledgeRuntime
 from eulen.knowledge.text import query_language
@@ -1166,6 +1166,7 @@ class _Execution:
             embed=self._meter_embedding if collaborators.embed is not None else None,
             reservation_id=claimed.reservation.id,
             record=None,  # `_meter_embedding` writes the receipt before returning.
+            withdrawn=self._withdrawn,
         )
         self.skill_tool = build_skill_tool(self.checkpoint)
         self.guard = runs.RunGuard(
@@ -1589,6 +1590,7 @@ class _Execution:
             if not isinstance(failure, InferenceError):
                 raise failure
         self.budget.absorb(shares)
+        await self._leave_out_withdrawn(shares)
         refused = [failure for failure in failures if isinstance(failure, CostCeilingReachedError)]
         if len(failures) == len(outcomes):
             # Every task's part of the trail still ends in its note, before the round does.
@@ -1639,6 +1641,44 @@ class _Execution:
             },
         )
         return not refused
+
+    async def _withdrawn(self, documents: Collection[uuid.UUID]) -> Collection[uuid.UUID]:
+        """Which of these the run may no longer rest on (`retraction.withdrawn`, §32.163).
+
+        None where it cannot be read: every search has already left out what it knew of, and a run
+        is not lost to one failed read."""
+        user_id = None if self.claimed.shared else self.claimed.user_id
+        try:
+            return await retraction.withdrawn(self.c.database, documents, user_id=user_id)
+        except Exception:
+            logger.warning(
+                "A run's evidence could not be checked for retractions",
+                exc_info=True,
+                extra={"deep_research_run_id": str(self.claimed.run_id)},
+            )
+            return ()
+
+    async def _leave_out_withdrawn(self, shares: Sequence[ResearchBudget] = ()) -> None:
+        """Take what rests on a paper retracted since it was shown out of the run: its passages, in
+        `shares` too, and every finding that quotes one. Before a round's notes are read, so none
+        of them is kept for it, and before the report is written."""
+        gone = await self._withdrawn({p.document_id for p in self.budget.gathered.values()})
+        if not gone:
+            return
+        lost = self.budget.leave_out(gone)
+        for share in shares:
+            share.leave_out(gone)
+        self.checkpoint.tasks = [
+            replace(
+                done,
+                findings=tuple(
+                    finding
+                    for finding in done.findings
+                    if lost.isdisjoint(quote.chunk_id for quote in finding.quotes)
+                ),
+            )
+            for done in self.checkpoint.tasks
+        ]
 
     async def _note(
         self, number: int, finished: Sequence[TaskRecord], summaries: Sequence[str | None]
@@ -1722,6 +1762,10 @@ class _Execution:
         if checkpoint.stop is None:
             checkpoint.stop = DeepResearchStopReason.BATCH_CEILING.value
         self.turn.release_protection()
+        if checkpoint.draft is None:
+            # Not once there is a draft: its citations are numbered by the passages it was given.
+            await self._leave_out_withdrawn()
+            checkpoint.capture(self.budget)
         gathered: tuple[Passage, ...] = tuple(self.budget.gathered.values())
         rendered = passages.block(list(gathered), evidence_only=True)
         body = rendered if rendered is not None else "No passages were retrieved."

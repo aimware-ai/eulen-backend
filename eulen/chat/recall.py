@@ -63,7 +63,7 @@ never one in which anyone else has spoken (`chat.service.earlier_conversations`)
 **It adds no authority.** An excerpt is a message already in this conversation, said by the person
 it was said by. A cited passage is read back through the rules a new citation passes
 (`corpus.chunk_texts_readable`): a source since deleted is not shown again, and nor is another
-student's.
+student's. Nor is a paper retracted since (`retraction.withdrawn`).
 """
 
 from __future__ import annotations

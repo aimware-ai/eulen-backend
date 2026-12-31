@@ -132,7 +132,7 @@ from eulen.inference.tokens import count_text, reconcile
 from eulen.inference.wire import Attachment as WireAttachment
 from eulen.inference.wire import Message as WireMessage
 from eulen.knowledge import citations as citation_rules
-from eulen.knowledge import corpus, events, passages, retrieval, routing
+from eulen.knowledge import corpus, events, passages, retraction, retrieval, routing
 from eulen.knowledge.corpus import Embedded
 from eulen.knowledge.runtime import KnowledgeRuntime
 from eulen.knowledge.scope import Scope, ScopeKind
@@ -1373,10 +1373,15 @@ class TurnRunner:
         (§16.5.1): the group has seen an answer's quotation from a member's file, which is less
         than the passage around it.
 
-        Degrades, never fails: a turn that cannot read its old evidence answers without it.
+        **Never a paper retracted since** (`retraction.withdrawn`, §32.163). Asked of the few that
+        are chosen, so a turn that needs no old evidence asks nothing.
+
+        Degrades, never fails: a turn that cannot read its old evidence, or cannot tell whether it
+        still stands, answers without it.
         """
         if not prepared.answers or (prepared.scope is not None and prepared.scope.names_sources):
             return ()
+        user_id = None if prepared.shared else prepared.user_id
         try:
             async with self._database.session() as session:
                 chunks = await service.cited_chunks(session, prepared.answers)
@@ -1387,22 +1392,26 @@ class TurnRunner:
                     for chunk in rested[index]
                 }
                 found = await retrieval.recover(
-                    session,
-                    user_id=None if prepared.shared else prepared.user_id,
-                    chunk_ids=sorted(ago, key=ago.__getitem__),
+                    session, user_id=user_id, chunk_ids=sorted(ago, key=ago.__getitem__)
                 )
+            chosen = await asyncio.to_thread(
+                recall.evidence,
+                prepared.words,
+                (*decision.retrieval_phrases, *decision.retrieval_terms),
+                [recall.Cited(passage, ago[passage.chunk_id]) for passage in found],
+                held=held,
+            )
+            if not chosen:
+                return ()
+            gone = await retraction.withdrawn(
+                self._database, {passage.document_id for passage in chosen}, user_id=user_id
+            )
         except Exception:
             logger.warning(
                 "Earlier evidence unavailable for this turn; answering without it", exc_info=True
             )
             return ()
-        return await asyncio.to_thread(
-            recall.evidence,
-            prepared.words,
-            (*decision.retrieval_phrases, *decision.retrieval_terms),
-            [recall.Cited(passage, ago[passage.chunk_id]) for passage in found],
-            held=held,
-        )
+        return tuple(passage for passage in chosen if passage.document_id not in gone)
 
     async def _recalled(self, prepared: Prepared, decision: routing.RoutingDecision) -> str | None:
         """The original words this message needs from the span a summary stands in for
