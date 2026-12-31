@@ -600,23 +600,37 @@ async def test_a_checkout_names_the_product_the_urls_and_the_signed_account() ->
     assert sent["product_cart"] == [{"product_id": "pdt_plus_month", "quantity": 1}]
     assert sent["return_url"] == "https://app.eulen.ai/billing/done"
     assert sent["cancel_url"] == "https://app.eulen.ai/billing/cancelled"
-    assert sent["feature_flags"] == {"allow_discount_code": False}
+    assert sent["feature_flags"] == {
+        "allow_discount_code": False,
+        "always_create_new_customer": True,
+    }
     assert sent["customer"] == {"email": "student@example.edu.jo"}
     assert sent["idempotency_key"] == "idem-1"
     assert sent["metadata"]["eulen_user_id"] == USER_ID
     assert built.wrote(sent["metadata"]) is True
 
 
-async def test_a_known_customer_is_reused_and_nobody_is_no_customer() -> None:
+async def test_a_customer_is_the_accounts_own_or_a_new_one_never_one_found_by_email() -> None:
+    """Left to its default, Dodo attaches a session to an existing customer with the same
+    email address — and the customer an event names is the one whose portal the account is
+    given, so two accounts with one address would share a billing history. Every session that
+    does not name the account's own customer therefore asks for a new one, with an address or
+    without."""
     checkout = Stub(SimpleNamespace(checkout_url="https://checkout.dodo.test/cks_1"))
     built = configured(checkout=checkout)
 
     await open_checkout(built, customer_id="cus_known")
+    await open_checkout(built)
     await open_checkout(built, customer_email=None)
 
-    assert checkout.calls[0][1]["customer"] == {"customer_id": "cus_known"}
-    assert "customer" not in checkout.calls[1][1]
-    assert checkout.calls[1][1]["idempotency_key"] is None
+    known, by_email, nobody = (sent for _, sent in checkout.calls)
+    assert known["customer"] == {"customer_id": "cus_known"}
+    assert known["feature_flags"] == {"allow_discount_code": False}
+    assert by_email["customer"] == {"email": "student@example.edu.jo"}
+    assert by_email["feature_flags"]["always_create_new_customer"] is True
+    assert "customer" not in nobody
+    assert nobody["feature_flags"]["always_create_new_customer"] is True
+    assert nobody["idempotency_key"] is None
 
 
 @pytest.mark.parametrize("status", [400, 404, 409, 422])
@@ -635,6 +649,7 @@ async def test_a_customer_dodo_refuses_checks_out_as_a_new_one(status: int) -> N
     first, second = (sent for _, sent in checkout.calls)
     assert first["customer"] == {"customer_id": "cus_from_stripe"}
     assert second["customer"] == {"email": "student@example.edu.jo"}
+    assert second["feature_flags"]["always_create_new_customer"] is True
     assert (first["idempotency_key"], second["idempotency_key"]) == (
         "idem-1",
         "idem-1:new-customer",

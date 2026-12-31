@@ -349,6 +349,11 @@ class DodoGateway(PaymentGateway):
 
         Discount codes are off: a plan is sold at the amount its windows were sized from
         (§32.107).
+
+        **A customer is the account's own or a new one, never one found by email.** Left to
+        its default, Dodo attaches a session to an existing customer with the same email
+        address, and the customer an event names is the one whose portal the account is then
+        given. `users.email` is not unique (§4.2), so that would be another account's billing.
         """
         if not self.can_checkout:
             return None
@@ -360,15 +365,22 @@ class DodoGateway(PaymentGateway):
             },
             "return_url": self._checkout_success_url,
             "cancel_url": self._checkout_cancel_url,
-            "feature_flags": {"allow_discount_code": False},
         }
-        if customer_id is not None:
-            parameters["customer"] = {"customer_id": customer_id}
-        elif customer_email is not None:
-            parameters["customer"] = {"email": customer_email}
+        new_customer: dict[str, Any] = {
+            "feature_flags": {"allow_discount_code": False, "always_create_new_customer": True}
+        }
+        if customer_email is not None:
+            new_customer["customer"] = {"email": customer_email}
+        known_customer = {
+            "feature_flags": {"allow_discount_code": False},
+            "customer": {"customer_id": customer_id},
+        }
 
         try:
-            session = await self._open_checkout(parameters, idempotency_key)
+            session = await self._open_checkout(
+                parameters | (new_customer if customer_id is None else known_customer),
+                idempotency_key,
+            )
         except dodopayments.APIStatusError as error:
             if customer_id is None or error.status_code not in (400, 404, 409, 422):
                 logger.warning(
@@ -382,12 +394,10 @@ class DodoGateway(PaymentGateway):
             # refusal is saved against the first — and a request refused for any other reason
             # is refused again. The subscription it creates replaces the identifiers on file
             # (`record_identity`).
-            parameters.pop("customer")
-            if customer_email is not None:
-                parameters["customer"] = {"email": customer_email}
             try:
                 session = await self._open_checkout(
-                    parameters, f"{idempotency_key}:new-customer" if idempotency_key else None
+                    parameters | new_customer,
+                    f"{idempotency_key}:new-customer" if idempotency_key else None,
                 )
             except dodopayments.APIError as retried:
                 logger.warning(

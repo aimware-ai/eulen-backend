@@ -433,6 +433,17 @@ def _plan_from_subscription(
     )
 
 
+async def _on_file_for_another(session: AsyncSession, customer_id: str, user_id: uuid.UUID) -> bool:
+    """Whether `customer_id` is the processor customer of an account other than `user_id`."""
+    found = await session.scalar(
+        select(Subscription.id)
+        .where(Subscription.stripe_customer_id == customer_id)
+        .where(Subscription.user_id != user_id)
+        .limit(1)
+    )
+    return found is not None
+
+
 async def _lock_payment(session: AsyncSession, payment_intent_id: str) -> None:
     """Apply one payment's grant, refunds and disputes one at a time.
 
@@ -576,6 +587,19 @@ class EventProcessor:
         user_id = _user_id(payload, report=False)
         if user_id is not None:
             await lock_account(session, user_id)
+
+        # A processor customer is one account's. An event naming an account and a customer
+        # already on file for another would hand the first the second's portal, and through
+        # it their invoices and their plan's cancellation — so it moves nothing. The lock makes
+        # two accounts' first events about one customer take turns, so one of them is refused.
+        if user_id is not None and customer is not None:
+            await lock_content_address(session, "payment_customer", customer)
+            if await _on_file_for_another(session, customer, user_id):
+                logger.error(
+                    "A payment event names an account and another account's customer; ignored",
+                    extra={"user_id": str(user_id), "stripe_event_type": event.event_type},
+                )
+                return
 
         if event.event_type == CHECKOUT_COMPLETED:
             await self._checkout_completed(session, payload, at)

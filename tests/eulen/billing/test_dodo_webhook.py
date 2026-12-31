@@ -31,6 +31,7 @@ from standardwebhooks import Webhook
 
 from eulen.accounts.dependencies import STATE_ATTRIBUTE, AccountsRuntime
 from eulen.accounts.metering import OverageBalance
+from eulen.accounts.models import User
 from eulen.accounts.subscriptions import SubscriptionStatus, Tier, resolve
 from eulen.billing import dodo_gateway
 from eulen.billing.dodo_gateway import METADATA_SIGNATURE, DodoGateway
@@ -382,6 +383,36 @@ async def test_a_subscription_naming_an_account_eulen_did_not_sign_moves_no_plan
     assert stored.event_type == "dodo.subscription.active"
     assert stored.processed_at is not None
     assert plan.tier is Tier.IDLE
+
+
+async def test_a_customer_on_file_for_one_account_is_never_recorded_for_another(
+    dodo_app: FastAPI, api: httpx2.AsyncClient, database: Database, student: uuid.UUID
+) -> None:
+    """The customer an event names is the one whose portal the account is then given. An
+    event that names an account and a customer already on file for another — however it came
+    to, a payment link filled in with somebody else's address included — moves nothing: the
+    second account gets no plan and no customer, and the first keeps both."""
+    await applied(dodo_app, api, database, "subscription.active", subscription(student))
+    async with database.session() as session:
+        other = User(email="another@example.edu.jo")
+        session.add(other)
+        await session.flush()
+        other_id = other.id
+    theirs = subscription(other_id) | {"subscription_id": "sub_dodo_test_2"}
+
+    event_id = await applied(dodo_app, api, database, "subscription.active", theirs, after=60)
+
+    async with database.session() as session:
+        stored = await session.get(StripeEvent, event_id)
+        first, second = await resolve(session, student), await resolve(session, other_id)
+    assert stored is not None
+    assert stored.processed_at is not None
+    assert (second.tier, second.stripe_customer_id) == (Tier.IDLE, None)
+    assert (first.tier, first.stripe_customer_id, first.stripe_subscription_id) == (
+        Tier.PLUS,
+        CUSTOMER,
+        SUBSCRIPTION,
+    )
 
 
 # ---------------------------------------------------------------------- overage ---
