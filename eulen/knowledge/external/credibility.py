@@ -23,8 +23,8 @@ than penalised inside it.
 **A flag covers every name the paper goes by.** Providers name one paper differently: by its DOI,
 by its PMID, by their own number. A stored row, or a provider's report in this turn, that gives two
 names together links them, and a flag under any name excludes every candidate linked to it,
-through however many rows and reports. What a turn reads (`known`) and what a later one reads
-(`CredibilityStore.load`) both keep to that. A provider that wrongly gives two papers one name
+through however many rows and reports. What a turn reads (`known`) keeps to that, and what it
+writes (`_to_write`) lets a later turn do so too. A provider that wrongly gives two papers one name
 therefore takes both out, which is the side to err on: one source fewer, rather than a withdrawn
 study in a student's coursework.
 
@@ -485,7 +485,8 @@ def _merging(
 def known(
     rows: Sequence[SourceRecord], reported: Sequence[CredibilitySignals]
 ) -> dict[str, SourceRecord]:
-    """What `load` will answer once `reported` is written, worked out without writing it.
+    """Each name a turn met, and the record that answers for it, as it will be once `reported` is
+    written.
 
     `rows` is what `linked` answers now, for every key of `reported`. The exclusion (§32.40) and
     the order of a turn's papers rest on this and never on the write, so a catalogue that cannot be
@@ -554,11 +555,6 @@ class CredibilityStore:
                 name for row in rows.values() for name in _names(row.doi, row.external_ids)
             } - asked
         return list(rows.values())
-
-    async def load(self, session: AsyncSession, keys: Sequence[str]) -> dict[str, SourceRecord]:
-        """The record that answers for each of these keys that has one (`_answering`), and for
-        every name linked to them."""
-        return _answering(await self.linked(session, keys))
 
     async def record(
         self, session: AsyncSession, reported: Sequence[CredibilitySignals], *, now: datetime

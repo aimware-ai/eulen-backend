@@ -58,7 +58,12 @@ from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import HostedReranker, NoReranker
 from eulen.knowledge.sources import PREPRINT_NOTE, SourceKind, SourceRequest
 from tests.conftest import until_waiting_on_a_lock
-from tests.eulen.knowledge.external.conftest import RecordingCredits, silent_registrants, unpaced
+from tests.eulen.knowledge.external.conftest import (
+    RecordingCredits,
+    answers,
+    silent_registrants,
+    unpaced,
+)
 
 ABSTRACT = (
     "Chloroplast thylakoid membranes convert absorbed light into a proton gradient that "
@@ -1287,7 +1292,7 @@ async def test_a_locked_catalogue_costs_no_paper_and_hides_no_flag(database: Dat
 
     await asyncio.gather(*candidate_ranking._cataloguing)
     async with database.session() as after:
-        flagged = (await store.load(after, ["pmid:31"]))["pmid:31"]
+        flagged = (await answers(after, ["pmid:31"]))["pmid:31"]
     assert flagged.retracted and flagged.doi == "10.1/withdrawn"
 
 
@@ -1382,7 +1387,7 @@ async def test_a_flag_is_filed_under_the_doi_another_provider_reported(
     )
 
     async with database.session() as after:
-        found = await CredibilityStore().load(after, ["doi:10.1/other"])
+        found = await answers(after, ["doi:10.1/other"])
     assert found["doi:10.1/other"].retracted
 
 

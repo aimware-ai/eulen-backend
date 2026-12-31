@@ -40,6 +40,7 @@ from eulen.knowledge.external.credibility import (
 )
 from eulen.knowledge.external.models import SourceRecord
 from tests.conftest import until_waiting_on_a_lock
+from tests.eulen.knowledge.external.conftest import answers
 
 NOW_YEAR = 2026
 NOW = datetime(2026, 9, 11, 12, 0, tzinfo=UTC)
@@ -362,7 +363,7 @@ async def test_two_turns_meeting_one_new_paper_keep_both_providers_signals(
             .scalars()
             .all()
         )
-        after = await store.load(session, ["doi:10.1/after"])
+        after = await answers(session, ["doi:10.1/after"])
     assert len(rows) == 1
     assert rows[0].citation_count == 12
     assert rows[0].in_doaj is True
@@ -380,7 +381,7 @@ async def test_a_turn_adds_to_what_another_wrote_while_it_waited(database: Datab
         async with database.session() as session:
             reported = CredibilitySignals(doi=doi, external_ids={"pmid": "31"})
             await store.record(session, [reported], now=NOW)
-            return (await store.load(session, [f"doi:{doi}"]))[f"doi:{doi}"]
+            return (await answers(session, [f"doi:{doi}"]))[f"doi:{doi}"]
 
     async with database.session() as first:
         reported = CredibilitySignals(doi=doi, external_ids={"openalex": "W1"}, retracted=True)
@@ -477,7 +478,7 @@ async def test_what_is_known_before_the_write_is_what_is_stored_after_it(
         before = known(await store.linked(session, keys), reported)
         await store.record(session, reported, now=NOW)
     async with database.session() as session:
-        after = await store.load(session, keys)
+        after = await answers(session, keys)
 
     assert facts(before) == facts(after)
     assert before["pmid:4"].retracted and before["pmid:3"].retracted
@@ -606,7 +607,7 @@ async def test_a_flag_covers_every_name_linked_to_it_once_it_is_written(
         async with database.session() as session:
             for name in NAMES:
                 asked = [name + suffix for suffix, _ in batch]
-                found = await store.load(session, asked)
+                found = await answers(session, asked)
                 after |= {key: found[key] for key in asked if key in found}
         for suffix, case in batch:
             met = sorted({name for names, _ in case.reported for name in names})
@@ -645,7 +646,7 @@ async def test_marking_a_known_paper_retracted_keeps_what_else_is_known_of_it(
     await store.set_retracted(session, ["10.1/a", "10.1/unseen"], now=later)
 
     session.expire_all()
-    found = await store.load(session, ["doi:10.1/a", "doi:10.1/unseen"])
+    found = await answers(session, ["doi:10.1/a", "doi:10.1/unseen"])
     assert all(excluded(record) for record in found.values())
     known = found["doi:10.1/a"]
     assert (known.external_ids, known.citation_count) == ({"openalex": "W1"}, 12)
@@ -667,7 +668,7 @@ async def test_the_record_that_knows_more_answers_for_an_identifier_two_share(
         now=NOW,
     )
 
-    found = (await store.load(session, ["pmid:31"]))["pmid:31"]
+    found = (await answers(session, ["pmid:31"]))["pmid:31"]
 
     assert found.doi == "10.1/a"
     assert excluded(found) is retracted
@@ -688,6 +689,6 @@ async def test_a_flagged_paper_learns_its_other_identifiers_and_keeps_its_date(
     )
 
     session.expire_all()
-    record = (await store.load(session, ["pmid:31"]))["pmid:31"]
+    record = (await answers(session, ["pmid:31"]))["pmid:31"]
     assert excluded(record)
     assert record.fetched_at == NOW

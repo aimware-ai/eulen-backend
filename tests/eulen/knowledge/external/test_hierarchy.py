@@ -69,7 +69,7 @@ from eulen.knowledge.sources import (
     UnavailableSource,
 )
 from tests.conftest import until_waiting_on_a_lock
-from tests.eulen.knowledge.external.conftest import RecordingCredits, silent_registrants
+from tests.eulen.knowledge.external.conftest import RecordingCredits, answers, silent_registrants
 from tests.eulen.knowledge.external.test_papers import StubFirecrawl, hit
 
 RETRACTED_DOI = "10.1016/j.retracted.2019.01"
@@ -300,7 +300,7 @@ async def test_a_paper_a_provider_reports_retracted_cannot_ground_the_turn_that_
     assert "1,200 participants" in quoted
     # Excluded from this turn's ranking and catalogued all the same, so a later turn that meets
     # the paper through a provider that does not report the flag still refuses it.
-    recorded = await CredibilityStore().load(session, [f"doi:{RETRACTED_DOI}"])
+    recorded = await answers(session, [f"doi:{RETRACTED_DOI}"])
     assert recorded[f"doi:{RETRACTED_DOI}"].retracted is True
     later = await academic(
         StubProvider(

@@ -33,7 +33,9 @@ from eulen.accounts.pricing.vendors import Vendor
 from eulen.data.redis import RedisConnection
 from eulen.knowledge.external import candidate_ranking, plans
 from eulen.knowledge.external import materialise as materialise_module
+from eulen.knowledge.external.credibility import CredibilityStore, known
 from eulen.knowledge.external.materialise import ExternalCandidate
+from eulen.knowledge.external.models import SourceRecord
 from eulen.knowledge.external.pacing import POLICIES, ProviderPacer, ProviderPolicy
 from eulen.knowledge.external.preprint_resolution import PreprintResolver
 from eulen.knowledge.passages import Passage
@@ -162,6 +164,11 @@ def silent_registrants() -> PreprintResolver:
         datacite=_SilentRegistrant(),  # type: ignore[arg-type]
         pacer=unpaced(),
     )
+
+
+async def answers(session: AsyncSession, keys: Sequence[str]) -> dict[str, SourceRecord]:
+    """What a later turn is told of these names, having been told nothing new itself."""
+    return known(await CredibilityStore().linked(session, keys), [])
 
 
 @pytest.fixture(autouse=True)
