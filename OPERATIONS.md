@@ -3476,6 +3476,20 @@ only record of who turned web search off, and rolling forward again would give t
 default. Export the ids first (`SELECT id FROM users WHERE web_search_chosen AND NOT
 web_search_enabled`) and set the column for them again, or roll forward.
 
+**0117 (which paper a stored document is, over two releases; §32.163).** The rule of the entries above
+holds, because every service reads `corpus_documents`: the second release is merged only once the
+first is the active deployment of every service, and `api`'s active deployment must be the first
+release's commit.
+
+1. **0117, with no code.** `corpus_documents.source_name`, nullable, and `fastupdate = off` on
+   `ix_source_records_external_ids`, whose pending entries are filed in the same step. That release
+   neither reads nor writes the column.
+   - *The locks.* `ACCESS EXCLUSIVE` on the index, which stops every new query on `source_records`,
+     then on `corpus_documents`, both until the migration commits. No row is read or rewritten under
+     them. The entries, 4 MB at most, are filed before the index is locked. Each lock is waited for
+     five seconds at most; not getting one fails the deploy, which changes nothing and is run again.
+   - *Going back.* This release has no code, so there is nothing in it to roll back.
+
 **An upload names the reservation it is read for** (no migration). Until an engine has read it,
 `ingest_engine` on `attachments` and `library_items` holds `reading:<reservation id>`, also after it
 failed, so that a job the queue delivers again cannot act on a file its student has sent again since
