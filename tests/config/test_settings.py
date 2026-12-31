@@ -386,7 +386,7 @@ def test_production_asks_nothing_of_the_processor_it_does_not_use(
     monkeypatch: pytest.MonkeyPatch, processor: str, other: str
 ) -> None:
     """A deployment on Dodo Payments is not made to invent a Stripe key, nor the reverse: the
-    other processor's variables are read by nothing, so none of them is required."""
+    other processor's variables are used for nothing, so none of them is required."""
     monkeypatch.setenv("BILLING_PROVIDER", processor)
     _set_all_required(monkeypatch, processor=processor)
 

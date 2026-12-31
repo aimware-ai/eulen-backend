@@ -1087,7 +1087,7 @@ class AppSettings(ProcessSettings):
     billing_provider: Literal["stripe", "dodo"] = "stripe"
     """Which payment processor this deployment uses: Stripe or Dodo Payments (founder,
     2026-12-31, §19.1). Both are supported and exactly one is in use: its checkout, its portal
-    and its webhook path are the ones served, and the other's variables are read by nothing, so
+    and its webhook path are the ones served, and the other's variables are used for nothing, so
     both sets can stay configured and this one value moves a deployment between them.
 
     The identifiers on file (`subscriptions.stripe_customer_id` and the rest) are the ones of
@@ -2567,6 +2567,8 @@ class AppSettings(ProcessSettings):
         rotation — is a key everybody holds: anyone could then sign any account onto a payment
         of their own. A space beside the `|` would become part of a key, and the secret a
         subscription was signed with would stop verifying. The error does not repeat the value.
+        Checked whichever processor is in use, so a malformed secret is found when it is set
+        and not at the switch.
         """
         if self.dodo_payments_metadata_secrets is not None:
             for entry in self.dodo_payments_metadata_secrets.split("|"):

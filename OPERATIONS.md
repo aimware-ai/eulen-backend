@@ -1455,7 +1455,7 @@ does not need to be renewed again, to a later date or at all.
 
 Stripe and Dodo Payments are both supported and a deployment uses one, named by `BILLING_PROVIDER`
 (`stripe`, the default, or `dodo`; architecture §19.1, §32.163). Only the processor in use is built:
-the other's webhook path answers `404` and its variables are read by nothing, so both sets stay
+the other's webhook path answers `404` and its variables are used for nothing, so both sets stay
 configured and the switch is one value. **Every service reads the setting and refuses to start
 without the secrets of the processor it names** (§6), so the variables go on every service that
 holds the Stripe pair today, and all of them are redeployed together.
@@ -1478,7 +1478,8 @@ customer of another product would not be on file here to be told apart (§32.163
    **In `test_mode` Dodo's test cards buy real plans and credits here**, so it is set on a
    deployment with real accounts only for step 5, and set back before the first live sale.
    `DODO_PAYMENTS_METADATA_SECRETS` is a secret of Eulen's own making (`openssl rand -base64 48`;
-   at least 32 characters, and the service does not start on a shorter or an empty entry):
+   at least 32 characters, with no space around the `|` where there are two, and no service
+   starts on a shorter or an empty entry or on such a space, whichever processor is in use):
    it signs the account on every checkout, and a payment without that signature moves nobody's
    plan (§32.163). The return pages are the same three `BILLING_*_URL` variables as Stripe's.
 3. **The webhook.** In Dodo's dashboard add the endpoint `https://<the API's domain>/webhooks/dodo`
@@ -1500,6 +1501,13 @@ customer of another product would not be on file here to be told apart (§32.163
    `UPDATE stripe_events SET exhausted_at = NULL, recovery_attempts = 0, next_attempt_at = NULL WHERE stripe_event_id = '<the id logged>' AND processed_at IS NULL;`
    A payment whose fee never appears (Dodo's SDK names a fee in another currency than the
    settlement's) is refunded in Dodo's dashboard: nothing grants credits for a fee that is unknown.
+7. **A subscription paid late, after its account moved to other cover** (another plan, a seat or
+   a granted plan), is ignored and is not looked at again (§32.163), though Dodo goes on charging
+   it. The sign is a log line with the account's `user_id` saying a subscription event was
+   ignored: a warning that it "names a subscription this account is not on", or a line at
+   info that the account is on an institutional seat or a granted plan. Cancel that
+   subscription in Dodo's dashboard and refund what it charged. If the person wants it and not
+   the other cover, they buy again once the other has ended.
 
 **Before changing the processor on a deployment that has paying customers.** The ids on file are
 those of the processor that wrote them, and the other does not know them. After the change the
