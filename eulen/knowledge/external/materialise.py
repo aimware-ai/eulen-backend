@@ -56,6 +56,7 @@ paginated corpus Phase 9 ingests.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import uuid
@@ -449,6 +450,11 @@ async def materialise_all(
     failed flush otherwise poisons the whole session, so one failure would be logged and
     every later candidate — and the caller's commit — would then fail with it.
 
+    **A cancellation is not a failed candidate.** Cancelled in a statement, the connection is gone,
+    the SAVEPOINT cannot be rolled back on it, and the error that says so arrives in the
+    cancellation's place. Taken for a bad record, it would leave the caller running past its time
+    on a session that can write nothing.
+
     **Written in identity order, returned in the caller's.** Two turns meeting overlapping
     results lock the shared document rows in the same sequence, so one waits for the other
     rather than each waiting on the other. The rungs' own order is kept because the web and
@@ -466,7 +472,10 @@ async def materialise_all(
                 arabic_configuration=arabic_configuration,
                 now=now,
             )
-        except Exception:
+        except Exception as error:
+            task = asyncio.current_task()
+            if task is not None and task.cancelling():
+                raise asyncio.CancelledError from error
             logger.warning(
                 "An external result could not be materialised; the rung continues",
                 exc_info=True,

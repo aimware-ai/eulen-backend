@@ -54,19 +54,19 @@ never looked (§10.11).
 2. **Deduplicate and fuse** by canonical identifier (`fusion.py`), because one paper reached
    through three providers is one paper — and the positions it held in each are summed onto it
    rather than counted as three independent observations.
-3. **Resolve language** (§10.7.1) — each candidate is labelled with the language its own text is
-   written in, because the upstream flags are demonstrably noisy and several providers publish
-   none. Nothing is dropped for being in a different language from the question.
-4. **Exclude retracted sources** (§32.40) — *before* ranking, because exclusion is not a
+3. **Exclude retracted sources** (§32.40) — *before* ranking, because exclusion is not a
    penalty and a retracted paper must not be able to rank at all.
-5. **Refine by credibility** (§10.7) — DOAJ membership, citation count and recency order the
+4. **Refine by credibility** (§10.7) — DOAJ membership, citation count and recency order the
    passages whose fused relevance scores are identical; they never reorder one the spine
    separates. There is deliberately no relevance floor here: a floor needs a calibrated
    relevance scale (`retrieval_relevance_floor` governs the corpus rungs, whose relevance is
    an absolute `[0, 1]` claim per candidate — `ranking.relevance`), and this rung's spine is
    a reciprocal-rank sum whose units are not a threshold anybody could set.
-6. **Rerank** with the same cross-encoder the internal rungs use, then cut to what was asked
+5. **Rerank** with the same cross-encoder the internal rungs use, then cut to what was asked
    for.
+6. **Resolve language** (§10.7.1) — each paper that is left is labelled with the language its own
+   text is written in, because the upstream flags are demonstrably noisy and several providers
+   publish none. Nothing is dropped for being in a different language from the question.
 7. **Materialise** what is left into `corpus_chunks`, so a passage can be cited and §10.12 can
    verify against the stored text.
 
@@ -77,7 +77,7 @@ owe a retracted DOI the same exclusion, so the recipe is written once (§10.1.1'
 no-duplicate-evidence-path principle, applied to how evidence is *ranked* rather than only
 to where it is *sourced*).
 
-Steps 3 and 4 are filters and come before the ranking of 5 and 6. Doing
+Step 3 is a filter and comes before the ranking of 4 and 5. Doing
 credibility as a penalty inside ranking would let a retracted paper rank fourth instead of
 not at all, which is precisely what §32.40 refuses.
 

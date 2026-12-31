@@ -4,13 +4,13 @@ sourced, DOI-identifiable bibliographic record (§10.7, §10.9, §32.40).
 **Extracted from `AcademicSource._rank`, not reimplemented.** Rung 3 (the academic stack)
 and rung 4 (Firecrawl's paper index, since §33.1 item 6's redesign) both produce
 `ExternalCandidate`s that carry a scheme-prefixed identity and, where a provider said
-something about the work, `CredibilitySignals`. From that point on — resolve the declared
-language against the actual text, exclude what Crossref has marked retracted, write the
-corpus, refine by §10.7's credibility signals, rerank, cut to what was asked for — the two
-rungs need to do *the same thing*, for the same reason in each case: a retracted DOI must
-not ground an answer regardless of which vendor happened to surface it, and a candidate
-whose text is labelled with the wrong language must not either. Two independent
-implementations of that recipe are two places it can silently drift apart, which is exactly
+something about the work, `CredibilitySignals`. From that point on — exclude what Crossref has
+marked retracted, refine by §10.7's credibility signals, rerank, cut to what was asked for,
+resolve the declared language against the actual text, write the corpus — the two rungs need to do
+*the same thing*, for the same reason in each case: a retracted DOI must not ground an answer
+regardless of which vendor happened to surface it, and a candidate whose text is labelled with the
+wrong language must not either. Two independent implementations of that recipe are two places it
+can silently drift apart, which is exactly
 the duplicate-evidence-path failure §10.1.1's registry model exists to avoid one layer up.
 A rung that generates a different *kind* of evidence — the book library's ANN search, the
 web-search ladder's fetched pages — has no reason to call this; it is specific to the
@@ -18,18 +18,20 @@ provider-candidate shape `ExternalCandidate` describes, not a general ranking st
 
 **The order of the stages is the order of the guarantees, and the write comes last:**
 
-1. **Resolve language** (§10.7.1) — before anything else touches the candidate: the label is
-   corrected from the candidate's own text, and nothing is dropped for being in a different
-   language from the question.
-2. **Exclude retracted sources** (§32.40) — before ranking, because exclusion is not a
+1. **Exclude retracted sources** (§32.40) — before ranking, because exclusion is not a
    penalty and a retracted paper must not be able to rank at all. What the store knows and what
    every provider just reported are joined first (`credibility.known`), so the exclusion and the
    credibility below read one record of it, and neither waits for that record to be written.
-3. **Refine by credibility** (§10.7) — DOAJ membership, citation count and recency order the
+2. **Refine by credibility** (§10.7) — DOAJ membership, citation count and recency order the
    passages whose relevance scores are identical; they never reorder one the spine separates.
-4. **Rerank** with the cross-encoder, then cut to what was asked for. A paper whose stored text
+3. **Rerank** with the cross-encoder, then cut to what was asked for. A paper whose stored text
    will stand (`materialise.standing_text`) is ranked by that text and not by the printing just
    found, because the stored chunk is what a passage is cited as.
+4. **Resolve language** (§10.7.1), of the papers that are left: the label is corrected from the
+   paper's own text. It selects the text-search configuration a new paper is chunked under and
+   nothing before the write reads it, so no paper is dropped or moved for its language. Every
+   paper found used to be read for it, first of all; that is a letter-by-letter reading on the
+   event loop, which held up every other turn of the process as well as this one.
 5. **Materialise what is left** into `corpus_chunks`, so a passage can be cited and §10.12 can
    verify against the stored text — and so a preprint under a general repository is described as
    the preprint it is (§22.4).
@@ -39,6 +41,14 @@ written before the rerank, which reads nothing of the corpus but the text it was
 new paper takes about seventeen statements, so the fifty a search returns took longer than the
 second or so the paper rung has left once it has read its papers; the rung's deadline then
 cancelled the whole stage, and a question whose papers had been found was answered from none.
+
+**Each paper is written in a transaction of its own**, the ones that are stored already first and
+then the best first, and those written when the time runs out are what the answer gets. Every writer
+of the shared corpus waits for one lock (`corpus.lock_lexeme_statistics`), so turns that meet new
+papers at the same moment write one after another. In one transaction for all of them, a turn that
+got the lock late lost the papers it had written with the one it had not, and a stored paper, which
+takes no lock, waited behind a new one that did. With none written this raises `TimeoutError`,
+because papers that were found and could not be kept are a failure and not an empty result.
 
 **The registrants are asked beside the ranking, never before it.** What a work is decides how a
 passage is described and nothing about its order, so the lookup shares the ranking's time, ends at
@@ -59,8 +69,8 @@ the next turn that meets it.
 this stage in its own `asyncio.wait_for` against the rung's remaining budget, and
 `PaperPassageSource.search` does the same. Timeout policy — what "out of time" means for a
 rung, and what state that produces — belongs to the rung. What `deadline` changes here is what
-is given up first: the label, then the rerank, which ends `WRITE_SECONDS` before it, so that
-running short costs the papers their best order and not the student the papers.
+is given up first: the label, then the rerank, which ends `WRITE_SECONDS` before it, then the papers
+not yet written, so that running short costs the papers their best order before it costs any paper.
 
 **Disclosure travels on the candidate when the candidate has one, and on the call
 otherwise.** `materialise_all` takes one `disclosure` string as its default, which is all
@@ -132,6 +142,10 @@ A rerank that is given up leaves the order the papers already had; an unwritten 
 nothing, because it cannot be cited. Eight papers nobody has met before take about 0.2 s to write
 on an idle developer's machine, and stored ones a quarter of that."""
 
+HANDOVER_SECONDS: Final = 0.1
+"""What the write leaves of the rung's time for closing its session and returning what it has. The
+rung discards everything at its deadline, the papers already written included."""
+
 LABELS_END_SECONDS: Final = 2 * WRITE_SECONDS
 """How long before the rung's deadline the registrants stop being waited for. Twice what the write
 is thought to need, because a write slower than that must not lose its papers to a label."""
@@ -180,12 +194,7 @@ async def rank(
     """
     now = datetime.now(UTC)
 
-    # §10.7.1: before anything else touches the candidate, its language label is resolved from
-    # its own text. Nothing is dropped here: a candidate in another language from the question is
-    # the ordinary case for an English-native literature, and the label matters only for the
-    # text-search configuration the candidate is chunked under.
-    verified = _resolved(resolver, candidates)
-    if not verified:
+    if not candidates:
         return ()
 
     write_by = stop_asking = None
@@ -206,7 +215,11 @@ async def rank(
     asked = (
         asyncio.create_task(
             preprints.resolve(
-                [candidate.work for candidate in verified if candidate.registrant_preprint is None],
+                [
+                    candidate.work
+                    for candidate in candidates
+                    if candidate.registrant_preprint is None
+                ],
                 until=stop_asking,
             )
         )
@@ -214,7 +227,7 @@ async def rank(
         else None
     )
     try:
-        reported = [candidate.signals for candidate in verified if candidate.signals is not None]
+        reported = [candidate.signals for candidate in candidates if candidate.signals is not None]
         async with database.session() as session:
             stored = await store.load(session, [key for each in reported for key in each.keys])
             records = known(stored, reported)
@@ -224,7 +237,8 @@ async def rank(
             # carries, because the flag may have been filed by a provider that names it another
             # way.
             admissible = _each_once(
-                [candidate for candidate in verified if not _retracted(candidate, records)], records
+                [candidate for candidate in candidates if not _retracted(candidate, records)],
+                records,
             )
             standing = await standing_text(session, admissible)
         catalogue = asyncio.create_task(_catalogue(database, store, reported, now=now))
@@ -251,25 +265,38 @@ async def rank(
             asked.cancel()
 
     wanted = max(1, wanted)
-    chosen = {passage.document_id for passage in reranked[:wanted]}
-    written: tuple[Passage, ...] = ()
-    if chosen:
-        async with database.session() as session:
-            written = await materialise_all(
-                session,
-                _preprinted(
-                    [
-                        candidate
-                        for candidate in admissible
-                        if document_identity(candidate.canonical_id) in chosen
-                    ],
-                    answers,
-                ),
-                disclosure=disclosure,
-                english_configuration=english_configuration,
-                arabic_configuration=arabic_configuration,
-                now=now,
-            )
+    chosen = {passage.document_id: None for passage in reranked[:wanted]}
+    found = {document_identity(paper.canonical_id): paper for paper in admissible}
+    papers = _preprinted(
+        _resolved(
+            resolver,
+            [found[each] for each in sorted(chosen, key=lambda each: each not in standing)],
+        ),
+        answers,
+    )
+    written: list[Passage] = []
+    try:
+        async with asyncio.timeout(
+            None if deadline is None else deadline - HANDOVER_SECONDS - time.monotonic()
+        ):
+            for paper in papers:
+                async with database.session() as session:
+                    stored_as = await materialise_all(
+                        session,
+                        [paper],
+                        disclosure=disclosure,
+                        english_configuration=english_configuration,
+                        arabic_configuration=arabic_configuration,
+                        now=now,
+                    )
+                written += stored_as
+    except TimeoutError:
+        if not written:
+            raise
+        logger.info(
+            "The time ran out before every paper was written; the ones that were are kept",
+            extra={"papers": len(papers), "passages": len(written)},
+        )
     # The next rung of this descent reads what this one catalogued, so it is worth the moment it
     # takes, and no more than that. The write itself goes on (`_catalogue`).
     wait_until = catalogue_by if write_by is None else min(catalogue_by, write_by)
@@ -392,10 +419,10 @@ def _resolved(
 ) -> list[ExternalCandidate]:
     """`candidates`, each labelled with the language its own text is written in.
 
-    **The count of corrections is logged per turn**, because a label that is wrong more often than
-    it used to be is the first sign a provider has changed what it publishes — and because the
-    step this replaced dropped candidates without saying how many, which is how a defect that
-    removed every English abstract from every Arabic turn went unseen.
+    **The count of corrections is logged per turn, out of the papers the answer will carry**
+    (`papers`), because a label that is wrong more often than it used to be is the first sign a
+    provider has changed what it publishes. A wrong label on a paper that was found and not chosen
+    is not counted, and costs nothing: it was never used.
     """
     resolved: list[ExternalCandidate] = []
     corrected: Counter[str] = Counter()
@@ -411,7 +438,7 @@ def _resolved(
         logger.info(
             "Candidate languages resolved from their own text",
             extra={
-                "candidates": len(resolved),
+                "papers": len(resolved),
                 "language_corrections": dict(sorted(corrected.items())),
             },
         )

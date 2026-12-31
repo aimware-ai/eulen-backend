@@ -26,7 +26,7 @@ false positives** — one titled "ggplot2", one a 2006 paper on electrical imped
 tomography. A peer-reviewed assessment (arXiv:2409.10633, manual validation of 6,836
 articles) concludes the metadata "is not always accurate", overestimating English and
 underestimating other languages. This module therefore *asks* with the filter and never
-*trusts* the answer: `language.LanguageResolver` runs over every candidate's own title and
+*trusts* the answer: `language.LanguageResolver` runs over a paper's own title and
 abstract before it can ground anything.
 
 **Abstracts arrive as an inverted index and are reconstructed here.** OpenAlex publishes

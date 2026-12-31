@@ -41,8 +41,8 @@ to skip an Arabic question: the question is asked in the English representation 
 supplied (`SourceRequest.translated_terms`) and English papers ground the answer, which is then
 written in the student's language. Where no English representation exists — the router was
 unavailable, or found no concepts — the raw question is asked, as it always was. What comes back is
-kept whatever its language: `candidate_ranking.rank` labels each candidate with the language its
-own text is written in (§10.7.1) and drops nothing for the difference, exactly as rung 3 does.
+kept whatever its language: `candidate_ranking.rank` labels each paper it writes with the language
+its own text is written in (§10.7.1) and drops nothing for the difference, exactly as rung 3 does.
 `absent` is for a scope that structurally cannot exist for this request (no silo for this
 university, no personal material at all).
 

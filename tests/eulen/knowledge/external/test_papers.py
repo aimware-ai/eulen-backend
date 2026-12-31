@@ -46,8 +46,8 @@ from eulen.knowledge.external.firecrawl import (
     PaperRead,
     PaperSearchHit,
 )
-from eulen.knowledge.external.language import LanguageResolver
-from eulen.knowledge.external.materialise import ExternalCandidate
+from eulen.knowledge.external.language import LanguageResolution, LanguageResolver
+from eulen.knowledge.external.materialise import ExternalCandidate, materialise_all
 from eulen.knowledge.external.models import SourceRecord
 from eulen.knowledge.external.pacing import POLICIES, PacingDecision, ProviderPolicy
 from eulen.knowledge.external.papers import ABSTRACT_DISCLOSURE, MAX_PAPERS_READ, PaperPassageSource
@@ -56,6 +56,7 @@ from eulen.knowledge.models import CapabilityState, DocumentKind, NotCheckedReas
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import HostedReranker, NoReranker
 from eulen.knowledge.sources import PREPRINT_NOTE, SourceKind, SourceRequest
+from tests.conftest import until_waiting_on_a_lock
 from tests.eulen.knowledge.external.conftest import RecordingCredits, silent_registrants, unpaced
 
 ABSTRACT = (
@@ -1023,6 +1024,124 @@ async def test_the_registrants_are_never_waited_for_in_the_last_second(
         assert limit is not None
         assert started + asked_for - 1e-6 <= limit
         assert limit <= deadline - candidate_ranking.LABELS_END_SECONDS
+
+
+async def test_only_the_papers_that_will_be_written_have_their_language_resolved(
+    grounded: list[ExternalCandidate], caplog: pytest.LogCaptureFixture
+) -> None:
+    """Reading eighty-two abstracts letter by letter held every other turn in the process, and only
+    a paper that is written has any use for the label. The log counts those papers and no other."""
+    read: list[str] = []
+
+    class Reading(LanguageResolver):
+        def resolve(
+            self, declared: str, *, title: str = "", abstract: str = ""
+        ) -> LanguageResolution:
+            read.append(title)
+            return super().resolve(declared, title=title, abstract=abstract)
+
+    source = rung(StubFirecrawl(hits=many(50)), database=SimpleNamespace(session=nullcontext))
+    source._store = _FlagStore("doi:10.1000/many.1")
+    source._resolver = Reading(arabic_ratio=0.25)
+
+    with caplog.at_level("INFO", logger="eulen.knowledge.external.candidate_ranking"):
+        await source.search(request(language="ar", wanted=2))
+
+    assert read == ["Paper 0", "Paper 2"]
+    assert [(paper.title, paper.language) for paper in grounded] == [
+        ("Paper 0", "en"),
+        ("Paper 2", "en"),
+    ]
+    [logged] = [r.__dict__ for r in caplog.records if "resolved from their own" in r.getMessage()]
+    assert (logged["papers"], logged["language_corrections"]) == (2, {"ar->en": 2})
+
+
+@pytest.mark.parametrize(
+    ("stuck", "state", "kept"),
+    [
+        ("Paper 2", CapabilityState.OK, ["Paper 0", "Paper 1"]),
+        ("Paper 0", CapabilityState.ERROR, []),
+    ],
+)
+async def test_the_papers_already_written_are_kept_when_the_time_runs_out(
+    session: AsyncSession,
+    database: object,
+    monkeypatch: pytest.MonkeyPatch,
+    stuck: str,
+    state: CapabilityState,
+    kept: list[str],
+) -> None:
+    """Every writer of the shared corpus waits for one lock, and one paper that never got it took
+    the ones before it too. With none written the source failed, and was not empty (§10.11)."""
+
+    async def blocked(
+        session: AsyncSession, papers: Sequence[ExternalCandidate], **options: object
+    ) -> tuple[Passage, ...]:
+        if any(paper.title == stuck for paper in papers):
+            await asyncio.Event().wait()
+        return await materialise_all(session, papers, **options)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(candidate_ranking, "materialise_all", blocked)
+
+    outcome = await rung(StubFirecrawl(hits=many(4)), database=database).search(
+        request(deadline_seconds=2.0)
+    )
+
+    assert outcome.state is state
+    assert [p.document_title for p in outcome.passages] == kept
+    stored = await corpus.chunk_texts(session, [p.chunk_id for p in outcome.passages])
+    assert len(stored) == len(kept)
+
+
+async def test_a_paper_already_stored_does_not_wait_behind_one_that_is_not(
+    session: AsyncSession, database: Database
+) -> None:
+    """A book's ingestion can hold the lock for minutes. A stored paper takes no lock, so it still
+    grounds the answer, though a new one ranks above it."""
+    new, stored = many(2)
+    await rung(StubFirecrawl(hits=(stored,)), database=database).search(request())
+
+    async with database.session() as ingestion:
+        await corpus.lock_lexeme_statistics(ingestion)
+        outcome = await rung(StubFirecrawl(hits=(new, stored)), database=database).search(
+            request(deadline_seconds=2.0)
+        )
+
+    assert outcome.state is CapabilityState.OK
+    assert [p.document_title for p in outcome.passages] == ["Paper 1"]
+
+
+async def test_a_write_cancelled_while_it_waits_for_the_lock_stays_cancelled(
+    database: Database,
+) -> None:
+    """The savepoint it was in cannot be rolled back on a connection that is gone, and that error
+    took the cancellation's place: it was logged as one bad paper, and the turn went on."""
+    paper = ExternalCandidate(
+        canonical_id="doi:10.1/waiting",
+        title="Waiting",
+        text=ABSTRACT,
+        language="en",
+        kind=DocumentKind.PAPER,
+    )
+
+    async def write() -> None:
+        async with database.session() as session:
+            await materialise_all(
+                session,
+                [paper],
+                disclosure="",
+                english_configuration="english",
+                arabic_configuration="arabic",
+                now=datetime.now(UTC),
+            )
+
+    async with database.session() as holder:
+        await corpus.lock_lexeme_statistics(holder)
+        writing = asyncio.create_task(write())
+        await until_waiting_on_a_lock(database)
+        writing.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await writing
 
 
 async def test_a_locked_catalogue_costs_no_paper_and_hides_no_flag(database: Database) -> None:

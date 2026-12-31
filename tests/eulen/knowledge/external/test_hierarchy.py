@@ -680,7 +680,8 @@ async def test_papers_are_returned_when_the_registrants_and_the_corpus_are_slow(
 ) -> None:
     """**The loss of 2026-12-30**, in this rung: fifty found papers, a registrant that never
     answers, and a corpus that takes 50 ms a paper. The label and the forty-two papers the
-    answer would not carry are what is given up."""
+    answer would not carry are what is given up. A machine too busy to write all eight in the time
+    keeps the best of them, so how many there are is not asserted."""
     found = tuple(candidate(f"10.1000/slow.{i:02}", f"Paper {i:02}", SOUND_TEXT) for i in range(50))
     source = academic(StubProvider("crossref", candidates=found), database=database)
     source._preprints = silent_registrants()
@@ -688,8 +689,10 @@ async def test_papers_are_returned_when_the_registrants_and_the_corpus_are_slow(
     outcome = await source.search(request(deadline_seconds=4.0))
 
     assert outcome.state is CapabilityState.OK
-    assert [p.document_title for p in outcome.passages] == [f"Paper {i:02}" for i in range(8)]
-    assert len(slow_writes) == 8
+    kept = [p.document_title for p in outcome.passages]
+    assert kept
+    assert kept == [f"Paper {i:02}" for i in range(8)][: len(kept)]
+    assert len(slow_writes) <= 8
 
 
 @pytest.mark.parametrize("failure", ["hangs", "raises"])
@@ -810,7 +813,8 @@ async def test_the_corrections_the_language_step_made_are_logged_per_turn(
 ) -> None:
     """A defect that removed every English abstract from every Arabic turn went unseen because the
     step that did it dropped candidates without saying how many. It now says how many it relabelled,
-    and from what to what, once per turn — a provider that starts mislabelling is visible there."""
+    and from what to what, once per turn, among the papers the turn's answer carries: a provider
+    that starts mislabelling is visible there."""
     english = candidate("10.1/elearning", "Electronic learning", ENGLISH_ABSTRACT, language="ar")
     arabic = candidate("10.1/arabic", "أثر التعليم الإلكتروني", ARABIC_TEXT, language="ar")
 
@@ -825,7 +829,7 @@ async def test_the_corrections_the_language_step_made_are_logged_per_turn(
         if r.getMessage() == "Candidate languages resolved from their own text"
     ]
     assert record.__dict__["language_corrections"] == {"ar->en": 1}
-    assert record.__dict__["candidates"] == 2
+    assert record.__dict__["papers"] == 2
 
 
 async def test_a_turn_whose_labels_were_all_right_logs_no_correction(

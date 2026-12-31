@@ -40,8 +40,8 @@ one `ProviderError` was how a revoked key could cost a request per turn indefini
 and `doaj` both expose an Arabic filter and both flags are demonstrably noisy, and `pubmed`,
 `arxiv`, `crossref` and `springer` publish none on most records, so a candidate's `language` from a
 provider is a claim, not a fact. `language.LanguageResolver` is applied by the rung to every
-candidate and labels it with the language its own text is written in; nothing is dropped for being
-in a different language from the question.
+paper it writes and labels it with the language its own text is written in; nothing is dropped for
+being in a different language from the question.
 """
 
 from __future__ import annotations
