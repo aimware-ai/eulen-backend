@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -25,7 +26,8 @@ from eulen.agent.research_tools import SCHOLARLY_SOURCES
 from eulen.agent.stopcondition import RunTermStatistics
 from eulen.data.engine import Database
 from eulen.inference.client import CostCeilingReachedError, InferenceRequest, ProviderError
-from eulen.knowledge import retrieval
+from eulen.knowledge import retraction, retrieval
+from eulen.knowledge.external.credibility import CredibilityStore
 from eulen.knowledge.passages import Passage
 from tests.eulen.agent.harness import (
     Call,
@@ -51,6 +53,7 @@ from tests.eulen.agent.test_run_lifecycle import (
     _start,
     _student_credits,
 )
+from tests.eulen.knowledge.external.test_materialise import candidate, write_alone
 
 ANGLES = ["How chromosomes separate", "How nuclei form", "What goes wrong"]
 SEPARATE, NUCLEI, ERRORS = "What pulls chromatids apart?", "What rebuilds the envelope?", "Errors?"
@@ -518,6 +521,116 @@ async def test_a_round_runs_no_more_tasks_than_it_has_searches_for(
     assert index.asked == ["spindle", "envelope"]
     # The task left over was run as planned; nothing was paid to plan it again.
     assert len(built.client.calls(PLAN_PURPOSE)) == 1
+
+
+# --------------------------------------------------- a paper retracted while a run goes on ---
+
+
+@pytest.fixture
+async def doubtful(world: World) -> Passage:
+    """A stored paper the word "doubtful" finds, not known to be retracted."""
+    (found,) = await write_alone(
+        world.database,
+        candidate("doi:10.1/doubtful", title="Doubtful", text="Chromatids glue themselves back."),
+    )
+    _index(world).table["doubtful"] = [found]
+    return found
+
+
+async def _retract(world: World) -> None:
+    async with world.database.session() as session:
+        await CredibilityStore().set_retracted(session, ["10.1/doubtful"], now=datetime.now(UTC))
+
+
+async def test_what_one_search_learns_is_applied_to_one_beside_it_that_had_answered(
+    world: World, doubtful: Passage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    descend = _index(world).descend
+
+    async def learning(registry: Any, *, request: Any, **options: Any) -> retrieval.Grounding:
+        if request.query == "spindle":
+            await _retract(world)
+        return await descend(registry, request=request, **options)
+
+    monkeypatch.setattr(retrieval, "descend", learning)
+    client = world.client
+    client.say("plan", plan(task(1, SEPARATE)))
+    client.research(SEPARATE, Call(("doubtful", "spindle")), _note("The spindle pulls", SPINDLE))
+
+    await deep_research.execute(await _start(world), _collaborators(world, Embedder()))
+
+    read = _text(client.asked_to_find(SEPARATE)[-1])
+    assert SPINDLE.text in read
+    assert doubtful.text not in read
+
+
+async def test_a_paper_retracted_after_a_task_read_it_leaves_the_run_with_its_finding(
+    world: World, doubtful: Passage
+) -> None:
+    """The task has read it and quotes it. Neither the record nor the report may."""
+    client = world.client
+    client.say("plan", plan(task(1, SEPARATE), task(2, NUCLEI)), next_tasks(task(3, ERRORS)))
+    written = _note("They glue back", doubtful)
+    written.before = lambda: _retract(world)
+    client.research(SEPARATE, Call(("doubtful", "spindle")), written)
+    client.research(NUCLEI, Call(("envelope",)), _note("It reassembles", ENVELOPE))
+    run_id = await _start(world)
+
+    await deep_research.execute(run_id, _collaborators(world, Embedder()))
+
+    replanned = _text(client.calls(PLAN_PURPOSE)[1])
+    report = _text(client.calls(SYNTHESIS_PURPOSE)[0])
+    for request in (replanned, report):
+        assert doubtful.text not in request
+        assert "1. How chromosomes separate — looked into, no quoted finding" in request
+    assert SPINDLE.text in report and ENVELOPE.text in report
+    assert doubtful.chunk_id not in {
+        p.chunk_id for p in (await _checkpoint(world, run_id)).passages
+    }
+
+
+async def test_a_paper_retracted_after_the_last_round_is_not_in_the_report(
+    world: World, doubtful: Passage, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = world.client
+    client.say("plan", plan(task(1, SEPARATE)))
+    client.research(SEPARATE, Call(("doubtful", "spindle")), _note("They glue back", doubtful))
+    write = deep_research._Execution._report
+
+    async def later(run: Any) -> Any:
+        assert doubtful.chunk_id in run.budget.gathered
+        await _retract(world)
+        return await write(run)
+
+    monkeypatch.setattr(deep_research._Execution, "_report", later)
+
+    await deep_research.execute(await _start(world), _collaborators(world, Embedder()))
+
+    report = _text(client.calls(SYNTHESIS_PURPOSE)[0])
+    assert doubtful.text not in report
+    assert SPINDLE.text in report
+
+
+@pytest.mark.parametrize("answers", [False, True])
+async def test_a_run_that_cannot_check_its_evidence_goes_on(
+    world: World, doubtful: Passage, monkeypatch: pytest.MonkeyPatch, answers: bool
+) -> None:
+    async def broken(*_: object, **__: object) -> set[uuid.UUID]:
+        if answers:
+            raise ConnectionError("the database is away")
+        await asyncio.sleep(3600)
+        return set()
+
+    monkeypatch.setattr(deep_research, "CHECK_SECONDS", 0.05)
+    monkeypatch.setattr(retraction, "withdrawn", broken)
+    client = world.client
+    client.say("plan", plan(task(1, SEPARATE)))
+    client.research(SEPARATE, Call(("doubtful",)), _note("They glue back", doubtful))
+
+    outcome = await deep_research.execute(await _start(world), _collaborators(world, Embedder()))
+
+    assert outcome.status == "completed"
+    assert doubtful.text in _text(client.calls(SYNTHESIS_PURPOSE)[0])
 
 
 def test_a_round_is_never_wider_than_the_plan_is_told() -> None:

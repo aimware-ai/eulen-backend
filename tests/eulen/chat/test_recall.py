@@ -4,24 +4,28 @@ opening from the student's earlier ones (`chat/recall.py`)."""
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
 
+from eulen.accounts.models import User
 from eulen.chat import recall, service
 from eulen.chat.models import Message as MessageRow
-from eulen.chat.models import MessageRole, Thread
+from eulen.chat.models import MessageCitation, MessageRole, Thread
 from eulen.chat.recall import RECALL_CLOSE, RECALL_OPEN, RECALL_TOKENS, Cited
 from eulen.chat.turn import Prepared
+from eulen.data.engine import Database
 from eulen.inference.tokens import count_text
 from eulen.inference.wire import Message
-from eulen.knowledge import retrieval
+from eulen.knowledge import retraction, retrieval
+from eulen.knowledge.external.credibility import CredibilityStore
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.routing import RoutingDecision
 from eulen.knowledge.scope import Scope, ScopeKind
 from tests.eulen.chat.test_compaction import _prepared, _runner, _summaries, _thread
+from tests.eulen.knowledge.external.test_materialise import candidate, write_alone
 
 
 def _conversation() -> list[Message]:
@@ -269,8 +273,14 @@ class _Database:
         return _Session()
 
 
+async def _none_withdrawn(*_: object, user_id: uuid.UUID | None) -> set[uuid.UUID]:
+    return set()
+
+
 async def _asked_for(
-    monkeypatch: pytest.MonkeyPatch, **overrides: Any
+    monkeypatch: pytest.MonkeyPatch,
+    withdrawn: Callable[..., Awaitable[set[uuid.UUID]]] | None = None,
+    **overrides: Any,
 ) -> tuple[list[uuid.UUID | None], tuple[Passage, ...]]:
     """The reader `_cited` reads evidence as, and what it brought back."""
     entry = _evidence()[0]
@@ -289,6 +299,7 @@ async def _asked_for(
 
     monkeypatch.setattr(service, "cited_chunks", chunks)
     monkeypatch.setattr(retrieval, "recover", recover)
+    monkeypatch.setattr(retraction, "withdrawn", withdrawn or _none_withdrawn)
     runner = _runner(_summaries())
     runner._database = _Database()  # type: ignore[assignment]
     prepared: Prepared = _prepared(_thread(6), None, answers=(answer,), **overrides)
@@ -337,6 +348,73 @@ async def test_evidence_that_cannot_be_read_costs_the_turn_nothing(
     prepared = _prepared(_thread(6), None, answers=(uuid.uuid4(),))
 
     assert await runner._cited(prepared, RoutingDecision(needs_retrieval=False), held=()) == ()
+
+
+async def test_evidence_that_cannot_be_checked_is_not_used(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def broken(*_: object, user_id: uuid.UUID | None) -> set[uuid.UUID]:
+        raise ConnectionError("the database is away")
+
+    _, found = await _asked_for(monkeypatch, broken, words="the 1858 land code")
+
+    assert found == ()
+
+
+async def test_a_paper_retracted_since_it_was_cited_is_not_evidence_again(
+    database: Database,
+) -> None:
+    """An earlier answer cites two papers, and one is retracted before the student asks again."""
+    kept = await write_alone(
+        database, candidate("doi:10.1/kept", title="Kept", text="Melatonin dosage was 3 mg.")
+    )
+    gone = await write_alone(
+        database, candidate("doi:10.1/gone", title="Gone", text="Melatonin dosage was 5 mg.")
+    )
+    async with database.session() as session:
+        student = User(email=f"reader-{uuid.uuid4().hex[:8]}@example.edu.jo")
+        session.add(student)
+        await session.flush()
+        thread = Thread(user_id=student.id)
+        session.add(thread)
+        await session.flush()
+        answer = MessageRow(
+            id=(answered := uuid.uuid4()),
+            thread_id=thread.id,
+            role=MessageRole.ASSISTANT,
+            content="3 mg or 5 mg",
+            branch_root_id=answered,
+            sequence=1,
+        )
+        session.add(answer)
+        await session.flush()
+        session.add_all(
+            MessageCitation(
+                message_id=answer.id,
+                chunk_id=passage.chunk_id,
+                quote=passage.text,
+                char_start=0,
+                char_end=1,
+                verified=True,
+            )
+            for passage in (*kept, *gone)
+        )
+        reader, cited = student.id, answer.id
+    runner = _runner(_summaries())
+    runner._database = database
+    prepared = _prepared(
+        _thread(6), None, answers=(cited,), user_id=reader, words="which melatonin dosage?"
+    )
+
+    async def evidence() -> set[str]:
+        found = await runner._cited(prepared, RoutingDecision(needs_retrieval=False), held=())
+        return {passage.document_title for passage in found}
+
+    assert await evidence() == {"Kept", "Gone"}
+    async with database.session() as session:
+        await CredibilityStore().set_retracted(session, ["10.1/gone"], now=datetime.now(UTC))
+
+    assert await evidence() == {"Kept"}
 
 
 # ----------------------------------------------------------- what a turn brings back ---

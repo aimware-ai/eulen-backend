@@ -5,7 +5,7 @@ Revises: 0116
 Created: 2026-12-31
 
 **A stored paper does not say which paper it is.** Its id is a hash of one identifier (0042), so a
-passage an earlier answer cited cannot be checked against the retractions learnt since (§32.163).
+passage an earlier answer cited cannot be checked against the retractions learnt since (§32.164).
 `source_name` holds that identifier, `doi:…` or another scheme's, or `url:…` for a web page; every
 other name of the paper is in `source_records`. Null is a document with none kept: a book, a
 student's own file, or one stored before.

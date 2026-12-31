@@ -396,6 +396,15 @@ class CorpusDocument(Base):
     """Whether the source carried a usable text layer, so no OCR was spent on it
     (§10.3.2). Recorded because it is the branch the ingestion cost model turns on."""
 
+    source_name: Mapped[str | None] = mapped_column(Text, default=None)
+    """The identifier of the paper this is or is part of, `doi:…` or another scheme's, or `url:…`
+    for a web page (`external.materialise.ExternalCandidate.work`).
+
+    **What the document is checked by when it is used again** (`retraction.withdrawn`, §32.164):
+    `id` is a hash of an identifier and cannot be turned back. `source_records` has the paper's
+    other names. Null for a book and a student's own file, which no outside source gave, and for a
+    document stored before the column that has not been met since and that 0118 could not name."""
+
     preprint: Mapped[bool] = mapped_column(
         Boolean, server_default=sql_text("false"), nullable=False
     )

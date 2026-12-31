@@ -30,7 +30,8 @@ twice asks Crossref the same question twice.
 **The last seven days on every run, and the whole feed at once on a new deployment and then
 every week** (`WHOLE_FEED`). Until the feed has been read to its end, §32.40's exclusion knows
 only part of what is retracted, so the first run reads all of it: tens of requests, where an
-ordinary run is one.
+ordinary run is one. With it, OpenAlex is asked for the retracted works it holds no abstract of
+(`_learn_from_openalex`, §32.164): a search never returns them, and Crossref does not list them all.
 
 **Paced, and as background work** (§32.73). Every page passes the same gate every vendor call
 passes, and it passes it as *background*: the sweep has a schedule and no student waiting, so
@@ -78,6 +79,7 @@ from eulen.data.engine import Database
 from eulen.data.scheduling import DueWork, DueWorkRepository, ensure_system_schedule
 from eulen.knowledge.external.credibility import CredibilityStore, FlaggedWork
 from eulen.knowledge.external.pacing import PacingDecision, PacingRefusal, ProviderPacer
+from eulen.knowledge.external.providers import ProviderError, ProviderRejectedError
 from eulen.knowledge.external.providers.crossref import NAME as CROSSREF
 from eulen.knowledge.external.providers.crossref import CrossrefProvider
 from eulen.knowledge.external.providers.openalex import NAME as OPENALEX
@@ -101,7 +103,7 @@ class RetractionSweep:
     openalex: OpenAlexProvider
     pacer: ProviderPacer
     metering: CreditService
-    """Where the verification's billed OpenAlex requests are recorded, as Eulen's: no student
+    """Where the sweep's billed OpenAlex requests are recorded, as Eulen's: no student
     caused them (`eulen.knowledge.charging`)."""
     interval: timedelta
 
@@ -152,6 +154,17 @@ WHOLE_FEED_DAYS: Final = 7
 It finds what the daily window missed, and it confirms every flag Crossref still lists, which
 leaves the ones it no longer does as the oldest and so the next verified."""
 
+RETRIES: Final = 5
+"""How many times, in all, one read of OpenAlex's list asks again for a page it was not given.
+
+For the whole read rather than for each page, so that a bad hour cannot take the time the
+verification after it needs: five waits, and the requests that led to them, are at most twelve
+minutes of the job's sixty."""
+
+RETRY_SECONDS: Final = 75.0
+"""The wait before each. Longer than the pacer leaves OpenAlex alone after a failure
+(`ProviderPolicy.penalty_seconds`), so that the next request is not refused for the last one."""
+
 VERIFY_BATCH: Final = 50
 """How many flagged works one verification round asks about.
 
@@ -167,7 +180,8 @@ thousands and a pass that tried them all would hit the job's time limit. Oldest 
 (`CredibilityStore.oldest_retractions`), a flag's age is bounded by the corpus over this budget
 rather than being open-ended; and §32.73 paces each request as it does each page. A round is at
 most one Crossref request and two billed OpenAlex ones, so a run costs at most $0.016 and takes
-at most 160 of OpenAlex's 900 daily calls."""
+at most 160 of OpenAlex's 900 daily calls. A run that reads the whole feed takes about 335 more
+(33,457 works on 2026-12-31, `PER_PAGE_MAXIMUM` to a page)."""
 
 
 def _withdrawn(
@@ -187,8 +201,8 @@ def _withdrawn(
 async def _record_openalex_cost(sweep: RetractionSweep, calls: int) -> None:
     """File the billed OpenAlex requests as Eulen's own spend (§18.9 Group F).
 
-    Recording never gates the work (§32.44): a verification that has already asked OpenAlex does
-    not lose its answers to a failed ledger write, and the nightly reconciliation is what makes a
+    Recording never gates the work (§32.44): a sweep that has already asked OpenAlex does not
+    lose its answers to a failed ledger write, and the nightly reconciliation is what makes a
     persistent one visible.
     """
     if calls <= 0:
@@ -198,9 +212,7 @@ async def _record_openalex_cost(sweep: RetractionSweep, calls: int) -> None:
             vendor=Vendor.OPENALEX, units=calls, purpose=Purpose.CHAT, at=datetime.now(UTC)
         )
     except Exception:
-        logger.warning(
-            "The retraction verification's OpenAlex spend could not be recorded", exc_info=True
-        )
+        logger.warning("The retraction sweep's OpenAlex spend could not be recorded", exc_info=True)
 
 
 @asynccontextmanager
@@ -240,6 +252,70 @@ async def _walk(sweep: RetractionSweep, since: str | None) -> tuple[int, bool]:
         async with sweep.database.session() as session:
             marked += await CredibilityStore().set_retracted(session, page, now=datetime.now(UTC))
     return marked, True
+
+
+async def _learn_from_openalex(sweep: RetractionSweep) -> None:
+    """Store the retracted works OpenAlex holds no abstract of, which no search returns, each page
+    as it arrives.
+
+    Crossref lists most of them by DOI. The rest, and every other name of all of them, are learnt
+    here alone. **Nothing here stops the rest of the sweep**, and a page that cannot be stored is
+    passed over: the next whole walk starts at the beginning, so what ended one at a page would end
+    the next there too. A page that is not given is asked for again (`RETRIES`).
+    """
+    if not sweep.openalex.available():
+        return
+    listed = unstored = calls = 0
+    retries = RETRIES
+    cursor: str | None = "*"
+    try:
+        while cursor is not None:
+            page = refusal = None
+            try:
+                async with _slot(sweep, OPENALEX) as decision:
+                    refusal = decision.refusal
+                    if decision.allowed:
+                        page = await sweep.openalex.retracted_without_abstract(
+                            cursor=cursor, timeout=REQUEST_SECONDS
+                        )
+            except ProviderRejectedError:
+                raise
+            except ProviderError:
+                if not retries:
+                    raise
+                logger.info("OpenAlex did not give a page of its retracted works", exc_info=True)
+            if page is None:
+                if not retries or refusal not in (None, PacingRefusal.COOLDOWN):
+                    break
+                retries -= 1
+                await asyncio.sleep(RETRY_SECONDS)
+                continue
+            works, cursor = page
+            calls += 1
+            try:
+                async with sweep.database.session() as session:
+                    await CredibilityStore().record(session, works, now=datetime.now(UTC))
+            except Exception:
+                unstored += len(works)
+                logger.warning(
+                    "A page of OpenAlex's retracted works could not be stored", exc_info=True
+                )
+            else:
+                listed += len(works)
+        logger.info(
+            "OpenAlex's retracted works were read"
+            if cursor is None
+            else "OpenAlex's retracted works were read in part; the rest wait a week",
+            extra={"works_listed": listed, "works_not_stored": unstored},
+        )
+    except Exception:
+        logger.warning(
+            "OpenAlex's retracted works could not all be read; the rest wait a week",
+            exc_info=True,
+            extra={"works_listed": listed, "works_not_stored": unstored},
+        )
+    finally:
+        await _record_openalex_cost(sweep, calls)
 
 
 async def _verify_flags(sweep: RetractionSweep, *, started: datetime) -> int:
@@ -332,6 +408,7 @@ async def refresh_retractions(ctx: dict[str, Any]) -> int:
                     started + timedelta(days=WHOLE_FEED_DAYS, hours=1),
                     reference=WHOLE_FEED,
                 )
+            await _learn_from_openalex(sweep)
 
     cleared = await _verify_flags(sweep, started=started)
 
