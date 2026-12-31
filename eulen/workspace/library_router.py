@@ -593,8 +593,9 @@ async def _enqueue(request: Request, *, item_id: uuid.UUID, reservation_id: uuid
 
     **An upload no worker receives is failed, not left `pending`.** Nothing sweeps a pending
     Library item back into the queue, so the student would watch it wait for nothing. The row
-    records `not_dispatched`, and its action is closed with the request (`admit_for_worker`) — which
-    itself still succeeds: the item's own state is what says what happened (§7.7's visible state).
+    records `not_dispatched`, unless the file has been sent again since and waits for that request's
+    job, and its action is closed with the request (`admit_for_worker`) — which itself still
+    succeeds: the item's own state is what says what happened (§7.7's visible state).
     """
     runtime = runtime_of(request)
     if runtime.queue is not None and runtime.queue_of is not None:
@@ -612,7 +613,11 @@ async def _enqueue(request: Request, *, item_id: uuid.UUID, reservation_id: uuid
         logger.warning("No job queue is reachable; the Library upload cannot be ingested")
     async with runtime.database.session() as session:
         item = await session.get(LibraryItem, item_id, with_for_update={"key_share": True})
-        if item is not None and item.ingest_status is LibraryIngestStatus.PENDING:
+        if (
+            item is not None
+            and item.ingest_status is LibraryIngestStatus.PENDING
+            and read_for(item.ingest_engine) in (None, reservation_id)
+        ):
             item.ingest_status = LibraryIngestStatus.FAILED
             item.error_reason = IngestErrorReason.NOT_DISPATCHED
     return False

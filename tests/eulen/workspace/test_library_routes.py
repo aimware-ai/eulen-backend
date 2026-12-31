@@ -13,6 +13,7 @@ import asyncio
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime
+from decimal import Decimal
 from itertools import count
 from typing import Any, ClassVar, cast
 
@@ -21,14 +22,18 @@ import pytest
 from fastapi import FastAPI, status
 from sqlalchemy import select
 
+from eulen.accounts.ledger import open_exposure
 from eulen.accounts.metering import CreditLedgerEntry, LedgerStatus
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.chat.models import Message, MessageCitation, MessageRole, Thread
 from eulen.data.objects import ObjectStorage, StoragePrefix, sha256_digest
 from eulen.knowledge import corpus
-from eulen.knowledge.ingestion.staging import staged_key
-from eulen.knowledge.ingestion.upload import upload_wait_delay
+from eulen.knowledge.ingestion.metering import UploadMetering
+from eulen.knowledge.ingestion.pipeline import Pipeline
+from eulen.knowledge.ingestion.registry import ACCEPTED_TYPES
+from eulen.knowledge.ingestion.staging import reading_for, staged_key
+from eulen.knowledge.ingestion.upload import UploadIngestor, UploadJob, upload_wait_delay
 from eulen.knowledge.models import (
     CorpusChunk,
     CorpusDocument,
@@ -36,12 +41,27 @@ from eulen.knowledge.models import (
     DocumentKind,
 )
 from eulen.workspace import jobs as workspace_jobs
+from eulen.workspace.ingestion import LibraryStore
 from eulen.workspace.library_router import INGEST_LIBRARY_ITEM_JOB
 from eulen.workspace.models import LibraryIngestStatus, LibraryItem, LibraryItemKind
 from eulen.workspace.runtime import STATE_ATTRIBUTE, WorkspaceRuntime
-from tests.conftest import StubIdentityProvider, bearer, unreachable_broker
+from tests.conftest import (
+    StubIdentityProvider,
+    bearer,
+    unreachable_broker,
+    until_waiting_on_a_lock,
+)
 from tests.eulen.agent.conftest import RecordingQueue, signed_in
-from tests.eulen.chat.test_ingestion import FakeStorage
+from tests.eulen.chat.test_ingestion import (
+    PAGE_CREDITS,
+    FakeStorage,
+    _BrokenOcr,
+    _image_pipeline,
+    _ingestor,
+    _ledger_entry,
+    _never_requeued,
+)
+from tests.eulen.knowledge.ingestion.conftest import png
 from tests.eulen.workspace.conftest import ctx, jobs_for
 
 TOKEN = "library-student"
@@ -250,6 +270,69 @@ class TestAnUpload:
         assert body["upload"] is None
         assert await _charged(workspace) == ["released"]
 
+    async def test_a_late_dispatch_failure_leaves_an_item_sent_again_to_its_own_job(
+        self,
+        api: httpx2.AsyncClient,
+        student: uuid.UUID,
+        workspace: WorkspaceRuntime,
+        queue: RecordingQueue,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The queue took so long to refuse that the upload had failed and been sent again. The
+        item is `pending` for that request now, whose job is on its way."""
+        newer = reading_for(uuid.uuid4())
+
+        async def refused(name: str, item_id: str, *_: str, _queue_name: str) -> None:
+            async with workspace.database.session() as session:
+                item = await session.get(LibraryItem, uuid.UUID(item_id))
+                assert item is not None
+                item.ingest_engine = newer
+            raise OSError("the queue went away")
+
+        monkeypatch.setattr(queue, "enqueue_job", refused)
+
+        sent = await api.post("/v1/library/items/upload", json=_upload(), headers=bearer(TOKEN))
+
+        item = await _item(workspace, sent.json()["id"])
+        assert (item.ingest_status, item.error_reason) == (LibraryIngestStatus.PENDING, None)
+        assert item.ingest_engine == newer
+        assert await _charged(workspace) == ["released"]
+
+    async def test_a_dispatch_failure_leaves_an_item_a_worker_is_taking(
+        self,
+        api: httpx2.AsyncClient,
+        student: uuid.UUID,
+        workspace: WorkspaceRuntime,
+        queue: RecordingQueue,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The queue took the job and its answer was lost. The request waits for the worker that is
+        claiming the item, and does not fail what is being read."""
+        claiming: list[asyncio.Task[None]] = []
+
+        async def claim(item_id: str, claimed: asyncio.Event) -> None:
+            async with workspace.database.session() as session:
+                item = await session.get(LibraryItem, uuid.UUID(item_id))
+                assert item is not None
+                item.ingest_status = LibraryIngestStatus.PROCESSING
+                await session.flush()
+                claimed.set()
+                await until_waiting_on_a_lock(workspace.database)
+
+        async def unanswered(name: str, item_id: str, *_: str, _queue_name: str) -> None:
+            claimed = asyncio.Event()
+            claiming.append(asyncio.create_task(claim(item_id, claimed)))
+            await claimed.wait()
+            raise OSError("the queue went away")
+
+        monkeypatch.setattr(queue, "enqueue_job", unanswered)
+
+        sent = await api.post("/v1/library/items/upload", json=_upload(), headers=bearer(TOKEN))
+        await claiming[0]
+
+        item = await _item(workspace, sent.json()["id"])
+        assert (item.ingest_status, item.error_reason) == (LibraryIngestStatus.PROCESSING, None)
+
     async def test_with_no_queue_at_all_is_failed_too(
         self,
         api_app: FastAPI,
@@ -374,6 +457,96 @@ class TestAnUpload:
         assert await workspace_jobs.ingest_library_item(ctx(jobs), item_id, first) == "ready"
         assert (await _item(workspace, item_id)).ingest_status is LibraryIngestStatus.READY
         assert sorted(await _charged(workspace)) == ["released", "settled"]
+
+    async def test_a_file_sent_again_is_paid_for_once_when_its_first_job_comes_back_last(
+        self,
+        api_app: FastAPI,
+        api: httpx2.AsyncClient,
+        student: uuid.UUID,
+        workspace: WorkspaceRuntime,
+        queue: RecordingQueue,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The first reading was billed, then failed, and its worker died before it closed the
+        action. Once the second is done the item no longer says which job it was read for, so only
+        having closed the first action keeps the student from paying for both."""
+        monkeypatch.setattr(Pipeline, "accepted_types", lambda _: ACCEPTED_TYPES)
+        picture, engine = png(1200, 900), _BrokenOcr(reads=9)
+        body = _upload(picture, filename="heart.png", mime="image/png")
+        sent = await api.post("/v1/library/items/upload", json=body, headers=bearer(TOKEN))
+        assert sent.status_code == status.HTTP_201_CREATED, sent.text
+        [(_, (item_id, first))] = queue.jobs
+        identifier, database = uuid.UUID(item_id), workspace.database
+        ingestor = replace(
+            _ingestor(
+                database,
+                FakeStorage({staged_key(identifier): picture}),
+                jobs_for(api_app, workspace).require_ingestor().core.metering.credits,
+                pipeline=_image_pipeline(engine),
+            ).core,
+            store=LibraryStore(database),
+            shows_images=False,
+        )
+
+        async def deliver(action: str) -> str:
+            return await UploadJob(ingestor=ingestor, database=database).run(
+                identifier,
+                uuid.UUID(action),
+                language="en",
+                waited=0,
+                final_attempt=True,
+                requeue=_never_requeued,
+            )
+
+        async def lost(*_: object, **__: object) -> None:
+            raise OSError("the database went away")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(UploadIngestor, "_write", lost)
+            patched.setattr(UploadMetering, "close", lost)
+            with pytest.raises(OSError, match="went away"):
+                await deliver(first)
+        await api.post("/v1/library/items/upload", json=body, headers=bearer(TOKEN))
+        [_, (_, (_, second))] = queue.jobs
+
+        assert await deliver(second) == "ready"
+        assert await deliver(first) == "ready"
+
+        charged = [
+            (await _ledger_entry(database, uuid.UUID(action))).charged_credits
+            for action in (first, second)
+        ]
+        assert charged == [Decimal(0), PAGE_CREDITS]
+        assert engine.calls == 2, "read once for each time it was sent"
+
+    async def test_sending_a_failed_file_again_keeps_what_its_first_reading_may_have_cost(
+        self,
+        api: httpx2.AsyncClient,
+        student: uuid.UUID,
+        workspace: WorkspaceRuntime,
+        queue: RecordingQueue,
+    ) -> None:
+        """The worker died with a page out for reading: nobody saw what it cost, so the most it can
+        have cost stays on the action's record as Eulen's (§32.108)."""
+        await api.post("/v1/library/items/upload", json=_upload(), headers=bearer(TOKEN))
+        [(_, (item_id, first))] = queue.jobs
+        async with workspace.database.session() as session:
+            await open_exposure(
+                session,
+                identifier=uuid.uuid4(),
+                user_id=student,
+                reservation_id=uuid.UUID(first),
+                credits_bound=PAGE_CREDITS,
+                absorbed=False,
+            )
+        store = LibraryStore(workspace.database)
+        await store.mark_failed(uuid.UUID(item_id), "interrupted", uuid.UUID(first))
+
+        await api.post("/v1/library/items/upload", json=_upload(), headers=bearer(TOKEN))
+
+        entry = await _ledger_entry(workspace.database, uuid.UUID(first))
+        assert (entry.status, entry.charged_credits) == (LedgerStatus.RELEASED, Decimal(0))
+        assert entry.unaccounted_credits == PAGE_CREDITS
 
 
 class TestReferences:

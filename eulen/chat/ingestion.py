@@ -121,19 +121,20 @@ class AttachmentStore:
 
     async def mark_ready(
         self, subject_id: uuid.UUID, extraction: Extraction, action: uuid.UUID | None
-    ) -> None:
+    ) -> bool:
         async with self._database.session() as session:
             attachment = await session.get(
                 Attachment, subject_id, with_for_update={"key_share": True}
             )
             if attachment is None:
-                return
+                return False
             if (
                 not extraction.document.engine
                 and attachment.ingest_engine
                 and not attachment.read_again_for(action)
             ):
-                return  # Another run read it, or is reading it.
+                # Another run read it, or is reading it.
+                return attachment.ingest_status is IngestStatus.READY
             now = datetime.now(UTC)
             attachment.mime = extraction.entry.mime
             attachment.ingest_status = IngestStatus.READY
@@ -142,6 +143,7 @@ class AttachmentStore:
             attachment.page_count = extraction.document.page_count
             attachment.error_reason = None
             attachment.ingested_at = now
+            return True
 
     async def mark_failed(
         self, subject_id: uuid.UUID, reason: str, action: uuid.UUID | None

@@ -82,7 +82,7 @@ from eulen.knowledge.models import (
     CorpusDocument,
     DocumentKind,
 )
-from tests.conftest import CATALOGUED_CHAT_MODEL
+from tests.conftest import CATALOGUED_CHAT_MODEL, until_waiting_on_a_lock
 from tests.eulen.knowledge.ingestion.conftest import (
     born_digital_pdf,
     docx,
@@ -1025,6 +1025,27 @@ async def test_a_job_whose_action_is_closed_never_replaces_the_reason_an_upload_
         row = await session.get(Attachment, identifier)
         assert row is not None
         assert (row.ingest_status, row.error_reason) == (IngestStatus.FAILED, left)
+
+
+async def test_a_job_delivered_again_never_takes_back_an_attachment_becoming_ready(
+    database: Database, student: uuid.UUID
+) -> None:
+    """It asks about the attachment while the run that read it is marking it ready. It waits for
+    that, and finds it ready."""
+    identifier, _ = await _attachment(database, student, born_digital_pdf(LINES))
+
+    async with database.session() as session:
+        row = await session.get(Attachment, identifier)
+        assert row is not None
+        row.ingest_status, row.ingest_engine = IngestStatus.READY, "docling"
+        await session.flush()
+        claiming = asyncio.create_task(AttachmentStore(database).claim(identifier, uuid.uuid4()))
+        await until_waiting_on_a_lock(database)
+
+    assert await claiming == upload.UploadOutcome(ready=True, engine="docling")
+    async with database.session() as session:
+        row = await session.get(Attachment, identifier)
+        assert row is not None and row.ingest_status is IngestStatus.READY
 
 
 async def test_a_picture_there_is_no_room_to_read_is_still_shown(

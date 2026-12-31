@@ -107,11 +107,11 @@ class LibraryStore:
 
     async def mark_ready(
         self, subject_id: uuid.UUID, extraction: Extraction, action: uuid.UUID | None
-    ) -> None:
+    ) -> bool:
         async with self._database.session() as session:
             item = await session.get(LibraryItem, subject_id, with_for_update={"key_share": True})
             if item is None:
-                return
+                return False
             now = datetime.now(UTC)
             item.mime = extraction.entry.mime
             item.ingest_status = LibraryIngestStatus.READY
@@ -120,6 +120,7 @@ class LibraryStore:
             item.page_count = extraction.document.page_count
             item.error_reason = None
             item.ingested_at = now
+            return True
 
     async def mark_failed(
         self, subject_id: uuid.UUID, reason: str, action: uuid.UUID | None

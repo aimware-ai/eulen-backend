@@ -487,7 +487,8 @@ async def _enqueue(
     the attachment's own state, `GET /v1/attachments/{id}`, which is the visible state §7.7
     requires. **But it does not leave the row `pending` either.** Nothing sweeps a pending
     attachment back into the queue, so "pending" would mean an upload that never ingests. It is
-    failed as `not_dispatched`, and its action is closed with the request (`admit_for_worker`).
+    failed as `not_dispatched`, unless it has been sent again since and waits for that request's
+    job, and its action is closed with the request (`admit_for_worker`).
     """
     runtime = runtime_of(request)
     if runtime.queue is not None and runtime.queue_of is not None:
@@ -515,11 +516,13 @@ async def _enqueue(
         attachment = await session.get(
             Attachment, attachment_id, with_for_update={"key_share": True}
         )
-        if attachment is not None and attachment.ingest_status is IngestStatus.PENDING:
+        if attachment is None:
+            return False
+        if attachment.ingest_status is not IngestStatus.PENDING:
+            attachment.stop_reading_again(reservation_id)
+        elif read_for(attachment.ingest_engine) in (None, reservation_id):
             attachment.ingest_status = IngestStatus.FAILED
             attachment.error_reason = IngestErrorReason.NOT_DISPATCHED
-        elif attachment is not None:
-            attachment.stop_reading_again(reservation_id)
     return False
 
 

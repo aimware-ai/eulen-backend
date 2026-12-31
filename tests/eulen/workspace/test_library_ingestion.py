@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
-from typing import cast
+from typing import Any, cast
 
 import httpx2
 import pytest
@@ -40,6 +40,7 @@ from eulen.knowledge.models import CorpusChunk, CorpusChunkEmbedding, CorpusDocu
 from eulen.workspace import library
 from eulen.workspace.ingestion import LibraryIngestor, LibraryStore
 from eulen.workspace.models import LibraryIngestStatus, LibraryItem, LibraryItemKind
+from tests.conftest import until_waiting_on_a_lock
 from tests.eulen.chat.test_ingestion import LINES, PDF, TEXT, FakeStorage, _pipeline
 from tests.eulen.knowledge.ingestion.conftest import born_digital_pdf, png
 from tests.eulen.knowledge.ingestion.test_pipeline import CountingOcr
@@ -248,9 +249,36 @@ async def test_another_run_never_takes_back_an_item_becoming_ready(
         else:
             acting = store.mark_failed(identifier, IngestErrorReason.INTERRUPTED, None)
         waiting = asyncio.ensure_future(acting)
-        await asyncio.sleep(0.3)
-        assert not waiting.done()
+        await until_waiting_on_a_lock(database)
     await waiting
+
+    assert await _status(database, identifier) == ("ready", None)
+
+
+async def test_an_item_that_was_read_keeps_no_reason_it_failed_for(
+    database: Database, owner: uuid.UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another delivery is failing the item as this run marks it ready. The run waits for that and
+    clears its reason: a file that was read is ready, and says nothing went wrong."""
+    document = born_digital_pdf(LINES)
+    identifier, key = await _item(database, owner, document)
+    mark_ready = LibraryStore.mark_ready
+    marking: list[asyncio.Task[Any]] = []
+
+    async def overlapped(*arguments: Any) -> Any:
+        async with database.session() as session:
+            item = await session.get(LibraryItem, identifier)
+            assert item is not None
+            item.ingest_status = LibraryIngestStatus.FAILED
+            item.error_reason = IngestErrorReason.INTERRUPTED
+            await session.flush()
+            marking.append(asyncio.create_task(mark_ready(*arguments)))
+            await until_waiting_on_a_lock(database)
+        return await marking[0]
+
+    monkeypatch.setattr(LibraryStore, "mark_ready", overlapped)
+
+    await _ingestor(database, FakeStorage({key: document})).run(identifier)
 
     assert await _status(database, identifier) == ("ready", None)
 

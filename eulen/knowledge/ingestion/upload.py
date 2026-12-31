@@ -294,9 +294,11 @@ class UploadStore(Protocol):
 
     async def mark_ready(
         self, subject_id: uuid.UUID, extraction: Extraction, action: uuid.UUID | None
-    ) -> None:
-        """Record what the upload came to. A picture no engine read (`Pipeline.unread_picture`)
-        never takes the place of one that was, nor ends a reading for another `action`."""
+    ) -> bool:
+        """Record what the upload came to, and say whether it is `ready`, by this run or already.
+        A picture no engine read (`Pipeline.unread_picture`) never takes the place of one that was,
+        nor ends a reading for another `action`: sent again since, the upload is not ready and its
+        staged copy is that reading's. Nor is one that was erased."""
         ...
 
     async def mark_failed(
@@ -510,7 +512,8 @@ class UploadIngestor:
         extraction = written
         stages["write"] = time.monotonic() - stage
         await self._extract_references(subject, extraction)
-        await self.store.mark_ready(subject.id, extraction, subject.action)
+        if not await self.store.mark_ready(subject.id, extraction, subject.action):
+            return UploadOutcome(ready=False)
 
         logger.info(
             "Upload ingested",
