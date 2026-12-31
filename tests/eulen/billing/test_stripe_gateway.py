@@ -29,6 +29,7 @@ from eulen.billing.gateway import (
     Price,
     PriceRef,
     ProcessorNotConfiguredError,
+    ProcessorUnavailableError,
     UnsellablePriceError,
     WebhookRejectedError,
 )
@@ -777,7 +778,8 @@ async def test_a_charges_amount_is_read_for_a_partial_dispute(redis: RedisConnec
     assert await built.charge_amount_minor("ch_1", "usd") == 1000
 
     client.v1.charges = StubPrices(unreachable())
-    assert await built.charge_amount_minor("ch_1", "usd") is None
+    with pytest.raises(ProcessorUnavailableError):
+        await built.charge_amount_minor("ch_1", "usd")
 
 
 async def test_a_checkout_session_carries_the_plan_and_the_servers_return_urls(

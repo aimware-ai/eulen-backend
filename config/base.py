@@ -131,11 +131,11 @@ class _BlankRejectingEnvSource(EnvSettingsSource):
 
 
 UNSUBSCRIBE_SECRET_MINIMUM_BYTES: Final = 32
+"""A notification unsubscribe key's least length: an HMAC-SHA256 key of the hash's own size."""
 
 DODO_METADATA_SECRET_MINIMUM_CHARACTERS: Final = 32
 """The shortest `DODO_PAYMENTS_METADATA_SECRETS` entry accepted: a long random string, never
 the empty one a stray `|` leaves behind."""
-"""A notification unsubscribe key's least length: an HMAC-SHA256 key of the hash's own size."""
 
 HOOK_SECRET_PREFIX: Final = "v1,whsec_"
 """How a Standard Webhooks symmetric secret is written for the identity provider (§32.115)."""
@@ -2565,15 +2565,16 @@ class AppSettings(ProcessSettings):
 
         Every entry verifies a signature, so an empty one — a `|` left at either end by a
         rotation — is a key everybody holds: anyone could then sign any account onto a payment
-        of their own. The error does not repeat the value.
+        of their own. A space beside the `|` would become part of a key, and the secret a
+        subscription was signed with would stop verifying. The error does not repeat the value.
         """
         if self.dodo_payments_metadata_secrets is not None:
             for entry in self.dodo_payments_metadata_secrets.split("|"):
-                if len(entry.strip()) < DODO_METADATA_SECRET_MINIMUM_CHARACTERS:
+                if len(entry) < DODO_METADATA_SECRET_MINIMUM_CHARACTERS or entry != entry.strip():
                     raise ValueError(
                         "DODO_PAYMENTS_METADATA_SECRETS must be random strings of at least "
                         f"{DODO_METADATA_SECRET_MINIMUM_CHARACTERS} characters, two separated "
-                        "by `|` while one replaces the other"
+                        "by `|` with no space around it while one replaces the other"
                     )
         return self
 

@@ -54,7 +54,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, ROUND_UP, Decimal
 from typing import Any, Final
 
-from sqlalchemy import select
+from sqlalchemy import BigInteger, cast, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -440,7 +440,7 @@ async def _created_before(session: AsyncSession, subscription_id: str, at: datet
         .where(StripeEvent.event_type == SUBSCRIPTION_CREATED)
         .where(StripeEvent.processed_at.is_not(None))
         .where(StripeEvent.payload["data"]["object"]["id"].astext == subscription_id)
-        .where(StripeEvent.payload["created"].as_integer() < int(at.timestamp()))
+        .where(cast(StripeEvent.payload["created"].astext, BigInteger) < int(at.timestamp()))
         .limit(1)
     )
     return found is not None
@@ -911,9 +911,10 @@ class EventProcessor:
         Named for the dispute, `dispute_hold:{dispute}`: a payment can be disputed more than
         once, and each dispute holds its own share, once however often it is delivered.
 
-        A dispute whose amount cannot be read holds everything the purchase has left. The
-        share is then unknown, and holding nothing would leave the credits of a payment its
-        buyer is taking back free to spend; what is held is returned if the dispute is won.
+        A dispute whose share cannot be worked out — its amount cannot be read, or its charge
+        has no amount in the dispute's currency — holds everything the purchase has left.
+        Holding nothing would leave the credits of a payment its buyer is taking back free to
+        spend; what is held is returned if the dispute is won.
         """
         dispute = _object(payload)
         purchase = await self._purchase(session, dispute.get("payment_intent"))
@@ -926,19 +927,21 @@ class EventProcessor:
             logger.warning("A dispute carried no id or charge; nothing held back")
             return
         held = purchase.credits_granted - purchase.credits_refunded - purchase.credits_disputed
+        share = None
         if isinstance(disputed, int):
             currency = dispute.get("currency")
             charged = await self._gateway.charge_amount_minor(
                 charge_id, currency if isinstance(currency, str) else None
             )
-            if charged is None:
-                raise ChargeNotSettledError("The disputed charge could not be read; retried.")
-            held = min(_share(purchase.credits_granted, disputed, charged), held)
-        else:
+            if charged is not None:
+                share = _share(purchase.credits_granted, disputed, charged)
+        if share is None:
             logger.error(
-                "A dispute's amount could not be read; all the purchase has left is held",
+                "A dispute's share could not be worked out; all the purchase has left is held",
                 extra={"user_id": str(purchase.user_id)},
             )
+        else:
+            held = min(share, held)
         if held <= 0 or not await self._movements.queue(
             session,
             op_id=f"dispute_hold:{dispute_id}",

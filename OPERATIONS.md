@@ -1498,6 +1498,8 @@ customer of another product would not be on file here to be told apart (§32.163
    its `stripe_event_id`, and nothing was granted. Once the payment shows its fee in Dodo's
    dashboard, clear the mark and the next sweep (`sweep_stripe_events`) applies the event:
    `UPDATE stripe_events SET exhausted_at = NULL, recovery_attempts = 0, next_attempt_at = NULL WHERE stripe_event_id = '<the id logged>' AND processed_at IS NULL;`
+   A payment whose fee never appears (Dodo's SDK names a fee in another currency than the
+   settlement's) is refunded in Dodo's dashboard: nothing grants credits for a fee that is unknown.
 
 **Before changing the processor on a deployment that has paying customers.** The ids on file are
 those of the processor that wrote them, and the other does not know them. After the change the

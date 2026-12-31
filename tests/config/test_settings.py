@@ -405,6 +405,7 @@ def test_production_asks_nothing_of_the_processor_it_does_not_use(
         "|a-secret-of-thirty-two-characters",
         "a-secret-of-thirty-two-characters||another-secret-of-that-length-too",
         "a-secret-of-thirty-two-characters|" + " " * 40,
+        "a-secret-of-thirty-two-characters | another-secret-of-that-length-too",
     ],
 )
 def test_a_dodo_signing_secret_too_short_to_be_one_is_refused(

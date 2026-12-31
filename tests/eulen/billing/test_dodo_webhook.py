@@ -550,13 +550,13 @@ async def test_a_refund_takes_back_its_share_of_the_grant(
     assert await _balance(database, student) == "4309.523809"
 
 
-def dispute(payments: RecordedPayments, amount: str) -> dict[str, Any]:
+def dispute(payments: RecordedPayments, amount: str, currency: str = "USD") -> dict[str, Any]:
     return {
         "payload_type": "Dispute",
         "dispute_id": "dsp_1",
         "payment_id": payments.payment.payment_id,
         "amount": amount,
-        "currency": "USD",
+        "currency": currency,
         "dispute_status": "dispute_opened",
     }
 
@@ -581,19 +581,22 @@ async def test_a_dispute_holds_its_share_and_returns_it_when_it_is_won(
     assert await _balance(database, student) == "6464.285714"
 
 
-async def test_a_dispute_whose_amount_cannot_be_read_holds_all_the_purchase_has_left(
+@pytest.mark.parametrize(("amount", "currency"), [("12.00", "USD"), ("600", "GBP")])
+async def test_a_dispute_whose_share_cannot_be_worked_out_holds_all_the_purchase_has_left(
     dodo_app: FastAPI,
     api: httpx2.AsyncClient,
     database: Database,
     student: uuid.UUID,
     payments: RecordedPayments,
+    amount: str,
+    currency: str,
 ) -> None:
-    """Dodo's documentation does not state the unit of a dispute's amount. One that is not a
-    whole number of minor units is not guessed at, and holding nothing would leave the credits
-    of a payment its buyer is taking back free to spend: everything left is held, and a
-    dispute that is lost keeps it."""
+    """Dodo's documentation states neither the unit nor the currency of a dispute's amount. One
+    that is not a whole number of minor units, or is in neither currency of its payment, is not
+    guessed at, and holding nothing would leave the credits of a payment its buyer is taking
+    back free to spend: everything left is held, and a dispute that is lost keeps it."""
     await applied(dodo_app, api, database, "payment.succeeded", overage_payment(student, payments))
-    opened = dispute(payments, "12.00")
+    opened = dispute(payments, amount, currency)
 
     await applied(dodo_app, api, database, "dispute.opened", opened, after=60)
     held = await _balance(database, student)

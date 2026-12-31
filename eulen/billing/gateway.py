@@ -556,11 +556,13 @@ class PaymentGateway(ABC):
 
     @abstractmethod
     async def charge_amount_minor(self, charge_id: str, currency: str | None) -> int | None:
-        """What a charge was for, in minor units, or `None` where the processor cannot say.
+        """What a charge was for, in minor units, in the currency a dispute of it is stated in.
 
         Used to size a partial dispute against the purchase it disputes: a dispute reports
-        its own amount, not the amount of the charge it is about. `currency` is the one the
-        dispute is stated in, for a processor whose charge has an amount in more than one.
+        its own amount, not the amount of the charge it is about. `None` where the charge has
+        no amount in that currency, so the share cannot be worked out however often it is
+        asked. Raises `ProcessorUnavailableError` where the charge could not be read, so the
+        dispute is retried.
         """
 
     @abstractmethod

@@ -277,7 +277,7 @@ class StripeGateway(PaymentGateway):
         )
 
     async def charge_amount_minor(self, charge_id: str, currency: str | None) -> int | None:
-        """What a charge was for, in minor units, or `None` where Stripe cannot say.
+        """What a charge was for, in minor units, or `None` where it was for nothing.
 
         Used to size a partial dispute against the purchase it disputes: a dispute reports
         its own amount, not the amount of the charge it is about. A Stripe charge has one
@@ -287,7 +287,7 @@ class StripeGateway(PaymentGateway):
             charge = await self._require().v1.charges.retrieve_async(charge_id)
         except stripe.StripeError as error:
             logger.warning("Charge lookup failed", extra={"stripe_error": type(error).__name__})
-            return None
+            raise ProcessorUnavailableError(type(error).__name__) from error
         return charge.amount if charge.amount > 0 else None
 
     async def refund_totals(self, charge: dict[str, Any]) -> tuple[int, int] | None:

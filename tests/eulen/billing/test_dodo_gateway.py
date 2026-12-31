@@ -526,7 +526,8 @@ async def test_a_payment_whose_fee_is_not_posted_yet_grants_nothing_yet(answer: 
 
 async def test_a_payments_amount_is_read_for_a_partial_dispute() -> None:
     assert await configured(payment=Stub(paid())).charge_amount_minor("pay_1", "USD") == 1200
-    assert await configured(payment=Stub(unreachable())).charge_amount_minor("pay_1", "USD") is None
+    with pytest.raises(ProcessorUnavailableError):
+        await configured(payment=Stub(unreachable())).charge_amount_minor("pay_1", "USD")
 
 
 @pytest.mark.parametrize(
@@ -537,7 +538,8 @@ async def test_a_disputed_payments_amount_is_the_one_in_the_disputes_currency(
     currency: str | None, amount: int | None
 ) -> None:
     """A payment made in another currency has two amounts, and a disputed share is a ratio of
-    two amounts in one currency: the dispute's. In neither, there is no share to work out."""
+    two amounts in one currency: the dispute's. In neither, there is no share to work out, and
+    asking again would not find one."""
     built = configured(payment=Stub(paid(total_amount=1100, currency="EUR")))
 
     assert await built.charge_amount_minor("pay_1", currency) == amount

@@ -272,8 +272,8 @@ class DodoGateway(PaymentGateway):
         """The share of a payment that reached Eulen: what settled, less the tax Dodo collected
         on it and Dodo's fee (§18.7).
 
-        `None` until the fee is posted, which can follow the payment by up to about an hour;
-        the grant is retried until it is.
+        `None` until the fee is posted, which follows the payment — at its settlement, on
+        some pricing; the grant is retried until it is.
         """
         payment = await self._payment(payment_id)
         if payment is None or payment.settlement_fee is None or payment.settlement_amount <= 0:
@@ -294,9 +294,9 @@ class DodoGateway(PaymentGateway):
         a ratio of two currencies.
         """
         payment = await self._payment(charge_id)
-        if payment is None or currency is None:
-            return None
-        stated = currency.upper()
+        if payment is None:
+            raise ProcessorUnavailableError("The disputed payment could not be read.")
+        stated = (currency or "").upper()
         if stated == str(payment.currency).upper():
             amount = payment.total_amount
         elif stated == str(payment.settlement_currency).upper():
