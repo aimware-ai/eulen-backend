@@ -366,6 +366,7 @@ def recurring(**changes: Any) -> SimpleNamespace:
         "discount": 0,
         "discount_bps": None,
         "purchasing_power_parity": False,
+        "trial_period_days": 0,
     }
     fields.update(changes)
     return SimpleNamespace(**fields)
@@ -420,6 +421,7 @@ async def test_how_a_product_bills_is_once_monthly_yearly_or_nothing_eulen_sells
             product(recurring(subscription_period_count=1, subscription_period_interval="Month")),
             "ends after one payment",
         ),
+        (product(recurring(trial_period_days=14)), "starts with a trial"),
         (product(recurring(), pricing_mode="by_country"), "prices by country or currency"),
     ],
 )
@@ -429,7 +431,8 @@ async def test_a_product_that_would_not_charge_the_configured_plan_is_never_sold
     """§32.107: a plan is sold only at the amount its windows were sized from, for as long as
     the student pays. A product that discounts itself, prices by country, or — its
     subscription period being one billing cycle — expires after its first payment is none of
-    that, whatever its sticker price says."""
+    that, whatever its sticker price says — and neither is one with a trial, which starts the
+    plan before anything is charged."""
     reference = PriceRef(
         tier=Tier.PLUS,
         interval=BillingInterval.MONTH,
@@ -515,14 +518,29 @@ async def test_what_reached_eulen_is_the_settlement_less_tax_and_fee() -> None:
     [paid(settlement_fee=None), paid(settlement_amount=0), unreachable(), refused(500)],
 )
 async def test_a_payment_whose_fee_is_not_posted_yet_grants_nothing_yet(answer: object) -> None:
-    """Dodo posts the fee up to about an hour after the payment. Until then the share is not
-    known, and the grant is retried rather than made at a guessed fee."""
+    """Dodo posts the fee after the payment succeeds — when its processor settles it, on some
+    pricing. Until then the share is not known, and the grant is retried rather than made at a
+    guessed fee."""
     assert await configured(payment=Stub(answer)).settled_charge("pay_1") is None
 
 
 async def test_a_payments_amount_is_read_for_a_partial_dispute() -> None:
-    assert await configured(payment=Stub(paid())).charge_amount_minor("pay_1") == 1200
-    assert await configured(payment=Stub(unreachable())).charge_amount_minor("pay_1") is None
+    assert await configured(payment=Stub(paid())).charge_amount_minor("pay_1", "USD") == 1200
+    assert await configured(payment=Stub(unreachable())).charge_amount_minor("pay_1", "USD") is None
+
+
+@pytest.mark.parametrize(
+    ("currency", "amount"),
+    [("EUR", 1100), ("eur", 1100), ("USD", 1200), ("GBP", None), (None, None)],
+)
+async def test_a_disputed_payments_amount_is_the_one_in_the_disputes_currency(
+    currency: str | None, amount: int | None
+) -> None:
+    """A payment made in another currency has two amounts, and a disputed share is a ratio of
+    two amounts in one currency: the dispute's. In neither, there is no share to work out."""
+    built = configured(payment=Stub(paid(total_amount=1100, currency="EUR")))
+
+    assert await built.charge_amount_minor("pay_1", currency) == amount
 
 
 def refund(amount: int | None, *, status: str = "succeeded", currency: str | None = "USD") -> Any:

@@ -276,11 +276,12 @@ class StripeGateway(PaymentGateway):
             net_ratio=Decimal(transaction.net) / Decimal(transaction.amount),
         )
 
-    async def charge_amount_minor(self, charge_id: str) -> int | None:
+    async def charge_amount_minor(self, charge_id: str, currency: str | None) -> int | None:
         """What a charge was for, in minor units, or `None` where Stripe cannot say.
 
         Used to size a partial dispute against the purchase it disputes: a dispute reports
-        its own amount, not the amount of the charge it is about.
+        its own amount, not the amount of the charge it is about. A Stripe charge has one
+        amount, so `currency` selects nothing.
         """
         try:
             charge = await self._require().v1.charges.retrieve_async(charge_id)

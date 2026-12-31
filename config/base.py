@@ -131,6 +131,10 @@ class _BlankRejectingEnvSource(EnvSettingsSource):
 
 
 UNSUBSCRIBE_SECRET_MINIMUM_BYTES: Final = 32
+
+DODO_METADATA_SECRET_MINIMUM_CHARACTERS: Final = 32
+"""The shortest `DODO_PAYMENTS_METADATA_SECRETS` entry accepted: a long random string, never
+the empty one a stray `|` leaves behind."""
 """A notification unsubscribe key's least length: an HMAC-SHA256 key of the hash's own size."""
 
 HOOK_SECRET_PREFIX: Final = "v1,whsec_"
@@ -1143,8 +1147,8 @@ class AppSettings(ProcessSettings):
 
     dodo_payments_metadata_secrets: str | None = None
     """The secret Eulen signs the account on a Dodo Payments checkout with, and two separated
-    by `|` while one replaces the other: the first signs, every entry verifies. Any long random
-    string. Required in production while `billing_provider` is `dodo`.
+    by `|` while one replaces the other: the first signs, every entry verifies. Any random
+    string of 32 characters or more. Required in production while `billing_provider` is `dodo`.
 
     A key of its own because the processor's cannot do this job. Every Dodo product has a
     public payment link that takes metadata from its address, so the account a payment names
@@ -2553,6 +2557,24 @@ class AppSettings(ProcessSettings):
                 "API_ORIGIN must be an origin — `https://host` or `https://host:port`, with "
                 "no path, query, fragment, credentials or trailing slash"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _dodo_metadata_secrets_are_secrets(self) -> AppSettings:
+        """Refuse a Dodo Payments signing secret too short to be one (§32.163).
+
+        Every entry verifies a signature, so an empty one — a `|` left at either end by a
+        rotation — is a key everybody holds: anyone could then sign any account onto a payment
+        of their own. The error does not repeat the value.
+        """
+        if self.dodo_payments_metadata_secrets is not None:
+            for entry in self.dodo_payments_metadata_secrets.split("|"):
+                if len(entry.strip()) < DODO_METADATA_SECRET_MINIMUM_CHARACTERS:
+                    raise ValueError(
+                        "DODO_PAYMENTS_METADATA_SECRETS must be random strings of at least "
+                        f"{DODO_METADATA_SECRET_MINIMUM_CHARACTERS} characters, two separated "
+                        "by `|` while one replaces the other"
+                    )
         return self
 
     @model_validator(mode="after")

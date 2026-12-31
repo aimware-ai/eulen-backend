@@ -1468,14 +1468,17 @@ customer of another product would not be on file here to be told apart (§32.163
    subscription priced in US dollars at exactly the plan's configured price (§32.107), billed every
    1 month or every 1 year, with a **subscription period far longer than the billing interval**
    (Dodo's documentation recommends 20 years: a period equal to the interval ends the subscription
-   after one payment). No discount on the product, purchasing-power parity off, and one price for
-   every country and currency. The overage product is a one-time price in US dollars. A product set
+   after one payment). No discount on the product, no trial, purchasing-power parity off, and one
+   price for every country and currency. The overage product is a one-time price in US dollars. A product set
    up otherwise is not sold: `GET /v1/plans` leaves it out and an error names what is wrong with it.
 2. **Variables.** `DODO_PRODUCT_PLUS_MONTH`, `DODO_PRODUCT_PLUS_YEAR`, `DODO_PRODUCT_PRO_MONTH`,
    `DODO_PRODUCT_PRO_YEAR`, `DODO_PRODUCT_MAX_MONTH`, `DODO_PRODUCT_MAX_YEAR` and
    `DODO_PRODUCT_OVERAGE_CREDITS` take the product ids. `DODO_PAYMENTS_API_KEY` is the API key,
    and `DODO_PAYMENTS_ENVIRONMENT` is `live_mode` (the default) or `test_mode`, matching the key.
-   `DODO_PAYMENTS_METADATA_SECRETS` is a secret of Eulen's own making (`openssl rand -base64 48`):
+   **In `test_mode` Dodo's test cards buy real plans and credits here**, so it is set on a
+   deployment with real accounts only for step 5, and set back before the first live sale.
+   `DODO_PAYMENTS_METADATA_SECRETS` is a secret of Eulen's own making (`openssl rand -base64 48`;
+   at least 32 characters, and the service does not start on a shorter or an empty entry):
    it signs the account on every checkout, and a payment without that signature moves nobody's
    plan (§32.163). The return pages are the same three `BILLING_*_URL` variables as Stripe's.
 3. **The webhook.** In Dodo's dashboard add the endpoint `https://<the API's domain>/webhooks/dodo`
@@ -1488,7 +1491,13 @@ customer of another product would not be on file here to be told apart (§32.163
 5. **A test-mode run before the first live sale** (§32.163 lists what Dodo's documentation does not
    state): a plan bought and its event applied; a plan cancelled from the portal and the event that
    reports it; a failed renewal and its recovery; an overage purchase granted once Dodo posts its
-   fee; a refund; and that the plan's subscription carries the checkout's metadata.
+   fee; a refund; a dispute, for the form its amount takes; and that the plan's subscription
+   carries the checkout's metadata and an id beginning `sub_`.
+6. **An overage purchase whose fee Dodo has not posted in two days** (interchange-plus pricing
+   posts it only at settlement) is logged at error as having exhausted its recovery budget, with
+   its `stripe_event_id`, and nothing was granted. Once the payment shows its fee in Dodo's
+   dashboard, clear the mark and the next sweep (`sweep_stripe_events`) applies the event:
+   `UPDATE stripe_events SET exhausted_at = NULL, recovery_attempts = 0, next_attempt_at = NULL WHERE stripe_event_id = '<the id logged>' AND processed_at IS NULL;`
 
 **Before changing the processor on a deployment that has paying customers.** The ids on file are
 those of the processor that wrote them, and the other does not know them. After the change the
@@ -1496,8 +1505,10 @@ previous processor's webhooks are not received and nothing Eulen does reaches it
 deleted account's end of plan and a refund's clawback all go to the processor in use. A plan the
 previous processor still charges stays on file as it was, whatever happens to it there.
 
-1. **Count the plans the processor in use still charges:**
-   `SELECT count(*) FROM subscriptions WHERE stripe_subscription_id IS NOT NULL AND status IN ('active', 'past_due');`
+1. **Count the plans the processor in use still charges, or may charge again:**
+   `SELECT status, count(*) FROM subscriptions WHERE stripe_subscription_id IS NOT NULL AND status IN ('active', 'past_due', 'paused') GROUP BY status;`
+   A paused row is a plan that ended or one whose renewal failed; under Dodo Payments the second
+   (`on_hold`) is charged again if its card is updated, so those are cancelled there too.
 2. **If there are any, end each at the processor** (set to cancel at its period end, in its
    dashboard or by "Stop a card plan's renewal" above) **and change the processor only after the
    last period has ended** and its event has been applied. Each person then buys again under the

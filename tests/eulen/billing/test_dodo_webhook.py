@@ -344,6 +344,56 @@ async def test_an_activation_from_before_the_hold_does_not_undo_it(
     assert plan.status is SubscriptionStatus.PAUSED
 
 
+SECOND = "sub_dodo_test_2"
+
+
+async def _on_a_second_subscription_after_a_hold(
+    app: FastAPI, api: httpx2.AsyncClient, database: Database, user_id: uuid.UUID
+) -> None:
+    """The first subscription goes on hold, and the account buys a second in its place."""
+    await applied(app, api, database, "subscription.active", subscription(user_id))
+    await applied(
+        app, api, database, "subscription.on_hold", subscription(user_id, "on_hold"), after=60
+    )
+    second = subscription(user_id) | {"subscription_id": SECOND}
+    await applied(app, api, database, "subscription.active", second, after=120)
+
+
+async def test_a_subscription_paid_late_does_not_replace_the_plan_bought_since(
+    dodo_app: FastAPI, api: httpx2.AsyncClient, database: Database, student: uuid.UUID
+) -> None:
+    """Dodo reports a subscription on hold as active again when it is paid, in the event that
+    also starts a new one. For a subscription the account has since replaced it is not a
+    creation: the plan bought since stays, and its own later events are still the ones that
+    move it — taking the old one back would leave them ignored."""
+    await _on_a_second_subscription_after_a_hold(dodo_app, api, database, student)
+
+    await applied(dodo_app, api, database, "subscription.active", subscription(student), after=180)
+
+    async with database.session() as session:
+        plan = await resolve(session, student)
+    assert (plan.status, plan.stripe_subscription_id) == (SubscriptionStatus.ACTIVE, SECOND)
+
+
+async def test_a_subscription_paid_late_starts_the_plan_when_nothing_else_is_in_force(
+    dodo_app: FastAPI, api: httpx2.AsyncClient, database: Database, student: uuid.UUID
+) -> None:
+    """The same event where the plan bought since has ended: the subscription paid late is
+    then the one being paid for, and it is the plan."""
+    await _on_a_second_subscription_after_a_hold(dodo_app, api, database, student)
+    ended = subscription(student, "cancelled") | {"subscription_id": SECOND}
+    await applied(dodo_app, api, database, "subscription.cancelled", ended, after=180)
+
+    await applied(dodo_app, api, database, "subscription.active", subscription(student), after=240)
+
+    async with database.session() as session:
+        plan = await resolve(session, student)
+    assert (plan.status, plan.stripe_subscription_id) == (
+        SubscriptionStatus.ACTIVE,
+        SUBSCRIPTION,
+    )
+
+
 async def test_an_ended_subscription_pauses_the_plan(
     dodo_app: FastAPI, api: httpx2.AsyncClient, database: Database, student: uuid.UUID
 ) -> None:
@@ -398,7 +448,7 @@ async def test_a_customer_on_file_for_one_account_is_never_recorded_for_another(
         session.add(other)
         await session.flush()
         other_id = other.id
-    theirs = subscription(other_id) | {"subscription_id": "sub_dodo_test_2"}
+    theirs = subscription(other_id) | {"subscription_id": SECOND}
 
     event_id = await applied(dodo_app, api, database, "subscription.active", theirs, after=60)
 

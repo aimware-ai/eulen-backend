@@ -83,8 +83,9 @@ def test_the_envelope_is_the_stored_shape_with_dodos_body_beside_it() -> None:
 
 def test_an_erased_persons_event_keeps_everything_the_processor_reads() -> None:
     """`accounts.payment_events` keeps a listed set of fields and drops the rest. Everything
-    this translation writes is on that list, so an erased account's event still says what was
-    paid — and Dodo's own body, which holds the name, the email and the address, is not."""
+    this translation writes for a subscription is on that list, so an erased account's event
+    still says which plan moved and when — and Dodo's own body, which holds the name, the email
+    and the address, is not."""
     envelope = restated("subscription.active", subscription())
 
     kept = without_person(envelope)
@@ -234,6 +235,20 @@ def test_a_subscription_eulen_did_not_sign_is_stored_without_action() -> None:
     assert envelope["data"] == {"object": {}}
 
 
+@pytest.mark.parametrize("purpose", ["overage", "seat_fallback", None])
+def test_a_subscription_signed_for_another_purpose_is_stored_without_action(
+    purpose: str | None,
+) -> None:
+    """The signature covers the purpose, and the purpose has to be the event's own. Metadata
+    Eulen signed for an overage purchase, typed into a plan's payment link, starts no plan."""
+    metadata = {**SIGNED, "eulen_purpose": purpose}
+
+    envelope = restated("subscription.active", subscription(metadata=metadata))
+
+    assert envelope["type"] == "dodo.subscription.active"
+    assert envelope["data"] == {"object": {}}
+
+
 def test_a_subscription_with_no_metadata_is_stored_without_action() -> None:
     envelope = restated("subscription.active", subscription(metadata=None))
 
@@ -295,6 +310,25 @@ def test_any_other_payment_moves_no_credits(changes: dict[str, Any]) -> None:
     assert envelope["type"] == "dodo.payment.succeeded"
 
 
+@pytest.mark.parametrize(
+    "charged_for",
+    [
+        {"subscription_id": "sub_1"},
+        {"subscription_id": None, "subscription_ids": ["sub_1", "sub_2"]},
+    ],
+)
+def test_a_plans_charge_grants_no_credits_whatever_it_is_signed_as(
+    charged_for: dict[str, Any],
+) -> None:
+    """Credits are bought by a one-off payment. A subscription's charge carrying metadata
+    signed for overage — a plan bought through its payment link under it — would otherwise be
+    granted its whole price in credits, at every renewal, on top of the plan."""
+    envelope = restated("payment.succeeded", payment(**charged_for))
+
+    assert envelope["type"] == "dodo.payment.succeeded"
+    assert envelope["data"] == {"object": {}}
+
+
 def test_an_overage_payment_eulen_did_not_sign_grants_nothing() -> None:
     envelope = restated("payment.succeeded", payment(), signed=False)
 
@@ -336,8 +370,8 @@ def dispute(amount: Any = "400") -> dict[str, Any]:
 
 @pytest.mark.parametrize(("sent", "held"), [("400", 400), (400, 400), ("0", 0)])
 def test_an_opened_dispute_states_its_amount_in_minor_units(sent: Any, held: int) -> None:
-    """Dodo's schema types the amount a string and its own tooling sends a number; either way
-    it is the currency's smallest unit."""
+    """Dodo's schema types the amount a string and its own tooling sends a number. Written as a
+    whole number, either is read as the currency's smallest unit."""
     envelope = restated("dispute.opened", dispute(sent), signed=False)
 
     assert envelope["type"] == DISPUTE_CREATED
@@ -351,10 +385,11 @@ def test_an_opened_dispute_states_its_amount_in_minor_units(sent: Any, held: int
     }
 
 
-@pytest.mark.parametrize("sent", ["4.50", "four", None, True, 4.5, "NaN"])
+@pytest.mark.parametrize("sent", ["4.50", "12.00", "four", "", "-4", -4, None, True, 4.5, "NaN"])
 def test_an_amount_that_is_not_whole_minor_units_is_left_out(sent: Any) -> None:
-    """Not guessed at: `billing.service` holds nothing back for a dispute with no amount, and
-    says so."""
+    """Not guessed at — one written with a decimal point is in some other unit, and `"12.00"`
+    read as twelve cents would hold a hundredth of the purchase. `billing.service` holds nothing
+    back for a dispute with no amount, and says so."""
     envelope = restated("dispute.opened", dispute(sent), signed=False)
 
     assert envelope["data"]["object"]["amount"] is None

@@ -110,6 +110,10 @@ def _recurring_problems(price: Any) -> tuple[str, ...]:
         # Dodo ends a subscription when its period does, and a period of one billing cycle
         # is a plan that expires after its first payment.
         problems.append("ends after one payment")
+    if (price.trial_period_days or 0) > 0:
+        # A trial starts the subscription, and so the plan, before the configured amount
+        # has been charged.
+        problems.append("starts with a trial")
     return tuple(problems)
 
 
@@ -150,8 +154,8 @@ class DodoGateway(PaymentGateway):
             portal_return_url=portal_return_url,
         )
         # `base_url=None` beside the environment, so the address is the environment's own
-        # and never one the SDK would otherwise read from the process environment itself
-        # (§30.3: only `config/` reads it).
+        # and never the `DODO_PAYMENTS_BASE_URL` the SDK would otherwise read from the
+        # process environment itself (§30.3: only `config/` reads it).
         self._client = (
             dodopayments.AsyncDodoPayments(
                 bearer_token=api_key,
@@ -280,13 +284,27 @@ class DodoGateway(PaymentGateway):
             net_ratio=Decimal(net) / Decimal(payment.settlement_amount),
         )
 
-    async def charge_amount_minor(self, charge_id: str) -> int | None:
-        """What a payment charged its customer, tax included, in the currency they paid in —
-        which is the amount and the currency a dispute of it is stated in."""
+    async def charge_amount_minor(self, charge_id: str, currency: str | None) -> int | None:
+        """What a payment was for in the currency a dispute of it is stated in.
+
+        A Dodo payment has two amounts: what its customer was charged, in the currency they
+        paid in, and what settled, in the settlement currency. Dodo's documentation does not
+        say which a dispute is stated in, so the one in the dispute's own currency is used —
+        and where it is in neither, the share cannot be worked out and is `None` rather than
+        a ratio of two currencies.
+        """
         payment = await self._payment(charge_id)
-        if payment is None or payment.total_amount <= 0:
+        if payment is None or currency is None:
             return None
-        return payment.total_amount
+        stated = currency.upper()
+        if stated == str(payment.currency).upper():
+            amount = payment.total_amount
+        elif stated == str(payment.settlement_currency).upper():
+            amount = payment.settlement_amount
+        else:
+            logger.error("A Dodo Payments dispute is in neither currency of its payment")
+            return None
+        return amount if amount > 0 else None
 
     async def refund_totals(self, charge: dict[str, Any]) -> tuple[int, int] | None:
         """Read from the payment: a Dodo refund event states one refund, and the payment
@@ -343,9 +361,10 @@ class DodoGateway(PaymentGateway):
 
         The product decides whether it is a subscription or a one-off, so `mode` changes
         nothing here, and neither does `allow_quantity`: Dodo's checkout page has its own
-        quantity control and no setting for it. The account travels in `metadata`, signed;
-        Dodo copies a session's metadata onto the payment and the subscription it creates,
-        which is where every later webhook reads it.
+        quantity control and no setting for it. The account travels in `metadata`, signed.
+        Dodo's documentation says a session's metadata is stored on its payment and shows it
+        on its subscription, which is where every later webhook reads it; an event without
+        it is stored and moves nothing (`dodo_events`).
 
         Discount codes are off: a plan is sold at the amount its windows were sized from
         (§32.107).

@@ -129,6 +129,10 @@ class Price:
     cadence: Cadence
     """How it bills. A plan price bills once per its plan's interval."""
 
+    problems: tuple[str, ...] = ()
+    """Whatever else about it means Eulen must not sell it, in the processor's own terms
+    (`Terms.problems`)."""
+
     @property
     def daily_equivalent_usd(self) -> Decimal:
         """The sticker price restated per day (§19.3, `EULEN_UX_BLUEPRINT.md` §10.1).
@@ -243,7 +247,7 @@ class Terms:
     processor's own terms — a discount built into it, say. Empty where there is nothing."""
 
 
-def _plan_price_problems(price: Price, reference: PriceRef, terms: Terms) -> tuple[str, ...]:
+def _plan_price_problems(price: Price, reference: PriceRef) -> tuple[str, ...]:
     """Every way the processor's price differs from the plan it is configured as; none if it
     is it."""
     problems: list[str] = []
@@ -255,7 +259,7 @@ def _plan_price_problems(price: Price, reference: PriceRef, terms: Terms) -> tup
         problems.append(f"bills {price.cadence.value}, not once a {reference.interval.value}")
     if not price.active:
         problems.append("is archived")
-    problems.extend(terms.problems)
+    problems.extend(price.problems)
     return tuple(problems)
 
 
@@ -436,11 +440,10 @@ class PaymentGateway(ABC):
         answered with anything else — logged at error, because only a person correcting the
         processor or the configuration ends it.
         """
-        terms = await self._terms(reference.price_id)
-        if terms is None:
+        price = await self.price(reference)
+        if price is None:
             return None
-        price = _priced(reference, terms)
-        problems = _plan_price_problems(price, reference, terms)
+        problems = _plan_price_problems(price, reference)
         if problems:
             logger.error(
                 "A processor price is not the plan it is configured as; it is not sold",
@@ -552,11 +555,12 @@ class PaymentGateway(ABC):
         """
 
     @abstractmethod
-    async def charge_amount_minor(self, charge_id: str) -> int | None:
+    async def charge_amount_minor(self, charge_id: str, currency: str | None) -> int | None:
         """What a charge was for, in minor units, or `None` where the processor cannot say.
 
         Used to size a partial dispute against the purchase it disputes: a dispute reports
-        its own amount, not the amount of the charge it is about.
+        its own amount, not the amount of the charge it is about. `currency` is the one the
+        dispute is stated in, for a processor whose charge has an amount in more than one.
         """
 
     @abstractmethod
@@ -643,4 +647,5 @@ def _priced(reference: PriceRef, terms: Terms) -> Price:
         currency=terms.currency,
         active=terms.active,
         cadence=terms.cadence,
+        problems=terms.problems,
     )

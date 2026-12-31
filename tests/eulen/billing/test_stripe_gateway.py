@@ -774,10 +774,10 @@ async def test_a_charges_amount_is_read_for_a_partial_dispute(redis: RedisConnec
     client = cast(Any, built._client)
     client.v1.charges = StubPrices(SimpleNamespace(amount=1000))
 
-    assert await built.charge_amount_minor("ch_1") == 1000
+    assert await built.charge_amount_minor("ch_1", "usd") == 1000
 
     client.v1.charges = StubPrices(unreachable())
-    assert await built.charge_amount_minor("ch_1") is None
+    assert await built.charge_amount_minor("ch_1", "usd") is None
 
 
 async def test_a_checkout_session_carries_the_plan_and_the_servers_return_urls(

@@ -396,6 +396,40 @@ def test_production_asks_nothing_of_the_processor_it_does_not_use(
     assert all(getattr(settings, name) is None for name in PROCESSOR_SECRETS[other])
 
 
+@pytest.mark.parametrize(
+    "secrets",
+    [
+        "",
+        "short",
+        "a-secret-of-thirty-two-characters|",
+        "|a-secret-of-thirty-two-characters",
+        "a-secret-of-thirty-two-characters||another-secret-of-that-length-too",
+        "a-secret-of-thirty-two-characters|" + " " * 40,
+    ],
+)
+def test_a_dodo_signing_secret_too_short_to_be_one_is_refused(
+    monkeypatch: pytest.MonkeyPatch, secrets: str
+) -> None:
+    """Every entry verifies a signature (§32.163), so an empty one — a `|` left at either end
+    by a rotation — is a key everybody holds, and anyone could sign any account onto a payment
+    of their own. Refused at startup, in every profile, without repeating the value."""
+    monkeypatch.setenv("DODO_PAYMENTS_METADATA_SECRETS", secrets)
+
+    with pytest.raises((ValidationError, BlankConfigurationValueError)) as refusal:
+        load_settings(Environment.LOCAL)
+
+    assert "thirty-two" not in str(refusal.value)
+
+
+def test_a_dodo_signing_secret_is_one_or_two_long_random_strings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    both = "a-secret-of-thirty-two-characters|another-secret-of-that-length-too"
+    monkeypatch.setenv("DODO_PAYMENTS_METADATA_SECRETS", both)
+
+    assert load_settings(Environment.LOCAL).dodo_payments_metadata_secrets == both
+
+
 def test_the_processor_is_stripe_unless_named_and_only_one_of_the_two(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

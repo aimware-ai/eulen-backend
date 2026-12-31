@@ -433,6 +433,19 @@ def _plan_from_subscription(
     )
 
 
+async def _created_before(session: AsyncSession, subscription_id: str, at: datetime) -> bool:
+    """Whether a creation of this subscription, earlier than `at`, has already been applied."""
+    found = await session.scalar(
+        select(StripeEvent.stripe_event_id)
+        .where(StripeEvent.event_type == SUBSCRIPTION_CREATED)
+        .where(StripeEvent.processed_at.is_not(None))
+        .where(StripeEvent.payload["data"]["object"]["id"].astext == subscription_id)
+        .where(StripeEvent.payload["created"].as_integer() < int(at.timestamp()))
+        .limit(1)
+    )
+    return found is not None
+
+
 async def _on_file_for_another(session: AsyncSession, customer_id: str, user_id: uuid.UUID) -> bool:
     """Whether `customer_id` is the processor customer of an account other than `user_id`."""
     found = await session.scalar(
@@ -912,7 +925,10 @@ class EventProcessor:
         ):
             logger.warning("A dispute carried no id, amount or charge; nothing held back")
             return
-        charged = await self._gateway.charge_amount_minor(charge_id)
+        currency = dispute.get("currency")
+        charged = await self._gateway.charge_amount_minor(
+            charge_id, currency if isinstance(currency, str) else None
+        )
         if charged is None:
             raise ChargeNotSettledError("The disputed charge could not be read; retried.")
         held = min(
@@ -1067,6 +1083,23 @@ class EventProcessor:
                 extra={"user_id": str(user_id)},
             )
             return
+
+        if (
+            creation
+            and subscription_id is not None
+            and subscription_id != on_file
+            and await covered_otherwise(
+                session, current, besides=subscription_id, now=datetime.now(UTC)
+            )
+            and await _created_before(session, subscription_id, at)
+        ):
+            # A subscription is created once. A second creation for one the account is not
+            # on is Dodo Payments reporting a subscription the account has left as active
+            # again (`dodo_events`): one on hold, paid late, after the account had moved to
+            # another plan, a seat or a grant. It is taken as the update it is, so it replaces
+            # none of them — where the account has nothing else in force it still starts the
+            # plan, since it is then the one being paid for.
+            creation = False
 
         # A subscription whose creation arrived before its first payment completed is applied
         # by its first entitled event as that creation would have been: the event that starts

@@ -38,7 +38,10 @@ so the grant is computed in the dollars Eulen was credited whatever currency the
 metadata from its address, so the account a payment names is something a buyer can type. The
 checkout Eulen opens signs it (`DodoGateway`), and a subscription or payment whose metadata is
 not signed is stored without action: nobody can put a plan on, or take one from, an account
-that did not buy it here.
+that did not buy it here. The signature covers the purpose as well as the account, and the
+purpose has to be the event's own: a subscription signed as a subscription, and credits only
+for a one-off payment signed as overage. A plan bought through a link under metadata signed
+for overage would otherwise start the plan and grant its price in credits as well.
 """
 
 from __future__ import annotations
@@ -46,7 +49,6 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Mapping
 from datetime import datetime
-from decimal import Decimal, InvalidOperation
 from typing import Any, Final
 
 from eulen.billing.service import (
@@ -56,6 +58,7 @@ from eulen.billing.service import (
     DISPUTE_CREATED,
     METADATA_PURPOSE,
     PURPOSE_OVERAGE,
+    PURPOSE_SUBSCRIPTION,
     SUBSCRIPTION_CREATED,
     SUBSCRIPTION_DELETED,
     SUBSCRIPTION_UPDATED,
@@ -152,7 +155,10 @@ def _written_by_eulen(data: dict[str, Any], signed: Signed) -> bool:
 
 def _subscription(raw_type: str, data: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
     raw_status = data.get("status")
-    if raw_status in NEVER_STARTED:
+    if (
+        raw_status in NEVER_STARTED
+        or data["metadata"].get(METADATA_PURPOSE) != PURPOSE_SUBSCRIPTION
+    ):
         return None
     if raw_status in ENDED:
         event_type = SUBSCRIPTION_DELETED
@@ -181,10 +187,13 @@ def _subscription(raw_type: str, data: dict[str, Any]) -> tuple[str, dict[str, A
 
 
 def _overage_payment(data: dict[str, Any]) -> tuple[str, dict[str, Any]] | None:
-    """A succeeded payment for overage credits (§18.7); `None` for any other payment — a plan's
-    charge moves no credits, and the plan's own events are what move the plan."""
+    """A succeeded one-off payment for overage credits (§18.7); `None` for any other payment —
+    a plan's charge moves no credits, whatever its metadata says, and the plan's own events
+    are what move the plan."""
     metadata = data["metadata"]
     if metadata.get(METADATA_PURPOSE) != PURPOSE_OVERAGE or data.get("status") != "succeeded":
+        return None
+    if data.get("subscription_id") is not None or data.get("subscription_ids"):
         return None
     payment_id = data.get("payment_id")
     return CHECKOUT_COMPLETED, {
@@ -238,16 +247,14 @@ def _epoch(value: Any) -> int | None:
 def _minor_units(value: Any) -> int | None:
     """A dispute's amount as whole minor units, or `None`.
 
-    Dodo's schema types it a string and its own tooling sends a number, in the currency's
-    smallest unit either way. Anything that is not a whole number is not that, and is left out
-    rather than guessed at: the dispute then holds nothing back, and says so.
+    Dodo's schema types it a string and its own tooling sends a number; its documentation does
+    not state the unit. It is read as the currency's smallest unit, as every other amount Dodo
+    sends is, and only where it is written as a whole number: one with a decimal point is in
+    some other unit, and is left out rather than guessed at. The dispute then holds nothing
+    back, and says so.
     """
-    if isinstance(value, bool) or not isinstance(value, int | str):
+    if isinstance(value, bool):
         return None
-    try:
-        amount = Decimal(value)
-    except InvalidOperation:
-        return None
-    if not amount.is_finite() or amount != amount.to_integral_value():
-        return None
-    return int(amount)
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    return int(value) if isinstance(value, str) and value.isascii() and value.isdigit() else None
