@@ -490,11 +490,13 @@ async def test_an_outside_search_is_not_told_the_name_a_classifier_wrote(
         json={"content": "How does mitosis separate chromosomes?"},
     )
 
-    [request] = asked
+    request, again = asked
     assert request.query == "How does mitosis separate chromosomes?"
     assert request.hint == "mitosis notes for"
     assert request.translated_terms == ("mitosis",)
     assert (request.thread_id, request.typed) == (uuid.UUID(thread), request.query)
+    # The second attempt is in the terms alone (§32.161), and they held the name too.
+    assert (again.query, again.hint) == ("mitosis", None)
 
 
 @pytest.mark.parametrize(

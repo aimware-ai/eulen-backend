@@ -1315,12 +1315,12 @@ async def test_no_outside_search_is_told_who_asks_in_a_shared_thread(
     circle = await _circle(api, identity, subscribe)
     await _name(runtime, circle.member_id, name)
     thread_id = await _shared_thread(api, circle)
-    asked: dict[SourceKind, SourceRequest] = {}
+    asked: dict[SourceKind, list[SourceRequest]] = {}
     outside = set(SourceKind) - ALWAYS_CONSULTED
 
     def answering_nothing(kind: SourceKind) -> SimpleNamespace:
         async def search(request: SourceRequest) -> SourceOutcome:
-            asked[kind] = request
+            asked.setdefault(kind, []).append(request)
             return SourceOutcome(source=kind, rung=0, state=CapabilityState.EMPTY)
 
         return SimpleNamespace(kind=kind, search=search, available=lambda: True)
@@ -1333,10 +1333,14 @@ async def test_no_outside_search_is_told_who_asks_in_a_shared_thread(
 
     assert sent.status_code == status.HTTP_200_OK, sent.text
     assert asked.keys() == outside
-    for request in asked.values():
-        assert (request.query, request.hint) == (typed, searched)
-        assert request.translated_terms == ("mitosis",)
-    assert {request.language for request in asked.values()} == {"en" if typed.isascii() else "ar"}
+    for kind, (first, *again) in asked.items():
+        assert (first.query, first.hint) == (typed, searched)
+        assert first.translated_terms == ("mitosis",)
+        assert first.language == ("en" if typed.isascii() else "ar")
+        # The second attempt is in the terms alone (§32.161), and they held the name too. A paper
+        # source was asked them already where the question is in Arabic.
+        assert len(again) == (typed.isascii() or kind is SourceKind.WEB_SEARCH)
+        assert all((each.query.strip(" ,"), each.hint) == ("mitosis", None) for each in again)
     # The model is still told who is speaking.
     assert f"[from {name}]\n{typed}" in _shown([body for body in bodies if body.get("stream")][-1])
 
