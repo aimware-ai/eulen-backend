@@ -1210,11 +1210,104 @@ them. What an operator may need to know:
 ### Publishing a new version of the Terms or the Privacy Policy
 
 The two texts share one version, the date they print. `accounts.consent.VERSION` and the site's
-`LEGAL_VERSION` hold it. On the day new texts come into force, release the site with them first and
-this backend, with the new date, straight after. Every account is then asked to accept
+`DAY_IN_FORCE` (`site/src/legal-days.ts`) hold it. On the day new texts come into force, release the
+site with them first and this backend, with the new date, straight after. Every account is then asked to accept
 (`consent.reason` is `outdated`) and can change nothing until it has. Its scheduled tasks, queued
 messages, weekly recaps and study reminders wait for the same answer (§5.7), so expect fewer of them
 until people have come back. Consents to earlier versions stay in `consents`.
+
+### 8 February 2027: web search on by default
+
+From the texts of 2027-02-08, Eulen searches the web unless the person turns it off (§32.160). Moving
+`VERSION` is the whole change here: the default follows the version each account accepted, so nobody
+has it by the date, by a deploy or by the notice.
+
+**Before the notice goes**, in this order, each live before the next:
+
+1. The column: the first release of 0116 (§8), on every service.
+2. The code: its second release, on every service. Only from here is turning web search off recorded
+   as a choice as it is made. Of the accounts that turned it off earlier, 0116 marked those that had
+   searched the web; the others read as never having chosen (§32.160). Then run "Once the second
+   release runs", below.
+3. The app's release with "Keep it off" (`eulen-frontend` #168): in Settings, and in the consent step
+   with the line that says what accepting does. It shows both where `GET /v1/me` gives
+   `web_search_on_from`. The notice names the button in Settings. Check it with an account whose web
+   search was never set: `web_search_on_from` is `2027-02-08`, and null after the button is used.
+4. The site's new texts, readable at the four addresses the notice gives, beside the texts in force.
+5. The notice (`python -m eulen.retention.notices`, below). The last moment an email can go is 9
+   January 2027, 00:00 in Amman (8 January, 21:00 UTC); after it the command refuses.
+
+**`WEB_SEARCH_FALLBACK_API_KEY` must not be set in production**, before the day or after it, unless
+the founders first decide on it with terms that rule training out: that provider's terms let it train
+on what it is sent, and the Privacy Policy says otherwise (§32.11). Check that `api` and the workers
+do not have it.
+
+**Once the second release runs**, on every service:
+
+- *Accounts erased between the two releases.* The first release's code empties an erased account's
+  row without knowing the new column, so the mark can stay. Run this once, and look at the count:
+
+  ```sql
+  UPDATE users SET web_search_chosen = false
+  WHERE web_search_chosen AND email = id::text || '@erased.invalid';
+  ```
+
+  Run again, it must change no row: from this release on, an erasure clears the column itself.
+- *What is lost, and accepted.* A person who turned web search on and off again on the first release's
+  code, without 0116 having marked them, reads as never having chosen. The most there can be is
+  whoever did both in the hours between the two deploys. Add those hours to §32.160.
+
+**Open, for the founders: people who join in the last 30 days.** Nobody has decided what they are owed
+(see the notice's own section, below). Until the cutoff, runs of the command a few days apart email
+whoever has joined since. Whoever joins after it gets no email. What they see instead is the line in
+Settings, with the day and "Keep it off", before the day, and on it the consent step, which says what
+accepting does, has the same button, and must be answered before the default applies to them. Get the
+decision before the cutoff.
+
+**On the day, not before 00:00 in Amman:**
+
+1. Release the site with 2027-02-08 as its version in force. Check that `/terms`, `/privacy`,
+   `/ar/terms` and `/ar/privacy` show that date and say that the web is searched unless the person
+   turns that off.
+2. Straight after, move `VERSION` in `eulen/accounts/consent.py` to `date(2027, 2, 8)`, and nothing
+   else, and deploy every service. `WEB_SEARCH_DEFAULT_VERSION` is that date already and does not move.
+   From 00:00 in Amman until this runs, `web_search_on_from` is null and Settings shows no line: the
+   day has come and the texts have not. If the release is late, it stays so and nothing false is said.
+3. **Check it** with an account of your own whose web search was never set. `GET /v1/me` answers
+   `consent.version` `2027-02-08`, `consent.reason` `outdated`, `web_search_enabled` `false` and
+   `web_search_on_from` `2027-02-08`. Accept in the app: `web_search_enabled` is then `true`,
+   `web_search_on_from` null, and the switch in Settings shows it on. With a second such account, use
+   "Keep it off" in the consent step and then accept: `web_search_enabled` is still `false`, as it is
+   for an account that turned it off beforehand.
+4. **Watch who has it by default**, and how much is searched and spent (`retrieval_events`, source
+   `web_search`):
+
+   ```sql
+   SELECT count(*) FROM users u
+   WHERE NOT u.web_search_chosen AND NOT u.web_search_enabled AND u.deleted_at IS NULL
+     AND EXISTS (SELECT 1 FROM consents c WHERE c.user_id = u.id AND c.version >= '2027-02-08');
+   ```
+
+**To undo it**, on the day or after it. No row changes in any of these, and nobody's own choice does.
+
+- *Stop asking.* Release the site with 2026-12-26 in force again, then move `VERSION` back to
+  `date(2026, 12, 26)` in a new commit and deploy every service. Nobody else gets the default. Whoever
+  accepted meanwhile keeps it: they agreed to those texts. **Leave `WEB_SEARCH_DEFAULT_VERSION` where
+  it is.** Its day has begun, so `web_search_on_from` is null for everyone and no day is announced; a
+  later date put there would be shown to people as the day web search turns on.
+- *Take the default from those who accepted, too.* In the same commit, end `is_on`
+  (`eulen/accounts/web_search.py`) with `return False` in place of the comparison, and change its tests
+  with it. Web search is then on only for whoever turned it on. Never do this while `VERSION` is
+  2027-02-08: the consent step would go on saying that accepting turns web search on.
+- *Try again on another day.* Only once the new texts, their date and the notice are decided: set
+  `WEB_SEARCH_DEFAULT_VERSION` to that date then, and follow this section again.
+- *Stop every web search at once*, whoever chose it included: set `DISABLED_RETRIEVAL_PROVIDERS` to
+  `["deepseek","brave","tavily"]` (added to whatever it holds) on `api` and every worker, and redeploy
+  them. It does not touch the chat model, which is configured apart. **`GET /v1/me` does not
+  change**: `web_search_enabled` still says what each person chose or accepted, and
+  `web_search_on_from` the day, because both are about permission and not about whether search works. So
+  Settings can show web search on while nothing is searched, and answers then come without it. Set it
+  back to what it held to resume. If it is to last, step back as above as well.
 
 ### The billing portal's settings
 
@@ -1397,9 +1490,10 @@ a plan (14.2), Eulen stopping (15.3) or new Terms (17.1).
 8. **Run it again for whoever has joined since**, a few days apart and for the last time just before
    the 30-day cutoff. After it the command refuses.
 
-**Open, for the founders: people who join in the last 30 days.** The command does not tell them, and
-nothing else does. What they are owed is not decided (being shown the change as they sign up, or
-keeping the old price or Terms until they have had 30 days). Decide it before the first notice.
+**Open, for the founders: people who join in the last 30 days.** The command does not tell them. What
+they are owed is not decided (being shown the change as they sign up, or keeping the old price or
+Terms until they have had 30 days). Decide it before each notice until it is decided for all of them.
+What they would see for the texts of 2027-02-08 is above, "8 February 2027".
 
 **A mistake cannot be recalled.** Send a correction as a new notice with a new `key`.
 
@@ -3290,10 +3384,10 @@ the two entries above holds, because every service reads `users`: the second rel
 once the first is the active deployment of every service, and `api`'s active deployment must be the
 first release's commit, since its pre-deploy command is what runs the migration.
 
-1. **This release: 0116, with no code.** `users.web_search_chosen`, not null and `false` by default,
-   and `true` for every account whose web search is on, and for every one whose web search is off
-   but that has a `web_search_call` in `credit_ledger`: a search is admitted only while it is on, so
-   they turned it off. No version reads or writes the column yet.
+1. **0116, with no code.** `users.web_search_chosen`, not null and `false` by default, and `true`
+   for every account whose web search is on, and for every one whose web search is off but that has a
+   `web_search_call` in `credit_ledger`: a search is admitted only while it is on, so they turned it
+   off. That release neither reads nor writes the column.
    - *The locks.* The ledger is read first, without holding `users`. The migration then waits at
      most five seconds for `users`, and requests that arrive meanwhile wait behind it. Not getting it
      fails the deploy, which changes nothing and is run again. Once it has `users`, requests wait
@@ -3302,12 +3396,11 @@ first release's commit, since its pre-deploy command is what runs the migration.
    - *Going back.* This release has no code, so there is nothing in it to roll back. If an older
      version is needed for another reason, revert that code in a new commit and keep this migration's
      file.
-2. **The next release, with no migration.** Its code will read and write the column. A rollback of it
-   is a deploy of this release's image, which has the migration's file and reads
-   `web_search_enabled` alone. Every release writes
-   that as the person set it, so whoever chose keeps their choice, and web search is off for whoever
-   only had it by default. A person who turns it off for the first time while this image runs is not
-   recorded as having chosen.
+2. **No migration.** The code reads and writes the column. A rollback of it is a deploy of the first
+   release's image, which has the migration's file and reads `web_search_enabled` alone. Every
+   release writes that as the person set it, so whoever chose keeps their choice, and web search is
+   off for whoever only had it by default. A person who turns it off for the first time while that
+   image runs is not recorded as having chosen.
 
 **Do not run `alembic downgrade` past 0116 once the second release has served anybody.** It drops the
 only record of who turned web search off, and rolling forward again would give those people the

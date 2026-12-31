@@ -33,8 +33,8 @@ Research *broader* is calling the `academic` rung's fan-out
 with different, model-chosen queries, rather than the one classification-gated call an ordinary turn
 makes. Everything Phase 7/8 built — SSRF guarding, anti-bot detection, retraction
 exclusion, the credibility stack, capability-state honesty — applies unchanged, and the
-web rung still checks the student's own `web_search_enabled` toggle and still draws the
-**separate** web-search quota exactly as it does inside an ordinary turn (§18.2): this
+web rung still checks whether web search is on for the student (`accounts.web_search`) and still
+draws the **separate** web-search quota exactly as it does inside an ordinary turn (§18.2): this
 module invents no second meaning for that toggle or that pool.
 
 ## The budgets, and what each one means
