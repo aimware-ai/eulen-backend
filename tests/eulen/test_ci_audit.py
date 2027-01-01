@@ -98,6 +98,15 @@ def test_no_process_of_eulens_can_import_image_math(module: str) -> None:
         importlib.import_module(module)
 
 
+def test_the_refusal_lasts_exactly_as_long_as_the_exception() -> None:
+    """They are removed together, when the lock moves to a fixed Pillow (§32.129). A refusal
+    left behind after that is dead code, and it would give a package that comes to need the
+    module an error that names no reason."""
+    refused = b'sys.modules["PIL.ImageMath"] = None' in REFUSAL.read_bytes()
+
+    assert refused == ("CVE-2026-137940" in DEPLOYED_ADVISORIES)
+
+
 def test_the_deployed_set_is_what_the_images_install() -> None:
     """`nixpacks.toml` names the install the parsing images run; the export must be the same
     one, not a guess. The Procfile names the variable a service sets to receive it."""
