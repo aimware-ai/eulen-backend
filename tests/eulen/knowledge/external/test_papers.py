@@ -616,7 +616,9 @@ def test_a_paper_is_known_by_its_doi_where_a_record_holds_one() -> None:
     inside = replace(paper, canonical_id="firecrawl:p1#1")
     row = SourceRecord(doi=doi)
 
-    once = candidate_ranking._each_once([paper, named, inside], {"pmid:31": row, f"doi:{doi}": row})
+    once = candidate_ranking._each_once(
+        [paper, named, inside], {"pmid:31": row, f"doi:{doi}": row}, {}
+    )
 
     assert [found.canonical_id for found in once] == [f"doi:{doi}", "firecrawl:p1#1"]
     assert all(is_preprint(found.work) for found in once)
@@ -643,7 +645,7 @@ def test_two_copies_of_a_paper_are_one_with_what_each_knows() -> None:
     )
     row = SourceRecord(doi=doi)
 
-    [once] = candidate_ranking._each_once([first, second], {"pmid:31": row, f"doi:{doi}": row})
+    [once] = candidate_ranking._each_once([first, second], {"pmid:31": row, f"doi:{doi}": row}, {})
 
     assert once.registrant_preprint is True
     assert once.score == 0.5
@@ -1454,7 +1456,7 @@ async def admitted(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[list[Extern
     its catalogue."""
     through: list[ExternalCandidate] = []
 
-    def seen(papers: Sequence[ExternalCandidate], _: object) -> list[ExternalCandidate]:
+    def seen(papers: Sequence[ExternalCandidate], *_: object) -> list[ExternalCandidate]:
         through.extend(papers)
         return []
 

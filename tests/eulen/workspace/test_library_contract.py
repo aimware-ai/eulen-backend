@@ -372,7 +372,8 @@ class TestWhatAnItemCarries:
     async def test_a_page_of_details_costs_the_same_queries_whatever_its_size(
         self, student: uuid.UUID, stored: WorkspaceRuntime
     ) -> None:
-        """No N+1: `library.details` reads a page in at most three statements."""
+        """No N+1: `library.details` reads one item and a page of six in the same statements: the
+        imported records, the stored reference lists, and two for what is retracted."""
         for _ in range(3):
             await _imported(stored, student)
             await _ready_upload(stored, student, references=[{"title": "A", "raw": "A"}])
@@ -385,11 +386,15 @@ class TestWhatAnItemCarries:
 
             event.listen(session.sync_session, "do_orm_execute", count)
             try:
+                # An imported record, which is read by every one of them.
+                [first, *_] = (item for item in page.items if item.source_record_id is not None)
+                await library.details(session, (first,))
+                for_one = len(statements)
                 found = await library.details(session, page.items)
             finally:
                 event.remove(session.sync_session, "do_orm_execute", count)
         assert len(found) == 6
-        assert len(statements) <= 3
+        assert len(statements) - for_one == for_one <= 4
 
     async def test_a_ready_uploads_file_is_readable_by_its_owner_alone(
         self,

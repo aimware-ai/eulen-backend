@@ -22,7 +22,8 @@ from eulen.knowledge.external.credibility import (
     Linked,
     PapersMet,
 )
-from eulen.knowledge.external.models import SourceRecord
+from eulen.knowledge.external.materialise import ExternalCandidate
+from eulen.knowledge.external.models import SourceRecord, document_identity
 from eulen.knowledge.models import CapabilityState, CorpusDocument, DocumentKind
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import NoReranker
@@ -35,7 +36,7 @@ from eulen.knowledge.sources import (
     SourceRequest,
 )
 from eulen.workspace.models import LibraryItem, LibraryItemKind, ReferenceImportRecord
-from tests.eulen.knowledge.external import test_hierarchy
+from tests.eulen.knowledge.external import test_hierarchy, test_papers
 from tests.eulen.knowledge.external.test_materialise import candidate, write_alone
 
 DOI = "10.1016/j.withdrawn.2020.01"
@@ -335,6 +336,113 @@ async def test_a_paper_a_search_finds_is_kept_for_the_student_who_saved_it_and_n
             update(LibraryItem).where(LibraryItem.id == item).values(deleted_at=datetime.now(UTC))
         )
     assert await _asked_of_everything(database, rung, owner) == {sound: False}
+
+
+PMID = "77"
+OTHER_DOI = "10.1/filed-since"
+BY_DOI = CredibilitySignals(doi=DOI)
+BY_PMID = CredibilitySignals(external_ids={"pmid": PMID})
+BY_BOTH = CredibilitySignals(doi=DOI, external_ids={"pmid": PMID})
+OTHERWISE = CredibilitySignals(doi=OTHER_DOI, external_ids={"pmid": PMID})
+
+
+def _candidate(signals: CredibilitySignals) -> ExternalCandidate:
+    assert signals.key is not None
+    return replace(candidate(signals.key, title="Withdrawn", text=BODY), signals=signals)
+
+
+@pytest.mark.parametrize("retracted", [True, False])
+@pytest.mark.parametrize(
+    ("saved_as", "filed", "found"),
+    [
+        pytest.param(BY_PMID, [BY_BOTH], [BY_PMID], id="a PMID whose record has a DOI now"),
+        pytest.param(BY_DOI, [BY_DOI, OTHERWISE], [BY_BOTH], id="a DOI beside another's PMID"),
+        pytest.param(BY_PMID, [BY_BOTH], [BY_DOI], id="a PMID, and found by its DOI"),
+        pytest.param(BY_DOI, [BY_BOTH], [BY_PMID], id="a DOI, and found by its PMID"),
+        pytest.param(BY_PMID, [BY_BOTH], [BY_DOI, BY_PMID], id="a PMID, and found twice"),
+    ],
+)
+@pytest.mark.usefixtures("every_provider_planned")
+async def test_a_saved_paper_is_kept_whatever_it_is_filed_under_now(
+    database: Database,
+    saved_as: CredibilitySignals,
+    filed: list[CredibilitySignals],
+    found: list[CredibilitySignals],
+    retracted: bool,
+) -> None:
+    """One source, under the document the student saved. Anybody else has what they had."""
+    owner, other = await _student(database), await _student(database)
+    [stored] = await write_alone(database, _candidate(saved_as))
+    await _bookmark(database, owner, stored.document_id)
+    async with database.session() as session:
+        for row in filed:
+            await CredibilityStore().record(session, [row], now=datetime.now(UTC))
+        if retracted:
+            flagged = filed[-1].doi
+            assert flagged is not None
+            await CredibilityStore().set_retracted(session, [flagged], now=datetime.now(UTC))
+    provider = test_hierarchy.StubProvider("arxiv", candidates=tuple(map(_candidate, found)))
+    rung = test_hierarchy.academic(provider, database=database)
+
+    assert await _asked_of_everything(database, rung, owner) == {stored.document_id: retracted}
+    for asker, shared in ((other, False), (owner, True)):
+        answered = await _asked_of_everything(database, rung, asker, shared=shared)
+        assert [*answered.values()] == ([] if retracted else [False])
+
+
+@pytest.mark.usefixtures("every_provider_planned")
+async def test_a_paper_does_not_become_the_saved_one_by_a_number_they_share(
+    database: Database,
+) -> None:
+    """A preprint and the article it became are linked, and are two texts. So are two papers that
+    an index gave one of its own numbers by mistake (`Linked.unread`)."""
+    owner = await _student(database)
+    preprint = await _paper(database, "10.1101/2020.01.01.000001")
+    await _bookmark(database, owner, preprint)
+    article = CredibilitySignals(doi=DOI, also=("doi:10.1101/2020.01.01.000001",))
+    async with database.session() as session:
+        await CredibilityStore().record(session, [article], now=datetime.now(UTC))
+    provider = test_hierarchy.StubProvider("arxiv", candidates=(_candidate(article),))
+    rung = test_hierarchy.academic(provider, database=database)
+
+    assert await _asked_of_everything(database, rung, owner) == {
+        document_identity(f"doi:{DOI}"): False
+    }
+
+
+@pytest.mark.usefixtures("every_provider_planned")
+async def test_a_saved_paper_never_takes_the_text_of_another_with_its_number(
+    database: Database,
+) -> None:
+    """An index can give two papers one PMID by mistake."""
+    owner = await _student(database)
+    [stored] = await write_alone(database, _candidate(BY_DOI))
+    await _bookmark(database, owner, stored.document_id)
+    async with database.session() as session:
+        for row in (BY_DOI, OTHERWISE):
+            await CredibilityStore().record(session, [row], now=datetime.now(UTC))
+        await CredibilityStore().set_retracted(session, [OTHER_DOI], now=datetime.now(UTC))
+    another = replace(_candidate(OTHERWISE), title="Another", text=f"Another text. {BODY} " * 2)
+    provider = test_hierarchy.StubProvider("arxiv", candidates=(another, _candidate(BY_BOTH)))
+    rung = test_hierarchy.academic(provider, database=database)
+
+    assert await _asked_of_everything(database, rung, owner) == {stored.document_id: True}
+    async with database.session() as session:
+        document = await session.get_one(CorpusDocument, stored.document_id)
+        assert document.title == "Withdrawn"
+
+
+async def test_the_index_of_paper_passages_keeps_a_saved_paper_too(database: Database) -> None:
+    owner, other = await _student(database), await _student(database)
+    gone = await _paper(database, DOI)
+    await _bookmark(database, owner, gone)
+    await _retract(database, DOI)
+    index = test_papers.StubFirecrawl(hits=(test_papers.hit("p1", abstract=BODY, doi=DOI),))
+    rung = test_papers.rung(index, database=database)
+
+    assert await _asked_of_everything(database, rung, owner) == {gone: True}
+    assert await _asked_of_everything(database, rung, other) == {}
+    assert await _asked_of_everything(database, rung, owner, shared=True) == {}
 
 
 def test_a_saved_paper_another_source_learns_of_is_kept_and_says_so() -> None:
