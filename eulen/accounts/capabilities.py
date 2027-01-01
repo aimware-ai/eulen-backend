@@ -189,6 +189,10 @@ class CapabilityMatrix(BaseModel):
 
     grounded_retrieval: bool
 
+    kit: bool
+    """Whether this tier may create and use Eulen Kit keys (§16.7): every paid plan. False on all
+    of them where this deployment does not serve the Kit."""
+
 
 class PlanResponse(BaseModel):
     """One priced plan (§19.3)."""
@@ -440,7 +444,9 @@ class UsageResponse(BaseModel):
     """What stops a chat message sent now, or null where nothing does."""
 
 
-def _matrix(entitlements: TierEntitlements, levels: ReasoningLevels) -> CapabilityMatrix:
+def _matrix(
+    entitlements: TierEntitlements, levels: ReasoningLevels, *, kit_enabled: bool
+) -> CapabilityMatrix:
     return CapabilityMatrix(
         reasoning_ceiling=entitlements.reasoning_ceiling,
         reasoning_levels=permitted_levels(entitlements, levels),
@@ -460,6 +466,7 @@ def _matrix(entitlements: TierEntitlements, levels: ReasoningLevels) -> Capabili
         card_sets=entitlements.card_sets,
         card_generation=permits(entitlements, Action.WRITER_DRAFT),
         grounded_retrieval=entitlements.grounded_retrieval,
+        kit=entitlements.kit and kit_enabled,
     )
 
 
@@ -550,7 +557,10 @@ async def _published(runtime: AccountsRuntime) -> PlansResponse:
         default_interval=DEFAULT_BILLING_INTERVAL,
         reasoning=ReasoningResponse(levels=levels.levels, default=levels.default),
         costs=_costs(runtime.credits, runtime.settings, datetime.now(UTC)),
-        tiers={name: _matrix(row, levels) for name, row in MATRIX.items()},
+        tiers={
+            name: _matrix(row, levels, kit_enabled=runtime.settings.kit_enabled)
+            for name, row in MATRIX.items()
+        },
         tier_limits={name: _limits(runtime.settings, name) for name in MATRIX},
         allowances={name: allowance_kind(name) for name in MATRIX},
         deep_research_runs_per_5d={
@@ -639,7 +649,11 @@ async def read_capabilities(request: Request, principal: PrincipalDep) -> Capabi
         held_tier=entitlements.held_tier,
         status=entitlements.subscription.status,
         dormant=entitlements.dormant,
-        capabilities=_matrix(entitlements.capabilities, reasoning_levels(runtime.settings)),
+        capabilities=_matrix(
+            entitlements.capabilities,
+            reasoning_levels(runtime.settings),
+            kit_enabled=runtime.settings.kit_enabled,
+        ),
         limits=_limits(runtime.settings, tier),
         account=await _account(request, entitlements.subscription),
     )

@@ -24,6 +24,7 @@ from datetime import datetime
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts import errors
 from eulen.agent.deep_research import skills_of
 from eulen.agent.models import (
     CouncilSession,
@@ -46,13 +47,44 @@ from eulen.chat.agent_reads import (
     TaskDeadline,
     TaskResult,
 )
-from eulen.chat.models import Message
+from eulen.chat.models import Message, Thread
 from eulen.chat.schemas import CouncilSessionSummary, DeepResearchResponse
+from eulen.chat.service import in_app
 
-__all__ = ["AgentQueries", "describe_run"]
+__all__ = ["AgentQueries", "describe_run", "shown_run", "shown_session"]
 
 _WORKING = (DeepResearchStatus.QUEUED, DeepResearchStatus.RUNNING)
 _DELIBERATING = (CouncilStatus.QUEUED, CouncilStatus.RUNNING)
+
+
+async def shown_run(
+    session: AsyncSession, run_id: uuid.UUID, user_id: uuid.UUID
+) -> DeepResearchRun:
+    """The account's own run, or `not_found`: what every route of the app about one run reads.
+
+    One asked for with an Eulen Kit key is not shown there (§16.7), as its thread is not."""
+    run = await session.scalar(
+        select(DeepResearchRun)
+        .join(Thread, Thread.id == DeepResearchRun.thread_id)
+        .where(DeepResearchRun.id == run_id, DeepResearchRun.user_id == user_id, in_app())
+    )
+    if run is None:
+        raise errors.not_found()
+    return run
+
+
+async def shown_session(
+    session: AsyncSession, session_id: uuid.UUID, user_id: uuid.UUID
+) -> CouncilSession:
+    """`shown_run`, for a Council session. One that names no thread yet is the app's."""
+    found = await session.scalar(
+        select(CouncilSession)
+        .outerjoin(Thread, Thread.id == CouncilSession.thread_id)
+        .where(CouncilSession.id == session_id, CouncilSession.user_id == user_id, in_app())
+    )
+    if found is None:
+        raise errors.not_found()
+    return found
 
 
 async def describe_run(session: AsyncSession, run: DeepResearchRun) -> DeepResearchResponse:

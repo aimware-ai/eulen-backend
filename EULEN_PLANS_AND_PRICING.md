@@ -18,6 +18,7 @@ founder decision: revenue here is the price before any tax.
 | Deep Research | none | 1 run per 5 days | 2 runs per 5 days | full |
 | Council, agent and scheduled tasks, creating study groups | no | no | no | yes |
 | Eulen's skills (every one, founder 2026-11-12) | yes | yes | yes | yes |
+| Eulen Kit, for a person's own apps and tools (founder, 2027-01-02) | no | yes | yes | yes |
 | Queue priority | standard | priority | priority | highest |
 
 The prices are founder decisions and are not derived here. Max's windows are derived from its

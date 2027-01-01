@@ -57,6 +57,7 @@ from sqlalchemy import Select, and_, func, or_, select, update
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
+from sqlalchemy.sql.elements import ColumnElement
 
 from eulen.accounts import errors
 from eulen.chat import search, titles
@@ -139,6 +140,14 @@ async def create_named_thread(session: AsyncSession, user_id: uuid.UUID, name: s
     return thread
 
 
+def in_app() -> ColumnElement[bool]:
+    """A thread the app may show: any but one opened through an Eulen Kit key (§16.7).
+
+    Every query here that finds threads by their owner carries it, and so does every other
+    package's. `chat.kit_threads` is the one way to a thread it leaves out."""
+    return Thread.kit_key_id.is_(None)
+
+
 async def thread_for(
     session: AsyncSession, thread_id: uuid.UUID, user_id: uuid.UUID
 ) -> Thread | None:
@@ -153,7 +162,7 @@ async def thread_for(
     `thread_for_participant` below.
     """
     found = await session.execute(
-        select(Thread).where(Thread.id == thread_id, Thread.user_id == user_id)
+        select(Thread).where(Thread.id == thread_id, Thread.user_id == user_id, in_app())
     )
     return found.scalars().first()
 
@@ -211,7 +220,8 @@ def _participant(statement: Select[Any], user_id: uuid.UUID, min_role: str) -> S
         sa.or_(
             Thread.user_id == user_id,
             sa.cast(_MEMBERS.c.role, sa.Text()).in_(admitted),
-        )
+        ),
+        in_app(),
     )
 
 
@@ -471,6 +481,14 @@ async def deliver(
     """
     await hold(session, thread_id)
     thread = None if private else await thread_for_participant(session, thread_id, author)
+    if thread is None:
+        # Asked for through the Eulen Kit, in a thread of the key's owner that nobody else can
+        # ever reach, so there is nowhere else for it to go.
+        thread = await session.scalar(
+            select(Thread).where(
+                Thread.id == thread_id, Thread.user_id == author, Thread.kit_key_id.is_not(None)
+            )
+        )
     if thread is None:
         thread = await _latest_snapshot(session, thread_id, author)
     if thread is None:
@@ -1355,6 +1373,7 @@ async def threads_for(
         select(Thread)
         .where(
             Thread.user_id == user_id,
+            in_app(),
             Thread.archived_at.is_not(None) if archived else Thread.archived_at.is_(None),
             *(() if course_id is None else (Thread.course_id == course_id,)),
             *pagination.after(Thread.last_activity_at, Thread.id, after),
@@ -1419,6 +1438,7 @@ async def search_threads(
         .outerjoin(hit, sa.true())
         .where(
             Thread.user_id == user_id,
+            in_app(),
             sa.or_(
                 holds_every_term(func.coalesce(Thread.title, "")),
                 hit.c.message_id.is_not(None),
@@ -1472,6 +1492,7 @@ async def earlier_conversations(
         .where(
             Thread.user_id == user_id,
             Thread.id != excluding,
+            in_app(),
             Thread.shared_thread_id.is_(None),
             Thread.snapshot_of_thread_id.is_(None),
             Thread.archived_at.is_(None),

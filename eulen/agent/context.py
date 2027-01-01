@@ -52,6 +52,7 @@ from eulen.accounts.models import Language, User
 from eulen.chat import work
 from eulen.chat.models import Message, Thread
 from eulen.chat.service import active_path, author_of, wire_history
+from eulen.inference import caller
 from eulen.inference.audience import audience_of, brief, course_lines
 from eulen.inference.wire import Message as WireMessage
 
@@ -67,6 +68,7 @@ async def conversation(
     *,
     user: User,
     limit: int,
+    instructions: str | None = None,
 ) -> tuple[WireMessage, ...]:
     """The thread's most recent `limit` messages as region C, and its work record behind them where
     it keeps one, then who `user` is and the course it is about where the thread is private.
@@ -76,6 +78,9 @@ async def conversation(
     thread) and assistant turns, with deleted rows and empty answers dropped by
     `chat.service.wire_history`, exactly as an ordinary turn's history is. The current request is
     **not** part of this — the caller appends its own question after it.
+
+    `instructions` are those of a program asking through the Eulen Kit (`inference.caller`), last,
+    so they stand beside the question they are about.
     """
     thread = await session.get(Thread, thread_id)
     if thread is None:
@@ -84,10 +89,17 @@ async def conversation(
     window = path[-limit:]
     record = await work.for_agents(session, thread_id, path) if path else None
     trailing: tuple[WireMessage, ...] = (WireMessage.user(record),) if record is not None else ()
+    asked = caller.told(instructions)
+    if thread.kit_key_id is not None and not thread.draws_on_its_owner:
+        # Who the work is for is the owner's to keep (§16.7), and the thread is one program's.
+        called = (WireMessage.user(asked),) if asked is not None else ()
+        return (*wire_history(window), *trailing, *called)
     if thread.shared_thread_id is None:
         told = brief(await audience_of(session, user), await _course(session, thread, user))
         if told is not None:
             trailing = (*trailing, WireMessage.user(told))
+        if asked is not None:
+            trailing = (*trailing, WireMessage.user(asked))
         # A private thread: one author's own words, no attribution to add (`wire_history`'s
         # own rule for a thread with one writer).
         return (*wire_history(window), *trailing)

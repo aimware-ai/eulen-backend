@@ -125,7 +125,7 @@ from eulen.agent.council_trail import CouncilTrailKind
 from eulen.agent.models import CouncilSession, CouncilStage, CouncilStatus, CouncilTake
 from eulen.agent.runs import Outcome
 from eulen.agent.toolloop import StopRequestedError
-from eulen.chat import script_guard
+from eulen.chat import kit_threads, script_guard
 from eulen.chat import service as chat_service
 from eulen.chat.models import Thread
 from eulen.chat.streaming import (
@@ -140,6 +140,7 @@ from eulen.chat.streaming import (
 )
 from eulen.data.engine import Database
 from eulen.inference.admission import AdmissionController
+from eulen.inference.caller import MAX_CHARACTERS
 from eulen.inference.client import (
     CostCeilingReachedError,
     InferenceClient,
@@ -359,6 +360,8 @@ async def start(
     now: datetime | None = None,
     idempotency_key: str | None = None,
     skills: Sequence[Skill] = (),
+    instructions: str | None = None,
+    level: str | None = None,
 ) -> CouncilSession:
     """Admit and open one Council session in a thread (§13.2, §18.5).
 
@@ -379,6 +382,11 @@ async def start(
     has already proved the student may post in that thread (`chat.service.postable`), because the
     answer is delivered there: Council is a mode of Chat (founder, 2026-12-15).
 
+    `instructions` and `level` are what a caller of the Eulen Kit asked of this one answer
+    (§16.7): its own instructions, which travel in the context, and a reasoning level in place of
+    the student's. In a Kit thread whose key may not know its owner, `user` is read as a stranger
+    (`kit_threads.reader_of`) for everything but the charge.
+
     **A retried request with the same `idempotency_key` is the same session** (§26.3): the
     existing session is returned before anything is admitted, so a double-click convenes one
     Council and opens one action, not two.
@@ -398,11 +406,18 @@ async def start(
         )
         if existing is not None:
             return existing
+    if instructions is not None and len(instructions) > MAX_CHARACTERS:
+        raise accounts_errors.context_too_large()
+    user = kit_threads.reader_of(await session.get(Thread, thread_id), user, question)
     moment = now if now is not None else datetime.now(UTC)
-    dial = client.levels.resolve(user.council_reasoning_default)
+    dial = client.levels.resolve(level or user.council_reasoning_default)
     effort = effort_for(Purpose.COUNCIL_TAKE, dial, client.levels)
     context = await agent_context.conversation(
-        session, thread_id, user=user, limit=credit_service.settings.agent_context_max_messages
+        session,
+        thread_id,
+        user=user,
+        limit=credit_service.settings.agent_context_max_messages,
+        instructions=instructions,
     )
 
     admission = await credit_service.reserve(
@@ -578,6 +593,9 @@ class _Claimed:
     token: uuid.UUID
     user_id: uuid.UUID
     thread_id: uuid.UUID
+    in_app: bool
+    """False for a session the Eulen Kit asked for, which the app says nothing of (§16.7)."""
+
     question: str
     context: tuple[WireMessage, ...]
     language: Language
@@ -625,14 +643,16 @@ async def _claim(session_id: uuid.UUID, c: RunCollaborators) -> _Claimed | Outco
             lost = _lost(row, now)
             await absorb_lines(session, reservation.id, *lost)
             asked_in = row.thread_id or await _own_thread(session, row)
+            thread = await session.get_one(Thread, asked_in)
             return _Claimed(
                 session_id=row.id,
                 token=token,
                 user_id=row.user_id,
                 thread_id=asked_in,
+                in_app=thread.kit_key_id is None,
                 question=row.question,
                 context=tuple(message_from_json(item) for item in row.context or ()),
-                language=user.preferred_language,
+                language=kit_threads.reader_of(thread, user, row.question).preferred_language,
                 effort=row.reasoning_effort,
                 subscription=subscription,
                 reservation=reservation,
@@ -1070,15 +1090,16 @@ class _Execution:
                     at=now,
                 )
                 message_id, delivered_in = message.id, message.thread_id
-                notice = await self.c.notifier.record_for(
-                    session,
-                    self.claimed.user_id,
-                    category=NotificationCategory.COUNCIL_READY,
-                    payload={
-                        "council_session_id": str(self.claimed.session_id),
-                        "message_id": str(message.id),
-                    },
-                )
+                if self.claimed.in_app:
+                    notice = await self.c.notifier.record_for(
+                        session,
+                        self.claimed.user_id,
+                        category=NotificationCategory.COUNCIL_READY,
+                        payload={
+                            "council_session_id": str(self.claimed.session_id),
+                            "message_id": str(message.id),
+                        },
+                    )
         status = "completed" if message_id is not None else "cancelled"
         if message_id is not None:
             await trail.stream_delivered(

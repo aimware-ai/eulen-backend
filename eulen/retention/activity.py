@@ -30,6 +30,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import Course
+from eulen.chat import service as chat_service
 from eulen.chat.agent_reads import agent_reads
 from eulen.chat.models import Thread
 
@@ -68,6 +69,7 @@ async def _conversations_by_course(
         select(Thread.course_id, func.max(Thread.last_activity_at))
         .where(
             Thread.user_id == user_id,
+            chat_service.in_app(),
             Thread.course_id.is_not(None),
             Thread.archived_at.is_(None),
         )

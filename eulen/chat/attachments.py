@@ -124,6 +124,13 @@ class Attachment(Base):
 
     owner_user_id: Mapped[uuid.UUID] = mapped_column(nullable=False)
 
+    from_kit: Mapped[bool] = mapped_column(nullable=False, server_default=sql_text("false"))
+    """Whether only a program brought this file, with the student's Eulen Kit key (§16.7).
+
+    Read when it is named and never found on its own (`knowledge.ranking.eligible`): whoever uses
+    the key chose it, so it must not turn up among the student's own sources. False from the moment
+    the student uploads the same bytes in the app."""
+
     filename: Mapped[str] = mapped_column(nullable=False)
     """What the student called the file.
 

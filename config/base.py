@@ -446,6 +446,24 @@ class AppSettings(ProcessSettings):
     needs. Stripe is not what this protects — the catalogue already asks it at most once per
     process a minute (`PLANS_REUSE`) — but the `api` process itself."""
 
+    # ------------------------------------------------------------- Eulen Kit (§16.7) ---
+
+    kit_enabled: bool = False
+    """Whether this deployment serves the Eulen Kit: its keys and the surface they open.
+
+    Off, every `/v1/kit` and `/kit` path answers `404` and the capabilities say no plan includes it.
+    Off by default because turning it on is the founders' act: the Terms in force have to allow
+    what it sells. The local and test profiles turn it on."""
+
+    kit_rate_limit_per_key_per_minute: int = Field(default=60, gt=0)
+    """Requests one Eulen Kit key may make per minute (§6.4).
+
+    Its own window, never the account's `rate_limit_per_user_per_minute`: a program in a loop must
+    not lock its owner out of the app. What the requests may spend is the plan's own usage."""
+
+    kit_rate_limit_per_account_per_minute: int = Field(default=120, gt=0)
+    """Requests all of one account's Eulen Kit keys may make together per minute."""
+
     # ---------------------------------------------- transactional email (§6.2) — P3 ---
 
     email_api_key: str | None = None

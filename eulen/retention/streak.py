@@ -53,7 +53,8 @@ from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.chat.models import Generation, Message, answered_turn
+from eulen.chat import service as chat_service
+from eulen.chat.models import Generation, Message, Thread, answered_turn
 from eulen.services.models import DailyActivity
 
 logger = logging.getLogger(__name__)
@@ -153,13 +154,16 @@ async def qualifying_turns(
     user-visible model invocation (§4.2), counted by `chat.models.answered_turn`, the rule the
     conductor queued this work by: an answer that finished, ran out of room, or was stopped
     after its first words. A queued or failed generation, or one stopped before its first word,
-    is not a study interaction — which is the difference between a streak and an app-open counter.
+    is not a study interaction, and neither is one a program asked for with the student's Eulen Kit
+    key (§16.7) — which is the difference between a streak and an app-open counter.
     """
     total = await session.scalar(
         select(func.count())
         .select_from(Generation)
         .join(Message, Message.id == Generation.message_id)
+        .join(Thread, Thread.id == Message.thread_id)
         .where(Generation.user_id == user_id)
+        .where(chat_service.in_app())
         .where(answered_turn())
         .where(Generation.created_at >= since)
         .where(Generation.created_at < until)

@@ -93,14 +93,20 @@ anything but its token is known: RFC 8058's `List-Unsubscribe=One-Click`, twenty
 same field as a small multipart form. Four kibibytes holds either with room for a provider's
 boundary and headers."""
 
-TIGHT_LIMITS: Final = (
+KIT_FILE_BODY_BYTES: Final = 26 * 1024 * 1024
+"""The cap for an upload through the Eulen Kit (§16.7), the one route whose body is a file: the
+largest document ingestion reads, twenty-five mebibytes, and room for the form around it. Its key
+is checked before a byte of it is read."""
+
+LIMITS: Final = (
+    ("/kit/v1/files", KIT_FILE_BODY_BYTES),
     ("/v1/notifications/unsubscribe", UNSUBSCRIBE_BODY_BYTES),
     ("/webhooks/stripe", WEBHOOK_BODY_BYTES),
     ("/webhooks/dodo", WEBHOOK_BODY_BYTES),
     ("/webhooks/account-email", ACCOUNT_EMAIL_BODY_BYTES),
     ("/internal/", INTERNAL_BODY_BYTES),
 )
-"""Path prefixes with a cap tighter than the default, first match wins.
+"""Path prefixes with a cap of their own, first match wins.
 
 Prefix matching rather than a list of exact routes, because the bound is a property of the
 *population* that reaches those prefixes — every route under `/internal/` is a signed
@@ -121,7 +127,7 @@ class BodyLimitMiddleware:
     def __init__(self, app: ASGIApp) -> None:
         self._default = RequestBodyLimitMiddleware(app, MAX_BODY_BYTES)
         self._capped = tuple(
-            (prefix, RequestBodyLimitMiddleware(app, cap)) for prefix, cap in TIGHT_LIMITS
+            (prefix, RequestBodyLimitMiddleware(app, cap)) for prefix, cap in LIMITS
         )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -138,8 +144,9 @@ class BodyLimitMiddleware:
 __all__ = [
     "ACCOUNT_EMAIL_BODY_BYTES",
     "INTERNAL_BODY_BYTES",
+    "KIT_FILE_BODY_BYTES",
+    "LIMITS",
     "MAX_BODY_BYTES",
-    "TIGHT_LIMITS",
     "UNSUBSCRIBE_BODY_BYTES",
     "WEBHOOK_BODY_BYTES",
     "BodyLimitMiddleware",

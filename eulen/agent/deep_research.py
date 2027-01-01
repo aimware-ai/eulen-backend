@@ -208,7 +208,7 @@ from eulen.agent.stopcondition import (
 )
 from eulen.agent.toolloop import StopRequestedError, ToolLoopResult, ToolRunSet, run_tool_loop
 from eulen.agent.trail import SubQuestionState, TrailWriter
-from eulen.chat import script_guard
+from eulen.chat import kit_threads, script_guard
 from eulen.chat import service as chat_service
 from eulen.chat.models import Thread
 from eulen.chat.streaming import (
@@ -223,6 +223,7 @@ from eulen.chat.streaming import (
 )
 from eulen.data.engine import Database
 from eulen.inference.admission import AdmissionController
+from eulen.inference.caller import MAX_CHARACTERS
 from eulen.inference.client import InferenceClient, InferenceError, InferenceRequest, answer_of
 from eulen.inference.metered import (
     CostCeilingReachedError,
@@ -629,6 +630,8 @@ async def start(
     now: datetime | None = None,
     origin: dict[str, str] | None = None,
     skills: Sequence[Skill] = (),
+    instructions: str | None = None,
+    level: str | None = None,
     idempotency_key: str | None = None,
 ) -> DeepResearchRun:
     """§12.2's one entry point for both doors: refuse, admit, then open the run.
@@ -644,6 +647,11 @@ async def start(
     if one did, so the run can report back to it when it ends. `skills` are the student's own
     choice, already checked (§15.6): they shape the report the run writes and nothing the run
     searches for, and the plan and the research may add to them, never replace them.
+
+    `instructions` and `level` are what a caller of the Eulen Kit asked of this one answer
+    (§16.7): its own instructions, which travel in the context, and a reasoning level in place of
+    the student's. In a Kit thread whose key may not know its owner, `user` is read as a stranger
+    (`kit_threads.reader_of`) for everything but the charge.
 
     **A retried request with the same `idempotency_key` is the same run** (§26.3): a
     double-click, or a client that resends after a dropped response, finds the run it already
@@ -672,6 +680,9 @@ async def start(
         if existing is not None:
             return existing
 
+    if instructions is not None and len(instructions) > MAX_CHARACTERS:
+        raise errors.context_too_large()
+    user = kit_threads.reader_of(await session.get(Thread, thread_id), user, query)
     moment = now if now is not None else datetime.now(UTC)
     entitlements = entitlements_for(subscription)
     if not permits(entitlements, Action.DEEP_RESEARCH):
@@ -696,9 +707,13 @@ async def start(
     # here, and kept on the checkpoint, so what the run sends is what it was admitted with. The
     # caller has already proved the student may post in this thread.
     context = await agent_context.conversation(
-        session, thread_id, user=user, limit=settings.agent_context_max_messages
+        session,
+        thread_id,
+        user=user,
+        limit=settings.agent_context_max_messages,
+        instructions=instructions,
     )
-    dial = client.levels.resolve(user.reasoning_default)
+    dial = client.levels.resolve(level or user.reasoning_default)
     plan = _planning_request(user.preferred_language, query, dial, client.levels, context)
     admission = await credit_service.reserve(
         subscription,
@@ -840,6 +855,7 @@ class _Claimed:
     major_id: uuid.UUID | None
     dial: str
     shared: bool
+    in_app: bool
     subscription: Subscription
     reservation: Reservation
     checkpoint: RunCheckpoint
@@ -881,6 +897,8 @@ async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed
         subscription = await resolve_subscription(session, run.user_id)
         reservation = await reservation_for(session, run.reservation_id)
         checkpoint: RunCheckpoint | None
+        thread = await session.get_one(Thread, run.thread_id)
+        in_app = thread.kit_key_id is None
         try:
             checkpoint = RunCheckpoint.from_json(run.checkpoint)
         except UnsupportedCheckpointError:
@@ -937,7 +955,7 @@ async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed
             if checkpoint.saved_at is not None:
                 lost.append(LedgerLine.occurred_at > checkpoint.saved_at)
             await absorb_lines(session, reservation.id, *lost)
-            thread = await session.get(Thread, run.thread_id)
+            reader = kit_threads.reader_of(thread, user, run.query)
             return _Claimed(
                 run_id=run.id,
                 token=token,
@@ -946,13 +964,15 @@ async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed
                 query=run.query,
                 plan=DeepResearchPlan.model_validate(run.plan) if run.plan is not None else None,
                 language=Language(checkpoint.language or user.preferred_language.value),
-                university_id=user.university_id,
-                major_id=user.major_id,
+                university_id=reader.university_id,
+                major_id=reader.major_id,
                 dial=collaborators.client.levels.resolve(checkpoint.dial),
                 # Read as the run starts rather than when it was requested: a report lands
                 # where the thread is *now*, so a thread shared since the request is a
-                # group's report (§16.5).
-                shared=thread is not None and thread.shared_thread_id is not None,
+                # group's report (§16.5). A Kit run whose key may not know its owner reads none of
+                # the owner's material either (§16.7).
+                shared=not thread.draws_on_its_owner,
+                in_app=in_app,
                 subscription=subscription,
                 reservation=reservation,
                 checkpoint=checkpoint,
@@ -972,6 +992,7 @@ async def _claim(run_id: uuid.UUID, collaborators: RunCollaborators) -> _Claimed
         batches=0,
         confidence=0.0,
         message_id=None,
+        in_app=in_app,
     )
     await _notify_origin(collaborators, notice)
     return Outcome(status)
@@ -1058,12 +1079,15 @@ async def announce(
     confidence: float,
     message_id: uuid.UUID | None,
     delivered_in: uuid.UUID | None = None,
+    in_app: bool = True,
 ) -> None:
     """Tell everyone watching how a run ended — on the run's own stream (for the student who
     started it) and on its thread's activity stream (for everyone who shares the thread).
 
     A report `delivered_in` another thread than the one it was asked for in (§16.5.1) ends the
     run for both, and only the thread that holds it is told which message it is.
+
+    `in_app` is false for a run the Eulen Kit asked for (§16.7): the app is told nothing of it.
 
     After the commit that decided it, and never able to fail the run: a stream is a courtesy
     on top of rows that already say the same thing.
@@ -1091,7 +1115,8 @@ async def announce(
             await collaborators.activity.publish(str(delivered_in), progress(message_id))
             message_id = None
         await collaborators.activity.publish(str(thread_id), progress(message_id))
-        await collaborators.notifications.publish(str(user_id), done(message_id=str(run_id)))
+        if in_app:
+            await collaborators.notifications.publish(str(user_id), done(message_id=str(run_id)))
     except Exception:
         logger.warning(
             "A run's ending could not be announced; its row says it",
@@ -2036,6 +2061,7 @@ class _Execution:
             confidence=confidence,
             message_id=message_id,
             delivered_in=delivered_in,
+            in_app=self.claimed.in_app,
         )
 
 

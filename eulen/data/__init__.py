@@ -1,6 +1,6 @@
 """The persistence layer: Postgres, Redis and object storage (§4).
 
-Not one of §1's eleven functional areas, and deliberately so — it is the second
+Not one of §1's twelve functional areas, and deliberately so — it is the second
 cross-cutting package, alongside `observability`. Every functional area stores
 something; none of them owns storage. The dependency direction is the same one-way
 rule: this package imports from no functional area. `tests/eulen/test_package_layout.py`

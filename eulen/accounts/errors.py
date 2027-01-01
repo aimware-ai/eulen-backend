@@ -55,6 +55,10 @@ from eulen.accounts.copy import (
     DEEP_RESEARCH_ALLOWANCE_EXHAUSTED,
     EMAIL_UNVERIFIED,
     FREE_ALLOWANCE_EXHAUSTED,
+    KIT_KEY_EXPIRED,
+    KIT_KEY_INVALID,
+    KIT_KEY_LIMIT,
+    KIT_KEY_PAUSED,
     MEMORY_FULL,
     NO_BILLING_ACCOUNT,
     NOT_EDITABLE,
@@ -418,6 +422,21 @@ class ErrorCode(StrEnum):
     rather than resolved by picking one: a client that let a student choose both has to be told,
     and an answer in a style the student did not end up meaning is worse than a refusal."""
 
+    KIT_KEY_INVALID = "kit_key_invalid"
+    """§5.9: a Kit request carried no key, or one Eulen does not know or its owner ended. One code
+    for all of them, so a prober learns nothing from which one they got (§21.2)."""
+
+    KIT_KEY_EXPIRED = "kit_key_expired"
+    """§5.9: the key's own end date has passed. Its remedy is a new date or a new key."""
+
+    KIT_KEY_PAUSED = "kit_key_paused"
+    """§5.9: the key is sound and its account's plan does not include the Eulen Kit now. Distinct
+    from `not_entitled`, which refuses one experience of a plan that includes the Kit."""
+
+    KIT_KEY_LIMIT = "kit_key_limit"
+    """§5.9: the account holds as many working keys as one account may, `details.limit`. Its remedy
+    is ending one, never an upgrade."""
+
     PASSAGE_NOT_IN_FILE = "passage_not_in_file"
     """A passage a student asked to save from their own file is not in that file's text on the
     page they named or a page beside it (§16.1, `workspace.library.save_passage`). Nothing was
@@ -562,6 +581,41 @@ def unauthenticated() -> ApiError:
         status.HTTP_401_UNAUTHORIZED,
         copy=UNAUTHENTICATED,
         headers=UNAUTHENTICATED_HEADERS,
+    )
+
+
+def kit_key_invalid() -> ApiError:
+    """§5.9: no key, an unknown one or an ended one."""
+    return ApiError(
+        ErrorCode.KIT_KEY_INVALID,
+        status.HTTP_401_UNAUTHORIZED,
+        copy=KIT_KEY_INVALID,
+        headers=dict(UNAUTHENTICATED_HEADERS),
+    )
+
+
+def kit_key_expired() -> ApiError:
+    """§5.9: the key's end date has passed."""
+    return ApiError(
+        ErrorCode.KIT_KEY_EXPIRED,
+        status.HTTP_401_UNAUTHORIZED,
+        copy=KIT_KEY_EXPIRED,
+        headers=dict(UNAUTHENTICATED_HEADERS),
+    )
+
+
+def kit_key_paused() -> ApiError:
+    """§5.9: the plan in force does not include the Kit."""
+    return ApiError(ErrorCode.KIT_KEY_PAUSED, status.HTTP_403_FORBIDDEN, copy=KIT_KEY_PAUSED)
+
+
+def kit_key_limit(limit: int) -> ApiError:
+    """§5.9: as many working keys as one account may have. `409`, for `queue_full`'s reason."""
+    return ApiError(
+        ErrorCode.KIT_KEY_LIMIT,
+        status.HTTP_409_CONFLICT,
+        copy=KIT_KEY_LIMIT,
+        details={"limit": limit},
     )
 
 

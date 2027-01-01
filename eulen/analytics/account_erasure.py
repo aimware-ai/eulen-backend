@@ -113,6 +113,8 @@ class Step(NamedTuple):
 
 
 STEPS: Final[tuple[Step, ...]] = (
+    # What the Eulen Kit's keys asked for, first: each row names the work it caused.
+    Step("kit_requests", "user_id = :account"),
     # Conversations. Whoever else wrote in one holds their own copy of it (§16.5.1).
     Step(
         "answer_feedback",
@@ -156,6 +158,7 @@ STEPS: Final[tuple[Step, ...]] = (
     Step("study_group_members", f"user_id = :account OR group_id IN {_GROUPS}"),
     Step("study_groups", "owner_user_id = :account"),
     Step("threads", "user_id = :account"),
+    Step("kit_keys", "user_id = :account"),
     # Files: chat uploads and the Library, with everything read out of them.
     Step("corpus_chunk_embeddings", f"chunk_id IN {_CHUNKS}"),
     Step("corpus_chunks", f"document_id IN {_SOURCES}"),

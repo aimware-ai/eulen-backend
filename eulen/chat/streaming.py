@@ -388,6 +388,17 @@ resets every idle timer between them."""
 
 KEEP_ALIVE_SECONDS: Final = 15.0
 
+
+async def frames(events: AsyncGenerator[Event | None]) -> AsyncGenerator[str]:
+    """`events` in SSE wire format, a silence (`None`) as a `KEEP_ALIVE`.
+
+    What a follower yields is an event, so a surface with a wire format of its own (the Eulen Kit)
+    follows the same work by the same code; this is the app's."""
+    async with contextlib.aclosing(events):
+        async for event in events:
+            yield KEEP_ALIVE if event is None else event.sse()
+
+
 SSE_MEDIA_TYPE: Final = "text/event-stream"
 SSE_HEADERS: Final[dict[str, str]] = {
     "Cache-Control": "no-cache",

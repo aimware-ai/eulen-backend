@@ -41,7 +41,6 @@ MANIFEST: Final = BlockManifest(
     schedules=(ensure_chat_schedules,),
     settings=frozenset(
         {
-            "attachment_ready_wait_seconds",
             "deep_research_suggest_threshold",
             "follow_ups_enabled",
             "turn_heartbeat_seconds",

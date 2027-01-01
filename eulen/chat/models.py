@@ -153,6 +153,14 @@ class Thread(Base, UserScopedMixin):
     __table_args__ = (
         ForeignKeyConstraint(["user_id"], ["users.id"], name="fk_threads_user_id_users"),
         ForeignKeyConstraint(["course_id"], ["courses.id"], name="fk_threads_course_id_courses"),
+        ForeignKeyConstraint(
+            ["kit_key_id"], ["kit_keys.id"], name="fk_threads_kit_key_id_kit_keys"
+        ),
+        # What a key was used for, and what every list of the app's own leaves out. Partial,
+        # because nearly every thread is the app's.
+        Index(
+            "ix_threads_kit_key_id", "kit_key_id", postgresql_where=text("kit_key_id IS NOT NULL")
+        ),
         # A course page's listing of one student's threads (`course_id`).
         Index(
             "ix_threads_user_id_course_id",
@@ -251,6 +259,28 @@ class Thread(Base, UserScopedMixin):
     snapshot_at: Mapped[datetime | None] = mapped_column(default=None)
     """The instant access ended — the moment the snapshot is exact to. Null with
     `snapshot_of_thread_id`, set with it."""
+
+    kit_key_id: Mapped[uuid.UUID | None] = mapped_column(default=None)
+    """The Eulen Kit key this conversation was opened through, or null for the app's own (§16.7).
+
+    **A Kit thread is never shown in the app.** Its words are another program's, asked with the
+    owner's key, so no list, search, count, streak, recap, title, notification, memory or work
+    record reads it (`service.in_app`), and no route of the app reaches it by id. The account's
+    export and erasure do include it: it is held, and it is the owner's."""
+
+    kit_knows_me: Mapped[bool | None] = mapped_column(Boolean, default=None)
+    """Whether work in this Kit thread may draw on its owner (the key's **Knows me** switch), as
+    the key stood when the work was asked for. Null with `kit_key_id`, and read through
+    `draws_on_its_owner`, where a null on a Kit thread means no."""
+
+    @property
+    def draws_on_its_owner(self) -> bool:
+        """Whether what is private to the thread's owner may reach a model answering here: in the
+        app's own private threads always, in a shared one never (§16.5.1), and in a Kit thread
+        only where its key's **Knows me** is on."""
+        if self.kit_key_id is not None:
+            return self.kit_knows_me is True
+        return self.shared_thread_id is None
 
 
 class Message(Base):
@@ -896,6 +926,14 @@ class TurnRequest(Base):
     lists them (§15.6). Checked against the library when submitted; read back leniently when the
     turn starts (`services.skills.recall`), so a skill Eulen retired in between is skipped rather
     than failing a turn the student already sent. Becomes the user message's own `skills`."""
+
+    instructions: Mapped[str | None] = mapped_column(default=None)
+    """What the program calling through the Eulen Kit asked of this answer (§16.7), or null. Shown
+    to the model below Eulen's own rules (`inference.caller`), never stored as a message."""
+
+    reasoning_level: Mapped[str | None] = mapped_column(default=None)
+    """The reasoning level a Kit caller chose for this answer, or null for the author's own. Held
+    to the plan when the turn starts, as the author's own is (`TurnRunner.level_of`)."""
 
     idempotency_key: Mapped[str | None] = mapped_column(default=None)
 

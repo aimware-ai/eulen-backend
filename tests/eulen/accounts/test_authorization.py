@@ -45,7 +45,9 @@ from eulen.accounts.dependencies import (
     require_settling_principal,
 )
 from eulen.accounts.errors import ErrorCode
-from eulen.accounts.models import User
+from eulen.accounts.kit_keys import PREFIX as KIT_KEY_PREFIX
+from eulen.accounts.kit_keys import hashed, require_kit_principal
+from eulen.accounts.models import KitKey, User
 from eulen.accounts.standing_admin import require_signed_request as require_signed_standing_act
 from eulen.agent.admin import require_signed_request as require_signed_picture_act
 from eulen.analytics.router import require_operator, require_track_a
@@ -65,8 +67,22 @@ would — and better, because a test that needed real rows to prove a route is c
 would be a test that stops proving it when the fixtures change.
 """
 
+KIT_PREFIX = "/kit/"
+"""The Eulen Kit's own surface (§16.7)."""
+
 INTERNAL_PREFIX = "/internal/"
 """The machine-facing surface: operator tooling and Track A, never a student (§5.3, §23.4)."""
+
+SESSION_PRINCIPALS: frozenset[Callable[..., Any]] = frozenset(
+    {
+        require_principal,
+        require_principal_before_consent,
+        require_settling_principal,
+        require_credit_consumption,
+        require_departing_principal,
+    }
+)
+"""The ways a route of the product resolves who is signed in."""
 
 INTERNAL_AUTHENTICATORS: frozenset[Callable[..., Any]] = frozenset(
     {
@@ -106,6 +122,16 @@ class MountedRoute:
     @property
     def is_public(self) -> bool:
         return self.path in PUBLIC_PATHS
+
+    @property
+    def is_kit(self) -> bool:
+        """The surface a person's own programs use, with a key and never a session (§5.9)."""
+        return self.path.startswith(KIT_PREFIX)
+
+    @property
+    def is_product(self) -> bool:
+        """What a signed-in person uses: everything that is neither public nor the Kit's."""
+        return not self.is_public and not self.is_kit
 
     def call_path(self) -> str:
         """The path with any parameters filled in."""
@@ -178,6 +204,7 @@ def test_the_sweep_found_the_product_routes() -> None:
 
     assert {"/v1/me", "/v1/me/profile", "/v1/me/preferences"} <= paths
     assert {"/health", "/health/ready"} <= paths
+    assert {"/v1/kit/keys", "/kit/v1/chat/completions", "/kit/v1/messages"} <= paths
     # And the machine surface, so the internal rules below cannot pass vacuously either.
     assert {"/internal/v1/admin/institutions", "/internal/v1/events"} <= paths
 
@@ -225,7 +252,7 @@ def test_every_public_path_that_is_declared_is_mounted() -> None:
 
 @pytest.mark.parametrize(
     "mounted",
-    [route for route in MOUNTED if not route.is_public],
+    [route for route in MOUNTED if route.is_product],
     ids=lambda route: f"{sorted(route.methods)[0]} {route.path}",
 )
 def test_every_non_public_route_declares_the_principal_dependency(
@@ -239,13 +266,9 @@ def test_every_non_public_route_declares_the_principal_dependency(
     """
     calls = _dependency_calls(mounted.route)
 
-    assert calls & {
-        require_principal,
-        require_principal_before_consent,
-        require_settling_principal,
-        require_credit_consumption,
-        require_departing_principal,
-    }, f"{mounted.path} does not resolve a principal, and is not in PUBLIC_PATHS"
+    assert calls & SESSION_PRINCIPALS, (
+        f"{mounted.path} does not resolve a principal, and is not in PUBLIC_PATHS"
+    )
 
 
 def test_only_the_account_deletion_admits_a_deleted_account() -> None:
@@ -309,12 +332,14 @@ def test_only_the_ways_to_agree_or_to_leave_admit_an_account_before_consent() ->
         # These two change nothing: they show work the account already has.
         ("POST", "/v1/diagrams/preview"),
         ("POST", "/v1/references/citations"),
+        # Ending a key somebody else may hold (§5.9).
+        ("DELETE", "/v1/kit/keys/{key_id}"),
     }
 
 
 @pytest.mark.parametrize(
     "mounted",
-    [route for route in MOUNTED if not route.is_public and route.methods != {"GET"}],
+    [route for route in MOUNTED if route.is_product and route.methods != {"GET"}],
     ids=lambda route: f"{sorted(route.methods)[0]} {route.path}",
 )
 async def test_every_change_waits_for_consent(
@@ -341,7 +366,7 @@ async def test_every_change_waits_for_consent(
 
 @pytest.mark.parametrize(
     "mounted",
-    [route for route in MOUNTED if not route.is_public],
+    [route for route in MOUNTED if route.is_product],
     ids=lambda route: f"{sorted(route.methods)[0]} {route.path}",
 )
 async def test_every_non_public_route_rejects_an_unauthenticated_request(
@@ -378,6 +403,81 @@ async def test_the_health_routes_stay_reachable_without_a_principal(
     response = await api.get(mounted.path)
 
     assert response.status_code in {200, 503}
+
+
+# ------------------------------------------------------------- the Eulen Kit (§5.9) ---
+
+
+@pytest.mark.parametrize(
+    "mounted",
+    [route for route in MOUNTED if route.is_kit],
+    ids=lambda route: f"{sorted(route.methods)[0]} {route.path}",
+)
+def test_every_kit_route_takes_a_key_and_nothing_else(mounted: MountedRoute) -> None:
+    calls = _dependency_calls(mounted.route)
+
+    assert require_kit_principal in calls
+    assert not calls & SESSION_PRINCIPALS
+
+
+def test_no_other_route_takes_a_key() -> None:
+    assert not [
+        route.path
+        for route in MOUNTED
+        if not route.is_kit and require_kit_principal in _dependency_calls(route.route)
+    ]
+
+
+@pytest.fixture
+async def kit_key(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, database: Database
+) -> str:
+    """A key that works, of an account that has agreed to the texts."""
+    identity.issue("key-owner", subject="key-owner")
+    owner = (await api.get("/v1/me", headers=bearer("key-owner"))).json()
+    secret = f"{KIT_KEY_PREFIX}{uuid.uuid4().hex}{uuid.uuid4().hex}"[: len(KIT_KEY_PREFIX) + 43]
+    async with database.session() as session:
+        session.add(
+            KitKey(
+                user_id=uuid.UUID(owner["id"]),
+                name="Sweep",
+                secret_hash=hashed(secret),
+                last_four=secret[-4:],
+            )
+        )
+    return secret
+
+
+@pytest.mark.parametrize(
+    "mounted",
+    [route for route in MOUNTED if route.is_product],
+    ids=lambda route: f"{sorted(route.methods)[0]} {route.path}",
+)
+async def test_a_kit_key_opens_nothing_of_the_app(
+    api: httpx2.AsyncClient, kit_key: str, mounted: MountedRoute
+) -> None:
+    for method in sorted(mounted.methods - {"HEAD", "OPTIONS"}):
+        for headers in (bearer(kit_key), {"x-api-key": kit_key}):
+            response = await api.request(method, mounted.call_path(), headers=headers)
+
+            assert response.status_code == 401, f"{method} {mounted.path}"
+
+
+@pytest.mark.parametrize(
+    "mounted",
+    [route for route in MOUNTED if route.is_kit],
+    ids=lambda route: f"{sorted(route.methods)[0]} {route.path}",
+)
+async def test_neither_nobody_nor_a_session_opens_the_kit(
+    api: httpx2.AsyncClient, identity: StubIdentityProvider, mounted: MountedRoute
+) -> None:
+    identity.issue("signed-in", subject="signed-in")
+
+    for method in sorted(mounted.methods - {"HEAD", "OPTIONS"}):
+        for headers in ({}, bearer("signed-in"), {"x-api-key": "signed-in"}):
+            response = await api.request(method, mounted.call_path(), headers=headers)
+
+            assert response.status_code == 401, f"{method} {mounted.path}"
 
 
 # ------------------------------------------------- the machine surface (§15.4, §23.4) ---

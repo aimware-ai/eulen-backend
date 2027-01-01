@@ -99,6 +99,7 @@ def test_the_matrix_matches_the_blueprint_row_by_row() -> None:
     assert idle.weekly_recap is False
     assert idle.dashboard is DashboardAccess.NONE
     assert idle.writer is WriterAccess.DOCUMENT
+    assert idle.kit is False
 
     plus = MATRIX[Tier.PLUS]
     assert plus.reasoning_ceiling is ReasoningCeiling.ALL
@@ -113,6 +114,8 @@ def test_the_matrix_matches_the_blueprint_row_by_row() -> None:
     assert plus.weekly_recap is True
     assert plus.dashboard is DashboardAccess.BASIC
     assert plus.writer is WriterAccess.STRUCTURED
+    assert plus.kit is True
+    assert MATRIX[Tier.PRO].kit is True
 
     max_plan = MATRIX[Tier.MAX]
     assert max_plan.reasoning_ceiling is ReasoningCeiling.ALL
@@ -126,6 +129,7 @@ def test_the_matrix_matches_the_blueprint_row_by_row() -> None:
     assert max_plan.weekly_recap is True
     assert max_plan.dashboard is DashboardAccess.FULL
     assert max_plan.writer is WriterAccess.HIGH_THROUGHPUT
+    assert max_plan.kit is True
 
 
 def test_the_plus_deep_research_allowance_carries_no_number() -> None:

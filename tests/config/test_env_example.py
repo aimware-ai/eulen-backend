@@ -68,13 +68,17 @@ def test_a_line_left_uncommented_is_never_blank() -> None:
     assert not blank, f"a blank value stops the boot: {blank}"
 
 
+NOT_SECRET = {"OBJECT_STORAGE_ACCESS_KEY_ID", "KIT_RATE_LIMIT_PER_KEY_PER_MINUTE"}
+"""Settings named for a key that hold none."""
+
+
 def test_a_secret_is_never_given_a_value_in_the_template() -> None:
     secret = re.compile(r"(KEY|SECRET|PASSWORD|TOKEN)", re.IGNORECASE)
 
     filled = [
         name
         for name, value, _commented in entries()
-        if secret.search(name) and value and name != "OBJECT_STORAGE_ACCESS_KEY_ID"
+        if secret.search(name) and value and name not in NOT_SECRET
     ]
     assert not filled, f"a secret carries a value: {filled}"
 

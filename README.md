@@ -723,8 +723,8 @@ instance leaves rotation without anything having to parse JSON.
 
 ### The backend service — `eulen/`, `config/`, `tests/`, `tools/`
 
-`eulen/` is the application: a modular monolith whose eleven packages are
-§1's eleven functional areas, so the architecture is legible in the directory
+`eulen/` is the application: a modular monolith whose twelve packages are
+§1's twelve functional areas, so the architecture is legible in the directory
 tree, plus `eulen/services/`, the platform-services tier holding the code two
 or more blocks need and no block owns (`EULEN_MODULAR_MONOLITH.md` §3.4), and
 two cross-cutting packages the packages use rather than belong to —

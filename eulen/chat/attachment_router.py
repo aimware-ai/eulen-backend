@@ -257,6 +257,14 @@ async def create_attachment(
     ingestion. §26.3 asks for idempotency on every mutating, cost-incurring endpoint; here the
     request body already carries a natural one.
     """
+    return await open_upload(request, principal, body)
+
+
+async def open_upload(
+    request: Request, principal: Principal, body: AttachmentRequest, *, from_kit: bool = False
+) -> AttachmentResponse:
+    """`create_attachment`, for whichever surface the file came through: the Eulen Kit says so with
+    `from_kit`, and the file stays out of what the app finds on its own (`Attachment.from_kit`)."""
     runtime = runtime_of(request)
     accounts = accounts_runtime_of(request)
 
@@ -269,7 +277,7 @@ async def create_attachment(
 
     digest = body.sha256.casefold()
     async with runtime.database.session() as session:
-        answer = await _answered(session, principal.user_id, digest)
+        answer = await _answered(session, principal.user_id, digest, from_kit=from_kit)
     if answer is not None:
         return await _awaiting(request, answer)
 
@@ -283,7 +291,7 @@ async def create_attachment(
         )
 
     try:
-        return await _open_reading(request, principal, body, entry, digest)
+        return await _open_reading(request, principal, body, entry, digest, from_kit=from_kit)
     except errors.ApiError:
         # A picture shown without its text needs no reading to be sent and shown again.
         async with runtime.database.session() as session:
@@ -299,6 +307,8 @@ async def _open_reading(
     body: AttachmentRequest,
     entry: AcceptedType,
     digest: str,
+    *,
+    from_kit: bool,
 ) -> AttachmentResponse:
     """Admit the reading of one upload and hand it to a worker (§18.5)."""
     runtime = runtime_of(request)
@@ -308,7 +318,7 @@ async def _open_reading(
         async with runtime.database.session() as session:
             # Asked again: a request for the same bytes may have committed since the read above,
             # and the answer then is its row, not a second reading of a file the student has.
-            answer = await _answered(session, principal.user_id, digest)
+            answer = await _answered(session, principal.user_id, digest, from_kit=from_kit)
             unread = answer is None
             if answer is None:
                 attachment = await _existing(session, principal.user_id, digest)
@@ -316,6 +326,7 @@ async def _open_reading(
                     attachment = Attachment(
                         id=uuid.uuid4(),
                         owner_user_id=principal.user_id,
+                        from_kit=from_kit,
                         filename=body.filename,
                         storage_key=content_addressed_key(StoragePrefix.ATTACHMENT, digest),
                         mime=entry.mime,
@@ -423,7 +434,7 @@ async def read_attachment_references(
 
 
 async def _answered(
-    session: AsyncSession, user_id: uuid.UUID, digest: str
+    session: AsyncSession, user_id: uuid.UUID, digest: str, *, from_kit: bool
 ) -> AttachmentResponse | None:
     """The answer this student's row for these bytes already is, or `None` where the file is to be
     read: there is no row, its last reading failed, or it is a picture shown without its text that
@@ -438,9 +449,14 @@ async def _answered(
 
     Serialised on the content address (`data/locks.py`): a `None` is followed by a write, so two
     requests for one file must not both read it before either writes.
+
+    A file the student brings to the app themselves is no longer the Kit's alone, whatever the
+    answer (`Attachment.from_kit`).
     """
     await lock_content_address(session, str(user_id), digest)
     existing = await _existing(session, user_id, digest)
+    if existing is not None and not from_kit:
+        existing.from_kit = False
     if existing is None or existing.ingest_status is IngestStatus.FAILED:
         return None
     if existing.shown_unread and not existing.being_read_again:

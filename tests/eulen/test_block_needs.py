@@ -302,15 +302,9 @@ def _measured() -> dict[str, set[str]]:
 
 
 def _disableable(manifests: Iterable[BlockManifest]) -> frozenset[str]:
-    """The feature blocks no fixed manifest needs, directly or through a block it needs: the ones a
-    deployment can switch off and still start."""
-    blocks = {manifest.name: manifest for manifest in manifests}
-    needed: set[str] = set()
-    pending = [name for name, manifest in blocks.items() if manifest.kind.fixed]
-    while pending:
-        for need in blocks[pending.pop()].needs - needed:
-            needed.add(need)
-            pending.append(need)
+    """The feature blocks no other manifest needs: the ones a deployment can switch off and still
+    start."""
+    needed = {need for manifest in manifests for need in manifest.needs - {manifest.name}}
     return frozenset(name for name in FEATURES if name not in needed)
 
 
@@ -353,8 +347,10 @@ def test_every_need_is_a_registered_feature_block_other_than_its_own() -> None:
 def test_analytics_is_the_one_block_a_deployment_can_disable() -> None:
     """Every other feature block is needed by the kernel's own wiring, directly or through a block
     that is: billing's catalogue and agent's and workspace's departures, then everything those
-    reach. The composition roots leave out the runtime of exactly the blocks named here, so a change
-    to any block's `needs` that frees another one fails here until its runtime can be left out."""
+    reach. The Kit is needed by analytics, which exports and erases its rows, and is turned off by
+    its own setting (`kit_enabled`). The composition roots leave out the runtime of exactly the
+    blocks named here, so a change to any block's `needs` that frees another one fails here until
+    its runtime can be left out."""
     assert _disableable(MANIFESTS) == {"analytics"}
 
 

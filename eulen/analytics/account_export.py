@@ -103,6 +103,7 @@ from eulen.accounts.models import (
     AccountAction,
     Consent,
     Exam,
+    KitKey,
     PictureModeration,
     ProfilePicture,
     User,
@@ -562,6 +563,12 @@ def extracts(
             .where(AccountAction.user_id == subject_user_id)
             .order_by(AccountAction.at),
         ),
+        # The Eulen Kit keys it made, without what would use one (§5.9): `secret_hash` is redacted.
+        (
+            "kit_keys",
+            select(KitKey).where(KitKey.user_id == subject_user_id).order_by(KitKey.created_at),
+        ),
+        contributed.take("kit_requests"),
         # The exam dates the account saved (§32.130).
         ("exams", select(Exam).where(Exam.user_id == subject_user_id).order_by(Exam.on_date)),
         ("subscriptions", select(Subscription).where(Subscription.user_id == subject_user_id)),

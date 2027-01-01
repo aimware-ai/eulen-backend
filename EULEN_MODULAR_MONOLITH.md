@@ -8,6 +8,8 @@
 
 **Relationship to the architecture.** `EULEN_BACKEND_ARCHITECTURE.md` §2.1 and §32.1 already decide the shape: a modular monolith whose eleven functional areas are packages "with explicit internal interfaces", not services. This document does not reopen that. It makes the interfaces explicit, measures how far the code is from them, and holds them by tool rather than by intention. Phase 1 adds one package beside the eleven — the platform-services tier (§3.4, D1(b)) — which is not a functional area and does not reopen the eleven.
 
+**A twelfth area since (founder, 2027-01-02).** `eulen/kit`, the Eulen Kit (`EULEN_BACKEND_ARCHITECTURE.md` §16.7), sits above the feature blocks and beneath the registry: it offers their work to other programs, so it imports `chat`, `agent` and `workspace`, and none of them may import it. It owns `kit_requests`; `kit_keys` is `accounts`'. The counts below are as they were measured.
+
 ---
 
 ## 1. Scope, rules and how to read this

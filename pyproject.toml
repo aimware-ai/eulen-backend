@@ -658,6 +658,11 @@ dev = [
     # the graph builder; both 2026-09-04 releases, the newest outside the seven-day cooldown
     # (grimp 3.18 was two days old). Licences: BSD-2-Clause and BSD-3-Clause.
     "import-linter>=2.15",
+    # Eulen Kit speaks two public protocols (`eulen/kit`), and each one's own client is what says
+    # whether it does: the contract tests drive the application with this and with `openai`, which
+    # production already installs. 2.25.0 is the 2026-12-22 release, outside the seven-day
+    # cooldown. Licence: Apache-2.0.
+    "anthropic>=2.25",
 ]
 
 # The CPU-only PyTorch wheel index (§10.3, §30.1). `explicit = true` means nothing is
@@ -1087,6 +1092,8 @@ paths = [
     "eulen/inference/prompt.py",
     "eulen/inference/context.py",
     "eulen/inference/audience.py",
+    "eulen/inference/caller.py",
+    "eulen/kit/runners.py",
     "eulen/inference/campus.py",
     "eulen/inference/guide.py",
     "eulen/memory/lifecycle.py",
@@ -1336,6 +1343,7 @@ forbidden_modules = [
     "eulen.scheduler",
     "eulen.worker",
     "eulen.registry",
+    "eulen.kit",
     "eulen.agent",
     "eulen.workspace",
     "eulen.retention",
@@ -1366,6 +1374,8 @@ layers = [
     "worker",
     # Every block's manifest by explicit import (§5.2), read by all three process roles.
     "registry",
+    # The Eulen Kit (§16.7): the blocks' own work, offered to other programs, so above them all.
+    "kit",
     # The feature blocks above the conversation layer, independent of one another.
     "agent | workspace | retention | billing | analytics",
     "chat",
@@ -1507,6 +1517,7 @@ ignore_imports = [
     "eulen.analytics.** -> eulen.data.base",
     "eulen.billing.** -> eulen.data.base",
     "eulen.chat.** -> eulen.data.base",
+    "eulen.kit.** -> eulen.data.base",
     "eulen.knowledge.** -> eulen.data.base",
     "eulen.memory.** -> eulen.data.base",
     "eulen.retention.** -> eulen.data.base",
@@ -1520,6 +1531,7 @@ ignore_imports = [
     "eulen.blocks -> eulen.data.engine",
     "eulen.chat.** -> eulen.data.engine",
     "eulen.inference.** -> eulen.data.engine",
+    "eulen.kit.** -> eulen.data.engine",
     "eulen.knowledge.** -> eulen.data.engine",
     "eulen.memory.** -> eulen.data.engine",
     "eulen.retention.** -> eulen.data.engine",
@@ -1529,12 +1541,14 @@ ignore_imports = [
     "eulen.accounts.** -> eulen.data.locks",
     "eulen.billing.** -> eulen.data.locks",
     "eulen.chat.** -> eulen.data.locks",
+    "eulen.kit.** -> eulen.data.locks",
     "eulen.workspace.** -> eulen.data.locks",
     # §16.6: profile pictures, stored by the kernel and served and fetched by `agent`.
     "eulen.accounts.** -> eulen.data.objects",
     "eulen.agent.** -> eulen.data.objects",
     "eulen.analytics.** -> eulen.data.objects",
     "eulen.chat.** -> eulen.data.objects",
+    "eulen.kit.** -> eulen.data.objects",
     "eulen.knowledge.** -> eulen.data.objects",
     "eulen.workspace.** -> eulen.data.objects",
     "eulen.accounts.** -> eulen.data.redis",
@@ -1583,6 +1597,7 @@ ignore_imports = [
     "eulen.retention.notices -> eulen.observability",
     "eulen.workspace.erase -> eulen.observability",
     "eulen.workspace.reference_manager.rotate -> eulen.observability",
+    "eulen.kit.** -> eulen.observability.correlation",
     "eulen.data -> eulen.observability.health",
     "eulen.inference.** -> eulen.observability.health",
     # §23.2's `system.health_snapshot` reports the same dependency states readiness does.
@@ -1662,6 +1677,14 @@ ignore_imports = [
     "eulen.chat.conductor -> eulen.accounts.consent",
     "eulen.retention.jobs -> eulen.accounts.consent",
     "eulen.retention.notices -> eulen.accounts.consent",
+    "eulen.kit.** -> eulen.accounts.copy",
+    "eulen.kit.** -> eulen.accounts.dependencies",
+    "eulen.kit.** -> eulen.accounts.entitlements",
+    "eulen.kit.** -> eulen.accounts.errors",
+    "eulen.chat.** -> eulen.accounts.kit_keys",
+    "eulen.kit.** -> eulen.accounts.kit_keys",
+    "eulen.kit.** -> eulen.accounts.metering",
+    "eulen.kit.** -> eulen.accounts.models",
     # What outlives a request asks again whether its account may be used (§5.8).
     "eulen.agent.router -> eulen.accounts.standing",
     "eulen.chat.router -> eulen.accounts.standing",
@@ -1848,11 +1871,17 @@ ignore_imports = [
     "eulen.agent.** -> eulen.inference.admission",
     # §8.3.1: every surface that writes for a person is told who they are by the one module.
     "eulen.agent.** -> eulen.inference.audience",
+    "eulen.kit.** -> eulen.inference.audience",
+    "eulen.agent.** -> eulen.inference.caller",
+    "eulen.chat.** -> eulen.inference.caller",
+    "eulen.kit.** -> eulen.inference.caller",
+    "eulen.workspace.** -> eulen.inference.caller",
     # §4.6: the id the answering provider knows an erased account by.
     "eulen.analytics.account_erasure -> eulen.inference.client",
     "eulen.chat.** -> eulen.inference.audience",
     "eulen.workspace.** -> eulen.inference.audience",
     "eulen.chat.** -> eulen.inference.campus",
+    "eulen.kit.** -> eulen.inference.client",
     "eulen.chat.** -> eulen.inference.guide",
     "eulen.analytics.** -> eulen.inference.admission",
     "eulen.knowledge.** -> eulen.inference.admission",
@@ -1888,6 +1917,7 @@ ignore_imports = [
     "eulen.agent.** -> eulen.inference.structured",
     "eulen.agent.** -> eulen.inference.tokens",
     "eulen.chat.** -> eulen.inference.tokens",
+    "eulen.kit.** -> eulen.inference.tokens",
     "eulen.knowledge.** -> eulen.inference.tokens",
     "eulen.services.** -> eulen.inference.tokens",
     "eulen.workspace.** -> eulen.inference.tokens",
@@ -1896,6 +1926,7 @@ ignore_imports = [
     "eulen.knowledge.** -> eulen.inference.visual_embedding",
     "eulen.agent.** -> eulen.inference.wire",
     "eulen.chat.** -> eulen.inference.wire",
+    "eulen.kit.** -> eulen.inference.wire",
     "eulen.knowledge.** -> eulen.inference.wire",
     "eulen.retention.** -> eulen.inference.wire",
     "eulen.services.** -> eulen.inference.wire",
@@ -1974,6 +2005,7 @@ allowed_importers = [
 ignore_imports = [
     "eulen.agent.** -> eulen.knowledge.citations",
     "eulen.chat.** -> eulen.knowledge.citations",
+    "eulen.kit.** -> eulen.knowledge.citations",
     "eulen.workspace.** -> eulen.knowledge.citations",
     "eulen.agent.** -> eulen.knowledge.corpus",
     "eulen.chat.** -> eulen.knowledge.corpus",
@@ -1992,6 +2024,7 @@ ignore_imports = [
     "eulen.chat.** -> eulen.knowledge.ingestion.metering",
     "eulen.workspace.** -> eulen.knowledge.ingestion.metering",
     "eulen.chat.** -> eulen.knowledge.ingestion.registry",
+    "eulen.kit.** -> eulen.knowledge.ingestion.registry",
     "eulen.workspace.** -> eulen.knowledge.ingestion.registry",
     # B11: page rendering lives here, beside the `OcrEngine` protocol, and the export writer
     # renders a PDF's pages through it. It replaces `ingestion.ocr`'s re-export, which was the
@@ -2010,6 +2043,7 @@ ignore_imports = [
     "eulen.analytics.** -> eulen.knowledge.models",
     "eulen.chat.** -> eulen.knowledge.lexical",
     "eulen.chat.** -> eulen.knowledge.models",
+    "eulen.kit.** -> eulen.knowledge.models",
     "eulen.workspace.** -> eulen.knowledge.models",
     "eulen.agent.** -> eulen.knowledge.passages",
     "eulen.chat.** -> eulen.knowledge.passages",
@@ -2038,6 +2072,7 @@ ignore_imports = [
     "eulen.chat.** -> eulen.knowledge.sources",
     "eulen.workspace.** -> eulen.knowledge.sources",
     "eulen.agent.** -> eulen.knowledge.text",
+    "eulen.kit.** -> eulen.knowledge.text",
     "eulen.memory.** -> eulen.knowledge.text",
     "eulen.workspace.** -> eulen.knowledge.text",
 ]
@@ -2079,21 +2114,31 @@ allowed_importers = [
 ]
 ignore_imports = [
     "eulen.agent.** -> eulen.chat.agent_reads",
+    "eulen.kit.** -> eulen.chat.agent_reads",
     "eulen.retention.** -> eulen.chat.agent_reads",
     "eulen.workspace.** -> eulen.chat.agent_reads",
+    "eulen.kit.** -> eulen.chat.attachment_context",
     # B5: the port and the formats an attached paper's reference list is asked for in, which
     # `workspace.reference_export` speaks and fills (D3(a)).
     "eulen.workspace.** -> eulen.chat.attachment_references",
+    "eulen.kit.** -> eulen.chat.attachment_router",
     "eulen.analytics.** -> eulen.chat.attachments",
+    "eulen.kit.** -> eulen.chat.attachments",
     "eulen.workspace.** -> eulen.chat.attachments",
     # A file's text put back together from its chunks, overlap removed: the reader's saved passage
     # is looked for in it (`library.save_passage`), and one rule for undoing the overlap is the
     # only way the two readers agree on what a file says.
     "eulen.workspace.** -> eulen.chat.attachment_context",
     "eulen.agent.** -> eulen.chat.conductor",
+    "eulen.kit.** -> eulen.chat.conductor",
+    "eulen.agent.** -> eulen.chat.kit_threads",
+    "eulen.kit.** -> eulen.chat.kit_threads",
     "eulen.agent.** -> eulen.chat.models",
     "eulen.analytics.account_erasure -> eulen.chat.compaction",
     "eulen.analytics.** -> eulen.chat.models",
+    "eulen.kit.** -> eulen.chat.models",
+    "eulen.kit.** -> eulen.chat.runtime",
+    "eulen.kit.** -> eulen.chat.service",
     "eulen.analytics.account_erasure -> eulen.chat.streaming",
     "eulen.retention.** -> eulen.chat.models",
     "eulen.workspace.** -> eulen.chat.models",
@@ -2111,6 +2156,7 @@ ignore_imports = [
     "eulen.agent.** -> eulen.chat.script_guard",
     "eulen.retention.** -> eulen.chat.script_guard",
     "eulen.workspace.** -> eulen.chat.script_guard",
+    "eulen.kit.** -> eulen.chat.streaming",
     # The port `workspace.chat_reads` fills (D3(a)): a turn's Writer documents and recent practice.
     "eulen.workspace.** -> eulen.chat.workspace_reads",
     "eulen.agent.** -> eulen.chat.streaming",
@@ -2132,10 +2178,14 @@ allowed_importers = [
     "eulen.scheduler",
     "eulen.worker",
 ]
-# WP-S — nothing outside `agent` imports it any more: the other blocks read it through
-# `chat.agent_reads`' query interface (B6), and the account export takes its rows through
-# `agent.account_rows` (D6). Its public surface to other blocks is empty.
-ignore_imports = []
+# WP-S — no feature block imports `agent`: they read it through `chat.agent_reads`' query
+# interface (B6), and the account export takes its rows through `agent.account_rows` (D6). The
+# Eulen Kit, which offers its runs to other programs (§16.7), is the one importer.
+ignore_imports = [
+    "eulen.kit.** -> eulen.agent.asking",
+    "eulen.kit.** -> eulen.agent.models",
+    "eulen.kit.** -> eulen.agent.runtime",
+]
 
 [[tool.importlinter.contracts]]
 id = "workspace-surface"
@@ -2149,12 +2199,19 @@ allowed_importers = [
     "eulen.scheduler",
     "eulen.worker",
 ]
-# WP-S — nothing outside `workspace` imports it any more: a run's card sets, the sweep's
-# Library half and an attached paper's references are reached through ports their consumers
-# declare (D3(a)), the account export takes its rows through `workspace.account_rows` (D6), and
-# the renderer and the pagination cursor are on the platform tier (B5). Its public surface to
-# other blocks is empty.
-ignore_imports = []
+# WP-S — no feature block imports `workspace`: a run's card sets, the sweep's Library half and
+# an attached paper's references are reached through ports their consumers declare (D3(a)), the
+# account export takes its rows through `workspace.account_rows` (D6), and the renderer and the
+# pagination cursor are on the platform tier (B5). The Eulen Kit, which offers its drafts and card
+# sets to other programs (§16.7), is the one importer.
+ignore_imports = [
+    "eulen.kit.** -> eulen.workspace.card_generation",
+    "eulen.kit.** -> eulen.workspace.card_material",
+    "eulen.kit.** -> eulen.workspace.drafting",
+    "eulen.kit.** -> eulen.workspace.models",
+    "eulen.kit.** -> eulen.workspace.runtime",
+    "eulen.kit.** -> eulen.workspace.writer_content",
+]
 
 [[tool.importlinter.contracts]]
 id = "retention-surface"

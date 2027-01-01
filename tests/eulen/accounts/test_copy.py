@@ -142,9 +142,13 @@ def test_the_arabic_carries_no_stray_english(name: str) -> None:
     English, and a half-translated sentence is the clearest form of that failure. The product
     name is one of two Latin words Arabic copy carries: "Eulen" stays in Latin script in both
     languages (`AuthEmail.md` §2). The other is "UTC", the time-standard abbreviation, which a
-    spreadsheet heading names in Latin script in both languages (`INSTITUTION_EXPORT_HEADERS`)."""
+    spreadsheet heading names in Latin script in both languages (`INSTITUTION_EXPORT_HEADERS`).
+    "Eulen Kit" is a product's name as "Eulen" is (founder, 2027-01-02)."""
     stripped = (
-        re.sub(r"\{[a-z_]+\}", "", AUTHORED[name].ar).replace(PRODUCT_NAME, "").replace("UTC", "")
+        re.sub(r"\{[a-z_]+\}", "", AUTHORED[name].ar)
+        .replace(f"{PRODUCT_NAME} Kit", "")
+        .replace(PRODUCT_NAME, "")
+        .replace("UTC", "")
     )
 
     assert not _LATIN.search(stripped)

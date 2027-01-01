@@ -42,7 +42,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Header, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select
+from sqlalchemy import ScalarSelect, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import catalogue, errors, standing
@@ -1015,6 +1015,7 @@ async def edit_turn_request(
     """Pull a queued message back and reword it, keeping its place (§7.9). Its author's
     alone, and only until its turn begins."""
     runtime = runtime_of(request)
+    await _only_the_apps(runtime, _thread_of_request(request_id))
     edited = await conductor.edit(
         runtime, request_id=request_id, user=principal.user, content=patch.content
     )
@@ -1034,8 +1035,10 @@ async def withdraw_turn_request(
 ) -> Response:
     """Withdraw a queued message before it starts, never charged (§7.9) — its author, the
     thread's creator, or the group's owner. Open before consent (§5.7): it only stops work."""
+    runtime = runtime_of(request)
+    await _only_the_apps(runtime, _thread_of_request(request_id))
     await conductor.withdraw(
-        runtime_of(request),
+        runtime,
         request_id=request_id,
         user=principal.user,
         entitled=_entitled(principal),
@@ -1099,6 +1102,22 @@ async def thread_activity(
 # --------------------------------------------------------------------- generations ---
 
 
+async def _only_the_apps(runtime: ChatRuntime, thread_id: ScalarSelect[uuid.UUID]) -> None:
+    """`not_found` where `thread_id` is a conversation held with an Eulen Kit key (§16.7).
+
+    For the three acts that find their thread by what is in it, and would otherwise find the
+    account's own work: a program's is its key's to change and to stop."""
+    async with runtime.database.session() as session:
+        if await session.scalar(
+            select(Thread.id).where(Thread.id == thread_id, Thread.kit_key_id.is_not(None))
+        ):
+            raise errors.not_found()
+
+
+def _thread_of_request(request_id: uuid.UUID) -> ScalarSelect[uuid.UUID]:
+    return select(TurnRequestRow.thread_id).where(TurnRequestRow.id == request_id).scalar_subquery()
+
+
 async def _generation_in_view(
     runtime: ChatRuntime, generation_id: uuid.UUID, principal: Principal
 ) -> tuple[Generation, Thread]:
@@ -1109,7 +1128,7 @@ async def _generation_in_view(
                 select(Generation, Thread)
                 .join(Message, Message.id == Generation.message_id)
                 .join(Thread, Thread.id == Message.thread_id)
-                .where(Generation.id == generation_id)
+                .where(Generation.id == generation_id, service.in_app())
             )
         ).first()
         if found is None:
@@ -1178,6 +1197,13 @@ async def cancel(
     Open before consent (§5.7): it only stops work.
     """
     runtime = runtime_of(request)
+    await _only_the_apps(
+        runtime,
+        select(Message.thread_id)
+        .join(Generation, Generation.message_id == Message.id)
+        .where(Generation.id == generation_id)
+        .scalar_subquery(),
+    )
     generation = await conductor.stop(
         runtime, generation_id=generation_id, user=principal.user, entitled=_entitled(principal)
     )

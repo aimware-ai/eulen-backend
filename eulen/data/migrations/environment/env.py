@@ -51,6 +51,7 @@ from eulen.accounts.models import (
     Consent,
     Course,
     Exam,
+    KitKey,
     Major,
     PictureModeration,
     ProfilePicture,
@@ -97,6 +98,7 @@ from eulen.chat.models import (
 from eulen.data.base import Base
 from eulen.data.engine import DatabaseNotConfiguredError, normalise_database_url
 from eulen.data.scheduling import DueWork
+from eulen.kit.models import KitRequest
 from eulen.knowledge.external.models import SourceRecord, WebCacheEntry
 from eulen.knowledge.models import (
     CorpusChunk,
@@ -198,6 +200,8 @@ MAPPED_MODELS = (
     InstitutionEvent,
     InstitutionExport,
     InstitutionSeat,
+    KitKey,
+    KitRequest,
     LedgerLine,
     LibraryItem,
     Major,

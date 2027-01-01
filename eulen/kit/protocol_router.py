@@ -1,0 +1,442 @@
+"""The Eulen Kit's own surface (§16.7): `/kit/v1`, spoken to with a key.
+
+Two protocols, one Eulen. A program written for either points its client here, sends one of
+Eulen's experiences as the `model`, and gets what the app gives. This module is what both have in
+common around an answer: read the request, run it (`runners`), and send the answer whole or as it
+comes, in the words of the protocol it was asked in (`chat_completions`, `responses`, `messages`).
+
+**An answer fails with a status as long as it can.** Nothing of a stream is sent until its first
+event is known, so a refusal that comes from the work itself still reaches the caller as an HTTP
+error its client understands. After that a failure is an event of the stream.
+
+**A caller who leaves stops their answer**, streamed or not, unless it was asked for in the
+background.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+import uuid
+from collections.abc import AsyncIterator, Callable, Coroutine
+from typing import Annotated, Any, Final
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi.responses import JSONResponse, StreamingResponse
+from starlette.types import Receive, Scope, Send
+
+from eulen.accounts import errors
+from eulen.accounts.dependencies import runtime_of
+from eulen.accounts.kit_keys import KitPrincipalDep
+from eulen.accounts.models import Language
+from eulen.chat.runtime import runtime_of as chat_runtime_of
+from eulen.chat.streaming import SSE_HEADERS, SSE_MEDIA_TYPE
+from eulen.kit import (
+    asks,
+    catalogue,
+    chat_completions,
+    counting,
+    files,
+    messages,
+    requests,
+    responses,
+    runners,
+)
+from eulen.kit.asks import Ask
+from eulen.kit.counting import Meter
+from eulen.kit.envelopes import INTERNAL, Protocol, RefusedError, fault, protocol_of
+from eulen.kit.events import Answer, Event, Failed
+from eulen.kit.models import Experience, KitRequest, KitRequestStatus
+from eulen.kit.responses import Status
+from eulen.observability.correlation import current_correlation_id
+from eulen.services import skills as skill_library
+
+logger = logging.getLogger(__name__)
+
+MAX_IDEMPOTENCY_KEY: Final = 255
+
+_LEFT: Final = 499
+"""The status logged for a caller who was gone before there was an answer. Nobody receives it."""
+
+
+async def _offered(request: Request) -> None:
+    """`404` where this deployment does not serve the Kit, before a key is even looked at."""
+    if not runtime_of(request).settings.kit_enabled:
+        raise errors.not_found()
+
+
+router = APIRouter(prefix="/kit/v1", tags=["kit"], dependencies=[Depends(_offered)])
+
+IdempotencyKey = Annotated[str | None, Header(max_length=MAX_IDEMPOTENCY_KEY)]
+"""A resend under the same key is given the first request's answer, and is not charged again."""
+
+
+# ------------------------------------------------------------------------- answering ---
+
+
+@router.post("/chat/completions", summary="Ask Eulen (Chat Completions)")
+async def chat_completion(
+    request: Request, kit: KitPrincipalDep, idempotency_key: IdempotencyKey = None
+) -> Any:
+    ask = chat_completions.read(await asks.read_json(request))
+    work = await runners.begin(request, kit, ask, idempotency_key=idempotency_key)
+    meter = Meter(counting.sent(ask.sent))
+    identifier, created = f"chatcmpl-{work.row.id.hex}", _created(work.row)
+    if not ask.stream:
+        answer = await _whole(request, work, meter)
+        return JSONResponse(
+            chat_completions.whole(identifier, created, ask.experience.value, answer, meter.usage)
+        )
+    return await _streamed(
+        request,
+        work,
+        lambda events: chat_completions.stream(
+            events,
+            identifier=identifier,
+            created=created,
+            model=ask.experience.value,
+            meter=meter,
+            include_usage=ask.usage_in_stream,
+            reference=current_correlation_id(),
+        ),
+    )
+
+
+@router.post("/messages", summary="Ask Eulen (Messages)")
+async def message(
+    request: Request, kit: KitPrincipalDep, idempotency_key: IdempotencyKey = None
+) -> Any:
+    ask = messages.read(await asks.read_json(request))
+    asks.require_followable(ask, remedy="Send `stream: true`.")
+    work = await runners.begin(request, kit, ask, idempotency_key=idempotency_key)
+    meter = Meter(counting.sent(ask.sent), thought=ask.show_thought)
+    identifier = f"msg_{work.row.id.hex}"
+    documents = messages.documents_of(ask.all_files)
+    if not ask.stream:
+        answer = await _whole(request, work, meter)
+        return JSONResponse(
+            messages.whole(
+                identifier,
+                ask.experience.value,
+                answer,
+                meter.usage,
+                show_thought=ask.show_thought,
+                documents=documents,
+            )
+        )
+    return await _streamed(
+        request,
+        work,
+        lambda events: messages.stream(
+            events,
+            identifier=identifier,
+            model=ask.experience.value,
+            meter=meter,
+            show_thought=ask.show_thought,
+            documents=documents,
+            reference=current_correlation_id(),
+        ),
+    )
+
+
+@router.post("/messages/count_tokens", summary="Count what a request would send")
+async def count_tokens(request: Request, kit: KitPrincipalDep) -> dict[str, int]:
+    """The text of the request, which is what `usage` counts as input. A file is not in it."""
+    ask = messages.read(await asks.read_json(request))
+    return {"input_tokens": counting.sent(ask.sent)}
+
+
+@router.post("/responses", summary="Ask Eulen (Responses)")
+async def response(
+    request: Request, kit: KitPrincipalDep, idempotency_key: IdempotencyKey = None
+) -> Any:
+    ask = responses.read(await asks.read_json(request))
+    work = await runners.begin(request, kit, ask, idempotency_key=idempotency_key)
+    meter = Meter(counting.sent(ask.sent))
+    header = _header(work.row, ask)
+    if ask.stream:
+        return await _streamed(
+            request,
+            work,
+            lambda events: responses.stream(events, header, meter=meter, clock=_now),
+        )
+    if ask.background:
+        await work.close()
+        if not work.replayed:
+            return JSONResponse(responses.response(header, Status.QUEUED))
+        return JSONResponse(await _as_it_stands(request, work.row, header))
+    answer = await _whole(request, work, meter)
+    return JSONResponse(responses.whole(header, answer, meter.usage, _now()))
+
+
+@router.get("/responses/{response_id}", summary="Read a response")
+async def read_response(
+    request: Request, kit: KitPrincipalDep, response_id: str, stream: bool = False
+) -> Any:
+    """Where a response stands, and its answer once it has one. What a request sent besides its
+    messages (instructions, metadata) is not kept, so it is not repeated here."""
+    if stream:
+        asks.unsupported(
+            "stream", "A response is read whole. Ask again without `stream` until it has ended."
+        )
+    row = await _row(request, kit, response_id)
+    return JSONResponse(await _as_it_stands(request, row, _header(row, None)))
+
+
+@router.post("/responses/{response_id}/cancel", summary="Stop a response")
+async def cancel_response(request: Request, kit: KitPrincipalDep, response_id: str) -> Any:
+    """A response that has already ended is returned as it ended."""
+    row = await _row(request, kit, response_id)
+    if row.status == KitRequestStatus.RUNNING:
+        await runners.cancel(request, kit, row)
+        row = await _row(request, kit, response_id)
+    found = await _as_it_stands(request, row, _header(row, None))
+    if row.status == KitRequestStatus.RUNNING:
+        # Its worker has been told, and closes the work at the next step it takes.
+        found["status"] = Status.CANCELLED.value
+    return JSONResponse(found)
+
+
+async def _row(request: Request, kit: KitPrincipalDep, response_id: str) -> KitRequest:
+    identifier = responses.read_id(response_id, "response_id")
+    async with chat_runtime_of(request).database.session() as session:
+        try:
+            row = await requests.read(session, identifier, key=kit.key)
+        except errors.ApiError:
+            raise RefusedError(
+                "There is no response with this id for this key.",
+                param="response_id",
+                code=errors.ErrorCode.NOT_FOUND.value,
+                status_code=404,
+            ) from None
+        session.expunge(row)
+    return row
+
+
+async def _as_it_stands(
+    request: Request, row: KitRequest, header: responses.Header
+) -> dict[str, Any]:
+    if row.status == KitRequestStatus.RUNNING:
+        return responses.response(header, Status.IN_PROGRESS)
+    answer = await runners.read(request, row)
+    meter = Meter(await runners.sent_for(request, row))
+    for passage in answer.passages:
+        meter.take(passage)
+    completed = int(row.finished_at.timestamp()) if row.finished_at is not None else _now()
+    return responses.whole(header, answer, meter.usage, completed)
+
+
+def _header(row: KitRequest, ask: Ask | None) -> responses.Header:
+    bounded = ask is not None and ask.experience is Experience.EULEN and not ask.background
+    return responses.Header(
+        id=row.id,
+        created=_created(row),
+        model=row.experience,
+        background=row.background,
+        previous=row.previous_request_id,
+        instructions=ask.instructions if ask is not None else None,
+        metadata=ask.metadata if ask is not None else None,
+        effort=ask.effort if ask is not None else None,
+        limit=ask.limit if ask is not None and bounded else None,
+    )
+
+
+def _created(row: KitRequest) -> int:
+    return int(row.created_at.timestamp())
+
+
+def _now() -> int:
+    return int(time.time())
+
+
+# ---------------------------------------------------------------------------- sending ---
+
+
+async def _whole(request: Request, work: runners.Work, meter: Meter) -> Answer:
+    """The whole answer, or its failure as an HTTP error. A caller who leaves stops it."""
+    answer = Answer()
+
+    async def gathered() -> None:
+        async for event in work.each():
+            answer.take(event)
+            meter.take(event)
+
+    try:
+        await _attended(request, gathered())
+    finally:
+        await _let_go(work)
+    if answer.fault is not None:
+        raise RefusedError.of(answer.fault)
+    return answer
+
+
+async def _streamed(
+    request: Request,
+    work: runners.Work,
+    written: Callable[[AsyncIterator[Event]], AsyncIterator[str]],
+) -> StreamingResponse:
+    try:
+        first = await _attended(request, work.begun())
+    except BaseException:
+        await _let_go(work)
+        raise
+    if isinstance(first, Failed):
+        await _let_go(work)
+        raise RefusedError.of(first.fault)
+    return _Stream(written(_told(work)), work)
+
+
+async def _told(work: runners.Work) -> AsyncIterator[Event]:
+    """The work's events, to an end whatever happens: a stream that only stops would leave its
+    reader waiting for the rest of an answer."""
+    try:
+        async for event in work.each():
+            yield event
+    except Exception:
+        logger.exception("A Kit answer failed in mid-stream")
+        yield Failed(fault(INTERNAL, status_code=500))
+
+
+class _Stream(StreamingResponse):
+    """A stream that lets go of its work however it ends, the caller's leaving included."""
+
+    def __init__(self, content: AsyncIterator[str], work: runners.Work) -> None:
+        super().__init__(content, media_type=SSE_MEDIA_TYPE, headers=SSE_HEADERS)
+        self._work = work
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await _let_go(self._work)
+
+
+_closing: set[asyncio.Task[None]] = set()
+
+
+async def _let_go(work: runners.Work) -> None:
+    """Close the work to its end, though the request that asked for it is being cancelled."""
+    closing = asyncio.create_task(work.close())
+    _closing.add(closing)
+    closing.add_done_callback(_closing.discard)
+    await asyncio.shield(closing)
+
+
+async def _attended[T](request: Request, waited: Coroutine[Any, Any, T]) -> T:
+    """`waited`, for as long as the caller is there."""
+
+    async def gone() -> None:
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    work, leaving = asyncio.create_task(waited), asyncio.create_task(gone())
+    try:
+        await asyncio.wait({work, leaving}, return_when=asyncio.FIRST_COMPLETED)
+        if not work.done():
+            raise HTTPException(status_code=_LEFT)
+        return work.result()
+    finally:
+        work.cancel()
+        leaving.cancel()
+        await asyncio.wait({work, leaving})
+
+
+# ------------------------------------------------------------ models, skills and files ---
+
+
+@router.get("/models", summary="The experiences a key may use")
+async def list_models(request: Request, kit: KitPrincipalDep) -> dict[str, Any]:
+    """What the key owner's plan includes now."""
+    offered = catalogue.included(kit.principal.entitlements.capabilities)
+    if _protocol(request) is Protocol.ANTHROPIC:
+        return {
+            "data": [catalogue.anthropic_model(experience) for experience in offered],
+            "has_more": False,
+            "first_id": offered[0].value,
+            "last_id": offered[-1].value,
+        }
+    return {
+        "object": "list",
+        "data": [catalogue.openai_model(experience) for experience in offered],
+    }
+
+
+@router.get("/models/{model}", summary="One experience")
+async def read_model(request: Request, kit: KitPrincipalDep, model: str) -> dict[str, Any]:
+    experience = catalogue.named(model)
+    catalogue.require(experience, kit.principal.entitlements.capabilities)
+    if _protocol(request) is Protocol.ANTHROPIC:
+        return catalogue.anthropic_model(experience)
+    return catalogue.openai_model(experience)
+
+
+@router.get("/skills", summary="Eulen's skills")
+async def list_skills(
+    kit: KitPrincipalDep, accept_language: Annotated[str | None, Header()] = None
+) -> dict[str, Any]:
+    """Every skill a request can name in `eulen.skills`, in English, or in Arabic where
+    `Accept-Language` asks for it first. At most one of a category goes with one request."""
+    arabic = (accept_language or "").strip().lower().startswith(Language.AR.value)
+    language = Language.AR if arabic else Language.EN
+    return {
+        "object": "list",
+        "data": [
+            {
+                "id": skill.id,
+                "object": "skill",
+                "name": skill.name.resolve(language),
+                "description": skill.description.resolve(language),
+                "category": category.id.value,
+                "models": [
+                    experience.value
+                    for experience in Experience
+                    if experience is Experience.EULEN or not category.chat_only
+                ],
+            }
+            for category in skill_library.CATEGORIES
+            for skill in skill_library.members(category.id)
+        ],
+    }
+
+
+@router.post("/files", summary="Upload a file")
+async def upload_file(request: Request, kit: KitPrincipalDep) -> dict[str, Any]:
+    form = await files.read_form(request)
+    opened = await files.store(
+        request,
+        kit.principal,
+        filename=form.filename,
+        mime=form.mime,
+        content=form.content,
+        param="file",
+    )
+    return await _file(request, kit, opened.id, purpose=form.purpose)
+
+
+@router.get("/files/{identifier}", summary="One uploaded file")
+async def read_file(request: Request, kit: KitPrincipalDep, identifier: str) -> dict[str, Any]:
+    return await _file(request, kit, asks.upload(identifier, "file_id").id)
+
+
+async def _file(
+    request: Request, kit: KitPrincipalDep, identifier: uuid.UUID, *, purpose: str | None = None
+) -> dict[str, Any]:
+    found = await files.read(request, kit.principal, identifier)
+    if found is None:
+        raise RefusedError(
+            "There is no file with this id.",
+            param="file_id",
+            code=errors.ErrorCode.NOT_FOUND.value,
+            status_code=404,
+        )
+    if _protocol(request) is Protocol.ANTHROPIC:
+        return found.anthropic()
+    return found.openai() | ({"purpose": purpose} if purpose is not None else {})
+
+
+def _protocol(request: Request) -> Protocol:
+    return protocol_of(request.url.path, request.headers)
+
+
+__all__ = ["router"]

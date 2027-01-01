@@ -45,6 +45,7 @@ from eulen.accounts import catalogue, countries, grants
 from eulen.accounts.copy import context_changed
 from eulen.accounts.events.outbox import EventType, Outbox
 from eulen.accounts.models import (
+    KitKey,
     Language,
     Major,
     ProfileField,
@@ -653,13 +654,19 @@ async def soft_delete(session: AsyncSession, user: User, now: datetime) -> After
     group whose owner was deleted and which nobody could any longer moderate, is a state a
     failure between the two writes would otherwise leave behind.
 
-    **A plan staff gave the account free ends with it** (`grants.end_for_deletion`, §19.7).
+    **A plan staff gave the account free ends with it** (`grants.end_for_deletion`, §19.7), and so
+    does every key of its Eulen Kit.
     """
     if user.deleted_at is not None:
         return _nothing
     user.deleted_at = now
     await session.flush()
     await grants.end_for_deletion(session, user.id, now)
+    await session.execute(
+        update(KitKey)
+        .where(KitKey.user_id == user.id, KitKey.revoked_at.is_(None))
+        .values(revoked_at=now)
+    )
     aftermath = await _departure(session, user.id, now) if _departure is not None else _nothing
     logger.info("Account soft-deleted", extra={"user_id": str(user.id)})
     return aftermath

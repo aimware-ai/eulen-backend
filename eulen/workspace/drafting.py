@@ -92,6 +92,7 @@ from eulen.accounts.models import Language
 from eulen.accounts.subscriptions import Subscription
 from eulen.chat import script_guard
 from eulen.data.engine import Database
+from eulen.inference import caller
 from eulen.inference.audience import Audience, briefed
 from eulen.inference.client import InferenceRequest
 from eulen.inference.metered import MeteredInference, Turn, request_prediction
@@ -309,6 +310,100 @@ async def draft_document(
         request_id=request_row.id,
         store=write,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class Drafted:
+    """A document's content as it was written and checked, which nothing has stored."""
+
+    content: dict[str, Any]
+    skills: tuple[Skill, ...]
+    reservation_id: uuid.UUID
+
+
+async def compose(
+    *,
+    metered: MeteredInference,
+    subscription: Subscription,
+    instruction: str,
+    title: str = "",
+    content: dict[str, Any] | None = None,
+    language: Language,
+    audience: Audience | None = None,
+    skills: Sequence[Skill] = (),
+    caller_instructions: str | None = None,
+    diagram_max_characters: int,
+    max_content_bytes: int,
+) -> Drafted:
+    """A document written, or `content` rewritten, from `instruction` and returned rather than
+    stored: what the Eulen Kit gives a program (§16.7), whose documents are its own to keep and no
+    business of the owner's Writer.
+
+    The call, the admission and the charge are `draft_document`'s, and so is the gate the answer
+    passes. It may cite nothing, because it is offered no source: a citation in the answer is
+    refused, as one a document's history does not hold is in the Writer.
+
+    `instruction` may be as long as a document the assistant can rewrite whole
+    (`WHOLE_DOCUMENT_CHARACTERS`) rather than `MAX_INSTRUCTION_CHARACTERS`: a program sends its
+    whole brief in one message, where a person in the Writer has the document beside them.
+    `caller_instructions` are that program's (`inference.caller`).
+
+    Raises `DraftRefusedError` where the answer, or what was asked, cannot be used.
+    """
+    if len(instruction) > WHOLE_DOCUMENT_CHARACTERS:
+        raise DraftRefusedError("the instruction is longer than a draft accepts.")
+    try:
+        current = writer_content.validate(
+            EditorKind.DOC,
+            content if content is not None else {"blocks": []},
+            diagram_max_characters=diagram_max_characters,
+        )
+    except writer_content.ContentValidationError as error:
+        raise DraftRefusedError(str(error)) from error
+    if len(current.model_dump_json()) > WHOLE_DOCUMENT_CHARACTERS:
+        raise DraftRefusedError("this document is too large to rewrite in one answer.")
+    # Never added to a session: what the request builder reads of a document is its kind and title.
+    document = Document(kind=EditorKind.DOC, title=title, content=writer_content.serialise(current))
+
+    async def returned(
+        proposed: dict[str, Any], applied: Sequence[Skill], reservation_id: uuid.UUID
+    ) -> Drafted:
+        checked = await asyncio.to_thread(
+            writer_content.gate,
+            EditorKind.DOC,
+            proposed,
+            diagram_max_characters=diagram_max_characters,
+            max_content_bytes=max_content_bytes,
+        )
+        if _cited(checked) - _cited(current):
+            raise DraftRefusedError("the draft cites a source it was not given.")
+        return Drafted(writer_content.serialise(checked), tuple(applied), reservation_id)
+
+    try:
+        return await _written(
+            metered=metered,
+            subscription=subscription,
+            document=document,
+            current=current,
+            target=None,
+            instruction=instruction,
+            language=language,
+            audience=audience,
+            skills=skills,
+            sources=None,
+            caller_instructions=caller_instructions,
+            store=returned,
+        )
+    except writer_content.ContentValidationError as error:
+        raise DraftRefusedError(str(error)) from error
+
+
+def _cited(content: BaseModel) -> frozenset[uuid.UUID]:
+    """Every passage and Library reference a document names as a source."""
+    assert isinstance(content, writer_content.DocContent)
+    return frozenset(
+        cited.chunk_id for cited in writer_content.citations_in(content)
+    ) | writer_content.references_in(content)
 
 
 async def propose_document(
@@ -618,6 +713,104 @@ async def _prepared(
     return document, current
 
 
+async def _written[T](
+    *,
+    metered: MeteredInference,
+    subscription: Subscription,
+    document: Document,
+    current: BaseModel,
+    target: writer_content.EditTarget | None,
+    instruction: str,
+    language: Language,
+    audience: Audience | None,
+    skills: Sequence[Skill],
+    sources: Sources | None,
+    store: Callable[[dict[str, Any], Sequence[Skill], uuid.UUID], Awaitable[T]],
+    caller_instructions: str | None = None,
+) -> T:
+    """Admit, ask, and hand the answer to `store` inside the action, so an answer that cannot be
+    used is not charged for.
+
+    `store` receives the content the document would hold (the whole answer, or the answer merged
+    into the region it named), the skills the call followed and the action that paid; what it
+    returns is returned.
+    """
+    levels = metered.client.levels
+    selection = skill_library.selection(
+        skills,
+        language=language,
+        content=instruction,
+        levels=levels,
+        output_bound=metered.credits.settings.inference_max_output_tokens_router,
+    )
+    # Predicted at the most skill text the draft could follow, and with the selection that
+    # would choose it; the call itself is made with the skills actually chosen.
+    largest = _request(
+        document=document,
+        current=current,
+        target=target,
+        instruction=instruction,
+        language=language,
+        levels=levels,
+        audience=audience,
+        skills=selection.held,
+        caller_instructions=caller_instructions,
+        passages=sources.longest if sources is not None else (),
+    )
+    now = datetime.now(UTC)
+    predicted = request_prediction(metered.credits, metered.client, largest, now)
+    if selection.request is not None:
+        predicted += request_prediction(metered.credits, metered.client, selection.request, now)
+    parser = (
+        writer_content.CONTENT_MODEL[document.kind]
+        if target is None
+        else writer_content.region_schema(target)
+    )
+    admission = await metered.credits.reserve(
+        subscription, action=Action.WRITER_DRAFT, now=now, room=predicted
+    )
+    if admission.reservation is None:
+        raise refusal_error(admission)
+    async with metered.adopt(subscription, admission.reservation) as turn:
+        applied = await selection.applied(turn)
+        passages = (
+            await sources.found(
+                turn,
+                admission.reservation.id,
+                instruction,
+                language,
+                model=metered.credits.settings.embedding_model,
+            )
+            if sources is not None
+            else ()
+        )
+        request = _request(
+            document=document,
+            current=current,
+            target=target,
+            instruction=instruction,
+            language=language,
+            levels=levels,
+            audience=audience,
+            skills=applied,
+            caller_instructions=caller_instructions,
+            passages=passages,
+        )
+        result = await turn.parse(request, parser)
+        # Only the answer is checked: the rest of the document is the person's own.
+        answer = await script_guard.Guard(
+            script_guard.shown(request.messages),
+            request.purpose,
+            turn.complete,
+            levels,
+            person=instruction,
+        ).value(result.value)
+        proposed = _proposed(current, target, answer)
+        if passages:
+            proposed = await asyncio.to_thread(writer_sources.cited, proposed, passages)
+        return await store(proposed, applied, admission.reservation.id)
+
+
 async def _answered[T](
     database: Database,
     *,
@@ -634,85 +827,26 @@ async def _answered[T](
     request_id: uuid.UUID,
     store: Callable[[dict[str, Any], Sequence[Skill]], Awaitable[T]],
 ) -> T:
-    """Admit, ask, and hand the answer to `store` inside the action — a draft's write or a
-    proposal's keeping — refusing it uncharged where it cannot be used.
+    """`_written` for a request kept in `document_edit_requests`: `store` is a draft's write or a
+    proposal's keeping, and a request that came to nothing is refused there or forgotten."""
 
-    `store` receives the content the document would hold (the whole answer, or the answer merged
-    into the region it named) and the skills the call followed; what it returns is returned.
-    """
+    async def keep(proposed: dict[str, Any], applied: Sequence[Skill], _: uuid.UUID) -> T:
+        return await store(proposed, applied)
+
     try:
-        levels = metered.client.levels
-        selection = skill_library.selection(
-            skills,
-            language=language,
-            content=instruction,
-            levels=levels,
-            output_bound=metered.credits.settings.inference_max_output_tokens_router,
-        )
-        # Predicted at the most skill text the draft could follow, and with the selection that
-        # would choose it; the call itself is made with the skills actually chosen.
-        largest = _request(
+        return await _written(
+            metered=metered,
+            subscription=subscription,
             document=document,
             current=current,
             target=target,
             instruction=instruction,
             language=language,
-            levels=levels,
             audience=audience,
-            skills=selection.held,
-            passages=sources.longest if sources is not None else (),
+            skills=skills,
+            sources=sources,
+            store=keep,
         )
-        now = datetime.now(UTC)
-        predicted = request_prediction(metered.credits, metered.client, largest, now)
-        if selection.request is not None:
-            predicted += request_prediction(metered.credits, metered.client, selection.request, now)
-        parser = (
-            writer_content.CONTENT_MODEL[document.kind]
-            if target is None
-            else writer_content.region_schema(target)
-        )
-        admission = await metered.credits.reserve(
-            subscription, action=Action.WRITER_DRAFT, now=now, room=predicted
-        )
-        if admission.reservation is None:
-            raise refusal_error(admission)
-        async with metered.adopt(subscription, admission.reservation) as turn:
-            applied = await selection.applied(turn)
-            passages = (
-                await sources.found(
-                    turn,
-                    admission.reservation.id,
-                    instruction,
-                    language,
-                    model=metered.credits.settings.embedding_model,
-                )
-                if sources is not None
-                else ()
-            )
-            request = _request(
-                document=document,
-                current=current,
-                target=target,
-                instruction=instruction,
-                language=language,
-                levels=levels,
-                audience=audience,
-                skills=applied,
-                passages=passages,
-            )
-            result = await turn.parse(request, parser)
-            # Only the answer is checked: the rest of the document is the person's own.
-            answer = await script_guard.Guard(
-                script_guard.shown(request.messages),
-                request.purpose,
-                turn.complete,
-                levels,
-                person=instruction,
-            ).value(result.value)
-            proposed = _proposed(current, target, answer)
-            if passages:
-                proposed = await asyncio.to_thread(writer_sources.cited, proposed, passages)
-            return await store(proposed, applied)
     except writer.VersionConflictError as error:
         # The student saved while Eulen was answering. The answer was made from content the
         # document no longer holds, so it is refused, uncharged, rather than written over them.
@@ -932,6 +1066,7 @@ def _request(
     audience: Audience | None,
     skills: Sequence[Skill] = (),
     passages: Sequence[Passage] = (),
+    caller_instructions: str | None = None,
 ) -> InferenceRequest:
     """One structured call asking for the revised document — or for the named region (§16.2),
     behind the instructions of the skills it follows (`services.skills.fold`).
@@ -948,9 +1083,12 @@ def _request(
             WireMessage.user(
                 skill_library.fold(
                     skills,
-                    briefed(
-                        audience,
-                        _instruction_message(document, current, target, instruction, passages),
+                    caller.under(
+                        caller_instructions,
+                        briefed(
+                            audience,
+                            _instruction_message(document, current, target, instruction, passages),
+                        ),
                     ),
                 )
             ),
@@ -1106,10 +1244,12 @@ __all__ = [
     "WHOLE_DOCUMENT_CHARACTERS",
     "DraftInFlightError",
     "DraftRefusedError",
+    "Drafted",
     "EditRequestRefusal",
     "EditRequestRefusedError",
     "Sources",
     "accept_proposal",
+    "compose",
     "discard_proposal",
     "draft_document",
     "open_proposals",

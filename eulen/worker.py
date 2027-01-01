@@ -106,6 +106,7 @@ from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
 from eulen.data.redis import BROKER_UNAVAILABLE, RedisConnection, queue_client
 from eulen.inference.runtime import build_inference_runtime, register_inference_dependency
+from eulen.kit.account_rows import KitAccountRows
 from eulen.knowledge.corpus import build_embedder
 from eulen.knowledge.external.jobs import (
     CONTEXT_KNOWLEDGE,
@@ -170,6 +171,7 @@ ACCOUNT_ROWS: Final[tuple[AccountRows, ...]] = (
     WorkspaceAccountRows(),
     BillingAccountRows(),
     RetentionAccountRows(),
+    KitAccountRows(),
 )
 """The blocks' shares of §25.4's account export (D6(a)), handed to `AnalyticsJobs`.
 
