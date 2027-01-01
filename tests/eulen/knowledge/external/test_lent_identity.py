@@ -275,15 +275,15 @@ async def test_a_paper_not_yet_stored_is_filed_under_the_doi_and_corrected_by_it
     assert await _stored(database) == (TITLE, False, [TEXT], 2)
 
 
-@pytest.mark.parametrize("stored", [True, False])
+@pytest.mark.parametrize("held", [True, False])
 @pytest.mark.parametrize("number_first", [True, False])
 @pytest.mark.parametrize("number", NUMBERS)
 async def test_one_found_by_its_doi_and_by_its_number_keeps_what_the_doi_gave(
-    database: Database, number: dict[str, str], number_first: bool, stored: bool
+    database: Database, number: dict[str, str], number_first: bool, held: bool
 ) -> None:
     """The longer text is taken of two that were each found under the DOI, and only then."""
     article = _found(BY_DOI, TITLE, TEXT)
-    if stored:
+    if held:
         await write_alone(database, article)
     await _linked(database, number)
     other = _found(CredibilitySignals(external_ids=number), OTHER_TITLE, OTHER_TEXT)
