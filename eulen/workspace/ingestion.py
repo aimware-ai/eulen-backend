@@ -92,6 +92,7 @@ class LibraryStore:
                 mime=item.mime,
                 bytes=item.bytes,
                 sha256=item.sha256,
+                action=action,
             )
 
     async def owner_of(self, subject_id: uuid.UUID) -> uuid.UUID | None:

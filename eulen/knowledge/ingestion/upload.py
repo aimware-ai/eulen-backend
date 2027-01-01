@@ -232,12 +232,13 @@ class UploadSubject:
     mime: str
     bytes: int
     sha256: str
+    action: uuid.UUID | None
+    """The reservation of the run that claimed it, or `None` for a run without one. Never left out:
+    a failure that does not name its run is not recorded on a row read for another."""
+
     stored_key: str | None = None
     """Where the file is kept, for one verified before and read again. Any other is the student's
     staged copy (`staged_key`)."""
-
-    action: uuid.UUID | None = None
-    """The reservation of the run that claimed it, where the store tells one run from another."""
 
 
 @dataclass(frozen=True, slots=True)
