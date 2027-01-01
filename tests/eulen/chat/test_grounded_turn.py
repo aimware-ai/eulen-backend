@@ -25,7 +25,7 @@ from typing import Any
 import httpx2
 import pytest
 from fastapi import FastAPI, status
-from sqlalchemy import select
+from sqlalchemy import select, text, update
 
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Tier
@@ -33,10 +33,12 @@ from eulen.chat import service
 from eulen.chat.models import Generation, Message, MessageCitation, MessageRole, Thread
 from eulen.chat.runtime import STATE_ATTRIBUTE, ChatRuntime
 from eulen.chat.schemas import MAX_SCOPE_IDS, ScopeRequest
-from eulen.knowledge import corpus, passages, retrieval
+from eulen.knowledge import corpus, passages, retraction, retrieval
+from eulen.knowledge.external.credibility import CredibilityStore
 from eulen.knowledge.models import (
     CapabilityState,
     CorpusChunk,
+    CorpusDocument,
     DocumentKind,
     NotCheckedReason,
     RetrievalEvent,
@@ -197,6 +199,64 @@ async def test_the_citation_is_returned_with_its_document_and_rectangle(
     assert citation["document_title"] == "Introduction to Cell Biology"
     assert citation["page"] == 41
     assert citation["bbox"]["width"] == 0.5
+
+
+async def test_an_answer_already_given_says_that_its_paper_was_retracted_since(
+    api: httpx2.AsyncClient, grounded: FastAPI, identity: Any
+) -> None:
+    """§32.166. Read when the conversation is, so an answer from before the retraction says it."""
+    identity.issue("grounded-9", email="grounded9@example.edu.jo")
+    thread = await _thread(api, "grounded-9")
+    await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("grounded-9"),
+        json={"content": "How does mitosis separate chromosomes?"},
+    )
+
+    async def said() -> list[bool]:
+        detail = await api.get(f"/v1/threads/{thread}", headers=bearer("grounded-9"))
+        return [
+            citation["source_retracted"]
+            for message in detail.json()["messages"]
+            for citation in message["citations"]
+        ]
+
+    assert await said() == [False]
+    async with getattr(grounded.state, STATE_ATTRIBUTE).database.session() as session:
+        await session.execute(update(CorpusDocument).values(source_name="doi:10.1/gone"))
+        await CredibilityStore().set_retracted(session, ["10.1/gone"], now=datetime.now(UTC))
+
+    assert await said() == [True]
+
+
+@pytest.mark.parametrize("asks", ["select 1 / 0", "select pg_sleep(60)"])
+async def test_a_conversation_is_read_where_its_papers_cannot_be_looked_up(
+    api: httpx2.AsyncClient,
+    grounded: FastAPI,
+    identity: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    asks: str,
+) -> None:
+    async def broken(session: Any, *_: object, **__: object) -> None:
+        await session.execute(text(asks))
+
+    identity.issue("grounded-10", email="grounded10@example.edu.jo")
+    thread = await _thread(api, "grounded-10")
+    await api.post(
+        f"/v1/threads/{thread}/messages",
+        headers=bearer("grounded-10"),
+        json={"content": "How does mitosis separate chromosomes?"},
+    )
+    async with getattr(grounded.state, STATE_ATTRIBUTE).database.session() as session:
+        await session.execute(update(CorpusDocument).values(source_name="doi:10.1/gone"))
+    monkeypatch.setattr(retraction, "look_up", broken)
+
+    async with asyncio.timeout(15):
+        detail = await api.get(f"/v1/threads/{thread}", headers=bearer("grounded-10"))
+
+    assert detail.status_code == 200
+    [citation] = [each for m in detail.json()["messages"] for each in m["citations"]]
+    assert citation["source_retracted"] is False
 
 
 async def test_one_answers_citations_are_stored_in_the_order_its_markers_appear(

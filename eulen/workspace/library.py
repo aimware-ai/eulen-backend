@@ -42,7 +42,7 @@ from eulen.chat.attachment_context import reassemble
 from eulen.chat.attachments import Attachment, IngestStatus
 from eulen.chat.models import Message, MessageCitation
 from eulen.data.locks import lock_content_address
-from eulen.knowledge import corpus, lifecycle
+from eulen.knowledge import corpus, lifecycle, retraction
 from eulen.knowledge import text as knowledge_text
 from eulen.knowledge.ingestion.staging import staged_key
 from eulen.knowledge.models import (
@@ -1225,15 +1225,17 @@ class Details:
     has_references: bool = False
     """Whether a reference list is stored for the item's document, i.e. whether
     `GET /v1/library/items/{id}/references` has one to give."""
+    source_retracted: bool = False
+    """Whether it is, or was taken from, a paper known to be retracted (`retraction.retracted`)."""
 
 
 async def details(session: AsyncSession, items: Sequence[LibraryItem]) -> dict[uuid.UUID, Details]:
-    """`Details` for every item in `items`, in at most five queries whatever their number.
+    """`Details` for every item in `items`, in a few queries whatever their number.
 
     A page of the Library is rendered at once, so this reads by the page — one query for the
     pinned passages and two for which of their sources are the student's own files, one for the
-    imported records, one for the stored reference lists — rather than per item, which would be
-    a page of round trips on the Library's busiest read.
+    imported records, one for the stored reference lists, and those of `retraction.retracted` —
+    rather than per item, which would be a page of round trips on the Library's busiest read.
 
     **Nothing here reaches past what the student already has.** A pinned passage's text and title
     are its own document's (the copy made when it was pinned, `pin_passage`); the source chunk is
@@ -1311,6 +1313,8 @@ async def details(session: AsyncSession, items: Sequence[LibraryItem]) -> dict[u
         )
         with_references = set(found_lists.scalars())
 
+    retracted = await retraction.known(session, {item.id for item in items})
+
     return {
         item.id: Details(
             passage=passages.get(item.id),
@@ -1318,6 +1322,7 @@ async def details(session: AsyncSession, items: Sequence[LibraryItem]) -> dict[u
             if item.source_record_id is not None
             else None,
             has_references=item.id in with_references,
+            source_retracted=item.id in retracted,
         )
         for item in items
     }

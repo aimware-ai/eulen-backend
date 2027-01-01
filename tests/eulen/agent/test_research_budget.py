@@ -404,6 +404,18 @@ def test_the_block_overhead_is_what_the_renderer_adds() -> None:
     assert research_tools.BLOCK_OVERHEAD > 0
 
 
+def test_a_retracted_papers_passage_pays_for_the_instruction_sent_with_it() -> None:
+    """And a search that found none pays nothing for it."""
+    sample = replace(_passage("x"), retracted=True)
+    shown = passages.block([sample], evidence_only=True) or ""
+
+    assert (
+        len(shown)
+        <= research_tools.BLOCK_OVERHEAD + research_tools.passage_cost(sample)
+        <= len(shown) + 2
+    )
+
+
 # --------------------------------------------------------- a round of several tasks ---
 
 

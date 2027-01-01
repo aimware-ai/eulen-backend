@@ -566,6 +566,7 @@ def grounded(monkeypatch: pytest.MonkeyPatch) -> list[ExternalCandidate]:
 
     monkeypatch.setattr(materialise, "materialise_alone", record)
     monkeypatch.setattr(candidate_ranking, "standing_text", nothing_stored)
+    monkeypatch.setattr(candidate_ranking, "learn_saved", AsyncMock())
     return written
 
 

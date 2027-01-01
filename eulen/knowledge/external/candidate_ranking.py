@@ -111,12 +111,13 @@ import math
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Final
 
+from sqlalchemy import select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -142,8 +143,10 @@ from eulen.knowledge.external.materialise import (
 )
 from eulen.knowledge.external.models import SourceRecord, document_identity
 from eulen.knowledge.external.preprint_resolution import PreprintResolver
+from eulen.knowledge.models import CorpusDocument
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import Charge, Reranker
+from eulen.knowledge.scope import saved_documents
 
 logger = logging.getLogger(__name__)
 
@@ -203,6 +206,7 @@ async def rank(
     query: str,
     wanted: int,
     met: PapersMet,
+    saved_by: object | None = None,
     disclosure: str,
     english_configuration: str,
     arabic_configuration: str,
@@ -218,6 +222,9 @@ async def rank(
 
     `met` is told what this rung learnt of its papers and which of them it may give
     (`retrieval.descend` reads it once every rung has answered).
+
+    `saved_by` is the student whose own Library may hold a paper found here. One they saved is kept
+    once it is retracted, and the descent says that it was (§32.166).
 
     `retractions` are works a provider says are retracted and gives no text of. They are learnt and
     catalogued as a candidate's own signals are, and are ranked nowhere.
@@ -290,6 +297,17 @@ async def rank(
                 [candidate for candidate in candidates if not _retracted(candidate, records)],
                 records,
             )
+            # Of every paper, because another source may be told of one after this has answered.
+            as_found = [document_identity(candidate.canonical_id) for candidate in candidates]
+            await learn_saved(session, as_found, saved_by, met=met)
+            # By what it was found under alone, and filed under that. A number it shares with the
+            # saved one, or a DOI its record lends it, does not show that it is the same text, and
+            # the saved document is every student's.
+            admissible += [
+                candidate
+                for candidate, document_id in zip(candidates, as_found, strict=True)
+                if document_id in met.saved and _retracted(candidate, records)
+            ]
             for candidate in admissible:
                 if candidate.signals is not None:
                     met.give(document_identity(candidate.canonical_id), candidate.signals)
@@ -348,8 +366,26 @@ async def rank(
     return _cited(reranked, written, wanted=wanted)
 
 
+async def learn_saved(
+    session: AsyncSession,
+    document_ids: Collection[uuid.UUID],
+    saved_by: object | None,
+    *,
+    met: PapersMet,
+) -> None:
+    """Tell `met` which of these documents `saved_by` has saved in their own Library (§32.166)."""
+    if saved_by is not None and document_ids:
+        found = await session.scalars(
+            select(CorpusDocument.id).where(
+                CorpusDocument.id.in_(document_ids),
+                CorpusDocument.id.in_(saved_documents(saved_by)),
+            )
+        )
+        met.saved.update(found)
+
+
 async def look_up(
-    database: Database,
+    session: AsyncSession,
     store: CredibilityStore,
     papers: Mapping[uuid.UUID, Sequence[CredibilitySignals]],
     *,
@@ -362,8 +398,7 @@ async def look_up(
     """
     told = [*_unfiled]
     named = [*told, *(each for readings in papers.values() for each in readings)]
-    async with database.session() as session:
-        linked = await store.linked(session, (key for each in named for key in each.keys))
+    linked = await store.linked(session, (key for each in named for key in each.keys))
     met.learn(linked, told)
     for document_id, readings in papers.items():
         met.give(document_id, *readings)

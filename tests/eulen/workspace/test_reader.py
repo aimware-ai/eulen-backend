@@ -786,6 +786,8 @@ class TestTheFileAPassageIsFrom:
 
             event.listen(sync_engine, "before_cursor_execute", record)
             try:
+                await library.details(session, items[:1])
+                for_one = len(statements)
                 found = await library.details(session, items)
             finally:
                 event.remove(sync_engine, "before_cursor_execute", record)
@@ -795,7 +797,8 @@ class TestTheFileAPassageIsFrom:
             found[row.id].passage.source_file is not None  # type: ignore[union-attr]
             for row in items
         )
-        assert len(statements) <= 5
+        # Two of them hold the look-up of retractions apart from the page (`retraction.known`).
+        assert len(statements) - for_one == for_one <= 7
 
 
 # ----------------------------------------------------------------------- reading place ---

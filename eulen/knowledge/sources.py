@@ -416,6 +416,12 @@ class SourceRequest:
     answered. A source outside Eulen is not told whom a conversation is with, unless they wrote
     it there themselves (`names.NamesWithheld`)."""
 
+    @property
+    def library_of(self) -> object | None:
+        """Whose saved papers this answer may still use once they are retracted (§32.166). Nobody's
+        where a group reads it."""
+        return None if self.shared else self.user_id
+
     withheld: Withheld = field(default_factory=Withheld, compare=False, repr=False)
     """Carried over by `replace`, so every source of a walk holds the same one."""
 

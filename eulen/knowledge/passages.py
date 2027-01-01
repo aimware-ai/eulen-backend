@@ -6,10 +6,12 @@
 **Model-visible text:** one user-role message per grounded turn. It carries
 `GROUNDING_OPEN` / `GROUNDING_CLOSE`, `CITATION_INSTRUCTION`, `DISCLOSURE_INSTRUCTION`,
 `UNANSWERED_PART`, each passage's own text with a number, its source's plain-language
-description and its document title and page. Where nothing was retrieved it carries
-`NOTHING_FOUND` and one `STATE_NOTES` sentence per source instead. Deep Research's blocks carry
-neither `UNANSWERED_PART` nor `NOTHING_FOUND`: its report rests on what it gathered. A turn limited
-to files the person named carries `MISSING_FROM_FILES` or `NOTHING_IN_FILES` in their place.
+description and its document title and page. Where a passage is of a saved paper known to be
+retracted, its line says so and `RETRACTED_INSTRUCTION` asks for it to be said (§32.166). Where
+nothing was retrieved it carries `NOTHING_FOUND` and one `STATE_NOTES` sentence per source
+instead. Deep Research's blocks carry neither `UNANSWERED_PART` nor `NOTHING_FOUND`: its report
+rests on what it gathered. A turn limited to files the person named carries `MISSING_FROM_FILES`
+or `NOTHING_IN_FILES` in their place.
 
 **Token effect:** the framing is about 300 tokens (`UNANSWERED_PART`, added 2026-12-31, is
 about 50 of them; before it, about 250: 213 by `inference.context`'s count before
@@ -20,7 +22,8 @@ are whatever was retrieved, bounded by `retrieval_top_k` and by §8.4's priority
 so on the order of 2,000–4,000 tokens on a grounded turn at eight passages and near zero on an
 ungrounded one. The framing earns its cost twice over: `CITATION_INSTRUCTION` is what
 makes §10.12's substring check have something to check, and without it every grounded
-answer would need a regeneration to acquire citations rather than to correct them.
+answer would need a regeneration to acquire citations rather than to correct them. A turn with a
+retracted paper carries about 60 more, and every other turn none.
 
 **KV cache effect:** this message changes on every grounded turn, and it is placed
 **after** the student-knowledge snapshot for that reason — the profile and remembered
@@ -140,6 +143,17 @@ directly above every passage — but "this answer rests on a web page rather tha
 textbook" is a judgement only the writer of the sentence can make, so it is asked for
 here.
 """
+
+RETRACTED_NOTE: Final = "retracted since it was published"
+"""What the line above a passage adds where its paper is known to be retracted (§32.166)."""
+
+RETRACTED_INSTRUCTION: Final = (
+    "A passage marked as retracted is from a paper the person saved, and that paper has since been "
+    "retracted. You may still use it. Wherever you do, say plainly, in the language you are "
+    "writing in, that the paper was retracted, and do not present what it found as established. "
+    "Do not guess why it was retracted, and do not say that any other source was checked."
+)
+"""The founder's decision of 2026-12-31 (§32.166), sent only with such a passage."""
 
 UNANSWERED_PART: Final = (
     "Where these passages leave part of the question unanswered, answer that part from what "
@@ -270,6 +284,10 @@ class Passage:
     token_count: int = 0
     """What including this passage costs the context budget (§8.7)."""
 
+    retracted: bool = False
+    """Whether it is from a saved paper known to be retracted (`retraction.noted`). `False` says
+    nothing: the paper may not be one Eulen can ask about."""
+
 
 _DELIMITER_LOOKALIKE: Final = re.compile(
     r"\[(\s*(?:material\s+retrieved|end\s+of\s+retrieved\s+material)[^\]\n]{0,80})\]",
@@ -325,7 +343,8 @@ def rendered(index: int, passage: Passage) -> str:
     where = passage.document_title.strip()[:MAX_TITLE_CHARACTERS]
     if passage.page is not None:
         where = f"{where}, p. {passage.page}"
-    return f"({index}) {passage.disclosure} — {defang(where)}\n{defang(passage.text)}"
+    kind = f"{passage.disclosure}, {RETRACTED_NOTE}" if passage.retracted else passage.disclosure
+    return f"({index}) {kind} — {defang(where)}\n{defang(passage.text)}"
 
 
 def render(passages: Sequence[Passage]) -> str:
@@ -371,6 +390,7 @@ def block(
                 GROUNDING_OPEN,
                 CITATION_INSTRUCTION,
                 DISCLOSURE_INSTRUCTION,
+                *((RETRACTED_INSTRUCTION,) if any(p.retracted for p in passages) else ()),
                 *(() if evidence_only else (unanswered,)),
                 render(passages),
                 GROUNDING_CLOSE,
@@ -396,6 +416,8 @@ __all__ = [
     "MISSING_FROM_FILES",
     "NOTHING_FOUND",
     "NOTHING_IN_FILES",
+    "RETRACTED_INSTRUCTION",
+    "RETRACTED_NOTE",
     "STATE_NOTES",
     "UNANSWERED_PART",
     "Passage",

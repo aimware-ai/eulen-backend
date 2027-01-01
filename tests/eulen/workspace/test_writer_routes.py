@@ -10,18 +10,28 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx2
 import pytest
 from fastapi import status
 from pydantic import BaseModel, ValidationError
+from sqlalchemy import update
 
+from eulen.accounts.models import Language
 from eulen.accounts.subscriptions import Subscription, Tier
+from eulen.knowledge.external.credibility import CredibilityStore
+from eulen.knowledge.models import CorpusDocument
 from eulen.workspace import cards_router, writer_router
+from eulen.workspace import jobs as workspace_jobs
+from eulen.workspace.export import references
 from eulen.workspace.runtime import WorkspaceRuntime
+from eulen.workspace.writer_content import DocContent
 from tests.conftest import StubIdentityProvider, bearer
 from tests.eulen.agent.conftest import signed_in
+from tests.eulen.knowledge.external.test_materialise import candidate, write_alone
+from tests.eulen.knowledge.external.test_retracted_notice import _reference
 
 Subscribe = Callable[..., Awaitable[Subscription]]
 
@@ -348,3 +358,66 @@ async def test_a_cursor_from_another_list_is_refused(
             f"/v1/documents/{document_id}/revisions?cursor={cursor}", headers=bearer(TOKEN)
         )
         assert refused.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT, refused.text
+
+
+async def test_a_document_says_which_of_its_sources_were_retracted_and_can_still_be_edited(
+    api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime
+) -> None:
+    """§32.166. Worked out at each read, so a document from before the retraction says it, and so
+    does a file exported from it, also once the source is gone."""
+    [paper] = await write_alone(
+        workspace.database, candidate("doi:10.1/gone", title="Gone", text="Cells divide.")
+    )
+    [sound] = await write_alone(
+        workspace.database, candidate("doi:10.1/sound", title="Sound", text="Cells rest.")
+    )
+    reference = await _reference(workspace.database, student, doi="10.1/gone")
+    content = {
+        "blocks": [
+            {
+                "type": "paragraph",
+                "runs": [
+                    {
+                        "text": "They divide.",
+                        "citation": {"chunk_id": str(paper.chunk_id), "quote": "Cells divide."},
+                    },
+                    {
+                        "text": "They rest.",
+                        "citation": {"chunk_id": str(sound.chunk_id), "quote": "Cells rest."},
+                    },
+                    {"text": "(Gone)", "reference": str(reference)},
+                ],
+            }
+        ]
+    }
+    created = await _create(api, content=content)
+    assert created.json()["retracted_sources"] == []
+    address = f"/v1/documents/{created.json()['id']}"
+
+    async with workspace.database.session() as session:
+        await CredibilityStore().set_retracted(session, ["10.1/gone"], now=datetime.now(UTC))
+
+    read = await api.get(address, headers=bearer(TOKEN))
+    assert set(read.json()["retracted_sources"]) == {str(paper.chunk_id), str(reference)}
+    edited = await api.patch(
+        address, json={"title": "Essay two", "content": content}, headers=bearer(TOKEN)
+    )
+    assert edited.status_code == status.HTTP_200_OK
+    assert set(edited.json()["retracted_sources"]) == {str(paper.chunk_id), str(reference)}
+
+    async def exported() -> tuple[str, ...]:
+        async with workspace.database.session() as session:
+            parsed = DocContent.model_validate(content)
+            sources = await workspace_jobs._sources(
+                session, parsed, owner_id=student, document_id=uuid.UUID(created.json()["id"])
+            )
+        return references.collect(parsed, sources=sources, language=Language.EN).lines
+
+    assert await exported() == ("[1] Gone — retracted paper", "[2] Sound")
+    async with workspace.database.session() as session:
+        await session.execute(
+            update(CorpusDocument)
+            .where(CorpusDocument.id == paper.document_id)
+            .values(deleted_at=datetime.now(UTC))
+        )
+    assert await exported() == ("[1] Gone — retracted paper — source removed", "[2] Sound")

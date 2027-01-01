@@ -21,6 +21,7 @@ def row(quote: str, ordinal: int) -> CitedPassage:
         id=uuid.uuid4(),
         message_id=MESSAGE_ID,
         quote=quote,
+        document_id=uuid.uuid4(),
         document_title="Introduction to Cell Biology",
         page=None,
         bbox=None,

@@ -1581,6 +1581,7 @@ class CitedPassage:
     id: uuid.UUID
     message_id: uuid.UUID
     quote: str
+    document_id: uuid.UUID
     document_title: str
     page: int | None
     bbox: dict[str, float] | None
@@ -1622,6 +1623,7 @@ async def citations_for(
             MessageCitation.page,
             MessageCitation.ordinal,
             CorpusChunk.bbox,
+            CorpusChunk.document_id,
             CorpusDocument.title,
         )
         .join(CorpusChunk, CorpusChunk.id == MessageCitation.chunk_id)
@@ -1639,6 +1641,7 @@ async def citations_for(
                 id=row.id,
                 message_id=row.message_id,
                 quote=row.quote,
+                document_id=row.document_id,
                 document_title=row.title,
                 page=row.page,
                 bbox=dict(row.bbox) if row.bbox is not None else None,

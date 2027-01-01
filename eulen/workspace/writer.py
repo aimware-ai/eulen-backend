@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import difflib
+import logging
 import re
 import uuid
 from collections.abc import Sequence
@@ -41,8 +42,10 @@ from eulen.accounts.copy import SAVED_ANSWER_TITLE
 from eulen.accounts.models import User
 from eulen.chat import service as chat_service
 from eulen.chat.models import Message, MessageRole
-from eulen.knowledge import corpus
+from eulen.data.engine import Database
+from eulen.knowledge import corpus, retraction
 from eulen.knowledge import text as text_tools
+from eulen.knowledge.models import CorpusChunk
 from eulen.services import pagination
 from eulen.workspace import exports, writer_content
 from eulen.workspace.export.message_content import document_from, editable
@@ -57,6 +60,8 @@ from eulen.workspace.models import (
     RevisionOrigin,
 )
 from eulen.workspace.writer_content import Citation, DocContent, HeadingBlock
+
+logger = logging.getLogger(__name__)
 
 TITLE_MAX_CHARACTERS: Final = 300
 """The longest title a document may carry."""
@@ -977,6 +982,42 @@ async def _check_citations(
             and (citation.chunk_id, citation.quote) not in accepted
         ):
             raise CitationVerificationError(f"chunk {citation.chunk_id} does not exist")
+
+
+async def retracted_sources(
+    database: Database, kind: EditorKind, content: dict[str, Any]
+) -> list[uuid.UUID]:
+    """The sources `content` cites that are papers known to be retracted, by the names it cites them
+    by: a passage's `chunk_id` and a Library reference's id (§32.166).
+
+    Said and never refused: the document is the student's, and refusing its next save because a
+    paper it cites was retracted would leave them unable to edit it.
+
+    **Never raises, and never waits long.** It is asked once the document is stored, and a save that
+    answered an error would be sent again and refused as a conflict with itself. None are named
+    where it cannot be told, or not within `retraction.NOTE_SECONDS`. That limit may cancel a
+    query, because this session is its own and opened when the caller's has ended.
+    """
+    if kind is not EditorKind.DOC:
+        return []
+    try:
+        parsed = await asyncio.to_thread(DocContent.model_validate, content)
+        chunks = {citation.chunk_id for citation in writer_content.citations_in(parsed)}
+        references = writer_content.references_in(parsed)
+        if not chunks and not references:
+            return []
+        async with asyncio.timeout(retraction.NOTE_SECONDS), database.session() as session:
+            found = await session.execute(
+                select(CorpusChunk.id, CorpusChunk.document_id).where(CorpusChunk.id.in_(chunks))
+            )
+            documents = dict(found.tuples().all())
+            known = await retraction.retracted(session, {*documents.values(), *references})
+    except Exception:
+        logger.warning("Whether cited sources are retracted could not be read", exc_info=True)
+        return []
+    return sorted(
+        {chunk for chunk, document in documents.items() if document in known} | (references & known)
+    )
 
 
 async def checked_content(

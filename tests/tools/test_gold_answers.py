@@ -44,6 +44,7 @@ class _Passage:
     document_title: str = "A study"
     disclosure: str = "a peer-reviewed paper"
     page: int | None = None
+    retracted: bool = False
 
 
 def _shown(index: int, text: str) -> str:

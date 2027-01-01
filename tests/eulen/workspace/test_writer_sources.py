@@ -4,16 +4,27 @@ and which of its citations survive."""
 from __future__ import annotations
 
 import uuid
+from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from eulen.accounts.models import Language
-from eulen.knowledge.passages import Passage
+from eulen.data.engine import Database
+from eulen.knowledge.passages import RETRACTED_INSTRUCTION, RETRACTED_NOTE, Passage
+from eulen.knowledge.sources import DescentBudget, SourceRegistry
 from eulen.workspace import drafting, writer_sources
 from eulen.workspace.models import Document, EditorKind
 from eulen.workspace.writer_content import DocContent
 from tests.eulen.inference.conftest import LEVELS
+from tests.eulen.knowledge.external.test_retracted_notice import (
+    DOI,
+    _bookmark,
+    _paper,
+    _retract,
+    _student,
+)
 
 CHUNK, KEPT = uuid.uuid4(), uuid.uuid4()
 PASSAGE = Passage(
@@ -68,6 +79,15 @@ def test_the_words_of_a_source_cannot_end_the_block_they_are_in() -> None:
     assert str(CHUNK) not in block
 
 
+def test_a_draft_is_told_which_of_its_sources_was_retracted() -> None:
+    told = writer_sources.block([PASSAGE, replace(PASSAGE, retracted=True)])
+
+    assert RETRACTED_INSTRUCTION in told
+    assert f"{uuid.UUID(int=1)}: Cells, p. 7\n" in told
+    assert f"{uuid.UUID(int=2)}: Cells, p. 7 ({RETRACTED_NOTE})\n" in told
+    assert "retracted" not in writer_sources.block([PASSAGE])
+
+
 @pytest.mark.parametrize("passages", [(), (PASSAGE,)])
 def test_a_draft_is_told_to_cite_what_it_was_shown_and_nothing_else(
     passages: tuple[Passage, ...],
@@ -88,3 +108,35 @@ def test_a_draft_is_told_to_cite_what_it_was_shown_and_nothing_else(
     assert ("Write from the sources above" in prompt) is bool(passages)
     assert ("Mitosis has four phases." in prompt) is bool(passages)
     assert ("only cite a passage that is already cited here" in prompt) is not bool(passages)
+
+
+async def test_what_a_draft_is_priced_and_opened_from_says_that_it_was_retracted(
+    database: Database,
+) -> None:
+    """The longest passages set its price, and the opening ones are shown where nothing ranks."""
+    owner = await _student(database)
+    paper = await _paper(database, DOI)
+    item = await _bookmark(database, owner, paper)
+    await _retract(database, DOI)
+    knowledge: Any = SimpleNamespace(
+        registry=SourceRegistry(),
+        top_k=8,
+        descent_seconds=1.0,
+        budget=lambda: DescentBudget(rung_ceiling=1, seconds=1.0),
+    )
+
+    sources = await drafting.sources_of(database, owner, [item], knowledge=knowledge, embed=None)
+    opening = await writer_sources.found(
+        database,
+        knowledge,
+        owner,
+        [paper],
+        query="write an introduction",
+        embedding=None,
+        language=Language.EN,
+        reservation_id=uuid.uuid4(),
+    )
+
+    assert sources is not None
+    assert [passage.retracted for passage in sources.longest] == [True]
+    assert [passage.retracted for passage in opening] == [True]

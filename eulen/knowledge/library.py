@@ -47,7 +47,7 @@ from eulen.data.engine import Database
 from eulen.inference.client import InferenceError, may_have_been_billed
 from eulen.inference.tokens import count_text
 from eulen.inference.visual_embedding import VisualEmbedder
-from eulen.knowledge import corpus, ranking
+from eulen.knowledge import corpus, ranking, retraction
 from eulen.knowledge import text as text_config
 from eulen.knowledge.charging import charge_call, charger, clear_compute, conclude_vendor
 from eulen.knowledge.models import (
@@ -214,6 +214,9 @@ class CorpusSource:
             return self._outcome(CapabilityState.ERROR, (), started)
 
         if passages:
+            if self._owned:
+                # After the rung's own time, so that it cannot cost the student what was found.
+                passages = await retraction.noted(self._database, passages)
             return self._outcome(CapabilityState.OK, passages, started)
         state = CapabilityState.ABSENT if empty_is_absent else CapabilityState.EMPTY
         return self._outcome(state, (), started)

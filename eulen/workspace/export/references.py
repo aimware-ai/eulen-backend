@@ -18,7 +18,7 @@ import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from eulen.accounts.copy import EXPORT_PAGE, EXPORT_SOURCE_REMOVED
+from eulen.accounts.copy import EXPORT_PAGE, EXPORT_SOURCE_REMOVED, EXPORT_SOURCE_RETRACTED
 from eulen.accounts.models import Language
 from eulen.workspace.citation_styles import CitationStyle
 from eulen.workspace.writer_content import Citation, DocContent, references_in, run_groups
@@ -35,6 +35,9 @@ class Source:
 
     The title is then the citation's own snapshot of it (§16.2), and the line is marked so a
     reader knows the source is gone rather than merely unavailable."""
+
+    retracted: bool = False
+    """Whether it is a paper known to be retracted (§32.166). False says nothing about it."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,7 +84,8 @@ def _numbered(content: DocContent) -> int:
 
 
 def describe(citation: Citation, source: Source | None, language: Language) -> str:
-    """One reference line's text: the source and page, the quoted words, and what is gone.
+    """One reference line's text: the source and page, the quoted words, what is gone, and whether
+    the source is a paper known to be retracted.
 
     **A line always names something, and never presents a quotation as an entry.** A quotation
     names nothing a reader can look up, so where the source is gone the citation's snapshot
@@ -98,6 +102,8 @@ def describe(citation: Citation, source: Source | None, language: Language) -> s
         if page is None
         else f"{source.title}, {EXPORT_PAGE.resolve(language).format(page)}"
     )
+    if source.retracted:
+        line = f"{line} — {EXPORT_SOURCE_RETRACTED.resolve(language)}"
     return f"{line}{removed}" if source.removed else line
 
 

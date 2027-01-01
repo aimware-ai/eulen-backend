@@ -51,7 +51,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
-from sqlalchemy import ARRAY, Uuid, column, or_, select, table
+from sqlalchemy import ARRAY, Select, Uuid, column, or_, select, table
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.models import Course
@@ -202,6 +202,17 @@ _LIBRARY_ITEMS = table(
 """`library_items`, referenced **by name rather than by import**, as `lifecycle.py` references
 `message_citations`: `workspace` depends on `knowledge`, and the retrieval path must not invert
 that. Only the columns that resolve a scope identifier to a document, and to its courses."""
+
+
+def saved_documents(user_id: object | None) -> Select[tuple[uuid.UUID]]:
+    """The stored documents this student has saved in their own Library and not removed. None for
+    `None`, which is a group or nobody."""
+    return select(_LIBRARY_ITEMS.c.bookmarked_document_id).where(
+        _LIBRARY_ITEMS.c.user_id == user_id,
+        _LIBRARY_ITEMS.c.deleted_at.is_(None),
+        _LIBRARY_ITEMS.c.bookmarked_document_id.is_not(None),
+    )
+
 
 _ATTACHMENTS = table("attachments", column("id"), column("owner_user_id"))
 """`attachments`, referenced by name for the same reason: `chat` depends on `knowledge`. Only the

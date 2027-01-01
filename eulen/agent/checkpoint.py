@@ -343,6 +343,7 @@ def passage_to_json(passage: Passage) -> dict[str, Any]:
         "page": passage.page,
         "bbox": dict(passage.bbox) if passage.bbox is not None else None,
         "tokens": passage.token_count,
+        "retracted": passage.retracted,
     }
 
 
@@ -357,6 +358,7 @@ def passage_from_json(data: dict[str, Any]) -> Passage:
         page=data.get("page"),
         bbox=data.get("bbox"),
         token_count=int(data.get("tokens", 0)),
+        retracted=bool(data.get("retracted", False)),
     )
 
 

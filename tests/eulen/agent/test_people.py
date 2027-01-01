@@ -553,6 +553,7 @@ async def test_the_fetch_follows_an_admitted_redirect_and_returns_the_bytes() ->
         "https://user:pass@lh3.googleusercontent.com/a/x",
         "https://169.254.169.254/latest/meta-data/",
         "file:///etc/passwd",
+        "https://[lh3.googleusercontent.com/a/x",
     ],
 )
 async def test_an_address_outside_the_admitted_hosts_is_never_requested(address: str) -> None:

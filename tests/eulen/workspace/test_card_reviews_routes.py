@@ -877,6 +877,7 @@ async def test_a_set_generated_from_an_answer_records_its_source(
         "thread_id": str(thread_id),
         "first_page": None,
         "last_page": None,
+        "source_retracted": False,
     }
     assert (generated.json()["card_count"], generated.json()["new_count"]) == (1, 1)
     request = json.dumps(answering.bodies("agent_task")[0])
@@ -942,6 +943,7 @@ async def test_the_list_filters_by_one_source_and_keeps_its_cursor(
             "thread_id": None,
             "first_page": None,
             "last_page": None,
+            "source_retracted": False,
         }
         made.append(generated.json()["id"])
     await _set(api, _flashcards(1), title="By hand")

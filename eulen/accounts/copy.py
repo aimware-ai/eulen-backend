@@ -978,6 +978,12 @@ SAVED_ANSWER_TITLE: Final = LocalisedText(en="Saved answer", ar="إجابة مح
 """The title of a Writer document made from a chat answer that has no heading of its own, in a
 conversation that has no title (§16.2)."""
 
+EXPORT_SOURCE_RETRACTED: Final = LocalisedText(
+    en="retracted paper",
+    ar="بحث مسحوب",
+)
+"""Beside a reference line whose source is a paper known to be retracted (§32.166)."""
+
 EXPORT_SOURCE_REMOVED: Final = LocalisedText(
     en="source removed",
     ar="المصدر محذوف",

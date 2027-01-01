@@ -128,7 +128,10 @@ def admitted_host(host: str, hosts: Sequence[str]) -> bool:
 
 
 def _admit(url: str, hosts: Sequence[str]) -> None:
-    parts = urlsplit(url)
+    try:
+        parts = urlsplit(url)
+    except ValueError as error:
+        raise PictureFetchRefusedError("not an address") from error
     if parts.scheme != "https":
         raise PictureFetchRefusedError("not https")
     if parts.username is not None or parts.password is not None:

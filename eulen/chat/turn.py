@@ -1373,8 +1373,9 @@ class TurnRunner:
         (§16.5.1): the group has seen an answer's quotation from a member's file, which is less
         than the passage around it.
 
-        **Never a paper retracted since** (`retraction.withdrawn`, §32.164). Asked of the few that
-        are chosen, so a turn that needs no old evidence asks nothing.
+        **Never a paper retracted since** (`retraction.withdrawn`, §32.164), unless the student
+        saved it, and then the passage says that it was (`retraction.noted`, §32.166). Asked of the
+        few that are chosen, so a turn that needs no old evidence asks nothing.
 
         Degrades, never fails: a turn that cannot read its old evidence, or cannot tell whether it
         still stands, answers without it.
@@ -1411,7 +1412,9 @@ class TurnRunner:
                 "Earlier evidence unavailable for this turn; answering without it", exc_info=True
             )
             return ()
-        return tuple(passage for passage in chosen if passage.document_id not in gone)
+        return await retraction.noted(
+            self._database, [passage for passage in chosen if passage.document_id not in gone]
+        )
 
     async def _recalled(self, prepared: Prepared, decision: routing.RoutingDecision) -> str | None:
         """The original words this message needs from the span a summary stands in for

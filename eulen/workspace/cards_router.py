@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Final, Literal
@@ -26,6 +26,7 @@ from eulen.chat.models import Message, MessageRole, Thread
 from eulen.data.base import shown, unknown_label
 from eulen.data.redis import BROKER_UNAVAILABLE
 from eulen.inference.audience import audience_of
+from eulen.knowledge import retraction
 from eulen.knowledge.models import CorpusChunk, CorpusDocument
 from eulen.services import pagination
 from eulen.services import skills as skill_library
@@ -134,6 +135,9 @@ class CardEvidenceResponse(BaseModel):
     """What the words are from, as it was titled then."""
     file: CardFileResponse | None = None
     """The file to open at `page`, where it is one of the student's own they can open now."""
+    source_retracted: bool = False
+    """Whether the words are from a paper known at this read to have been retracted (§32.166).
+    False says nothing about the source."""
 
 
 class CardResponse(BaseModel):
@@ -158,6 +162,7 @@ def _card_response(
     card: Card,
     schedule: CardSchedule | None,
     files: Mapping[uuid.UUID, library.OwnFile],
+    retracted: Collection[uuid.UUID],
     *,
     now: datetime,
 ) -> CardResponse:
@@ -177,6 +182,7 @@ def _card_response(
                 page=card.source_page,
                 title=card.source_title,
                 file=None if file is None else CardFileResponse(kind=file.kind, id=file.id),
+                source_retracted=card.source_document_id in retracted,
             )
         ),
         due=schedule is not None and schedule.due_at <= now,
@@ -201,13 +207,12 @@ async def _card_responses(
     *,
     now: datetime,
 ) -> list[CardResponse]:
-    """Each card with its schedule and the file its words are in, the files read once for all."""
-    files = await library.openable_files(
-        session,
-        viewer_id,
-        {card.source_document_id for card, _ in rows if card.source_document_id is not None},
-    )
-    return [_card_response(card, schedule, files, now=now) for card, schedule in rows]
+    """Each card with its schedule, the file its words are in and whether that is a retracted
+    paper, read once for all."""
+    sources = {card.source_document_id for card, _ in rows if card.source_document_id is not None}
+    files = await library.openable_files(session, viewer_id, sources)
+    retracted = await retraction.known(session, sources)
+    return [_card_response(card, schedule, files, retracted, now=now) for card, schedule in rows]
 
 
 async def _new_card(
@@ -253,6 +258,9 @@ class CardSetSourceResponse(BaseModel):
     last_page: int | None = None
     """The pages the student chose to make the set from, both ends included, or null for all of
     the source."""
+    source_retracted: bool = False
+    """Whether a `library_item` source is, or was taken from, a paper known at this read to have
+    been retracted (§32.166). False says nothing about the source."""
 
 
 class CardSetResponse(BaseModel):
@@ -287,6 +295,15 @@ async def _set_responses(
     """Each set with its schedule status, read in one grouped query for the whole page."""
     now = datetime.now(UTC)
     found = await cards.statuses(session, [card_set.id for card_set in card_sets], now=now)
+    retracted = await retraction.known(
+        session,
+        {
+            card_set.source_id
+            for card_set in card_sets
+            if card_set.source_kind is CardSetSourceKind.LIBRARY_ITEM
+            and card_set.source_id is not None
+        },
+    )
     responses = []
     for card_set in card_sets:
         status_of = found.get(card_set.id, cards.SetStatus())
@@ -317,6 +334,7 @@ async def _set_responses(
                         ),
                         first_page=card_set.source_first_page,
                         last_page=card_set.source_last_page,
+                        source_retracted=card_set.source_id in retracted,
                     )
                 ),
             )
