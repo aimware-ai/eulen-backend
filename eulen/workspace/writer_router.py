@@ -94,7 +94,7 @@ class DocumentResponse(BaseModel):
     """The course it is filed under, or null."""
     retracted_sources: list[uuid.UUID]
     """The sources `content` cites that are papers known, at this read, to have been retracted
-    (§32.165), each by the id the content cites it by: a citation's `chunk_id` or a `reference`.
+    (§32.166), each by the id the content cites it by: a citation's `chunk_id` or a `reference`.
     Nothing is said of a source that is not here."""
 
 

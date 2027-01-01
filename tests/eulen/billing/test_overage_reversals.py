@@ -115,7 +115,7 @@ def charges(billing_app: FastAPI) -> None:
     runtime = getattr(billing_app.state, BILLING_STATE)
     assert isinstance(runtime, BillingRuntime)
 
-    async def amount(_charge_id: str) -> int | None:
+    async def amount(_charge_id: str, _currency: str | None) -> int | None:
         return 500
 
     runtime.gateway.charge_amount_minor = amount  # type: ignore[method-assign, assignment]

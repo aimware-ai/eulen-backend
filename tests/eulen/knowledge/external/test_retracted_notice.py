@@ -1,4 +1,4 @@
-"""A saved paper is still used once it is retracted, and says so (§32.165): which stored documents
+"""A saved paper is still used once it is retracted, and says so (§32.166): which stored documents
 and Library items are known to be of a retracted paper, and that the model is told."""
 
 from __future__ import annotations

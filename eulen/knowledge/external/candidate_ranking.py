@@ -224,7 +224,7 @@ async def rank(
     (`retrieval.descend` reads it once every rung has answered).
 
     `saved_by` is the student whose own Library may hold a paper found here. One they saved is kept
-    once it is retracted, and the descent says that it was (§32.165).
+    once it is retracted, and the descent says that it was (§32.166).
 
     `retractions` are works a provider says are retracted and gives no text of. They are learnt and
     catalogued as a candidate's own signals are, and are ranked nowhere.
@@ -372,7 +372,7 @@ async def learn_saved(
     *,
     met: PapersMet,
 ) -> None:
-    """Tell `met` which of these documents `saved_by` has saved in their own Library (§32.165)."""
+    """Tell `met` which of these documents `saved_by` has saved in their own Library (§32.166)."""
     if saved_by is not None and document_ids:
         found = await session.scalars(
             select(CorpusDocument.id).where(

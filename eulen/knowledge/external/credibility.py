@@ -593,7 +593,7 @@ class PapersMet:
     _unread: list[tuple[tuple[str, ...], bool | None]] = field(default_factory=list)
     _given: dict[uuid.UUID, tuple[tuple[str, ...], ...]] = field(default_factory=dict)
     saved: set[uuid.UUID] = field(default_factory=set)
-    """The documents the person asking has saved in their own Library, of those met (§32.165)."""
+    """The documents the person asking has saved in their own Library, of those met (§32.166)."""
 
     def learn(self, linked: Linked, reported: Iterable[CredibilitySignals]) -> None:
         self._claims += [(_names(row), row.retracted or None) for row in linked.rows]

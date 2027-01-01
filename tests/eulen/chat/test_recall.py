@@ -417,7 +417,7 @@ async def test_a_paper_retracted_since_it_was_cited_is_not_evidence_again(
 
     assert await evidence() == {"Kept"}
 
-    # Saved in the student's own Library, it is used again and says what became of it (§32.165).
+    # Saved in the student's own Library, it is used again and says what became of it (§32.166).
     async with database.session() as session:
         session.add(
             LibraryItem(

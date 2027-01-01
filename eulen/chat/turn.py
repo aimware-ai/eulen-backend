@@ -1374,7 +1374,7 @@ class TurnRunner:
         than the passage around it.
 
         **Never a paper retracted since** (`retraction.withdrawn`, §32.164), unless the student
-        saved it, and then the passage says that it was (`retraction.noted`, §32.165). Asked of the
+        saved it, and then the passage says that it was (`retraction.noted`, §32.166). Asked of the
         few that are chosen, so a turn that needs no old evidence asks nothing.
 
         Degrades, never fails: a turn that cannot read its old evidence, or cannot tell whether it

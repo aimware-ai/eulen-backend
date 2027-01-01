@@ -168,7 +168,7 @@ class CitationResponse(BaseModel):
     than the page."""
 
     source_retracted: bool = False
-    """Whether the paper quoted is known, at this read, to have been retracted (§32.165).
+    """Whether the paper quoted is known, at this read, to have been retracted (§32.166).
 
     False says nothing about the source: it may be a file or a page Eulen cannot ask about, so a
     client shows nothing for it, and never that the source was checked."""

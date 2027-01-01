@@ -1,10 +1,10 @@
 """The Stripe boundary: signature verification, price reads, and session creation
 (§19.1, §19.2, §19.3).
 
-**Stripe is the sole processor and the sole source of truth for money** (§19.1, §19.2).
-This module is the only place in the backend that talks to it, which is what makes that
-claim checkable rather than aspirational: nothing else imports `stripe`, and nothing
-else holds an amount.
+One of the two processors behind `gateway.PaymentGateway`, and the one in use where
+`BILLING_PROVIDER` is `stripe`. This module is the only place in the backend that talks to
+Stripe, which is what makes "the processor is the sole source of truth for money" checkable
+rather than aspirational: nothing else imports `stripe`, and nothing else holds an amount.
 
 **Prices are read from Stripe, and sold only at the configured amount** (§19.3, §32.107).
 The backend's part is "exposing prices, intervals and the daily-equivalent as computed
@@ -17,11 +17,6 @@ dashboard is withheld from every pricing surface, checkout and fallback charge u
 configuration says the same — a plan sold at a price nobody sized is a cost bound nobody
 computed.
 
-**Configuration is not availability** (§32.44). An unconfigured Stripe makes this
-gateway `is_configured is False`, and every billing route refuses honestly rather than
-raising a five-hundred out of an SDK. That is the same four-state honesty §10.11 applies
-to retrieval, applied to the payment processor.
-
 **The SDK is synchronous by default and is used through its async methods.** Every call
 that crosses the network uses `*_async`; `construct_event` does not cross the network at
 all — it is an HMAC comparison and a JSON parse — so it stays inline on the request
@@ -30,18 +25,31 @@ path, which is exactly where §19.2 requires verification to happen before anyth
 
 from __future__ import annotations
 
-import contextlib
+import json
 import logging
-from dataclasses import dataclass
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
-from decimal import ROUND_HALF_UP, Decimal
-from enum import StrEnum
-from typing import Any, Final, cast
+from decimal import Decimal
+from typing import Any, ClassVar, Final, cast
 
 import stripe
 
-from eulen.accounts.subscriptions import BillingInterval, Tier
-from eulen.data.redis import BROKER_UNAVAILABLE, Cache
+from eulen.billing.gateway import (
+    CENTS,
+    Cadence,
+    FallbackAttempt,
+    FallbackOutcome,
+    PaymentGateway,
+    PriceRef,
+    ProcessorNotConfiguredError,
+    ProcessorUnavailableError,
+    SavedCards,
+    SettledCharge,
+    Terms,
+    WebhookEvent,
+    WebhookRejectedError,
+)
+from eulen.data.redis import Cache
 
 logger = logging.getLogger(__name__)
 
@@ -55,182 +63,11 @@ unanswered request twice more: a silent Stripe held a student's checkout, or an 
 with their account's lock, for four minutes. A request sent again carries the key of the first, so
 one that Stripe did carry out is answered and not repeated."""
 
-PRICE_CACHE_SEGMENT: Final = "stripe_price_terms"
-"""Cache key segment for a fetched price's terms — amount, currency, whether it is active,
-and how it bills. Named apart from the segment that held amount and currency alone, so no
-entry cached in that shape is ever read as this one."""
-
-SALE_CURRENCY: Final = "USD"
-"""The currency every plan and purchased credit is priced in (§19.2, §18.7): the plan prices
-the windows are sized from are dollars, and an overage grant is computed in them."""
-
-DAYS_PER_MONTH: Final = Decimal(30)
-DAYS_PER_YEAR: Final = Decimal(365)
-"""Divisors for §19.3's daily-equivalent figure.
-
-A calendar month rather than 365/12, because the number is read by a person deciding
-whether ten dollars a month is worth it — "about 33 cents a day" is the honest answer to
-that question, and 30 is the month a person means. It is a **unit conversion, not a
-discount framing** (`EULEN_UX_BLUEPRINT.md` §10.1), and it is computed rather than
-authored so it cannot drift from the price it describes.
-"""
-
-MONTHS_PER_YEAR: Final = Decimal(12)
-"""The divisor for §19.3's monthly-equivalent figure of a yearly price: the twelve months a
-yearly plan pays for."""
-
-_CENTS: Final = Decimal(100)
-
-
-class StripeNotConfiguredError(RuntimeError):
-    """A Stripe operation was attempted with no secret key set.
-
-    Reachable only in `local` and `test`; production narrows `stripe_secret_key` to
-    required and exits during settings construction (§30.3). Routes check
-    `is_configured` and refuse honestly before reaching this.
-    """
-
-    def __init__(self) -> None:
-        super().__init__(
-            "STRIPE_SECRET_KEY is not set, so there is no processor to reach. Set it in "
-            "the environment, or run only the paths that do not need one."
-        )
-
-
-class Cadence(StrEnum):
-    """How a Stripe price bills, as far as selling it needs to know."""
-
-    ONE_TIME = "one_time"
-    MONTH = "month"
-    YEAR = "year"
-    OTHER = "other"
-    """Every few periods, daily or weekly, or by metered usage: nothing Eulen sells."""
-
-
-@dataclass(frozen=True, slots=True)
-class PriceRef:
-    """One configured price id, what plan it stands for, and what it must charge."""
-
-    tier: Tier
-    interval: BillingInterval
-    price_id: str
-    amount_usd: Decimal
-    """The configured plan price (`plan_price_*`) — the figure the plan's windows and
-    ceiling are sized from (§32.107), and so the only amount this id may be sold at."""
-
-
-@dataclass(frozen=True, slots=True)
-class Price:
-    """A price as Stripe reports it, plus §19.3's computed daily and monthly equivalents."""
-
-    price_id: str
-    tier: Tier
-    interval: BillingInterval
-    amount_usd: Decimal
-    currency: str
-    active: bool
-    """Whether Stripe will still sell it: an archived price cannot start a subscription."""
-
-    cadence: Cadence
-    """How it bills. A plan price bills once per its plan's interval."""
-
-    @property
-    def daily_equivalent_usd(self) -> Decimal:
-        """The sticker price restated per day (§19.3, `EULEN_UX_BLUEPRINT.md` §10.1).
-
-        Rounded to the cent and **half-up**, so the figure a student is shown is never
-        rounded down into a claim that the plan costs less than it does.
-        """
-        days = DAYS_PER_MONTH if self.interval is BillingInterval.MONTH else DAYS_PER_YEAR
-        return (self.amount_usd / days).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-
-    @property
-    def monthly_equivalent_usd(self) -> Decimal:
-        """The sticker price restated per month: a yearly price over twelve months, a monthly
-        price as itself (§19.3).
-
-        Rounded to the cent and **half-up**, as `daily_equivalent_usd` is, so "about $X a month"
-        is never rounded down into a claim that the plan costs less than it does. A unit
-        conversion, not a discount.
-        """
-        months = Decimal(1) if self.interval is BillingInterval.MONTH else MONTHS_PER_YEAR
-        return (self.amount_usd / months).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-
-
-@dataclass(frozen=True, slots=True)
-class SettledCharge:
-    """A settled charge, as far as an overage grant needs one (§18.7)."""
-
-    charge_id: str
-    net_ratio: Decimal
-    """What reached Eulen after Stripe's fee, as a share of what the buyer paid —
-    `net / amount` on the charge's balance transaction. A ratio rather than an amount, so it
-    holds whatever currency the account settles in."""
-
-
 SETUP_CURRENCY: Final = "usd"
 """The currency a card is saved against in Checkout's setup mode, which requires one.
 
 Eulen's plans are priced in US dollars (§19.2), and the fallback charges the
 seat's tier at one of them, so a card saved for it is saved for dollars."""
-
-
-class UnsellablePriceError(RuntimeError):
-    """Stripe answered, and its price is not one Eulen may sell (`sellable_price`).
-
-    Not transient, and so never `StripeUnavailableError`: asking again returns the same price
-    until someone corrects Stripe or the configuration. Every surface that would sell it
-    refuses instead — the pricing view leaves the plan out, a checkout is not opened, and a
-    seat's fallback charge is not made (§32.107).
-    """
-
-    def __init__(self, price_id: str, problems: tuple[str, ...]) -> None:
-        super().__init__(f"Price {price_id} is not sold: {'; '.join(problems)}.")
-        self.price_id = price_id
-        self.problems = problems
-
-
-class StripeUnavailableError(RuntimeError):
-    """Stripe could not be asked, or did not answer. Transient, and never a refusal: the
-    caller retries rather than treating the student as having no card (§32.101)."""
-
-
-class FallbackOutcome(StrEnum):
-    """How Stripe answered one off-session fallback charge (§32.101)."""
-
-    CHARGED = "charged"
-    """The subscription exists and its first invoice was paid."""
-
-    REFUSED = "refused"
-    """A decline, an authentication the student was not present to give, or a request
-    Stripe refused. Final: the seat pauses (founder, 2026-10-22)."""
-
-    UNAVAILABLE = "unavailable"
-    """No usable answer — a connection that failed, a rate limit, a concurrent use of the key,
-    or Stripe's own error. Retried; `FallbackAttempt.key_spent` says whether under the same
-    key or, after a search, a new one."""
-
-
-@dataclass(frozen=True, slots=True)
-class FallbackAttempt:
-    """Stripe's answer to one fallback charge, as far as the seat sweep needs it."""
-
-    outcome: FallbackOutcome
-    subscription_id: str | None = None
-    status: str | None = None
-    """Stripe's subscription status, for the plan transition the charge causes."""
-
-    period_end: datetime | None = None
-    """The first period's end, read from the subscription's item — where the pinned API
-    version reports it."""
-
-    failure: str | None = None
-    """Stripe's error class and code, never its message (`SeatFallbackCharge.failure`)."""
-
-    key_spent: bool = False
-    """Whether Stripe saved this answer against the idempotency key, so a retry under the same
-    key would only be told it again: its own 5xx, or a key it will not accept again. A failed
-    connection or a rate limit reaches no saved result and leaves the key usable."""
 
 
 def _attempt(subscription: stripe.Subscription) -> FallbackAttempt:
@@ -260,16 +97,6 @@ def _code(error: stripe.StripeError) -> str:
     return f"{type(error).__name__}:{error.code}" if error.code else type(error).__name__
 
 
-@dataclass(frozen=True, slots=True)
-class _Terms:
-    """What a Stripe price charges and how, as far as selling it needs to know."""
-
-    amount_usd: Decimal
-    currency: str
-    active: bool
-    cadence: Cadence
-
-
 def _cadence(fetched: stripe.Price) -> Cadence:
     """How a price bills: once, once a month, once a year — or some way Eulen sells nothing."""
     if fetched.type == "one_time":
@@ -285,35 +112,7 @@ def _cadence(fetched: stripe.Price) -> Cadence:
     return Cadence.OTHER
 
 
-def _plan_price_problems(price: Price, reference: PriceRef) -> tuple[str, ...]:
-    """Every way Stripe's price differs from the plan it is configured as; none if it is it."""
-    problems: list[str] = []
-    if price.currency != SALE_CURRENCY:
-        problems.append(f"charges in {price.currency}, not {SALE_CURRENCY}")
-    if price.amount_usd != reference.amount_usd:
-        problems.append(f"charges {price.amount_usd}, not the configured {reference.amount_usd}")
-    if price.cadence.value != reference.interval.value:
-        problems.append(f"bills {price.cadence.value}, not once a {reference.interval.value}")
-    if not price.active:
-        problems.append("is archived")
-    return tuple(problems)
-
-
-def _overage_price_problems(terms: _Terms) -> tuple[str, ...]:
-    """Every way the overage price differs from a one-off dollar charge Stripe will still take."""
-    problems: list[str] = []
-    if terms.currency != SALE_CURRENCY:
-        problems.append(f"charges in {terms.currency}, not {SALE_CURRENCY}")
-    if terms.amount_usd <= 0:
-        problems.append("charges nothing")
-    if terms.cadence is not Cadence.ONE_TIME:
-        problems.append(f"bills {terms.cadence.value}, not once")
-    if not terms.active:
-        problems.append("is archived")
-    return tuple(problems)
-
-
-class StripeGateway:
+class StripeGateway(PaymentGateway):
     """Everything this backend does with Stripe, and nothing more.
 
     Verify a webhook, read a price, read what a payment settled, open a Checkout session,
@@ -327,6 +126,12 @@ class StripeGateway:
     has renewed the seat it stood in for; the webhook for each still arrives and is recorded
     like any other, so no plan state changes here without Stripe saying so.
     """
+
+    NAME: ClassVar[str] = "stripe"
+    WEBHOOK_PATH: ClassVar[str] = "/webhooks/stripe"
+    PRICE_CACHE_SEGMENT: ClassVar[str] = "stripe_price_terms"
+    """Named apart from the segment that held amount and currency alone, so no entry cached
+    in that shape is ever read as this one."""
 
     def __init__(
         self,
@@ -342,6 +147,15 @@ class StripeGateway:
         checkout_cancel_url: str | None,
         portal_return_url: str | None,
     ) -> None:
+        super().__init__(
+            cache=cache,
+            cache_ttl=cache_ttl,
+            prices=prices,
+            overage_price_id=overage_price_id,
+            checkout_success_url=checkout_success_url,
+            checkout_cancel_url=checkout_cancel_url,
+            portal_return_url=portal_return_url,
+        )
         # `api_base` replaces Stripe's own API address for a test stand-in only; production
         # refuses to start with one (`config/production.py`).
         self._client = (
@@ -354,67 +168,25 @@ class StripeGateway:
             else None
         )
         self._webhook_secret = webhook_secret
-        self._cache = cache
-        self._cache_ttl = cache_ttl
-        self._prices = prices
-        self._overage_price_id = overage_price_id
-        self._checkout_success_url = checkout_success_url
-        self._checkout_cancel_url = checkout_cancel_url
-        self._portal_return_url = portal_return_url
 
     @property
     def is_configured(self) -> bool:
-        """Whether a secret key was supplied. No I/O, and no claim about reachability."""
         return self._client is not None
 
     @property
     def can_verify_webhooks(self) -> bool:
-        """Whether a signing secret was supplied.
-
-        Separate from `is_configured`, because the two failures are different: without a
-        secret key the backend cannot *call* Stripe, and without a signing secret it
-        cannot *trust* what Stripe calls it with. §19.2 makes an unverified webhook an
-        unauthenticated write to entitlement state, so the second is the more dangerous
-        absence and is checked on its own.
-        """
         return self._webhook_secret is not None
 
     @property
-    def can_checkout(self) -> bool:
-        """Whether a Checkout session can be opened — a key plus both return URLs."""
-        return (
-            self.is_configured
-            and self._checkout_success_url is not None
-            and self._checkout_cancel_url is not None
-        )
-
-    @property
-    def can_open_portal(self) -> bool:
-        """Whether a billing-portal session can be opened."""
-        return self.is_configured and self._portal_return_url is not None
-
-    @property
-    def overage_price_id(self) -> str | None:
-        """The configured overage price, or `None` if overage is not for sale here."""
-        return self._overage_price_id
-
-    @property
-    def catalogue(self) -> tuple[PriceRef, ...]:
-        """Every configured plan price. Absent ids are simply not in the tuple, so a
-        deployment that has created only monthly prices advertises only monthly."""
-        return self._prices
+    def saved_cards(self) -> SavedCards:
+        """Stripe saves a card in Checkout's setup mode and charges it off-session, so the
+        fallback is this gateway's own."""
+        return self
 
     def _require(self) -> stripe.StripeClient:
         if self._client is None:
-            raise StripeNotConfiguredError
+            raise ProcessorNotConfiguredError("STRIPE_SECRET_KEY")
         return self._client
-
-    def price_ref_for(self, tier: Tier, interval: BillingInterval) -> PriceRef | None:
-        """The configured price for one plan, or `None` if it has no price id."""
-        for reference in self._prices:
-            if reference.tier is tier and reference.interval is interval:
-                return reference
-        return None
 
     def construct_event(self, payload: bytes, signature: str) -> stripe.Event:
         """Verify a webhook and return the event (§19.2).
@@ -424,13 +196,12 @@ class StripeGateway:
         re-encoded can differ in key order or whitespace and fail against a payload that
         was genuinely authentic.
 
-        Raises `stripe.SignatureVerificationError` on a bad signature, which the route
-        turns into a `400`. It also raises on a replayed delivery outside the default
-        300-second tolerance, which is the intended behaviour: Stripe retries with a
-        fresh signature, so a stale one is not a retry.
+        Raises `stripe.SignatureVerificationError` on a bad signature. It also raises on a
+        replayed delivery outside the default 300-second tolerance, which is the intended
+        behaviour: Stripe retries with a fresh signature, so a stale one is not a retry.
         """
         if self._webhook_secret is None:
-            raise StripeNotConfiguredError
+            raise ProcessorNotConfiguredError("STRIPE_WEBHOOK_SECRET")
         # `cast` because `stripe.Webhook.construct_event` carries no return annotation
         # in the SDK, and `mypy --strict` reads an unannotated return as `Any` — which
         # is the one thing --strict exists to refuse. The runtime type is `Event`; the
@@ -440,104 +211,20 @@ class StripeGateway:
             stripe.Webhook.construct_event(payload, signature, self._webhook_secret),
         )
 
-    async def price(self, reference: PriceRef) -> Price | None:
-        """Read one price from Stripe, through the cache (§19.3).
+    def verify_webhook(self, payload: bytes, headers: Mapping[str, str]) -> WebhookEvent:
+        signature = headers.get(SIGNATURE_HEADER)
+        if signature is None:
+            raise WebhookRejectedError("no signature")
+        try:
+            event = self.construct_event(payload, signature)
+        except (stripe.SignatureVerificationError, ValueError) as error:
+            raise WebhookRejectedError(type(error).__name__) from error
+        # The raw verified bytes, parsed once. Not `dict(event)`: the SDK wraps nested
+        # objects in its own types, which do not serialise to JSONB cleanly and would store
+        # the SDK's shape rather than Stripe's. §19.2 asks for the envelope as sent.
+        return WebhookEvent(event_id=event.id, event_type=event.type, envelope=json.loads(payload))
 
-        Cached because the pricing view is read far more often than a price changes, and
-        every cached value carries an explicit TTL (§4.4). A cache miss is a Stripe read;
-        a Stripe failure is `None`, and the caller reports the plan as unavailable rather
-        than inventing an amount — a wrong price shown to a student is worse than no
-        price shown.
-
-        What Stripe says and nothing more: whether Eulen may sell it is `sellable_price`'s
-        question, and every sale asks it.
-        """
-        terms = await self._terms(reference.price_id)
-        if terms is None:
-            return None
-        return Price(
-            price_id=reference.price_id,
-            tier=reference.tier,
-            interval=reference.interval,
-            amount_usd=terms.amount_usd,
-            currency=terms.currency,
-            active=terms.active,
-            cadence=terms.cadence,
-        )
-
-    async def sellable_price(self, reference: PriceRef) -> Price | None:
-        """`price`, provided Stripe bills it as the plan Eulen sized (§32.107).
-
-        The one door every sale of a plan goes through — the pricing view, a checkout, a
-        seat's consent wording and its fallback charge — so no surface can sell a price
-        another would withhold. Stripe must charge the configured amount (`PriceRef`), in
-        dollars, once per the plan's interval, at a price that is still active.
-
-        `None` where Stripe could not be read: `price`'s transient answer, which a caller
-        retries or reports as unavailable. Raises `UnsellablePriceError` where Stripe answered
-        with anything else — logged at error, because only a person correcting Stripe or the
-        configuration ends it.
-        """
-        price = await self.price(reference)
-        if price is None:
-            return None
-        problems = _plan_price_problems(price, reference)
-        if problems:
-            logger.error(
-                "A Stripe price is not the plan it is configured as; it is not sold",
-                extra={
-                    "price_id": reference.price_id,
-                    "tier": reference.tier.value,
-                    "interval": reference.interval.value,
-                    "stripe_amount": str(price.amount_usd),
-                    "stripe_currency": price.currency,
-                    "configured_usd": str(reference.amount_usd),
-                    "problems": list(problems),
-                },
-            )
-            raise UnsellablePriceError(reference.price_id, problems)
-        return price
-
-    async def can_sell_overage(self) -> bool:
-        """Whether purchased credits can be sold right now (§18.7).
-
-        Their price must be active, a one-off charge, in dollars: a grant is computed from
-        what the buyer paid at the dollar overage rate, so any amount buys exactly what it
-        paid for, and a purchase in another currency would be paid and never granted
-        (`UnpriceableOverageError`). `False` where none is configured, Stripe cannot be
-        read, or the price is not that — so the checkout is refused rather than taken.
-        """
-        if self._overage_price_id is None:
-            return False
-        terms = await self._terms(self._overage_price_id)
-        if terms is None:
-            return False
-        problems = _overage_price_problems(terms)
-        if problems:
-            logger.error(
-                "The Stripe overage price cannot be sold",
-                extra={"price_id": self._overage_price_id, "problems": list(problems)},
-            )
-            return False
-        return True
-
-    async def _terms(self, price_id: str) -> _Terms | None:
-        """One price's terms as Stripe states them, through the cache (§19.3, §4.4).
-
-        Unreachable, the cache saves nothing: Stripe is asked, and its answer is not kept.
-        """
-        cached: str | None = None
-        with contextlib.suppress(*BROKER_UNAVAILABLE):
-            cached = await self._cache.get(PRICE_CACHE_SEGMENT, price_id)
-        if cached is not None:
-            amount, currency, active, cadence = cached.split("|")
-            return _Terms(
-                amount_usd=Decimal(amount),
-                currency=currency,
-                active=active == "1",
-                cadence=Cadence(cadence),
-            )
-
+    async def _read_terms(self, price_id: str) -> Terms | None:
         try:
             fetched = await self._require().v1.prices.retrieve_async(price_id)
         except stripe.StripeError as error:
@@ -555,23 +242,12 @@ class StripeGateway:
             )
             return None
 
-        terms = _Terms(
-            amount_usd=(Decimal(amount_minor) / _CENTS).quantize(Decimal("0.01")),
+        return Terms(
+            amount_usd=(Decimal(amount_minor) / CENTS).quantize(Decimal("0.01")),
             currency=(fetched.currency or "usd").upper(),
             active=bool(fetched.active),
             cadence=_cadence(fetched),
         )
-        with contextlib.suppress(*BROKER_UNAVAILABLE):
-            await self._cache.set(
-                PRICE_CACHE_SEGMENT,
-                price_id,
-                value=(
-                    f"{terms.amount_usd}|{terms.currency}|{'1' if terms.active else '0'}"
-                    f"|{terms.cadence.value}"
-                ),
-                ttl=self._cache_ttl,
-            )
-        return terms
 
     async def settled_charge(self, payment_intent_id: str) -> SettledCharge | None:
         """The charge behind a payment and the share of it that reached Eulen (§18.7).
@@ -600,18 +276,28 @@ class StripeGateway:
             net_ratio=Decimal(transaction.net) / Decimal(transaction.amount),
         )
 
-    async def charge_amount_minor(self, charge_id: str) -> int | None:
-        """What a charge was for, in minor units, or `None` where Stripe cannot say.
+    async def charge_amount_minor(self, charge_id: str, currency: str | None) -> int | None:
+        """What a charge was for, in minor units, or `None` where it was for nothing.
 
         Used to size a partial dispute against the purchase it disputes: a dispute reports
-        its own amount, not the amount of the charge it is about.
+        its own amount, not the amount of the charge it is about. A Stripe charge has one
+        amount, so `currency` selects nothing.
         """
         try:
             charge = await self._require().v1.charges.retrieve_async(charge_id)
         except stripe.StripeError as error:
             logger.warning("Charge lookup failed", extra={"stripe_error": type(error).__name__})
-            return None
+            raise ProcessorUnavailableError(type(error).__name__) from error
         return charge.amount if charge.amount > 0 else None
+
+    async def refund_totals(self, charge: dict[str, Any]) -> tuple[int, int] | None:
+        """Read from the event itself: Stripe's `charge.refunded` reports the charge's amount
+        and the total refunded so far."""
+        amount = charge.get("amount")
+        refunded = charge.get("amount_refunded")
+        if not isinstance(amount, int) or amount <= 0 or not isinstance(refunded, int):
+            return None
+        return amount, refunded
 
     async def checkout_session(
         self,
@@ -660,18 +346,32 @@ class StripeGateway:
             parameters["customer_email"] = customer_email
 
         try:
-            # §26.3 accepts an idempotency key on every mutating, cost-incurring
-            # endpoint. It is passed straight through rather than stored here: Stripe
-            # dedupes it natively, and a second copy of that bookkeeping in this backend
-            # would be a second answer to "has this already happened" that can disagree
-            # with the processor's own.
-            options = {"idempotency_key": idempotency_key} if idempotency_key else None
-            # The SDK types both arguments as TypedDicts. Building them as plain dicts
-            # is deliberate — half the keys are conditional — so the cast is where that
-            # shape is asserted, once, rather than at four call sites.
-            session = await self._require().v1.checkout.sessions.create_async(
-                cast(Any, parameters), cast(Any, options)
-            )
+            session = await self._create_checkout(parameters, idempotency_key)
+        except stripe.InvalidRequestError as error:
+            if customer_id is None or error.code != "resource_missing" or error.param != "customer":
+                logger.warning(
+                    "Checkout session creation failed",
+                    extra={"stripe_error": type(error).__name__},
+                )
+                return None
+            # Stripe does not know the customer on file: one the other processor created
+            # before `BILLING_PROVIDER` changed, or one deleted in the dashboard. The checkout
+            # is opened for the student as a new customer, and the subscription it creates
+            # replaces the identifiers on file (`record_identity`). Under a key of its own:
+            # Stripe has saved the refusal against the first.
+            del parameters["customer"]
+            if customer_email is not None:
+                parameters["customer_email"] = customer_email
+            try:
+                session = await self._create_checkout(
+                    parameters, f"{idempotency_key}:new-customer" if idempotency_key else None
+                )
+            except stripe.StripeError as retried:
+                logger.warning(
+                    "Checkout session creation failed",
+                    extra={"stripe_error": type(retried).__name__},
+                )
+                return None
         except stripe.StripeError as error:
             logger.warning(
                 "Checkout session creation failed",
@@ -679,6 +379,22 @@ class StripeGateway:
             )
             return None
         return session.url
+
+    async def _create_checkout(
+        self, parameters: dict[str, Any], idempotency_key: str | None
+    ) -> stripe.checkout.Session:
+        # §26.3 accepts an idempotency key on every mutating, cost-incurring
+        # endpoint. It is passed straight through rather than stored here: Stripe
+        # dedupes it natively, and a second copy of that bookkeeping in this backend
+        # would be a second answer to "has this already happened" that can disagree
+        # with the processor's own.
+        options = {"idempotency_key": idempotency_key} if idempotency_key else None
+        # The SDK types both arguments as TypedDicts. Building them as plain dicts
+        # is deliberate — half the keys are conditional — so the cast is where that
+        # shape is asserted, once, rather than at four call sites.
+        return await self._require().v1.checkout.sessions.create_async(
+            cast(Any, parameters), cast(Any, options)
+        )
 
     async def portal_session(
         self, customer_id: str, *, cancelling: str | None = None
@@ -774,14 +490,14 @@ class StripeGateway:
         """Make the card a completed setup saved the customer's default for invoices.
 
         Returns `False` where there is nothing to adopt — a setup that did not succeed, or
-        one that saved no card to a customer. Raises `StripeUnavailableError` where Stripe
+        one that saved no card to a customer. Raises `ProcessorUnavailableError` where Stripe
         could not be read or written, so the webhook that called this is retried.
         """
         client = self._require()
         try:
             intent = await client.v1.setup_intents.retrieve_async(setup_intent_id)
         except stripe.StripeError as error:
-            raise StripeUnavailableError(type(error).__name__) from error
+            raise ProcessorUnavailableError(type(error).__name__) from error
         method = intent.payment_method
         method_id = method if isinstance(method, str) else getattr(method, "id", None)
         owner = intent.customer
@@ -794,19 +510,19 @@ class StripeGateway:
                 cast(Any, {"invoice_settings": {"default_payment_method": method_id}}),
             )
         except stripe.StripeError as error:
-            raise StripeUnavailableError(type(error).__name__) from error
+            raise ProcessorUnavailableError(type(error).__name__) from error
         return True
 
     async def default_payment_method(self, customer_id: str) -> str | None:
         """The card a customer's invoices are paid with, or `None` if there is none.
 
-        Raises `StripeUnavailableError` where Stripe cannot say, which is a different fact
+        Raises `ProcessorUnavailableError` where Stripe cannot say, which is a different fact
         from "no card": a student who consented must not be paused because Stripe was down.
         """
         try:
             customer = await self._require().v1.customers.retrieve_async(customer_id)
         except stripe.StripeError as error:
-            raise StripeUnavailableError(type(error).__name__) from error
+            raise ProcessorUnavailableError(type(error).__name__) from error
         if getattr(customer, "deleted", False):
             return None
         settings = customer.invoice_settings
@@ -883,7 +599,7 @@ class StripeGateway:
         Asked before an attempt under a new idempotency key (`SeatFallbackCharge.key_generation`):
         a 5xx can hide a success, and a new key would then be a second subscription. Read from
         the customer's own subscriptions — few, and listed consistently the moment one exists —
-        matched on the metadata the attempt was sent with. Raises `StripeUnavailableError`
+        matched on the metadata the attempt was sent with. Raises `ProcessorUnavailableError`
         where Stripe cannot say; "not found" is only ever said by Stripe.
         """
         try:
@@ -891,7 +607,7 @@ class StripeGateway:
                 cast(Any, {"customer": customer_id, "status": "all", "limit": 100})
             )
         except stripe.StripeError as error:
-            raise StripeUnavailableError(type(error).__name__) from error
+            raise ProcessorUnavailableError(type(error).__name__) from error
         for subscription in listed.data:
             # `to_dict`, because the SDK's objects are not mappings since v15.
             if subscription.metadata.to_dict().get(metadata_key) == metadata_value:
@@ -910,9 +626,9 @@ class StripeGateway:
         a status this code has never heard of.
 
         Listed without a status filter, which is Stripe's "everything not cancelled". A customer
-        Stripe no longer has is no subscriptions. Raises `StripeUnavailableError` where Stripe
+        Stripe no longer has is no subscriptions. Raises `ProcessorUnavailableError` where Stripe
         cannot say — unreachable, refusing, or holding more subscriptions than one page, which
-        no customer of Eulen's has — and `StripeNotConfiguredError` where this deployment has no
+        no customer of Eulen's has — and `ProcessorNotConfiguredError` where this deployment has no
         Stripe key: "none" is only ever said by Stripe.
         """
         try:
@@ -922,11 +638,11 @@ class StripeGateway:
         except stripe.InvalidRequestError as error:
             if error.code == "resource_missing":
                 return ()
-            raise StripeUnavailableError(type(error).__name__) from error
+            raise ProcessorUnavailableError(type(error).__name__) from error
         except stripe.StripeError as error:
-            raise StripeUnavailableError(type(error).__name__) from error
+            raise ProcessorUnavailableError(type(error).__name__) from error
         if listed.has_more:
-            raise StripeUnavailableError("TooManySubscriptions")
+            raise ProcessorUnavailableError("TooManySubscriptions")
         return tuple(
             subscription.id
             for subscription in listed.data
@@ -945,7 +661,7 @@ class StripeGateway:
         left to end, and asking again forever would not change that. `False` where Stripe could
         not be reached, or refused for any other reason — the subscription still charges its
         student — and the caller's sweep asks again.
-        Raises `StripeNotConfiguredError` where this deployment has no Stripe key.
+        Raises `ProcessorNotConfiguredError` where this deployment has no Stripe key.
         """
         try:
             await self._require().v1.subscriptions.update_async(

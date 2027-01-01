@@ -988,7 +988,7 @@ async def retracted_sources(
     database: Database, kind: EditorKind, content: dict[str, Any]
 ) -> list[uuid.UUID]:
     """The sources `content` cites that are papers known to be retracted, by the names it cites them
-    by: a passage's `chunk_id` and a Library reference's id (§32.165).
+    by: a passage's `chunk_id` and a Library reference's id (§32.166).
 
     Said and never refused: the document is the student's, and refusing its next save because a
     paper it cites was retracted would leave them unable to edit it.

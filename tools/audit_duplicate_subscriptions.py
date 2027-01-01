@@ -57,7 +57,7 @@ from sqlalchemy import select
 from config import Environment, load_settings
 from config.base import AppSettings
 from eulen.accounts.subscriptions import Subscription
-from eulen.billing.stripe_gateway import StripeNotConfiguredError
+from eulen.billing.gateway import ProcessorNotConfiguredError
 from eulen.data.engine import Database
 
 EXIT_OK: Final = 0
@@ -272,7 +272,7 @@ async def duplicates(
 
 def _client(settings: AppSettings) -> Listable:
     if settings.stripe_secret_key is None:
-        raise StripeNotConfiguredError
+        raise ProcessorNotConfiguredError("STRIPE_SECRET_KEY")
     return stripe.StripeClient(settings.stripe_secret_key).v1.subscriptions
 
 
@@ -280,7 +280,7 @@ async def run(customer: str | None = None) -> tuple[int, dict[str, Any]]:
     settings = load_settings(Environment.LOCAL)
     try:
         lister = _client(settings)
-    except StripeNotConfiguredError:
+    except ProcessorNotConfiguredError:
         return EXIT_UNMEASURED, {
             "error": (
                 "No Stripe secret key is configured in this environment, so no subscription "

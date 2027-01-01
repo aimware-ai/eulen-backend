@@ -37,7 +37,7 @@ class Source:
     reader knows the source is gone rather than merely unavailable."""
 
     retracted: bool = False
-    """Whether it is a paper known to be retracted (§32.165). False says nothing about it."""
+    """Whether it is a paper known to be retracted (§32.166). False says nothing about it."""
 
 
 @dataclass(frozen=True, slots=True)

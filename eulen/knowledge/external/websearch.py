@@ -1092,7 +1092,7 @@ class WebSearchSource:
         A page is known for a paper's by its address alone (`works.paper_at`), so a copy on a site
         that numbers it another way is not. One whose paper another source of this turn is told
         about later is left out by the descent (`PapersMet`). One the student saved is kept, and the
-        descent says of it that it was retracted (§32.165).
+        descent says of it that it was retracted (§32.166).
         """
         pages = {document_identity(f"url:{page.url}"): page for page in documents}
         papers = {

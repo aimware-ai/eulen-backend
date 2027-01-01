@@ -204,7 +204,7 @@ async def test_the_citation_is_returned_with_its_document_and_rectangle(
 async def test_an_answer_already_given_says_that_its_paper_was_retracted_since(
     api: httpx2.AsyncClient, grounded: FastAPI, identity: Any
 ) -> None:
-    """§32.165. Read when the conversation is, so an answer from before the retraction says it."""
+    """§32.166. Read when the conversation is, so an answer from before the retraction says it."""
     identity.issue("grounded-9", email="grounded9@example.edu.jo")
     thread = await _thread(api, "grounded-9")
     await api.post(

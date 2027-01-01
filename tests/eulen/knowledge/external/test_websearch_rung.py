@@ -1164,7 +1164,7 @@ async def test_the_page_of_a_retracted_paper_reaches_no_answer(
     asked.papers.learn(Linked(), [CredibilitySignals(doi="10.1000/sound", retracted=True)])
     assert asked.papers.retracted() >= {sound}
 
-    # A page the student saved is theirs to use, and the descent is told that it is (§32.165).
+    # A page the student saved is theirs to use, and the descent is told that it is (§32.166).
     withdrawn = document_identity(f"url:{pages[0]}")
     await write_alone(database, candidate(f"url:{pages[0]}", kind=DocumentKind.WEB))
     await _bookmark(database, enabled_student, withdrawn)

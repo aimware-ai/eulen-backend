@@ -188,7 +188,7 @@ class LibraryItemResponse(BaseModel):
     """Whether `GET /v1/library/items/{id}/references` has a reference list to give."""
     source_retracted: bool = False
     """Whether the item is, or was taken from, a paper known at this read to have been retracted
-    (§32.165). False says nothing about it: an uploaded file has no identifier to ask about, so a
+    (§32.166). False says nothing about it: an uploaded file has no identifier to ask about, so a
     client shows nothing, and never that the item was checked."""
     existing: bool = False
     """On the four doors that save something — upload, bookmark, pin, passage — whether the

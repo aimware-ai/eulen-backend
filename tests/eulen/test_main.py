@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 from pydantic import BaseModel, Field
 
 from config import Environment, load_settings
-from config.production import REQUIRED_IN_PRODUCTION
+from config.production import PROCESSOR_SECRETS, REQUIRED_IN_PRODUCTION
 from eulen.inference.client import (
     CostCeilingReachedError,
     CredentialError,
@@ -279,9 +279,9 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
 def test_the_machine_only_surfaces_stay_out_of_the_published_schema(
     client: TestClient,
 ) -> None:
-    """The Stripe webhook and the administrative surface are mounted and undocumented.
+    """The payment webhooks and the administrative surface are mounted and undocumented.
 
-    Neither is product API: the webhook takes Stripe's body shape and no bearer token,
+    Neither is product API: a webhook takes its processor's body shape and no bearer token,
     and the administrative endpoints are an operator's tooling reached by signed request
     outside `/v1` (§19.2, §19.6). Publishing either in the schema would advertise a route
     no client should ever call — so they are asserted *absent* from the document and
@@ -290,6 +290,7 @@ def test_the_machine_only_surfaces_stay_out_of_the_published_schema(
     documented = set(client.get("/openapi.json").json()["paths"])
     for path in (
         "/webhooks/stripe",
+        "/webhooks/dodo",
         "/webhooks/account-email",
         "/internal/v1/admin/institutions",
         # Phase 12: §23.4's reconciliation counterpart and §25.4's account export. Neither
@@ -306,6 +307,9 @@ def test_the_machine_only_surfaces_stay_out_of_the_published_schema(
     # administrative endpoints have no signature on the request, so they are refused
     # (§19.6, §23.4, §25.4).
     assert client.post("/webhooks/stripe", content=b"{}").status_code == 503
+    # The other processor's path answers nothing while Stripe is the one in use (§19.1);
+    # `billing/test_dodo_webhook.py` shows it answering once it is.
+    assert client.post("/webhooks/dodo", content=b"{}").status_code == 404
     assert client.post("/webhooks/account-email", content=b"{}").status_code == 503
     assert client.post("/internal/v1/admin/institutions", json={}).status_code == 401
     assert client.get("/internal/v1/events?since=2026-01-01&until=2026-01-02").status_code == 401
@@ -348,7 +352,7 @@ def test_production_serves_neither_the_schema_nor_its_page(
     CSP, because nothing is exempt where nothing is served. The document is still generated on
     demand, which is what the tests and CI's wheel check read.
     """
-    for name in REQUIRED_IN_PRODUCTION:
+    for name in (*REQUIRED_IN_PRODUCTION, *PROCESSOR_SECRETS["stripe"]):
         monkeypatch.setenv(name.upper(), f"value-for-{name}")
     app = create_app(load_settings(Environment.PRODUCTION))
     # No lifespan: `create_app` mounts every route, and nothing here needs a dependency.

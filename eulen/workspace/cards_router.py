@@ -136,7 +136,7 @@ class CardEvidenceResponse(BaseModel):
     file: CardFileResponse | None = None
     """The file to open at `page`, where it is one of the student's own they can open now."""
     source_retracted: bool = False
-    """Whether the words are from a paper known at this read to have been retracted (§32.165).
+    """Whether the words are from a paper known at this read to have been retracted (§32.166).
     False says nothing about the source."""
 
 
@@ -260,7 +260,7 @@ class CardSetSourceResponse(BaseModel):
     the source."""
     source_retracted: bool = False
     """Whether a `library_item` source is, or was taken from, a paper known at this read to have
-    been retracted (§32.165). False says nothing about the source."""
+    been retracted (§32.166). False says nothing about the source."""
 
 
 class CardSetResponse(BaseModel):

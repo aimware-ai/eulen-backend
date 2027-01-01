@@ -1,5 +1,5 @@
 """Whether a source was retracted is said beside what a page shows, and never decides whether the
-page answers (§32.165): a look-up that fails or hangs costs the mark alone."""
+page answers (§32.166): a look-up that fails or hangs costs the mark alone."""
 
 from __future__ import annotations
 

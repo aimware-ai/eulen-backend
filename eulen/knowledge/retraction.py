@@ -1,5 +1,5 @@
 """Whether stored evidence still stands (§32.40, §32.164), and what is said of a saved paper that
-does not (§32.165).
+does not (§32.166).
 
 A source leaves out the papers it knows are retracted when it answers (`retrieval.descend`). This
 is for what was found before and is used again: a passage an earlier answer cited, or one a
@@ -61,7 +61,7 @@ async def withdrawn(
     asked. A document with no `source_name` cannot be checked and is not among them.
 
     **Nor is a paper `user_id` has saved in their own Library**, which is still used and said to be
-    retracted (`noted`, §32.165). `None` is a group, which has no Library.
+    retracted (`noted`, §32.166). `None` is a group, which has no Library.
     """
     if not document_ids:
         return set()
@@ -87,7 +87,7 @@ async def withdrawn(
 
 async def retracted(session: AsyncSession, ids: Collection[uuid.UUID]) -> set[uuid.UUID]:
     """Those of these stored documents and Library items that are, or are taken from, a paper known
-    to be retracted (§32.165).
+    to be retracted (§32.166).
 
     A saved search result is known by its document's `source_name`, a kept passage by the document
     it was copied from, and a reference by its own DOI or address. **Every other is not among
@@ -159,7 +159,7 @@ async def known(session: AsyncSession, ids: Collection[uuid.UUID]) -> set[uuid.U
 
 
 async def noted(database: Database, passages: Sequence[Passage]) -> tuple[Passage, ...]:
-    """`passages`, those of papers known to be retracted saying so to the model (§32.165).
+    """`passages`, those of papers known to be retracted saying so to the model (§32.166).
 
     Never costs a turn the student's own material: where it cannot be told in time the passages go
     on without the note, and the API still says it of what the answer cites (`retracted`).

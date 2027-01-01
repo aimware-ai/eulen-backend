@@ -1272,7 +1272,7 @@ async def _sources(
     excluded here, so its citations render as removed; a restored one is included again, so the
     very same citations render normally without anything being rewired (§16.1).
 
-    **A paper known to be retracted is marked** (§32.165), whether it is still held or gone.
+    **A paper known to be retracted is marked** (§32.166), whether it is still held or gone.
     """
     chunk_ids = {citation.chunk_id for citation in citations_in(content)}
     if not chunk_ids:

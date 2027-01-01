@@ -2,13 +2,19 @@
 
 §1 area 9 — §19. Established in Phase 4.
 
-Stripe subscriptions, overage credits and institutional invoicing.
+Subscriptions, overage credits and institutional invoicing.
 
-**Stripe is the sole processor and the sole source of truth for money** (§19.1, §19.2).
-Eulen's own tables record entitlement state, never a parallel revenue figure, and the
-Track A event vocabulary deliberately carries no revenue type (§23.2) — an event that
-competed with Stripe as the source of truth for money is one this backend must never
-emit.
+**Two payment processors are supported and exactly one is in use** (founder, 2026-12-31,
+§19.1): Stripe and Dodo Payments, chosen per deployment by `BILLING_PROVIDER`
+(`gateway`, `factories.build_gateway`). **Whichever it is, it is the sole source of truth
+for money** (§19.2). Eulen's own tables record entitlement state, never a parallel revenue
+figure, and the Track A event vocabulary deliberately carries no revenue type (§23.2) — an
+event that competed with the processor as the source of truth for money is one this backend
+must never emit.
+
+The tables and columns keep Stripe's name (`stripe_events`, `stripe_customer_id`, …) and
+hold the identifiers and events of the processor in use: renaming them would be a migration
+that changes nothing a student sees.
 
 The webhook persists the raw verified envelope synchronously before acknowledging, and
 unknown event types are stored and acknowledged rather than rejected: refusing an
@@ -27,10 +33,10 @@ balance, which is the half that is about spend. Keeping them together would have
 `accounts` importing `billing` on the hot metering path, closing the two packages into a
 cycle.
 
-**Nothing outside this package imports `stripe`.** That is what makes "Stripe is the sole
-processor" checkable rather than aspirational, and it is why the capabilities endpoint
-reaches its prices through the `PlanSource` protocol (§19.3) instead of through an
-import: `billing` depends on `accounts`, and never the reverse.
+**Nothing outside this package imports `stripe` or `dodopayments`.** That is what makes
+"the processor is the sole source of truth" checkable rather than aspirational, and it is
+why the capabilities endpoint reaches its prices through the `PlanSource` protocol (§19.3)
+instead of through an import: `billing` depends on `accounts`, and never the reverse.
 
 Established in Phase 4: the webhook receiver and its worker, the `/v1/billing` routes,
 the plan catalogue, and the machine-only administrative surface institutional

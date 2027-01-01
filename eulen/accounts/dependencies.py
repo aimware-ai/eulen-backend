@@ -87,6 +87,7 @@ PUBLIC_PATHS: Final[frozenset[str]] = frozenset(
         "/health",
         "/health/ready",
         "/webhooks/stripe",
+        "/webhooks/dodo",
         "/webhooks/account-email",
         "/internal/v1/admin/institutions",
         "/internal/v1/admin/institutions/quote",
@@ -129,9 +130,9 @@ either a platform probe or a machine surface that authenticates by *signature* i
 of by bearer token — which is a different mechanism, not a weaker one, and in both cases
 the verification happens before anything else the route does.
 
-§5.3 names two: `/health` — here as the two paths §25.5 actually mounts — and the Stripe
-webhook, which `stripe.Webhook.construct_event` authenticates over the raw request bytes
-(§19.2).
+§5.3 names two: `/health` — here as the two paths §25.5 actually mounts — and the payment
+processor's webhook, which is authenticated by its signature over the raw request bytes
+(§19.2). Each processor has its own path, and only the one in use is answered.
 
 `/webhooks/account-email` is the identity provider's send-email hook (§32.115): GoTrue calls
 it, not a client, and it authenticates by a Standard Webhooks signature over the raw body,

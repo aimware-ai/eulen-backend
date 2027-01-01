@@ -153,7 +153,7 @@ class TestGenerating:
         student: uuid.UUID,
         answering: Provider,
     ) -> None:
-        """§32.165: on the Library item, on the set made from it and on each card."""
+        """§32.166: on the Library item, on the set made from it and on each card."""
         [paper] = await write_alone(
             workspace.database, candidate("doi:10.1/gone", text="Ubiquitin marks a protein.")
         )

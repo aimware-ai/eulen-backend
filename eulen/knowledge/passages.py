@@ -7,7 +7,7 @@
 `GROUNDING_OPEN` / `GROUNDING_CLOSE`, `CITATION_INSTRUCTION`, `DISCLOSURE_INSTRUCTION`,
 `UNANSWERED_PART`, each passage's own text with a number, its source's plain-language
 description and its document title and page. Where a passage is of a saved paper known to be
-retracted, its line says so and `RETRACTED_INSTRUCTION` asks for it to be said (§32.165). Where
+retracted, its line says so and `RETRACTED_INSTRUCTION` asks for it to be said (§32.166). Where
 nothing was retrieved it carries `NOTHING_FOUND` and one `STATE_NOTES` sentence per source
 instead. Deep Research's blocks carry neither `UNANSWERED_PART` nor `NOTHING_FOUND`: its report
 rests on what it gathered. A turn limited to files the person named carries `MISSING_FROM_FILES`
@@ -145,7 +145,7 @@ here.
 """
 
 RETRACTED_NOTE: Final = "retracted since it was published"
-"""What the line above a passage adds where its paper is known to be retracted (§32.165)."""
+"""What the line above a passage adds where its paper is known to be retracted (§32.166)."""
 
 RETRACTED_INSTRUCTION: Final = (
     "A passage marked as retracted is from a paper the person saved, and that paper has since been "
@@ -153,7 +153,7 @@ RETRACTED_INSTRUCTION: Final = (
     "writing in, that the paper was retracted, and do not present what it found as established. "
     "Do not guess why it was retracted, and do not say that any other source was checked."
 )
-"""The founder's decision of 2026-12-31 (§32.165), sent only with such a passage."""
+"""The founder's decision of 2026-12-31 (§32.166), sent only with such a passage."""
 
 UNANSWERED_PART: Final = (
     "Where these passages leave part of the question unanswered, answer that part from what "

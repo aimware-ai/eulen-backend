@@ -374,7 +374,7 @@ def _without_retracted(
 
     A source with nothing else is empty, as it is where it excludes the paper itself.
 
-    **A paper the student saved is still used, and says that it was retracted** (§32.165), whatever
+    **A paper the student saved is still used, and says that it was retracted** (§32.166), whatever
     source found it. The two internal rungs hold nothing else and say it themselves
     (`retraction.noted`); elsewhere it is one of `papers.saved`, and is said only where it is known.
     """

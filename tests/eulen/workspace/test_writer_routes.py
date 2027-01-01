@@ -363,7 +363,7 @@ async def test_a_cursor_from_another_list_is_refused(
 async def test_a_document_says_which_of_its_sources_were_retracted_and_can_still_be_edited(
     api: httpx2.AsyncClient, student: uuid.UUID, workspace: WorkspaceRuntime
 ) -> None:
-    """§32.165. Worked out at each read, so a document from before the retraction says it, and so
+    """§32.166. Worked out at each read, so a document from before the retraction says it, and so
     does a file exported from it, also once the source is gone."""
     [paper] = await write_alone(
         workspace.database, candidate("doi:10.1/gone", title="Gone", text="Cells divide.")

@@ -982,7 +982,7 @@ EXPORT_SOURCE_RETRACTED: Final = LocalisedText(
     en="retracted paper",
     ar="بحث مسحوب",
 )
-"""Beside a reference line whose source is a paper known to be retracted (§32.165)."""
+"""Beside a reference line whose source is a paper known to be retracted (§32.166)."""
 
 EXPORT_SOURCE_REMOVED: Final = LocalisedText(
     en="source removed",
