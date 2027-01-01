@@ -70,7 +70,7 @@ from eulen.knowledge import corpus
 from eulen.knowledge.external.credibility import PapersMet
 from eulen.knowledge.external.language import ENGLISH_SUBTAG
 from eulen.knowledge.models import CapabilityState, NotCheckedReason
-from eulen.knowledge.passages import Passage
+from eulen.knowledge.passages import Passage, letters
 from eulen.knowledge.scope import Scope
 from eulen.knowledge.sources import (
     ALWAYS_CONSULTED,
@@ -428,15 +428,10 @@ def _same_paper(one: Passage, other: Passage) -> bool:
     same words under the same title are the same evidence, whichever record holds them. One may
     hold the other, because an index can cut an abstract short.
     """
-    if _letters(one.document_title) != _letters(other.document_title):
+    if letters(one.document_title) != letters(other.document_title):
         return False
-    words = sorted((_letters(one.text), _letters(other.text)), key=len)
+    words = sorted((letters(one.text), letters(other.text)), key=len)
     return words[0] in words[1]
-
-
-def _letters(text: str) -> str:
-    """`text` without its case, spacing and punctuation, in which two records of it differ."""
-    return "".join(filter(str.isalnum, text.casefold()))
 
 
 def _chosen(

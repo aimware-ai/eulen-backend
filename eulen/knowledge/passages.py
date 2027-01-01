@@ -407,6 +407,11 @@ def block(
     )
 
 
+def letters(text: str) -> str:
+    """`text` without its case, spacing and punctuation, in which two records of it differ."""
+    return "".join(filter(str.isalnum, text.casefold()))
+
+
 __all__ = [
     "CITATION_INSTRUCTION",
     "DISCLOSURE_INSTRUCTION",
@@ -423,6 +428,7 @@ __all__ = [
     "Passage",
     "block",
     "defang",
+    "letters",
     "render",
     "rendered",
 ]
