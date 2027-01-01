@@ -137,12 +137,13 @@ from eulen.knowledge.external.materialise import (
     ExternalCandidate,
     Standing,
     materialise_each,
+    mistaken,
     needs_a_write,
     standing_text,
 )
 from eulen.knowledge.external.models import SourceRecord, document_identity
 from eulen.knowledge.external.preprint_resolution import PreprintResolver
-from eulen.knowledge.passages import Passage, letters
+from eulen.knowledge.passages import Passage
 from eulen.knowledge.rerank import Charge, Reranker
 
 logger = logging.getLogger(__name__)
@@ -294,7 +295,7 @@ async def rank(
                 if candidate.signals is not None:
                     met.give(document_identity(candidate.canonical_id), candidate.signals)
             standing = await standing_text(session, admissible)
-            admissible = [each for each in admissible if not _mistaken(each, standing)]
+            admissible = [each for each in admissible if not mistaken(each, standing)]
         if linked.unread:
             logger.warning(
                 "Some identifiers name too many works to follow; the papers they link are left out",
@@ -629,17 +630,6 @@ def _each_once(
             candidate = replace(both, score=held.score)
         found[candidate.canonical_id] = candidate
     return list(found.values())
-
-
-def _mistaken(candidate: ExternalCandidate, standing: Mapping[uuid.UUID, Standing]) -> bool:
-    """Whether `candidate` was lent the DOI of a stored paper that has another title.
-
-    The stored text is what would be given (`ExternalCandidate.lent`), on the score that the text
-    found has earned, and nothing shows that it answers the question."""
-    stored = standing.get(document_identity(candidate.canonical_id))
-    return (
-        candidate.lent and stored is not None and letters(candidate.title) != letters(stored.title)
-    )
 
 
 def _relevance(score: float) -> float:

@@ -77,7 +77,7 @@ from eulen.knowledge.external.credibility import CredibilitySignals
 from eulen.knowledge.external.models import document_identity
 from eulen.knowledge.external.preprints import is_preprint
 from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind
-from eulen.knowledge.passages import Passage
+from eulen.knowledge.passages import Passage, letters
 from eulen.knowledge.sources import preprint_disclosure
 
 logger = logging.getLogger(__name__)
@@ -285,6 +285,17 @@ def needs_a_write(candidate: ExternalCandidate, standing: Mapping[uuid.UUID, Sta
     """Whether storing this candidate writes anything. `standing` is `standing_text`'s answer."""
     stored = standing.get(document_identity(candidate.canonical_id))
     return stored is None or stored.changed_by(candidate)
+
+
+def mistaken(candidate: ExternalCandidate, standing: Mapping[uuid.UUID, Standing]) -> bool:
+    """Whether `candidate` was lent the DOI of a stored paper that has another title.
+
+    The stored text is what would be given (`ExternalCandidate.lent`), on the score that the text
+    found has earned, and nothing shows that it answers the question."""
+    stored = standing.get(document_identity(candidate.canonical_id))
+    return (
+        candidate.lent and stored is not None and letters(candidate.title) != letters(stored.title)
+    )
 
 
 def _digest(body: str) -> str:
@@ -610,6 +621,7 @@ __all__ = [
     "materialise",
     "materialise_alone",
     "materialise_each",
+    "mistaken",
     "needs_a_write",
     "standing_text",
 ]
