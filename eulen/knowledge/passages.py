@@ -23,7 +23,7 @@ so on the order of 2,000–4,000 tokens on a grounded turn at eight passages and
 ungrounded one. The framing earns its cost twice over: `CITATION_INSTRUCTION` is what
 makes §10.12's substring check have something to check, and without it every grounded
 answer would need a regeneration to acquire citations rather than to correct them. A turn with a
-retracted paper carries about 60 more, and every other turn none.
+retracted paper carries about 130 more, and every other turn none.
 
 **KV cache effect:** this message changes on every grounded turn, and it is placed
 **after** the student-knowledge snapshot for that reason — the profile and remembered
@@ -144,14 +144,16 @@ textbook" is a judgement only the writer of the sentence can make, so it is aske
 here.
 """
 
-RETRACTED_NOTE: Final = "retracted since it was published"
+RETRACTED_NOTE: Final = "its paper was retracted after it was published"
 """What the line above a passage adds where its paper is known to be retracted (§32.166)."""
 
 RETRACTED_INSTRUCTION: Final = (
-    "A passage marked as retracted is from a paper the person saved, and that paper has since been "
-    "retracted. You may still use it. Wherever you do, say plainly, in the language you are "
-    "writing in, that the paper was retracted, and do not present what it found as established. "
-    "Do not guess why it was retracted, and do not say that any other source was checked."
+    "Where a passage's line says that its paper was retracted, the passage is from that paper, "
+    "which the person saved or uploaded, or from a file of theirs headed by it. You may still use "
+    "it. Wherever you use what the paper says, say plainly, in the language you are writing in, "
+    "that the paper was retracted, and do not present what it found as established. Say it of the "
+    "paper: never say that a worksheet, a summary or other work of the person's own was retracted. "
+    "Do not guess why the paper was retracted, and do not say that any other source was checked."
 )
 """The founder's decision of 2026-12-31 (§32.166), sent only with such a passage."""
 

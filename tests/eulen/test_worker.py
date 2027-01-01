@@ -89,7 +89,11 @@ from eulen.knowledge.ingestion.jobs import (
     IngestionJobs,
     ingest_attachment,
 )
-from eulen.knowledge.jobs import sweep_stalled_ingestions, sweep_superseded_chunks
+from eulen.knowledge.jobs import (
+    read_stated_dois,
+    sweep_stalled_ingestions,
+    sweep_superseded_chunks,
+)
 from eulen.registry import MANIFESTS
 from eulen.retention.jobs import (
     generate_weekly_recaps,
@@ -282,6 +286,7 @@ def test_the_scheduled_queue_carries_the_recurring_platform_work() -> None:
         roll_usage_windows,
         sweep_superseded_chunks,
         sweep_stalled_ingestions,
+        read_stated_dois,
         sweep_exports,
         sweep_reference_connections,
         sweep_stalled_turns,

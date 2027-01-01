@@ -6,8 +6,9 @@ image as its pixels too (§4.3, §7.6, §7.7, §9.3).
 **Model-visible text:** the extracted text of each file a message carries, in document order,
 inside `wire.py`'s delimiters; an image's pixels beside its text (`vision_image`); and, for a
 file whose text is not on the wire, the placeholder naming why (too large, unreadable, still
-being read). This module authors no string of its own — it decides *which* files and *how much*
-of each.
+being read). A file that is, or is headed by, a retracted paper says so
+(`wire.ATTACHMENT_RETRACTED`, §32.167).
+This module authors no string of its own — it decides *which* files and *how much* of each.
 
 **Token effect:** bounded by `inference_attachment_byte_budget` (256 KiB, roughly 64K tokens of
 English prose) across the whole thread, newest file first, and re-sent with every later turn of
@@ -19,8 +20,8 @@ placeholder instead of its text.
 **KV cache effect:** neutral while a thread's attachments are stable — the rendering is
 deterministic (chunks in order, the overlap removed the same way each turn) and nothing is
 prepended. Negative once, on the turn a file's state changes (a file that was still being read
-becomes ready, or the budget first displaces an older one): the prefix is rewritten from that
-message onward.
+becomes ready, it becomes known to be retracted, or the budget first displaces an older one): the
+prefix is rewritten from that message onward.
 
 **The join table finally has a writer and a reader.** `message_attachments` was built for exactly
 this — a message points at the attachment rows it carried, and a fork or an edit references its
@@ -73,6 +74,7 @@ from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
 from eulen.inference.wire import IMAGE_PAYLOAD_BYTES, AttachmentState
 from eulen.inference.wire import Attachment as WireAttachment
+from eulen.knowledge import retraction
 from eulen.knowledge.ingestion.render import PageRenderError, single_image
 from eulen.knowledge.ingestion.staging import declared_copy
 from eulen.knowledge.models import CorpusChunk
@@ -331,6 +333,7 @@ async def wire_attachments(
         pieces: dict[uuid.UUID, list[tuple[str, int]]] = {}
         for document_id, text, carried in chunks.all():
             pieces.setdefault(document_id, []).append((text, carried))
+        retracted = await retraction.known(session, pieces.keys())
     texts = {document_id: reassemble(parts) for document_id, parts in pieces.items()}
 
     images: dict[uuid.UUID, str] = {}
@@ -348,7 +351,7 @@ async def wire_attachments(
     grouped: dict[uuid.UUID, list[WireAttachment]] = {}
     for row in rows:
         grouped.setdefault(row.message_id, []).append(
-            _wire(row, texts=texts, images=images, displaced=displaced)
+            _wire(row, texts=texts, images=images, displaced=displaced, retracted=retracted)
         )
     return {message_id: tuple(items) for message_id, items in grouped.items()}
 
@@ -400,6 +403,7 @@ def _wire(
     texts: dict[uuid.UUID, str],
     images: dict[uuid.UUID, str],
     displaced: set[uuid.UUID],
+    retracted: set[uuid.UUID],
 ) -> WireAttachment:
     identifier = str(row.attachment_id)
     if row.attachment_id in texts or row.attachment_id in images:
@@ -408,6 +412,7 @@ def _wire(
             label=row.filename,
             text=texts.get(row.attachment_id, ""),
             image=images.get(row.attachment_id),
+            retracted=row.attachment_id in retracted,
         )
     if row.attachment_id in displaced:
         state = AttachmentState.OVERSIZE

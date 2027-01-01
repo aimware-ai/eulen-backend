@@ -39,6 +39,7 @@ from tests.eulen.knowledge.ingestion.conftest import (
     docx,
     drawn_pdf,
     endless_drawing_pdf,
+    imageless_pdf,
     require_docling_models,
     xlsx,
     zip_container,
@@ -343,3 +344,14 @@ def test_no_refusal_is_changed_by_crossing_processes(error: Exception) -> None:
 
     assert type(arrived) is type(error)
     assert (str(arrived), vars(arrived)) == (str(error), vars(error))
+
+
+def test_the_text_layer_of_the_opening_pages_is_read_and_a_scan_has_none() -> None:
+    file = born_digital_pdf(LINES, pages=3)
+    first, second = apart.text_layer(file, pages=2, characters=5_000)
+    assert LINES[0] in first
+    assert LINES[0] in second
+    assert apart.text_layer(file, pages=2, characters=9) == (first[:9], second[:9])
+    assert apart.text_layer(imageless_pdf(), pages=2, characters=9) == ("",)
+    with pytest.raises(DocumentParseError):
+        apart.text_layer(b"%PDF-1.7 and nothing else", pages=2, characters=9)

@@ -27,6 +27,8 @@ and is not relied on for coverage. What it is relied on for is the exclusion abo
 
 from __future__ import annotations
 
+import html
+import re
 from collections.abc import Sequence
 from typing import Any, Final
 from urllib.parse import quote
@@ -93,6 +95,9 @@ answered `404` as `text/plain` with exactly this body, while an unknown *route* 
 `404` as `application/json` with `{"status":"error","message-type":"route-not-found",…}`. The
 two are distinguishable, so the distinction is kept rather than discarded — see `_absent`.
 """
+
+
+_OWN_TAG: Final = re.compile(r"</?[a-z]+>")
 
 
 def _absent(response: httpx2.Response) -> bool:
@@ -245,53 +250,9 @@ class CrossrefProvider:
         issues the preprint servers' and the repositories') is simply not here, and "not here"
         says nothing about whether it was retracted. The caller clears a flag only on a `False`
         this method returns.
-
-        DOIs are asked in one request through the list route's `doi` filter, whose separator is
-        a comma: a DOI that contains one cannot be written into it, so it is asked for on its own
-        at the work's own address.
         """
-        wanted = {doi for raw in dois if (doi := normalise_doi(raw)) is not None}
-        found: dict[str, bool] = {}
-        batch = sorted(doi for doi in wanted if "," not in doi)
-        if batch:
-            payload = await get_json(
-                self._client,
-                NAME,
-                WORKS_ENDPOINT,
-                params=self._params(
-                    filter=",".join(f"doi:{doi}" for doi in batch),
-                    rows=len(batch),
-                    select="DOI,updated-by",
-                ),
-                timeout=timeout,
-            )
-            message = payload.get("message") if isinstance(payload, dict) else None
-            if not isinstance(message, dict):
-                raise ProviderError(NAME, "the response carried no message")
-            for item in message.get("items") or ():
-                doi = normalise_doi(text_field(item, "DOI", "doi"))
-                if doi in wanted:
-                    found[doi] = _is_retracted(item)
-        for doi in sorted(doi for doi in wanted if "," in doi):
-            payload = await get_json(
-                self._client,
-                NAME,
-                # Every character of the DOI is encoded, the slash included: a suffix may hold
-                # `../`, and with the slash left bare that climbs out of `/works/` to any route
-                # on this host (measured 2026-10-18: `10.1002/../../v1/works/…` was answered
-                # `200` with the record at that other address). Encoded, the same suffix is one
-                # path segment and Crossref answers it `404`; a real DOI is answered `200`
-                # identically either way, so nothing is lost. `providers.datacite` encodes the
-                # same way for the same reason.
-                f"{WORKS_ENDPOINT}/{quote(doi, safe='')}",
-                params=self._params(),
-                timeout=timeout,
-                empty_when=_absent,
-            )
-            message = payload.get("message") if isinstance(payload, dict) else None
-            if isinstance(message, dict):
-                found[doi] = _is_retracted(message)
-        return found
+        records = await self._records(dois, select="updated-by", timeout=timeout)
+        return {doi: _is_retracted(record) for doi, record in records.items()}
 
     async def content_types(self, dois: Sequence[str], *, timeout: float) -> dict[str, str]:
         """Crossref's `type` for each of these works, as `type` strings (§22.4).
@@ -309,8 +270,31 @@ class CrossrefProvider:
 
         `subtype` is not asked for and not available through `select`; see `search`.
         """
+        records = await self._records(dois, select="type", timeout=timeout)
+        return {doi: text_field(record, "type").casefold() for doi, record in records.items()}
+
+    async def titles(self, dois: Sequence[str], *, timeout: float) -> dict[str, str]:
+        """The title of each of these works as Crossref records it, on one line, and empty where
+        its record has none (§32.167). A work Crossref does not hold is absent.
+
+        **For retracted works Eulen already has on file, and nothing a student gave.** Of 544 drawn
+        from the retraction feed, all had a record and 537 a title that tells the work
+        (`uploaded_papers.Opening`); the title of the notice, which the feed itself carries, held
+        the work's for 466 (measured 2027-01-01)."""
+        records = await self._records(dois, select="title", timeout=timeout)
+        return {doi: _title(record) for doi, record in records.items()}
+
+    async def _records(
+        self, dois: Sequence[str], *, select: str, timeout: float
+    ) -> dict[str, dict[str, Any]]:
+        """Crossref's records of these works, each holding the field `select` names.
+
+        DOIs are asked in one request through the list route's `doi` filter, whose separator is
+        a comma: a DOI that contains one cannot be written into it, so it is asked for on its own
+        at the work's own address.
+        """
         wanted = {doi for raw in dois if (doi := normalise_doi(raw)) is not None}
-        found: dict[str, str] = {}
+        found: dict[str, dict[str, Any]] = {}
         batch = sorted(doi for doi in wanted if "," not in doi)
         if batch:
             payload = await get_json(
@@ -320,7 +304,7 @@ class CrossrefProvider:
                 params=self._params(
                     filter=",".join(f"doi:{doi}" for doi in batch),
                     rows=len(batch),
-                    select="DOI,type",
+                    select=f"DOI,{select}",
                 ),
                 timeout=timeout,
             )
@@ -330,32 +314,24 @@ class CrossrefProvider:
             for item in message.get("items") or ():
                 doi = normalise_doi(text_field(item, "DOI", "doi"))
                 if doi in wanted:
-                    found[doi] = text_field(item, "type").casefold()
+                    found[doi] = item
         for doi in sorted(doi for doi in wanted if "," in doi):
-            payload = await get_json(
-                self._client,
-                NAME,
-                # Every character of the DOI is encoded, the slash included: a suffix may hold
-                # `../`, and with the slash left bare that climbs out of `/works/` to any route
-                # on this host (measured 2026-10-18: `10.1002/../../v1/works/…` was answered
-                # `200` with the record at that other address). Encoded, the same suffix is one
-                # path segment and Crossref answers it `404`; a real DOI is answered `200`
-                # identically either way, so nothing is lost. `providers.datacite` encodes the
-                # same way for the same reason.
-                f"{WORKS_ENDPOINT}/{quote(doi, safe='')}",
-                params=self._params(),
-                timeout=timeout,
-                empty_when=_absent,
-            )
-            message = payload.get("message") if isinstance(payload, dict) else None
-            if isinstance(message, dict):
-                found[doi] = text_field(message, "type").casefold()
+            # Every character of the DOI is encoded, the slash included: a suffix may hold
+            # `../`, and with the slash left bare that climbs out of `/works/` to any route
+            # on this host (measured 2026-10-18: `10.1002/../../v1/works/…` was answered
+            # `200` with the record at that other address). Encoded, the same suffix is one
+            # path segment and Crossref answers it `404`; a real DOI is answered `200`
+            # identically either way, so nothing is lost. `providers.datacite` encodes the
+            # same way for the same reason.
+            record = await self.work(doi, timeout=timeout)
+            if record is not None:
+                found[doi] = record
         return found
 
     async def work(self, doi: str, *, timeout: float) -> dict[str, Any] | None:
         """Crossref's whole record of one work, or `None` where it holds none.
 
-        The DOI is encoded whole, for the reason `content_types` gives."""
+        The DOI is encoded whole, for the reason `_records` gives."""
         payload = await get_json(
             self._client,
             NAME,
@@ -445,6 +421,16 @@ def _is_retracted(item: object) -> bool:
     return isinstance(updates, list) and any(
         text_field(update, "type").casefold() == "retraction" for update in updates
     )
+
+
+def _title(record: dict[str, Any]) -> str:
+    """A record's title as one line of text, without the tags members deposit in it, which some
+    escape (`&lt;p&gt;MicroRNA-937 …`) and some have of their own (`Lnc<scp>RNA</scp>`)."""
+    titles = record.get("title")
+    title = titles[0] if isinstance(titles, list) and titles else None
+    if not isinstance(title, str):
+        return ""
+    return " ".join(_OWN_TAG.sub("", clean_abstract(html.unescape(title))).split())
 
 
 def _items(payload: object) -> list[Any]:

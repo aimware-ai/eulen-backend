@@ -1226,7 +1226,8 @@ class Details:
     """Whether a reference list is stored for the item's document, i.e. whether
     `GET /v1/library/items/{id}/references` has one to give."""
     source_retracted: bool = False
-    """Whether it is, or was taken from, a paper known to be retracted (`retraction.retracted`)."""
+    """Whether the paper it is, is headed by or was taken from is known to be retracted
+    (`retraction.retracted`)."""
 
 
 async def details(session: AsyncSession, items: Sequence[LibraryItem]) -> dict[uuid.UUID, Details]:

@@ -17,6 +17,7 @@ from eulen.knowledge.external.jobs import ensure_knowledge_schedules, refresh_re
 from eulen.knowledge.ingestion.jobs import ingest_attachment
 from eulen.knowledge.jobs import (
     ensure_corpus_schedules,
+    read_stated_dois,
     sweep_stalled_ingestions,
     sweep_superseded_chunks,
 )
@@ -28,6 +29,7 @@ MANIFEST: Final = BlockManifest(
         QueuedJob(refresh_retractions, JobQueue.SCHEDULED),
         QueuedJob(sweep_superseded_chunks, JobQueue.SCHEDULED),
         QueuedJob(sweep_stalled_ingestions, JobQueue.SCHEDULED),
+        QueuedJob(read_stated_dois, JobQueue.SCHEDULED),
     ),
     schedules=(
         # §32.40's retraction sweep, due immediately: until it first runs, `source_records` holds
@@ -36,7 +38,8 @@ MANIFEST: Final = BlockManifest(
         ensure_knowledge_schedules,
         # The superseded-chunk retention sweep, due in a day, and the stalled-ingestion sweep, due
         # in ten minutes: a fresh deployment has nothing superseded and nothing stalled, and
-        # nothing is wrong while they have not run.
+        # nothing is wrong while they have not run. With them, the DOIs of files stored without
+        # them, due in an hour.
         ensure_corpus_schedules,
     ),
     settings=frozenset(

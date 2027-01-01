@@ -800,7 +800,7 @@ to a job that exhausted its retries comes back on the next restart.
 | `sweep_stripe_events` | Configured | Immediately | §19.2's webhook sweeper |
 | `sweep_institutional_seats` | 15m | Immediately | §32.101: raises the seven-day `billing` notice before a seat ends, ends every seat whose `paid_through` has passed — §19.6's monthly fallback on the student's own card where they consented, were told by that notice, and the switch is on, otherwise §19.5's pause (`seat_lapsed`) — and sets a fallback that a late renewal made redundant to end at its period end. Logs `notified paused charged refused retrying fallbacks_ended` |
 | `sweep_departed_plans` | 15m | Immediately | BLK-4: asks Stripe to end, at its period end, the card plan of every deleted account that is still on one Stripe has not confirmed will end. The account-deletion hook asks at the time; this catches a Stripe outage at that moment, a checkout completed after the deletion, a plan set to renew again, and accounts deleted before it existed. Every request is `cancel_at_period_end`, so it is one cancellation however often it is asked. Logs `Deleted accounts' plans set to end` with `ended_count`; a deployment with no Stripe key logs an `error` per plan it cannot end, and so does a plan Stripe refuses to end while it still runs (`Stripe refused to end a subscription that still runs`): end that one in Stripe by hand |
-| `refresh_retractions` | Configured | Immediately | §32.40's retraction exclusion: reads the last seven days of Crossref's retraction feed, then re-checks the flags checked longest ago. It reads the whole feed, about ten minutes, on a new deployment and every seven days, and then the retracted works OpenAlex holds no abstract of, about 335 requests at one a second (§32.164); a second row, reference `refresh_retractions:whole`, says when that is next due, and deleting it makes the next run read everything again |
+| `refresh_retractions` | Configured | Immediately | §32.40's retraction exclusion: reads the last seven days of Crossref's retraction feed, then re-checks the flags checked longest ago. It reads the whole feed, about ten minutes, on a new deployment and every seven days, and then the retracted works OpenAlex holds no abstract of, about 335 requests at one a second (§32.164); a second row, reference `refresh_retractions:whole`, says when that is next due, and deleting it makes the next run read everything again. Last, it asks Crossref for the titles of retracted works that have none yet (§32.167), until 45 minutes into the run |
 | `deliver_outbound_events` | 30s | Immediately | §23.3's Track A outbox drain |
 | `snapshot_health` | 15m | Immediately | §25.3's metrics + §23.2's health event |
 | `roll_usage_windows` | 1h | Immediately | §4.5's usage rollups + §23.2's window summary |
@@ -811,6 +811,7 @@ to a job that exhausted its retries comes back on the next restart.
 | `sweep_reference_connections` | 6h | In 6h | §16.1/§4.6: removes (and, for Zotero, revokes at the vendor) the reference-manager connections of accounts that have been deleted — the account-deletion hook does this at the time; this catches accounts deleted before it existed and deletions whose hook failed |
 | `sweep_stalled_ingestions` | 10m | In 10m | §7.7's repair: closes, as `failed` with reason `interrupted`, an attachment or Library upload left `pending`/`processing` past the action lease (2 h) by a worker that died mid-run, so a spinner never outlives the lease; the student retries by uploading the same file again |
 | `sweep_superseded_chunks` | 24h (configurable) | In 24h | §10.3.6's retention: deletes superseded chunks past the horizon that **nothing names**: no answer or Writer document cites them, and no saved passage was taken from them |
+| `read_stated_dois` | 24h | In 1h | §32.167: reads the DOIs printed in PDFs that were stored without them, from the stored file, with no engine, charge or outside request. Logs `files_read` and `files_waiting`, the second for files the bucket did not give or the run had no time for; they are the next run's. After the release that brings it, a run finds nothing |
 | `sweep_holds` | 5m | Immediately | §18.5–§18.6. The name is from the holds it once returned; nothing is held now (§32.155). Releases an action a dead process stranded past `METERING_CONCURRENCY_LEASE_SECONDS` (2 h), charging nothing — its work re-attributed to Eulen — and lands every balance change still owed, such as a charge recorded while Redis was down. Logs `actions_released=N movements_applied=N` |
 | `sweep_agent_runs` | 1m | Immediately | §12.3, §24.4: dispatches again, under a new deterministic job name, a Deep Research run or Council session that is not finished, has no live lease, is older than `AGENT_RUN_REDISPATCH_SECONDS` (120 s) and has no job of its latest dispatch still queued, running or waiting to retry. Covers a run nobody dispatched (a scheduled research task's, or a broker that was down at that moment) and one the queue gave up on. A scheduled task's occurrence with neither a `due_work` row nor a job in the queue gets a new row (§14.2), one that had begun only once no worker can still be on it (`METERING_CONCURRENCY_LEASE_SECONDS`, 2 h). It never ends a run: the executor the new job starts does that. Logs `redispatched=N`, occurrences included |
 | `reconcile_cost_ledger` | 24h | Next 02:00 UTC | §25.2: the previous UTC day's `ledger_lines` against Tinybird's daily totals. A difference logs at `error` naming each field; an unreadable stream logs at `warning` as **unreconciled**, never as agreed |
@@ -3650,6 +3651,22 @@ release's commit.
    - *Going back.* This release has no code, so there is nothing in it to roll back. If an older
      version is needed for another reason, revert that code in a new commit and keep this migration's
      file.
+2. **The code.** Every upload keeps the DOIs its opening pages print, and a PDF that is a retracted
+   paper, or is headed by one, says that the paper was retracted. Nothing is run by hand.
+   - *Files already stored* are read by `read_stated_dois`, due an hour after `scheduler` starts:
+     a worker still on the previous version would lose its row. A file the previous version stores
+     after that is read a day later. None is left when this is 0:
+     `SELECT count(*) FROM corpus_documents WHERE kind = 'user_upload' AND content_sha256 IS NOT NULL
+     AND stated_dois IS NULL;`
+   - *The titles* come with the next daily `refresh_retractions`, most or all in that run and the
+     rest in the one after. Until a work has its title, nothing is said of a file that is that work.
+     Still to be asked for:
+     `SELECT count(*) FROM source_records WHERE retracted AND doi IS NOT NULL AND title IS NULL;`
+     A title of `?` is a work Crossref gave no record of, which is asked about again once a week.
+   - *Going back.* Revert the code in a new commit and keep the migration's file. The previous
+     version ignores both columns, and the uploads it stores are read when this one is back. Its
+     worker does not know `read_stated_dois` and refuses it once, which the log says; the row is
+     made again when this version's `scheduler` starts.
 
 **An institution's history survives a rollback past a new event kind, from this release on.**
 Postgres cannot drop an enum value, so a kind a later release adds to `institution_event_kind` stays
