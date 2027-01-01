@@ -164,11 +164,7 @@ def load_evidence(split_: data.Split, *, added: bool = False, enriched: bool = F
     language-agnostic decision includes neither."""
     calls = data.load_calls(data.calls_path(split_))
     events = [e for e in data.load_events(data.calls_path(split_)) if e.get("kind") == "call"]
-    years = [
-        int(e["now_year"])
-        for e in data.load_events(data.runs_path())
-        if e.get("stage") == "discover" and e.get("split") == split_.value
-    ]
+    runs = [e for e in data.load_events(data.runs_path()) if e.get("split") == split_.value]
     ranked: dict[tuple[str, str, str], dict[str, Any]] = {}
     for path in data.lattice_ranked_paths(split_, added=added, enriched=enriched):
         for event in data.load_events(path):
@@ -181,7 +177,7 @@ def load_evidence(split_: data.Split, *, added: bool = False, enriched: bool = F
         events=events,
         grades=Grades(data.load_all_grades(split_, added=added, enriched=enriched)),
         queries={q.id: q for q in split.queries_of(split_.value)},
-        now_year=max(years) if years else 0,
+        now_year=data.evidence_year(split_, runs),
         shipped={
             str(e["query_id"]): e
             for e in data.load_events(data.ranked_path(split_))
