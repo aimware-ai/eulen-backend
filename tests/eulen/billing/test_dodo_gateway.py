@@ -80,6 +80,7 @@ def refused(status: int, code: str = "SOME_CODE") -> dodopayments.APIStatusError
         400: dodopayments.BadRequestError,
         404: dodopayments.NotFoundError,
         409: dodopayments.ConflictError,
+        410: dodopayments.APIStatusError,
         422: dodopayments.UnprocessableEntityError,
         429: dodopayments.RateLimitError,
         500: dodopayments.InternalServerError,
@@ -473,10 +474,13 @@ async def test_overage_is_sold_only_as_a_one_off_dollar_product() -> None:
     assert await monthly.can_sell_overage() is False
 
 
-async def test_a_product_dodo_will_not_return_is_no_price() -> None:
-    """Dodo reports no archived state: a product it will not sell is one it will not return,
-    and no price is shown rather than one invented (§32.44)."""
-    built = configured(product=Stub(refused(404)))
+@pytest.mark.parametrize("status", [404, 410])
+async def test_a_product_dodo_will_not_return_is_no_price(status: int) -> None:
+    """A product has no archived state to read. `410` is Dodo's answer for what is "already
+    deleted or archived" and `404` for what does not exist; its documentation does not say which
+    an archived product's read gets, if either (§32.165). Whichever it is, no price is shown
+    rather than one invented (§32.44)."""
+    built = configured(product=Stub(refused(status)))
 
     assert await built._read_terms("pdt_gone") is None
 

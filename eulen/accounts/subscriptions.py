@@ -244,6 +244,12 @@ class Subscription(Base, UserScopedMixin):
             "institution_seat_id",
             postgresql_where=text("status = 'institutional'"),
         ),
+        # Whose customer this is: asked for every payment event that names an account and a
+        # customer (`billing.service`, which refuses one on file for another account, §32.165)
+        # and when an institution is given one, which must not be a student's. Not partial:
+        # nearly every row has one. It is written once, so the index costs a write at the
+        # first purchase and none at a renewal.
+        Index("ix_subscriptions_stripe_customer_id", "stripe_customer_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)

@@ -252,8 +252,10 @@ class DodoGateway(PaymentGateway):
         return Terms(
             amount_usd=(Decimal(amount_minor) / CENTS).quantize(Decimal("0.01")),
             currency=price.currency.upper(),
-            # Dodo reports no archived state: a product it will not sell is one it will not
-            # return, and that is `None` above.
+            # Dodo's product has no archived state to read. Its documentation does not say
+            # whether an archived product is still returned; its own tooling expects `404` or
+            # `410`, which is `None` above. One that is returned is listed, and the checkout
+            # Dodo refuses it is `None` too (§32.165).
             active=True,
             cadence=cadence,
             problems=problems,

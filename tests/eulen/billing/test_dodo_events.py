@@ -7,6 +7,7 @@ event then does to a plan is `test_webhook.py`'s subject and is the same whoever
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -42,9 +43,14 @@ def subscription(status: str = "active", **changes: Any) -> dict[str, Any]:
             "name": "A Student",
         },
         "metadata": dict(SIGNED),
+        "created_at": "2026-12-31T10:00:00Z",
         "next_billing_date": "2027-01-31T10:00:00Z",
         "previous_billing_date": "2026-12-31T10:00:00Z",
         "cancel_at_next_billing_date": False,
+        "cancelled_at": None,
+        "currency": "USD",
+        "recurring_pre_tax_amount": 1200,
+        "quantity": 1,
         "billing": {"country": "JO", "city": "Amman"},
     }
     data.update(changes)
@@ -81,25 +87,53 @@ def test_the_envelope_is_the_stored_shape_with_dodos_body_beside_it() -> None:
     assert envelope["dodo"] == sent
 
 
-def test_an_erased_persons_event_keeps_everything_the_processor_reads() -> None:
+@pytest.mark.parametrize(
+    ("event_type", "sent"),
+    [
+        ("subscription.active", "subscription"),
+        ("subscription.cancelled", "subscription"),
+        ("payment.succeeded", "overage"),
+        ("payment.succeeded", "plan_charge"),
+        ("payment.failed", "plan_charge"),
+        ("refund.succeeded", "refund"),
+        ("refund.failed", "refund"),
+        ("dispute.opened", "dispute"),
+        ("dispute.lost", "dispute"),
+        ("dispute.expired", "dispute"),
+    ],
+)
+def test_an_erased_persons_event_keeps_its_record_and_not_the_person(
+    event_type: str, sent: str
+) -> None:
     """`accounts.payment_events` keeps a listed set of fields and drops the rest. Everything
-    this translation writes for a subscription is on that list, so an erased account's event
-    still says which plan moved and when — and Dodo's own body, which holds the name, the email
-    and the address, is not."""
-    envelope = restated("subscription.active", subscription())
+    this translation writes is on that list, so an erased account's event still says what was
+    paid, refunded or disputed, how much, when and in what state — the record the law asks
+    for — and Dodo's own body, which holds the name, the email and the address, is not kept."""
+    data = {
+        "subscription": subscription,
+        "overage": payment,
+        "plan_charge": lambda: payment(subscription_id="sub_1", metadata=dict(SIGNED)),
+        "refund": refund,
+        "dispute": dispute,
+    }[sent]()
+    envelope = restated(event_type, data)
 
     kept = without_person(envelope)
 
     assert "dodo" not in kept
-    assert kept["data"]["object"]["metadata"] == {
-        "eulen_user_id": USER_ID,
-        "eulen_purpose": "subscription",
-    }
-    expected = dict(envelope["data"]["object"], metadata=kept["data"]["object"]["metadata"])
+    written = envelope["data"]["object"]
+    assert written, "nothing was written for the record"
+    expected = dict(written)
+    if "metadata" in written:
+        expected["metadata"] = {
+            key: value for key, value in written["metadata"].items() if key != "eulen_signature"
+        }
     assert kept["data"]["object"] == expected
     assert {key: kept[key] for key in ("id", "type", "created")} == {
         key: envelope[key] for key in ("id", "type", "created")
     }
+    for personal in ("example.edu.jo", "A Student", "Amman", "4242"):
+        assert personal not in json.dumps(kept)
 
 
 @pytest.mark.parametrize(
@@ -159,8 +193,20 @@ def test_an_activation_is_the_subscriptions_creation() -> None:
         "customer": "cus_TV52uJWWXt2yIoBBxpjaa",
         "status": "active",
         "metadata": SIGNED,
-        "items": {"data": [{"price": {"id": "pdt_plus_month"}, "current_period_end": 1801389600}]},
+        "items": {
+            "data": [
+                {
+                    "price": {"id": "pdt_plus_month", "unit_amount": 1200},
+                    "quantity": 1,
+                    "current_period_start": 1798711200,
+                    "current_period_end": 1801389600,
+                }
+            ]
+        },
         "cancel_at_period_end": False,
+        "currency": "USD",
+        "start_date": 1798711200,
+        "canceled_at": None,
     }
 
 
@@ -262,13 +308,16 @@ def payment(**changes: Any) -> dict[str, Any]:
     data: dict[str, Any] = {
         "payload_type": "Payment",
         "payment_id": "pay_gr4RizvMOXFJ6xca3y2tU",
+        "subscription_id": None,
         "status": "succeeded",
+        "created_at": "2026-12-31T10:00:00Z",
         "total_amount": 1160,
         "currency": "EUR",
         "settlement_amount": 1200,
         "settlement_currency": "USD",
         "settlement_tax": 200,
         "settlement_fee": None,
+        "card_last_four": "4242",
         "customer": {"customer_id": "cus_TV52uJWWXt2yIoBBxpjaa", "email": "s@example.edu.jo"},
         "metadata": {"eulen_user_id": USER_ID, "eulen_purpose": "overage", "eulen_signature": "s"},
     }
@@ -290,6 +339,8 @@ def test_a_paid_overage_purchase_is_a_completed_paid_checkout() -> None:
         "payment_status": "paid",
         "amount_total": 1200,
         "currency": "USD",
+        "total_details": {"amount_tax": 200},
+        "created": 1798711200,
         "metadata": {"eulen_user_id": USER_ID, "eulen_purpose": "overage", "eulen_signature": "s"},
         "customer": "cus_TV52uJWWXt2yIoBBxpjaa",
     }
@@ -326,32 +377,86 @@ def test_a_plans_charge_grants_no_credits_whatever_it_is_signed_as(
     envelope = restated("payment.succeeded", payment(**charged_for))
 
     assert envelope["type"] == "dodo.payment.succeeded"
-    assert envelope["data"] == {"object": {}}
+    assert "metadata" not in envelope["data"]["object"]
 
 
 def test_an_overage_payment_eulen_did_not_sign_grants_nothing() -> None:
     envelope = restated("payment.succeeded", payment(), signed=False)
 
     assert envelope["type"] == "dodo.payment.succeeded"
-    assert envelope["data"] == {"object": {}}
+    assert "metadata" not in envelope["data"]["object"]
+
+
+@pytest.mark.parametrize("event_type", ["payment.succeeded", "payment.failed"])
+def test_a_payment_nothing_acts_on_is_stored_with_its_record(event_type: str) -> None:
+    """A plan's charge moves nothing — the subscription's own events move the plan — but it is
+    a payment, and what was paid, when and for which subscription is the record the law asks
+    to be kept. It is stated in the fields an erased person's event keeps, in what settled:
+    what the buyer paid in their own currency is on the invoice Dodo issued as the seller."""
+    envelope = restated(event_type, payment(subscription_id="sub_1", metadata=dict(SIGNED)))
+
+    assert envelope["type"] == f"dodo.{event_type}"
+    assert envelope["data"]["object"] == {
+        "object": "payment",
+        "id": "pay_gr4RizvMOXFJ6xca3y2tU",
+        "payment_intent": "pay_gr4RizvMOXFJ6xca3y2tU",
+        "subscription": "sub_1",
+        "customer": "cus_TV52uJWWXt2yIoBBxpjaa",
+        "amount_total": 1200,
+        "currency": "USD",
+        "total_details": {"amount_tax": 200},
+        "status": "succeeded",
+        "created": 1798711200,
+    }
+
+
+def refund() -> dict[str, Any]:
+    return {
+        "payload_type": "Refund",
+        "refund_id": "ref_1",
+        "payment_id": "pay_1",
+        "amount": 400,
+        "currency": "USD",
+        "status": "succeeded",
+        "created_at": "2026-12-31T10:00:00Z",
+        "reason": "A Student asked by email",
+        "customer": {"customer_id": "cus_TV52uJWWXt2yIoBBxpjaa", "email": "s@example.edu.jo"},
+    }
+
+
+REFUND_RECORD = {
+    "object": "refund",
+    "id": "ref_1",
+    "payment_intent": "pay_1",
+    "amount": 400,
+    "currency": "USD",
+    "status": "succeeded",
+    "created": 1798711200,
+}
 
 
 def test_a_refund_names_the_payment_it_refunds() -> None:
-    """The amounts are not here: a Dodo refund event states one refund, and the total so far
-    is read from the payment when the event is applied (`DodoGateway.refund_totals`). It needs
-    no signature — it names a payment, and only a purchase already on file is acted on."""
-    envelope = restated(
-        "refund.succeeded",
-        {"payload_type": "Refund", "refund_id": "ref_1", "payment_id": "pay_1", "amount": 400},
-        signed=False,
-    )
+    """The charge is the payment, and the refund is listed on it as its record. What is taken
+    back is not worked out from that amount: a Dodo refund event states one refund, and the
+    total so far is read from the payment when the event is applied
+    (`DodoGateway.refund_totals`). It needs no signature — it names a payment, and only a
+    purchase already on file is acted on. The reason, which a person wrote, is not carried."""
+    envelope = restated("refund.succeeded", refund(), signed=False)
 
     assert envelope["type"] == CHARGE_REFUNDED
     assert envelope["data"]["object"] == {
         "object": "charge",
         "id": "pay_1",
         "payment_intent": "pay_1",
+        "refunds": {"data": [REFUND_RECORD]},
     }
+
+
+def test_a_refund_that_did_not_succeed_is_stored_with_its_record() -> None:
+    envelope = restated("refund.failed", refund(), signed=False)
+
+    assert envelope["type"] == "dodo.refund.failed"
+    assert envelope["data"]["object"] == REFUND_RECORD
 
 
 # ------------------------------------------------------------------- disputes ---
@@ -365,6 +470,8 @@ def dispute(amount: Any = "400") -> dict[str, Any]:
         "amount": amount,
         "currency": "USD",
         "dispute_status": "dispute_opened",
+        "created_at": "2026-12-31T10:00:00Z",
+        "remarks": "A Student says they did not buy this",
     }
 
 
@@ -382,6 +489,7 @@ def test_an_opened_dispute_states_its_amount_in_minor_units(sent: Any, held: int
         "charge": "pay_1",
         "amount": held,
         "currency": "USD",
+        "created": 1798711200,
     }
 
 
@@ -413,3 +521,21 @@ def test_a_decided_dispute_closes_with_where_the_money_went(event_type: str, sta
     assert envelope["data"]["object"]["status"] == status
     assert envelope["data"]["object"]["id"] == "dp_1"
     assert envelope["data"]["object"]["payment_intent"] == "pay_1"
+
+
+@pytest.mark.parametrize("event_type", ["dispute.expired", "dispute.challenged"])
+def test_a_dispute_event_that_decides_nothing_is_stored_with_its_record(event_type: str) -> None:
+    """Nothing acts on it, so the held credits stay held, and the state is Dodo's own word."""
+    envelope = restated(event_type, dispute(), signed=False)
+
+    assert envelope["type"] == f"dodo.{event_type}"
+    assert envelope["data"]["object"] == {
+        "object": "dispute",
+        "id": "dp_1",
+        "payment_intent": "pay_1",
+        "charge": "pay_1",
+        "amount": 400,
+        "currency": "USD",
+        "created": 1798711200,
+        "status": "dispute_opened",
+    }
