@@ -1,14 +1,12 @@
-"""Which paper an uploaded PDF holds, told from its own opening pages (§32.167).
+"""Which paper an uploaded PDF is, or is headed by, told from its own opening pages (§32.167).
 
-Two things have to agree before a student's file is taken for a retracted paper, because either
-alone is often another paper's. `stated_dois` reads every DOI the opening pages print, and
-`states_only` asks whether they are one work's: a comment prints the DOI of what it comments on
-beside its own, and a reading list those of all it lists. `Opening.is_headed_by` asks whether the
-paper's title stands over the file with nothing above it that says the file is about the paper.
+Two things have to agree, because either alone is often another paper's. `stated_dois` reads the
+DOIs the opening pages print, and `states_only` asks whether they are all one paper's.
+`Opening.is_headed_by` asks whether that paper's title stands over the text.
 
-**Silence is the safe mistake.** A retracted paper that says nothing is where every file was before
-this; a sound handout called retracted is a false statement about a student's own work. Each rule
-here prefers the first.
+**What is told is of the paper, never of the file**: a student's worksheet or summary headed by a
+retracted paper's title is told that the paper was retracted, as the paper itself is. What a journal
+publishes about a paper as a text of its own, a notice or a comment, is not (`_ABOUT`).
 
 Nothing here asks anybody anything. It compares text Eulen extracted with text it has stored. **What
 it reads is a stranger's, and is bounded before it is worked on**: a kilobyte of PDF unpacks to
@@ -36,26 +34,23 @@ OPENING_CHARACTERS: Final = 6_000
 """How much of a page is read for a title and what follows it."""
 
 MAX_STATED: Final = 20
-"""The most readings of DOIs kept of one file, the first it prints. A paper prints its own, read in
-a few ways; a file that prints more is not one paper's (`states_only`)."""
+"""The most readings of DOIs kept of one file. One that prints more is not one paper's."""
 
 MIN_TITLE: Final = 20
-"""The fewest letters and digits a title needs to tell one work from another. `Book reviews`,
-`Editorial` and `Letter to the editor` are the titles of thousands."""
+"""The fewest letters and digits a title needs: `Letter to the editor` is that of thousands."""
 
 TITLE_BLOCKS: Final = 4
 """Over how many blocks a page may break one title."""
 
 TOP_BLOCKS: Final = 30
-"""Among how many of a page's first blocks its title begins. Some journals set a column of dates,
-editors and addresses beside it, which is read before it: 20 blocks in the longest measured."""
+"""Among how many of a page's first blocks its title begins. A column beside it, of dates, editors
+and addresses, is read before it: 20 blocks in the longest measured."""
 
 PROSE_BLOCK: Final = 200
 """The fewest characters of a block that is a paragraph, not an entry, a name or an address."""
 
 MIN_PROSE: Final = 600
-"""The fewest characters of paragraphs the opening pages of a paper hold, its abstract alone being
-more. The entries of a reading list or a table of contents are none."""
+"""The fewest characters of paragraphs on the opening pages. A list of papers has fewer."""
 
 _INVISIBLE: Final = re.compile(r"[\u00ad\u0640\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
 _IN_DOI: Final = r"[^\s\"<>“”«»\x00-\x1f\x7f-\x9f\ud800-\udfff]"
@@ -81,25 +76,32 @@ _LABEL: Final = re.compile(
     re.IGNORECASE,
 )
 """What a publisher writes before the title of a work once it is retracted, on its pages and in its
-record: `RETRACTED ARTICLE: `, `[Retracted] `, `WITHDRAWN: `. Never `Retraction: `, which is a
-notice about it."""
+record: `RETRACTED ARTICLE: `, `[Retracted] `. Never `Retraction: `, which is a notice about it."""
 
 _RECORD_LABEL: Final = re.compile(r"^\W*notice\s+of\s+retraction\s*[:\-–—]\W*", re.IGNORECASE)
 """What some publishers write before it in the work's record alone."""
 
 _ABOUT: Final = re.compile(
-    r"(?:(?:the|an?|authors?|publishers?|editors?|editorial|open|formal|notice|statement|of) )*"
-    r"(?:retraction|withdrawal|removal|correction|corrigend|errat|addend|expression of concern"
-    r"|concern|comment|repl(?:y|ies)\b|respon[sd]|rebuttal|letter|refers to|regarding|re\b"
-    r"|reviewer|referee|peer review|review (?:of|on)\b|critique|critical|appraisal|discussion"
-    r"|summary|notes?\b|notice\b|editorial|reading|references|bibliograph|(?:table of )?contents"
-    r"|index\b|in this issue|syllabus|handout|week\b|lecture|seminar|journal club|assignment)"
-    r"|(?:و?ال)?(?:تعليق|تعقيب|رد(?:ود|ا)?\b|تصحيح|تصويب|استدراك|سحب|اشعار|تنويه|ملاحظ|مراجع"
-    r"|تحكيم|تقرير|نقد|عرض\b|مناقش|رسالة الى|خطاب|قايمة|قراء|محتويات|فهرس|اسبوع|محاضر)"
+    r"(?:(?:the|authors?|publishers?|editors?|editorial|invited) )*(?:"
+    r"(?:notice|note|statement) of (?:retraction|withdrawal|removal|correction|concern)\b"
+    r"|(?:retraction|withdrawal|removal|correction) (?:notice|note|statement|to)\b"
+    r"|(?:corrigend|errat|addend)(?:um|a)\b|expressions? of concern\b"
+    r"|(?:comments?|commentary) on\b|repl(?:y|ies) to\b"
+    r"|response to (?:the )?(?:comment|letter|review|referee)"
+    r"|peer review (?:file|report|comment|history)|(?:reviewer|referee)s? (?:report|comment)"
+    r"|(?:retraction|withdrawal|removal|correction|comment|commentary|reply|response(?: to)?"
+    r"|peer review|decision letter(?: \d+)?)(?= :|$))"
+    r"|(?:ال)?(?:تعليق|تعقيب|رد|استدراك) على\b|رد (?:ال)?(?:مولف|باحث)"
+    r"|(?:اشعار|بيان|اعلان) (?:ب?سحب|تصحيح)\b|سحب (?:ال)?(?:بحث|مقال|ورقة)"
+    r"|(?:تقرير|ملاحظات) (?:ال)?(?:محكم|تحكيم)|(?:ابداء|تعبير عن) (?:ال)?قلق\b"
+    r"|(?:(?:ال)?(?:تعليق|رد|تصحيح|تصويب|استدراك)|رسالة القرار)(?= :|$)"
 )
-"""How a block opens, as `_words` has it, that says the text under it is about a paper, or lists
-several: a comment, a notice, a review, a reading list. `REVIEW` and `ORIGINAL ARTICLE` alone are
-what a journal prints over a paper of its own."""
+"""How a heading opens, as `_heading` has it, over what is published about a paper as a text of its
+own. Each in a form that opens neither a masthead nor a paper's title (`Response of`)."""
+
+_PART: Final = re.compile(r"[./_-](?!(?:v|g|t|e|fig|table)\W?\d)[a-z]{1,8}\W?\d+|[./_-]reviews?")
+"""What a publisher adds to a paper's DOI for a review of it or a file beside it: `.r001`, `.s001`,
+`-rc1`, `/supp-1`. Not for a version, or a figure, table or equation, which its own pages print."""
 
 _BYLINE: Final = re.compile(
     r"\W*((?:[^\W\d_][\w.'’-]*\s+){1,5}?[^\W\d_][\w.'’-]*?)\s?\d{1,2}(?:\s*,\s*\d{1,2})*(?!\d)"
@@ -148,8 +150,13 @@ def _closed(doi: str) -> str:
 
 def states_only(stated: Iterable[str], doi: str) -> bool:
     """Whether every one of these readings (`stated_dois`) can be of `doi`, so that the pages print
-    no other work's: each is the beginning of the other."""
-    return all(each.startswith(doi) or doi.startswith(each) for each in stated)
+    no other work's: it is the beginning of `doi`, or `doi` and what ran on from it, which is not
+    the name of a review or another part (`_PART`)."""
+    return all(
+        doi.startswith(each)
+        or (each.startswith(doi) and _PART.fullmatch(each.removeprefix(doi)) is None)
+        for each in stated
+    )
 
 
 class Opening:
@@ -171,26 +178,24 @@ class Opening:
 
     def is_headed_by(self, title: str) -> bool:
         """Whether `title` stands by itself over the text, and nothing above it says that the text
-        is about the paper (`_ABOUT`).
+        is published about the paper (`_ABOUT`).
 
-        **By itself**, from the start of a block to its end: whatever is before it, a name, a year,
-        `Comment on`, makes the block another text that mentions the paper, and a number after it
-        the entry of a list. Only a label a publisher gives a retracted work may stand there, and
-        only the authors after it. Nothing is headed by a title too short to tell works apart, nor
-        is a notice about a paper the paper.
+        **By itself**, from the start of a block to its end: a name or a year before it makes the
+        block a text that mentions the paper, and a number after it the entry of a list. Only a
+        publisher's label may stand there, and the authors after it.
 
-        Compared by letters and digits alone, so that case, accents, ligatures, punctuation,
-        spacing and a word broken at a line's end do not count, in Arabic as in English.
+        Compared by letters and digits alone, so that case, accents, ligatures, punctuation and a
+        word broken at a line's end do not count, in Arabic as in English.
         """
         plain = _RECORD_LABEL.sub("", _INVISIBLE.sub("", title))
         wanted = _key(_LABEL.sub("", plain))
-        if len(wanted) < MIN_TITLE or _ABOUT.match(_words(plain)):
+        if len(wanted) < MIN_TITLE or _ABOUT.match(_heading(plain)):
             return False
         for top in self._tops:
             for at, (text, _) in enumerate(top):
                 if _opens(top[at : at + TITLE_BLOCKS], wanted):
-                    return not (at and top[at - 1][0].rstrip().endswith(":"))
-                if _ABOUT.match(_words(text)):
+                    return True
+                if _ABOUT.match(_heading(text)):
                     return False
         return False
 
@@ -236,9 +241,10 @@ def _key(text: str) -> str:
     return "".join(filter(str.isalnum, unicodedata.normalize("NFKD", text).casefold()))
 
 
-def _words(text: str) -> str:
-    """The first words of `text`, each as `_key` has it: what a heading opens with."""
-    return " ".join(filter(None, map(_key, text[:200].split())))
+def _heading(text: str) -> str:
+    """The first words of `text`, each as `_key` has it, and its colons: how a heading opens."""
+    words = text[:200].replace(":", " : ").split()
+    return " ".join(filter(None, (word if word == ":" else _key(word) for word in words)))
 
 
 __all__ = [

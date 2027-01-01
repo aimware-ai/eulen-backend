@@ -158,14 +158,15 @@ async def _uploaded(
     session: AsyncSession, stated: Mapping[uuid.UUID, Sequence[str]]
 ) -> set[uuid.UUID]:
     """Those of these uploaded PDFs, each with the DOIs its opening pages print, that are a
-    retracted paper (§32.167).
+    retracted paper or are headed by one (§32.167).
 
     **A DOI is not enough**: a comment, a review or a reading list prints that of another paper.
-    The file is the paper only where no other work's DOI is printed beside it, and the paper's title
-    also stands over its opening pages (`uploaded_papers.Opening`); where no title is stored nothing
-    is said. The pages are read for such a file and for no other, no more of them than is compared,
-    and made ready once whatever number of titles they are compared with: a page of uploads waits
-    for this, and what a file holds is its author's to choose.
+    The file is the paper, or is headed by it as a student's worksheet is, only where no other
+    work's DOI is printed beside it, and the paper's title also stands over its opening pages
+    (`uploaded_papers.Opening`); where no title is stored nothing is said. The pages are read for
+    such a file and for no other, no more of them than is compared, and made ready once whatever
+    number of titles they are compared with: a page of uploads waits for this, and what a file
+    holds is its author's to choose.
     """
     if not stated:
         return set()

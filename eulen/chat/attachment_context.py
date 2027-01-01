@@ -6,7 +6,8 @@ image as its pixels too (§4.3, §7.6, §7.7, §9.3).
 **Model-visible text:** the extracted text of each file a message carries, in document order,
 inside `wire.py`'s delimiters; an image's pixels beside its text (`vision_image`); and, for a
 file whose text is not on the wire, the placeholder naming why (too large, unreadable, still
-being read). A file that is a retracted paper says so (`wire.ATTACHMENT_RETRACTED`, §32.167).
+being read). A file that is, or is headed by, a retracted paper says so
+(`wire.ATTACHMENT_RETRACTED`, §32.167).
 This module authors no string of its own — it decides *which* files and *how much* of each.
 
 **Token effect:** bounded by `inference_attachment_byte_budget` (256 KiB, roughly 64K tokens of

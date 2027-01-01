@@ -126,41 +126,97 @@ def test_a_title_on_the_page_after_a_cover_sheet_heads_the_paper() -> None:
         "Comment on:",
         "Comment on",
         "Commentary",
-        "LETTER TO THE EDITOR",
+        "Invited commentary",
         "Reply to",
+        "Response",
         "Authors' response to",
-        "Refers to",
-        "Review of",
+        "Response to the reviewers' comments",
         "Peer review report",
+        "Peer Review File",
         "Reviewer comments",
+        "Decision Letter 0",
         "Erratum to",
+        "Erratum: Cell 12 (2013)",
+        "Corrigendum",
+        "Addendum",
         "Retraction notice to",
         "Retraction",
         "Publisher Correction",
-        "Author Correction",
+        "Author Correction: Cells",
         "Editorial Expression of Concern",
         "Statement of Retraction",
         "Notice of Retraction, 12 May 2015",
         "The publisher's withdrawal notice",
-        "Reading list, week 3",
-        "Table of Contents",
-        "Journal club, 3 March",
-        "Handout for Tuesday",
         "تعليق على",
         "ردّ على",
         "إشعار سحب بحث",
+        "سحب البحث",
         "تصحيح",
-        "رسالة إلى المحرر",
-        "قائمة القراءة",
-        "المحتويات",
-        "الأسبوع الثالث",
+        "تقرير المحكّم",
     ],
 )
-def test_a_text_that_says_it_is_about_the_paper_is_not_the_paper(above: str) -> None:
+def test_what_is_published_about_a_paper_is_not_headed_by_it(above: str) -> None:
     for title in (TITLE, ARABIC):
-        assert headed(["A Journal", title], title)
         assert not headed([above, title], title)
         assert not headed([above, "A Journal, 2015", title], title)
+
+
+@pytest.mark.parametrize(
+    "above",
+    [
+        "Contents lists available at ScienceDirect",
+        "LETTER",
+        "Letters",
+        "Critical Care Medicine",
+        "Lecture Notes in Computer Science",
+        "Seminars in Oncology",
+        "Comments in Modern Physics",
+        "Response Surfaces",
+        "Editorial Board: A. Name",
+        "Responsible Editor: A. Name",
+        "Reviewed by: A. Name",
+        "Original article:",
+        "تقرير حالة",
+        "مراجعة",
+        "مجلة التعليق السياسي",
+    ],
+)
+def test_what_a_journal_prints_over_a_paper_of_its_own_silences_nothing(above: str) -> None:
+    for title in (TITLE, ARABIC):
+        assert headed([above, title], title)
+
+
+@pytest.mark.parametrize(
+    "above",
+    [
+        "Homework 2\n\nRead this paper and answer the questions.",
+        "Translated summary",
+        "Journal club, 3 March",
+        "الواجب الثالث",
+        "ملخص البحث",
+    ],
+)
+def test_a_students_own_text_headed_by_the_paper_is_told_of_the_paper(above: str) -> None:
+    """On purpose (§32.167): what is said is that the paper was retracted, and not the file."""
+    assert headed([above, TITLE], TITLE)
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Removal of heavy metals from waste water by activated carbon",
+        "Response of maize to drought under field conditions",
+        "Response to antidepressants in adolescents with depression",
+        "Withdrawal of beta blockers before major surgery",
+        "Correction of scoliosis with magnetic growing rods",
+        "Critical role of aquaporins in skeletal muscle",
+        "Index of cardiac sympathetic activity in heart failure",
+        "Erratic pacing in patients with an implanted device",
+        "Peer review of teaching in schools of medicine",
+    ],
+)
+def test_a_papers_own_title_is_not_taken_for_a_notices(title: str) -> None:
+    assert headed(["A Journal", title], title)
 
 
 @pytest.mark.parametrize(
@@ -173,7 +229,6 @@ def test_a_text_that_says_it_is_about_the_paper_is_not_the_paper(above: str) -> 
         pytest.param([f"Correction to: {TITLE}"], id="a correction"),
         pytest.param([f"1. Basco D, Blaauw B. {TITLE}. PLoS ONE 2013."], id="a reference"),
         pytest.param([f"{TITLE}. Basco D. PLoS ONE 2013;8:e58712."], id="a title-first reference"),
-        pytest.param(["Original article:", TITLE], id="named above as another text"),
         pytest.param([f"{TITLE} 12"], id="an entry with its page"),
         pytest.param([f"{TITLE} ........ 12"], id="an entry with dots"),
         pytest.param([f"{TITLE} is a study of 30 mice"], id="a sentence"),
@@ -200,6 +255,27 @@ def test_a_file_that_prints_another_works_doi_is_not_one_paper() -> None:
     for between in (" ", "; ", ";", "\n", ". See also "):
         both = stated_dois([f"{DOI}{between}10.1371/journal.pone.0999999"])
         assert not states_only(both, DOI), between
+
+
+@pytest.mark.parametrize(
+    ("after", "only"),
+    [
+        (".r001", False),
+        (".s001", False),
+        ("-rc1", False),
+        ("/supp-1", False),
+        ("/reviews", False),
+        (".g001", True),
+        ("/table-2", True),
+        ("/v2", True),
+        ("/full", True),
+        (".vol.:(0123456789)", True),
+        ("/5736064", True),
+    ],
+)
+def test_a_review_of_a_paper_or_a_file_beside_it_is_not_the_paper(after: str, only: bool) -> None:
+    """Of what follows its DOI, where a publisher names a part so or a page only runs on."""
+    assert states_only([DOI + after, DOI], DOI) is only
 
 
 def test_a_retraction_notice_is_not_a_retracted_paper_though_a_source_flags_it() -> None:

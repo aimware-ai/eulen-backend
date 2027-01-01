@@ -413,11 +413,14 @@ async def test_a_document_says_which_of_its_sources_were_retracted_and_can_still
             )
         return references.collect(parsed, sources=sources, language=Language.EN).lines
 
-    assert await exported() == ("[1] Gone — retracted paper", "[2] Sound")
+    assert await exported() == ("[1] Gone — the paper in this source was retracted", "[2] Sound")
     async with workspace.database.session() as session:
         await session.execute(
             update(CorpusDocument)
             .where(CorpusDocument.id == paper.document_id)
             .values(deleted_at=datetime.now(UTC))
         )
-    assert await exported() == ("[1] Gone — retracted paper — source removed", "[2] Sound")
+    assert await exported() == (
+        "[1] Gone — the paper in this source was retracted — source removed",
+        "[2] Sound",
+    )

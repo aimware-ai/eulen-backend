@@ -9,7 +9,8 @@ below); and, for an attachment whose text is not on the wire, a placeholder in i
 why — `ATTACHMENT_OMITTED` (displaced by the byte budget), `ATTACHMENT_UNREADABLE` (ingestion
 failed), `ATTACHMENT_PENDING` (still being read) or `ATTACHMENT_SHARED` (carried again by a
 later message, where it is rendered); and an image attachment's pixels, as an image part after
-`IMAGE_LABEL` naming its file; and, above the text of a retracted paper, `ATTACHMENT_RETRACTED`.
+`IMAGE_LABEL` naming its file; and, above the text of a file that is, or is
+headed by, a retracted paper, `ATTACHMENT_RETRACTED`.
 This module authors exactly eight short fixed strings — the two delimiters, the four placeholders,
 the image label and that note — and copies everything else through
 unchanged, except that anything in an attachment's text or filename that would read as one of
@@ -20,7 +21,7 @@ text inside a student's message, and its closing delimiter is a string it can co
 a placeholder that replaces a payload of any size (a few more for the longer ones). An image
 adds at most 1,024 tokens (`IMAGE_TOKENS`) and is charged 4,096 bytes of the byte budget
 (`IMAGE_PAYLOAD_BYTES`), so the budget bounds images and text together. The note on a retracted
-paper is about seventy, for such a file alone. The delimiters are the
+paper is about 120, for such a file alone. The delimiters are the
 cheapest available way to tell the model where a student's own words end and an uploaded
 document begins, which is a distinction the retrieval-side security boundary (§21.4) depends on
 the model being able to make. The budget itself is what stops accumulated attachment payload
@@ -119,13 +120,16 @@ model shown a message that plainly refers to a file, with no trace of it, answer
 the file had never been there."""
 
 ATTACHMENT_RETRACTED: Final = (
-    "[note from Eulen: this file is a paper that has been retracted since it was published. You "
-    "may still use it. Wherever you do, say plainly, in the language you are writing in, that the "
-    "paper was retracted, and do not present what it found as established. Do not guess why it was "
-    "retracted, and do not say that any other source was checked.]"
+    "[note from Eulen: the paper this file is, or is headed by, has been retracted since it was "
+    "published. You may still use the file. Wherever you use what the paper says, say plainly, in "
+    "the language you are writing in, that the paper was retracted, and do not present what it "
+    "found as established. Say it of the paper: never say that a worksheet, a summary or other "
+    "work of the person's own was retracted. Do not guess why the paper was retracted, and do not "
+    "say that any other source was checked.]"
 )
-"""The line between a file's opening delimiter and its text, where the file is a retracted paper
-(§32.167): `passages.RETRACTED_INSTRUCTION` for a file that is read whole and so is no passage."""
+"""The line between a file's opening delimiter and its text, where the file is a retracted paper or
+is headed by one (§32.167): `passages.RETRACTED_INSTRUCTION` for a file that is read whole and so is
+no passage."""
 
 IMAGE_LABEL: Final = "[image: {label}]"
 """The line before an attachment's pixels, naming the file they are, so an image is tied to the
@@ -142,8 +146,19 @@ IMAGE_PAYLOAD_BYTES: Final = 4_096
 bytes, so 4,096 bytes of budget stand for at least `IMAGE_TOKENS`: the budget's worst case, which
 a turn's cost bound is measured against, covers its images as surely as its text."""
 
+_UNSEEN: Final = r"[\s\u00ad\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]*"
+"""Spaces, and the characters that show as nothing."""
+
+
+def _spelt(letters: str) -> str:
+    """A pattern for these letters in a row, whatever unseen stands between them."""
+    return "".join(letter + _UNSEEN for letter in letters)
+
+
 _DELIMITER: Final = re.compile(
-    r"\[\s*(?:(?:end\s+of\s+)?attachment|note\s+from\s+eulen)\s*:", re.IGNORECASE
+    rf"[\[\uff3b]{_UNSEEN}(?:(?:{_spelt('endof')})?{_spelt('attachment')}[:\uff1a]"
+    rf"|{_spelt('notefromeulen')}[:\uff1a–—-])",
+    re.IGNORECASE,
 )
 _LABEL_UNSAFE: Final = re.compile(r"[\[\]\r\n\t]+")
 LABEL_LIMIT: Final = 120

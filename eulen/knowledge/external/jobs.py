@@ -204,6 +204,10 @@ Crossref alone after as many in a row (`ProviderPolicy.failure_threshold`)."""
 REFUSED: Final = frozenset({400, 404, 413, 414, 422, 431})
 """The statuses by which a source refuses the request itself. Asking it again changes nothing."""
 
+TITLE_REFUSALS: Final = 5
+"""How many works refused one after another, each asked about alone, say that Crossref refuses every
+request and not these works."""
+
 TITLES_UNTIL: Final = timedelta(minutes=45)
 """How long into a run another request for titles may start, so that the run ends within its limit
 (`RETRACTION_JOB_TIMEOUT_SECONDS`). The 84,700 works flagged on 2027-01-01 are some 850 requests, or
@@ -422,14 +426,17 @@ async def _learn_titles(sweep: RetractionSweep, *, started: datetime, again: boo
     (`NO_RECORD`) and asked for again with the whole feed (`again`), once a week.
 
     **No work keeps the others from theirs.** A request that is refused is asked again in halves,
-    until the one DOI that is refused stands alone and is marked too. One that is not answered is
-    passed over and left for the next run, and only `TITLE_FAILURES` of them end this one. Each
-    answer is committed on its own, and nothing here fails the sweep.
+    until the one DOI that is refused stands alone, and is marked too once another request is
+    answered. `TITLE_REFUSALS` of those in a row are no fault of theirs: they are left unmarked and
+    the run ends. A request that is not answered is passed over and left for the next run, and only
+    `TITLE_FAILURES` of them end this one. Each answer is committed on its own, and nothing here
+    fails the sweep.
     """
     store = CredibilityStore()
     asked = ""
     learnt = failures = 0
     batches: list[list[str]] = []
+    refused: list[str] = []
     try:
         while datetime.now(UTC) - started < TITLES_UNTIL:
             if not batches:
@@ -456,9 +463,17 @@ async def _learn_titles(sweep: RetractionSweep, *, started: datetime, again: boo
                 half = len(works) // 2
                 batches += [works[half:], works[:half]]
                 continue
-            titles = titles or {}
+            if titles is None:
+                refused += works
+                if len(refused) == TITLE_REFUSALS:
+                    logger.warning("Crossref refuses to give titles; the next run asks again")
+                    break
+                continue
             async with sweep.database.session() as session:
-                await store.entitle(session, {doi: titles.get(doi, NO_RECORD) for doi in works})
+                await store.entitle(
+                    session, {doi: titles.get(doi, NO_RECORD) for doi in [*refused, *works]}
+                )
+            refused.clear()
             learnt += len(titles)
     except Exception:
         logger.warning(

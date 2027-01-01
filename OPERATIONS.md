@@ -3652,7 +3652,7 @@ release's commit.
      version is needed for another reason, revert that code in a new commit and keep this migration's
      file.
 2. **The code.** Every upload keeps the DOIs its opening pages print, and a PDF that is a retracted
-   paper says so. Nothing is run by hand.
+   paper, or is headed by one, says that the paper was retracted. Nothing is run by hand.
    - *Files already stored* are read by `read_stated_dois`, due an hour after `scheduler` starts:
      a worker still on the previous version would lose its row. A file the previous version stores
      after that is read a day later. None is left when this is 0:

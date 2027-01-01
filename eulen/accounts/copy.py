@@ -979,10 +979,11 @@ SAVED_ANSWER_TITLE: Final = LocalisedText(en="Saved answer", ar="إجابة مح
 conversation that has no title (§16.2)."""
 
 EXPORT_SOURCE_RETRACTED: Final = LocalisedText(
-    en="retracted paper",
-    ar="بحث مسحوب",
+    en="the paper in this source was retracted",
+    ar="سُحب البحث الوارد في هذا المصدر",
 )
-"""Beside a reference line whose source is a paper known to be retracted (§32.166)."""
+"""Beside a reference line whose source is a paper known to be retracted, or a file headed by one
+(§32.166, §32.167)."""
 
 EXPORT_SOURCE_REMOVED: Final = LocalisedText(
     en="source removed",

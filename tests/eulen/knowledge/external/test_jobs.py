@@ -1025,6 +1025,21 @@ async def test_a_doi_crossref_refuses_costs_no_other_its_title(
     assert len(asked) == 6
 
 
+async def test_crossref_refusing_every_request_marks_no_work(
+    session: AsyncSession, database: Database
+) -> None:
+    """It is no fault of theirs, and the next run asks for them all."""
+    dois = [f"10.1000/{number:03d}" for number in range(300)]
+    for doi in dois:
+        await flag(session, doi)
+    crossref, asked = crossref_entitling({}, refuses=dict.fromkeys(dois, 400))
+
+    await refresh_retractions(sweep(database, crossref))
+
+    assert len(asked) < 20
+    assert set((await _titles(session)).values()) == {None}
+
+
 async def test_an_outage_ends_the_titles_of_the_day(
     session: AsyncSession, database: Database, monkeypatch: pytest.MonkeyPatch
 ) -> None:

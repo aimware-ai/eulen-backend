@@ -22,7 +22,7 @@ says what the block is and how to cite it (`drafting._SOURCES`, `drafting._CITE_
 
 **Token effect:** measured with `inference/tokens.py`: 17 tokens of markers and about 30 for each
 passage beside its text. At most `retrieval_top_k` passages, and none unless the student names a
-source. About 60 more where one is of a retracted paper.
+source. About 130 more where one is of a retracted paper.
 
 **KV cache effect:** none on the shared prefix. The block is in the trailing user message.
 """
