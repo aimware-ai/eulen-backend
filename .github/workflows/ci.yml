@@ -935,11 +935,8 @@ jobs:
       - name: Docling's model weights
         run: |
           uv run --frozen python -c "
-          from huggingface_hub import snapshot_download
-          from tests.eulen.knowledge.ingestion.conftest import docling_model_artifacts
-          for repo_id, revision in docling_model_artifacts():
-              snapshot_download(repo_id=repo_id, revision=revision)
-              print('fetched', repo_id, revision)
+          from tests.eulen.knowledge.ingestion.conftest import fetch_docling_models
+          fetch_docling_models()
           "
 
       # The selection reaches the shell as an environment variable rather than as an
@@ -1150,11 +1147,8 @@ jobs:
       - name: Docling's model weights
         run: |
           uv run --frozen python -c "
-          from huggingface_hub import snapshot_download
-          from tests.eulen.knowledge.ingestion.conftest import docling_model_artifacts
-          for repo_id, revision in docling_model_artifacts():
-              snapshot_download(repo_id=repo_id, revision=revision)
-              print('fetched', repo_id, revision)
+          from tests.eulen.knowledge.ingestion.conftest import fetch_docling_models
+          fetch_docling_models()
           "
 
       # `--ignore` rather than a selection: every module not listed runs, so a pull request

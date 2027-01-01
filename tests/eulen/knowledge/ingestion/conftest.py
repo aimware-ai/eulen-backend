@@ -21,11 +21,13 @@ import os
 import re
 import struct
 import sys
+import time
 import zipfile
 import zlib
 from collections.abc import Sequence
 from importlib.util import find_spec
 from pathlib import Path
+from typing import Final
 
 import pytest
 
@@ -724,6 +726,36 @@ def docling_model_artifacts() -> tuple[tuple[str, str], ...]:
         (layout.model_spec.get_repo_id(engine), layout.model_spec.get_revision(engine)),
         _TABLEFORMER_MODEL,
     )
+
+
+FETCH_WAITS_SECONDS: Final = (60, 120, 180)
+"""Between the tries of `fetch_docling_models`. Together longer than the 300-second window Hugging
+Face counts requests in, by address, and GitHub's runners share theirs."""
+
+
+def fetch_docling_models() -> None:
+    """Download what `docling_model_artifacts` names, for CI's step before pytest.
+
+    `snapshot_download` does not try again where its first request, for the revision, is refused.
+    """
+    import httpx2
+    from huggingface_hub import snapshot_download
+
+    for repo_id, revision in docling_model_artifacts():
+        for wait in (*FETCH_WAITS_SECONDS, None):
+            try:
+                snapshot_download(repo_id=repo_id, revision=revision)
+            except (OSError, httpx2.HTTPError) as error:
+                if wait is None:
+                    raise RuntimeError(
+                        f"{repo_id}@{revision} could not be fetched in "
+                        f"{len(FETCH_WAITS_SECONDS) + 1} tries over {sum(FETCH_WAITS_SECONDS)} s"
+                    ) from error
+                print(f"{repo_id}@{revision}: {error}\nAgain in {wait} s", flush=True)  # noqa: T201
+                time.sleep(wait)
+            else:
+                print("fetched", repo_id, revision, flush=True)  # noqa: T201
+                break
 
 
 def _in_the_hugging_face_cache(repo_id: str, revision: str) -> bool:

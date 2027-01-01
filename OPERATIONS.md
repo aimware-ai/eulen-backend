@@ -746,8 +746,9 @@ downloading weights mid-suite is a test whose result depends on the Hub being re
 moment, and a cold cache adds minutes to a job that gates merges. The step sits after
 `uv sync --frozen --all-groups` and carries an `actions/cache` entry over the Hugging Face cache
 keyed on `uv.lock`, so a docling upgrade that needs a different repository re-fetches instead of
-failing. What the suite then proves is what it says: a born-digital PDF is read, offline, from
-weights that were already there.
+failing. A download the Hub refuses is tried four times over six minutes, longer than the
+300-second window its rate limit counts in, and then fails the step by name. What the suite then
+proves is what it says: a born-digital PDF is read, offline, from weights that were already there.
 
 **The Arabic font is a system package.** `fonts-noto-core` supplies `Noto Naskh Arabic` and
 `Noto Sans`, the two faces `eulen/workspace/export/pdf_export.py`'s stylesheet names (and the
