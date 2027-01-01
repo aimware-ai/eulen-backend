@@ -406,7 +406,8 @@ class CorpusDocument(Base):
     document stored before the column that has not been met since and that 0118 could not name."""
 
     stated_dois: Mapped[list[str] | None] = mapped_column(ARRAY(Text), default=None)
-    """Every DOI the opening pages of a PDF a student uploaded print (`uploaded_papers`, §32.167).
+    """The DOIs the opening pages of a PDF a student uploaded print, the first few readings of them
+    (`uploaded_papers.stated_dois`, §32.167).
 
     **Not which paper it is**, which is why it is not `source_name`: a comment prints the DOI of
     what it comments on. `retraction.retracted` also asks for the paper's title. Nothing that is

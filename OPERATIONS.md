@@ -3662,6 +3662,7 @@ release's commit.
      rest in the one after. Until a work has its title, nothing is said of a file that is that work.
      Still to be asked for:
      `SELECT count(*) FROM source_records WHERE retracted AND doi IS NOT NULL AND title IS NULL;`
+     A title of `?` is a work Crossref gave no record of, which is asked about again once a week.
    - *Going back.* Revert the code in a new commit and keep the migration's file. The previous
      version ignores both columns, and the uploads it stores are read when this one is back. Its
      worker does not know `read_stated_dois` and refuses it once, which the log says; the row is

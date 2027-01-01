@@ -197,8 +197,12 @@ async def test_a_file_that_is_a_retracted_paper_says_so_to_the_model(
     recorder = _Recorder()
     runtime = install(api_app, recorder)
     title = "Mitosis and the Separation of Chromosomes in Cultured Human Cells"
+    abstract = "Mitosis separates the chromosomes of a cell before it divides in two. " * 10
     attachment = await _file(
-        runtime.database, uuid.UUID(student), IngestStatus.READY, text=f"{title}\n\nA. Author 1"
+        runtime.database,
+        uuid.UUID(student),
+        IngestStatus.READY,
+        text=f"{title}\n\nA. Author 1\n\n{abstract}",
     )
     async with runtime.database.session() as session:
         document = await session.get_one(CorpusDocument, attachment)

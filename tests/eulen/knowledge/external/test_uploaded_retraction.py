@@ -19,13 +19,14 @@ from eulen.data.engine import Database
 from eulen.knowledge import corpus, lifecycle, retraction
 from eulen.knowledge.external import candidate_ranking, jobs
 from eulen.knowledge.external.credibility import (
+    NO_RECORD,
     CredibilitySignals,
     CredibilityStore,
     FlaggedWork,
 )
 from eulen.knowledge.external.models import SourceRecord
 from eulen.knowledge.external.providers.crossref import CrossrefProvider
-from eulen.knowledge.models import DocumentKind
+from eulen.knowledge.models import CorpusDocument, DocumentKind
 from eulen.knowledge.passages import Passage
 from eulen.workspace import library
 from eulen.workspace.models import LibraryItem, LibraryItemKind
@@ -34,7 +35,10 @@ from tests.eulen.knowledge.external.test_retracted_notice import _kept, _named, 
 
 DOI = "10.1016/j.uploaded.2020.01"
 TITLE = "Mitosis and the Separation of Chromosomes in Cultured Human Cells"
-PAPER = (f"Cell Reports\n\n{TITLE}\n\nA. Author 1 , B. Author 2", "Mitosis separates chromosomes.")
+PAPER = (
+    f"Cell Reports\n\n{TITLE}\n\nA. Author 1 , B. Author 2",
+    "Mitosis separates the chromosomes of a cell before the cell divides in two. " * 10,
+)
 NOW = datetime(2027, 1, 1, tzinfo=UTC)
 
 
@@ -134,9 +138,10 @@ async def test_an_upload_is_still_used_and_says_that_it_was_retracted(database: 
 @pytest.mark.parametrize(
     ("pages", "stated", "title"),
     [
-        pytest.param((f"Comment on “{TITLE}”", "We disagree."), (DOI,), TITLE, id="a comment"),
-        pytest.param((f"My essay\n\n1. Author A. {TITLE}. 2020.",), (DOI,), TITLE, id="an essay"),
-        pytest.param(("A cover sheet", "Text", TITLE), (DOI,), TITLE, id="a title further in"),
+        pytest.param((f"Comment on\n\n{TITLE}", PAPER[1]), (DOI,), TITLE, id="a comment"),
+        pytest.param((PAPER[0], "A list"), (DOI,), TITLE, id="a reading list"),
+        pytest.param(PAPER, ("10.1016/j.own", DOI), TITLE, id="another work's DOI beside it"),
+        pytest.param(("A cover sheet", PAPER[1], TITLE), (DOI,), TITLE, id="a title further in"),
         pytest.param(PAPER, (DOI,), None, id="a title nobody has asked for"),
         pytest.param(PAPER, (DOI,), "", id="a work with no title"),
         pytest.param(PAPER, (DOI,), "Retraction", id="a title that says nothing"),
@@ -154,14 +159,40 @@ async def test_nothing_is_said_of_a_file_that_may_not_be_the_paper(
 
 
 async def test_the_right_one_of_several_dois_and_files_is_told(database: Database) -> None:
+    """By any reading of its DOI, one being the beginning of the next."""
     owner = await _student(database)
-    other = "10.1016/j.other"
-    paper = await _upload(database, owner, stated=(other, DOI))
-    review = await _upload(database, owner, "A Review of Cell Division", stated=(DOI, other))
+    paper = await _upload(database, owner, stated=(f"{DOI}/full", DOI))
+    other = await _upload(database, owner, stated=(f"{DOI}/full",))
     await _retracted(database)
-    await _retracted(database, other, "A Retracted Work That Both of Them Cite")
+    await _retracted(database, f"{DOI}/full", "A Retracted Work That Has a Longer DOI")
 
-    assert await _known(database, paper, review) == {paper}
+    assert await _known(database, paper, other) == {paper}
+
+
+async def test_a_page_is_read_as_the_file_has_it_and_no_further_than_asked(
+    database: Database,
+) -> None:
+    item = await _upload(database, await _student(database), "one " * 9_000, "two", "three")
+    empty = await _upload(database, await _student(database), "x")
+    async with database.session() as session:
+        await lifecycle.supersede(session, empty)
+        document = await session.get_one(CorpusDocument, item)
+        await corpus.add_chunk(
+            session,
+            document,
+            body="two and a half",
+            order_index=9,
+            page=2,
+            bbox={"x0": 0.1, "y0": 0.1, "x1": 0.9, "y1": 0.9},
+            english_configuration="english",
+            arabic_configuration="arabic",
+            carried=3,
+        )
+        read = await corpus.opening_pages(session, [item, empty], pages=2, characters=1_000)
+    assert [*read] == [item]
+    first, second = read[item]
+    assert first == ("\n\n" + "one " * 9_000)[:1_000]
+    assert second == "\n\ntwo and a half"
 
 
 async def test_a_file_that_was_read_again_is_judged_by_what_it_says_now(
@@ -267,16 +298,17 @@ async def test_nothing_of_a_students_file_leaves_eulen_or_is_written_anywhere_el
 async def test_a_title_is_asked_for_once_and_only_of_a_retracted_work(
     session: AsyncSession,
 ) -> None:
-    """One that was asked for and not had is stored as empty, so that it is not asked for again."""
+    """A record without a title is stored as empty and not asked for again; no record, only when
+    the caller asks `again`."""
     store = CredibilityStore()
     await store.set_retracted(session, ["10.1/a", "10.1/b", "10.1/c"], now=NOW)
     await store.record(session, [CredibilitySignals(doi="10.1/sound")], now=NOW)
-    assert await store.untitled(session, after="", limit=2) == ["10.1/a", "10.1/b"]
-    assert await store.untitled(session, after="10.1/b", limit=2) == ["10.1/c"]
+    assert await store.untitled(session, after="", limit=2, again=False) == ["10.1/a", "10.1/b"]
+    assert await store.untitled(session, after="10.1/b", limit=2, again=False) == ["10.1/c"]
 
     await store.entitle(session, {"10.1/a": "A title", "10.1/b": "", "10.1/sound": "No"})
 
-    assert await store.untitled(session, after="", limit=9) == ["10.1/c"]
+    assert await store.untitled(session, after="", limit=9, again=True) == ["10.1/c"]
     held = await session.execute(select(SourceRecord.doi, SourceRecord.title))
     assert dict(held.tuples().all()) == {
         "10.1/a": "A title",
@@ -286,7 +318,9 @@ async def test_a_title_is_asked_for_once_and_only_of_a_retracted_work(
     }
     # Neither a title nor the lack of one is when the flag was last confirmed.
     await session.execute(update(SourceRecord).values(fetched_at=NOW - timedelta(days=9)))
-    await store.entitle(session, {"10.1/c": "Another"})
+    await store.entitle(session, {"10.1/c": NO_RECORD})
+    assert await store.untitled(session, after="", limit=9, again=False) == []
+    assert await store.untitled(session, after="", limit=9, again=True) == ["10.1/c"]
     assert await session.scalar(select(func.max(SourceRecord.fetched_at))) == NOW - timedelta(
         days=9
     )

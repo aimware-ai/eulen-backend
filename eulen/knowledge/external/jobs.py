@@ -72,7 +72,9 @@ from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from itertools import accumulate
 from typing import Any, Final
+from urllib.parse import quote
 
 from sqlalchemy import select
 
@@ -81,7 +83,7 @@ from eulen.accounts.ledger import Purpose
 from eulen.accounts.pricing.vendors import Vendor
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWork, DueWorkRepository, ensure_system_schedule
-from eulen.knowledge.external.credibility import CredibilityStore, FlaggedWork
+from eulen.knowledge.external.credibility import NO_RECORD, CredibilityStore, FlaggedWork
 from eulen.knowledge.external.pacing import PacingDecision, PacingRefusal, ProviderPacer
 from eulen.knowledge.external.providers import ProviderError, ProviderRejectedError
 from eulen.knowledge.external.providers.crossref import NAME as CROSSREF
@@ -188,12 +190,23 @@ at most 160 of OpenAlex's 900 daily calls. A run that reads the whole feed takes
 (33,457 works on 2026-12-31, `PER_PAGE_MAXIMUM` to a page)."""
 
 TITLES_AT_ONCE: Final = 100
-"""How many works one request asks the titles of: two and a half seconds, and four kilobytes of
-address (measured 2027-01-01)."""
+"""How many works one request asks the titles of: two and a half seconds (measured 2027-01-01)."""
+
+TITLES_ADDRESS: Final = 6_000
+"""The most characters their DOIs may take in its address. Crossref answered an address of 7,731
+and refused one of 9,630, a hundred of Wiley's from before 2000, as too long (measured
+2027-01-01)."""
+
+TITLE_FAILURES: Final = 3
+"""How many requests for titles may go unanswered before a run stops asking. The pacer leaves
+Crossref alone after as many in a row (`ProviderPolicy.failure_threshold`)."""
+
+REFUSED: Final = frozenset({400, 404, 413, 414, 422, 431})
+"""The statuses by which a source refuses the request itself. Asking it again changes nothing."""
 
 TITLES_UNTIL: Final = timedelta(minutes=45)
 """How long into a run another request for titles may start, so that the run ends within its limit
-(`RETRACTION_JOB_TIMEOUT_SECONDS`). The 84,700 works flagged on 2027-01-01 are 850 requests, some
+(`RETRACTION_JOB_TIMEOUT_SECONDS`). The 84,700 works flagged on 2027-01-01 are some 850 requests, or
 35 minutes: a run that finds none of them asked asks for most or all, and the next for the rest."""
 
 
@@ -382,29 +395,70 @@ async def _verify_flags(sweep: RetractionSweep, *, started: datetime) -> int:
     return cleared
 
 
-async def _learn_titles(sweep: RetractionSweep, *, started: datetime) -> None:
+def _addressable(dois: list[str]) -> list[str]:
+    """The first of these DOIs, as many as one address has room for (`TITLES_ADDRESS`)."""
+    lengths = accumulate(len(quote(f"doi:{doi},", safe="")) for doi in dois)
+    return dois[: max(1, sum(length <= TITLES_ADDRESS for length in lengths))]
+
+
+async def _titles(sweep: RetractionSweep, works: list[str]) -> dict[str, str] | None:
+    """What Crossref holds as the titles of these works, or `None` where it refuses the request.
+
+    A refusal is an answer, and is not reported as a failure: three of those would have the pacer
+    leave Crossref alone, for the students asking it too."""
+    try:
+        return await sweep.crossref.titles(works, timeout=REQUEST_SECONDS)
+    except ProviderError as error:
+        if error.status not in REFUSED:
+            raise
+        return None
+
+
+async def _learn_titles(sweep: RetractionSweep, *, started: datetime, again: bool) -> None:
     """Store the title of every retracted work that has not been asked for (§32.167).
 
-    A work Crossref does not hold, or holds without a title, is stored with an empty one and not
-    asked for again. Each answer is committed on its own, and nothing here fails the sweep: what is
-    not asked today is the next run's.
+    **A record without a title is an answer, and a work without a record is not one**: Crossref
+    does not hold every retracted work, and an answer can be incomplete. Such a work is marked
+    (`NO_RECORD`) and asked for again with the whole feed (`again`), once a week.
+
+    **No work keeps the others from theirs.** A request that is refused is asked again in halves,
+    until the one DOI that is refused stands alone and is marked too. One that is not answered is
+    passed over and left for the next run, and only `TITLE_FAILURES` of them end this one. Each
+    answer is committed on its own, and nothing here fails the sweep.
     """
     store = CredibilityStore()
     asked = ""
-    learnt = 0
+    learnt = failures = 0
+    batches: list[list[str]] = []
     try:
         while datetime.now(UTC) - started < TITLES_UNTIL:
-            async with sweep.database.session() as session:
-                works = await store.untitled(session, after=asked, limit=TITLES_AT_ONCE)
-            if not works:
-                break
-            async with _slot(sweep, CROSSREF) as decision:
-                if not decision.allowed:
+            if not batches:
+                async with sweep.database.session() as session:
+                    works = await store.untitled(
+                        session, after=asked, limit=TITLES_AT_ONCE, again=again
+                    )
+                if not works:
                     break
-                titles = await sweep.crossref.titles(works, timeout=REQUEST_SECONDS)
+                batches.append(_addressable(works))
+                asked = batches[-1][-1]
+            works = batches.pop()
+            try:
+                async with _slot(sweep, CROSSREF) as decision:
+                    if not decision.allowed:
+                        break
+                    titles = await _titles(sweep, works)
+            except ProviderError:
+                failures += 1
+                if failures == TITLE_FAILURES:
+                    raise
+                continue
+            if titles is None and len(works) > 1:
+                half = len(works) // 2
+                batches += [works[half:], works[:half]]
+                continue
+            titles = titles or {}
             async with sweep.database.session() as session:
-                await store.entitle(session, {doi: titles.get(doi, "") for doi in works})
-            asked = works[-1]
+                await store.entitle(session, {doi: titles.get(doi, NO_RECORD) for doi in works})
             learnt += len(titles)
     except Exception:
         logger.warning(
@@ -442,7 +496,8 @@ async def refresh_retractions(ctx: dict[str, Any]) -> int:
     # The recent days first, so that a feed too slow to finish never costs what is new.
     since = (started - timedelta(days=LOOKBACK_DAYS)).date().isoformat()
     marked, finished = await _walk(sweep, since)
-    if finished and whole_feed_read is None:
+    whole = finished and whole_feed_read is None
+    if whole:
         more, finished = await _walk(sweep, None)
         marked += more
         if finished:
@@ -456,8 +511,13 @@ async def refresh_retractions(ctx: dict[str, Any]) -> int:
                 )
             await _learn_from_openalex(sweep)
 
-    cleared = await _verify_flags(sweep, started=started)
-    await _learn_titles(sweep, started=started)
+    try:
+        cleared = await _verify_flags(sweep, started=started)
+    except Exception:
+        # It asks OpenAlex too, whose bad day is no reason for a work to go without its title.
+        await _learn_titles(sweep, started=started, again=whole)
+        raise
+    await _learn_titles(sweep, started=started, again=whole)
 
     logger.info(
         "Retraction sweep complete",

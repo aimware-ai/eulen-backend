@@ -31,13 +31,27 @@ from __future__ import annotations
 import logging
 import math
 import uuid
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final
 
-from sqlalchemy import ColumnElement, and_, bindparam, exists, literal, or_, select, update
+from sqlalchemy import (
+    ColumnElement,
+    Uuid,
+    and_,
+    bindparam,
+    case,
+    column,
+    exists,
+    func,
+    literal,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy import text as sql_text
+from sqlalchemy.dialects.postgresql import ARRAY, aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts.ledger import ComputePurpose, ModelCall
@@ -306,6 +320,53 @@ async def add_document(
     session.add(document)
     await session.flush()
     return document
+
+
+async def opening_pages(
+    session: AsyncSession, document_ids: Collection[uuid.UUID], *, pages: int, characters: int
+) -> dict[uuid.UUID, list[str]]:
+    """The text of each of the first `pages` pages of these documents that has any, in order, as the
+    file has it: what a chunk repeats of the one before it is left out.
+
+    **What a document holds does not decide what this costs.** Only its first chunks are read, which
+    are its first pages' (`chunking`), three for each full one that `characters` of a page take; a
+    file whose first page is in more pieces than that gives less of it. No more than `characters` of
+    a page leaves the database.
+    """
+    document = (
+        func.unnest(literal([*document_ids], ARRAY(Uuid)))
+        .table_valued(column("document_id", Uuid), name="document")
+        .render_derived()
+    )
+    body = case(
+        (
+            CorpusChunk.carried_characters > 0,
+            func.substr(CorpusChunk.text, CorpusChunk.carried_characters + 1, characters),
+        ),
+        else_=func.concat("\n\n", func.left(CorpusChunk.text, characters)),
+    )
+    first = (
+        select(body.label("text"), CorpusChunk.page, CorpusChunk.order_index)
+        .where(
+            CorpusChunk.document_id == document.c.document_id,
+            CorpusChunk.superseded_at.is_(None),
+        )
+        .order_by(CorpusChunk.order_index)
+        .limit(pages * characters // 500)
+        .lateral("first")
+    )
+    joined = func.string_agg(first.c.text, aggregate_order_by(literal(""), first.c.order_index))
+    found = await session.execute(
+        select(document.c.document_id, func.left(joined, characters))
+        .select_from(document)
+        .join(first, first.c.page <= pages)
+        .group_by(document.c.document_id, first.c.page)
+        .order_by(document.c.document_id, first.c.page)
+    )
+    texts: dict[uuid.UUID, list[str]] = {}
+    for document_id, text in found.tuples():
+        texts.setdefault(document_id, []).append(text)
+    return texts
 
 
 async def add_chunk(
@@ -924,6 +985,7 @@ __all__ = [
     "chunk_texts_readable",
     "coverage",
     "lock_lexeme_statistics",
+    "opening_pages",
     "retire_chunk_lexemes",
     "storable_embedding",
     "unembedded",

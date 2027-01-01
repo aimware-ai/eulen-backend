@@ -1,12 +1,18 @@
 """Which paper an uploaded PDF holds, told from its own opening pages (§32.167).
 
 Two things have to agree before a student's file is taken for a retracted paper, because either
-alone is often another paper's. `stated_dois` reads every DOI the opening pages print: a comment
-prints the DOI of what it comments on, and a review those of its references. `is_headed` asks
-whether one paper's title stands over the file: a retraction notice has the paper's title within
-its own, and a reference has it among authors and a year.
+alone is often another paper's. `stated_dois` reads every DOI the opening pages print, and
+`states_only` asks whether they are one work's: a comment prints the DOI of what it comments on
+beside its own, and a reading list those of all it lists. `Opening.is_headed_by` asks whether the
+paper's title stands over the file with nothing above it that says the file is about the paper.
 
-Nothing here asks anybody anything. It compares text Eulen extracted with text it has stored.
+**Silence is the safe mistake.** A retracted paper that says nothing is where every file was before
+this; a sound handout called retracted is a false statement about a student's own work. Each rule
+here prefers the first.
+
+Nothing here asks anybody anything. It compares text Eulen extracted with text it has stored. **What
+it reads is a stranger's, and is bounded before it is worked on**: a kilobyte of PDF unpacks to
+megabytes of text.
 """
 
 from __future__ import annotations
@@ -17,14 +23,21 @@ from collections.abc import Iterable, Sequence
 from typing import Final
 from urllib.parse import quote
 
+from eulen.knowledge.external.credibility import NAME_LENGTH
 from eulen.knowledge.external.works import paper_at
 
 OPENING_PAGES: Final = 2
 """How many pages are read: a library or a repository puts a sheet of its own before the first."""
 
-MAX_STATED: Final = 100
-"""The most readings of DOIs kept of one file, the first it prints. The opening pages of a paper
-print one or two DOIs, each read in a few ways, and a reading list as many as it has room for."""
+PAGE_CHARACTERS: Final = 50_000
+"""How much of a page is read for DOIs. A full page of a journal holds under ten thousand."""
+
+OPENING_CHARACTERS: Final = 6_000
+"""How much of a page is read for a title and what follows it."""
+
+MAX_STATED: Final = 20
+"""The most readings of DOIs kept of one file, the first it prints. A paper prints its own, read in
+a few ways; a file that prints more is not one paper's (`states_only`)."""
 
 MIN_TITLE: Final = 20
 """The fewest letters and digits a title needs to tell one work from another. `Book reviews`,
@@ -33,9 +46,28 @@ MIN_TITLE: Final = 20
 TITLE_BLOCKS: Final = 4
 """Over how many blocks a page may break one title."""
 
+TOP_BLOCKS: Final = 30
+"""Among how many of a page's first blocks its title begins. Some journals set a column of dates,
+editors and addresses beside it, which is read before it: 20 blocks in the longest measured."""
+
+PROSE_BLOCK: Final = 200
+"""The fewest characters of a block that is a paragraph, not an entry, a name or an address."""
+
+MIN_PROSE: Final = 600
+"""The fewest characters of paragraphs the opening pages of a paper hold, its abstract alone being
+more. The entries of a reading list or a table of contents are none."""
+
 _INVISIBLE: Final = re.compile(r"[\u00ad\u0640\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]")
-_DOI: Final = re.compile(r"10\.\d{4,9}/\s?([^\s\"<>“”«»]+)(?:\s+([^\s\"<>“”«»]+))?")
-"""A DOI as a page prints it, and the word after it, which is its rest where a line ended in it."""
+_IN_DOI: Final = r"[^\s\"<>“”«»\x00-\x1f\x7f-\x9f\ud800-\udfff]"
+"""What a printed DOI is made of. Neither a control character nor half of a surrogate pair, which a
+broken font gives: no DOI has one, and the second cannot be written down at all."""
+
+_DOI: Final = re.compile(
+    rf"(?=(10\.\d{{4,9}})/\s?({_IN_DOI}{{1,{NAME_LENGTH}}})(?:\s+({_IN_DOI}{{1,{NAME_LENGTH}}}))?)"
+)
+"""A DOI as a page prints it, and the word after it, which is its rest where a line ended in it.
+Neither is longer than any DOI that is kept (`credibility.normalise_doi`). Looked ahead at and not
+taken, so that the next one is found in that word, and where nothing parts it from this."""
 
 _BROKEN: Final = re.compile(r"[-./_:]$")
 """How a DOI's first part ends where a line was broken in it: at a mark, as a typesetter does."""
@@ -55,37 +87,19 @@ notice about it."""
 _RECORD_LABEL: Final = re.compile(r"^\W*notice\s+of\s+retraction\s*[:\-–—]\W*", re.IGNORECASE)
 """What some publishers write before it in the work's record alone."""
 
-_NOTICES: Final = frozenset(
-    {
-        "correction",
-        "corrigendum",
-        "erratum",
-        "expressionofconcern",
-        "noticeofretraction",
-        "retraction",
-        "retractionnote",
-        "retractionnotice",
-        "retractionstatement",
-        "statementofretraction",
-        "withdrawalnotice",
-    }
-)
-"""The headings, as `_key` has them, of what is published about a paper and is not the paper. Some
-publishers put the paper's title alone under one."""
-
-_NOTICE: Final = re.compile(
-    r"^\W*(?:retraction|withdrawal|correction|corrigendum|erratum|expression\s+of\s+concern)"
-    r"(?:\s+(?:note|notice|statement|to)\b|\s*[:\-–—])",
-    re.IGNORECASE,
-)
-"""How the title of such a text opens. A source may flag the notice of a retraction as well as the
-paper, and a student who keeps the notice has not kept a retracted paper."""
-
 _ABOUT: Final = re.compile(
-    r"(?:retraction|withdrawal|correction|corrigendum|erratum|expressionofconcern|comment"
-    r"|commentary|reply|response|review)(?:note|notice|statement)?(?:to|of|on|for)?$"
+    r"(?:(?:the|an?|authors?|publishers?|editors?|editorial|open|formal|notice|statement|of) )*"
+    r"(?:retraction|withdrawal|removal|correction|corrigend|errat|addend|expression of concern"
+    r"|concern|comment|repl(?:y|ies)\b|respon[sd]|rebuttal|letter|refers to|regarding|re\b"
+    r"|reviewer|referee|peer review|review (?:of|on)\b|critique|critical|appraisal|discussion"
+    r"|summary|notes?\b|notice\b|editorial|reading|references|bibliograph|(?:table of )?contents"
+    r"|index\b|in this issue|syllabus|handout|week\b|lecture|seminar|journal club|assignment)"
+    r"|(?:و?ال)?(?:تعليق|تعقيب|رد(?:ود|ا)?\b|تصحيح|تصويب|استدراك|سحب|اشعار|تنويه|ملاحظ|مراجع"
+    r"|تحكيم|تقرير|نقد|عرض\b|مناقش|رسالة الى|خطاب|قايمة|قراء|محتويات|فهرس|اسبوع|محاضر)"
 )
-"""What the title of such a text, or of a comment, has just before the paper's, as `_key` has it."""
+"""How a block opens, as `_words` has it, that says the text under it is about a paper, or lists
+several: a comment, a notice, a review, a reading list. `REVIEW` and `ORIGINAL ARTICLE` alone are
+what a journal prints over a paper of its own."""
 
 _BYLINE: Final = re.compile(
     r"\W*((?:[^\W\d_][\w.'’-]*\s+){1,5}?[^\W\d_][\w.'’-]*?)\s?\d{1,2}(?:\s*,\s*\d{1,2})*(?!\d)"
@@ -95,20 +109,22 @@ _BYLINE: Final = re.compile(
 1 , S. J. Shepherd 2`. Not the journal, volume and pages of a reference."""
 
 
-def stated_dois(texts: Iterable[str]) -> list[str]:
-    """Every DOI these texts print, in the order they print them, read in each way it can be.
+def stated_dois(pages: Iterable[str]) -> list[str]:
+    """Every DOI these pages print, in the order they print them, read in each way it can be.
 
     A page does not say where a DOI ends. A line may have broken it, a sentence's full stop may
     follow it, and a link may go on after it (`works.paper_at`). A wrong reading is harmless: it
-    would have to be a retracted paper's DOI, under that paper's title (`is_headed`).
+    would have to be a retracted paper's DOI, under that paper's title (`Opening.is_headed_by`).
     """
     found: dict[str, None] = {}
-    for text in texts:
-        for match in _DOI.finditer(unicodedata.normalize("NFKC", _INVISIBLE.sub("", text))):
-            prefix = match[0].partition("/")[0]
-            parts = [match[1]]
-            if match[2] is not None and _BROKEN.search(match[1]):
-                parts = [match[1] + match[2], match[1]]
+    for page in pages:
+        # Cut again once it is unfolded: one character can stand for eighteen.
+        text = unicodedata.normalize("NFKC", _INVISIBLE.sub("", page[:PAGE_CHARACTERS]))
+        for match in _DOI.finditer(text[:PAGE_CHARACTERS]):
+            prefix, first, then = match.groups()
+            parts = [first]
+            if then is not None and _BROKEN.search(first):
+                parts = [first + then, first]
             for part in parts:
                 for end in (part, part.partition("(")[0]):
                     printed = f"{prefix}/{_closed(end)}"
@@ -130,42 +146,66 @@ def _closed(doi: str) -> str:
         doi = doi[:-1]
 
 
-def blocks_of(text: str) -> list[str]:
-    """`text`, as ingestion stores it, in the blocks its page had."""
-    return re.split(r"\n\s*\n", text)
+def states_only(stated: Iterable[str], doi: str) -> bool:
+    """Whether every one of these readings (`stated_dois`) can be of `doi`, so that the pages print
+    no other work's: each is the beginning of the other."""
+    return all(each.startswith(doi) or doi.startswith(each) for each in stated)
 
 
-def is_headed(blocks: Sequence[str], title: str) -> bool:
-    """Whether `title` stands by itself over the text these `blocks` open with.
+class Opening:
+    """What the opening pages of a file hold, made ready once to be compared with any title."""
 
-    **By itself**, from the start of a block: whatever is before it, a name, a year, `Comment on`,
-    makes the block another text that mentions the paper. Only a label a publisher gives a
-    retracted work may stand there, and only a note's number or the authors after it. Nothing is
-    headed by a title too short to tell works apart, nor is a notice about a paper the paper.
+    def __init__(self, pages: Sequence[str]) -> None:
+        blocks = [
+            [block for block in re.split(r"\n\s*\n", page[:OPENING_CHARACTERS]) if block.strip()]
+            for page in pages
+        ]
+        prose = sum(len(block) for page in blocks for block in page if len(block) >= PROSE_BLOCK)
+        self._tops: list[list[tuple[str, str]]] = []
+        """Of each page whose title may be a paper's, its first blocks and the key of each."""
+        if prose < MIN_PROSE:
+            return
+        for page in blocks:
+            texts = [_LABEL.sub("", _INVISIBLE.sub("", block)) for block in page[:TOP_BLOCKS]]
+            self._tops.append([(text, _key(text)) for text in texts])
 
-    Compared by letters and digits alone, so that case, accents, ligatures, punctuation, spacing
-    and a word broken at a line's end do not count, in Arabic as in English.
-    """
-    plain = _INVISIBLE.sub("", title)
-    if _NOTICE.match(plain):
+    def is_headed_by(self, title: str) -> bool:
+        """Whether `title` stands by itself over the text, and nothing above it says that the text
+        is about the paper (`_ABOUT`).
+
+        **By itself**, from the start of a block to its end: whatever is before it, a name, a year,
+        `Comment on`, makes the block another text that mentions the paper, and a number after it
+        the entry of a list. Only a label a publisher gives a retracted work may stand there, and
+        only the authors after it. Nothing is headed by a title too short to tell works apart, nor
+        is a notice about a paper the paper.
+
+        Compared by letters and digits alone, so that case, accents, ligatures, punctuation,
+        spacing and a word broken at a line's end do not count, in Arabic as in English.
+        """
+        plain = _RECORD_LABEL.sub("", _INVISIBLE.sub("", title))
+        wanted = _key(_LABEL.sub("", plain))
+        if len(wanted) < MIN_TITLE or _ABOUT.match(_words(plain)):
+            return False
+        for top in self._tops:
+            for at, (text, _) in enumerate(top):
+                if _opens(top[at : at + TITLE_BLOCKS], wanted):
+                    return not (at and top[at - 1][0].rstrip().endswith(":"))
+                if _ABOUT.match(_words(text)):
+                    return False
         return False
-    wanted = _key(_LABEL.sub("", _RECORD_LABEL.sub("", plain)))
-    if len(wanted) < MIN_TITLE:
-        return False
-    texts = [_LABEL.sub("", _INVISIBLE.sub("", block)) for block in blocks]
-    keys = [_key(text) for text in texts]
-    before = (key.partition(wanted)[0] for key in keys if wanted in key)
-    if not _NOTICES.isdisjoint(keys) or any(map(_ABOUT.search, before)):
-        return False
-    return any(_opens(texts[at : at + TITLE_BLOCKS], wanted) for at in range(len(texts)))
 
 
-def _opens(texts: Sequence[str], wanted: str) -> bool:
-    """Whether `texts` read on from one to the next are `wanted`, and then nothing or a byline."""
-    for text in texts:
-        key = _key(text)
+def _opens(blocks: Sequence[tuple[str, str]], wanted: str) -> bool:
+    """Whether `blocks` read on from one to the next are `wanted`, and then nothing, the authors or
+    a publisher's label, which the reader may find after the title it is printed over."""
+    for text, key in blocks:
+        if not key:
+            return False
         if not wanted.startswith(key):
-            return key.startswith(wanted) and _is_byline(_past(text, len(wanted)))
+            return key.startswith(wanted) and (
+                key[len(wanted) :] in ("retracted", "retractedarticle")
+                or _is_byline(_past(text, len(wanted)))
+            )
         wanted = wanted[len(key) :]
         if not wanted:
             return True
@@ -182,10 +222,8 @@ def _past(text: str, length: int) -> str:
 
 
 def _is_byline(rest: str) -> bool:
-    """Whether `rest`, what follows a title in its block, is the number of a note or the authors."""
-    if re.fullmatch(r"\W*\d{1,2}\W*", rest):
-        return True
-    named = _BYLINE.match(rest)
+    """Whether `rest`, what follows a title in its block, is the authors."""
+    named = _BYLINE.match(rest[:200])
     if named is None:
         return False
     *given, surname = named[1].split()
@@ -198,4 +236,16 @@ def _key(text: str) -> str:
     return "".join(filter(str.isalnum, unicodedata.normalize("NFKD", text).casefold()))
 
 
-__all__ = ["OPENING_PAGES", "blocks_of", "is_headed", "stated_dois"]
+def _words(text: str) -> str:
+    """The first words of `text`, each as `_key` has it: what a heading opens with."""
+    return " ".join(filter(None, map(_key, text[:200].split())))
+
+
+__all__ = [
+    "OPENING_CHARACTERS",
+    "OPENING_PAGES",
+    "PAGE_CHARACTERS",
+    "Opening",
+    "stated_dois",
+    "states_only",
+]

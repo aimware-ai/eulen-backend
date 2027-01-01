@@ -641,11 +641,14 @@ class UploadIngestor:
         language = extraction.language or fallback_language or ""
         title = subject.title[:200]
         # The running heads and footers too, which no chunk has: some journals print the DOI there.
-        stated = stated_dois(
-            block.text
-            for page in extraction.document.pages
-            if extraction.entry.route is IngestionRoute.PAGED and page.number <= OPENING_PAGES
-            for block in page.blocks
+        # On a thread, as the reading was: what a page holds is its author's to choose.
+        stated = await asyncio.to_thread(
+            stated_dois,
+            (
+                "\n\n".join(block.text for block in page.blocks)
+                for page in extraction.document.pages
+                if extraction.entry.route is IngestionRoute.PAGED and page.number <= OPENING_PAGES
+            ),
         )
         async with self.database.session() as session:
             standing = await self.store.standing(session, subject.id)

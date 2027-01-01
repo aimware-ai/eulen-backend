@@ -279,7 +279,7 @@ class CrossrefProvider:
 
         **For retracted works Eulen already has on file, and nothing a student gave.** Of 544 drawn
         from the retraction feed, all had a record and 537 a title that tells the work
-        (`uploaded_papers.is_headed`); the title of the notice, which the feed itself carries, held
+        (`uploaded_papers.Opening`); the title of the notice, which the feed itself carries, held
         the work's for 466 (measured 2027-01-01)."""
         records = await self._records(dois, select="title", timeout=timeout)
         return {doi: _title(record) for doi, record in records.items()}

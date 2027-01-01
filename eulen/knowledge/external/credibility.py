@@ -210,6 +210,11 @@ class FlaggedWork:
     openalex: str | None
 
 
+NO_RECORD: Final = "?"
+"""What `SourceRecord.title` holds of a work Crossref was asked about and gave no record of. Not the
+empty title, which is a record's own answer: this one is asked again (`CredibilityStore.untitled`).
+It is the title of nothing (`uploaded_papers.MIN_TITLE`)."""
+
 _RESOLVER_PREFIX: Final = re.compile(r"(?:https?://)?(?:(?:dx|www)\.)?doi\.org/", re.IGNORECASE)
 """A DOI resolver's address, with or without a scheme and under any of its hosts.
 
@@ -742,8 +747,11 @@ class CredibilityStore:
             )
         return len(marked)
 
-    async def untitled(self, session: AsyncSession, *, after: str, limit: int) -> list[str]:
-        """The next DOIs, past `after`, of retracted works whose title has not been asked for.
+    async def untitled(
+        self, session: AsyncSession, *, after: str, limit: int, again: bool
+    ) -> list[str]:
+        """The next DOIs, past `after`, of retracted works whose title has not been asked for, and
+        where it is to be asked `again`, of those that were and had no record (`NO_RECORD`).
 
         **In the order of the DOIs and nothing else.** An order that put first the works students
         have uploaded would tell whoever is asked for the titles which those are (§32.167)."""
@@ -751,7 +759,7 @@ class CredibilityStore:
             select(SourceRecord.doi)
             .where(
                 SourceRecord.retracted.is_(True),
-                SourceRecord.title.is_(None),
+                or_(SourceRecord.title.is_(None), *((SourceRecord.title == NO_RECORD,) * again)),
                 SourceRecord.doi > after,
             )
             .order_by(SourceRecord.doi)
@@ -760,7 +768,8 @@ class CredibilityStore:
         return [doi for doi in found if doi is not None]
 
     async def entitle(self, session: AsyncSession, titles: Mapping[str, str]) -> None:
-        """Store the titles of these retracted works, by DOI, empty for one that has none.
+        """Store the titles of these retracted works, by DOI: empty for one whose record has none,
+        and `NO_RECORD` for one that no record was had of.
 
         `fetched_at` stays: it is when the flag was last confirmed. In DOI order (`record`)."""
         held = await session.scalars(
@@ -854,6 +863,7 @@ __all__ = [
     "CITATION_BOOST_CEILING",
     "CITATION_SCALE",
     "DOAJ_BOOST",
+    "NO_RECORD",
     "RECENCY_BOOST_CEILING",
     "RECENCY_HALF_LIFE_YEARS",
     "CredibilitySignals",

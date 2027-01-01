@@ -108,9 +108,11 @@ def render(data: bytes, *, pages: Sequence[int], dpi: int) -> tuple[PageImage, .
     return _apart("pypdfium2", _render, request, size=len(data))
 
 
-def text_layer(data: bytes, *, pages: int) -> tuple[str, ...]:
-    """The text a PDF carries on each of its first `pages` pages, nothing for one that is a scan."""
-    return _apart("pypdfium2", _text_layer, (data, pages, PAGE_SECONDS), size=len(data))
+def text_layer(data: bytes, *, pages: int, characters: int) -> tuple[str, ...]:
+    """The text a PDF carries on each of its first `pages` pages, `characters` of each at most, and
+    nothing for one that is a scan."""
+    request = (data, pages, characters, PAGE_SECONDS)
+    return _apart("pypdfium2", _text_layer, request, size=len(data))
 
 
 class Apart:
@@ -263,10 +265,10 @@ def _render(request: tuple[bytes, tuple[int, ...], int, float]) -> tuple[PageIma
     return tuple(drawn)
 
 
-def _text_layer(request: tuple[bytes, int, float]) -> tuple[str, ...]:
+def _text_layer(request: tuple[bytes, int, int, float]) -> tuple[str, ...]:
     import pypdfium2
 
-    data, pages, page_seconds = request
+    data, pages, characters, page_seconds = request
     texts: list[str] = []
     try:
         with (
@@ -277,7 +279,7 @@ def _text_layer(request: tuple[bytes, int, float]) -> tuple[str, ...]:
             for number in range(min(pages, len(document))):
                 next_page()
                 with closing(document[number]) as page, closing(page.get_textpage()) as text:
-                    texts.append(text.get_text_range())
+                    texts.append(text.get_text_range()[:characters])
     except pypdfium2.PdfiumError as error:
         raise DocumentParseError("pypdfium2", "the PDF could not be opened") from error
     return tuple(texts)

@@ -169,8 +169,8 @@ class SourceRecord(Base):
     """A retracted work's title, as Crossref records it, `RETRACTED: ` included (§32.167).
 
     **Of retracted works alone**, and learnt by the sweep for each of them whether or not anybody
-    has it (`jobs._learn_titles`). Empty where Crossref holds none, and null where it has not been
-    asked."""
+    has it (`jobs._learn_titles`). Empty where Crossref's record has none, `credibility.NO_RECORD`
+    where it gave no record, and null where it has not been asked."""
 
     citation_count: Mapped[int | None] = mapped_column(Integer, default=None)
     """Citations as the provider reported them — §10.7's citation-count re-ranking input.

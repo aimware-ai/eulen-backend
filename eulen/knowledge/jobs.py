@@ -66,12 +66,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage, StoragePrefix, content_addressed_key
 from eulen.data.scheduling import DueWorkRepository, ensure_system_schedule
-from eulen.knowledge import lifecycle
+from eulen.knowledge import corpus, lifecycle
 from eulen.knowledge.ingestion import apart
 from eulen.knowledge.ingestion.checkpoint import ORPHAN_DAYS
 from eulen.knowledge.ingestion.parsers import DocumentParseError
-from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind
-from eulen.knowledge.uploaded_papers import OPENING_PAGES, stated_dois
+from eulen.knowledge.models import CorpusDocument, DocumentKind
+from eulen.knowledge.uploaded_papers import OPENING_PAGES, PAGE_CHARACTERS, stated_dois
 
 logger = logging.getLogger(__name__)
 
@@ -334,23 +334,21 @@ async def _read_stated_dois(
     is_pdf = b"%PDF-" in data[:1024]
     if is_pdf:
         with suppress(DocumentParseError):
-            texts += await asyncio.to_thread(apart.text_layer, data, pages=OPENING_PAGES)
-    async with retention.database.session() as session:
-        if is_pdf:
-            texts += await session.scalars(
-                select(CorpusChunk.text)
-                .where(
-                    CorpusChunk.document_id == document_id,
-                    CorpusChunk.superseded_at.is_(None),
-                    CorpusChunk.page <= OPENING_PAGES,
-                )
-                .order_by(CorpusChunk.order_index)
+            texts += await asyncio.to_thread(
+                apart.text_layer, data, pages=OPENING_PAGES, characters=PAGE_CHARACTERS
             )
+        async with retention.database.session() as session:
+            extracted = await corpus.opening_pages(
+                session, [document_id], pages=OPENING_PAGES, characters=PAGE_CHARACTERS
+            )
+        texts += extracted.get(document_id, ())
+    stated = await asyncio.to_thread(stated_dois, texts)
+    async with retention.database.session() as session:
         await session.execute(
             update(CorpusDocument)
             # Unless it was sent again meanwhile, and so read.
             .where(CorpusDocument.id == document_id, CorpusDocument.stated_dois.is_(None))
-            .values(stated_dois=stated_dois(texts))
+            .values(stated_dois=stated)
         )
 
 

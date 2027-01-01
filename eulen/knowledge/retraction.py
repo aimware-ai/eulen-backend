@@ -17,19 +17,25 @@ from dataclasses import replace
 from itertools import batched
 from typing import Final
 
-from sqlalchemy import Text, any_, case, column, func, literal, select, table, union_all
-from sqlalchemy.dialects.postgresql import ARRAY, aggregate_order_by
+from sqlalchemy import Text, any_, column, func, literal, select, table, union_all
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.data.engine import Database
+from eulen.knowledge import corpus
 from eulen.knowledge.external.candidate_ranking import look_up
 from eulen.knowledge.external.credibility import CredibilitySignals, CredibilityStore, PapersMet
 from eulen.knowledge.external.models import SourceRecord
 from eulen.knowledge.external.works import paper_at
-from eulen.knowledge.models import CorpusChunk, CorpusDocument
+from eulen.knowledge.models import CorpusDocument
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.scope import saved_documents
-from eulen.knowledge.uploaded_papers import OPENING_PAGES, blocks_of, is_headed
+from eulen.knowledge.uploaded_papers import (
+    OPENING_CHARACTERS,
+    OPENING_PAGES,
+    Opening,
+    states_only,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -155,9 +161,11 @@ async def _uploaded(
     retracted paper (§32.167).
 
     **A DOI is not enough**: a comment, a review or a reading list prints that of another paper.
-    The file is the paper only where the paper's title also stands over its opening pages
-    (`uploaded_papers.is_headed`), and where no title is stored nothing is said. The pages are read
-    for a file that prints a retracted paper's DOI, and for no other.
+    The file is the paper only where no other work's DOI is printed beside it, and the paper's title
+    also stands over its opening pages (`uploaded_papers.Opening`); where no title is stored nothing
+    is said. The pages are read for such a file and for no other, no more of them than is compared,
+    and made ready once whatever number of titles they are compared with: a page of uploads waits
+    for this, and what a file holds is its author's to choose.
     """
     if not stated:
         return set()
@@ -171,37 +179,21 @@ async def _uploaded(
     )
     titles = {doi: title for doi, title in flagged.tuples() if doi and title}
     suspected = {
-        document_id: [titles[doi] for doi in dois if doi in titles]
+        document_id: possible
         for document_id, dois in stated.items()
-        if not titles.keys().isdisjoint(dois)
+        if (possible := [titles[doi] for doi in dois if doi in titles and states_only(dois, doi)])
     }
     if not suspected:
         return set()
-    # As the file has it: what a chunk repeats of the one before it is left out.
-    text = case(
-        (
-            CorpusChunk.carried_characters > 0,
-            func.substr(CorpusChunk.text, CorpusChunk.carried_characters + 1),
-        ),
-        else_=func.concat("\n\n", CorpusChunk.text),
+    pages = await corpus.opening_pages(
+        session, suspected, pages=OPENING_PAGES, characters=OPENING_CHARACTERS
     )
-    opening = await session.execute(
-        select(
-            CorpusChunk.document_id,
-            func.string_agg(text, aggregate_order_by(literal(""), CorpusChunk.order_index)),
-        )
-        .where(
-            CorpusChunk.document_id.in_(suspected),
-            CorpusChunk.superseded_at.is_(None),
-            CorpusChunk.page <= OPENING_PAGES,
-        )
-        .group_by(CorpusChunk.document_id)
-    )
-    return {
-        document_id
-        for document_id, pages in opening.tuples()
-        if any(is_headed(blocks_of(pages), title) for title in suspected[document_id])
-    }
+    told: set[uuid.UUID] = set()
+    for document_id, texts in pages.items():
+        opening = Opening(texts)
+        if any(opening.is_headed_by(title) for title in suspected[document_id]):
+            told.add(document_id)
+    return told
 
 
 async def known(session: AsyncSession, ids: Collection[uuid.UUID]) -> set[uuid.UUID]:
