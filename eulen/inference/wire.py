@@ -9,8 +9,9 @@ below); and, for an attachment whose text is not on the wire, a placeholder in i
 why — `ATTACHMENT_OMITTED` (displaced by the byte budget), `ATTACHMENT_UNREADABLE` (ingestion
 failed), `ATTACHMENT_PENDING` (still being read) or `ATTACHMENT_SHARED` (carried again by a
 later message, where it is rendered); and an image attachment's pixels, as an image part after
-`IMAGE_LABEL` naming its file. This module authors exactly seven short fixed strings — the two
-delimiters, the four placeholders and the image label — and copies everything else through
+`IMAGE_LABEL` naming its file; and, above the text of a retracted paper, `ATTACHMENT_RETRACTED`.
+This module authors exactly eight short fixed strings — the two delimiters, the four placeholders,
+the image label and that note — and copies everything else through
 unchanged, except that anything in an attachment's text or filename that would read as one of
 the delimiters is made inert (`_defang`, `_label`): a document is a stranger's text inside a
 student's message, and its closing delimiter is a string it can contain.
@@ -18,7 +19,8 @@ student's message, and its closing delimiter is a string it can contain.
 **Token effect:** roughly twelve tokens per attachment for the delimiters, and about twenty for
 a placeholder that replaces a payload of any size (a few more for the longer ones). An image
 adds at most 1,024 tokens (`IMAGE_TOKENS`) and is charged 4,096 bytes of the byte budget
-(`IMAGE_PAYLOAD_BYTES`), so the budget bounds images and text together. The delimiters are the
+(`IMAGE_PAYLOAD_BYTES`), so the budget bounds images and text together. The note on a retracted
+paper is about seventy, for such a file alone. The delimiters are the
 cheapest available way to tell the model where a student's own words end and an uploaded
 document begins, which is a distinction the retrieval-side security boundary (§21.4) depends on
 the model being able to make. The budget itself is what stops accumulated attachment payload
@@ -31,7 +33,8 @@ displaces an attachment**:
 replacing an older attachment's payload rewrites the prefix at that point, so every
 message after it re-enters as uncached input once. That is the deliberate trade §9.3
 names — a long thread degrades and keeps working rather than hard-failing — and it costs
-one turn's prefix, not every turn's.
+one turn's prefix, not every turn's. A file that becomes known to be a retracted paper, or stops
+being, costs the same once.
 
 ---
 
@@ -114,6 +117,15 @@ read, and would make the byte budget count one payload while sending several. **
 where the content went rather than going silent**, for `ATTACHMENT_OMITTED`'s reason: a
 model shown a message that plainly refers to a file, with no trace of it, answers as though
 the file had never been there."""
+
+ATTACHMENT_RETRACTED: Final = (
+    "[note from Eulen: this file is a paper that has been retracted since it was published. You "
+    "may still use it. Wherever you do, say plainly, in the language you are writing in, that the "
+    "paper was retracted, and do not present what it found as established. Do not guess why it was "
+    "retracted, and do not say that any other source was checked.]"
+)
+"""The line between a file's opening delimiter and its text, where the file is a retracted paper
+(§32.167): `passages.RETRACTED_INSTRUCTION` for a file that is read whole and so is no passage."""
 
 IMAGE_LABEL: Final = "[image: {label}]"
 """The line before an attachment's pixels, naming the file they are, so an image is tied to the
@@ -202,6 +214,9 @@ class Attachment:
     image: str | None = None
     """The image as a `data:` URL, already bounded to what the model reads
     (`attachment_context.vision_image`), or `None` for a file that is not an image."""
+
+    retracted: bool = False
+    """Whether the file is a paper known to be retracted, which the model is then told."""
 
     @property
     def payload_bytes(self) -> int:
@@ -395,6 +410,7 @@ def render_attachments(
             "\n".join(
                 (
                     ATTACHMENT_OPEN.format(label=label),
+                    *((ATTACHMENT_RETRACTED,) if attachment.retracted else ()),
                     _defang(attachment.text),
                     ATTACHMENT_CLOSE.format(label=label),
                 )

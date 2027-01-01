@@ -749,7 +749,8 @@ async def on_startup(
         metering=metering,
         interval=timedelta(hours=settings.retraction_refresh_hours),
     )
-    # The superseded-chunk retention sweep, also on the scheduled queue. It needs the database,
+    # The superseded-chunk retention sweep, also on the scheduled queue, and the job that reads the
+    # DOIs of files stored without them (§32.167). Each needs the database,
     # the bucket and nothing else: `knowledge/lifecycle.py` answers "is anything citing this" in
     # SQL, and "does any row name this page render" the same way — the bucket is only asked what
     # it holds, because a content address says nothing about who references it.

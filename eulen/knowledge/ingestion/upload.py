@@ -92,6 +92,7 @@ from eulen.knowledge.models import (
     CorpusPageImage,
     DocumentKind,
 )
+from eulen.knowledge.uploaded_papers import OPENING_PAGES, stated_dois
 
 logger = logging.getLogger(__name__)
 
@@ -639,6 +640,13 @@ class UploadIngestor:
         now = datetime.now(UTC)
         language = extraction.language or fallback_language or ""
         title = subject.title[:200]
+        # The running heads and footers too, which no chunk has: some journals print the DOI there.
+        stated = stated_dois(
+            block.text
+            for page in extraction.document.pages
+            if extraction.entry.route is IngestionRoute.PAGED and page.number <= OPENING_PAGES
+            for block in page.blocks
+        )
         async with self.database.session() as session:
             standing = await self.store.standing(session, subject.id)
             if standing is None:
@@ -663,6 +671,7 @@ class UploadIngestor:
                 existing.parse_engine = extraction.document.engine
                 existing.parse_confidence = extraction.parse_confidence
                 existing.content_sha256 = subject.sha256
+                existing.stated_dois = stated
                 document = existing
             else:
                 document = await corpus.add_document(
@@ -676,6 +685,7 @@ class UploadIngestor:
                     parse_engine=extraction.document.engine,
                     parse_confidence=extraction.parse_confidence,
                     content_sha256=subject.sha256,
+                    stated_dois=stated,
                     document_id=subject.id,
                 )
             document.ingestion_version = INGESTION_VERSION

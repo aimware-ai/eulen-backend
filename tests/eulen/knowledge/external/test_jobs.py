@@ -288,10 +288,12 @@ THIRD = "10.1016/j.retracted.2021.03"
 
 def crossref_paging(*dois: str | None) -> tuple[CrossrefProvider, list[str]]:
     """Crossref with one notice on each page of the whole feed, a page that is `None` failing,
-    and nothing in the last days. With it, every filter it was asked, in order."""
+    and nothing in the last days. With it, every filter its feed was asked with, in order."""
     asked: list[str] = []
 
     def handler(request: httpx2.Request) -> httpx2.Response:
+        if "cursor" not in request.url.params:
+            return httpx2.Response(200, json={"message": {"items": []}})
         asked.append(request.url.params["filter"])
         if "from-update-date" in asked[-1]:
             return httpx2.Response(200, json={"message": {"items": []}})
@@ -642,7 +644,7 @@ async def test_without_an_openalex_key_nothing_is_asked_and_nothing_clears(
 
     assert excluded(await stored(session))
     assert asked == []
-    assert [r for r in seen if "doi:" in r.url.params.get("filter", "")] == []
+    assert [r for r in seen if r.url.params.get("select") == "DOI,updated-by"] == []
 
 
 async def test_an_outage_at_either_source_while_checking_clears_nothing(
@@ -685,7 +687,7 @@ async def test_what_the_feed_just_marked_is_not_asked_about_again(
     await refresh_retractions(sweep(database, crossref, openalex))
 
     assert excluded(await stored(session, RETRACTED))
-    assert [r for r in seen if "doi:" in r.url.params.get("filter", "")] == []
+    assert [r for r in seen if r.url.params.get("select") == "DOI,updated-by"] == []
     assert asked == []
 
 
@@ -930,3 +932,74 @@ async def test_only_being_stopped_goes_past_the_step_that_reads_openalexs_list(
     else:
         with pytest.raises(asyncio.CancelledError):
             await sweep_jobs._learn_from_openalex(held)
+
+
+# ------------------------------------------------------------------- the titles of the works ---
+
+
+def crossref_entitling(
+    titles: dict[str, str], *, fails_at: int | None = None
+) -> tuple[CrossrefProvider, list[list[str]]]:
+    """Crossref with an empty feed and these titles, its `fails_at`th request for them failing;
+    and the DOIs each of those requests named."""
+    asked: list[list[str]] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.params.get("select") != "DOI,title":
+            return httpx2.Response(200, json={"message": {"items": []}})
+        named = [part.removeprefix("doi:") for part in request.url.params["filter"].split(",")]
+        asked.append(named)
+        if len(asked) == fails_at:
+            return httpx2.Response(503)
+        items = [{"DOI": doi.upper(), "title": [titles[doi]]} for doi in named if doi in titles]
+        return httpx2.Response(200, json={"message": {"items": items}})
+
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    return CrossrefProvider(client, contact_email=None), asked
+
+
+async def _titles(session: AsyncSession) -> dict[str | None, str | None]:
+    session.expire_all()
+    found = await session.execute(select(SourceRecord.doi, SourceRecord.title))
+    return dict(found.tuples().all())
+
+
+async def test_every_retracted_work_gets_its_title_once_and_a_failure_costs_a_day(
+    session: AsyncSession, database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sweep_jobs, "TITLES_AT_ONCE", 2)
+    dois = [f"10.1016/j.titled.{number}" for number in range(3)]
+    for doi in dois:
+        await flag(session, doi)
+    titles = {
+        dois[0]: "RETRACTED: Mitosis in <i>E. coli</i> m<scp>RNA</scp>",
+        dois[2]: "&lt;p&gt;Cells &amp;amp; Tissues&lt;/p&gt;",
+    }
+
+    crossref, asked = crossref_entitling(titles, fails_at=2)
+    await refresh_retractions(sweep(database, crossref))
+    assert asked == [dois[:2], dois[2:]]
+    assert await _titles(session) == {
+        dois[0]: "RETRACTED: Mitosis in E. coli mRNA",
+        dois[1]: "",
+        dois[2]: None,
+    }
+
+    crossref, asked = crossref_entitling(titles)
+    await refresh_retractions(sweep(database, crossref))
+    await refresh_retractions(sweep(database, crossref))
+    assert asked == [dois[2:]]
+    assert (await _titles(session))[dois[2]] == "Cells & Tissues"
+
+
+async def test_no_title_is_asked_for_once_the_run_has_had_its_time(
+    session: AsyncSession, database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sweep_jobs, "TITLES_UNTIL", timedelta(0))
+    await flag(session, RETRACTED)
+    crossref, asked = crossref_entitling({RETRACTED: "A title"})
+
+    await refresh_retractions(sweep(database, crossref))
+
+    assert asked == []
+    assert await _titles(session) == {RETRACTED: None}

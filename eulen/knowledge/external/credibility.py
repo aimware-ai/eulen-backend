@@ -742,6 +742,38 @@ class CredibilityStore:
             )
         return len(marked)
 
+    async def untitled(self, session: AsyncSession, *, after: str, limit: int) -> list[str]:
+        """The next DOIs, past `after`, of retracted works whose title has not been asked for.
+
+        **In the order of the DOIs and nothing else.** An order that put first the works students
+        have uploaded would tell whoever is asked for the titles which those are (§32.167)."""
+        found = await session.scalars(
+            select(SourceRecord.doi)
+            .where(
+                SourceRecord.retracted.is_(True),
+                SourceRecord.title.is_(None),
+                SourceRecord.doi > after,
+            )
+            .order_by(SourceRecord.doi)
+            .limit(limit)
+        )
+        return [doi for doi in found if doi is not None]
+
+    async def entitle(self, session: AsyncSession, titles: Mapping[str, str]) -> None:
+        """Store the titles of these retracted works, by DOI, empty for one that has none.
+
+        `fetched_at` stays: it is when the flag was last confirmed. In DOI order (`record`)."""
+        held = await session.scalars(
+            select(SourceRecord)
+            .where(SourceRecord.doi.in_(titles), SourceRecord.retracted.is_(True))
+            .order_by(SourceRecord.doi.collate("C"))
+            .with_for_update()
+        )
+        for record in held:
+            if record.doi is not None:
+                record.title = titles[record.doi]
+        await session.flush()
+
     async def oldest_retractions(
         self, session: AsyncSession, *, before: datetime, limit: int
     ) -> list[FlaggedWork]:
@@ -811,6 +843,7 @@ class CredibilityStore:
         for record in held.scalars():
             if record.retracted and record.id in cleared:
                 record.retracted = False
+                record.title = None
                 count += 1
             record.fetched_at = now
         await session.flush()

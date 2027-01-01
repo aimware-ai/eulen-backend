@@ -28,6 +28,12 @@ as `failed`/`interrupted`. The upload is intact; uploading it again starts a fre
 The credits need no handling here: the metering sweep releases an action past the same
 lease, charging nothing (`eulen/accounts/jobs.py`).
 
+**The third job reads the DOIs of files stored without them** (§32.167): an upload from before
+`corpus_documents.stated_dois`, or one a worker of the previous version wrote during a release. It
+opens the stored file again in a process of its own and reads its text layer, and the text already
+extracted of it for a page that is a scan. No engine reads it a second time, nobody is charged, no
+outside service is asked, and the log says how many files and nothing of any.
+
 **One scheduling mechanism** (§24.4, §32.8), the same as §32.40's retraction sweep: a
 `due_work` row with a `next_run_at`, claimed with `FOR UPDATE SKIP LOCKED`, under a
 system-owned reference. The job schedules its successor **before** it does any work, for
@@ -44,18 +50,28 @@ so no cursor has to survive between runs.
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
+import uuid
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Protocol
 
+from botocore.exceptions import ClientError
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.data.engine import Database
-from eulen.data.objects import ObjectStorage
+from eulen.data.objects import ObjectStorage, StoragePrefix, content_addressed_key
 from eulen.data.scheduling import DueWorkRepository, ensure_system_schedule
 from eulen.knowledge import lifecycle
+from eulen.knowledge.ingestion import apart
 from eulen.knowledge.ingestion.checkpoint import ORPHAN_DAYS
+from eulen.knowledge.ingestion.parsers import DocumentParseError
+from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind
+from eulen.knowledge.uploaded_papers import OPENING_PAGES, stated_dois
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +83,22 @@ CONTEXT_CORPUS_RETENTION: Final = "corpus_retention"
 
 SWEEP_STALLED_INGESTIONS: Final = "sweep_stalled_ingestions"
 """The `due_work.kind` of the stalled-ingestion sweep, and its own system-owned reference."""
+
+READ_STATED_DOIS: Final = "read_stated_dois"
+"""The `due_work.kind` of the job that reads the DOIs of files stored without them, and its own
+system-owned reference. It runs on `CorpusRetention`'s database and bucket."""
+
+STATED_DOIS_INTERVAL: Final = timedelta(days=1)
+"""How often files stored without their DOIs are looked for. Once the files of before the column are
+read there are none, and a run is one query."""
+
+STATED_DOIS_DELAY: Final = timedelta(hours=1)
+"""How long after the release that brings the job it first runs. Services are deployed one by one: a
+worker that is still the version before does not know the job, and its row would be lost."""
+
+STATED_DOIS_SECONDS: Final = 600.0
+"""How long into a run another file may be opened, two thirds of the job's limit
+(`worker.JOB_TIMEOUT_SECONDS`). The rest of the files are the next run's."""
 
 CONTEXT_INGESTION_SWEEP: Final = "ingestion_sweep"
 """Where `worker.py` puts the stalled-ingestion sweep's collaborators on the ARQ context."""
@@ -244,29 +276,114 @@ async def sweep_stalled_ingestions(ctx: dict[str, Any]) -> int:
     return ended
 
 
-async def ensure_corpus_schedules(database: Database, now: datetime) -> None:
-    """Make sure both sweeps have a pending row (§24.4).
+async def read_stated_dois(ctx: dict[str, Any]) -> int:
+    """Read the DOIs that uploads stored without them print (§32.167), and return of how many files.
 
-    **Due at one interval rather than immediately**, unlike §32.40's sweep. Nothing is
+    A file that cannot be read says none. One the bucket or the reader did not answer for is left
+    for the next run, and costs the others nothing.
+    """
+    retention: CorpusRetention = ctx[CONTEXT_CORPUS_RETENTION]
+    async with retention.database.session() as session:
+        await DueWorkRepository(session).ensure_scheduled(
+            READ_STATED_DOIS,
+            datetime.now(UTC) + STATED_DOIS_INTERVAL,
+            reference=READ_STATED_DOIS,
+        )
+        found = await session.execute(
+            select(CorpusDocument.id, CorpusDocument.content_sha256).where(
+                CorpusDocument.kind == DocumentKind.USER_UPLOAD,
+                CorpusDocument.stated_dois.is_(None),
+                # A kept passage and a reference are the student's own too, and have no file.
+                CorpusDocument.content_sha256.is_not(None),
+            )
+        )
+        waiting = [(document_id, digest) for document_id, digest in found.tuples() if digest]
+    started = time.monotonic()
+    read = 0
+    for document_id, digest in waiting:
+        if time.monotonic() - started > STATED_DOIS_SECONDS:
+            break
+        try:
+            await _read_stated_dois(retention, document_id, digest)
+        except Exception as error:
+            # Its type alone: what a reader says of a file can quote it.
+            logger.warning(
+                "A stored file could not be read for the DOIs it states; the next run tries again",
+                extra={"reason": type(error).__name__},
+            )
+        else:
+            read += 1
+    if waiting:
+        logger.info(
+            "Stored files were read for the DOIs they state",
+            extra={"files_read": read, "files_waiting": len(waiting) - read},
+        )
+    return read
+
+
+async def _read_stated_dois(
+    retention: CorpusRetention, document_id: uuid.UUID, digest: str
+) -> None:
+    try:
+        data = await retention.storage.get(content_addressed_key(StoragePrefix.ATTACHMENT, digest))
+    except ClientError as error:
+        if error.response["ResponseMetadata"]["HTTPStatusCode"] != 404:
+            raise
+        data = b""
+    texts: list[str] = []
+    is_pdf = b"%PDF-" in data[:1024]
+    if is_pdf:
+        with suppress(DocumentParseError):
+            texts += await asyncio.to_thread(apart.text_layer, data, pages=OPENING_PAGES)
+    async with retention.database.session() as session:
+        if is_pdf:
+            texts += await session.scalars(
+                select(CorpusChunk.text)
+                .where(
+                    CorpusChunk.document_id == document_id,
+                    CorpusChunk.superseded_at.is_(None),
+                    CorpusChunk.page <= OPENING_PAGES,
+                )
+                .order_by(CorpusChunk.order_index)
+            )
+        await session.execute(
+            update(CorpusDocument)
+            # Unless it was sent again meanwhile, and so read.
+            .where(CorpusDocument.id == document_id, CorpusDocument.stated_dois.is_(None))
+            .values(stated_dois=stated_dois(texts))
+        )
+
+
+async def ensure_corpus_schedules(database: Database, now: datetime) -> None:
+    """Make sure the three jobs have a pending row (§24.4).
+
+    **The sweeps are due at one interval rather than immediately**, unlike §32.40's. Nothing is
     wrong while the retention sweep has not run: an unswept corpus is merely larger than it
     needs to be, and every guarantee — the citation resolves, the superseded text is
     unreachable from retrieval — already holds without it. A fresh deployment has nothing
     superseded at all, so a sweep at boot would be a table scan that could not find anything.
+
+    The DOIs of files already stored are read within the hour (`STATED_DOIS_DELAY`): until they are,
+    a student's retracted paper says nothing.
     """
     await ensure_system_schedule(database, SWEEP_SUPERSEDED_CHUNKS, now + timedelta(days=1))
     await ensure_system_schedule(database, SWEEP_STALLED_INGESTIONS, now + STALLED_SWEEP_INTERVAL)
+    await ensure_system_schedule(database, READ_STATED_DOIS, now + STATED_DOIS_DELAY)
 
 
 __all__ = [
     "CONTEXT_CORPUS_RETENTION",
     "CONTEXT_INGESTION_SWEEP",
+    "READ_STATED_DOIS",
     "STALLED_SWEEP_INTERVAL",
+    "STATED_DOIS_DELAY",
     "SWEEP_STALLED_INGESTIONS",
     "SWEEP_SUPERSEDED_CHUNKS",
     "CorpusRetention",
     "IngestionSweep",
     "StalledAttachments",
     "ensure_corpus_schedules",
+    "read_stated_dois",
     "sweep_stalled_ingestions",
     "sweep_superseded_chunks",
 ]

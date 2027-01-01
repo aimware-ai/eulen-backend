@@ -20,6 +20,7 @@ directly, because it is an invariant no schema constraint holds.
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 import uuid
 from collections.abc import Sequence
@@ -28,12 +29,14 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
+import httpx2
 import pytest
 from sqlalchemy import delete, select
 from sqlalchemy.pool import QueuePool
 
 from eulen.accounts.buckets import BucketEngine
 from eulen.accounts.credits import CreditService
+from eulen.accounts.events.outbox import OutboundEvent
 from eulen.accounts.events.tinybird import build_cost_ledger_stream
 from eulen.accounts.ledger import Reservation, reservation_for
 from eulen.accounts.metering import (
@@ -54,6 +57,7 @@ from eulen.data.objects import StoragePrefix, content_addressed_key, sha256_dige
 from eulen.data.redis import RedisConnection
 from eulen.knowledge import corpus
 from eulen.knowledge.corpus import Embedded
+from eulen.knowledge.external.models import SourceRecord
 from eulen.knowledge.ingestion import upload
 from eulen.knowledge.ingestion.azure_ocr import AZURE_DOCUMENT_INTELLIGENCE_ENGINE
 from eulen.knowledge.ingestion.grobid import GrobidClient
@@ -281,6 +285,38 @@ async def test_an_upload_becomes_citable_chunks(
     assert chunks
     assert all(chunk.page == 1 and chunk.bbox is not None for chunk in chunks)
     assert all(chunk.search_vector is not None for chunk in chunks)
+
+
+async def test_an_upload_keeps_the_dois_its_opening_pages_print_and_tells_nobody(
+    database: Database,
+    student: uuid.UUID,
+    metering: CreditService,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Only a PDF's, and on the student's own document alone (§32.167)."""
+
+    async def refused(*_: object, **__: object) -> None:
+        raise AssertionError("reading a student's file must ask nobody")
+
+    monkeypatch.setattr(httpx2.AsyncClient, "send", refused)
+    caplog.set_level(logging.DEBUG)
+    kept = {}
+    for name, mime, data in (
+        ("paper.pdf", PDF, born_digital_pdf([*LINES, "https://doi.org/10.5555/the.paper"])),
+        ("notes.txt", TEXT, b"I read https://doi.org/10.5555/the.paper today, and it was good."),
+    ):
+        identifier, key = await _attachment(database, student, data, mime=mime, filename=name)
+        await _ingestor(database, FakeStorage({key: data}), metering).run(identifier)
+        async with database.session() as session:
+            kept[name] = (await session.get_one(CorpusDocument, identifier)).stated_dois
+
+    assert kept == {"paper.pdf": ["10.5555/the.paper"], "notes.txt": []}
+    assert not [each for each in caplog.records if "the.paper" in str(vars(each))]
+    async with database.session() as session:
+        assert (await session.scalars(select(SourceRecord))).all() == []
+        events = (await session.scalars(select(OutboundEvent))).all()
+    assert not [each for each in events if "the.paper" in str(vars(each))]
 
 
 async def test_the_corpus_document_takes_the_attachments_own_id(

@@ -405,6 +405,16 @@ class CorpusDocument(Base):
     other names. Null for a book and a student's own file, which no outside source gave, and for a
     document stored before the column that has not been met since and that 0118 could not name."""
 
+    stated_dois: Mapped[list[str] | None] = mapped_column(ARRAY(Text), default=None)
+    """Every DOI the opening pages of a PDF a student uploaded print (`uploaded_papers`, §32.167).
+
+    **Not which paper it is**, which is why it is not `source_name`: a comment prints the DOI of
+    what it comments on. `retraction.retracted` also asks for the paper's title. Nothing that is
+    here is ever sent to an outside service.
+
+    Empty where there is none, or the file is no PDF. Null where nobody has looked: a document that
+    is not an upload, and an upload from before the column until `jobs.read_stated_dois` has."""
+
     preprint: Mapped[bool] = mapped_column(
         Boolean, server_default=sql_text("false"), nullable=False
     )

@@ -19,6 +19,7 @@ import threading
 import uuid
 import zipfile
 from dataclasses import replace
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -26,7 +27,7 @@ import httpx2
 import pytest
 from botocore.exceptions import ClientError
 from fastapi import FastAPI, status
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.pool import QueuePool
 
 from eulen.accounts.errors import ErrorCode
@@ -40,9 +41,11 @@ from eulen.data.engine import Database
 from eulen.data.objects import StoragePrefix, content_addressed_key, sha256_digest
 from eulen.inference.wire import (
     ATTACHMENT_PENDING,
+    ATTACHMENT_RETRACTED,
     ATTACHMENT_UNREADABLE,
     AttachmentState,
 )
+from eulen.knowledge.external.credibility import CredibilityStore
 from eulen.knowledge.ingestion import sniff as sniffing
 from eulen.knowledge.ingestion import staging
 from eulen.knowledge.ingestion.staging import staged_key
@@ -185,6 +188,35 @@ async def test_a_ready_file_is_shown_to_the_model_inside_its_delimiters(
     assert "ATTACHED-LECTURE-MARKER" in shown[0]
     assert "[attachment: lecture.pdf]" in shown[0]
     assert "[end of attachment: lecture.pdf]" in shown[0]
+
+
+async def test_a_file_that_is_a_retracted_paper_says_so_to_the_model(
+    api: httpx2.AsyncClient, api_app: FastAPI, student: str
+) -> None:
+    """A whole file is in front of the model with no passage and so no passage's note (§32.167)."""
+    recorder = _Recorder()
+    runtime = install(api_app, recorder)
+    title = "Mitosis and the Separation of Chromosomes in Cultured Human Cells"
+    attachment = await _file(
+        runtime.database, uuid.UUID(student), IngestStatus.READY, text=f"{title}\n\nA. Author 1"
+    )
+    async with runtime.database.session() as session:
+        document = await session.get_one(CorpusDocument, attachment)
+        document.stated_dois = ["10.5555/the.paper"]
+        await session.execute(
+            update(CorpusChunk).values(page=1, bbox={"x0": 0.1, "y0": 0.1, "x1": 0.9, "y1": 0.9})
+        )
+    thread_id = await _thread(api)
+    await _post(api, thread_id, "Summarise the attached paper", attachment)
+    async with runtime.database.session() as session:
+        store = CredibilityStore()
+        await store.set_retracted(session, ["10.5555/the.paper"], now=datetime.now(UTC))
+        await store.entitle(session, {"10.5555/the.paper": f"RETRACTED: {title}"})
+    await _post(api, thread_id, "And what does it conclude?")
+
+    before, after = recorder.streamed()
+    assert _escaped(ATTACHMENT_RETRACTED) not in before
+    assert after.count(_escaped(ATTACHMENT_RETRACTED)) == 1
 
 
 async def test_a_file_read_back_from_overlapping_chunks_shows_each_line_once(

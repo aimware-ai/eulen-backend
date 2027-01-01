@@ -10,11 +10,11 @@ and nine megabytes of PDF a million objects, two gigabytes to the library that c
 them can be asked to stop, so what a file does to its reader it does in a child process
 (`external/reader.py`), with a limit on its time and one on its memory.
 
-**A process a call, and one a parser.** `sanitise`, `probe` and `render` start one each time. A
-parser keeps one (`Apart`), because it takes seconds to import, and Docling's models nine more and a
-gigabyte: so there each file waits for the one before it. That is why `probe` also draws what
-Docling will draw: a page that takes for ever is found where nobody is waiting behind it. A file
-whose job has given up is let go of, or those behind it would wait for nobody (`stopped_by`).
+**A process a call, and one a parser.** `sanitise`, `probe`, `render` and `text_layer` start one
+each time. A parser keeps one (`Apart`), because it takes seconds to import, and Docling's models
+nine more and a gigabyte: so there each file waits for the one before it. That is why `probe` also
+draws what Docling will draw: a page that takes for ever is found where nobody is waiting behind it.
+A file whose job has given up is let go of, or those behind it would wait for nobody (`stopped_by`).
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ import faulthandler
 import io
 import threading
 from collections.abc import Callable, Generator, Sequence
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from functools import cache
 from typing import Final, cast
@@ -45,6 +45,7 @@ from eulen.knowledge.ingestion.parsers import (
 )
 from eulen.knowledge.ingestion.render import render_pages
 from eulen.knowledge.ingestion.structural import DoclingParser
+from eulen.knowledge.pdfium import PDFIUM_LOCK
 
 PAGE_SECONDS: Final = 30.0
 """How long one page may take to be read, or drawn. The slowest of 1,141 real pages took 1.2 seconds
@@ -105,6 +106,11 @@ def render(data: bytes, *, pages: Sequence[int], dpi: int) -> tuple[PageImage, .
     """`render.render_pages`."""
     request = (data, tuple(pages), dpi, PAGE_SECONDS)
     return _apart("pypdfium2", _render, request, size=len(data))
+
+
+def text_layer(data: bytes, *, pages: int) -> tuple[str, ...]:
+    """The text a PDF carries on each of its first `pages` pages, nothing for one that is a scan."""
+    return _apart("pypdfium2", _text_layer, (data, pages, PAGE_SECONDS), size=len(data))
 
 
 class Apart:
@@ -257,6 +263,26 @@ def _render(request: tuple[bytes, tuple[int, ...], int, float]) -> tuple[PageIma
     return tuple(drawn)
 
 
+def _text_layer(request: tuple[bytes, int, float]) -> tuple[str, ...]:
+    import pypdfium2
+
+    data, pages, page_seconds = request
+    texts: list[str] = []
+    try:
+        with (
+            PDFIUM_LOCK,
+            _page_by_page(page_seconds) as next_page,
+            closing(pypdfium2.PdfDocument(data)) as document,
+        ):
+            for number in range(min(pages, len(document))):
+                next_page()
+                with closing(document[number]) as page, closing(page.get_textpage()) as text:
+                    texts.append(text.get_text_range())
+    except pypdfium2.PdfiumError as error:
+        raise DocumentParseError("pypdfium2", "the PDF could not be opened") from error
+    return tuple(texts)
+
+
 @contextmanager
 def _page_by_page(seconds: float) -> Generator[Callable[[], None]]:
     """End this process, a child's, unless what is yielded is called again within `seconds`.
@@ -287,4 +313,5 @@ __all__ = [
     "render",
     "sanitise",
     "stopped_by",
+    "text_layer",
 ]

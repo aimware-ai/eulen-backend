@@ -148,9 +148,10 @@ RETRACTED_NOTE: Final = "retracted since it was published"
 """What the line above a passage adds where its paper is known to be retracted (§32.166)."""
 
 RETRACTED_INSTRUCTION: Final = (
-    "A passage marked as retracted is from a paper the person saved, and that paper has since been "
-    "retracted. You may still use it. Wherever you do, say plainly, in the language you are "
-    "writing in, that the paper was retracted, and do not present what it found as established. "
+    "A passage marked as retracted is from a paper the person saved or uploaded, and that paper "
+    "has since been retracted. You may still use it. Wherever you do, say plainly, in the language "
+    "you are writing in, that the paper was retracted, and do not present what it found as "
+    "established. "
     "Do not guess why it was retracted, and do not say that any other source was checked."
 )
 """The founder's decision of 2026-12-31 (§32.166), sent only with such a passage."""

@@ -58,6 +58,10 @@ source does not return, a failed request, an unkeyed OpenAlex and a work either 
 leave the flag as it was; this is the rule that keeps an outage from disarming the gate, applied
 to the one place the gate can be lowered. The notices stay excluded, and because they are never
 cleared they are never set again.
+
+**Last, the titles of the works flagged** (`_learn_titles`, §32.167), by which a student's own PDF
+is told to be one of them. Crossref is asked for the title of every retracted work in turn, never
+for those that somebody has uploaded: which those are is nobody's business but the student's.
 """
 
 from __future__ import annotations
@@ -182,6 +186,15 @@ rather than being open-ended; and §32.73 paces each request as it does each pag
 most one Crossref request and two billed OpenAlex ones, so a run costs at most $0.016 and takes
 at most 160 of OpenAlex's 900 daily calls. A run that reads the whole feed takes about 335 more
 (33,457 works on 2026-12-31, `PER_PAGE_MAXIMUM` to a page)."""
+
+TITLES_AT_ONCE: Final = 100
+"""How many works one request asks the titles of: two and a half seconds, and four kilobytes of
+address (measured 2027-01-01)."""
+
+TITLES_UNTIL: Final = timedelta(minutes=45)
+"""How long into a run another request for titles may start, so that the run ends within its limit
+(`RETRACTION_JOB_TIMEOUT_SECONDS`). The 84,700 works flagged on 2027-01-01 are 850 requests, some
+35 minutes: a run that finds none of them asked asks for most or all, and the next for the rest."""
 
 
 def _withdrawn(
@@ -369,6 +382,39 @@ async def _verify_flags(sweep: RetractionSweep, *, started: datetime) -> int:
     return cleared
 
 
+async def _learn_titles(sweep: RetractionSweep, *, started: datetime) -> None:
+    """Store the title of every retracted work that has not been asked for (§32.167).
+
+    A work Crossref does not hold, or holds without a title, is stored with an empty one and not
+    asked for again. Each answer is committed on its own, and nothing here fails the sweep: what is
+    not asked today is the next run's.
+    """
+    store = CredibilityStore()
+    asked = ""
+    learnt = 0
+    try:
+        while datetime.now(UTC) - started < TITLES_UNTIL:
+            async with sweep.database.session() as session:
+                works = await store.untitled(session, after=asked, limit=TITLES_AT_ONCE)
+            if not works:
+                break
+            async with _slot(sweep, CROSSREF) as decision:
+                if not decision.allowed:
+                    break
+                titles = await sweep.crossref.titles(works, timeout=REQUEST_SECONDS)
+            async with sweep.database.session() as session:
+                await store.entitle(session, {doi: titles.get(doi, "") for doi in works})
+            asked = works[-1]
+            learnt += len(titles)
+    except Exception:
+        logger.warning(
+            "The titles of retracted works could not all be read; the next run goes on",
+            exc_info=True,
+        )
+    if learnt:
+        logger.info("The titles of retracted works were read", extra={"titles_read": learnt})
+
+
 async def refresh_retractions(ctx: dict[str, Any]) -> int:
     """Ask Crossref what has been retracted and record it, then check the flags held against
     Crossref and OpenAlex (§32.40).
@@ -411,6 +457,7 @@ async def refresh_retractions(ctx: dict[str, Any]) -> int:
             await _learn_from_openalex(sweep)
 
     cleared = await _verify_flags(sweep, started=started)
+    await _learn_titles(sweep, started=started)
 
     logger.info(
         "Retraction sweep complete",

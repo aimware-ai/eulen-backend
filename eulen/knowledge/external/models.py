@@ -89,7 +89,8 @@ class SourceRecord(Base):
     predatory-journal blocklist exists, Beall's List is defunct and Cabells has no confirmed
     API — so what is built instead is DOAJ membership as a positive legitimacy signal,
     Crossref/Retraction Watch for exclusion, and citation-count and recency re-ranking.
-    Those are these columns, and there are no others because there is nothing else to have.
+    Those are these columns, and `title`, which is no signal: it tells whether a student's own PDF
+    is the retracted work it names (§32.167).
     """
 
     __tablename__ = "source_records"
@@ -163,6 +164,13 @@ class SourceRecord(Base):
     what `False` already means. The honest reading of this column is therefore *"nothing
     Eulen has seen says this is retracted"*, and `fetched_at` is how recently that was true.
     """
+
+    title: Mapped[str | None] = mapped_column(Text, default=None)
+    """A retracted work's title, as Crossref records it, `RETRACTED: ` included (§32.167).
+
+    **Of retracted works alone**, and learnt by the sweep for each of them whether or not anybody
+    has it (`jobs._learn_titles`). Empty where Crossref holds none, and null where it has not been
+    asked."""
 
     citation_count: Mapped[int | None] = mapped_column(Integer, default=None)
     """Citations as the provider reported them — §10.7's citation-count re-ranking input.

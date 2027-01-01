@@ -269,6 +269,7 @@ async def add_document(
     parse_confidence: float | None = None,
     content_sha256: str | None = None,
     source_name: str | None = None,
+    stated_dois: Sequence[str] | None = None,
     document_id: uuid.UUID | None = None,
 ) -> CorpusDocument:
     """Record one source document (§4.2, §10.3.1).
@@ -300,6 +301,7 @@ async def add_document(
         parse_confidence=parse_confidence,
         content_sha256=content_sha256,
         source_name=source_name,
+        stated_dois=None if stated_dois is None else [*stated_dois],
     )
     session.add(document)
     await session.flush()

@@ -12,21 +12,24 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from itertools import batched
 from typing import Final
 
-from sqlalchemy import column, func, select, table, union_all
+from sqlalchemy import Text, any_, case, column, func, literal, select, table, union_all
+from sqlalchemy.dialects.postgresql import ARRAY, aggregate_order_by
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.data.engine import Database
 from eulen.knowledge.external.candidate_ranking import look_up
 from eulen.knowledge.external.credibility import CredibilitySignals, CredibilityStore, PapersMet
+from eulen.knowledge.external.models import SourceRecord
 from eulen.knowledge.external.works import paper_at
-from eulen.knowledge.models import CorpusDocument
+from eulen.knowledge.models import CorpusChunk, CorpusDocument
 from eulen.knowledge.passages import Passage
 from eulen.knowledge.scope import saved_documents
+from eulen.knowledge.uploaded_papers import OPENING_PAGES, blocks_of, is_headed
 
 logger = logging.getLogger(__name__)
 
@@ -90,9 +93,10 @@ async def retracted(session: AsyncSession, ids: Collection[uuid.UUID]) -> set[uu
     to be retracted (§32.166).
 
     A saved search result is known by its document's `source_name`, a kept passage by the document
-    it was copied from, and a reference by its own DOI or address. **Every other is not among
-    them, which says nothing about it**: an uploaded file has no identifier to ask about, and a
-    paper may be retracted with nobody having told Eulen.
+    it was copied from, a reference by its own DOI or address, and a PDF the student uploaded by a
+    DOI and the title on its own pages (`_uploaded`). **Every other is not among them, which says
+    nothing about it**: most files name no paper, and a paper may be retracted with nobody having
+    told Eulen. No outside service is asked.
     """
     if not ids:
         return set()
@@ -107,14 +111,25 @@ async def retracted(session: AsyncSession, ids: Collection[uuid.UUID]) -> set[uu
         ),
     ).subquery()
     found = await session.execute(
-        select(source.c.asked, CorpusDocument.source_name, _REFERENCES.c.doi, _REFERENCES.c.url)
+        select(
+            source.c.asked,
+            CorpusDocument.source_name,
+            _REFERENCES.c.doi,
+            _REFERENCES.c.url,
+            CorpusDocument.id,
+            CorpusDocument.stated_dois,
+        )
         .join(CorpusDocument, CorpusDocument.id == source.c.document_id)
         # A reference's document has the item's own id.
         .outerjoin(own, own.c.id == CorpusDocument.id)
         .outerjoin(_REFERENCES, _REFERENCES.c.id == own.c.source_record_id)
     )
     papers: dict[uuid.UUID, tuple[CredibilitySignals, ...]] = {}
-    for asked, name, doi, url in found.tuples():
+    uploads: dict[uuid.UUID, tuple[uuid.UUID, list[str]]] = {}
+    for asked, name, doi, url, document_id, stated in found.tuples():
+        if stated:
+            uploads[asked] = (document_id, stated)
+            continue
         if name is not None:
             readings = _readings(name)
         elif doi is not None:
@@ -123,12 +138,70 @@ async def retracted(session: AsyncSession, ids: Collection[uuid.UUID]) -> set[uu
             readings = paper_at(url) if url is not None else ()
         if readings:
             papers[asked] = readings
+    told = await _uploaded(session, dict(uploads.values()))
+    given = {asked for asked, (document_id, _) in uploads.items() if document_id in told}
     if not papers:
-        return set()
+        return given
     met = PapersMet()
     for some in batched(papers.items(), PAPERS_AT_ONCE, strict=False):
         await look_up(session, CredibilityStore(), dict(some), met=met)
-    return met.known_retracted()
+    return given | met.known_retracted()
+
+
+async def _uploaded(
+    session: AsyncSession, stated: Mapping[uuid.UUID, Sequence[str]]
+) -> set[uuid.UUID]:
+    """Those of these uploaded PDFs, each with the DOIs its opening pages print, that are a
+    retracted paper (§32.167).
+
+    **A DOI is not enough**: a comment, a review or a reading list prints that of another paper.
+    The file is the paper only where the paper's title also stands over its opening pages
+    (`uploaded_papers.is_headed`), and where no title is stored nothing is said. The pages are read
+    for a file that prints a retracted paper's DOI, and for no other.
+    """
+    if not stated:
+        return set()
+    printed = sorted({doi for dois in stated.values() for doi in dois})
+    flagged = await session.execute(
+        select(SourceRecord.doi, SourceRecord.title).where(
+            SourceRecord.doi == any_(literal(printed, ARRAY(Text))),
+            SourceRecord.retracted.is_(True),
+            SourceRecord.title != "",
+        )
+    )
+    titles = {doi: title for doi, title in flagged.tuples() if doi and title}
+    suspected = {
+        document_id: [titles[doi] for doi in dois if doi in titles]
+        for document_id, dois in stated.items()
+        if not titles.keys().isdisjoint(dois)
+    }
+    if not suspected:
+        return set()
+    # As the file has it: what a chunk repeats of the one before it is left out.
+    text = case(
+        (
+            CorpusChunk.carried_characters > 0,
+            func.substr(CorpusChunk.text, CorpusChunk.carried_characters + 1),
+        ),
+        else_=func.concat("\n\n", CorpusChunk.text),
+    )
+    opening = await session.execute(
+        select(
+            CorpusChunk.document_id,
+            func.string_agg(text, aggregate_order_by(literal(""), CorpusChunk.order_index)),
+        )
+        .where(
+            CorpusChunk.document_id.in_(suspected),
+            CorpusChunk.superseded_at.is_(None),
+            CorpusChunk.page <= OPENING_PAGES,
+        )
+        .group_by(CorpusChunk.document_id)
+    )
+    return {
+        document_id
+        for document_id, pages in opening.tuples()
+        if any(is_headed(blocks_of(pages), title) for title in suspected[document_id])
+    }
 
 
 async def known(session: AsyncSession, ids: Collection[uuid.UUID]) -> set[uuid.UUID]:
