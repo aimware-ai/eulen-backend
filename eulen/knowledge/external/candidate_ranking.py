@@ -133,11 +133,11 @@ from eulen.knowledge.external.credibility import (
 )
 from eulen.knowledge.external.fusion import merge
 from eulen.knowledge.external.language import LanguageResolver
+from eulen.knowledge.external.lent_identity import mistaken
 from eulen.knowledge.external.materialise import (
     ExternalCandidate,
     Standing,
     materialise_each,
-    mistaken,
     needs_a_write,
     standing_text,
 )
@@ -619,9 +619,9 @@ def _each_once(
         record = records.get(candidate.work)
         if record is not None and record.doi and candidate.signals is not None:
             named = replace(candidate, signals=replace(candidate.signals, doi=record.doi))
+            named = replace(named, lent=named.work != candidate.work)
             whole = candidate.canonical_id == candidate.work
-            lent = whole and named.work != candidate.canonical_id
-            candidate = replace(named, canonical_id=named.work, lent=lent) if whole else named
+            candidate = replace(named, canonical_id=named.work) if whole else named
         held = found.get(candidate.canonical_id)
         if held is not None:
             both = merge(held, candidate)

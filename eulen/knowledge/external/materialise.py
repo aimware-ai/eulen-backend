@@ -77,7 +77,7 @@ from eulen.knowledge.external.credibility import CredibilitySignals
 from eulen.knowledge.external.models import document_identity
 from eulen.knowledge.external.preprints import is_preprint
 from eulen.knowledge.models import CorpusChunk, CorpusDocument, DocumentKind
-from eulen.knowledge.passages import Passage, letters
+from eulen.knowledge.passages import Passage
 from eulen.knowledge.sources import preprint_disclosure
 
 logger = logging.getLogger(__name__)
@@ -142,10 +142,10 @@ class ExternalCandidate:
     rung, including this one."""
 
     lent: bool = False
-    """Whether it was found under a number, and `canonical_id` is the DOI a stored record lends it
-    (`candidate_ranking._each_once`). An index can give a paper the number of another, and the
-    document of that DOI is every student's, so what is stored there already is left as it is
-    (§32.161)."""
+    """Whether it was found under a number, and its DOI is one that a stored record lends it
+    (`candidate_ranking._each_once`). An index can give a paper the number of another, and a stored
+    document is every student's, so one that exists is left as it is: that DOI's, and that of a
+    passage from inside the paper, whose label the DOI would decide (§32.161)."""
 
     def __post_init__(self) -> None:
         """In the characters it will be stored in (`data.engine.storable`). A JSON body can decode
@@ -285,17 +285,6 @@ def needs_a_write(candidate: ExternalCandidate, standing: Mapping[uuid.UUID, Sta
     """Whether storing this candidate writes anything. `standing` is `standing_text`'s answer."""
     stored = standing.get(document_identity(candidate.canonical_id))
     return stored is None or stored.changed_by(candidate)
-
-
-def mistaken(candidate: ExternalCandidate, standing: Mapping[uuid.UUID, Standing]) -> bool:
-    """Whether `candidate` was lent the DOI of a stored paper that has another title.
-
-    The stored text is what would be given (`ExternalCandidate.lent`), on the score that the text
-    found has earned, and nothing shows that it answers the question."""
-    stored = standing.get(document_identity(candidate.canonical_id))
-    return (
-        candidate.lent and stored is not None and letters(candidate.title) != letters(stored.title)
-    )
 
 
 def _digest(body: str) -> str:
@@ -621,7 +610,6 @@ __all__ = [
     "materialise",
     "materialise_alone",
     "materialise_each",
-    "mistaken",
     "needs_a_write",
     "standing_text",
 ]
