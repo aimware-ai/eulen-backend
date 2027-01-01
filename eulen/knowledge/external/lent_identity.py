@@ -21,8 +21,8 @@ from eulen.knowledge.external.query import fold
 from eulen.knowledge.passages import letters
 
 TELLING_LETTERS: Final = 20
-"""The fewest letters one text must have for its being inside another to say they are the same: a
-title cut before its subtitle has more, and `Introduction` has fewer."""
+"""The fewest letters a title or a text must have for its being part of another to say they are the
+same: a title cut before its subtitle has more, and `Introduction` has fewer."""
 
 _PERSIAN: Final = str.maketrans(
     {"\N{ARABIC LETTER FARSI YEH}": "ي", "\N{ARABIC LETTER KEHEH}": "ك"},
@@ -45,7 +45,7 @@ def mistaken(candidate: ExternalCandidate, standing: Mapping[uuid.UUID, Standing
     if not identifiers.isdisjoint((candidate.title.strip(), stored.title)):
         return False
     title, stored_title = _plain(candidate.title), _plain(stored.title)
-    if title == stored_title or _inside(title, stored_title) or _inside(stored_title, title):
+    if title == stored_title or _cut(title, stored_title) or _cut(stored_title, title):
         return False
     text, stored_texts = _plain(candidate.text), [_plain(each) for each in stored.texts]
     return not (
@@ -57,6 +57,12 @@ def mistaken(candidate: ExternalCandidate, standing: Mapping[uuid.UUID, Standing
 def _plain(printed: str) -> str:
     """The letters and digits of `printed`, without its markup and with one spelling of each."""
     return letters(fold(clean_abstract(html.unescape(printed))).translate(_PERSIAN))
+
+
+def _cut(one: str, other: str) -> bool:
+    """Whether the title `one` begins or ends `other`. In the middle it is a subject that many
+    papers name."""
+    return len(one) >= TELLING_LETTERS and (other.startswith(one) or other.endswith(one))
 
 
 def _inside(one: str, other: str) -> bool:

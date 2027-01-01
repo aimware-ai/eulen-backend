@@ -223,6 +223,25 @@ async def test_another_title_over_another_text_is_still_refused(
     assert await _stored(database) == (TITLE, False, [TEXT], 1)
 
 
+@pytest.mark.parametrize("swapped", [False, True])
+async def test_a_title_in_the_middle_of_another_is_another_papers(
+    database: Database, swapped: bool
+) -> None:
+    """A subject names many papers. A title cut short is the beginning of the whole one, and a
+    stray mark stands before it."""
+    titles = (
+        "Singular Value Decomposition",
+        "The Restricted Singular Value Decomposition: Properties and Applications",
+    )
+    held, printed = reversed(titles) if swapped else titles
+    await write_alone(database, _found(BY_DOI, held, TEXT))
+    await _linked(database, {"pmid": "77"})
+    found = _found(CredibilitySignals(external_ids={"pmid": "77"}), printed, OTHER_TEXT)
+
+    assert await _search(database, found) == []
+    assert await _stored(database) == (held, False, [TEXT], 1)
+
+
 async def test_a_passage_from_inside_a_paper_keeps_its_label_too(database: Database) -> None:
     """It keeps its own identity, and its paper's DOI can still be one that was lent."""
     inside = replace(
