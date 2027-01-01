@@ -10,6 +10,7 @@ scanner cannot read is skipped, the bot is told of every version this project ru
 
 from __future__ import annotations
 
+import importlib
 import re
 import tomllib
 from collections import defaultdict
@@ -17,10 +18,13 @@ from importlib import metadata
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml  # type: ignore[import-untyped]
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
+REFUSAL = ROOT / "eulen" / "__init__.py"
+"""Where Pillow's `ImageMath` is refused to every process (§32.129)."""
 
 
 def _jobs() -> dict[str, Any]:
@@ -59,13 +63,15 @@ def test_no_source_of_eulens_or_of_a_package_declaring_pillow_names_image_math()
 
     What is read: Eulen's own Python files, and those of every installed distribution that
     declares Pillow, under an extra or not. What is not seen: a package that uses Pillow without
-    declaring it, a compiled module, and a name built at run time. The search is for the bytes,
-    so a comment that names the module fails this too, on purpose: it is then read by a person.
+    declaring it, a compiled module, and a name built at run time; those are what the refusal
+    below is for. The search is for the bytes, so a comment that names the module fails this
+    too, on purpose: it is then read by a person. One file names it, to refuse it.
     """
     ours = [
         path
         for directory in ("eulen", "config", "tools", "economics", "vendors")
         for path in (ROOT / directory).rglob("*.py")
+        if path != REFUSAL
     ]
     theirs = [
         Path(str(file.locate()))
@@ -77,6 +83,28 @@ def test_no_source_of_eulens_or_of_a_package_declaring_pillow_names_image_math()
 
     assert theirs, "no installed package declares Pillow, so none was read"
     assert [str(path) for path in ours + theirs if b"ImageMath" in path.read_bytes()] == []
+
+
+@pytest.mark.parametrize("module", ["PIL.ImageMath", "PIL._imagingmath"])
+def test_no_process_of_eulens_can_import_image_math(module: str) -> None:
+    """What the source search cannot see is refused instead: `eulen/__init__.py`, which every
+    process of Eulen's imports first, stops the import of the module and of the compiled one
+    it calls, so the division cannot run whoever asks for it. Pillow is installed here, so
+    without the refusal both would import."""
+    importlib.import_module("eulen")
+
+    assert metadata.version("pillow")
+    with pytest.raises(ImportError):
+        importlib.import_module(module)
+
+
+def test_the_refusal_lasts_exactly_as_long_as_the_exception() -> None:
+    """They are removed together, when the lock moves to a fixed Pillow (§32.129). A refusal
+    left behind after that is dead code, and it would give a package that comes to need the
+    module an error that names no reason."""
+    refused = b'sys.modules["PIL.ImageMath"] = None' in REFUSAL.read_bytes()
+
+    assert refused == ("CVE-2026-137940" in DEPLOYED_ADVISORIES)
 
 
 def test_the_deployed_set_is_what_the_images_install() -> None:
