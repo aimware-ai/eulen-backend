@@ -1412,13 +1412,17 @@ class CreditService:
         *,
         reservation_id: uuid.UUID,
         at: datetime,
+        unaccounted: bool = False,
     ) -> None:
         """Release an action by id, for a caller that has only the id — a job that did not
-        admit it, or a request whose work could not be handed to one. Nothing had run, so
-        nothing is recorded; an action already closed is left alone."""
+        admit it, or a request whose work could not be handed to one. An action already closed is
+        left alone. `unaccounted` is as for `release`; without it nothing had run, so nothing is
+        recorded."""
         reservation = await ledger.reservation_for(session, reservation_id)
         if reservation is not None:
-            await self.release(session, subscription, reservation=reservation, at=at)
+            await self.release(
+                session, subscription, reservation=reservation, at=at, unaccounted=unaccounted
+            )
 
     # --------------------------------------------- work landing after the action ---
 

@@ -361,6 +361,7 @@ async def test_a_page_the_bucket_refuses_fails_the_run_that_has_filed_its_readin
         mime="application/pdf",
         bytes=len(scan),
         sha256=sha256_digest(scan),
+        action=None,
     )
 
     async def claim(subject_id: uuid.UUID, action: uuid.UUID | None) -> UploadSubject:

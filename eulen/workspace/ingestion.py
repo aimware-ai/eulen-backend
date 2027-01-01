@@ -33,6 +33,7 @@ from eulen.data.engine import Database
 from eulen.data.objects import ObjectStorage
 from eulen.knowledge.corpus import EmbedManyFn
 from eulen.knowledge.ingestion.metering import UploadMetering
+from eulen.knowledge.ingestion.staging import read_for
 from eulen.knowledge.ingestion.upload import (
     Extraction,
     GrobidClient,
@@ -65,13 +66,15 @@ class LibraryStore:
         self, subject_id: uuid.UUID, action: uuid.UUID | None
     ) -> UploadSubject | UploadOutcome | None:
         async with self._database.session() as session:
-            item = await session.get(LibraryItem, subject_id)
+            item = await session.get(LibraryItem, subject_id, with_for_update={"key_share": True})
             if item is None:
                 return None
             if item.ingest_status is LibraryIngestStatus.READY:
                 return UploadOutcome(
                     ready=True, engine=item.ingest_engine or "", page_count=item.page_count
                 )
+            if read_for(item.ingest_engine) not in (None, action):
+                return UploadOutcome(ready=False)
             if item.mime is None or item.bytes is None or item.sha256 is None:
                 # Not an upload at all — a bookmark has nothing to ingest — and saying so is the
                 # state.
@@ -89,6 +92,7 @@ class LibraryStore:
                 mime=item.mime,
                 bytes=item.bytes,
                 sha256=item.sha256,
+                action=action,
             )
 
     async def owner_of(self, subject_id: uuid.UUID) -> uuid.UUID | None:
@@ -104,11 +108,11 @@ class LibraryStore:
 
     async def mark_ready(
         self, subject_id: uuid.UUID, extraction: Extraction, action: uuid.UUID | None
-    ) -> None:
+    ) -> bool:
         async with self._database.session() as session:
-            item = await session.get(LibraryItem, subject_id)
+            item = await session.get(LibraryItem, subject_id, with_for_update={"key_share": True})
             if item is None:
-                return
+                return False
             now = datetime.now(UTC)
             item.mime = extraction.entry.mime
             item.ingest_status = LibraryIngestStatus.READY
@@ -117,14 +121,21 @@ class LibraryStore:
             item.page_count = extraction.document.page_count
             item.error_reason = None
             item.ingested_at = now
+            return True
 
     async def mark_failed(
         self, subject_id: uuid.UUID, reason: str, action: uuid.UUID | None
-    ) -> bool:
+    ) -> bool | None:
         async with self._database.session() as session:
-            item = await session.get(LibraryItem, subject_id)
-            if item is None or item.ingest_status is LibraryIngestStatus.READY:
+            item = await session.get(LibraryItem, subject_id, with_for_update={"key_share": True})
+            if item is None:
+                return None
+            if item.ingest_status is LibraryIngestStatus.READY:
                 return False
+            if item.ingest_status is LibraryIngestStatus.FAILED:
+                return None  # It already says why.
+            if read_for(item.ingest_engine) not in (None, action):
+                return None
             item.ingest_status = LibraryIngestStatus.FAILED
             item.ingest_status_changed_at = datetime.now(UTC)
             item.error_reason = reason

@@ -17,19 +17,25 @@ registry filter, the reservation — rather than a rebuilt copy of it.
 
 from __future__ import annotations
 
+import asyncio
+import threading
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
+from decimal import Decimal
 
 import httpx2
 import pytest
 from fastapi import FastAPI, status
 from sqlalchemy import select
 
-from config import Environment, load_settings
+from config import AppSettings, Environment, load_settings
 from eulen.accounts import errors
 from eulen.accounts.credits import CreditService
 from eulen.accounts.errors import ErrorCode
+from eulen.accounts.ledger import open_exposure
 from eulen.accounts.metering import Action, CreditLedgerEntry, LedgerStatus
+from eulen.accounts.subscriptions import resolve as resolve_subscription
 from eulen.blocks import JobQueue
 from eulen.chat.attachment_context import MAXIMUM_ATTACHMENTS_PER_MESSAGE
 from eulen.chat.attachment_router import INGEST_ATTACHMENT_JOB
@@ -41,11 +47,32 @@ from eulen.data.objects import (
     content_addressed_key,
     sha256_digest,
 )
+from eulen.data.redis import RedisConnection
+from eulen.knowledge.ingestion.metering import UploadMetering
+from eulen.knowledge.ingestion.parsers import DocumentParseError, PageImage, ParsedDocument
 from eulen.knowledge.ingestion.registry import ACCEPTED_TYPES, AUDIO_MAX_BYTES, DOCUMENT_MAX_BYTES
 from eulen.knowledge.ingestion.runtime import IngestionRuntime
-from eulen.knowledge.ingestion.staging import staged_key
+from eulen.knowledge.ingestion.staging import reading_for, staged_key
+from eulen.knowledge.ingestion.upload import IngestErrorReason, UploadIngestor, UploadJob
 from eulen.knowledge.models import CorpusDocument, CorpusDocumentReferences, DocumentKind
-from tests.conftest import StubIdentityProvider, bearer, unreachable_broker
+from tests.conftest import (
+    StubIdentityProvider,
+    bearer,
+    unreachable_broker,
+    until_waiting_on_a_lock,
+)
+from tests.eulen.chat.test_ingestion import (
+    PAGE_CREDITS,
+    FakeStorage,
+    _BrokenOcr,
+    _image_pipeline,
+    _ingestor,
+    _ledger_entry,
+    _metering,
+    _never_requeued,
+    _picture_state,
+)
+from tests.eulen.knowledge.ingestion.conftest import png
 
 PDF = "application/pdf"
 MP3 = "audio/mpeg"
@@ -70,6 +97,13 @@ async def other_student(api: httpx2.AsyncClient, identity: StubIdentityProvider)
     response = await api.get("/v1/me", headers=bearer(OTHER_TOKEN))
     assert response.status_code == status.HTTP_200_OK
     return uuid.UUID(response.json()["id"])
+
+
+@pytest.fixture
+def metering(
+    api_settings: AppSettings, redis: RedisConnection, database_from: Database
+) -> CreditService:
+    return _metering(api_settings, redis, database_from)
 
 
 @pytest.fixture
@@ -794,6 +828,32 @@ async def test_an_unreachable_broker_fails_the_row_and_returns_the_reservation(
     assert entry.status is LedgerStatus.RELEASED
 
 
+async def test_a_late_dispatch_failure_leaves_a_file_sent_again_to_its_own_job(
+    api: httpx2.AsyncClient, student: uuid.UUID, queue: RecordingQueue, database_from: Database
+) -> None:
+    """The queue took so long to refuse that the upload had failed and been sent again. The row is
+    `pending` for that request now, whose job is on its way."""
+    newer = reading_for(uuid.uuid4())
+
+    async def refused(name: str, *arguments: str, _queue_name: str) -> None:
+        async with database_from.session() as session:
+            row = await session.get(Attachment, uuid.UUID(arguments[0]))
+            assert row is not None
+            row.ingest_engine = newer
+        raise OSError("the queue went away")
+
+    queue.enqueue_job = refused  # type: ignore[method-assign]
+
+    await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))
+
+    async with database_from.session() as session:
+        row = (await session.execute(select(Attachment))).scalars().one()
+        entry = (await session.execute(select(CreditLedgerEntry))).scalars().one()
+    assert (row.ingest_status, row.error_reason) == (IngestStatus.PENDING, None)
+    assert row.ingest_engine == newer
+    assert entry.status is LedgerStatus.RELEASED
+
+
 async def test_a_request_that_breaks_after_its_admission_closes_it(
     api: httpx2.AsyncClient, student: uuid.UUID, queue: RecordingQueue, database_from: Database
 ) -> None:
@@ -952,7 +1012,265 @@ async def test_a_picture_that_cannot_be_read_again_now_is_answered_as_it_is(
     assert len(queue.jobs) == 1
 
 
+# ------------------------------------- a failed upload whose first job is delivered again ---
+
+
+class _HeldOcr(_BrokenOcr):
+    """The billed engine, holding its second reading open until it is let go."""
+
+    def __init__(self) -> None:
+        super().__init__(reads=9)
+        self.reading = threading.Event()
+        self.finish = threading.Event()
+
+    def recognise(
+        self, images: Sequence[PageImage], *, language: str | None = None
+    ) -> ParsedDocument:
+        if self.calls == 1 and not self.reading.is_set():
+            self.reading.set()
+            assert self.finish.wait(30)
+        return super().recognise(images, language=language)
+
+
+async def _deliver(ingestor: UploadIngestor, identifier: uuid.UUID, action: uuid.UUID) -> str:
+    return await UploadJob(ingestor=ingestor, database=ingestor.database).run(
+        identifier,
+        action,
+        language="en",
+        waited=0,
+        final_attempt=True,
+        requeue=_never_requeued,
+    )
+
+
+async def _under_way(job: asyncio.Task[str], engine: _HeldOcr) -> None:
+    """Return once `job` is reading the file, or has ended without."""
+    while not job.done() and not engine.reading.is_set():
+        await asyncio.sleep(0.01)
+
+
+async def _failed_but_open(
+    api: httpx2.AsyncClient,
+    database: Database,
+    queue: RecordingQueue,
+    ingestor: UploadIngestor,
+    picture: bytes,
+) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID]:
+    """An upload that was read, then failed, and whose worker died before it closed the action,
+    sent again: the row, the first action and the second."""
+    body = _body(
+        mime="image/png",
+        filename="heart.png",
+        bytes=len(picture),
+        sha256=sha256_digest(picture),
+    )
+    await api.post("/v1/attachments", json=body, headers=bearer(TOKEN))
+    identifier, first = (uuid.UUID(argument) for argument in queue.jobs[0][1][:2])
+    ingestor.storage.objects[staged_key(identifier)] = picture  # type: ignore[attr-defined]
+
+    async def lost(*_: object, **__: object) -> None:
+        raise OSError("the database went away")
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(UploadIngestor, "_write", lost)
+        patched.setattr(UploadMetering, "close", lost)
+        with pytest.raises(OSError, match="went away"):
+            await _deliver(ingestor, identifier, first)
+
+    again = await api.post("/v1/attachments", json=body, headers=bearer(TOKEN))
+    assert again.json()["ingest_status"] == IngestStatus.PENDING.value
+    return identifier, first, uuid.UUID(queue.jobs[1][1][1])
+
+
+async def _charges(database: Database, *actions: uuid.UUID) -> list[Decimal | None]:
+    return [(await _ledger_entry(database, action)).charged_credits for action in actions]
+
+
+@pytest.mark.usefixtures("offers_pictures")
+@pytest.mark.parametrize("order", ["first-then-second", "second-then-first", "after-the-second"])
+async def test_a_file_sent_again_is_paid_for_once_however_its_first_job_comes_back(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    database_from: Database,
+    queue: RecordingQueue,
+    metering: CreditService,
+    order: str,
+) -> None:
+    """The queue delivers the first job again while the second waits, while it reads, and once it
+    is done. The student sent the file again because the first reading failed, so only the second
+    is theirs to pay for, and the file is not read a third time."""
+    picture, engine = png(1200, 900), _HeldOcr()
+    ingestor = _ingestor(
+        database_from, FakeStorage(), metering, pipeline=_image_pipeline(engine)
+    ).core
+    identifier, first, second = await _failed_but_open(api, database_from, queue, ingestor, picture)
+
+    if order == "after-the-second":
+        engine.finish.set()
+        assert await _deliver(ingestor, identifier, second) == "ready"
+        assert await _deliver(ingestor, identifier, first) == "ready"
+    else:
+        earlier, later = (first, second) if order == "first-then-second" else (second, first)
+        running = asyncio.create_task(_deliver(ingestor, identifier, earlier))
+        await _under_way(running, engine)
+        overlapping = asyncio.create_task(_deliver(ingestor, identifier, later))
+        await asyncio.wait((running, overlapping), return_when=asyncio.FIRST_COMPLETED)
+        engine.finish.set()
+        await asyncio.gather(running, overlapping)
+
+    assert await _charges(database_from, first, second) == [Decimal(0), PAGE_CREDITS]
+    assert engine.calls == 2, "read once for each time it was sent"
+    assert (await _picture_state(database_from, identifier))[0] is IngestStatus.READY
+
+
+@pytest.mark.usefixtures("offers_pictures")
+@pytest.mark.parametrize("claimed", [False, True], ids=["waiting", "being-read"])
+async def test_the_first_job_of_a_file_sent_again_does_not_fail_it(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    database_from: Database,
+    queue: RecordingQueue,
+    metering: CreditService,
+    claimed: bool,
+) -> None:
+    """Its action is closed, so it ends the upload it was for. That is no longer this one: a
+    student told that it failed would send it a third time."""
+    picture = png(1200, 900)
+    ingestor = _ingestor(
+        database_from, FakeStorage(), metering, pipeline=_image_pipeline(_HeldOcr())
+    ).core
+    identifier, first, second = await _failed_but_open(api, database_from, queue, ingestor, picture)
+    async with database_from.session() as session:
+        await metering.release_by_id(
+            session,
+            await resolve_subscription(session, student),
+            reservation_id=first,
+            at=datetime.now(UTC),
+        )
+    if claimed:
+        await ingestor.store.claim(identifier, second)
+
+    assert await _deliver(ingestor, identifier, first) == "failed"
+
+    async with database_from.session() as session:
+        row = await session.get(Attachment, identifier)
+        assert row is not None
+        expected = IngestStatus.PROCESSING if claimed else IngestStatus.PENDING
+        assert (row.ingest_status, row.error_reason) == (expected, None)
+
+
 # ------------------------------------------------------------ an uploaded paper's references ---
+
+
+async def test_sending_a_failed_file_again_keeps_what_its_first_reading_may_have_cost(
+    api: httpx2.AsyncClient, student: uuid.UUID, database_from: Database, queue: RecordingQueue
+) -> None:
+    """The worker died with a page out for reading: nobody saw what it cost, so the most it can
+    have cost stays on the action's record as Eulen's (§32.108)."""
+    sent = await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))
+    first = uuid.UUID(queue.jobs[0][1][1])
+    async with database_from.session() as session:
+        await open_exposure(
+            session,
+            identifier=uuid.uuid4(),
+            user_id=student,
+            reservation_id=first,
+            credits_bound=PAGE_CREDITS,
+            absorbed=False,
+        )
+    await _fail(database_from, uuid.UUID(sent.json()["id"]), "interrupted")
+
+    await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))
+
+    entry = await _ledger_entry(database_from, first)
+    assert (entry.status, entry.charged_credits) == (LedgerStatus.RELEASED, Decimal(0))
+    assert entry.unaccounted_credits == PAGE_CREDITS
+
+
+async def test_a_file_sent_again_as_its_reading_ends_is_answered_as_read(
+    api: httpx2.AsyncClient, student: uuid.UUID, database_from: Database, queue: RecordingQueue
+) -> None:
+    """A job delivered again is marking the failed upload ready. The request waits for that, and
+    neither has the file read again nor takes the row back to `pending`."""
+    sent = await api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))
+    identifier = uuid.UUID(sent.json()["id"])
+    await _fail(database_from, identifier, "interrupted")
+
+    async with database_from.session() as session:
+        row = await session.get(Attachment, identifier)
+        assert row is not None
+        row.ingest_status, row.ingest_engine = IngestStatus.READY, "docling"
+        await session.flush()
+        again = asyncio.create_task(
+            api.post("/v1/attachments", json=_body(), headers=bearer(TOKEN))
+        )
+        await until_waiting_on_a_lock(database_from)
+
+    assert (await again).json()["ingest_status"] == IngestStatus.READY.value
+    assert len(queue.jobs) == 1
+
+
+class _LostOcr(_HeldOcr):
+    """The billed engine, holding its first reading open until it is let go, and then failing it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.lost = False
+
+    def recognise(
+        self, images: Sequence[PageImage], *, language: str | None = None
+    ) -> ParsedDocument:
+        if not self.lost:
+            self.lost = True
+            self.reading.set()
+            assert self.finish.wait(30)
+            raise DocumentParseError(self.name, "HttpResponseError (503)")
+        return super().recognise(images, language=language)
+
+
+@pytest.mark.usefixtures("offers_pictures")
+async def test_a_picture_shown_without_its_text_leaves_the_copy_a_newer_job_needs(
+    api: httpx2.AsyncClient,
+    student: uuid.UUID,
+    database_from: Database,
+    queue: RecordingQueue,
+    metering: CreditService,
+) -> None:
+    """The first job was delivered twice: one delivery ended the upload as failed, the student sent
+    it again, and the other then ended without the picture's text. The upload is not its own any
+    more: it takes neither the row nor the file, and is paid nothing."""
+    picture, engine = png(1200, 900), _LostOcr()
+    ingestor = _ingestor(
+        database_from, FakeStorage(), metering, pipeline=_image_pipeline(engine)
+    ).core
+    body = _body(
+        mime="image/png",
+        filename="heart.png",
+        bytes=len(picture),
+        sha256=sha256_digest(picture),
+    )
+    await api.post("/v1/attachments", json=body, headers=bearer(TOKEN))
+    identifier, first = (uuid.UUID(argument) for argument in queue.jobs[0][1][:2])
+    staged = staged_key(identifier)
+    ingestor.storage.objects[staged] = picture  # type: ignore[attr-defined]
+    running = asyncio.create_task(_deliver(ingestor, identifier, first))
+    await _under_way(running, engine)
+    await ingestor.store.mark_failed(identifier, IngestErrorReason.INTERRUPTED, first)
+    await api.post("/v1/attachments", json=body, headers=bearer(TOKEN))
+    second = uuid.UUID(queue.jobs[1][1][1])
+
+    engine.finish.set()
+    ended = await running
+
+    async with database_from.session() as session:
+        row = await session.get(Attachment, identifier)
+        assert row is not None
+        assert row.ingest_status is IngestStatus.PENDING
+    assert staged in ingestor.storage.objects  # type: ignore[attr-defined]
+    assert ended == "failed"
+
+    assert await _deliver(ingestor, identifier, second) == "ready"
+    assert await _charges(database_from, first, second) == [Decimal(0), PAGE_CREDITS]
 
 
 async def _paper(database: Database, owner: uuid.UUID, *, references: bool) -> uuid.UUID:

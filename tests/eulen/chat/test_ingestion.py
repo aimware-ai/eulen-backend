@@ -67,7 +67,7 @@ from eulen.knowledge.ingestion.pipeline import (
 )
 from eulen.knowledge.ingestion.plain import CitationParser, SpreadsheetParser, TextParser
 from eulen.knowledge.ingestion.registry import IngestionRoute
-from eulen.knowledge.ingestion.staging import staged_key
+from eulen.knowledge.ingestion.staging import reading_for, staged_key
 from eulen.knowledge.ingestion.structural import DoclingParser
 from eulen.knowledge.ingestion.upload import (
     IngestErrorReason,
@@ -82,7 +82,7 @@ from eulen.knowledge.models import (
     CorpusDocument,
     DocumentKind,
 )
-from tests.conftest import CATALOGUED_CHAT_MODEL
+from tests.conftest import CATALOGUED_CHAT_MODEL, until_waiting_on_a_lock
 from tests.eulen.knowledge.ingestion.conftest import (
     born_digital_pdf,
     docx,
@@ -949,6 +949,103 @@ async def test_an_upload_finished_before_its_account_was_shut_out_is_charged_onl
 
     entry = await _ledger_entry(database, reservation.id)
     assert (entry.charged_credits != Decimal(0)) is read
+
+
+@pytest.mark.parametrize("shut_out", [False, True], ids=["admitted", "shut-out"])
+async def test_a_job_whose_upload_is_read_for_another_action_leaves_it_and_closes_its_own(
+    database: Database, student: uuid.UUID, metering: CreditService, shut_out: bool
+) -> None:
+    """The upload was sent again after the job had begun, or after a release that recorded no
+    action. The job neither reads the file nor ends the reading, and is paid nothing for it."""
+    picture = png(1200, 900)
+    identifier, key = await _attachment(
+        database, student, picture, mime="image/png", filename="heart.png"
+    )
+    engine = _BrokenOcr(reads=9)
+    storage = FakeStorage({key: picture})
+    ingestor = _ingestor(database, storage, metering, pipeline=_image_pipeline(engine)).core
+    _, first = await _admitted(database, metering, student)
+    _, second = await _admitted(database, metering, student)
+    async with database.session() as session:
+        row = await session.get(Attachment, identifier)
+        user = await session.get(User, student)
+        assert row is not None and user is not None
+        row.ingest_engine = reading_for(second.id)
+        if shut_out:
+            user.suspended_at = datetime.now(UTC)
+
+    assert await _run(ingestor, identifier, first) == "failed"
+
+    async with database.session() as session:
+        row = await session.get(Attachment, identifier)
+        assert row is not None
+        assert (row.ingest_status, row.error_reason) == (IngestStatus.PENDING, None)
+    assert engine.calls == 0
+    assert key in storage.objects
+    assert (await _ledger_entry(database, first.id)).status is LedgerStatus.RELEASED
+    assert (await _ledger_entry(database, second.id)).status is LedgerStatus.RESERVED
+
+
+@pytest.mark.parametrize(
+    ("status", "reason", "left"),
+    [
+        (
+            IngestStatus.FAILED,
+            IngestErrorReason.INSUFFICIENT_CREDITS,
+            IngestErrorReason.INSUFFICIENT_CREDITS,
+        ),
+        (IngestStatus.PENDING, None, IngestErrorReason.INTERRUPTED),
+        (IngestStatus.PROCESSING, None, IngestErrorReason.INTERRUPTED),
+    ],
+)
+async def test_a_job_whose_action_is_closed_never_replaces_the_reason_an_upload_failed_for(
+    database: Database,
+    student: uuid.UUID,
+    metering: CreditService,
+    status: IngestStatus,
+    reason: str | None,
+    left: str,
+) -> None:
+    """A finished job can be delivered again. The student is still told what stopped their file;
+    only an upload that nothing has ended yet ends as interrupted."""
+    document = born_digital_pdf(LINES)
+    identifier, key = await _attachment(database, student, document)
+    ingestor = _ingestor(database, FakeStorage({key: document}), metering).core
+    subscription, reservation = await _admitted(database, metering, student)
+    async with database.session() as session:
+        row = await session.get(Attachment, identifier)
+        assert row is not None
+        row.ingest_engine = reading_for(reservation.id)
+        row.ingest_status, row.error_reason = status, reason
+    await ingestor.metering.close(subscription, reservation, succeeded=False)
+
+    assert await _run(ingestor, identifier, reservation) == "failed"
+
+    async with database.session() as session:
+        row = await session.get(Attachment, identifier)
+        assert row is not None
+        assert (row.ingest_status, row.error_reason) == (IngestStatus.FAILED, left)
+
+
+async def test_a_job_delivered_again_never_takes_back_an_attachment_becoming_ready(
+    database: Database, student: uuid.UUID
+) -> None:
+    """It asks about the attachment while the run that read it is marking it ready. It waits for
+    that, and finds it ready."""
+    identifier, _ = await _attachment(database, student, born_digital_pdf(LINES))
+
+    async with database.session() as session:
+        row = await session.get(Attachment, identifier)
+        assert row is not None
+        row.ingest_status, row.ingest_engine = IngestStatus.READY, "docling"
+        await session.flush()
+        claiming = asyncio.create_task(AttachmentStore(database).claim(identifier, uuid.uuid4()))
+        await until_waiting_on_a_lock(database)
+
+    assert await claiming == upload.UploadOutcome(ready=True, engine="docling")
+    async with database.session() as session:
+        row = await session.get(Attachment, identifier)
+        assert row is not None and row.ingest_status is IngestStatus.READY
 
 
 async def test_a_picture_there_is_no_room_to_read_is_still_shown(

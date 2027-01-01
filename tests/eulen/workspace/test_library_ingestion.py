@@ -9,9 +9,10 @@ so the two paths are held to one fixture.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
-from typing import cast
+from typing import Any, cast
 
 import httpx2
 import pytest
@@ -28,12 +29,18 @@ from eulen.knowledge.ingestion.ocr import OcrParser
 from eulen.knowledge.ingestion.parsers import DocumentParseError, PageImage, ParsedDocument
 from eulen.knowledge.ingestion.pipeline import Pipeline
 from eulen.knowledge.ingestion.registry import IngestionRoute
-from eulen.knowledge.ingestion.staging import staged_key
-from eulen.knowledge.ingestion.upload import IngestErrorReason
+from eulen.knowledge.ingestion.staging import reading_for, staged_key
+from eulen.knowledge.ingestion.upload import (
+    IngestErrorReason,
+    UploadJob,
+    UploadOutcome,
+    UploadSubject,
+)
 from eulen.knowledge.models import CorpusChunk, CorpusChunkEmbedding, CorpusDocument
 from eulen.workspace import library
-from eulen.workspace.ingestion import LibraryIngestor
+from eulen.workspace.ingestion import LibraryIngestor, LibraryStore
 from eulen.workspace.models import LibraryIngestStatus, LibraryItem, LibraryItemKind
+from tests.conftest import until_waiting_on_a_lock
 from tests.eulen.chat.test_ingestion import LINES, PDF, TEXT, FakeStorage, _pipeline
 from tests.eulen.knowledge.ingestion.conftest import born_digital_pdf, png
 from tests.eulen.knowledge.ingestion.test_pipeline import CountingOcr
@@ -220,6 +227,121 @@ async def test_a_re_run_after_a_failure_replaces_rather_than_appends(
         ).all()
     assert sum(1 for (superseded,) in chunks if superseded is None) == first.chunks
     assert sum(1 for (superseded,) in chunks if superseded is not None) == first.chunks
+
+
+@pytest.mark.parametrize("late", ["claim", "mark_failed"])
+async def test_another_run_never_takes_back_an_item_becoming_ready(
+    database: Database, owner: uuid.UUID, late: str
+) -> None:
+    """A job delivered again asks about the item while the run that read it is marking it ready.
+    It waits for that, and finds the item ready: a file that was read never ends as failed."""
+    identifier, _ = await _item(database, owner, born_digital_pdf(LINES))
+    store = LibraryStore(database)
+    acting: Awaitable[object]
+
+    async with database.session() as session:
+        item = await session.get(LibraryItem, identifier)
+        assert item is not None
+        item.ingest_status = LibraryIngestStatus.READY
+        await session.flush()
+        if late == "claim":
+            acting = store.claim(identifier, None)
+        else:
+            acting = store.mark_failed(identifier, IngestErrorReason.INTERRUPTED, None)
+        waiting = asyncio.ensure_future(acting)
+        await until_waiting_on_a_lock(database)
+    await waiting
+
+    assert await _status(database, identifier) == ("ready", None)
+
+
+async def test_an_item_that_was_read_keeps_no_reason_it_failed_for(
+    database: Database, owner: uuid.UUID, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another delivery is failing the item as this run marks it ready. The run waits for that and
+    clears its reason: a file that was read is ready, and says nothing went wrong."""
+    document = born_digital_pdf(LINES)
+    identifier, key = await _item(database, owner, document)
+    mark_ready = LibraryStore.mark_ready
+    marking: list[asyncio.Task[Any]] = []
+
+    async def overlapped(*arguments: Any) -> Any:
+        async with database.session() as session:
+            item = await session.get(LibraryItem, identifier)
+            assert item is not None
+            item.ingest_status = LibraryIngestStatus.FAILED
+            item.error_reason = IngestErrorReason.INTERRUPTED
+            await session.flush()
+            marking.append(asyncio.create_task(mark_ready(*arguments)))
+            await until_waiting_on_a_lock(database)
+        return await marking[0]
+
+    monkeypatch.setattr(LibraryStore, "mark_ready", overlapped)
+
+    await _ingestor(database, FakeStorage({key: document})).run(identifier)
+
+    assert await _status(database, identifier) == ("ready", None)
+
+
+async def test_only_the_run_an_item_is_read_for_takes_it_or_fails_it(
+    database: Database, owner: uuid.UUID
+) -> None:
+    """The item was sent again: the run it was first sent under has nothing of its own left."""
+    identifier, _ = await _item(database, owner, born_digital_pdf(LINES))
+    store, first, second = LibraryStore(database), uuid.uuid4(), uuid.uuid4()
+    async with database.session() as session:
+        item = await session.get(LibraryItem, identifier)
+        assert item is not None
+        item.ingest_engine = reading_for(second)
+
+    assert await store.claim(identifier, first) == UploadOutcome(ready=False)
+    assert await store.mark_failed(identifier, IngestErrorReason.INTERRUPTED, first) is None
+    assert await _status(database, identifier) == ("pending", None)
+
+    assert isinstance(await store.claim(identifier, second), UploadSubject)
+    assert await store.mark_failed(identifier, IngestErrorReason.INTERRUPTED, second) is True
+
+
+@pytest.mark.parametrize(
+    ("status", "reason", "left"),
+    [
+        (
+            LibraryIngestStatus.FAILED,
+            IngestErrorReason.INSUFFICIENT_CREDITS,
+            IngestErrorReason.INSUFFICIENT_CREDITS,
+        ),
+        (LibraryIngestStatus.PENDING, None, IngestErrorReason.INTERRUPTED),
+        (LibraryIngestStatus.PROCESSING, None, IngestErrorReason.INTERRUPTED),
+    ],
+)
+async def test_a_job_whose_action_is_closed_never_replaces_the_reason_an_item_failed_for(
+    database: Database,
+    owner: uuid.UUID,
+    status: LibraryIngestStatus,
+    reason: str | None,
+    left: str,
+) -> None:
+    """A finished job can be delivered again. The student is still told what stopped their file;
+    only an item that nothing has ended yet ends as interrupted."""
+    document = born_digital_pdf(LINES)
+    identifier, key = await _item(database, owner, document)
+    ingestor = _ingestor(database, FakeStorage({key: document})).core
+    closed = uuid.uuid4()
+    async with database.session() as session:
+        item = await session.get(LibraryItem, identifier)
+        assert item is not None
+        item.ingest_engine = reading_for(closed)
+        item.ingest_status, item.error_reason = status, reason
+
+    async def requeue(waited: int, delay: float) -> None:
+        raise AssertionError("nothing is left to wait for")
+
+    ended = await UploadJob(ingestor=ingestor, database=database).run(
+        identifier, closed, language="en", waited=0, final_attempt=True, requeue=requeue
+    )
+
+    assert ended == "failed"
+    assert await _status(database, identifier) == ("failed", left)
 
 
 def _while_embedding(act: Callable[[], Awaitable[object]]) -> object:

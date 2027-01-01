@@ -73,6 +73,7 @@ from eulen.knowledge.ingestion.registry import (
     AcceptedType,
     by_mime,
 )
+from eulen.knowledge.ingestion.staging import read_for, reading_for
 from eulen.knowledge.ingestion.upload import FileName, IngestErrorReason, awaited_upload
 
 logger = logging.getLogger(__name__)
@@ -321,6 +322,7 @@ async def _open_reading(
                         bytes=body.bytes,
                         sha256=digest,
                         ingest_status=IngestStatus.PENDING,
+                        ingest_engine=reading_for(admitted.reservation_id),
                     )
                     session.add(attachment)
                 elif attachment.shown_unread:
@@ -331,6 +333,19 @@ async def _open_reading(
                     attachment.ingest_status = IngestStatus.PENDING
                     attachment.ingest_status_changed_at = datetime.now(UTC)
                     attachment.error_reason = None
+                    # The reading that failed is charged nothing (§18.5), and its worker may have
+                    # died before it closed the action. Closed here, that job can come back without
+                    # being charged beside this one, and it no longer counts as an upload running.
+                    earlier = read_for(attachment.ingest_engine)
+                    if earlier is not None:
+                        await accounts_runtime_of(request).credits.release_by_id(
+                            session,
+                            principal.entitlements.subscription,
+                            reservation_id=earlier,
+                            at=datetime.now(UTC),
+                            unaccounted=True,
+                        )
+                    attachment.ingest_engine = reading_for(admitted.reservation_id)
                 await session.flush()
                 answer = _response(attachment)
         if unread:
@@ -447,12 +462,14 @@ async def _awaiting(request: Request, answer: AttachmentResponse) -> AttachmentR
 
 
 async def _existing(session: AsyncSession, user_id: uuid.UUID, digest: str) -> Attachment | None:
-    """This student's own row for these exact bytes, if there is one (§32.22)."""
+    """This student's own row for these exact bytes, if there is one (§32.22), locked so that a job
+    ending or taking it is seen for what it came to."""
     found = await session.execute(
         select(Attachment)
         .where(Attachment.owner_user_id == user_id, Attachment.sha256 == digest)
         .order_by(Attachment.created_at.desc())
         .limit(1)
+        .with_for_update(key_share=True)
     )
     return found.scalars().first()
 
@@ -470,7 +487,8 @@ async def _enqueue(
     the attachment's own state, `GET /v1/attachments/{id}`, which is the visible state §7.7
     requires. **But it does not leave the row `pending` either.** Nothing sweeps a pending
     attachment back into the queue, so "pending" would mean an upload that never ingests. It is
-    failed as `not_dispatched`, and its action is closed with the request (`admit_for_worker`).
+    failed as `not_dispatched`, unless it has been sent again since and waits for that request's
+    job, and its action is closed with the request (`admit_for_worker`).
     """
     runtime = runtime_of(request)
     if runtime.queue is not None and runtime.queue_of is not None:
@@ -498,11 +516,13 @@ async def _enqueue(
         attachment = await session.get(
             Attachment, attachment_id, with_for_update={"key_share": True}
         )
-        if attachment is not None and attachment.ingest_status is IngestStatus.PENDING:
+        if attachment is None:
+            return False
+        if attachment.ingest_status is not IngestStatus.PENDING:
+            attachment.stop_reading_again(reservation_id)
+        elif read_for(attachment.ingest_engine) in (None, reservation_id):
             attachment.ingest_status = IngestStatus.FAILED
             attachment.error_reason = IngestErrorReason.NOT_DISPATCHED
-        elif attachment is not None:
-            attachment.stop_reading_again(reservation_id)
     return False
 
 
