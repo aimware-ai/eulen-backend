@@ -35,6 +35,7 @@ import statistics
 from collections import Counter, defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
@@ -144,6 +145,15 @@ CONFIRMATORY: Final[tuple[Contrast, ...]] = (
 """The family, fixed before any held-out result was read. Holm-adjusted together."""
 
 
+def now() -> datetime:
+    """The instant a report of a split with no recorded run is stamped with.
+
+    A report is otherwise stamped with the latest run it was computed from (`stamp`), and read
+    at the year its runs recorded (`Corpus.now_year`), so regenerating it from the same evidence
+    gives the same bytes without holding time still."""
+    return datetime.now(UTC)
+
+
 def output_path(split_: data.Split) -> Path:
     return OUTPUT_DIRECTORY / f"{split_.value}.json"
 
@@ -221,7 +231,13 @@ class Corpus:
         }
         self.queries = {q.id: q for q in split.queries_of(split_.value)}
         self.query_digest = split.digest(split.queries_of(split_.value))
-        self.now_year = data.evidence_year(split_, self.runs)
+        # The year the discovery ran in. A split whose discovery left no run of its own (the
+        # tuning split's only run is its router's) is read at the year its other runs recorded:
+        # read at the clock's, its committed report stopped being reproduced when the year turned.
+        years = [int(r["now_year"]) for r in self.runs if r.get("stage") == "discover"] or [
+            int(r["now_year"]) for r in self.runs if "now_year" in r
+        ]
+        self.now_year = max(years) if years else now().year
         self.arms = {
             query_id: Arms(record, now_year=self.now_year, language_gate=True)
             for query_id, record in sorted(self.calls.items())
@@ -854,7 +870,8 @@ def ad_hoc_comparison(corpus: Corpus) -> dict[str, Any] | None:
 
 def stamp(corpus: Corpus) -> str:
     """When the evidence this report reads was last produced: the latest run's start."""
-    return max(str(run["started_at"]) for run in corpus.runs)
+    started = [str(run["started_at"]) for run in corpus.runs]
+    return max(started) if started else now().isoformat()
 
 
 def analysis_set(corpus: Corpus) -> dict[str, Any]:

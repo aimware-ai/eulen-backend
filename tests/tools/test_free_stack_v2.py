@@ -16,6 +16,7 @@ import gzip
 import json
 import re
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +28,7 @@ from eulen.knowledge import routing
 from eulen.knowledge.external import pacing
 from tests.eulen.knowledge.external.test_core_and_semanticscholar import S2_PAPER
 from tests.tools.recorded import RecordedModel, RecordedWeb, install
-from tests.tools.v2 import move_the_clock, write_lines
+from tests.tools.v2 import write_lines
 from tools import free_stack_data as data
 from tools import free_stack_split as split
 from tools import free_stack_trace as trace
@@ -519,9 +520,7 @@ async def test_the_pool_holds_every_work_a_page_can_hold_and_nothing_else(
     assert pooled
     for query_id, record in calls.items():
         keys = {key for (q, key) in pooled if q == query_id}
-        arms = Arms(
-            record, now_year=campaign.discovery_year(data.Split.HELD_OUT), language_gate=True
-        )
+        arms = Arms(record, now_year=datetime.now(UTC).year, language_gate=True)
         assert set(arms.production) <= keys
         assert set(arms.before or []) <= keys
         for provider in arms.extras:
@@ -529,15 +528,17 @@ async def test_the_pool_holds_every_work_a_page_can_hold_and_nothing_else(
     assert all(work.abstract for work in pooled.values())
 
 
-async def test_a_pool_written_in_a_later_year_ranks_at_the_year_of_the_discovery(
+async def test_the_pool_ranks_at_the_year_of_the_discovery_and_not_a_later_one(
     workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The report ranks at the discovery's year, so a pool ranked at the clock's could leave out a
-    work the report then finds on a page, ungraded."""
+    """The report ranks at the discovery's year, so a pool ranked at the clock's, or at a later
+    run's, could leave out a work the report then finds on a page, ungraded."""
     write_decisions(per_language=1)
     install(monkeypatch, RecordedWeb())
     await run()
-    discovered = campaign.discovery_year(data.Split.HELD_OUT)
+    [header] = data.load_events(data.runs_path())
+    discovered = header | {"now_year": 2020}
+    write_lines(data.runs_path(), [discovered, header | {"stage": "grade", "now_year": 2021}])
     asked: set[int] = set()
     pool_keys = data.pool_keys
 
@@ -546,11 +547,10 @@ async def test_a_pool_written_in_a_later_year_ranks_at_the_year_of_the_discovery
         return pool_keys(*args, **kwargs)
 
     monkeypatch.setattr(data, "pool_keys", watched)
-    move_the_clock(monkeypatch, discovered + 5)
 
     campaign.pool(data.Split.HELD_OUT)
 
-    assert asked == {discovered}
+    assert asked == {2020}
 
 
 async def test_the_pool_file_is_deterministic_bytes(

@@ -13,12 +13,12 @@ import gzip
 import hashlib
 import json
 import re
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 
 from eulen.knowledge.external import plans
-from tests.tools.v2 import move_the_clock
 from tools import free_stack_data as data
 from tools import free_stack_decide as decide
 from tools import free_stack_report as report
@@ -264,9 +264,7 @@ def test_the_committed_report_is_reproduced_from_the_committed_evidence(
     split_: Split, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Regenerating the report from the evidence gives the committed bytes: the figure is the
-    tool's output, and nothing in it was edited or came from a file that has since changed. The
-    clock is moved to a year no evidence was recorded in, because the bytes may not depend on it."""
-    move_the_clock(monkeypatch, 2031)
+    tool's output, and nothing in it was edited or came from a file that has since changed."""
     committed = report.output_path(split_)
     monkeypatch.setattr(report, "OUTPUT_DIRECTORY", tmp_path)
 
@@ -275,13 +273,38 @@ def test_the_committed_report_is_reproduced_from_the_committed_evidence(
     assert regenerated.read_text(encoding="utf-8") == committed.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("split_", [Split.HELD_OUT, Split.TUNING, Split.CONFIRM])
-def test_every_split_is_read_at_the_year_its_evidence_was_recorded_in(
+@pytest.mark.parametrize("split_", [Split.HELD_OUT, Split.TUNING], ids=lambda s: s.value)
+def test_a_report_of_recorded_runs_is_read_at_their_year_and_not_the_clocks(
     split_: Split, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    move_the_clock(monkeypatch, 2031)
+    """Both splits have recorded runs, so neither report asks what time it is. The tuning split
+    has no discovery run of its own, and its report took the clock's year: the committed bytes
+    stopped being reproduced on 2027-01-01."""
 
-    assert campaign.discovery_year(split_) == 2026
+    def clock() -> datetime:
+        raise AssertionError("a report of recorded runs read the clock")
+
+    monkeypatch.setattr(report, "now", clock)
+    corpus = report.Corpus(split_)
+
+    assert corpus.now_year == 2026
+    assert report.stamp(corpus).startswith("2026-")
+
+
+def test_the_campaign_and_the_decision_read_a_split_at_its_runs_year_without_a_discovery() -> None:
+    """The tuning split's only run is its router's. The campaign took the clock's year for it and
+    the decision took year 0."""
+    assert campaign.discovery_year(Split.TUNING) == 2026
+    assert decide.load_evidence(Split.TUNING).now_year == 2026
+
+
+def test_a_split_with_no_recorded_run_has_no_year(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(data, "ROOT", tmp_path)
+
+    with pytest.raises(ValueError, match="no recorded run of the tuning split"):
+        campaign.discovery_year(Split.TUNING)
 
 
 def test_the_held_out_report_carries_the_whole_preregistered_family() -> None:
