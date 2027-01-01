@@ -741,14 +741,12 @@ runtime this repository configures never looks at. The revision is pinned on the
 repository because Docling pins it (`v2.3.0`); the layout repository is read at `main`, and the
 precondition names whichever half is missing.
 
-**CI fetches them in a step of its own, before `pytest`, and caches them.** The first parse
-downloading weights mid-suite is a test whose result depends on the Hub being reachable at that
-moment, and a cold cache adds minutes to a job that gates merges. The step sits after
-`uv sync --frozen --all-groups` and carries an `actions/cache` entry over the Hugging Face cache
-keyed on `uv.lock`, so a docling upgrade that needs a different repository re-fetches instead of
-failing. A download the Hub refuses is tried four times over six minutes, longer than the
-300-second window its rate limit counts in, and then fails the step by name. What the suite then
-proves is what it says: a born-digital PDF is read, offline, from weights that were already there.
+**CI fetches them in a step of its own, before `pytest`.** The step runs after
+`uv sync --frozen --all-groups`, in both jobs that run the suite, and downloads into the runner's
+default Hugging Face cache. Nothing keeps that cache between runs, so every run downloads the
+weights again. Each repository is tried up to four times, with waits of six minutes in all, longer
+than the 300-second window the Hub's rate limit counts in; after the last try the step fails and
+names the repository.
 
 **The Arabic font is a system package.** `fonts-noto-core` supplies `Noto Naskh Arabic` and
 `Noto Sans`, the two faces `eulen/workspace/export/pdf_export.py`'s stylesheet names (and the
