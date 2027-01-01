@@ -22,6 +22,7 @@ from config import Environment, load_settings
 from eulen.accounts.errors import ErrorCode, ErrorResponse
 from eulen.accounts.openapi import NULL, described
 from eulen.main import create_app, handle_validation_error
+from eulen.security.body_limit import MAX_BODY_BYTES
 
 ERROR = {"$ref": "#/components/schemas/ErrorResponse"}
 
@@ -167,6 +168,36 @@ def test_an_unreadable_request_is_answered_as_described(document: dict[str, Any]
         assert set(body) == set(described_body["required"]) == set(described_body["properties"])
         for found in body["detail"]:
             assert set(problem["required"]) <= set(found) <= set(problem["properties"])
+
+
+def test_the_answers_outside_the_envelope_are_as_described(document: dict[str, Any]) -> None:
+    """The three the `default` answer's description names, from the application itself."""
+    app = create_app(load_settings(Environment.TEST))
+
+    @app.get("/fails")
+    async def fail() -> None:
+        raise RuntimeError
+
+    client = TestClient(app, raise_server_exceptions=False)
+    json_body = {"Content-Type": "application/json"}
+    oversized = client.post(
+        "/v1/threads", content=b"", headers=json_body | {"Content-Length": str(MAX_BODY_BYTES + 1)}
+    )
+    undecodable = client.post("/v1/threads", content=b'{"title": "\xff"}', headers=json_body)
+    unexpected = client.get("/fails")
+
+    assert oversized.status_code == 413
+    assert undecodable.status_code == 400
+    assert unexpected.status_code == 500
+    for plain in (oversized, unexpected):
+        assert plain.headers["Content-Type"].startswith("text/plain")
+    assert set(undecodable.json()) == {"detail"}
+    assert isinstance(undecodable.json()["detail"], str)
+
+    description = document["paths"]["/v1/threads"]["post"]["responses"]["default"]["description"]
+    assert "`413` in plain text" in description
+    assert '`400` with `{"detail": "…"}`' in description
+    assert "`500` in plain text" in description
 
 
 def test_a_422_may_be_either_refusal(document: dict[str, Any]) -> None:

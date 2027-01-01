@@ -4,10 +4,13 @@ FastAPI writes the document from the routes, and each route declares what only i
 answer, its media type, a second status. Three things belong to all of them, and are added here to
 the document FastAPI generated. Nothing here runs when a request is served.
 
-**Every `/v1` route can refuse**, always in `ErrorResponse`'s shape, so each declares it as the
-`default` answer. It is added here rather than as a router-level response because FastAPI would put
-that one under the route's own media type, which on a stream is `text/event-stream`, and would
-then stop documenting `422`.
+**Every `/v1` route can refuse**, and a typed refusal is always an `ErrorResponse`, so each
+declares it as the `default` answer. Three answers are written outside the application's own
+refusals and are not in that shape, which the description says: the transport's plain `413`
+(`security.body_limit`), FastAPI's `400` for a JSON body it cannot decode, and the plain `500` of a
+failure nothing handled. The envelope is added here rather than as a router-level response because
+FastAPI would put that one under the route's own media type, which on a stream is
+`text/event-stream`, and would then stop documenting `422`.
 
 **A `422` is one of two things**: FastAPI's refusal of a request it could not read, as
 `eulen.main.handle_validation_error` writes it, or a typed refusal like any other.
@@ -31,8 +34,10 @@ NULL: Final = {"type": "null"}
 
 REFUSED: Final[dict[str, Any]] = {
     "description": (
-        "A typed refusal. Only a body over the transport's limit is answered otherwise: a `413` "
-        "in plain text."
+        "A typed refusal. Three answers have another shape, so go by the status when the body "
+        "cannot be read as this one: a `413` in plain text for a body over the size limit, a `400` "
+        'with `{"detail": "…"}` for a JSON body that cannot be decoded, and a `500` in plain text '
+        "for an unexpected failure."
     ),
     "content": {"application/json": {"schema": {"$ref": f"{_SCHEMAS}ErrorResponse"}}},
 }
