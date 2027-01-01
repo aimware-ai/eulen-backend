@@ -73,20 +73,21 @@ from eulen.accounts.subscriptions import (
     resolve,
     transition,
 )
+from eulen.billing.gateway import (
+    FallbackAttempt,
+    FallbackOutcome,
+    PaymentGateway,
+    Price,
+    ProcessorUnavailableError,
+    SavedCards,
+    UnsellablePriceError,
+)
 from eulen.billing.models import SeatFallbackCharge, SeatFallbackConsent, SeatFallbackState
 from eulen.billing.service import (
     METADATA_PURPOSE,
     METADATA_SEAT_FALLBACK,
     METADATA_USER_ID,
     PURPOSE_SEAT_FALLBACK,
-)
-from eulen.billing.stripe_gateway import (
-    FallbackAttempt,
-    FallbackOutcome,
-    Price,
-    StripeGateway,
-    StripeUnavailableError,
-    UnsellablePriceError,
 )
 from eulen.data.engine import Database
 from eulen.services.models import Notification, NotificationCategory
@@ -127,7 +128,7 @@ def minor_units(price: Price) -> int:
     return int(price.amount_usd * 100)
 
 
-async def monthly_price(gateway: StripeGateway, tier: Tier) -> Price | None:
+async def monthly_price(gateway: PaymentGateway, tier: Tier) -> Price | None:
     """The monthly price the fallback would charge for `tier`, or `None` where this
     deployment sells none, Stripe cannot say what it is, or Stripe bills it as something
     other than the configured plan (`sellable_price`) — so a student is never asked to agree
@@ -228,7 +229,7 @@ async def fallback_in_force(
 
 
 async def end_fallback(
-    database: Database, gateway: StripeGateway, charge_id: uuid.UUID, *, now: datetime
+    database: Database, gateway: PaymentGateway, charge_id: uuid.UUID, *, now: datetime
 ) -> bool:
     """Tell Stripe to end one fallback at its period end, and record that it was told.
 
@@ -262,6 +263,7 @@ async def end_fallback(
 class FallbackPlan:
     """Everything one fallback charge needs, decided before any row is locked."""
 
+    cards: SavedCards
     customer_id: str
     payment_method_id: str
     price: Price
@@ -319,7 +321,7 @@ class SeatLifecycle:
         self,
         *,
         database: Database,
-        gateway: StripeGateway,
+        gateway: PaymentGateway,
         notifier: Notifier,
         fallback_enabled: bool,
     ) -> None:
@@ -348,7 +350,8 @@ class SeatLifecycle:
     async def _plan(self, user_id: uuid.UUID, tier: Tier) -> FallbackPlan | None:
         """The fallback charge this account would get, or `None` where it gets the pause.
 
-        `None` for each honest reason: the switch is off, the account was deleted or shut out by an
+        `None` for each honest reason: the switch is off, the processor in use cannot save a
+        card (`PaymentGateway.saved_cards`), the account was deleted or shut out by an
         operator (it is charged nothing more, whatever consent it left behind), there is no live
         consent, it names another tier or price, this deployment sells no monthly price for the
         tier, Stripe bills that price as something other than the configured plan
@@ -357,7 +360,8 @@ class SeatLifecycle:
         bills wrongly is not transient: asking again returns the same price, so the student is
         told the plan pauses rather than left without a notice while the sweep waits on a person.
         """
-        if not self._fallback_enabled or not self._gateway.can_checkout:
+        cards = self._gateway.saved_cards
+        if not self._fallback_enabled or cards is None or not self._gateway.can_checkout:
             return None
         async with self._database.session() as session:
             user = await session.get(User, user_id)
@@ -379,12 +383,14 @@ class SeatLifecycle:
         if not covers(consent, tier, price):
             return None
         try:
-            method = await self._gateway.default_payment_method(customer_id)
-        except StripeUnavailableError as error:
+            method = await cards.default_payment_method(customer_id)
+        except ProcessorUnavailableError as error:
             raise SeatTransientError("the saved card could not be read") from error
         if method is None:
             return None
-        return FallbackPlan(customer_id=customer_id, payment_method_id=method, price=price)
+        return FallbackPlan(
+            cards=cards, customer_id=customer_id, payment_method_id=method, price=price
+        )
 
     # ------------------------------------------------------------------------ notices ---
 
@@ -508,12 +514,12 @@ class SeatLifecycle:
             # So too where the configuration has replaced the price id the term's charge was
             # written against: an earlier attempt under it may have gone through.
             try:
-                attempt = await self._gateway.find_fallback_subscription(
+                attempt = await plan.cards.find_fallback_subscription(
                     customer_id=plan.customer_id,
                     metadata_key=METADATA_SEAT_FALLBACK,
                     metadata_value=str(charge.id),
                 )
-            except StripeUnavailableError:
+            except ProcessorUnavailableError:
                 return _Ended.RETRYING
         if attempt is None:
             if repriced:
@@ -525,7 +531,7 @@ class SeatLifecycle:
                     extra={"charge_id": str(charge.id), "seat_id": str(term.seat_id)},
                 )
                 return await self._pause(term, now)
-            attempt = await self._gateway.start_fallback_subscription(
+            attempt = await plan.cards.start_fallback_subscription(
                 customer_id=plan.customer_id,
                 price_id=charge.price_id,
                 payment_method_id=plan.payment_method_id,

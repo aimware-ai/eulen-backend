@@ -67,6 +67,22 @@ def test_the_webhook_bound_is_exact(client: TestClient, size: int, expected: int
     assert response.status_code == expected
 
 
+@pytest.mark.parametrize(
+    ("size", "expected"),
+    [(WEBHOOK_BODY_BYTES, 404), (WEBHOOK_BODY_BYTES + 1, 413)],
+    ids=["exactly at", "one byte over"],
+)
+def test_the_other_processors_webhook_has_the_same_bound(
+    client: TestClient, size: int, expected: int
+) -> None:
+    """Dodo Payments' path is as unauthenticated as Stripe's and buffers its body for the same
+    reason, so it carries the same cap whichever processor is in use. Underneath it the
+    route's own answer comes back, which in this profile — Stripe in use — is `404`."""
+    response = client.post("/webhooks/dodo", content=b"x" * size)
+
+    assert response.status_code == expected
+
+
 # --------------------------------------------- the account-email hook (64 KiB, §32.115) ---
 
 

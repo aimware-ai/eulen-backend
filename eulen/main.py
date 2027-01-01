@@ -81,8 +81,8 @@ from eulen.analytics.manifest import MANIFEST as ANALYTICS
 from eulen.analytics.runtime import STATE_ATTRIBUTE as ANALYTICS_STATE_ATTRIBUTE
 from eulen.analytics.runtime import build_analytics_runtime
 from eulen.billing import departures as billing_departures
-from eulen.billing.catalogue import StripeCatalogue
-from eulen.billing.factories import build_overage_rate, build_stripe_gateway
+from eulen.billing.catalogue import PlanCatalogue
+from eulen.billing.factories import build_gateway, build_overage_rate
 from eulen.billing.runtime import STATE_ATTRIBUTE as BILLING_STATE_ATTRIBUTE
 from eulen.billing.runtime import BillingRuntime
 from eulen.billing.service import EventProcessor
@@ -184,7 +184,7 @@ def _build_lifespan(
         # what lets the academic providers (OpenAlex, DOAJ, Crossref, PubMed, arXiv, Springer)
         # be reached through `build_academic_providers`, which hands each of them this client.
         http = httpx2.AsyncClient(headers={"User-Agent": settings.fetch_user_agent})
-        gateway = build_stripe_gateway(settings, redis)
+        gateway = build_gateway(settings, redis)
         stream = build_cost_ledger_stream(settings, http)
         engine = BucketEngine(redis)
         metering = CreditService(
@@ -200,7 +200,7 @@ def _build_lifespan(
             app.state,
             STATE_ATTRIBUTE,
             build_accounts_runtime(
-                settings, database, redis, http, metering, StripeCatalogue(gateway), storage
+                settings, database, redis, http, metering, PlanCatalogue(gateway), storage
             ),
         )
 
@@ -475,7 +475,7 @@ def build_accounts_runtime(
     redis: RedisConnection,
     http: httpx2.AsyncClient,
     metering: CreditService,
-    plans: StripeCatalogue | None = None,
+    plans: PlanCatalogue | None = None,
     storage: ObjectStorage | None = None,
 ) -> AccountsRuntime:
     """Assemble §5.3's authorization boundary from the settings surface.

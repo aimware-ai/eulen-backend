@@ -30,11 +30,12 @@ from eulen.accounts.router import delete_me
 from eulen.accounts.service import soft_delete
 from eulen.accounts.subscriptions import BillingInterval, Tier, resolve
 from eulen.billing.departures import idempotency_key
+from eulen.billing.gateway import Cadence, Price
 from eulen.billing.jobs import CONTEXT_BILLING, SWEEP_DEPARTED_PLANS, sweep_departed_plans
 from eulen.billing.models import SeatFallbackConsent, StripeEvent
 from eulen.billing.runtime import STATE_ATTRIBUTE as BILLING_STATE
 from eulen.billing.seats import give_consent
-from eulen.billing.stripe_gateway import Cadence, Price, StripeGateway
+from eulen.billing.stripe_gateway import StripeGateway
 from eulen.data.engine import Database
 from eulen.data.scheduling import DueWork
 from eulen.security.jobs import CONTEXT_DATABASE
@@ -466,7 +467,7 @@ async def test_a_malformed_account_id_is_reported_once(
     reports = [
         record
         for record in caplog.records
-        if record.getMessage() == "Stripe object carried an unparseable Eulen user id"
+        if record.getMessage() == "Payment object carried an unparseable Eulen user id"
     ]
     assert len(reports) == 1
     assert stripe_ends.requests == []

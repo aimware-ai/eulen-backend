@@ -22,17 +22,19 @@ import stripe
 from config import Environment, load_settings
 from eulen.accounts.subscriptions import PLANS_REUSE, BillingInterval, Tier, plan_price_usd
 from eulen.billing import stripe_gateway
-from eulen.billing.catalogue import StripeCatalogue
+from eulen.billing.catalogue import PlanCatalogue
 from eulen.billing.factories import build_overage_rate, build_stripe_gateway
-from eulen.billing.service import OverageRate
-from eulen.billing.stripe_gateway import (
+from eulen.billing.gateway import (
     Cadence,
     Price,
     PriceRef,
-    StripeGateway,
-    StripeNotConfiguredError,
+    ProcessorNotConfiguredError,
+    ProcessorUnavailableError,
     UnsellablePriceError,
+    WebhookRejectedError,
 )
+from eulen.billing.service import OverageRate
+from eulen.billing.stripe_gateway import StripeGateway
 from eulen.data.redis import Cache, RedisConnection
 
 
@@ -208,7 +210,7 @@ async def test_an_unconfigured_gateway_opens_no_session() -> None:
 def test_verifying_a_webhook_without_a_secret_refuses() -> None:
     """Accepting unverified writes to entitlement state would be worse than being
     unavailable (§19.2, §21.1)."""
-    with pytest.raises(StripeNotConfiguredError):
+    with pytest.raises(ProcessorNotConfiguredError):
         gateway().construct_event(b"{}", "t=1,v1=deadbeef")
 
 
@@ -569,7 +571,7 @@ async def test_the_catalogue_offers_only_what_may_be_sold(redis: RedisConnection
     sold, withheld = unique_ref("96.00"), unique_ref("89.00")
     built._prices = (sold, withheld)
 
-    offers = await StripeCatalogue(built).offers()
+    offers = await PlanCatalogue(built).offers()
 
     assert [(offer.tier, offer.interval, offer.amount_usd) for offer in offers] == [
         (Tier.PLUS, BillingInterval.YEAR, Decimal("96.00"))
@@ -598,7 +600,7 @@ async def test_the_catalogue_asks_stripe_once_per_interval_however_many_ask(
     reference = unique_ref()
     built._prices = (reference,)
     clock = Clock()
-    catalogue = StripeCatalogue(built, clock=clock)
+    catalogue = PlanCatalogue(built, clock=clock)
 
     answers = await asyncio.gather(*(catalogue.offers() for _ in range(50)))
 
@@ -623,7 +625,7 @@ async def test_the_catalogue_reuses_a_priced_answer_and_then_reads_it_again(
     reference = unique_ref("96.00")
     built._prices = (reference,)
     clock = Clock()
-    catalogue = StripeCatalogue(built, clock=clock)
+    catalogue = PlanCatalogue(built, clock=clock)
     read_terms = 0
     original = built._terms
 
@@ -665,7 +667,7 @@ async def test_a_plan_priced_differently_in_stripe_is_withheld(
     )
 
     assert plan_price_usd(settings, Tier.PLUS, BillingInterval.YEAR) == Decimal(89)
-    assert len(await StripeCatalogue(built).offers()) == offered
+    assert len(await PlanCatalogue(built).offers()) == offered
 
 
 @pytest.mark.parametrize(
@@ -773,10 +775,11 @@ async def test_a_charges_amount_is_read_for_a_partial_dispute(redis: RedisConnec
     client = cast(Any, built._client)
     client.v1.charges = StubPrices(SimpleNamespace(amount=1000))
 
-    assert await built.charge_amount_minor("ch_1") == 1000
+    assert await built.charge_amount_minor("ch_1", "usd") == 1000
 
     client.v1.charges = StubPrices(unreachable())
-    assert await built.charge_amount_minor("ch_1") is None
+    with pytest.raises(ProcessorUnavailableError):
+        await built.charge_amount_minor("ch_1", "usd")
 
 
 async def test_a_checkout_session_carries_the_plan_and_the_servers_return_urls(
@@ -930,6 +933,100 @@ async def test_a_failed_session_is_an_honest_none(redis: RedisConnection) -> Non
         )
         is None
     )
+
+
+class ForgetfulSessions(StubSessions):
+    """`client.v1.checkout.sessions` at a Stripe that does not know the customer it is given."""
+
+    async def create_async(self, parameters: Any, options: Any = None) -> Any:
+        self.calls.append((dict(parameters), options))
+        if "customer" in parameters:
+            raise stripe.InvalidRequestError(  # type: ignore[no-untyped-call]
+                "No such customer", "customer", code="resource_missing"
+            )
+        return SimpleNamespace(url=self.url)
+
+
+def offline() -> RedisConnection:
+    """A connection nothing here opens: a checkout reads no cache, so these run with no
+    Redis at all."""
+    return RedisConnection(load_settings(Environment.TEST))
+
+
+async def test_a_customer_stripe_does_not_know_checks_out_as_a_new_one() -> None:
+    """The customer on file may be one the other processor created before `BILLING_PROVIDER`
+    changed (§19.1). Stripe refuses it by name, and the student is not left unable to pay: the
+    checkout is opened for them as a new customer, under a key of its own — Stripe saved the
+    refusal against the first."""
+    built, _, checkout, _ = configured(offline(), checkout=ForgetfulSessions())
+
+    url = await built.checkout_session(
+        price_id="price_plus_year",
+        mode="subscription",
+        client_reference_id="user-1",
+        customer_id="cus_from_the_other_processor",
+        customer_email="student@example.edu.jo",
+        metadata={},
+        idempotency_key="idem-1",
+    )
+
+    assert url == "https://stripe.test/session"
+    (first, first_options), (second, second_options) = checkout.calls
+    assert first["customer"] == "cus_from_the_other_processor"
+    assert "customer" not in second
+    assert second["customer_email"] == "student@example.edu.jo"
+    assert first_options == {"idempotency_key": "idem-1"}
+    assert second_options == {"idempotency_key": "idem-1:new-customer"}
+
+
+async def test_any_other_refusal_is_not_tried_again() -> None:
+    """Only "no such customer" is answered by a second request. A refusal of anything else
+    would be refused again, and a card declined is not a reason to open a second session."""
+    refusal = stripe.InvalidRequestError(  # type: ignore[no-untyped-call]
+        "No such price", "line_items[0][price]", code="resource_missing"
+    )
+    built, _, checkout, _ = configured(offline(), checkout=StubSessions(error=refusal))
+
+    url = await built.checkout_session(
+        price_id="price_gone",
+        mode="subscription",
+        client_reference_id="user-1",
+        customer_id="cus_known",
+        customer_email="student@example.edu.jo",
+        metadata={},
+    )
+
+    assert url is None
+    assert len(checkout.calls) == 1
+
+
+async def test_a_refund_is_sized_from_the_event_itself() -> None:
+    """Stripe's `charge.refunded` states the charge and the total refunded so far, so nothing
+    is fetched; an object stating neither is no usable amounts (`PaymentGateway.refund_totals`)."""
+    built = gateway()
+
+    assert await built.refund_totals({"amount": 1000, "amount_refunded": 400}) == (1000, 400)
+    assert await built.refund_totals({"amount": 0, "amount_refunded": 0}) is None
+    assert await built.refund_totals({"id": "ch_1"}) is None
+
+
+def test_a_webhook_with_no_signature_or_a_forged_one_is_rejected() -> None:
+    """One error for both (§19.2): neither came from Stripe, and the route answers `400` to
+    each without saying which it was."""
+    built = gateway(webhook_secret="whsec_test")
+
+    with pytest.raises(WebhookRejectedError):
+        built.verify_webhook(b"{}", {})
+    with pytest.raises(WebhookRejectedError):
+        built.verify_webhook(b"{}", {stripe_gateway.SIGNATURE_HEADER: "t=1,v1=deadbeef"})
+
+
+def test_only_stripe_saves_a_card() -> None:
+    """§19.6's fallback needs a card saved without a purchase (§32.101). Stripe has that, so
+    its gateway is its own `SavedCards`."""
+    built = gateway()
+
+    assert built.saved_cards is built
 
 
 async def test_the_portal_names_the_customer_and_the_return_url(

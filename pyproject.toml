@@ -46,13 +46,16 @@ dependencies = [
     # specifies; `[crypto]` pulls `cryptography`, which is what verifies the RS256/ES256
     # signatures a JWKS endpoint publishes. Licence: MIT (§28's standing check).
     "pyjwt[crypto]>=2.10",
-    # Billing (§19, §27). Stripe is the sole processor and the sole source of truth for
-    # money (§19.1, §19.2). The SDK is used for exactly three things -- verifying a
-    # webhook signature over raw bytes, reading price objects, and creating Checkout and
-    # billing-portal sessions -- and its synchronous calls are run off the event loop
-    # rather than awaited, because the library has no async client. Licence: MIT
-    # (§28's standing check).
+    # Billing (§19, §27). Two processors, one in use per deployment (`BILLING_PROVIDER`,
+    # §19.1); whichever it is, it is the sole source of truth for money (§19.2). Each SDK
+    # is used for the same few things -- verifying a webhook signature over raw bytes,
+    # reading prices, and creating checkout and billing-portal sessions -- and only inside
+    # `eulen.billing`. Licence: MIT (§28's standing check).
     "stripe>=11.4",
+    # Dodo Payments, the second processor. `[webhooks]` pulls `standardwebhooks`, which
+    # verifies the Standard Webhooks signature its deliveries carry. Licences: Apache-2.0,
+    # and MIT for `standardwebhooks`.
+    "dodopayments[webhooks]>=1.132",
     # Inference (§9, §27). `openai` pointed at the served endpoint, because there is no
     # first-party SDK for this model -- which is exactly why §32.9 puts an Eulen-owned
     # serialization layer over it rather than trusting the client to implement rules it

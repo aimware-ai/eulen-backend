@@ -3,20 +3,20 @@
 Implements `accounts.subscriptions.PlanSource`, which is how the capabilities endpoint
 publishes real prices without `accounts` importing `billing`.
 
-**Every price shown is Stripe's**, fetched through the gateway's cached read, but only while it
-is the configured plan price (`plan_price_*`): the windows and the ceiling are sized from
-that figure (§32.107), so a plan priced differently in Stripe is withheld and logged rather than
-offered at a price nobody sized. The gateway's `sellable_price` decides that, the same answer a
+**Every price shown is the processor's**, fetched through the gateway's cached read, but only
+while it is the configured plan price (`plan_price_*`): the windows and the ceiling are sized from
+that figure (§32.107), so a plan priced differently at the processor is withheld and logged rather
+than offered at a price nobody sized. The gateway's `sellable_price` decides that, the same answer a
 checkout and a seat's fallback charge get, so this view can never offer what they would refuse.
 
-**A plan with no configured price id simply is not offered**, and a price Stripe will not
-return is dropped rather than guessed. A pricing surface that showed a plan it could not
+**A plan with no configured price id simply is not offered**, and a price the processor will
+not return is dropped rather than guessed. A pricing surface that showed a plan it could not
 sell would send a student to a checkout that fails; one that invented an amount would be
 worse.
 
 **One answer per process per `PLANS_REUSE`, whoever asks.** `GET /v1/plans` reads no credential,
-so the price cache alone would leave anonymous traffic able to reach Stripe on every request
-whenever a price is not cached — after it expires, and on every request while Stripe is failing,
+so the price cache alone would leave anonymous traffic able to reach the processor on every
+request whenever a price is not cached — after it expires, and on every request while it is failing,
 because a failed read is not cached. The answer, empty or partial included, is therefore reused
 for `PLANS_REUSE`, and one lock makes the requests that arrive while it is being read wait for
 that read rather than start their own.
@@ -29,14 +29,14 @@ import time
 from collections.abc import Callable
 
 from eulen.accounts.subscriptions import PLANS_REUSE, PlanOffer
-from eulen.billing.stripe_gateway import StripeGateway, UnsellablePriceError
+from eulen.billing.gateway import PaymentGateway, UnsellablePriceError
 
 
-class StripeCatalogue:
-    """`PlanSource` backed by the Stripe gateway."""
+class PlanCatalogue:
+    """`PlanSource` backed by the payment gateway in use."""
 
     def __init__(
-        self, gateway: StripeGateway, *, clock: Callable[[], float] = time.monotonic
+        self, gateway: PaymentGateway, *, clock: Callable[[], float] = time.monotonic
     ) -> None:
         self._gateway = gateway
         self._clock = clock
@@ -44,9 +44,9 @@ class StripeCatalogue:
         self._held: tuple[float, tuple[PlanOffer, ...]] | None = None
 
     async def offers(self) -> tuple[PlanOffer, ...]:
-        """Every configured plan, priced from Stripe, reused for `PLANS_REUSE` (§19.3).
+        """Every configured plan, priced from the processor, reused for `PLANS_REUSE` (§19.3).
 
-        Returns an empty tuple when Stripe is unconfigured — the honest state, and the
+        Returns an empty tuple when the processor is unconfigured — the honest state, and the
         one the capabilities endpoint renders as a pricing surface with no prices rather
         than as an error (§32.44). A read that raised is not held: the next request asks
         again.
@@ -63,7 +63,7 @@ class StripeCatalogue:
             return offers
 
     async def _read(self) -> tuple[PlanOffer, ...]:
-        """Every configured plan, priced from Stripe through the price cache (§19.3).
+        """Every configured plan, priced from the processor through the price cache (§19.3).
 
         Ordering follows the configured catalogue, which follows the tier ladder. The
         *presentation* decision — four plans shown together with Plus visually central

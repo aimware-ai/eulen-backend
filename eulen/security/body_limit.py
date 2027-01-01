@@ -67,13 +67,13 @@ unauthenticated one could otherwise spend.
 """
 
 WEBHOOK_BODY_BYTES: Final = 1024 * 1024
-"""The cap for the Stripe webhook, whose whole body is buffered before the signature over it
-is verified (§19.2).
+"""The cap for a payment processor's webhook, whose whole body is buffered before the
+signature over it is verified (§19.2).
 
 A real event is tens to hundreds of kilobytes; one mebibyte is an order of magnitude above
-that. Stripe publishes no hard ceiling for webhook payloads, so this is a policy number
-rather than a protocol one — chosen so that no plausible event is refused, and raised in one
-line if one ever is.
+that. Neither Stripe nor Dodo Payments publishes a hard ceiling for webhook payloads, so this
+is a policy number rather than a protocol one — chosen so that no plausible event is refused,
+and raised in one line if one ever is.
 """
 
 ACCOUNT_EMAIL_BODY_BYTES: Final = 64 * 1024
@@ -96,6 +96,7 @@ boundary and headers."""
 TIGHT_LIMITS: Final = (
     ("/v1/notifications/unsubscribe", UNSUBSCRIBE_BODY_BYTES),
     ("/webhooks/stripe", WEBHOOK_BODY_BYTES),
+    ("/webhooks/dodo", WEBHOOK_BODY_BYTES),
     ("/webhooks/account-email", ACCOUNT_EMAIL_BODY_BYTES),
     ("/internal/", INTERNAL_BODY_BYTES),
 )

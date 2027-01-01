@@ -21,13 +21,12 @@ from typing import Any, cast
 import pytest
 import stripe
 
-from eulen.billing.stripe_gateway import (
-    SETUP_CURRENCY,
+from eulen.billing.gateway import (
     FallbackOutcome,
-    StripeGateway,
-    StripeNotConfiguredError,
-    StripeUnavailableError,
+    ProcessorNotConfiguredError,
+    ProcessorUnavailableError,
 )
+from eulen.billing.stripe_gateway import SETUP_CURRENCY, StripeGateway
 from tests.eulen.billing.test_stripe_gateway import gateway, unreachable
 
 PERIOD_END = 1_900_000_000
@@ -263,7 +262,7 @@ async def test_a_search_that_finds_nothing_says_so_and_one_that_fails_raises() -
     }
 
     assert await empty.find_fallback_subscription(**arguments) is None
-    with pytest.raises(StripeUnavailableError):
+    with pytest.raises(ProcessorUnavailableError):
         await failing.find_fallback_subscription(**arguments)
 
 
@@ -352,12 +351,12 @@ async def test_live_subscriptions_are_never_guessed_where_stripe_could_not_say(
 ) -> None:
     """ "None" is said only by Stripe: a grant decided on a guess could leave a card charged
     beside a free plan."""
-    with pytest.raises(StripeUnavailableError):
+    with pytest.raises(ProcessorUnavailableError):
         await fallback_gateway(subscriptions=answer).live_subscriptions("cus_student")
 
 
 async def test_live_subscriptions_cannot_be_asked_without_a_key() -> None:
-    with pytest.raises(StripeNotConfiguredError):
+    with pytest.raises(ProcessorNotConfiguredError):
         await gateway(secret_key=None).live_subscriptions("cus_student")
 
 
@@ -405,7 +404,7 @@ async def test_a_card_stripe_cannot_read_is_unavailable_not_absent() -> None:
     raised for the caller to retry rather than reported as no card."""
     built = fallback_gateway(customers=Recorder(error=unreachable()))
 
-    with pytest.raises(StripeUnavailableError):
+    with pytest.raises(ProcessorUnavailableError):
         await built.default_payment_method("cus_1")
 
 
@@ -466,7 +465,7 @@ async def test_a_setup_with_nothing_to_adopt_changes_nothing(intent: SimpleNames
 async def test_a_setup_stripe_cannot_read_is_retried() -> None:
     built = fallback_gateway(setup_intents=Recorder(error=unreachable()))
 
-    with pytest.raises(StripeUnavailableError):
+    with pytest.raises(ProcessorUnavailableError):
         await built.adopt_setup("seti_1")
 
 
@@ -477,7 +476,7 @@ async def test_a_default_stripe_cannot_write_is_retried() -> None:
         setup_intents=Recorder(answer=setup_intent()), customers=Recorder(error=unreachable())
     )
 
-    with pytest.raises(StripeUnavailableError):
+    with pytest.raises(ProcessorUnavailableError):
         await built.adopt_setup("seti_1")
 
 

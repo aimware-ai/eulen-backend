@@ -39,7 +39,7 @@ from config.base import (
     WebSearchProvider,
 )
 from config.local import LocalSettings
-from config.production import REQUIRED_IN_PRODUCTION, ProductionSettings
+from config.production import PROCESSOR_SECRETS, REQUIRED_IN_PRODUCTION, ProductionSettings
 from config.test import TestSettings
 
 ENVIRONMENT_VARIABLE = "EULEN_ENV"
@@ -176,6 +176,7 @@ def described_environment(*, only_names: tuple[str, ...]) -> dict[str, str]:
 __all__ = [
     "ENVIRONMENT_VARIABLE",
     "HOSTED_MARKER",
+    "PROCESSOR_SECRETS",
     "REQUIRED_IN_PRODUCTION",
     "AppSettings",
     "BlankConfigurationValueError",

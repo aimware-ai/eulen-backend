@@ -24,7 +24,13 @@ from fastapi.testclient import TestClient
 
 import eulen.main
 import eulen.worker
-from config import REQUIRED_IN_PRODUCTION, Environment, get_settings, load_settings
+from config import (
+    PROCESSOR_SECRETS,
+    REQUIRED_IN_PRODUCTION,
+    Environment,
+    get_settings,
+    load_settings,
+)
 from config.base import AppSettings
 from eulen.blocks import JobQueue, RequiredExtensionError, Unavailable, assess_extensions
 from eulen.knowledge.ingestion.runtime import IngestionRuntime
@@ -69,7 +75,7 @@ def reported(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, bool]]:
 def _production_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every variable a production `api` needs to start, the account emails' included, with
     addresses nothing listens on."""
-    for name in REQUIRED_IN_PRODUCTION:
+    for name in (*REQUIRED_IN_PRODUCTION, *PROCESSOR_SECRETS["stripe"]):
         monkeypatch.setenv(name.upper(), f"value-for-{name}")
     monkeypatch.setenv("DATABASE_URL", UNREACHABLE_DATABASE)
     # Production refuses an unencrypted broker before anything is built.

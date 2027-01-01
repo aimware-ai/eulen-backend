@@ -1,10 +1,16 @@
-"""Turning verified Stripe events into entitlement state, and granting overage (§18.7,
+"""Turning verified payment events into entitlement state, and granting overage (§18.7,
 §19.2, §19.5, §19.6).
 
-**Stripe decides, this module records.** Nothing here changes a plan on its own
-initiative: every transition below is caused by an event Stripe sent, which is what
-keeps Stripe the single source of truth rather than one of two sources that can
+**The processor decides, this module records.** Nothing here changes a plan on its own
+initiative: every transition below is caused by an event the processor sent, which is what
+keeps it the single source of truth rather than one of two sources that can
 disagree (§19.2).
+
+**Written in Stripe's vocabulary, whichever processor is in use** (`billing.gateway`). The
+event types, the object shapes and the statuses below are Stripe's, because that is the shape
+every stored event has; Dodo Payments' events are stated in it before they are stored
+(`billing.dodo_events`), so the rules here are the only ones that move a plan. Where this
+module says "Stripe", read the processor in use.
 
 **Unknown event types are acknowledged and ignored** (§19.2). `apply` returns without
 error for anything it does not recognise, and the row is marked processed. Refusing an
@@ -48,7 +54,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, ROUND_UP, Decimal
 from typing import Any, Final
 
-from sqlalchemy import select
+from sqlalchemy import BigInteger, cast, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -79,13 +85,13 @@ from eulen.accounts.subscriptions import (
     resolve,
     transition,
 )
+from eulen.billing.gateway import PaymentGateway
 from eulen.billing.models import (
     OveragePurchase,
     SeatFallbackCharge,
     SeatFallbackState,
     StripeEvent,
 )
-from eulen.billing.stripe_gateway import StripeGateway
 from eulen.data.locks import lock_content_address
 
 logger = logging.getLogger(__name__)
@@ -388,14 +394,14 @@ def _user_id(payload: dict[str, Any], *, report: bool = True) -> uuid.UUID | Non
         # Stripe object arrived malformed, and a value that failed to parse as a UUID is
         # not something a log should keep either way.
         logger.warning(
-            "Stripe object carried an unparseable Eulen user id",
+            "Payment object carried an unparseable Eulen user id",
             extra={"stripe_object": str(obj.get("object"))},
         )
         return None
 
 
 def _plan_from_subscription(
-    gateway: StripeGateway, payload: dict[str, Any]
+    gateway: PaymentGateway, payload: dict[str, Any]
 ) -> tuple[Tier, BillingInterval] | None:
     """Which plan a `customer.subscription.*` event is about.
 
@@ -425,6 +431,30 @@ def _plan_from_subscription(
     raise UnpriceableSubscriptionError(
         f"Subscription references a price this deployment does not configure: {price_id!r}."
     )
+
+
+async def _created_before(session: AsyncSession, subscription_id: str, at: datetime) -> bool:
+    """Whether a creation of this subscription, earlier than `at`, has already been applied."""
+    found = await session.scalar(
+        select(StripeEvent.stripe_event_id)
+        .where(StripeEvent.event_type == SUBSCRIPTION_CREATED)
+        .where(StripeEvent.processed_at.is_not(None))
+        .where(StripeEvent.payload["data"]["object"]["id"].astext == subscription_id)
+        .where(cast(StripeEvent.payload["created"].astext, BigInteger) < int(at.timestamp()))
+        .limit(1)
+    )
+    return found is not None
+
+
+async def _on_file_for_another(session: AsyncSession, customer_id: str, user_id: uuid.UUID) -> bool:
+    """Whether `customer_id` is the processor customer of an account other than `user_id`."""
+    found = await session.scalar(
+        select(Subscription.id)
+        .where(Subscription.stripe_customer_id == customer_id)
+        .where(Subscription.user_id != user_id)
+        .limit(1)
+    )
+    return found is not None
 
 
 async def _lock_payment(session: AsyncSession, payment_intent_id: str) -> None:
@@ -533,7 +563,7 @@ class EventProcessor:
     its Track A outbox event commit together or not at all (§19.5, §23.3).
     """
 
-    def __init__(self, gateway: StripeGateway, rate: OverageRate, movements: Movements) -> None:
+    def __init__(self, gateway: PaymentGateway, rate: OverageRate, movements: Movements) -> None:
         self._gateway = gateway
         self._rate = rate
         self._movements = movements
@@ -542,7 +572,7 @@ class EventProcessor:
         """Act on one event. Unknown types are a no-op, never an error (§19.2)."""
         if event.event_type not in HANDLED_EVENT_TYPES:
             logger.info(
-                "Stripe event stored and acknowledged without action",
+                "Payment event stored and acknowledged without action",
                 extra={"stripe_event_type": event.event_type},
             )
             return
@@ -570,6 +600,19 @@ class EventProcessor:
         user_id = _user_id(payload, report=False)
         if user_id is not None:
             await lock_account(session, user_id)
+
+        # A processor customer is one account's. An event naming an account and a customer
+        # already on file for another would hand the first the second's portal, and through
+        # it their invoices and their plan's cancellation — so it moves nothing. The lock makes
+        # two accounts' first events about one customer take turns, so one of them is refused.
+        if user_id is not None and customer is not None:
+            await lock_content_address(session, "payment_customer", customer)
+            if await _on_file_for_another(session, customer, user_id):
+                logger.error(
+                    "A payment event names an account and another account's customer; ignored",
+                    extra={"user_id": str(user_id), "stripe_event_type": event.event_type},
+                )
+                return
 
         if event.event_type == CHECKOUT_COMPLETED:
             await self._checkout_completed(session, payload, at)
@@ -700,11 +743,16 @@ class EventProcessor:
         if purpose == PURPOSE_SEAT_FALLBACK:
             # The student saved a card for §19.6's fallback (§32.101). Making it the
             # customer's default is what the off-session charge reads; a Stripe failure
-            # raises `StripeUnavailableError`, so the event is retried rather than leaving a
+            # raises `ProcessorUnavailableError`, so the event is retried rather than leaving a
             # consent with no card behind it. The customer id is then recorded below, as for
             # any other session.
             setup_intent = obj.get("setup_intent")
-            if isinstance(setup_intent, str) and not await self._gateway.adopt_setup(setup_intent):
+            cards = self._gateway.saved_cards
+            if (
+                cards is not None
+                and isinstance(setup_intent, str)
+                and not await cards.adopt_setup(setup_intent)
+            ):
                 logger.info(
                     "A fallback card setup completed with no card to adopt",
                     extra={"user_id": str(user_id)},
@@ -713,7 +761,7 @@ class EventProcessor:
         customer_id = _stripe_id(obj.get("customer"), CUSTOMER_PREFIX)
         if customer_id is None:
             logger.info(
-                "Checkout completed without a Stripe customer id; nothing to record",
+                "Checkout completed without a customer id; nothing to record",
                 extra={"user_id": str(user_id)},
             )
             return
@@ -809,7 +857,8 @@ class EventProcessor:
     ) -> None:
         """Take back the refunded share of an overage purchase's credits (§18.7).
 
-        Cumulative: Stripe reports the total refunded so far, so the share is recomputed
+        Cumulative: the processor reports the total refunded so far
+        (`PaymentGateway.refund_totals`), so the share is recomputed
         from it and only the difference is taken — a second partial refund, or this event
         delivered again, moves nothing twice. Rounded up, in Eulen's favour, and never past
         what the purchase granted: credits a dispute already holds become the refund's, and
@@ -824,11 +873,11 @@ class EventProcessor:
         purchase = await self._purchase(session, charge.get("payment_intent"))
         if purchase is None:
             return
-        amount = charge.get("amount")
-        refunded = charge.get("amount_refunded")
-        if not isinstance(amount, int) or amount <= 0 or not isinstance(refunded, int):
+        totals = await self._gateway.refund_totals(charge)
+        if totals is None:
             logger.warning("A refund carried no amounts; nothing taken back")
             return
+        amount, refunded = totals
         already = purchase.credits_refunded + purchase.credits_disputed
         purchase.credits_refunded = max(
             purchase.credits_refunded, _share(purchase.credits_granted, refunded, amount)
@@ -861,6 +910,11 @@ class EventProcessor:
 
         Named for the dispute, `dispute_hold:{dispute}`: a payment can be disputed more than
         once, and each dispute holds its own share, once however often it is delivered.
+
+        A dispute whose share cannot be worked out — its amount cannot be read, or its charge
+        has no amount in the dispute's currency — holds everything the purchase has left.
+        Holding nothing would leave the credits of a payment its buyer is taking back free to
+        spend; what is held is returned if the dispute is won.
         """
         dispute = _object(payload)
         purchase = await self._purchase(session, dispute.get("payment_intent"))
@@ -869,20 +923,25 @@ class EventProcessor:
         dispute_id = dispute.get("id")
         disputed = dispute.get("amount")
         charge_id = dispute.get("charge")
-        if (
-            not isinstance(dispute_id, str)
-            or not isinstance(disputed, int)
-            or not isinstance(charge_id, str)
-        ):
-            logger.warning("A dispute carried no id, amount or charge; nothing held back")
+        if not isinstance(dispute_id, str) or not isinstance(charge_id, str):
+            logger.warning("A dispute carried no id or charge; nothing held back")
             return
-        charged = await self._gateway.charge_amount_minor(charge_id)
-        if charged is None:
-            raise ChargeNotSettledError("The disputed charge could not be read; retried.")
-        held = min(
-            _share(purchase.credits_granted, disputed, charged),
-            purchase.credits_granted - purchase.credits_refunded - purchase.credits_disputed,
-        )
+        held = purchase.credits_granted - purchase.credits_refunded - purchase.credits_disputed
+        share = None
+        if isinstance(disputed, int):
+            currency = dispute.get("currency")
+            charged = await self._gateway.charge_amount_minor(
+                charge_id, currency if isinstance(currency, str) else None
+            )
+            if charged is not None:
+                share = _share(purchase.credits_granted, disputed, charged)
+        if share is None:
+            logger.error(
+                "A dispute's share could not be worked out; all the purchase has left is held",
+                extra={"user_id": str(purchase.user_id)},
+            )
+        else:
+            held = min(share, held)
         if held <= 0 or not await self._movements.queue(
             session,
             op_id=f"dispute_hold:{dispute_id}",
@@ -1032,6 +1091,23 @@ class EventProcessor:
             )
             return
 
+        if (
+            creation
+            and subscription_id is not None
+            and subscription_id != on_file
+            and await covered_otherwise(
+                session, current, besides=subscription_id, now=datetime.now(UTC)
+            )
+            and await _created_before(session, subscription_id, at)
+        ):
+            # A subscription is created once. A second creation for one the account is not
+            # on is Dodo Payments reporting a subscription the account has left as active
+            # again (`dodo_events`): one on hold, paid late, after the account had moved to
+            # another plan, a seat or a grant. It is taken as the update it is, so it replaces
+            # none of them — where the account has nothing else in force it still starts the
+            # plan, since it is then the one being paid for.
+            creation = False
+
         # A subscription whose creation arrived before its first payment completed is applied
         # by its first entitled event as that creation would have been: the event that starts
         # it, whichever of Stripe's events it turns out to be.
@@ -1122,7 +1198,9 @@ class EventProcessor:
             await self._settle_fallback(session, obj, subscription_id, status)
         if subscription_id is not None and subscription_id == on_file:
             applied_at = current.subscription_event_at
-            if creation or (applied_at is not None and at < applied_at):
+            if (creation and (applied_at is None or at <= applied_at)) or (
+                applied_at is not None and at < applied_at
+            ):
                 # Stripe delivers in no particular order, and this event describes the
                 # subscription on file as it was before what has already been applied: a
                 # creation precedes everything else about its subscription, and an update
@@ -1130,7 +1208,9 @@ class EventProcessor:
                 # either would walk the tier, the status or the set-to-end state backwards — an
                 # unpaid creation arriving after its own activation would pause the plan it
                 # became. Events created in the same second cannot be told apart, so they
-                # apply in the order they are processed.
+                # apply in the order they are processed. A creation later than what was
+                # applied is not one of these: it is Dodo Payments reporting a subscription
+                # active again (`dodo_events`), and it applies as the change it is.
                 logger.info(
                     "A subscription event older than the state already applied; ignoring",
                     extra={"user_id": str(user_id)},

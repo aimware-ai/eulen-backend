@@ -11,13 +11,15 @@ Four rules govern this module, each from a recorded decision:
    `INFERENCE_BASE_URL`), never vendor-named, so changing a provider costs no rename
    anywhere in the configuration surface (§30.3, §32.67). Where a capability has a
    single architecturally-decided provider rather than an interface with
-   implementations -- Stripe (§19.1), Firecrawl (§32.42), Sentry
-   (§32.17) -- the vendor name is the capability's name and is used as such.
+   implementations -- Firecrawl (§32.42), Sentry (§32.17) -- the vendor name is the
+   capability's name and is used as such. The two payment processors (§19.1) are named
+   too, `STRIPE_*` and `DODO_*`: both sets stay configured so that `BILLING_PROVIDER`
+   alone moves a deployment between them, which one shared set of names could not hold.
 2. **Production refuses to boot without the secrets that must never silently fall
-   back** -- `DATABASE_URL`, `REDIS_URL`, the provider key, the Stripe secrets, the
-   Track A shared secret and the OCR service's endpoint and key. `config/production.py`
-   narrows those fields to required; local and test take documented fallbacks so a fresh
-   checkout runs (§30.3).
+   back** -- `DATABASE_URL`, `REDIS_URL`, the provider key, the secrets of the payment
+   processor in use, the Track A shared secret and the OCR service's endpoint and key.
+   `config/production.py` requires them; local and test take documented fallbacks so a
+   fresh checkout runs (§30.3).
 3. **A blank value is never treated as an unset one** (§30.3, §32.66). A declared
    variable that is present in the environment but empty or whitespace-only is a
    configuration error naming that variable -- never a silent fall-through to a
@@ -38,7 +40,7 @@ import binascii
 import re
 from enum import StrEnum
 from ipaddress import ip_network
-from typing import Any, ClassVar, Final
+from typing import Any, ClassVar, Final, Literal
 from urllib.parse import urlsplit
 
 from pydantic import Field, IPvAnyNetwork, SecretStr, model_validator
@@ -130,6 +132,10 @@ class _BlankRejectingEnvSource(EnvSettingsSource):
 
 UNSUBSCRIBE_SECRET_MINIMUM_BYTES: Final = 32
 """A notification unsubscribe key's least length: an HMAC-SHA256 key of the hash's own size."""
+
+DODO_METADATA_SECRET_MINIMUM_CHARACTERS: Final = 32
+"""The shortest `DODO_PAYMENTS_METADATA_SECRETS` entry accepted: a long random string, never
+the empty one a stray `|` leaves behind."""
 
 HOOK_SECRET_PREFIX: Final = "v1,whsec_"
 """How a Standard Webhooks symmetric secret is written for the identity provider (§32.115)."""
@@ -1087,13 +1093,25 @@ class AppSettings(ProcessSettings):
 
     # --------------------------------------------------------- billing (§19) — P4 ---
 
+    billing_provider: Literal["stripe", "dodo"] = "stripe"
+    """Which payment processor this deployment uses: Stripe or Dodo Payments (founder,
+    2026-12-31, §19.1). Both are supported and exactly one is in use: its checkout, its portal
+    and its webhook path are the ones served, and the other's variables are used for nothing, so
+    both sets can stay configured and this one value moves a deployment between them.
+
+    The identifiers on file (`subscriptions.stripe_customer_id` and the rest) are the ones of
+    whichever processor wrote them, and the other does not know them. Changing this on a
+    deployment that already has paying customers is therefore an operator's procedure, not only
+    an edit (`OPERATIONS.md`, *Changing the payment processor*)."""
+
     stripe_secret_key: str | None = None
-    """Stripe API key. Required in production. Stripe is the sole processor and the
-    sole source of truth for money (§19.1, §19.2)."""
+    """Stripe API key. Required in production while `billing_provider` is `stripe`, where
+    Stripe is the sole source of truth for money (§19.1, §19.2)."""
 
     stripe_webhook_secret: str | None = None
-    """Signing secret for `stripe.Webhook.construct_event`. Required in production: an
-    unverified webhook is an unauthenticated write to entitlement state (§19.2)."""
+    """Signing secret for `stripe.Webhook.construct_event`. Required in production while
+    `billing_provider` is `stripe`: an unverified webhook is an unauthenticated write to
+    entitlement state (§19.2)."""
 
     stripe_api_base: str | None = None
     """Where the Stripe client sends its API calls, in place of Stripe's own address — for a
@@ -1127,6 +1145,54 @@ class AppSettings(ProcessSettings):
     stripe_price_overage_credits: str | None = None
     """Stripe price id for an overage credit purchase (§18.7)."""
 
+    dodo_payments_api_key: str | None = None
+    """Dodo Payments API key. Required in production while `billing_provider` is `dodo`, where
+    Dodo Payments is the sole source of truth for money (§19.1, §19.2)."""
+
+    dodo_payments_webhook_key: str | None = None
+    """Signing secret of the Dodo Payments webhook endpoint. Required in production while
+    `billing_provider` is `dodo`: an unverified webhook is an unauthenticated write to
+    entitlement state (§19.2)."""
+
+    dodo_payments_metadata_secrets: str | None = None
+    """The secret Eulen signs the account on a Dodo Payments checkout with, and two separated
+    by `|` while one replaces the other: the first signs, every entry verifies. Any random
+    string of 32 characters or more. Required in production while `billing_provider` is `dodo`.
+
+    A key of its own because the processor's cannot do this job. Every Dodo product has a
+    public payment link that takes metadata from its address, so the account a payment names
+    is something a buyer can type; only a subscription or payment carrying this signature is
+    acted on (`billing.dodo_events`). It is carried by every subscription for as long as that
+    subscription lives, so an entry is removed only once nothing signed with it still renews —
+    removing it sooner disowns those subscriptions, and their renewals and cancellations stop
+    reaching the plan."""
+
+    dodo_payments_environment: Literal["live_mode", "test_mode"] = "live_mode"
+    """Which Dodo Payments environment the API key belongs to. The two are separate hosts, and
+    a key is accepted only by its own; `test_mode` moves no money."""
+
+    dodo_product_plus_month: str | None = None
+    """Dodo Payments product id — Plus, monthly (§19.2). A Dodo product carries its one price,
+    so a product id stands where a Stripe price id does."""
+
+    dodo_product_plus_year: str | None = None
+    """Dodo Payments product id — Plus, annual (§19.2)."""
+
+    dodo_product_pro_month: str | None = None
+    """Dodo Payments product id — Pro, monthly (§19.2)."""
+
+    dodo_product_pro_year: str | None = None
+    """Dodo Payments product id — Pro, annual (§19.2)."""
+
+    dodo_product_max_month: str | None = None
+    """Dodo Payments product id — Max, monthly (§19.2)."""
+
+    dodo_product_max_year: str | None = None
+    """Dodo Payments product id — Max, annual (§19.2)."""
+
+    dodo_product_overage_credits: str | None = None
+    """Dodo Payments product id for an overage credit purchase (§18.7): a one-time product."""
+
     institutional_card_fallback_enabled: bool = False
     """Whether §19.6's personal-card fallback may charge a student when their seat ends.
 
@@ -1136,6 +1202,9 @@ class AppSettings(ProcessSettings):
     Stripe to prove it end to end. While off, the consent route answers
     `billing_unavailable`, the seven-day notice uses the pause wording, and every seat that
     ends takes §19.5's pause; everything else about the seat lifecycle runs regardless.
+
+    It is Stripe's alone: Dodo Payments saves no card without a purchase, so under
+    `billing_provider` `dodo` this has no effect and a seat that ends pauses.
     Turning it on is the founder's call, not a deploy's."""
 
     # ------------------------------------- entitlements & metering (§18) — P4 ---
@@ -2497,6 +2566,27 @@ class AppSettings(ProcessSettings):
                 "API_ORIGIN must be an origin — `https://host` or `https://host:port`, with "
                 "no path, query, fragment, credentials or trailing slash"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _dodo_metadata_secrets_are_secrets(self) -> AppSettings:
+        """Refuse a Dodo Payments signing secret too short to be one (§32.165).
+
+        Every entry verifies a signature, so an empty one — a `|` left at either end by a
+        rotation — is a key everybody holds: anyone could then sign any account onto a payment
+        of their own. A space beside the `|` would become part of a key, and the secret a
+        subscription was signed with would stop verifying. The error does not repeat the value.
+        Checked whichever processor is in use, so a malformed secret is found when it is set
+        and not at the switch.
+        """
+        if self.dodo_payments_metadata_secrets is not None:
+            for entry in self.dodo_payments_metadata_secrets.split("|"):
+                if len(entry) < DODO_METADATA_SECRET_MINIMUM_CHARACTERS or entry != entry.strip():
+                    raise ValueError(
+                        "DODO_PAYMENTS_METADATA_SECRETS must be random strings of at least "
+                        f"{DODO_METADATA_SECRET_MINIMUM_CHARACTERS} characters, two separated "
+                        "by `|` with no space around it while one replaces the other"
+                    )
         return self
 
     @model_validator(mode="after")

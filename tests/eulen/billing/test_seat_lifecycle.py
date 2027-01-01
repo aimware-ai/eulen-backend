@@ -54,18 +54,20 @@ from eulen.accounts.subscriptions import (
     resolve,
     transition,
 )
-from eulen.billing.jobs import CONTEXT_SEATS, SWEEP_INSTITUTIONAL_SEATS, sweep_institutional_seats
-from eulen.billing.models import SeatFallbackCharge, SeatFallbackState
-from eulen.billing.seats import RETRY_WINDOW, SeatLifecycle, give_consent, withdraw_consent
-from eulen.billing.stripe_gateway import (
+from eulen.billing.dodo_gateway import DodoGateway
+from eulen.billing.gateway import (
     Cadence,
     FallbackAttempt,
     FallbackOutcome,
+    PaymentGateway,
     Price,
     PriceRef,
-    StripeGateway,
-    StripeUnavailableError,
+    ProcessorUnavailableError,
 )
+from eulen.billing.jobs import CONTEXT_SEATS, SWEEP_INSTITUTIONAL_SEATS, sweep_institutional_seats
+from eulen.billing.models import SeatFallbackCharge, SeatFallbackState
+from eulen.billing.seats import RETRY_WINDOW, SeatLifecycle, give_consent, withdraw_consent
+from eulen.billing.stripe_gateway import StripeGateway
 from eulen.chat.streaming import NotificationStream
 from eulen.data.base import UnknownEnumValue
 from eulen.data.engine import Database
@@ -148,7 +150,7 @@ class ScriptedGateway(StripeGateway):
 
     async def default_payment_method(self, customer_id: str) -> str | None:
         if self.card_unreadable:
-            raise StripeUnavailableError("APIConnectionError")
+            raise ProcessorUnavailableError("APIConnectionError")
         return self.card
 
     async def start_fallback_subscription(
@@ -190,7 +192,7 @@ def gateway(redis: RedisConnection) -> ScriptedGateway:
 
 
 def lifecycle(
-    database: Database, gateway: ScriptedGateway, redis: RedisConnection, *, enabled: bool
+    database: Database, gateway: PaymentGateway, redis: RedisConnection, *, enabled: bool
 ) -> SeatLifecycle:
     """The sweep as the worker assembles it: the real notifier, over the real Redis stream,
     and a mail provider that accepts everything — so a notice is a durable row, an event and
@@ -846,6 +848,39 @@ async def test_the_switch_off_charges_nobody_who_consented(
 
     assert report.paused == 1
     assert gateway.charges == []
+
+
+async def test_a_processor_that_saves_no_card_charges_nobody_who_consented(
+    database: Database, redis: RedisConnection
+) -> None:
+    """The fallback charges a card saved without a purchase (§32.101), which Dodo Payments
+    does not have (`PaymentGateway.saved_cards`). While it is the processor in use, a consent
+    given under Stripe and the switch being on still end in §19.5's pause — and the student
+    was told so, not left without a notice."""
+    holder = await seated(database)
+    await consented(database, holder)
+    cardless = DodoGateway(
+        api_key="dodo_test_unreachable",
+        webhook_key=None,
+        metadata_secrets=("a-signing-secret",),
+        environment="test_mode",
+        cache=Cache(redis),
+        cache_ttl=timedelta(minutes=5),
+        prices=(plus_monthly(PLUS_MONTH, Decimal("10.00")),),
+        overage_price_id=None,
+        checkout_success_url="https://app.eulen.ai/billing/done",
+        checkout_cancel_url="https://app.eulen.ai/billing/cancelled",
+        portal_return_url=None,
+    )
+    assert cardless.can_checkout is True
+    sweeping = lifecycle(database, cardless, redis, enabled=True)
+
+    noticed = await sweeping.sweep(datetime.now(UTC))
+    report = await sweeping.sweep(after(holder))
+
+    assert noticed.notified == 1
+    assert (await notices(database, holder.user_id))[0].payload["charge"] is False
+    assert (report.paused, report.charged) == (1, 0)
 
 
 async def test_an_unreadable_card_keeps_the_seat_until_the_window_closes(
