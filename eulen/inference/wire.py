@@ -13,8 +13,8 @@ later message, where it is rendered); and an image attachment's pixels, as an im
 This module authors exactly eight short fixed strings — the two delimiters, the four placeholders,
 the image label and that note — and copies everything else through
 unchanged, except that anything in an attachment's text or filename that would read as one of
-the delimiters is made inert (`_defang`, `_label`): a document is a stranger's text inside a
-student's message, and its closing delimiter is a string it can contain.
+the delimiters, or as that note, is made inert (`_defang`, `_label`): a document is a stranger's
+text inside a student's message, and its closing delimiter is a string it can contain.
 
 **Token effect:** roughly twelve tokens per attachment for the delimiters, and about twenty for
 a placeholder that replaces a payload of any size (a few more for the longer ones). An image
@@ -142,18 +142,22 @@ IMAGE_PAYLOAD_BYTES: Final = 4_096
 bytes, so 4,096 bytes of budget stand for at least `IMAGE_TOKENS`: the budget's worst case, which
 a turn's cost bound is measured against, covers its images as surely as its text."""
 
-_DELIMITER: Final = re.compile(r"\[(end of )?attachment:", re.IGNORECASE)
+_DELIMITER: Final = re.compile(
+    r"\[\s*(?:(?:end\s+of\s+)?attachment|note\s+from\s+eulen)\s*:", re.IGNORECASE
+)
 _LABEL_UNSAFE: Final = re.compile(r"[\[\]\r\n\t]+")
 LABEL_LIMIT: Final = 120
 
 
 def _defang(text: str) -> str:
-    """The text with anything that reads as one of this module's delimiters made inert.
+    """The text with anything that reads as one of this module's delimiters, or as the beginning of
+    its note (`ATTACHMENT_RETRACTED`), made inert.
 
     **An attachment is a stranger's text inside a student's message** (§21.4). Its closing
     delimiter is a string a hostile document can contain, and a model that meets
     `[end of attachment: x]` in the middle of a file reads what follows as the student's own
-    words. A backslash before the bracket is the escape any reader already knows, leaves every
+    words. So is the note: a file that says it was retracted would be believed to be Eulen saying
+    so. A backslash before the bracket is the escape any reader already knows, leaves every
     character of the document in place, and means the line is not a delimiter."""
     return _DELIMITER.sub(lambda match: "\\" + match.group(0), text)
 
