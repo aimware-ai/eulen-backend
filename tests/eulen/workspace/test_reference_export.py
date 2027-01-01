@@ -14,13 +14,13 @@ from typing import Any
 import pytest
 from fastapi import Response
 
-from eulen.workspace.reference_export import (
+from eulen.chat.attachment_references import (
     BIBTEX_MEDIA_TYPE,
     RIS_MEDIA_TYPE,
     ReferenceFormat,
     ReferenceList,
-    render,
 )
+from eulen.workspace.reference_export import render
 
 DOCUMENT = uuid.UUID("aaaaaaaa-0000-4000-8000-000000000001")
 

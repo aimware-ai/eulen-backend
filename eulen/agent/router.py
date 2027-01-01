@@ -22,7 +22,6 @@ from decimal import Decimal
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Header, Query, Request, Response, status
-from fastapi.responses import StreamingResponse
 from sqlalchemy import ColumnElement, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -121,8 +120,8 @@ from eulen.chat.schemas import (
 from eulen.chat.streaming import (
     KEEP_ALIVE,
     SSE_HEADERS,
-    SSE_MEDIA_TYPE,
     EventKind,
+    EventStreamResponse,
     council_progress,
     ended_when_unreadable,
     frames,
@@ -297,13 +296,17 @@ def _admitted(runtime: AgentRuntime, user_id: uuid.UUID) -> Callable[[], Awaitab
     return ask
 
 
-@router.get("/deep-research/{run_id}/stream", summary="Follow a Deep Research run (SSE)")
+@router.get(
+    "/deep-research/{run_id}/stream",
+    summary="Follow a Deep Research run (SSE)",
+    response_class=EventStreamResponse,
+)
 async def follow_deep_research(
     request: Request,
     principal: PrincipalDep,
     run_id: uuid.UUID,
     last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
-) -> StreamingResponse:
+) -> EventStreamResponse:
     """The run as it happens — its activity trail step by step (`research_trail`, and
     `research_trail_reset` when a resumed run drops steps it is redoing), one `research_progress`
     per finished round, then the delivered report as `delta`s and its ending — resumable with
@@ -312,14 +315,13 @@ async def follow_deep_research(
     started reads `GET /v1/deep-research/{id}/trail` and follows this from its beginning."""
     runtime = runtime_of(request)
     await _shown_run(runtime.database, run_id, principal.user_id)
-    return StreamingResponse(
+    return EventStreamResponse(
         ended_when_unreadable(
             while_admitted(
                 frames(asking.research_events(runtime, run_id, after=resume_cursor(last_event_id))),
                 _admitted(runtime, principal.user_id),
             )
         ),
-        media_type=SSE_MEDIA_TYPE,
         headers=SSE_HEADERS,
     )
 
@@ -502,13 +504,17 @@ async def cancel_council(
     )
 
 
-@router.get("/council/sessions/{session_id}/stream", summary="Follow a Council deliberation (SSE)")
+@router.get(
+    "/council/sessions/{session_id}/stream",
+    summary="Follow a Council deliberation (SSE)",
+    response_class=EventStreamResponse,
+)
 async def follow_council(
     request: Request,
     principal: PrincipalDep,
     session_id: uuid.UUID,
     last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
-) -> StreamingResponse:
+) -> EventStreamResponse:
     """The deliberation as it happens — its activity trail step by step (`council_trail`), then
     the delivered answer as `delta`s and `done` with the answer's `message_id` — resumable with
     `Last-Event-ID`. Only the student who asked; everyone who shares its thread sees it start and
@@ -517,7 +523,7 @@ async def follow_council(
     beginning."""
     runtime = runtime_of(request)
     await _shown_session(runtime.database, session_id, principal.user_id)
-    return StreamingResponse(
+    return EventStreamResponse(
         ended_when_unreadable(
             while_admitted(
                 frames(
@@ -526,7 +532,6 @@ async def follow_council(
                 _admitted(runtime, principal.user_id),
             )
         ),
-        media_type=SSE_MEDIA_TYPE,
         headers=SSE_HEADERS,
     )
 
@@ -1606,7 +1611,10 @@ __all__ = ["router"]
     "/pictures/{picture_id}",
     summary="A profile picture",
     response_class=Response,
-    responses={200: {"content": {account_pictures.MEDIA_TYPE: {}}}},
+    responses={
+        200: {"content": {account_pictures.MEDIA_TYPE: {}}},
+        304: {"description": "The copy named by `If-None-Match` is still good."},
+    },
 )
 async def picture(
     request: Request,
@@ -1697,12 +1705,12 @@ async def presence_snapshot(request: Request, principal: PrincipalDep) -> Presen
     return _snapshot_response(snapshot)
 
 
-@router.get("/presence/stream", summary="Presence, live (SSE)")
+@router.get("/presence/stream", summary="Presence, live (SSE)", response_class=EventStreamResponse)
 async def presence_stream(
     request: Request,
     principal: PrincipalDep,
     last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
-) -> StreamingResponse:
+) -> EventStreamResponse:
     """§16.6's presence channel: while it is open, the caller is present; and it carries every
     change to the presence of everyone the caller may see.
 
@@ -1813,9 +1821,7 @@ async def presence_stream(
             # run, or the session holds the student present for its whole lease, not the grace.
             await asyncio.shield(service.leave(viewer, connection))
 
-    return StreamingResponse(
-        ended_when_unreadable(frames()), media_type=SSE_MEDIA_TYPE, headers=SSE_HEADERS
-    )
+    return EventStreamResponse(ended_when_unreadable(frames()), headers=SSE_HEADERS)
 
 
 @router.post(

@@ -11,7 +11,7 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
-from typing import Annotated, Final
+from typing import Annotated, Any, Final
 
 from fastapi import APIRouter, Query, Request, Response, status
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints
@@ -30,6 +30,7 @@ from eulen.accounts.dependencies import runtime_of as accounts_runtime_of
 from eulen.accounts.metering import Action
 from eulen.accounts.models import Course
 from eulen.accounts.storage import require_room, stored_bytes
+from eulen.chat.attachment_references import REFERENCES_ANSWER, ReferenceFormat, ReferenceList
 from eulen.data.locks import lock_content_address
 from eulen.data.objects import StoragePrefix, content_addressed_key
 from eulen.data.redis import BROKER_UNAVAILABLE
@@ -40,12 +41,7 @@ from eulen.knowledge.ingestion.upload import FileName, IngestErrorReason, awaite
 from eulen.services import pagination
 from eulen.workspace import library, reading
 from eulen.workspace.models import LibraryIngestStatus, LibraryItem, LibraryItemKind
-from eulen.workspace.reference_export import (
-    ReferenceFormat,
-    ReferenceList,
-    render,
-    stored_references,
-)
+from eulen.workspace.reference_export import render, stored_references
 from eulen.workspace.reference_fields import ReferenceFields, entry_of, fields_from_work
 from eulen.workspace.reference_manager import file_import
 from eulen.workspace.reference_manager import service as reference_service
@@ -770,6 +766,7 @@ async def restore_library_item(
     "/library/items/{item_id}/references",
     summary="A scholarly PDF's reference list",
     response_model=None,
+    responses=REFERENCES_ANSWER,
 )
 async def read_library_item_references(
     request: Request,
@@ -790,6 +787,12 @@ async def read_library_item_references(
     return render(item_id, entries, format)
 
 
+ALREADY_IN_THE_LIBRARY: Final[dict[int | str, dict[str, Any]]] = {
+    200: {"model": LibraryItemResponse, "description": "The student's own item, already there."}
+}
+"""The other answer of the routes `_saved` answers for, which declare `201`."""
+
+
 class BookmarkRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -799,7 +802,10 @@ class BookmarkRequest(BaseModel):
 
 
 @router.post(
-    "/library/items/bookmark", status_code=status.HTTP_201_CREATED, summary="Bookmark a source"
+    "/library/items/bookmark",
+    status_code=status.HTTP_201_CREATED,
+    summary="Bookmark a source",
+    responses=ALREADY_IN_THE_LIBRARY,
 )
 async def create_bookmark_route(
     request: Request, response: Response, principal: PrincipalDep, body: BookmarkRequest
@@ -882,7 +888,10 @@ async def _registered_preprint(request: Request, doi: str | None) -> dict[str, b
 
 
 @router.post(
-    "/library/items/reference", status_code=status.HTTP_201_CREATED, summary="Add a reference"
+    "/library/items/reference",
+    status_code=status.HTTP_201_CREATED,
+    summary="Add a reference",
+    responses=ALREADY_IN_THE_LIBRARY,
 )
 async def create_reference(
     request: Request, response: Response, principal: PrincipalDep, body: ReferenceFields
@@ -966,7 +975,10 @@ async def _save_passage_with(
 
 
 @router.post(
-    "/library/items/pin", status_code=status.HTTP_201_CREATED, summary="Pin a cited passage"
+    "/library/items/pin",
+    status_code=status.HTTP_201_CREATED,
+    summary="Pin a cited passage",
+    responses=ALREADY_IN_THE_LIBRARY,
 )
 async def create_pin(
     request: Request, response: Response, principal: PrincipalDep, body: PinRequest
@@ -1029,6 +1041,7 @@ class PassageRequest(BaseModel):
     "/library/items/passage",
     status_code=status.HTTP_201_CREATED,
     summary="Save a passage selected in the student's own file",
+    responses=ALREADY_IN_THE_LIBRARY,
 )
 async def create_passage(
     request: Request, response: Response, principal: PrincipalDep, body: PassageRequest

@@ -454,7 +454,17 @@ async def picture_capabilities(request: Request, principal: PrincipalDep) -> Pic
     )
 
 
-@router.put("/me/picture", summary="Upload a profile picture")
+@router.put(
+    "/me/picture",
+    summary="Upload a profile picture",
+    # Read from the stream below, so FastAPI sees no body to describe.
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {media_type: {} for media_type in pictures.ACCEPTED_MEDIA_TYPES},
+        }
+    },
+)
 async def upload_picture(request: Request, principal: PrincipalDep) -> MyPictureResponse:
     """§16.6: make the request body — a JPEG, PNG or WebP image, sent as it is — the account's
     picture, replacing any picture it uploaded before.

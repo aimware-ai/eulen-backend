@@ -23,7 +23,7 @@ from collections.abc import AsyncIterator, Callable, Coroutine
 from typing import Annotated, Any, Final
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse
 from starlette.types import Receive, Scope, Send
 
 from eulen.accounts import errors
@@ -31,7 +31,7 @@ from eulen.accounts.dependencies import runtime_of
 from eulen.accounts.kit_keys import KitPrincipalDep
 from eulen.accounts.models import Language
 from eulen.chat.runtime import runtime_of as chat_runtime_of
-from eulen.chat.streaming import SSE_HEADERS, SSE_MEDIA_TYPE
+from eulen.chat.streaming import SSE_HEADERS, EventStreamResponse
 from eulen.kit import (
     asks,
     catalogue,
@@ -275,7 +275,7 @@ async def _streamed(
     request: Request,
     work: runners.Work,
     written: Callable[[AsyncIterator[Event]], AsyncIterator[str]],
-) -> StreamingResponse:
+) -> EventStreamResponse:
     try:
         first = await _attended(request, work.begun())
     except BaseException:
@@ -298,11 +298,11 @@ async def _told(work: runners.Work) -> AsyncIterator[Event]:
         yield Failed(fault(INTERNAL, status_code=500))
 
 
-class _Stream(StreamingResponse):
+class _Stream(EventStreamResponse):
     """A stream that lets go of its work however it ends, the caller's leaving included."""
 
     def __init__(self, content: AsyncIterator[str], work: runners.Work) -> None:
-        super().__init__(content, media_type=SSE_MEDIA_TYPE, headers=SSE_HEADERS)
+        super().__init__(content, headers=SSE_HEADERS)
         self._work = work
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:

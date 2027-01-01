@@ -38,6 +38,7 @@ from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any, Final
 
+from fastapi.responses import StreamingResponse
 from redis.exceptions import ResponseError
 
 from eulen.data.redis import BROKER_UNAVAILABLE, KeyRole, RedisConnection, namespaced_key
@@ -399,7 +400,17 @@ async def frames(events: AsyncGenerator[Event | None]) -> AsyncGenerator[str]:
             yield KEEP_ALIVE if event is None else event.sse()
 
 
-SSE_MEDIA_TYPE: Final = "text/event-stream"
+class EventStreamResponse(StreamingResponse):
+    """A server-sent event stream, as every streaming route answers.
+
+    Each such route also names it as its `response_class`, which is what makes the API description
+    call the answer `text/event-stream` rather than JSON. FastAPI's own `EventSourceResponse` does
+    not serve there: naming it makes FastAPI iterate whatever the handler returns, and these
+    handlers return a response, so that a refusal is still an HTTP status."""
+
+    media_type = "text/event-stream"
+
+
 SSE_HEADERS: Final[dict[str, str]] = {
     "Cache-Control": "no-cache",
     # Proxies that buffer an SSE response defeat the whole point of one, and this is the

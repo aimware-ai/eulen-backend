@@ -233,7 +233,7 @@ def test_every_idempotency_key_is_bounded() -> None:
 
     assert keys
     for path, parameter in keys.items():
-        assert parameter["schema"]["anyOf"][0]["maxLength"] == 255, path
+        assert parameter["schema"]["maxLength"] == 255, path
 
 
 def test_every_public_path_that_is_declared_is_mounted() -> None:

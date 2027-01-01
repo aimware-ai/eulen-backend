@@ -634,6 +634,20 @@ threshold breach and `2` when it could not run at all — a quality regression
 and a broken gate are different problems, and a job that silently stopped
 measuring must not look like one that measured and passed.
 
+## The API description
+
+A local backend shows its OpenAPI document at `/docs`; a deployment serves neither the page nor
+the document (`EULEN_BACKEND_ARCHITECTURE.md` §26.1). To hand it to a client team, write it to a
+file that names the live API as its server, which needs no database or other service:
+
+```bash
+uv run --frozen python -m tools.route_surface document eulen-openapi.json
+```
+
+Nothing is corrected by hand afterwards: what every route shares is added by
+`eulen/accounts/openapi.py`, and `tests/eulen/test_api_description.py` refuses a stream described
+as JSON, a route without the error answer, and a null Apple's Swift OpenAPI Generator cannot read.
+
 ## Deploying
 
 Railway, with the Nixpacks builder. Each service's settings are set on the

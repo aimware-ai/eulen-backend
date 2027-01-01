@@ -29,7 +29,9 @@ from typing import Final
 
 from fastapi import Request, status
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ConfigDict, JsonValue
+from pydantic import BaseModel, ConfigDict, GetJsonSchemaHandler, JsonValue
+from pydantic.json_schema import JsonSchemaValue
+from pydantic_core import CoreSchema
 
 from eulen.accounts import content_language
 from eulen.accounts.copy import (
@@ -450,6 +452,21 @@ class ErrorCode(StrEnum):
     reason**, so the answer cannot be used to learn which identifiers belong to someone else.
     `details.ids` is only what the client sent. An edit or a regeneration carries its original's
     scope and is refused the same way when it no longer can be used."""
+
+    @classmethod
+    def __get_pydantic_json_schema__(
+        cls, core_schema: CoreSchema, handler: GetJsonSchemaHandler
+    ) -> JsonSchemaValue:
+        """An open string in the API description, naming today's codes. Codes are added, and a
+        client generated from a closed list could not read a refusal newer than itself."""
+        schema = handler(core_schema)
+        described = handler.resolve_ref_schema(schema)
+        del described["enum"]
+        described["description"] = (
+            "Stable code to branch on. New ones may be added, so handle one you do not know. "
+            f"Known today: {', '.join(cls)}"
+        )
+        return schema
 
 
 class ErrorBody(BaseModel):

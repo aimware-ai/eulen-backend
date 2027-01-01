@@ -4,9 +4,9 @@
 /v1/attachments/{id}/references` is `chat`'s route — the attachment is `chat`'s row — but the
 reference list and its JSON, BibTeX and RIS renderings are `workspace`'s export capability, and
 `chat` sits beneath `workspace`, so it may not import it. This module is the vocabulary the
-route asks in — the formats, and a `Protocol` for the two operations — and it imports nothing
+route asks in — the formats, the list and a `Protocol` for the operations — and imports nothing
 from `eulen.workspace` (D3(a)). `workspace.reference_export` speaks it: it takes
-`ReferenceFormat` from here, beneath it, and its Library route publishes the same three.
+all of it from here, beneath it, and its Library route publishes the same three answers.
 
 **The implementation is registered, not imported**, as `chat.agent_reads`' is:
 `register_attachment_references` is called once, in `eulen/main.py`'s lifespan, because the
@@ -18,10 +18,10 @@ from __future__ import annotations
 import uuid
 from collections.abc import Sequence
 from enum import StrEnum
-from typing import Any, Protocol
+from typing import Any, Final, Protocol
 
 from fastapi import Response
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
@@ -31,6 +31,45 @@ class ReferenceFormat(StrEnum):
     JSON = "json"
     BIBTEX = "bibtex"
     RIS = "ris"
+
+
+BIBTEX_MEDIA_TYPE: Final = "application/x-bibtex"
+RIS_MEDIA_TYPE: Final = "application/x-research-info-systems"
+
+
+class ReferenceEntry(BaseModel):
+    """One entry, as Grobid read it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    title: str
+    authors: tuple[str, ...]
+    year: str
+    journal: str
+    doi: str
+    raw: str
+    """The entry as the paper printed it. Kept because a parse is imperfect and the printed
+    form is what a student can check it against."""
+
+
+class ReferenceList(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    references: tuple[ReferenceEntry, ...]
+
+
+REFERENCES_ANSWER: Final[dict[int | str, dict[str, Any]]] = {
+    200: {
+        "model": ReferenceList,
+        "description": "The list, in the format asked for.",
+        "content": {
+            BIBTEX_MEDIA_TYPE: {"schema": {"type": "string"}},
+            RIS_MEDIA_TYPE: {"schema": {"type": "string"}},
+        },
+    }
+}
+"""What both reference-list routes declare: the handler returns a file for two of the formats, so
+FastAPI cannot read the answer off its return type."""
 
 
 class AttachmentReferences(Protocol):
@@ -44,7 +83,7 @@ class AttachmentReferences(Protocol):
 
     def render(
         self, document_id: uuid.UUID, entries: Sequence[dict[str, Any]], fmt: ReferenceFormat
-    ) -> Response | BaseModel:
+    ) -> Response | ReferenceList:
         """The stored list in the format asked for."""
         ...
 
@@ -75,8 +114,13 @@ def attachment_references() -> AttachmentReferences:
 
 
 __all__ = [
+    "BIBTEX_MEDIA_TYPE",
+    "REFERENCES_ANSWER",
+    "RIS_MEDIA_TYPE",
     "AttachmentReferences",
+    "ReferenceEntry",
     "ReferenceFormat",
+    "ReferenceList",
     "attachment_references",
     "register_attachment_references",
 ]

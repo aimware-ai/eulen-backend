@@ -13,7 +13,7 @@ author or a year it did not have, and an entry with nothing identifying in it wa
 Shared by the two doors a scholarly PDF comes through — a chat attachment and a Library upload —
 because they ingest it identically and so export it identically. The Library route imports it;
 `chat`'s attachment route cannot, being beneath `workspace`, so it asks through the port it
-declares (`chat.attachment_references`), whose `ReferenceFormat` this module speaks and which
+declares (`chat.attachment_references`), whose vocabulary this module speaks and which
 `StoredReferences` fills (§4.3 B5, D3(a)).
 """
 
@@ -24,38 +24,19 @@ from collections.abc import Sequence
 from typing import Any
 
 from fastapi import Response
-from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from eulen.chat.attachment_references import ReferenceFormat
+from eulen.chat.attachment_references import (
+    BIBTEX_MEDIA_TYPE,
+    RIS_MEDIA_TYPE,
+    ReferenceEntry,
+    ReferenceFormat,
+    ReferenceList,
+)
 from eulen.knowledge.models import CorpusDocumentReferences
 from eulen.workspace import bibliography
 from eulen.workspace.reference_manager.entries import canonical_type
 from eulen.workspace.reference_manager.file_import import bibtex_name
-
-BIBTEX_MEDIA_TYPE = "application/x-bibtex"
-RIS_MEDIA_TYPE = "application/x-research-info-systems"
-
-
-class ReferenceEntry(BaseModel):
-    """One entry, as Grobid read it."""
-
-    model_config = ConfigDict(frozen=True)
-
-    title: str
-    authors: tuple[str, ...]
-    year: str
-    journal: str
-    doi: str
-    raw: str
-    """The entry as the paper printed it. Kept because a parse is imperfect and the printed
-    form is what a student can check it against."""
-
-
-class ReferenceList(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    references: tuple[ReferenceEntry, ...]
 
 
 async def stored_references(
@@ -131,11 +112,6 @@ class StoredReferences:
 
 
 __all__ = [
-    "BIBTEX_MEDIA_TYPE",
-    "RIS_MEDIA_TYPE",
-    "ReferenceEntry",
-    "ReferenceFormat",
-    "ReferenceList",
     "StoredReferences",
     "render",
     "stored_references",
