@@ -10,7 +10,7 @@ environment; and the module fails rather than skips once they are there.
 
 from __future__ import annotations
 
-import ast
+import inspect
 import re
 from pathlib import Path
 from typing import Any
@@ -19,12 +19,14 @@ import pytest
 import yaml  # type: ignore[import-untyped]
 
 from eulen.inference.client import ProviderRejectedRequestError
+from tests import conftest
 from tests.eulen.inference import test_live_provider as live
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 LIVE_WORKFLOW = WORKFLOW.with_name("live-provider.yml")
 LIVE = "tests/eulen/inference/test_live_provider.py"
+PULL_REQUEST_JOBS = ("test-pull-request", "test-pull-request-storage")
 SECRETS = ("INFERENCE_BASE_URL", "INFERENCE_API_KEY", "INFERENCE_MODEL")
 
 
@@ -100,39 +102,75 @@ def test_no_job_a_pull_request_can_reach_names_the_ci_environment() -> None:
         assert "environment" not in _jobs()[name], name
 
 
-def test_the_pull_request_job_names_no_credential_anywhere() -> None:
-    job = _job("test-pull-request")
-
-    assert _referenced_secrets(job) & CREDENTIALS == set()
-
-
-def test_the_pull_request_job_ignores_exactly_the_modules_that_need_a_bucket() -> None:
-    """The ignore list is derived from the conftest that skips without the variables.
-
-    A module added to that fixture, or a new one that takes it, has to be acknowledged here
-    — otherwise a pull request would run it, see it skip, and read the skip as a pass.
-    """
-    ignores = set(re.findall(r"--ignore=(\S+)", _pytest_run("test-pull-request")))
-
-    assert ignores == CREDENTIAL_MODULES
+def test_the_pull_request_jobs_read_no_secret_at_all() -> None:
+    for name in PULL_REQUEST_JOBS:
+        assert _referenced_secrets(_job(name)) == set(), name
 
 
-def test_both_test_jobs_run_whatever_the_event() -> None:
-    """One of the two always runs, or the gate has stopped gating for that event."""
+def test_between_them_the_pull_request_jobs_run_every_module_but_the_paid_one() -> None:
+    """What one ignores the other runs, so nothing is run nowhere, and a new module runs in the
+    first without being named. If it needs a bucket it fails there until it is listed in both
+    (`object_storage_environment`)."""
+    first, second = (_pytest_run(name) for name in PULL_REQUEST_JOBS)
+    named = re.compile(r"(?<![=\w])tests/\S+")
+    ignored = re.findall(r"--ignore=(\S+)", first)
+
+    assert sorted(ignored) == sorted([LIVE, *named.findall(second)])
+    assert named.findall(first) == [], "a selection would leave a new module out"
+    for command in (first, second):
+        assert re.search(r"\s(-k|-m|--deselect)\b", command) is None
+    assert "--ignore" not in second
+
+
+def test_the_storage_job_has_a_store_of_its_own_before_its_tests() -> None:
+    """Every variable the storage tests read is given, as a literal; the image is pinned by
+    digest; and no step may fail without failing the job."""
+    job = _job("test-pull-request-storage")
+    steps = _steps("test-pull-request-storage")
+    names = [step.get("name") for step in steps]
+    store = steps[names.index("Object storage (throwaway)")]
+
+    assert set(job["env"]) >= STORAGE
+    assert all("${{" not in str(job["env"][name]) for name in STORAGE)
+    assert re.search(r":v[\d.]+@sha256:[0-9a-f]{64}$", store["env"]["IMAGE"])
+    assert names.index("Object storage (throwaway)") < names.index("pytest")
+    assert not any("continue-on-error" in step for step in (job, *steps))
+
+
+def test_missing_object_storage_fails_in_ci_and_skips_on_a_developers_machine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    configured = inspect.unwrap(conftest.object_storage_environment)
+
+    monkeypatch.setattr(conftest, "AMBIENT_ENVIRONMENT", {"CI": "true"})
+    with pytest.raises(pytest.fail.Exception, match="CI may not skip"):
+        configured()
+
+    monkeypatch.setattr(conftest, "AMBIENT_ENVIRONMENT", {})
+    with pytest.raises(pytest.skip.Exception):
+        configured()
+
+
+def test_the_test_jobs_run_whatever_the_event() -> None:
+    """`test` or the pull request's pair always runs, or the gate has stopped gating for that
+    event."""
     jobs = _jobs()
-    conditions = {name: str(jobs[name].get("if")) for name in ("test", "test-pull-request")}
 
-    assert "github.event_name != 'pull_request'" in conditions["test"]
-    assert "github.event_name == 'pull_request'" in conditions["test-pull-request"]
-    assert "environment" not in jobs["test-pull-request"]
+    assert "github.event_name != 'pull_request'" in str(jobs["test"]["if"])
+    for name in PULL_REQUEST_JOBS:
+        assert jobs[name]["if"] == "${{ github.event_name == 'pull_request' }}"
+        assert "environment" not in jobs[name]
 
 
-def test_build_waits_for_whichever_test_job_this_run_had() -> None:
+def test_build_waits_for_whichever_test_jobs_this_run_had() -> None:
+    """Both of a pull request's, so a failed storage test stops it as any other does."""
     build = _jobs()["build"]
 
-    assert {"test", "test-pull-request"} <= set(build["needs"])
-    assert "needs.test.result == 'success'" in str(build["if"])
-    assert "needs.test-pull-request.result == 'success'" in str(build["if"])
+    assert {"test", *PULL_REQUEST_JOBS} <= set(build["needs"])
+    assert (
+        "(needs.test.result == 'success' || (needs.test-pull-request.result == 'success' && "
+        "needs.test-pull-request-storage.result == 'success')) &&"
+    ) in " ".join(str(build["if"]).split())
 
 
 def test_build_still_stops_on_a_failed_audit_or_workflow_scan() -> None:
@@ -149,29 +187,29 @@ def test_build_still_stops_on_a_failed_audit_or_workflow_scan() -> None:
         assert f"needs.{dependency}.result != 'cancelled'" in condition, dependency
 
 
-def test_the_pull_request_job_does_not_enforce_the_floor_over_the_omitted_modules() -> None:
+def test_neither_pull_request_job_enforces_the_floor_over_its_part_of_the_suite() -> None:
     """`pyproject.toml` sets `fail_under = 95`, so a bare `coverage report` is the floor.
 
-    Nine modules are omitted here because they cannot run without a bucket, and an aggregate
-    percentage over a suite that omits them measures the omission, not the codebase. The step
-    must therefore override it — and must not upload, which would read a repository-scope
-    secret in a job whose whole reason for existing is that it reads none.
-    """
-    steps = _steps("test-pull-request")
-    coverage = [str(step.get("run")) for step in steps if "coverage report" in str(step.get("run"))]
+    An aggregate percentage over part of the suite measures the split, not the codebase, so the
+    step overrides it and `test` enforces it on `main`."""
+    reports = [
+        str(step["run"])
+        for name in PULL_REQUEST_JOBS
+        for step in _steps(name)
+        if "coverage" in str(step.get("run"))
+    ]
 
-    assert coverage == ["uv run --frozen coverage report --fail-under=0"]
-    assert _referenced_secrets(steps) == set(), "the job's only secret reads are R2_CI_*"
+    assert reports == ["uv run --frozen coverage report --fail-under=0"]
 
 
-def test_evidence_waits_for_whichever_test_job_this_run_had() -> None:
+def test_evidence_waits_for_whichever_test_jobs_this_run_had() -> None:
     """Same either/or as `build`, for the same reason: a dispatch's ref is not this job's
     subject, and a skipped `test` must not lose the evidence to a dependency result."""
     evidence = _jobs()["evidence"]
 
-    assert {"test", "test-pull-request"} <= set(evidence["needs"])
-    assert "needs.test.result != 'failure'" in str(evidence["if"])
-    assert "needs.test-pull-request.result != 'failure'" in str(evidence["if"])
+    assert {"test", *PULL_REQUEST_JOBS} <= set(evidence["needs"])
+    for name in ("test", *PULL_REQUEST_JOBS):
+        assert f"needs.{name}.result != 'failure'" in str(evidence["if"])
     assert "github.event_name == 'workflow_dispatch'" in str(evidence["if"])
 
 
@@ -214,38 +252,6 @@ STORAGE = {
     "OBJECT_STORAGE_BUCKET",
 }
 
-CREDENTIAL_MODULES = {
-    "tests/eulen/analytics/test_account_export.py",
-    "tests/eulen/chat/test_attachments.py",
-    "tests/eulen/chat/test_citation_page.py",
-    "tests/eulen/chat/test_ingestion.py",
-    "tests/eulen/data/test_objects.py",
-    "tests/eulen/data/test_registration.py",
-    LIVE,
-    "tests/eulen/knowledge/ingestion/test_batch.py",
-    "tests/eulen/knowledge/ingestion/test_jobs.py",
-    "tests/eulen/knowledge/test_jobs.py",
-    "tests/eulen/workspace/test_erase.py",
-    "tests/eulen/workspace/test_export_formats.py",
-    "tests/eulen/workspace/test_export_lifecycle.py",
-    "tests/eulen/workspace/test_exports.py",
-    "tests/eulen/workspace/test_library_contract.py",
-    "tests/eulen/workspace/test_library_ingestion.py",
-    "tests/eulen/workspace/test_library_routes.py",
-    "tests/eulen/workspace/test_reference_import_jobs.py",
-    "tests/eulen/workspace/test_reference_manager_routes.py",
-}
-"""Every module that cannot run without a real bucket or the live provider.
-
-Eighteen of them reach a fixture that skips when the four variables are absent — not only the
-eleven that name one directly, since `bucket`, `stored`, `with_storage` and `written` are built
-on `object_storage_environment` and inherit its skip; the `test` job reaches all eighteen with
-the credentials present. The nineteenth, `test_live_provider.py`, is §32.10's reproduction
-against the real route, and only `live-provider.yml` reaches it. A pull request reaches none.
-
-This list is checked against the fixture graph in
-`test_the_ignore_list_matches_the_modules_that_actually_need_them`, so it cannot drift."""
-
 SECRET_REFERENCE = re.compile(r"secrets(?:\.([A-Za-z0-9_]+)|\[\s*['\"]([A-Za-z0-9_]+)['\"]\s*\])")
 """A secret by dot access or by index. The second form is the one a name-only regex misses."""
 
@@ -272,64 +278,6 @@ def _secret_readers(job: str) -> dict[str, set[str]]:
         if found:
             readers[str(step.get("name"))] = found
     return readers
-
-
-def _fixture_graph() -> dict[str, set[str]]:
-    """Every fixture in the tree, by name, with the fixtures it takes.
-
-    Read from the source rather than assumed: a fixture is any decorated function, wherever it
-    lives, not only the ones in a `conftest.py` — `with_storage` and `written` are module-level
-    fixtures that reach the bucket, and a scan limited to conftests would miss them.
-    """
-    graph: dict[str, set[str]] = {}
-    for path in sorted((ROOT / "tests").rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-                continue
-            decorated = any(
-                isinstance(decorator, ast.Attribute) and decorator.attr == "fixture"
-                for decorator in node.decorator_list
-            )
-            if decorated:
-                graph[node.name] = {argument.arg for argument in node.args.args}
-    return graph
-
-
-def _credential_fixtures() -> set[str]:
-    """The transitive closure of the fixture that skips without a bucket.
-
-    A fixture built on `object_storage_environment` skips with it, and so does anything built
-    on that fixture. One level is not enough — `bucket` and `stored` are two and three deep.
-    """
-    graph = _fixture_graph()
-    tainted = {"object_storage_environment"}
-    while True:
-        grown = tainted | {name for name, takes in graph.items() if takes & tainted}
-        if grown == tainted:
-            return tainted
-        tainted = grown
-
-
-def test_the_ignore_list_matches_the_modules_that_actually_need_them() -> None:
-    """Derived from the source rather than trusted, so the two cannot drift apart.
-
-    A test module that takes a credential-backed fixture skips when the bucket is absent, and
-    the pull request job runs everything it is not told to ignore — so a module that starts
-    taking one and is not listed here would skip there and read as a pass.
-    """
-    tainted = _credential_fixtures()
-    assert {"storage", "storage_settings", "bucket", "stored"} <= tainted
-    discovered: set[str] = set()
-    for path in sorted((ROOT / "tests").rglob("test_*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-                names = {argument.arg for argument in node.args.args}
-                if tainted & names:
-                    discovered.add(path.relative_to(ROOT).as_posix())
-
-    assert discovered == CREDENTIAL_MODULES - {LIVE}
 
 
 def test_the_credentials_are_read_only_by_their_presence_check_and_the_tests() -> None:

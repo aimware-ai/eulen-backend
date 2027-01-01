@@ -5,13 +5,14 @@
 # forty pieces of noise around one fact. Each stage answers a different question, and a
 # later stage's answer is only meaningful if the earlier one passed.
 #
-# Postgres and Redis are real services here, not stubs (§29.3), and object storage is the
-# real private R2 bucket. The Postgres image is `pgvector/pgvector`, which is plain
-# Postgres carrying only that one extension -- so "the migrations apply to a plain
-# Postgres" is what CI actually does on every run, rather than a claim tested nowhere
-# (§32.67).
+# Postgres and Redis are real services here, not stubs (§29.3). Object storage is the real
+# private R2 bucket everywhere but on a pull request, which may hold no secret and runs the same
+# tests against a throwaway S3-compatible store started inside the job.
+# The Postgres image is `pgvector/pgvector`, which is plain Postgres carrying only that one
+# extension -- so "the migrations apply to a plain Postgres" is what CI actually does on every
+# run, rather than a claim tested nowhere (§32.67).
 #
-# The object-storage credentials are repository secrets, and **a run without them fails**,
+# The bucket's credentials are the `ci` environment's secrets, and **a run without them fails**,
 # by name, before the suite starts. An earlier version of this file let the storage tests
 # skip and trusted the coverage floor to notice; it cannot. The floor is one aggregate
 # percentage over the whole codebase, and `eulen/data/objects.py` is a few dozen statements
@@ -712,11 +713,11 @@ jobs:
 
   test:
     name: Test
-    # Pull requests run `test-pull-request` instead. The split is what keeps a PR job out of
-    # `environment: ci` entirely: a `pull_request` run's ref is `refs/pull/N/merge`, which no
+    # Pull requests run `test-pull-request` and `test-pull-request-storage` instead. The split is
+    # what keeps a PR job out of `environment: ci` entirely: a `pull_request` run's ref is `refs/pull/N/merge`, which no
     # deployment branch policy on that environment could ever match, and a job that names it
-    # would be blocked before a test ran. The two jobs are otherwise the same suite; only the
-    # credentials differ, because the modules that need them are the ones a PR cannot have.
+    # would be blocked before a test ran. Those two are otherwise the same suite as this one, and
+    # differ in the object storage it runs against: the real bucket here, a throwaway store there.
     if: ${{ github.event_name != 'pull_request' }}
     needs: type-check
     # The object-storage secrets this job's steps are given live in the `ci` environment's
@@ -1039,7 +1040,8 @@ jobs:
           access-key-id: ${{ secrets.R2_CI_ACCESS_KEY_ID }}
           secret-access-key: ${{ secrets.R2_CI_SECRET_ACCESS_KEY }}
 
-  # What a pull request runs instead of `test`, and **the only difference is the credentials**.
+  # What a pull request runs instead of `test`, with `test-pull-request-storage` beside it:
+  # **between them the same suite, and no credential in either**.
   #
   # The separation exists so that no job a pull request can reach names `environment: ci`. That
   # environment is about to carry a deployment branch policy, and a policy matches the run's
@@ -1048,18 +1050,9 @@ jobs:
   # ran a test. Isolating untrusted code by *topology* rather than by policy is the stronger
   # arrangement anyway — the job cannot read a secret because it is never given one.
   #
-  # **Nineteen modules need what a pull request cannot have**, and they are ignored by name:
-  # eighteen reach `object_storage_environment` in `tests/conftest.py`, which skips without a
-  # real bucket, and `test_live_provider.py` calls the paid provider, which `test` leaves out too.
-  # The eighteen include the modules that name it, `storage` or `storage_settings` directly and
-  # the ones that take `bucket`, `stored`, `with_storage` or `written`, which are built on it.
-  # Every other test runs. The coverage *report* is printed and the floor is not enforced, for
-  # the reason a scoped dispatch skips it too: one aggregate percentage over a suite with those
-  # nineteen omitted measures the omission. `test` enforces the floor on `main`, against the
-  # full suite, before anything is released.
-  #
-  # The ignores are derived from the source in `tests/eulen/test_ci_live_provider.py` — a module
-  # that starts taking one of those fixtures fails that test rather than silently skipping here.
+  # Nineteen modules are ignored here by name. Eighteen run in `test-pull-request-storage`, which
+  # has the object storage this job has not; the nineteenth, `test_live_provider.py`, calls the
+  # paid provider, and `test` leaves it out too.
   test-pull-request:
     name: Test (pull request)
     if: ${{ github.event_name == 'pull_request' }}
@@ -1151,8 +1144,8 @@ jobs:
           fetch_docling_models()
           "
 
-      # `--ignore` rather than a selection: every module not listed runs, so a pull request
-      # exercises the whole suite it can have rather than a subset chosen by the change.
+      # `--ignore` rather than a selection: every module not listed runs, so a new one runs here
+      # without being named. Those listed run in `test-pull-request-storage`, but for the paid one.
       # `$GITHUB_ENV` carries the browser URL only — no credential is named by this job at all.
       - name: pytest
         id: pytest
@@ -1179,12 +1172,10 @@ jobs:
             --ignore=tests/eulen/workspace/test_reference_import_jobs.py \
             --ignore=tests/eulen/workspace/test_reference_manager_routes.py
 
-      # The covered/uncovered listing, not the floor. The floor is one aggregate percentage, and
-      # eighteen modules are omitted above because they cannot run without a bucket — so a floor over
-      # this run would measure the omission rather than the codebase, which is the same reason a
-      # scoped dispatch's named selection skips it. `test` enforces it on `main` with the full
-      # suite. There is no `coverage xml` and no upload either: `R2_CI_*` are repository-level
-      # secrets, and this job exists not to read a secret.
+      # The covered/uncovered listing, not the floor: the floor is one aggregate percentage, and
+      # part of the suite runs in the job beside this one, so neither measures the whole. `test`
+      # enforces it on `main` with the full suite. There is no `coverage xml` and no upload
+      # either: `R2_CI_*` are repository-level secrets, and this job exists not to read a secret.
       - name: Coverage report
         run: uv run --frozen coverage report --fail-under=0
 
@@ -1193,6 +1184,164 @@ jobs:
 
       - name: Memory decision record (B6)
         run: uv run --frozen python -m tools.memory_eval report --check
+
+  # The rest of a pull request's suite: **the modules `test-pull-request` ignores**, against a
+  # throwaway S3-compatible store this job starts. What only `test` proves is that R2 itself
+  # answers as they expect.
+  #
+  # A job of its own because it runs beside the other, which takes far longer, so it adds nothing
+  # to the time until a pull request can be merged. It has its own runner, Postgres, Redis and
+  # store, so the two share no state. Not every module listed needs the store: the ones that only
+  # read documents are here because they are slow, and the other job is the one being waited for.
+  #
+  # `tests/eulen/test_ci_live_provider.py` holds the two lists equal, so nothing ignored there can
+  # go unrun here. A new module runs there, and fails there if it needs a bucket, until it is
+  # listed in both. No coverage is measured: it would be the coverage of these modules alone.
+  test-pull-request-storage:
+    name: Test (pull request, storage)
+    if: ${{ github.event_name == 'pull_request' }}
+    needs: type-check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg18@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11  # pg18 tag, published 2026-10-01
+        env:
+          POSTGRES_USER: eulen
+          POSTGRES_PASSWORD: eulen
+          POSTGRES_DB: eulen
+          POSTGRES_INITDB_ARGS: "--locale-provider=builtin --builtin-locale=C.UTF-8"
+        options: >-
+          --health-cmd "pg_isready -U eulen"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 5432:5432
+
+      redis:
+        image: redis:8-alpine@sha256:3811787313eba226a2ef38658c6ccb91cd5e110edc89c37767de373120a0e5a0  # 8-alpine tag, published 2026-09-24
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 6379:6379
+
+    env:
+      DATABASE_URL: postgresql://eulen:eulen@127.0.0.1:5432/eulen
+      REDIS_URL: redis://127.0.0.1:6379
+      # The throwaway store's, and no secret: they name a container that ends with the job.
+      OBJECT_STORAGE_ENDPOINT: https://127.0.0.1:7070
+      OBJECT_STORAGE_REGION: us-east-1
+      OBJECT_STORAGE_ACCESS_KEY_ID: throwaway
+      OBJECT_STORAGE_SECRET_ACCESS_KEY: not-a-secret
+      OBJECT_STORAGE_BUCKET: eulen-ci
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --frozen --all-groups
+
+      - name: PDF export's system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 fonts-noto-core
+          uv run --frozen python -c "import weasyprint; print('WeasyPrint', weasyprint.__version__)"
+
+      - name: Docling's model weights
+        run: |
+          uv run --frozen python -c "
+          from tests.eulen.knowledge.ingestion.conftest import fetch_docling_models
+          fetch_docling_models()
+          "
+
+      # VersityGW, an S3 gateway over a directory (Apache-2.0). A step rather than a service,
+      # because `services:` cannot pass a command or a certificate. Two things R2 does are set up
+      # here, because tests rest on them:
+      #
+      # - **It speaks TLS**, so a presigned URL is `https://`. The certificate is made for this run
+      #   and trusted by the pytest step alone.
+      # - **The tests' key reaches one bucket.** The gateway's root account owns another,
+      #   `aimware-media-dev`, so a request for it is refused (403) rather than not found.
+      #
+      # A store that does not start fails the job here, and a test that finds none configured
+      # fails rather than skips (`object_storage_environment`, `tests/conftest.py`).
+      - name: Object storage (throwaway)
+        env:
+          IMAGE: versity/versitygw:v1.12.0@sha256:6c597c8e9f7aa4ea25ebc1c414349949d1b385a08eac84705e1ec2a876bb8158  # published 2026-12-07
+          ROOT_ACCESS_KEY_ID: throwaway-root
+          ROOT_SECRET_ACCESS_KEY: not-a-secret-either
+        run: |
+          tls="$RUNNER_TEMP/object-storage"
+          mkdir "$tls"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=127.0.0.1" \
+            -addext "subjectAltName=IP:127.0.0.1" -keyout "$tls/key.pem" -out "$tls/cert.pem"
+          cat "$(uv run --frozen python -m certifi)" "$tls/cert.pem" > "$tls/trusted.pem"
+          docker run --detach --name object-storage --publish 127.0.0.1:7070:7070 \
+            --volume "$tls:/tls:ro" --volume /data --volume /iam \
+            --env ROOT_ACCESS_KEY_ID --env ROOT_SECRET_ACCESS_KEY "$IMAGE" \
+            --cert /tls/cert.pem --key /tls/key.pem --iam-dir /iam --health /health --quiet \
+            posix /data
+          for attempt in $(seq 1 30); do
+            if curl --silent --fail --max-time 2 --cacert "$tls/cert.pem" \
+                "$OBJECT_STORAGE_ENDPOINT/health"; then
+              break
+            fi
+            if [ "$attempt" = 30 ]; then
+              docker logs object-storage
+              echo "::error::The throwaway object store did not answer after 30 attempts, so the storage tests cannot run."
+              exit 1
+            fi
+            sleep 1
+          done
+          admin() {
+            docker exec object-storage versitygw admin --access "$ROOT_ACCESS_KEY_ID" \
+              --secret "$ROOT_SECRET_ACCESS_KEY" --endpoint-url https://127.0.0.1:7070 \
+              --allow-insecure "$@"
+          }
+          admin create-user --access "$OBJECT_STORAGE_ACCESS_KEY_ID" \
+            --secret "$OBJECT_STORAGE_SECRET_ACCESS_KEY" --role user
+          admin create-bucket --bucket "$OBJECT_STORAGE_BUCKET" --owner "$OBJECT_STORAGE_ACCESS_KEY_ID"
+          admin create-bucket --bucket aimware-media-dev --owner "$ROOT_ACCESS_KEY_ID"
+
+      # `boto3` reads the first variable and `httpx2` the second. The file is the usual
+      # authorities with the store's certificate added, so every other address is still verified.
+      - name: pytest
+        env:
+          AWS_CA_BUNDLE: ${{ runner.temp }}/object-storage/trusted.pem
+          SSL_CERT_FILE: ${{ runner.temp }}/object-storage/trusted.pem
+        run: |
+          uv run --frozen pytest -n 2 --dist worksteal --durations=25 -r s \
+            tests/eulen/analytics/test_account_export.py \
+            tests/eulen/chat/test_attachments.py \
+            tests/eulen/chat/test_citation_page.py \
+            tests/eulen/chat/test_ingestion.py \
+            tests/eulen/data/test_objects.py \
+            tests/eulen/data/test_registration.py \
+            tests/eulen/knowledge/ingestion/test_batch.py \
+            tests/eulen/knowledge/ingestion/test_jobs.py \
+            tests/eulen/knowledge/test_jobs.py \
+            tests/eulen/workspace/test_erase.py \
+            tests/eulen/workspace/test_export_formats.py \
+            tests/eulen/workspace/test_export_lifecycle.py \
+            tests/eulen/workspace/test_exports.py \
+            tests/eulen/workspace/test_library_contract.py \
+            tests/eulen/workspace/test_library_ingestion.py \
+            tests/eulen/workspace/test_library_routes.py \
+            tests/eulen/workspace/test_reference_import_jobs.py \
+            tests/eulen/workspace/test_reference_manager_routes.py
 
   # §32.115's account emails, end to end, against the identity provider the deployment is built
   # from (founder decision D20). The pinned image (`vendors/supabase_auth/pins.py`) runs with the
@@ -2144,12 +2293,13 @@ jobs:
   evidence:
     name: Evidence
     # `test` is skipped on a pull request, so a dispatch from a PR's ref would otherwise lose
-    # this job to a skipped dependency rather than to anything about the evidence. The two
-    # pairs are checked the same way `build` checks them: whichever ran must not have failed.
-    needs: [test, test-pull-request]
+    # this job to a skipped dependency rather than to anything about the evidence. Whichever
+    # of them ran must not have failed.
+    needs: [test, test-pull-request, test-pull-request-storage]
     if: >-
       always() && github.event_name == 'workflow_dispatch' &&
-      needs.test.result != 'failure' && needs.test-pull-request.result != 'failure'
+      needs.test.result != 'failure' && needs.test-pull-request.result != 'failure' &&
+      needs.test-pull-request-storage.result != 'failure'
     runs-on: ubuntu-24.04
     environment: ci
     steps:
@@ -2228,17 +2378,26 @@ jobs:
 
   build:
     name: Build
-    # Whichever test job this run had: a pull request takes `test-pull-request`, everything
-    # else takes `test`. `needs` cannot express "one of", so the condition picks — while the
-    # other two dependencies keep their ordinary behaviour, which is what stops `always()`
+    # Whichever test jobs this run had: a pull request takes both `test-pull-request` jobs,
+    # everything else takes `test`. `needs` cannot express "one of", so the condition picks — while
+    # the other dependencies keep their ordinary behaviour, which is what stops `always()`
     # from also excusing a failed audit or a failed workflow scan. A skipped job's result is
     # `skipped`, so the half of the test pair this run did not take is satisfied by neither
     # requirement below and is asked about by neither.
     needs:
-      [test, test-pull-request, audit, workflow-security, account-email-e2e, image, deployed-image]
+      - test
+      - test-pull-request
+      - test-pull-request-storage
+      - audit
+      - workflow-security
+      - account-email-e2e
+      - image
+      - deployed-image
     if: >-
       always() &&
-      (needs.test.result == 'success' || needs.test-pull-request.result == 'success') &&
+      (needs.test.result == 'success' ||
+      (needs.test-pull-request.result == 'success' &&
+      needs.test-pull-request-storage.result == 'success')) &&
       needs.account-email-e2e.result == 'success' &&
       needs.image.result == 'success' &&
       needs.deployed-image.result == 'success' &&
