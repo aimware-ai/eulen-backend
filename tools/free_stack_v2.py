@@ -888,8 +888,12 @@ def pooled_keys(path: Path) -> set[tuple[str, str]]:
 
 def discovery_year(split_: data.Split) -> int:
     """The calendar year the discovery ran in, which credibility recency is read at."""
-    runs = data.load_events(data.runs_path())
-    return data.evidence_year(split_, (run for run in runs if run.get("split") == split_.value))
+    years = [
+        int(event["now_year"])
+        for event in data.load_events(data.runs_path())
+        if event.get("stage") == "discover" and event.get("split") == split_.value
+    ]
+    return max(years) if years else datetime.now(UTC).year
 
 
 def pool(split_: data.Split, stage: str = "") -> int:
@@ -909,7 +913,7 @@ def pool(split_: data.Split, stage: str = "") -> int:
     calls = data.load_calls(data.calls_path(split_))
     wanted: dict[str, set[str]] = {}
     if stage == "":
-        year = discovery_year(split_)
+        year = datetime.now(UTC).year
         for query_id in sorted(calls):
             record = calls[query_id]
             cells = record.cells("after")

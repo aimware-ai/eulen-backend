@@ -440,21 +440,6 @@ def load_events(path: Path) -> Iterator[dict[str, Any]]:
                 yield json.loads(line)
 
 
-def evidence_year(split_: Split, runs: Iterable[Mapping[str, Any]]) -> int:
-    """The calendar year a split's evidence was recorded in, which credibility recency is read at.
-
-    The year its discovery ran in; for a split nothing was discovered on (the tuning split's only
-    run is the router's), the year of the runs it does have. It is never the clock's: evidence read
-    again in a later year has to give the same pages and the same bytes.
-    """
-    headers = list(runs)
-    discovered = [header for header in headers if header.get("stage") == "discover"]
-    years = [int(header["now_year"]) for header in discovered or headers]
-    if not years:
-        raise ValueError(f"no recorded run of the {split_.value} split says what year it ran in")
-    return max(years)
-
-
 def load_calls(path: Path) -> dict[str, QueryRecord]:
     """A calls file resolved to one `QueryRecord` per query."""
     cells: dict[tuple[str, str], dict[str, Cell]] = {}
