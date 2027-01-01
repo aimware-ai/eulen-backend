@@ -46,4 +46,14 @@ surface and imports nothing here but `observability` and `security` (`eulen/cons
 
 from __future__ import annotations
 
+import sys
+
+# Pillow's `ImageMath` divides in C with no check for the one division that ends the process
+# (CVE-2026-137940), and no release fixes it yet (§32.129). Nothing Eulen runs evaluates an
+# expression with it, and from here no process of Eulen's can: importing the module, or the
+# compiled one it calls, is refused, whoever asks. Every process imports this package first.
+# Remove both lines, and the audit's exception, when the lock moves to a fixed Pillow.
+sys.modules["PIL.ImageMath"] = None  # type: ignore[assignment]
+sys.modules["PIL._imagingmath"] = None  # type: ignore[assignment]
+
 __all__: list[str] = []
