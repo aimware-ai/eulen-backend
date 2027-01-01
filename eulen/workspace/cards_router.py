@@ -136,8 +136,8 @@ class CardEvidenceResponse(BaseModel):
     file: CardFileResponse | None = None
     """The file to open at `page`, where it is one of the student's own they can open now."""
     source_retracted: bool = False
-    """Whether the words are from a paper known at this read to have been retracted (§32.166).
-    False says nothing about the source."""
+    """Whether the words are from a paper known at this read to have been retracted, or from a file
+    headed by one (§32.166, §32.167). False says nothing about the source."""
 
 
 class CardResponse(BaseModel):
@@ -207,8 +207,8 @@ async def _card_responses(
     *,
     now: datetime,
 ) -> list[CardResponse]:
-    """Each card with its schedule, the file its words are in and whether that is a retracted
-    paper, read once for all."""
+    """Each card with its schedule, the file its words are in and whether that is, or is headed by,
+    a retracted paper, read once for all."""
     sources = {card.source_document_id for card, _ in rows if card.source_document_id is not None}
     files = await library.openable_files(session, viewer_id, sources)
     retracted = await retraction.known(session, sources)
@@ -259,8 +259,8 @@ class CardSetSourceResponse(BaseModel):
     """The pages the student chose to make the set from, both ends included, or null for all of
     the source."""
     source_retracted: bool = False
-    """Whether a `library_item` source is, or was taken from, a paper known at this read to have
-    been retracted (§32.166). False says nothing about the source."""
+    """Whether the paper a `library_item` source is, is headed by or was taken from is known at this
+    read to have been retracted (§32.166, §32.167). False says nothing about the source."""
 
 
 class CardSetResponse(BaseModel):

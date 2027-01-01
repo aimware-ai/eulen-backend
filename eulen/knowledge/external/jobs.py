@@ -205,8 +205,11 @@ REFUSED: Final = frozenset({400, 404, 413, 414, 422, 431})
 """The statuses by which a source refuses the request itself. Asking it again changes nothing."""
 
 TITLE_REFUSALS: Final = 5
-"""How many works refused one after another, each asked about alone, say that Crossref refuses every
-request and not these works."""
+"""After how many works refused one after another, each asked about alone, a work that Crossref is
+known to answer for is asked about: whether it refuses these works, or every request."""
+
+CONTROL_WORK: Final = "10.1038/171737a0"
+"""That work while no title is stored: the article on the structure of DNA, of 1953."""
 
 TITLES_UNTIL: Final = timedelta(minutes=45)
 """How long into a run another request for titles may start, so that the run ends within its limit
@@ -427,16 +430,18 @@ async def _learn_titles(sweep: RetractionSweep, *, started: datetime, again: boo
 
     **No work keeps the others from theirs.** A request that is refused is asked again in halves,
     until the one DOI that is refused stands alone, and is marked too once another request is
-    answered. `TITLE_REFUSALS` of those in a row are no fault of theirs: they are left unmarked and
-    the run ends. A request that is not answered is passed over and left for the next run, and only
-    `TITLE_FAILURES` of them end this one. Each answer is committed on its own, and nothing here
-    fails the sweep.
+    answered. After `TITLE_REFUSALS` of those in a row that other request is made at once, for a
+    work whose title is stored (`CONTROL_WORK` while none is). Where that is refused too it is no
+    fault of theirs: none of them is marked, and the run ends. A request that is not answered is
+    passed over and left for the next run, and only `TITLE_FAILURES` of them end this one. Each
+    answer is committed on its own, and nothing here fails the sweep.
     """
     store = CredibilityStore()
     asked = ""
     learnt = failures = 0
     batches: list[list[str]] = []
     refused: list[str] = []
+    control: str | None = None
     try:
         while datetime.now(UTC) - started < TITLES_UNTIL:
             if not batches:
@@ -465,16 +470,19 @@ async def _learn_titles(sweep: RetractionSweep, *, started: datetime, again: boo
                 continue
             if titles is None:
                 refused += works
-                if len(refused) == TITLE_REFUSALS:
+                if len(refused) > TITLE_REFUSALS:
                     logger.warning("Crossref refuses to give titles; the next run asks again")
                     break
+                if len(refused) == TITLE_REFUSALS:
+                    async with sweep.database.session() as session:
+                        control = await store.titled(session) or CONTROL_WORK
+                    batches.append([control])
                 continue
+            asked_of = [*refused, *(doi for doi in works if doi != control)]
             async with sweep.database.session() as session:
-                await store.entitle(
-                    session, {doi: titles.get(doi, NO_RECORD) for doi in [*refused, *works]}
-                )
+                await store.entitle(session, {doi: titles.get(doi, NO_RECORD) for doi in asked_of})
             refused.clear()
-            learnt += len(titles)
+            learnt += len(titles.keys() & set(asked_of))
     except Exception:
         logger.warning(
             "The titles of retracted works could not all be read; the next run goes on",

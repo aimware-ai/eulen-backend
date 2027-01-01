@@ -1025,19 +1025,63 @@ async def test_a_doi_crossref_refuses_costs_no_other_its_title(
     assert len(asked) == 6
 
 
+@pytest.mark.parametrize("stored", [True, False])
 async def test_crossref_refusing_every_request_marks_no_work(
-    session: AsyncSession, database: Database
+    session: AsyncSession, database: Database, stored: bool
 ) -> None:
     """It is no fault of theirs, and the next run asks for them all."""
     dois = [f"10.1000/{number:03d}" for number in range(300)]
     for doi in dois:
         await flag(session, doi)
-    crossref, asked = crossref_entitling({}, refuses=dict.fromkeys(dois, 400))
+    titles: dict[str | None, str | None] = dict.fromkeys(dois)
+    if stored:
+        await CredibilityStore().entitle(session, {dois[9]: "A title"})
+        await session.commit()
+        titles[dois[9]] = "A title"
+    refused = [*dois, sweep_jobs.CONTROL_WORK]
+    crossref, asked = crossref_entitling({}, refuses=dict.fromkeys(refused, 400))
 
     await refresh_retractions(sweep(database, crossref))
 
     assert len(asked) < 20
-    assert set((await _titles(session)).values()) == {None}
+    assert asked[-1] == [dois[9] if stored else sweep_jobs.CONTROL_WORK]
+    assert await _titles(session) == titles
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        pytest.param(range(25, 30), id="neighbours"),
+        pytest.param(range(5), id="the first, before any title is stored"),
+        pytest.param(range(20, 33), id="more than are asked about before the control"),
+        pytest.param(range(3, 60, 12), id="spread"),
+    ],
+)
+async def test_works_refused_for_their_own_sake_keep_no_other_from_its_title(
+    session: AsyncSession, database: Database, monkeypatch: pytest.MonkeyPatch, bad: range
+) -> None:
+    """In the run that meets them, and in the weekly one, which asks of the marked ones alone."""
+    monkeypatch.setattr(sweep_jobs, "TITLES_AT_ONCE", 20)
+    dois = [f"10.1000/{number:03d}" for number in range(60)]
+    for doi in dois:
+        await flag(session, doi)
+    titles: dict[str, str | None] = dict.fromkeys(dois, "A title")
+    refuses = {dois[number]: 400 for number in bad}
+    crossref, _ = crossref_entitling(titles, refuses=refuses)
+    held = sweep(database, crossref)
+    told = titles | dict.fromkeys(refuses, NO_RECORD)
+
+    await refresh_retractions(held)
+    assert await _titles(session) == told
+
+    late = "10.1000/999"
+    await flag(session, late)
+    crossref, asked = crossref_entitling({late: "A late title"}, refuses=refuses)
+    await session.execute(delete(DueWork).where(DueWork.reference == WHOLE_FEED))
+    await session.commit()
+    await refresh_retractions(sweep(database, crossref))
+    assert {*refuses, late} <= {doi for works in asked for doi in works}
+    assert await _titles(session) == told | {late: "A late title"}
 
 
 async def test_an_outage_ends_the_titles_of_the_day(

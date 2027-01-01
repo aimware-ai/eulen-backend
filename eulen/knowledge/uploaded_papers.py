@@ -82,26 +82,31 @@ _RECORD_LABEL: Final = re.compile(r"^\W*notice\s+of\s+retraction\s*[:\-–—]\W
 """What some publishers write before it in the work's record alone."""
 
 _ABOUT: Final = re.compile(
-    r"(?:(?:the|authors?|publishers?|editors?|editorial|invited) )*(?:"
+    r"(?:(?:the|authors?|publishers?|editors?|editorial|invited|partial|open|transparent) )*(?:"
     r"(?:notice|note|statement) of (?:retraction|withdrawal|removal|correction|concern)\b"
     r"|(?:retraction|withdrawal|removal|correction) (?:notice|note|statement|to)\b"
     r"|(?:corrigend|errat|addend)(?:um|a)\b|expressions? of concern\b"
     r"|(?:comments?|commentary) on\b|repl(?:y|ies) to\b"
     r"|response to (?:the )?(?:comment|letter|review|referee)"
-    r"|peer review (?:file|report|comment|history)|(?:reviewer|referee)s? (?:report|comment)"
-    r"|(?:retraction|withdrawal|removal|correction|comment|commentary|reply|response(?: to)?"
-    r"|peer review|decision letter(?: \d+)?)(?= :|$))"
-    r"|(?:ال)?(?:تعليق|تعقيب|رد|استدراك) على\b|رد (?:ال)?(?:مولف|باحث)"
+    r"|peer ?review (?:process )?(?:file|report|comment|history)"
+    r"|(?:reviewer|referee)s? (?:report|comment)"
+    r"|(?:(?:retraction|withdrawal|removal|correction|comment|commentary|reply|response|rebuttal)"
+    r"(?: (?:to|of|for))?|in reply|peer ?review|decision letter(?: \d+)?)(?= :|$))"
+    r"|(?:ال)?(?:(?:تعليق|تعقيب|استدراك)(?:ات)?|رد|ردود) على\b|رد (?:ال)?(?:مولف|باحث)"
     r"|(?:اشعار|بيان|اعلان) (?:ب?سحب|تصحيح)\b|سحب (?:ال)?(?:بحث|مقال|ورقة)"
-    r"|(?:تقرير|ملاحظات) (?:ال)?(?:محكم|تحكيم)|(?:ابداء|تعبير عن) (?:ال)?قلق\b"
+    r"|(?:تقرير|تقارير|ملاحظات) (?:ال)?(?:محكم|تحكيم)|(?:ابداء|تعبير عن) (?:ال)?قلق\b"
     r"|(?:(?:ال)?(?:تعليق|رد|تصحيح|تصويب|استدراك)|رسالة القرار)(?= :|$)"
 )
 """How a heading opens, as `_heading` has it, over what is published about a paper as a text of its
 own. Each in a form that opens neither a masthead nor a paper's title (`Response of`)."""
 
-_PART: Final = re.compile(r"[./_-](?!(?:v|g|t|e|fig|table)\W?\d)[a-z]{1,8}\W?\d+|[./_-]reviews?")
-"""What a publisher adds to a paper's DOI for a review of it or a file beside it: `.r001`, `.s001`,
-`-rc1`, `/supp-1`. Not for a version, or a figure, table or equation, which its own pages print."""
+_PART: Final = re.compile(
+    r"(?:[./_-]v\d+)?[./_-](?:(?!(?:v|g|t|e|fig|table)\W?\d)[a-z]{1,12}\W?\d+"
+    r"|(?:peer-?)?reviews?|corrigendum|erratum|addendum|correction|retraction)"
+)
+"""What a publisher adds to a paper's DOI, or to that of a version of it, for a review, a notice or
+a file beside it: `.r001`, `.s001`, `-rc1`, `/v1/review1`, `/corrigendum`. Not for the version, or a
+figure, table or equation, which its own pages print."""
 
 _BYLINE: Final = re.compile(
     r"\W*((?:[^\W\d_][\w.'’-]*\s+){1,5}?[^\W\d_][\w.'’-]*?)\s?\d{1,2}(?:\s*,\s*\d{1,2})*(?!\d)"
@@ -242,8 +247,9 @@ def _key(text: str) -> str:
 
 
 def _heading(text: str) -> str:
-    """The first words of `text`, each as `_key` has it, and its colons: how a heading opens."""
-    words = text[:200].replace(":", " : ").split()
+    """The first words of `text`, each as `_key` has it, and its colons or the dashes that stand
+    for one: how a heading opens."""
+    words = re.sub(r":|\s[-–—]\s", " : ", text[:200]).split()
     return " ".join(filter(None, (word if word == ":" else _key(word) for word in words)))
 
 

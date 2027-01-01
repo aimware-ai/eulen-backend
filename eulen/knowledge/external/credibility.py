@@ -767,6 +767,15 @@ class CredibilityStore:
         )
         return [doi for doi in found if doi is not None]
 
+    async def titled(self, session: AsyncSession) -> str | None:
+        """The first DOI, in their order, of a retracted work whose title is stored."""
+        return await session.scalar(
+            select(SourceRecord.doi)
+            .where(SourceRecord.retracted.is_(True), SourceRecord.title.not_in(("", NO_RECORD)))
+            .order_by(SourceRecord.doi)
+            .limit(1)
+        )
+
     async def entitle(self, session: AsyncSession, titles: Mapping[str, str]) -> None:
         """Store the titles of these retracted works, by DOI: empty for one whose record has none,
         and `NO_RECORD` for one that no record was had of.
