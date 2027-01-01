@@ -3109,6 +3109,8 @@ This is deliberately not the same thing as a data-portability feature. Its purpo
 
 A versioned REST + SSE API under `/v1`, OpenAPI-documented by FastAPI's own schema generation. Every capability the web client uses is here — no web-only side channel — because Stage 2/3 native clients consume the same surface (§1).
 
+**The document is generated to be used as it is** (`eulen/accounts/openapi.py`, `tools/route_surface.py document`). Every `/v1` operation declares `ErrorResponse` as its `default` answer, and a `422` as either that or FastAPI's own `{"detail": …}`; a route that streams answers `text/event-stream`; an error code is an open string whose description lists today's codes, because codes are added (§26.3); and a value that may be null is written `type: [X, "null"]`, or, for a reference or a closed list of values, as a property that need not be there, the forms Apple's Swift OpenAPI Generator reads. The file written for a client team names the live API in `servers`; the application's own document names none, so a local `/docs` calls the backend that served it. A deployment does not publish the document, because its descriptions come from docstrings that name internals (§26.3).
+
 ### 26.2 Principal routes
 
 | Area | Routes |

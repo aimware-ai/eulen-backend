@@ -39,7 +39,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
-from typing import Annotated, Final, NoReturn
+from typing import Annotated, Any, Final, NoReturn
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx2
@@ -345,6 +345,20 @@ class AuthorizedResponse(BaseModel):
     completion: str
 
 
+CALLBACK_ANSWERS: Final[dict[int | str, dict[str, Any]]] = {
+    303: {
+        "description": "Back to the app, which reads the outcome from the address.",
+        "headers": {"Location": {"required": True, "schema": {"type": "string"}}},
+    },
+    200: {
+        "model": AuthorizedResponse,
+        "description": "The handle itself, where no app origin is configured.",
+    },
+}
+"""What both callbacks declare: the handler returns a redirect or a body, so FastAPI cannot read
+the answer off its return type."""
+
+
 def _completion_context(completion: str) -> str:
     return f"oauth-completion:{completion}"
 
@@ -466,6 +480,7 @@ async def connect_zotero(request: Request, principal: PrincipalDep) -> Connectio
     "/reference-managers/zotero/callback",
     summary="Zotero's OAuth callback",
     response_model=None,
+    responses=CALLBACK_ANSWERS,
 )
 async def zotero_callback(
     request: Request,
@@ -554,6 +569,7 @@ async def connect_mendeley(request: Request, principal: PrincipalDep) -> Connect
     "/reference-managers/mendeley/callback",
     summary="Mendeley's OAuth callback",
     response_model=None,
+    responses=CALLBACK_ANSWERS,
 )
 async def mendeley_callback(
     request: Request,

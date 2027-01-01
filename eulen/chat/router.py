@@ -41,7 +41,6 @@ from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Header, Query, Request, Response, status
-from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -101,9 +100,9 @@ from eulen.chat.streaming import (
     KEEP_ALIVE,
     KEEP_ALIVE_SECONDS,
     SSE_HEADERS,
-    SSE_MEDIA_TYPE,
     TERMINAL,
     EventKind,
+    EventStreamResponse,
     NotificationStream,
     ThreadActivity,
 )
@@ -608,16 +607,15 @@ async def restore_thread(
 
 def _stream(
     runtime: ChatRuntime, user_id: uuid.UUID, frames: AsyncGenerator[str]
-) -> StreamingResponse:
+) -> EventStreamResponse:
     """The response that sends `frames` to `user_id`, for as long as they may use the account."""
 
     async def admitted() -> bool:
         async with runtime.database.session() as session:
             return await standing.admitted(session, user_id)
 
-    return StreamingResponse(
+    return EventStreamResponse(
         streaming.ended_when_unreadable(streaming.while_admitted(frames, admitted)),
-        media_type=SSE_MEDIA_TYPE,
         headers=SSE_HEADERS,
     )
 
@@ -668,7 +666,7 @@ async def _submitted(
     attachment_ids: tuple[uuid.UUID, ...] = (),
     through: uuid.UUID | None = None,
     idempotency_key: str | None,
-) -> StreamingResponse:
+) -> EventStreamResponse:
     """Submit, then follow the submission (§7.9). A refusal the submitter can act on —
     their window, their role, a full queue — is the typed HTTP error, before any stream."""
     runtime = runtime_of(request)
@@ -694,14 +692,18 @@ async def _submitted(
     )
 
 
-@router.post("/threads/{thread_id}/messages", summary="Send a turn (SSE)")
+@router.post(
+    "/threads/{thread_id}/messages",
+    summary="Send a turn (SSE)",
+    response_class=EventStreamResponse,
+)
 async def send_message(
     request: Request,
     principal: ConsumingPrincipalDep,
     thread_id: uuid.UUID,
     body: TurnRequest,
     idempotency_key: IdempotencyKey = None,
-) -> StreamingResponse:
+) -> EventStreamResponse:
     """One student turn (§7.2, §7.5, §7.9, §26.2).
 
     Starts at once on an idle thread; waits in the thread's queue behind a running turn
@@ -760,14 +762,18 @@ async def _own_message(
     return message, thread, scope
 
 
-@router.patch("/messages/{message_id}", summary="Edit a message (forks the thread)")
+@router.patch(
+    "/messages/{message_id}",
+    summary="Edit a message (forks the thread)",
+    response_class=EventStreamResponse,
+)
 async def edit_message(
     request: Request,
     principal: ConsumingPrincipalDep,
     message_id: uuid.UUID,
     patch: MessagePatch,
     idempotency_key: IdempotencyKey = None,
-) -> StreamingResponse:
+) -> EventStreamResponse:
     """§7.3's edit: a new message beside the old one, and a new answer (SSE).
 
     **Nothing is overwritten and nothing is truncated.** Both subtrees survive and the new
@@ -792,14 +798,18 @@ async def edit_message(
     )
 
 
-@router.post("/messages/{message_id}/regenerate", summary="Another answer (SSE)")
+@router.post(
+    "/messages/{message_id}/regenerate",
+    summary="Another answer (SSE)",
+    response_class=EventStreamResponse,
+)
 async def regenerate(
     request: Request,
     principal: ConsumingPrincipalDep,
     message_id: uuid.UUID,
     body: RegenerateRequest | None = None,
     idempotency_key: IdempotencyKey = None,
-) -> StreamingResponse:
+) -> EventStreamResponse:
     """§7.3's alternative response: a new sibling, generated with sampling varied.
 
     The variation is the backend's own and no setting is involved (§7.3). The optional
@@ -1043,13 +1053,17 @@ async def withdraw_turn_request(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.get("/threads/{thread_id}/activity", summary="A thread's turns, live (SSE)")
+@router.get(
+    "/threads/{thread_id}/activity",
+    summary="A thread's turns, live (SSE)",
+    response_class=EventStreamResponse,
+)
 async def thread_activity(
     request: Request,
     principal: PrincipalDep,
     thread_id: uuid.UUID,
     last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
-) -> StreamingResponse:
+) -> EventStreamResponse:
     """What a thread is answering and what waits behind it, as it changes (§7.9).
 
     For every participant: in a shared thread this is how the group sees whose turn is
@@ -1124,13 +1138,17 @@ async def _generation_in_view(
     return generation, thread
 
 
-@router.get("/generations/{generation_id}/stream", summary="Follow a generation")
+@router.get(
+    "/generations/{generation_id}/stream",
+    summary="Follow a generation",
+    response_class=EventStreamResponse,
+)
 async def reattach(
     request: Request,
     principal: PrincipalDep,
     generation_id: uuid.UUID,
     last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
-) -> StreamingResponse:
+) -> EventStreamResponse:
     """§7.5's reattachment, live: resume exactly where the connection dropped, and keep
     following to the end.
 
@@ -1193,12 +1211,14 @@ async def cancel(
 # -------------------------------------------------------------------------- events ---
 
 
-@router.get("/events", summary="Asynchronous notifications (SSE)")
+@router.get(
+    "/events", summary="Asynchronous notifications (SSE)", response_class=EventStreamResponse
+)
 async def events(
     request: Request,
     principal: PrincipalDep,
     last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
-) -> StreamingResponse:
+) -> EventStreamResponse:
     """§7.5's single authenticated notification stream: live, and resumable with
     `Last-Event-ID`.
 

@@ -124,3 +124,17 @@ def test_the_report_is_capped_and_gives_the_total(
 
     assert len(lines) == REPORTED_DIFFERENCES + 1
     assert lines[-1] == f"{count} differences"
+
+
+def test_the_document_is_written_alone_naming_the_live_api(
+    base_dump: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "openapi.json"
+
+    assert main(["document", str(out)]) == 0
+
+    written = _load(out)
+    assert written.pop("servers") == [{"url": "https://api.eulen.ai"}]
+    assert differences(_load(base_dump)["openapi"], written) == []
+    assert "OpenAPI paths written to" in capsys.readouterr().out
+    assert b"\r\n" not in out.read_bytes()
