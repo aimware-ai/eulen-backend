@@ -1471,6 +1471,9 @@ customer of another product would not be on file here to be told apart (§32.165
    after one payment). No discount on the product, no trial, purchasing-power parity off, and one
    price for every country and currency. The overage product is a one-time price in US dollars. A product set
    up otherwise is not sold: `GET /v1/plans` leaves it out and an error names what is wrong with it.
+   **A product a variable names is never archived.** Dodo's documentation does not say whether an
+   archived product is still returned when read (§32.165): if it is, its plan stays listed and
+   every attempt to buy it answers `billing_unavailable`. To withdraw a plan, unset its variable.
 2. **Variables.** `DODO_PRODUCT_PLUS_MONTH`, `DODO_PRODUCT_PLUS_YEAR`, `DODO_PRODUCT_PRO_MONTH`,
    `DODO_PRODUCT_PRO_YEAR`, `DODO_PRODUCT_MAX_MONTH`, `DODO_PRODUCT_MAX_YEAR` and
    `DODO_PRODUCT_OVERAGE_CREDITS` take the product ids. `DODO_PAYMENTS_API_KEY` is the API key,
@@ -1492,8 +1495,9 @@ customer of another product would not be on file here to be told apart (§32.165
 5. **A test-mode run before the first live sale** (§32.165 lists what Dodo's documentation does not
    state): a plan bought and its event applied; a plan cancelled from the portal and the event that
    reports it; a failed renewal and its recovery; an overage purchase granted once Dodo posts its
-   fee; a refund; a dispute, for the form its amount takes; and that the plan's subscription
-   carries the checkout's metadata and an id beginning `sub_`.
+   fee; a refund; a dispute, for the form its amount takes; that the plan's subscription
+   carries the checkout's metadata and an id beginning `sub_`; and what reading an archived test
+   product answers (`404` or `410` is expected; record it in §32.165 if it is anything else).
 6. **An overage purchase whose fee Dodo has not posted in two days** (interchange-plus pricing
    posts it only at settlement) is logged at error as having exhausted its recovery budget, with
    its `stripe_event_id`, and nothing was granted. Once the payment shows its fee in Dodo's
@@ -1838,7 +1842,9 @@ that wrote it (it is in that account's archive, §25.4).
 
 **Every secret is an environment variable and none is in source control** (§21.1, §32.66).
 Of the two payment processors' secrets, production requires those of the one `BILLING_PROVIDER`
-names (§5, "Changing the payment processor").
+names (§5, "Changing the payment processor"). Every Python service checks for them as it starts,
+so each is set on all of them (`api`, `scheduler`, the four workers, and `ingest` when it is
+run), whichever of them the "Read by" column below says uses it.
 Rotation is therefore: set the new value, restart the processes that read it, revoke the
 old value at the provider. The order matters where a credential is verified rather than
 presented — those rows say so.
@@ -3622,6 +3628,15 @@ when a failed file is sent again, which leaves two cases, both uncharged and bot
   waits as `processing`. `UPDATE attachments SET ingest_engine = NULL WHERE ingest_status = 'failed'
   AND ingest_engine LIKE 'reading:%'`, run once the previous version is the only one running, avoids
   it.
+
+One case can still be charged twice, as it could before: a file that the previous version read and
+charged, whose worker died before closing its action, and that the student sends again within about two
+hours of the release. Its first reading named no reservation, so it cannot be told apart.
+
+**0119 (a plan found by its processor customer; §32.165)** adds an index on
+`subscriptions.stripe_customer_id` and changes no row. The table, one row for each account that ever
+had a plan, takes no writes while the index is built. The previous version's statements stay valid,
+so it ships with its code in one release. `alembic downgrade` drops the index.
 
 **An institution's history survives a rollback past a new event kind, from this release on.**
 Postgres cannot drop an enum value, so a kind a later release adds to `institution_event_kind` stays
