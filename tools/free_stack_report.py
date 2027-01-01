@@ -148,8 +148,9 @@ CONFIRMATORY: Final[tuple[Contrast, ...]] = (
 def now() -> datetime:
     """The instant a report of a split with no recorded run is stamped with.
 
-    A report is otherwise stamped with the latest run it was computed from (`stamp`), so
-    regenerating it from the same evidence gives the same bytes without holding time still."""
+    A report is otherwise stamped with the latest run it was computed from (`stamp`), and read
+    at the year its runs recorded (`Corpus.now_year`), so regenerating it from the same evidence
+    gives the same bytes without holding time still."""
     return datetime.now(UTC)
 
 
@@ -230,7 +231,12 @@ class Corpus:
         }
         self.queries = {q.id: q for q in split.queries_of(split_.value)}
         self.query_digest = split.digest(split.queries_of(split_.value))
-        years = [int(r["now_year"]) for r in self.runs if r.get("stage") == "discover"]
+        # The year the discovery ran in. A split whose discovery left no run of its own (the
+        # tuning split's only run is its router's) is read at the year its other runs recorded:
+        # read at the clock's, its committed report stopped being reproduced when the year turned.
+        years = [int(r["now_year"]) for r in self.runs if r.get("stage") == "discover"] or [
+            int(r["now_year"]) for r in self.runs if "now_year" in r
+        ]
         self.now_year = max(years) if years else now().year
         self.arms = {
             query_id: Arms(record, now_year=self.now_year, language_gate=True)
