@@ -142,7 +142,7 @@ from eulen.knowledge.external.materialise import (
 )
 from eulen.knowledge.external.models import SourceRecord, document_identity
 from eulen.knowledge.external.preprint_resolution import PreprintResolver
-from eulen.knowledge.passages import Passage
+from eulen.knowledge.passages import Passage, letters
 from eulen.knowledge.rerank import Charge, Reranker
 
 logger = logging.getLogger(__name__)
@@ -294,6 +294,7 @@ async def rank(
                 if candidate.signals is not None:
                     met.give(document_identity(candidate.canonical_id), candidate.signals)
             standing = await standing_text(session, admissible)
+            admissible = [each for each in admissible if not _mistaken(each, standing)]
         if linked.unread:
             logger.warning(
                 "Some identifiers name too many works to follow; the papers they link are left out",
@@ -608,6 +609,9 @@ def _each_once(
     provider names by its DOI would be two sources in one answer, and a preprint, which its DOI
     or its registrant tells, would not be called one. A passage read from inside a paper keeps
     its own identity.
+
+    **What was found under the DOI itself says what the paper is.** A number can be another
+    paper's by an index's mistake, so a copy that was lent the DOI adds its names and nothing else.
     """
     found: dict[str, ExternalCandidate] = {}
     for candidate in candidates:
@@ -615,12 +619,27 @@ def _each_once(
         if record is not None and record.doi and candidate.signals is not None:
             named = replace(candidate, signals=replace(candidate.signals, doi=record.doi))
             whole = candidate.canonical_id == candidate.work
-            candidate = replace(named, canonical_id=named.work) if whole else named
+            lent = whole and named.work != candidate.canonical_id
+            candidate = replace(named, canonical_id=named.work, lent=lent) if whole else named
         held = found.get(candidate.canonical_id)
         if held is not None:
-            candidate = replace(merge(held, candidate), score=held.score)
+            both = merge(held, candidate)
+            if held.lent != candidate.lent:
+                both = replace(candidate if held.lent else held, signals=both.signals)
+            candidate = replace(both, score=held.score)
         found[candidate.canonical_id] = candidate
     return list(found.values())
+
+
+def _mistaken(candidate: ExternalCandidate, standing: Mapping[uuid.UUID, Standing]) -> bool:
+    """Whether `candidate` was lent the DOI of a stored paper that has another title.
+
+    The stored text is what would be given (`ExternalCandidate.lent`), on the score that the text
+    found has earned, and nothing shows that it answers the question."""
+    stored = standing.get(document_identity(candidate.canonical_id))
+    return (
+        candidate.lent and stored is not None and letters(candidate.title) != letters(stored.title)
+    )
 
 
 def _relevance(score: float) -> float:

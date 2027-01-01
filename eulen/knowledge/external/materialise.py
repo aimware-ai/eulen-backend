@@ -66,7 +66,7 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -140,6 +140,12 @@ class ExternalCandidate:
     different words in front of the model. Carrying the override on the candidate rather
     than splitting one rung's materialisation into two calls keeps one write path for every
     rung, including this one."""
+
+    lent: bool = False
+    """Whether it was found under a number, and `canonical_id` is the DOI a stored record lends it
+    (`candidate_ranking._each_once`). An index can give a paper the number of another, and the
+    document of that DOI is every student's, so what is stored there already is left as it is
+    (§32.161)."""
 
     def __post_init__(self) -> None:
         """In the characters it will be stored in (`data.engine.storable`). A JSON body can decode
@@ -220,6 +226,8 @@ class Standing:
     def changed_by(self, candidate: ExternalCandidate) -> bool:
         """Whether `materialise` would still write this candidate's title or preprint label, and
         so wait for the corpus's lock."""
+        if candidate.lent:
+            return False
         if self.another_printing:
             candidate = replace(candidate, title=self.title)
         return _described_otherwise(
@@ -237,6 +245,7 @@ async def standing_text(
     that is absent here will be stored as its candidate's own text.
     """
     met = {document_identity(candidate.canonical_id): candidate for candidate in candidates}
+    lent = [document_id for document_id, candidate in met.items() if candidate.lent]
     documents = (
         await session.execute(
             select(
@@ -244,7 +253,10 @@ async def standing_text(
                 CorpusDocument.content_sha256,
                 CorpusDocument.title,
                 CorpusDocument.preprint,
-            ).where(CorpusDocument.id.in_(met), CorpusDocument.content_sha256.is_not(None))
+            ).where(
+                CorpusDocument.id.in_(met),
+                or_(CorpusDocument.content_sha256.is_not(None), CorpusDocument.id.in_(lent)),
+            )
         )
     ).all()
     if not documents:
@@ -255,7 +267,11 @@ async def standing_text(
         candidate, stored = met[document_id], chunks[document_id]
         body = candidate.text.strip()
         same = digest == _digest(body)
-        if same or (candidate.kind is DocumentKind.PAPER and _printed_before(stored, body)):
+        if (
+            same
+            or candidate.lent
+            or (candidate.kind is DocumentKind.PAPER and _printed_before(stored, body))
+        ):
             standing[document_id] = Standing(
                 texts=tuple(text for text, retired_at in stored if not retired_at),
                 title=title,
@@ -282,7 +298,7 @@ def _digest(body: str) -> str:
 
 
 def _changes(
-    document: CorpusDocument, candidate: ExternalCandidate, *, digest: str, preprint: bool
+    document: CorpusDocument, candidate: ExternalCandidate, *, digest: str | None, preprint: bool
 ) -> bool:
     """Whether meeting this stored document again writes anything to it.
 
@@ -332,7 +348,8 @@ async def materialise(
     afternoon is written once and cited three times against the same rows. Only a genuinely
     changed body rewrites, which is the `changed`-versus-`same` distinction §10.10 already
     draws for the cache, applied to the corpus the cache feeds. Another index's printing of a
-    paper's abstract is not a change (`_printed_before`).
+    paper's abstract is not a change (`_printed_before`), and nothing of one whose identity was lent
+    is (`ExternalCandidate.lent`).
 
     **One new document to a transaction** (`materialise_alone`). A new one takes the statistics
     lock last, so a transaction that already holds it must not go on to insert another: that key
@@ -347,7 +364,7 @@ async def materialise(
         return ()
 
     document_id = document_identity(candidate.canonical_id)
-    digest = _digest(body)
+    digest: str | None = _digest(body)
     document = await session.get(CorpusDocument, document_id)
     preprint = _label(candidate, stored=document is not None and document.preprint)
     chunks: Sequence[CorpusChunk]
@@ -361,6 +378,10 @@ async def materialise(
     ):
         # The text that is stored stands, and so does the title it came with.
         digest = document.content_sha256
+        candidate = replace(candidate, title=document.title)
+
+    if document is not None and candidate.lent:
+        digest, preprint = document.content_sha256, document.preprint
         candidate = replace(candidate, title=document.title)
 
     if document is not None and _changes(document, candidate, digest=digest, preprint=preprint):
@@ -401,7 +422,9 @@ async def materialise(
             document.preprint = preprint
             await session.flush()
         chunks = await _existing_chunks(session, document_id)
-        if document.content_sha256 is None:
+        if candidate.lent:
+            unchanged = True
+        elif document.content_sha256 is None:
             # A row written before anything recorded a digest. Its body is not recoverable
             # from its chunks — they are overlapping retrieval windows (§10.12), so joining
             # them back duplicated every overlap and matched the body on no re-encounter at
