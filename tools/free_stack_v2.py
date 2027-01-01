@@ -887,13 +887,18 @@ def pooled_keys(path: Path) -> set[tuple[str, str]]:
 
 
 def discovery_year(split_: data.Split) -> int:
-    """The calendar year the discovery ran in, which credibility recency is read at."""
-    years = [
-        int(event["now_year"])
-        for event in data.load_events(data.runs_path())
-        if event.get("stage") == "discover" and event.get("split") == split_.value
+    """The calendar year the discovery ran in, which credibility recency is read at.
+
+    A split with no discovery of its own is read at the year its other runs recorded, as its
+    report is (`free_stack_report.Corpus`). Never at the clock's: everything that asks reads
+    evidence already recorded, and has to give the same answer in a later year."""
+    runs = [e for e in data.load_events(data.runs_path()) if e.get("split") == split_.value]
+    years = [int(e["now_year"]) for e in runs if e.get("stage") == "discover"] or [
+        int(e["now_year"]) for e in runs
     ]
-    return max(years) if years else datetime.now(UTC).year
+    if not years:
+        raise ValueError(f"no recorded run of the {split_.value} split says what year it ran in")
+    return max(years)
 
 
 def pool(split_: data.Split, stage: str = "") -> int:
@@ -913,7 +918,7 @@ def pool(split_: data.Split, stage: str = "") -> int:
     calls = data.load_calls(data.calls_path(split_))
     wanted: dict[str, set[str]] = {}
     if stage == "":
-        year = datetime.now(UTC).year
+        year = discovery_year(split_)
         for query_id in sorted(calls):
             record = calls[query_id]
             cells = record.cells("after")

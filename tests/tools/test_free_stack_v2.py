@@ -528,6 +528,31 @@ async def test_the_pool_holds_every_work_a_page_can_hold_and_nothing_else(
     assert all(work.abstract for work in pooled.values())
 
 
+async def test_the_pool_ranks_at_the_year_of_the_discovery_and_not_a_later_one(
+    workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The report ranks at the discovery's year, so a pool ranked at the clock's, or at a later
+    run's, could leave out a work the report then finds on a page, ungraded."""
+    write_decisions(per_language=1)
+    install(monkeypatch, RecordedWeb())
+    await run()
+    [header] = data.load_events(data.runs_path())
+    discovered = header | {"now_year": 2020}
+    write_lines(data.runs_path(), [discovered, header | {"stage": "grade", "now_year": 2021}])
+    asked: set[int] = set()
+    pool_keys = data.pool_keys
+
+    def watched(*args: Any, **kwargs: Any) -> set[str]:
+        asked.add(kwargs["now_year"])
+        return pool_keys(*args, **kwargs)
+
+    monkeypatch.setattr(data, "pool_keys", watched)
+
+    campaign.pool(data.Split.HELD_OUT)
+
+    assert asked == {2020}
+
+
 async def test_the_pool_file_is_deterministic_bytes(
     workspace: AppSettings, monkeypatch: pytest.MonkeyPatch
 ) -> None:

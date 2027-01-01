@@ -291,6 +291,22 @@ def test_a_report_of_recorded_runs_is_read_at_their_year_and_not_the_clocks(
     assert report.stamp(corpus).startswith("2026-")
 
 
+def test_the_campaign_and_the_decision_read_a_split_at_its_runs_year_without_a_discovery() -> None:
+    """The tuning split's only run is its router's. The campaign took the clock's year for it and
+    the decision took year 0."""
+    assert campaign.discovery_year(Split.TUNING) == 2026
+    assert decide.load_evidence(Split.TUNING).now_year == 2026
+
+
+def test_a_split_with_no_recorded_run_has_no_year(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(data, "ROOT", tmp_path)
+
+    with pytest.raises(ValueError, match="no recorded run of the tuning split"):
+        campaign.discovery_year(Split.TUNING)
+
+
 def test_the_held_out_report_carries_the_whole_preregistered_family() -> None:
     document = json.loads(report.output_path(HELD_OUT).read_text(encoding="utf-8"))
     tests = document["confirmatory"]["tests"]
