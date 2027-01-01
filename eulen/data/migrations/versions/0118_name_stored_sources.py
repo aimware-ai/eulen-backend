@@ -83,6 +83,9 @@ def upgrade() -> None:
         document_id = uuid.uuid5(DOCUMENT_NAMESPACE, name.strip().casefold())
         if document_id in unnamed:
             names[document_id] = name
+    # Read to its end, the query still holds its tables open until the transaction ends, and a later
+    # migration in the same run could not alter them.
+    op.execute("CLOSE ALL")
     give = sa.text(
         """
         UPDATE corpus_documents AS document SET source_name = given.name
