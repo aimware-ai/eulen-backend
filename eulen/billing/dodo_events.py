@@ -134,7 +134,8 @@ def _translate(
     raw_type: str, data: dict[str, Any], signed: Signed
 ) -> tuple[str, dict[str, Any]] | None:
     if raw_type.startswith("subscription."):
-        return _subscription(raw_type, data) if _written_by_eulen(data, signed) else None
+        acted_on = _subscription(raw_type, data) if _written_by_eulen(data, signed) else None
+        return acted_on or (f"{UNTRANSLATED_PREFIX}{raw_type}", _subscription_record(data))
     if raw_type.startswith("payment."):
         overage = (
             _overage_payment(data)
@@ -173,14 +174,20 @@ def _subscription(raw_type: str, data: dict[str, Any]) -> tuple[str, dict[str, A
         event_type = SUBSCRIPTION_CREATED
     else:
         event_type = SUBSCRIPTION_UPDATED
-    return event_type, {
+    return event_type, {**_subscription_record(data), "metadata": data.get("metadata")}
+
+
+def _subscription_record(data: dict[str, Any]) -> dict[str, Any]:
+    """A subscription's record: which one, whose, its product and price, its period and its
+    state. Without its metadata, which only a subscription Eulen signed is read by."""
+    raw_status = data.get("status")
+    return {
         "object": "subscription",
         "id": data.get("subscription_id"),
         "customer": _customer_id(data),
         "status": (
             SUBSCRIPTION_STATUS.get(raw_status, raw_status) if isinstance(raw_status, str) else None
         ),
-        "metadata": data.get("metadata"),
         "items": {
             "data": [
                 {

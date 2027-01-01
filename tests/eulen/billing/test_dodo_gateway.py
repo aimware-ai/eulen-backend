@@ -313,7 +313,7 @@ def test_a_delivery_naming_an_account_eulen_did_not_sign_is_stored_without_actio
     event = built.verify_webhook(payload, headers)
 
     assert event.event_type == "dodo.subscription.active"
-    assert event.envelope["data"] == {"object": {}}
+    assert "metadata" not in event.envelope["data"]["object"]
 
 
 def test_a_forged_stale_or_unsigned_delivery_is_rejected() -> None:

@@ -92,6 +92,7 @@ def test_the_envelope_is_the_stored_shape_with_dodos_body_beside_it() -> None:
     [
         ("subscription.active", "subscription"),
         ("subscription.cancelled", "subscription"),
+        ("subscription.failed", "never_started"),
         ("payment.succeeded", "overage"),
         ("payment.succeeded", "plan_charge"),
         ("payment.failed", "plan_charge"),
@@ -111,6 +112,7 @@ def test_an_erased_persons_event_keeps_its_record_and_not_the_person(
     for — and Dodo's own body, which holds the name, the email and the address, is not kept."""
     data = {
         "subscription": subscription,
+        "never_started": lambda: subscription("failed"),
         "overage": payment,
         "plan_charge": lambda: payment(subscription_id="sub_1", metadata=dict(SIGNED)),
         "refund": refund,
@@ -256,12 +258,13 @@ def test_an_ended_subscription_is_a_deletion_whichever_event_says_so(
 def test_a_subscription_never_paid_for_is_stored_without_action(
     event_type: str, status: str
 ) -> None:
-    """A `pending` or `failed` subscription never was a plan. Nothing is noted for it: its
-    first paid event is `subscription.active`, which starts it by itself."""
+    """A `pending` or `failed` subscription never was a plan. Nothing acts on it: its first
+    paid event is `subscription.active`, which starts it by itself."""
     envelope = restated(event_type, subscription(status))
 
     assert envelope["type"] == f"dodo.{event_type}"
-    assert envelope["data"] == {"object": {}}
+    assert envelope["data"]["object"]["status"] == status
+    assert "metadata" not in envelope["data"]["object"]
 
 
 def test_a_subscription_set_to_cancel_is_set_to_end_at_its_period_end() -> None:
@@ -278,7 +281,37 @@ def test_a_subscription_eulen_did_not_sign_is_stored_without_action() -> None:
     envelope = restated("subscription.active", subscription(), signed=False)
 
     assert envelope["type"] == "dodo.subscription.active"
-    assert envelope["data"] == {"object": {}}
+    assert "metadata" not in envelope["data"]["object"]
+
+
+def test_a_subscription_nothing_acts_on_is_stored_with_its_record() -> None:
+    """Whether Dodo copies a checkout's metadata onto its subscription is shown by example
+    only (§32.165). If it does not, every plan's events are stored without action, and they
+    are still what an erased account's record is made of: which subscription, whose, at what
+    price, for which period and in what state. The metadata, which nothing verified, is left
+    out of it."""
+    envelope = restated("subscription.active", subscription(), signed=False)
+
+    assert envelope["data"]["object"] == {
+        "object": "subscription",
+        "id": "sub_Iuaq622bbmmfOGrVTqdXv",
+        "customer": "cus_TV52uJWWXt2yIoBBxpjaa",
+        "status": "active",
+        "items": {
+            "data": [
+                {
+                    "price": {"id": "pdt_plus_month", "unit_amount": 1200},
+                    "quantity": 1,
+                    "current_period_start": 1798711200,
+                    "current_period_end": 1801389600,
+                }
+            ]
+        },
+        "cancel_at_period_end": False,
+        "currency": "USD",
+        "start_date": 1798711200,
+        "canceled_at": None,
+    }
 
 
 @pytest.mark.parametrize("purpose", ["overage", "seat_fallback", None])
@@ -292,7 +325,7 @@ def test_a_subscription_signed_for_another_purpose_is_stored_without_action(
     envelope = restated("subscription.active", subscription(metadata=metadata))
 
     assert envelope["type"] == "dodo.subscription.active"
-    assert envelope["data"] == {"object": {}}
+    assert "metadata" not in envelope["data"]["object"]
 
 
 def test_a_subscription_with_no_metadata_is_stored_without_action() -> None:

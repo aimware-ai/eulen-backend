@@ -1842,8 +1842,8 @@ that wrote it (it is in that account's archive, §25.4).
 **Every secret is an environment variable and none is in source control** (§21.1, §32.66).
 Of the two payment processors' secrets, production requires those of the one `BILLING_PROVIDER`
 names (§5, "Changing the payment processor"). Every Python service checks for them as it starts,
-so each is set on all of them (`api`, `scheduler` and the four workers), whichever of them the
-"Read by" column below says uses it.
+so each is set on all of them (`api`, `scheduler`, the four workers, and `ingest` when it is
+run), whichever of them the "Read by" column below says uses it.
 Rotation is therefore: set the new value, restart the processes that read it, revoke the
 old value at the provider. The order matters where a credential is verified rather than
 presented — those rows say so.
