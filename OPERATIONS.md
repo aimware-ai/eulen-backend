@@ -3637,6 +3637,20 @@ hours of the release. Its first reading named no reservation, so it cannot be to
 had a plan, takes no writes while the index is built. The previous version's statements stay valid,
 so it ships with its code in one release. `alembic downgrade` drops the index.
 
+**0120 (which paper an uploaded PDF is, over two releases; §32.167).** The rule of 0117 holds, because
+every service reads `source_records` and `corpus_documents`: the second release is merged only once
+the first is the active deployment of every service, and `api`'s active deployment must be the first
+release's commit.
+
+1. **0120, with no code.** `source_records.title` and `corpus_documents.stated_dois`, both nullable.
+   That release neither reads nor writes them.
+   - *The locks.* `ACCESS EXCLUSIVE` on `source_records`, then on `corpus_documents`, both until the
+     migration commits. No row is read or rewritten. Each lock is waited for five seconds at most;
+     not getting one fails the deploy, which changes nothing and is run again.
+   - *Going back.* This release has no code, so there is nothing in it to roll back. If an older
+     version is needed for another reason, revert that code in a new commit and keep this migration's
+     file.
+
 **An institution's history survives a rollback past a new event kind, from this release on.**
 Postgres cannot drop an enum value, so a kind a later release adds to `institution_event_kind` stays
 after its code is rolled back. This release reads such a row as `kind: "unknown"`, with the stored
