@@ -590,12 +590,15 @@ Tests run against **real** Postgres, Redis and object storage (§29.3) — never
 stubs. Each run creates a throwaway database, migrates it from nothing, and
 drops it at the end, so `alembic upgrade` against an empty database is a tested
 path on every run. A missing service skips locally; **in CI none may**: the workflow runs
-Postgres and Redis as services, fails the build if the object-storage secrets are absent,
-and installs PDF's system libraries before the suite. **Every merge to `main` runs the whole
-suite but one module**: `tests/eulen/inference/test_live_provider.py` calls the paid provider,
-so it runs when somebody starts the `Live provider` workflow and never by itself (§32.148).
-A pull request also leaves out the modules that need the storage secrets. Coverage is measured
-over `config`, `eulen` and `tools` with branch coverage, and **95% is the floor**
+Postgres and Redis as services, fails the build if it has no object storage, and
+installs PDF's system libraries before the suite. **Every pull request and every merge to
+`main` run the whole suite but one module**: `tests/eulen/inference/test_live_provider.py`
+calls the paid provider, so it runs when somebody starts the `Live provider` workflow and
+never by itself (§32.148).
+A merge runs the storage tests against the real bucket; a pull request, which may hold no
+secret, runs them against a throwaway S3-compatible store, in a job beside the rest.
+Coverage is measured over `config`, `eulen` and `tools` with branch coverage, and a merge
+enforces the floor, which is **95%**
 (`pyproject.toml`), compared at two decimals — lines and branches together, so 94.99% fails
 rather than rounding up to a pass. The XML report is uploaded as an artifact even when the suite
 fails, so a red build still says where it stands.

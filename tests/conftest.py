@@ -18,11 +18,9 @@ variables those services are addressed by, the ambient environment is captured o
 import time -- before any fixture runs -- and handed back explicitly to the tests that
 need it. A test therefore cannot reach a real service by accident, only on purpose.
 
-**A missing service skips rather than fails, and coverage is what stops that being a
-hole.** A developer without a database gets a readable partial run; CI configures all
-three, so a skip there would take the `eulen/data` modules' coverage below the floor
-`pyproject.toml` enforces and fail the build. The guard against silently testing nothing
-is therefore a real gate, not a promise.
+**A missing service skips on a developer's machine, which gives a readable partial run.** CI
+starts Postgres and Redis as services. Object storage has to be given to the job that runs its
+tests, so there its absence fails them (`object_storage_environment`).
 """
 
 from __future__ import annotations
@@ -435,13 +433,18 @@ async def redis(redis_settings_: AppSettings) -> AsyncIterator[RedisConnection]:
 
 @pytest.fixture(scope="session")
 def object_storage_environment() -> dict[str, str]:
-    """The four object-storage variables, from the ambient environment."""
+    """The four object-storage variables, from the ambient environment.
+
+    Without them a test skips on a developer's machine and fails in CI, where a skip would read
+    as a pass."""
     present = {
         name: AMBIENT_ENVIRONMENT[name]
         for name in _OBJECT_STORAGE_VARIABLES
         if AMBIENT_ENVIRONMENT.get(name)
     }
     if len(present) != len(_OBJECT_STORAGE_VARIABLES):
+        if AMBIENT_ENVIRONMENT.get("CI"):
+            pytest.fail("Object storage is not configured, and CI may not skip the tests of it.")
         pytest.skip("Object storage is not configured; skipping the tests that need a real bucket.")
     region = AMBIENT_ENVIRONMENT.get("OBJECT_STORAGE_REGION")
     if region:
