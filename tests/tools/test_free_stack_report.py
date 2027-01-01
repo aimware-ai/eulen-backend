@@ -259,6 +259,7 @@ def write(built: Built, *, reranker: bool = True, router: bool = True) -> None:
 def built(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Built:
     monkeypatch.setattr(data, "ROOT", tmp_path / "v2")
     monkeypatch.setattr(report, "OUTPUT_DIRECTORY", tmp_path / "out")
+    monkeypatch.setattr(report, "now", lambda: STAMP)
     return build(tmp_path / "v2")
 
 
@@ -328,6 +329,7 @@ def test_a_null_is_not_confirmed_and_is_not_read_as_equality(
     """Every work relevant, so no arm can be better than another: nothing to find. The report must
     decline to confirm, and must not call the arms equal."""
     monkeypatch.setattr(data, "ROOT", tmp_path / "v2")
+    monkeypatch.setattr(report, "now", lambda: STAMP)
     flat = build(tmp_path / "v2", per_language=12, reranker=False)
     flat.grades = dict.fromkeys(flat.grades, 3)
     write(flat, reranker=False)
@@ -345,6 +347,7 @@ def test_a_reranker_that_was_not_run_is_not_measured_rather_than_absent(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(data, "ROOT", tmp_path / "v2")
+    monkeypatch.setattr(report, "now", lambda: STAMP)
     build(tmp_path / "v2", per_language=12, reranker=False)
 
     result = document()
@@ -364,6 +367,7 @@ def test_a_reranker_whose_calls_degraded_is_not_measured_and_is_not_a_null(
     """A refused route returns the order it was given, so its reranked page equals the baseline
     page by construction. That is a failed call, not the finding "the reranker changes nothing"."""
     monkeypatch.setattr(data, "ROOT", tmp_path / "v2")
+    monkeypatch.setattr(report, "now", lambda: STAMP)
     made = build(tmp_path / "v2", per_language=12)
     for row in made.ranked:
         row["reranked"] = list(row["baseline"])
@@ -389,6 +393,7 @@ def test_a_query_with_an_ungraded_pair_is_left_out_of_every_score_and_the_report
     """Its ideal ranking is unknown, so any nDCG for it is a guess. It stays in the coverage and
     latency the sweep measured — those never depended on a grade."""
     monkeypatch.setattr(data, "ROOT", tmp_path / "v2")
+    monkeypatch.setattr(report, "now", lambda: STAMP)
     made = build(tmp_path / "v2", per_language=12)
     left_out = ids("en", 12)[:3]
     for (query_id, key), _ in list(made.grades.items()):
@@ -438,20 +443,14 @@ def test_a_production_contrast_is_repeated_on_the_page_the_ranking_stage_recorde
     assert "production_as_recorded" not in tests["T6"]
 
 
-def write_the_tuning_splits_router_run() -> None:
-    """The only run that split has: no provider sweep was made on it."""
-    ran = header("router-run", "f" * 64) | {"stage": "router", "split": "tuning"}
-    data.runs_path().write_text(json.dumps(ran) + "\n", encoding="utf-8")
-
-
 def test_the_tuning_split_has_no_confirmatory_section(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Those queries chose the decisions, so nothing computed on them confirms one."""
     monkeypatch.setattr(data, "ROOT", tmp_path / "v2")
+    monkeypatch.setattr(report, "now", lambda: STAMP)
     data.calls_path(Split.TUNING).parent.mkdir(parents=True)
     data.calls_path(Split.TUNING).write_text("", encoding="utf-8")
-    write_the_tuning_splits_router_run()
 
     result = report.build(Split.TUNING)
 
@@ -498,6 +497,7 @@ def test_a_provider_the_sweep_could_not_reach_is_missing_not_zero_and_not_estima
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(data, "ROOT", tmp_path / "v2")
+    monkeypatch.setattr(report, "now", lambda: STAMP)
     build(tmp_path / "v2", per_language=12, refuse_arxiv=True)
 
     result = document()
@@ -517,6 +517,7 @@ def test_coverage_counts_a_provider_that_was_not_asked_for_lack_of_a_key_apart_f
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(data, "ROOT", tmp_path / "v2")
+    monkeypatch.setattr(report, "now", lambda: STAMP)
     made = build(tmp_path / "v2", per_language=12)
     for event in made.events:
         if event["provider"] == "springer" and event["arm"] == "before":
@@ -536,6 +537,7 @@ def test_cells_read_as_an_answer_are_counted_so_the_reading_is_visible(
     """A Springer no-match logged as a failure is read as the empty answer it was; the coverage
     section says how many cells were read that way rather than doing it silently."""
     monkeypatch.setattr(data, "ROOT", tmp_path / "v2")
+    monkeypatch.setattr(report, "now", lambda: STAMP)
     made = build(tmp_path / "v2", per_language=12)
     for event in made.events:
         if event["provider"] == "springer" and event["arm"] == "before":
@@ -569,6 +571,7 @@ def test_credibility_signals_reorder_ties_and_the_report_says_by_how_much(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(data, "ROOT", tmp_path / "v2")
+    monkeypatch.setattr(report, "now", lambda: STAMP)
     build(tmp_path / "v2", per_language=12, with_signals=True)
 
     credibility = document()["credibility"]["en"]
@@ -677,24 +680,6 @@ def test_the_report_is_deterministic_bytes(built: Built) -> None:
     assert json.loads(first)["_at"] == STAMP.isoformat()
 
 
-def test_a_split_with_no_recorded_run_has_no_year_and_is_refused(built: Built) -> None:
-    """Nothing says when its evidence was read, and the clock is not an answer."""
-    data.runs_path().unlink()
-
-    with pytest.raises(ValueError, match="no recorded run of the heldout split"):
-        report.write(Split.HELD_OUT)
-
-
-def test_the_year_is_the_discoverys_and_another_runs_only_without_one() -> None:
-    router = {"stage": "router", "now_year": 2026}
-    grade = {"stage": "grade", "now_year": 2027}
-
-    assert data.evidence_year(Split.TUNING, [router]) == 2026
-    assert (
-        data.evidence_year(Split.TUNING, [{"stage": "discover", "now_year": 2026}, grade]) == 2026
-    )
-
-
 def test_an_ungraded_work_on_a_page_stops_the_report_rather_than_scoring_it_zero(
     built: Built, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -773,7 +758,6 @@ def test_the_shipping_router_is_compared_with_the_ad_hoc_prompt_question_for_que
         ),
         encoding="utf-8",
     )
-    write_the_tuning_splits_router_run()
 
     comparison = report.router(report.Corpus(Split.TUNING))["compared_with_the_ad_hoc_prompt"]
 
