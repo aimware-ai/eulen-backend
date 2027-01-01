@@ -124,7 +124,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from eulen.data.engine import Database
 from eulen.knowledge.external.boundary import chunk_text
 from eulen.knowledge.external.credibility import (
-    PUBLIC_SCHEMES,
     CredibilitySignals,
     CredibilityStore,
     PapersMet,
@@ -294,28 +293,21 @@ async def rank(
             # rather than penalised inside it. It is looked for by every identifier the paper
             # carries, because the flag may have been filed by a provider that names it another
             # way.
-            names = [_identities(candidate, records) for candidate in candidates]
-            # Of every paper, because another source may be told of one after this has answered.
-            await learn_saved(
-                session,
-                {document_identity(name) for each in names for name in each},
-                saved_by,
-                met=met,
-            )
-            saved_as: dict[str, str] = {}
-            for each_known_as in names:
-                for name in each_known_as:
-                    if document_identity(name) in met.saved:
-                        saved_as.setdefault(each_known_as[0], name)
             admissible = _each_once(
-                [
-                    candidate
-                    for candidate, (filed_as, *_) in zip(candidates, names, strict=True)
-                    if filed_as in saved_as or not _retracted(candidate, records)
-                ],
+                [candidate for candidate in candidates if not _retracted(candidate, records)],
                 records,
-                saved_as,
             )
+            # Of every paper, because another source may be told of one after this has answered.
+            as_found = [document_identity(candidate.canonical_id) for candidate in candidates]
+            await learn_saved(session, as_found, saved_by, met=met)
+            # By what it was found under alone, and filed under that. A number it shares with the
+            # saved one, or a DOI its record lends it, does not show that it is the same text, and
+            # the saved document is every student's.
+            admissible += [
+                candidate
+                for candidate, document_id in zip(candidates, as_found, strict=True)
+                if document_id in met.saved and _retracted(candidate, records)
+            ]
             for candidate in admissible:
                 if candidate.signals is not None:
                     met.give(document_identity(candidate.canonical_id), candidate.signals)
@@ -642,71 +634,23 @@ def _retracted(candidate: ExternalCandidate, records: Mapping[str, SourceRecord]
     return signals is not None and (signals.retracted or _covered(signals, records))
 
 
-def _named(candidate: ExternalCandidate, records: Mapping[str, SourceRecord]) -> ExternalCandidate:
-    """`candidate` under its DOI, where a record of it holds one. A passage read from inside a paper
-    keeps its own identity."""
-    record = records.get(candidate.work)
-    if record is None or not record.doi or candidate.signals is None:
-        return candidate
-    named = replace(candidate, signals=replace(candidate.signals, doi=record.doi))
-    if candidate.canonical_id != candidate.work:
-        return named
-    return replace(named, canonical_id=named.work)
-
-
-def _identities(
-    candidate: ExternalCandidate, records: Mapping[str, SourceRecord]
-) -> tuple[str, ...]:
-    """What `candidate` can have been stored as: first what it is filed under now (`_named`), then
-    what it was found as, and then its PMID and PMC number.
-
-    A paper is stored under the best identifier known that day, and its record may have a better one
-    since. **No other DOI its record is linked to is among them**: a preprint and the article it
-    became are linked, and are two texts."""
-    filed_as = _named(candidate, records).canonical_id
-    if candidate.signals is None or candidate.canonical_id != candidate.work:
-        return (filed_as,)
-    record = records.get(candidate.work)
-    held = {**((record and record.external_ids) or {}), **candidate.signals.external_ids}
-    numbers = {
-        scheme: number for scheme in PUBLIC_SCHEMES if isinstance(number := held.get(scheme), str)
-    }
-    return tuple(
-        dict.fromkeys(
-            (filed_as, candidate.canonical_id, *CredibilitySignals(external_ids=numbers).keys)
-        )
-    )
-
-
 def _each_once(
-    candidates: Sequence[ExternalCandidate],
-    records: Mapping[str, SourceRecord],
-    saved_as: Mapping[str, str],
+    candidates: Sequence[ExternalCandidate], records: Mapping[str, SourceRecord]
 ) -> list[ExternalCandidate]:
-    """`candidates`, each paper once, and under its DOI where a record of it holds one (`_named`).
+    """`candidates`, each paper once, and under its DOI where a record of it holds one.
 
     The paper index knows some papers by their PMID alone. Filed under that, one that another
     provider names by its DOI would be two sources in one answer, and a preprint, which its DOI
-    or its registrant tells, would not be called one.
-
-    `saved_as` is, for a paper the student has saved, the identity it was saved under, which it
-    keeps (§32.166). Where it was found under that one too, nothing found under another is added to
-    it: a number two papers share can be an index's mistake, and the text of one would be stored as
-    the other's.
+    or its registrant tells, would not be called one. A passage read from inside a paper keeps
+    its own identity.
     """
-    found_as_saved = {candidate.canonical_id for candidate in candidates} & {
-        name for filed_as, name in saved_as.items() if name != filed_as
-    }
     found: dict[str, ExternalCandidate] = {}
-    for given in candidates:
-        candidate = _named(given, records)
-        name = saved_as.get(candidate.canonical_id, candidate.canonical_id)
-        if name in found_as_saved and given.canonical_id != name:
-            continue
-        if name != candidate.canonical_id:
-            by_doi = given.signals is not None and given.signals.doi is not None
-            # Its own DOI, where it has one, and not that of the record it is linked to.
-            candidate = replace(given if by_doi else candidate, canonical_id=name)
+    for candidate in candidates:
+        record = records.get(candidate.work)
+        if record is not None and record.doi and candidate.signals is not None:
+            named = replace(candidate, signals=replace(candidate.signals, doi=record.doi))
+            whole = candidate.canonical_id == candidate.work
+            candidate = replace(named, canonical_id=named.work) if whole else named
         held = found.get(candidate.canonical_id)
         if held is not None:
             candidate = replace(merge(held, candidate), score=held.score)
