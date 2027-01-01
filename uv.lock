@@ -994,6 +994,28 @@ wheels = [
 ]
 
 [[package]]
+name = "dodopayments"
+version = "1.132.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "anyio" },
+    { name = "distro" },
+    { name = "httpx" },
+    { name = "pydantic" },
+    { name = "sniffio" },
+    { name = "typing-extensions" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/30/97/d0e6ef629ed589a2ec4bfc8db808e65574f1db2dbd0993e41610963046dc/dodopayments-1.132.0.tar.gz", hash = "sha256:c91f8d0a3f09fcd973f443a5eabd5ea4096d4633525e7d6e0d892392a60a0caf", size = 618215, upload-time = "2026-12-21T12:02:08.782Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e4/86/025655c316a7c992ceb6a21eca6697ab95479acc52b610ecf1265380f295/dodopayments-1.132.0-py3-none-any.whl", hash = "sha256:f71862b94c90c8e0a13fc280827f30297aec3a8296c749a399e02aebac26131d", size = 623355, upload-time = "2026-12-21T12:02:07.528Z" },
+]
+
+[package.optional-dependencies]
+webhooks = [
+    { name = "standardwebhooks" },
+]
+
+[[package]]
 name = "easyocr"
 version = "1.7.2"
 source = { registry = "https://pypi.org/simple" }
@@ -1041,6 +1063,7 @@ dependencies = [
     { name = "cryptography" },
     { name = "curl-cffi" },
     { name = "defusedxml" },
+    { name = "dodopayments", extra = ["webhooks"] },
     { name = "fastapi" },
     { name = "firecrawl-py" },
     { name = "fsrs" },
@@ -1152,6 +1175,7 @@ requires-dist = [
     { name = "cryptography", specifier = ">=46.0" },
     { name = "curl-cffi", specifier = ">=0.16" },
     { name = "defusedxml", specifier = ">=0.7" },
+    { name = "dodopayments", extras = ["webhooks"], specifier = ">=1.132" },
     { name = "fastapi", specifier = ">=0.115" },
     { name = "firecrawl-py", specifier = ">=4.40" },
     { name = "fsrs", specifier = ">=6.3,<7" },
@@ -4061,6 +4085,15 @@ wheels = [
 [package.optional-dependencies]
 asyncio = [
     { name = "greenlet" },
+]
+
+[[package]]
+name = "standardwebhooks"
+version = "1.4.2"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/9e/d8/719cfd22d83b3b1a40bbbd923671fcd45a810162ef88bad2ad2365c34544/standardwebhooks-1.4.2.tar.gz", hash = "sha256:2170492f09d5922189a33a45202b00f478051fa9f0d3dcba1bfae0fc8dc66a75", size = 7805, upload-time = "2026-12-04T16:22:55.204Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/55/e6/5a2043be0f04b16d2cb7f5a1cb04946a76d9beea6e8191138199f93e824c/standardwebhooks-1.4.2-py3-none-any.whl", hash = "sha256:830130338b9af9274e43a6c584ae0b05cf22e36af857e49d6355352c45087f91", size = 8672, upload-time = "2026-12-04T16:22:54.303Z" },
 ]
 
 [[package]]

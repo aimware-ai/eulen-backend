@@ -143,8 +143,8 @@ _TEXT_PATTERNS: Final[tuple[tuple[re.Pattern[str], str], ...]] = (
     (re.compile(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 " + REDACTED),
     # JSON Web Tokens, in a header or loose in a message.
     (re.compile(r"\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}"), REDACTED),
-    # Stripe secret, restricted and webhook-signing keys (§19.1 -- the sole processor), and the
-    # Standard Webhooks secret the identity provider signs its send-email hook with, whose
+    # Stripe secret, restricted and webhook-signing keys (§19.1), and the Standard Webhooks
+    # secret the identity provider and Dodo Payments each sign their deliveries with, whose
     # `whsec_` body is standard base64 and so carries `+`, `/` and `=` (§32.115). Stopping at
     # the first `+` would have left the rest of that secret in the line.
     (re.compile(r"\b(?:sk|rk|whsec)_[A-Za-z0-9_+/=]{8,}"), REDACTED),

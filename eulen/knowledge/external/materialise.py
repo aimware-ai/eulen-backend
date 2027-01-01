@@ -287,10 +287,10 @@ def _changes(
     """Whether meeting this stored document again writes anything to it.
 
     These are the three things `materialise`'s reuse branch can change: the preprint label, the
-    body (a digest that differs, or none recorded yet) and the title. A fourth there needs a
-    fourth here. Missing one would corrupt nothing, because the write still happens, but it
-    would happen without `corpus.lock_lexeme_statistics` held first, and that order is what
-    the lock is for.
+    body (a digest that differs, or none recorded yet) and the title. A fourth there needs a fourth
+    here. Missing one would corrupt nothing, because the write still happens, but it would happen
+    without `corpus.lock_lexeme_statistics` held first, and that order is what the lock is for.
+    Naming a document that has no `source_name` needs none: it is the transaction's last write.
     """
     return document.content_sha256 != digest or _described_otherwise(
         document, candidate, preprint=preprint
@@ -381,6 +381,7 @@ async def materialise(
             licence_cleared_at=now,
             preprint=preprint,
             content_sha256=digest,
+            source_name=candidate.work,
             document_id=document_id,
         )
         # The lock is taken in here, once the chunks are written and lexed: only the counting and
@@ -432,6 +433,9 @@ async def materialise(
         document.content_sha256 = digest
         if candidate.title.strip() and document.title != candidate.title.strip():
             document.title = candidate.title.strip()
+        if document.source_name is None:
+            # Stored before the column, and not named by 0118. Once, and last (`_changes`).
+            document.source_name = candidate.work
         await session.flush()
 
     return tuple(
@@ -492,8 +496,9 @@ async def materialise_alone(
     commits, its insert then fails, and a second attempt finds that document and reuses it. A
     second conflict is not this race, and is a failure like any other.
 
-    **A stored result that needs no write is only read**, in an ordinary session: it takes no
-    lock, so it does not wait for a place among the writers that do (`Database.queued`).
+    **A stored result that needs no write is only read**, in an ordinary session, or given the name
+    it lacks (`CorpusDocument.source_name`): it takes no corpus lock, so it does not wait for a
+    place among the writers that do (`Database.queued`).
     """
 
     async def write(session: AsyncSession) -> tuple[Passage, ...]:

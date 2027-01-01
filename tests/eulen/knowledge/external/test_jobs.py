@@ -13,6 +13,7 @@ which is far worse than a list that is a day stale.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager, nullcontext
@@ -20,6 +21,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import httpx2
 import pytest
@@ -464,11 +466,14 @@ def openalex_answering(
     """OpenAlex's list route as the verification uses it.
 
     `flags` maps `doi:<doi>` or `openalex:<id>` to `is_retracted`; a work not in it is one
-    OpenAlex does not return. The filter is `doi:a|b` or `openalex:W1|W2`.
+    OpenAlex does not return. The filter is `doi:a|b` or `openalex:W1|W2`. It lists no retracted
+    work without an abstract, and is not recorded as asked for them.
     """
     seen: list[httpx2.Request] = []
 
     def handler(request: httpx2.Request) -> httpx2.Response:
+        if "cursor" in request.url.params:
+            return httpx2.Response(200, json={"results": []})
         seen.append(request)
         if status != 200:
             return httpx2.Response(status, text="unavailable")
@@ -697,7 +702,8 @@ async def test_the_billed_openalex_requests_are_recorded_as_eulens_spend(
 
     await refresh_retractions(sweep(database, crossref, openalex, ledger=ledger))
 
-    [recorded] = ledger.vendor_calls
+    listed, recorded = ledger.vendor_calls
+    assert listed.units == 1, "the page of retracted works without an abstract"
     assert recorded.vendor is Vendor.OPENALEX
     assert recorded.units == 2
     assert recorded.reservation_id is None and recorded.user_id is None
@@ -757,3 +763,170 @@ def test_only_every_voice_agreeing_withdraws_a_flag() -> None:
     assert sweep_jobs._withdrawn(without, {}, {"openalex:W2": False})
     assert not sweep_jobs._withdrawn(without, {}, {"openalex:W2": True})
     assert not sweep_jobs._withdrawn(without, {}, {})
+
+
+# ---------------------------------------- what OpenAlex flags and holds no abstract of ---
+
+
+def openalex_listing(
+    *pages: list[dict[str, Any]] | None,
+) -> tuple[OpenAlexProvider, list[httpx2.Request]]:
+    """OpenAlex with these pages of retracted works that have no abstract, one that is `None`
+    failing, and with no answer about any flag."""
+    seen: list[httpx2.Request] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if "cursor" not in request.url.params:
+            return httpx2.Response(200, json={"results": []})
+        seen.append(request)
+        number = int(request.url.params["cursor"].replace("*", "0"))
+        # As OpenAlex ends a walk: an empty page after the last, with no cursor.
+        page = pages[number] if number < len(pages) else []
+        if page is None:
+            return httpx2.Response(503, text="unavailable")
+        following = str(number + 1) if page else None
+        return httpx2.Response(200, json={"results": page, "meta": {"next_cursor": following}})
+
+    provider = OpenAlexProvider(
+        httpx2.AsyncClient(transport=httpx2.MockTransport(handler)), api_key="k", mailto=None
+    )
+    return provider, seen
+
+
+def unquotable(number: int, doi: str | None = None) -> dict[str, Any]:
+    return {
+        "id": f"https://openalex.org/W{number}",
+        "doi": f"https://doi.org/{doi}" if doi else None,
+        "ids": {"pmid": f"https://pubmed.ncbi.nlm.nih.gov/{number}"},
+        "is_retracted": True,
+    }
+
+
+async def test_what_openalex_flags_without_an_abstract_is_learnt_with_the_whole_feed(
+    session: AsyncSession, database: Database
+) -> None:
+    """A search asks for works with an abstract, so it never returns these, and Crossref lists
+    neither. Another provider may hold the text of one under any of its names."""
+    openalex, asked = openalex_listing([unquotable(1, SECOND)], [unquotable(2)])
+    ledger = RecordingCredits()
+
+    for _ in range(2):
+        await refresh_retractions(sweep(database, crossref_returning(), openalex, ledger=ledger))
+
+    linked = await CredibilityStore().linked(session, [f"doi:{SECOND}", "pmid:1", "pmid:2"])
+    assert len(linked.rows) == 2
+    assert all(record.retracted for record in linked.rows)
+    # Read once, by the run that read the whole feed, and paid for by Eulen.
+    assert [r.url.params["cursor"] for r in asked] == ["*", "1", "2"]
+    assert {r.url.params["filter"] for r in asked} == {"is_retracted:true,has_abstract:false"}
+    assert ledger.vendor_calls[0].units == len(asked)
+
+
+async def test_openalex_failing_part_way_keeps_what_it_gave_and_costs_the_sweep_nothing(
+    session: AsyncSession, database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sweep_jobs, "RETRY_SECONDS", 0)
+    openalex, asked = openalex_listing([unquotable(1, SECOND)], None)
+
+    await refresh_retractions(
+        sweep(
+            database,
+            crossref_returning({"message": {"items": []}}, {"message": {"items": [notice(THIRD)]}}),
+            openalex,
+        )
+    )
+
+    assert excluded(await stored(session, SECOND))
+    assert excluded(await stored(session, THIRD))
+    assert await pending(session) == [REFRESH_RETRACTIONS, WHOLE_FEED]
+    assert [r.url.params["cursor"] for r in asked] == ["*", *["1"] * (1 + sweep_jobs.RETRIES)]
+
+
+async def test_a_page_openalex_failed_to_give_is_asked_for_again(
+    session: AsyncSession, database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Otherwise one bad minute leaves the rest of the list for a week, and the same rest."""
+    monkeypatch.setattr(sweep_jobs, "RETRY_SECONDS", 0)
+    openalex, _ = openalex_listing([unquotable(1)], [unquotable(2)])
+    ask = openalex.retracted_without_abstract
+    failures = [ProviderError("openalex", "a bad minute") for _ in range(2)]
+
+    async def failing_twice(*, cursor: str, timeout: float) -> Any:
+        if cursor == "1" and failures:
+            raise failures.pop()
+        return await ask(cursor=cursor, timeout=timeout)
+
+    monkeypatch.setattr(openalex, "retracted_without_abstract", failing_twice)
+
+    await refresh_retractions(sweep(database, crossref_returning(), openalex))
+
+    assert len((await CredibilityStore().linked(session, ["pmid:1", "pmid:2"])).rows) == 2
+
+
+@pytest.mark.parametrize(
+    ("refusals", "asked_for"),
+    [
+        # What three failures leave behind them, which passes.
+        ([PacingRefusal.COOLDOWN], ["*", "1"]),
+        # The day's allowance does not come back within the run.
+        ([PacingRefusal.DAILY_BUDGET], []),
+    ],
+)
+async def test_openalex_left_alone_for_a_minute_is_waited_for_and_a_spent_day_is_not(
+    database: Database,
+    monkeypatch: pytest.MonkeyPatch,
+    refusals: list[PacingRefusal],
+    asked_for: list[str],
+) -> None:
+    monkeypatch.setattr(sweep_jobs, "RETRY_SECONDS", 0)
+    openalex, asked = openalex_listing([unquotable(1)])
+    held = replace(
+        sweep(database, crossref_returning(), openalex)[CONTEXT_KNOWLEDGE],
+        pacer=cast(ProviderPacer, RefusingPacer(*refusals)),
+    )
+
+    await sweep_jobs._learn_from_openalex(held)
+
+    assert [r.url.params["cursor"] for r in asked] == asked_for
+
+
+async def test_a_page_that_cannot_be_stored_ends_neither_the_list_nor_the_sweep(
+    session: AsyncSession, database: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It would fail there again next week, and everything after it would never be learnt."""
+    openalex, _ = openalex_listing([unquotable(1)], [unquotable(2)])
+    record = CredibilityStore.record
+
+    async def refusing(self: CredibilityStore, on: Any, works: Any, *, now: datetime) -> None:
+        if any(work.external_ids.get("pmid") == "1" for work in works):
+            raise OSError("the database will not take it")
+        await record(self, on, works, now=now)
+
+    monkeypatch.setattr(CredibilityStore, "record", refusing)
+    verified: list[datetime] = []
+
+    async def verify(_: RetractionSweep, *, started: datetime) -> int:
+        verified.append(started)
+        return 0
+
+    monkeypatch.setattr(sweep_jobs, "_verify_flags", verify)
+
+    await refresh_retractions(sweep(database, crossref_returning(), openalex))
+
+    assert len((await CredibilityStore().linked(session, ["pmid:1", "pmid:2"])).rows) == 1
+    assert verified
+
+
+@pytest.mark.parametrize("failure", [ValueError("not a page"), asyncio.CancelledError()])
+async def test_only_being_stopped_goes_past_the_step_that_reads_openalexs_list(
+    database: Database, monkeypatch: pytest.MonkeyPatch, failure: BaseException
+) -> None:
+    openalex, _ = openalex_listing()
+    monkeypatch.setattr(openalex, "retracted_without_abstract", AsyncMock(side_effect=failure))
+    held = sweep(database, crossref_returning(), openalex)[CONTEXT_KNOWLEDGE]
+
+    if isinstance(failure, Exception):
+        await sweep_jobs._learn_from_openalex(held)
+    else:
+        with pytest.raises(asyncio.CancelledError):
+            await sweep_jobs._learn_from_openalex(held)

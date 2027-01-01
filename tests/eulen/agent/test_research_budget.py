@@ -8,6 +8,7 @@ pinned is this module's own arithmetic and nothing about a database.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from dataclasses import replace
 from types import SimpleNamespace
@@ -293,6 +294,26 @@ async def test_a_search_that_failed_says_so_and_the_others_still_answer(index: _
     assert answers[0] == research_tools.SEARCH_FAILED
     assert "b1:" in answers[1]
     assert budget.queries_remaining == 6  # the failed one was asked, and is spent
+
+
+async def test_a_search_ended_while_its_evidence_is_checked_may_be_made_again(
+    index: _Index,
+) -> None:
+    index.table = {"mitosis": [_passage("a")]}
+    budget = _budget()
+
+    async def ended(_: Any) -> set[uuid.UUID]:
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await research_tools.run_searches(
+            [{"query": "mitosis"}],
+            knowledge=KNOWLEDGE,
+            context=replace(CONTEXT, withdrawn=ended),
+            budget=budget,
+        )
+
+    assert "a:" in (await _search(budget, "mitosis"))[0]
 
 
 async def test_a_search_with_nothing_found_is_not_the_same_notice_as_one_with_no_room(

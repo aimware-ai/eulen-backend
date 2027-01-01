@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +19,7 @@ import httpx
 import pytest
 
 from config.base import AppSettings
+from eulen.accounts.pricing.catalog import ModelKey, default_catalog
 from tools import thinking_judge as judge
 
 VALID: dict[str, Any] = {
@@ -128,6 +131,25 @@ def test_a_blinded_panel_scores_and_resumes(
     keys = [(row["unit"], row["turn"], row["judge"]) for row in resumed]
     assert len(keys) == len(set(keys)) == 10
     assert len(routed.bodies) == asked + 4
+
+
+@pytest.mark.parametrize("name", ["A", "B"])
+def test_each_judge_is_priced_as_its_own_model(
+    routed: Route, settings: AppSettings, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    assert judge.main(["--split", "primary", "--limit", "2", "--judge", name]) == 0
+    printed = capsys.readouterr().out
+    spend = json.loads(printed[printed.index("{\n") :])["spend"]
+
+    [judged] = [each for each in judge.JUDGES if each.name == name]
+    provider = settings.model_gateway_provider if judged.gateway else settings.inference_provider
+    price = default_catalog().model_price(
+        ModelKey(provider, judged.model, settings.inference_service_tier), datetime.now(UTC)
+    )
+    # Two judgments and the truncated reply that was retried, at 900 tokens in and 300 out.
+    assert Decimal(spend["real_cost_usd"]) == 3 * price.cost_usd(
+        input_tokens=900, cached_input_tokens=0, output_tokens=300
+    )
 
 
 def test_a_judgment_that_never_parses_is_a_failure_not_a_score(

@@ -61,6 +61,7 @@ from eulen.accounts.subscriptions import (
     resolve,
     transition,
 )
+from eulen.billing.gateway import PriceRef
 from eulen.billing.router import REDEEM_LIMIT_PER_HOUR
 from eulen.billing.runtime import STATE_ATTRIBUTE as BILLING_STATE
 from eulen.billing.runtime import BillingRuntime
@@ -72,7 +73,7 @@ from eulen.billing.service import (
     PURPOSE_OVERAGE,
     PURPOSE_SUBSCRIPTION,
 )
-from eulen.billing.stripe_gateway import PriceRef, StripeGateway
+from eulen.billing.stripe_gateway import StripeGateway
 from eulen.data.engine import Database
 from eulen.data.redis import Cache, KeyRole, RedisConnection, namespaced_key
 from eulen.security.ratelimit import SEGMENT as RATE_LIMIT_SEGMENT

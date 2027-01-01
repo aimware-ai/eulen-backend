@@ -39,7 +39,8 @@ depends on:
 Phase 4 added what a student may do, what it costs, and who pays — the layer
 that had to exist before anything called a model (§0.3):
 
-- **Subscriptions and billing** (§19) — Stripe as sole processor, Idle/Plus/
+- **Subscriptions and billing** (§19) — Stripe or Dodo Payments, one in use
+  per deployment (`BILLING_PROVIDER`, §32.165), Idle/Plus/
   Pro/Max, annual and monthly with annual defaulted, prices read from Stripe
   rather than configured, and a webhook receiver that verifies, persists the
   raw envelope, answers 200 and only then dispatches.
@@ -258,8 +259,9 @@ security boundary in front of all of them:
   same English-first plan serves every question language.
 - **Retraction exclusion** (§32.40) — retracted sources are excluded from
   grounding **entirely, not down-ranked**, consulted before ranking rather than
-  as a penalty inside it, and refreshed by a scheduled Crossref sweep so a paper
-  retracted after Eulen first saw it stops grounding answers.
+  as a penalty inside it, and refreshed by a scheduled sweep of Crossref and
+  OpenAlex. A paper retracted after Eulen first saw it stops grounding answers,
+  also where an earlier answer cited it or a research run gathered it (§32.164).
 - **Web search** (§10.9, §32.11) — **Brave primary and Tavily secondary** (the bilingual evaluation ran 2026-09-17) behind one protocol, drawing §18.2's **separate quota**: a spent web-search budget skips a rung and never fails a turn, recorded as `quota_exhausted` rather than folded into "not entitled".
 - **The shared scraped-content cache** (§10.10) — keyed by URL hash,
   content-scoped and never user-scoped, with freshness from Firecrawl's own
@@ -695,7 +697,8 @@ Variables the `api` service needs on the first deploy:
 | `EULEN_INGEST_GROUP` | `1` on `api`, `worker-long-running` and `ingest`; unset on the other services. `nixpacks.toml`'s install phase reads it and adds the `ingest` dependency group (`uv sync --frozen --no-dev --group ingest`). An `api` without it refuses to start in production, because hosted OCR is an extension it cannot run without (`Unavailable.REFUSES`); no other service parses an upload, so the rest, `console` included, stay on the base set |
 | `SENTRY_DSN` | The project DSN. Scrubbing is configured unconditionally at initialisation (§21.7), so there is no follow-up step |
 | `SENTRY_RELEASE` | Optional; attaches an error to a specific deploy |
-| `DATABASE_URL`, `REDIS_URL`, `INFERENCE_API_KEY`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `TRACK_A_SHARED_SECRET`, `INGESTION_OCR_ENDPOINT`, `INGESTION_OCR_API_KEY` | Required — the process exits during settings construction without them, naming all that are missing in one error. The OCR pair joined the set when the gate chose a hosted engine (§10.3.4): an absent endpoint is not a skipped rung, it is a scanned PDF accepted and then refused. They are required so that a deployment cannot silently be missing one later, whether or not the phase deployed today reads them |
+| `BILLING_PROVIDER` | Which payment processor the deployment uses: `stripe` (the default) or `dodo` (§19.1). Production also requires the secrets of the one it names, and asks nothing of the other: `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`, or `DODO_PAYMENTS_API_KEY`, `DODO_PAYMENTS_WEBHOOK_KEY` and `DODO_PAYMENTS_METADATA_SECRETS`. Changing it where there are paying customers is a procedure (`OPERATIONS.md` §5, "Changing the payment processor") |
+| `DATABASE_URL`, `REDIS_URL`, `INFERENCE_API_KEY`, `TRACK_A_SHARED_SECRET`, `INGESTION_OCR_ENDPOINT`, `INGESTION_OCR_API_KEY` | Required — the process exits during settings construction without them, naming all that are missing in one error. The OCR pair joined the set when the gate chose a hosted engine (§10.3.4): an absent endpoint is not a skipped rung, it is a scanned PDF accepted and then refused. They are required so that a deployment cannot silently be missing one later, whether or not the phase deployed today reads them |
 | `IDENTITY_ISSUER`, `IDENTITY_JWKS_URL`, `IDENTITY_AUDIENCE` | The OIDC coordinates of the identity provider (§5.2). Not narrowed to required, because a deployment without them is one nobody can sign in to rather than one that silently misbehaves — the failure names itself on the first request |
 | `TURNSTILE_SECRET_KEY` | Cloudflare Turnstile's server-side key (§6.1). Absent means §6.3's challenge rung cannot be satisfied, which is the safe direction: configuration is not availability, and its absence is not a pass |
 | `DISPOSABLE_DOMAIN_LIST_URL`, `DISPOSABLE_DOMAIN_REFRESH_HOURS` | Where §5.1's maintained blocklist comes from and how often it refreshes. Both carry documented defaults; the list is a signal, never a rejection |
