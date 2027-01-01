@@ -13,6 +13,7 @@ import gzip
 import hashlib
 import json
 import re
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -270,6 +271,24 @@ def test_the_committed_report_is_reproduced_from_the_committed_evidence(
     regenerated = report.write(split_)
 
     assert regenerated.read_text(encoding="utf-8") == committed.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("split_", [Split.HELD_OUT, Split.TUNING], ids=lambda s: s.value)
+def test_a_report_of_recorded_runs_is_read_at_their_year_and_not_the_clocks(
+    split_: Split, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both splits have recorded runs, so neither report asks what time it is. The tuning split
+    has no discovery run of its own, and its report took the clock's year: the committed bytes
+    stopped being reproduced on 2027-01-01."""
+
+    def clock() -> datetime:
+        raise AssertionError("a report of recorded runs read the clock")
+
+    monkeypatch.setattr(report, "now", clock)
+    corpus = report.Corpus(split_)
+
+    assert corpus.now_year == 2026
+    assert report.stamp(corpus).startswith("2026-")
 
 
 def test_the_held_out_report_carries_the_whole_preregistered_family() -> None:
