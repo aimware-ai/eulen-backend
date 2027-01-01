@@ -9,9 +9,13 @@ responses.
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import Iterable, Mapping, Sequence
+from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from tools import free_stack_data as data
 from tools.free_stack_trace import Outcome
@@ -136,6 +140,19 @@ def event(
         "attempts": [],
         "works": [work(key, rank).as_dict() for rank, key in enumerate(keys)],
     }
+
+
+def move_the_clock(monkeypatch: pytest.MonkeyPatch, year: int) -> None:
+    """Every tool that reads the clock reads it in `year`."""
+
+    class Moved(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> datetime:  # type: ignore[override]
+            return datetime(year, 7, 1, 12, 0, tzinfo=tz)
+
+    for name, module in list(sys.modules.items()):
+        if name.startswith("tools.") and getattr(module, "datetime", None) is datetime:
+            monkeypatch.setattr(module, "datetime", Moved)
 
 
 def write_lines(path: Path, events: Iterable[Mapping[str, Any]]) -> None:

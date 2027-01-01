@@ -18,6 +18,7 @@ from pathlib import Path
 import pytest
 
 from eulen.knowledge.external import plans
+from tests.tools.v2 import move_the_clock
 from tools import free_stack_data as data
 from tools import free_stack_decide as decide
 from tools import free_stack_report as report
@@ -263,13 +264,24 @@ def test_the_committed_report_is_reproduced_from_the_committed_evidence(
     split_: Split, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Regenerating the report from the evidence gives the committed bytes: the figure is the
-    tool's output, and nothing in it was edited or came from a file that has since changed."""
+    tool's output, and nothing in it was edited or came from a file that has since changed. The
+    clock is moved to a year no evidence was recorded in, because the bytes may not depend on it."""
+    move_the_clock(monkeypatch, 2031)
     committed = report.output_path(split_)
     monkeypatch.setattr(report, "OUTPUT_DIRECTORY", tmp_path)
 
     regenerated = report.write(split_)
 
     assert regenerated.read_text(encoding="utf-8") == committed.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("split_", [Split.HELD_OUT, Split.TUNING, Split.CONFIRM])
+def test_every_split_is_read_at_the_year_its_evidence_was_recorded_in(
+    split_: Split, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    move_the_clock(monkeypatch, 2031)
+
+    assert campaign.discovery_year(split_) == 2026
 
 
 def test_the_held_out_report_carries_the_whole_preregistered_family() -> None:
