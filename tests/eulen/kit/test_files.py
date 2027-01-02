@@ -19,16 +19,17 @@ from fastapi import Request
 from sqlalchemy import select
 
 from eulen.accounts.storage import stored_bytes
-from eulen.chat import attachment_router
+from eulen.chat import attachment_router, kit_threads
 from eulen.chat.attachments import Attachment, MessageAttachment
+from eulen.chat.models import Thread
 from eulen.data.objects import StoragePrefix, sha256_digest
 from eulen.kit import asks, files
 from eulen.kit.envelopes import RefusedError
 from eulen.knowledge.models import CorpusDocument
 from tests.conftest import bearer
 from tests.eulen.chat.conftest import InlineQueue
-from tests.eulen.kit.conftest import TOKEN, Kit
-from tests.eulen.kit.test_answers import script_council, script_draft
+from tests.eulen.kit.conftest import TOKEN, Kit, admitted
+from tests.eulen.kit.test_answers import LONG, script_council, script_draft
 from tests.eulen.kit.test_surface import ANSWER, NOTES, QUESTION, _prompt
 
 OWNERS_NAME: Final = "Zainab Haddad - private.txt"
@@ -200,6 +201,73 @@ class TestGivingUp:
         go_on.set()
         with pytest.raises(openai.AuthenticationError):
             await sending
+        assert await self._stored(kit) == 0
+
+    async def test_bytes_that_arrive_after_their_file_was_given_up_are_not_kept(
+        self, kit: Kit, api: httpx2.AsyncClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        real = kit.bucket.put
+
+        async def ended_first(*args: Any, **kwargs: Any) -> str:
+            await api.delete(f"/v1/kit/keys/{kit.key_id}", headers=bearer(TOKEN))
+            return await real(*args, **kwargs)
+
+        monkeypatch.setattr(kit.bucket, "put", ended_first)
+        with pytest.raises(openai.AuthenticationError):
+            await upload(kit)
+        assert kit.bucket.objects == {}
+
+    @pytest.mark.parametrize("experience", ["eulen", *LONG])
+    async def test_one_deleted_while_a_request_naming_it_is_admitted_is_not_found(
+        self, kit: Kit, monkeypatch: pytest.MonkeyPatch, experience: str
+    ) -> None:
+        made = await upload(kit)
+        before = await admitted(kit)
+        real = kit_threads.open_kit_thread
+
+        async def deleted_first(*args: Any, **kwargs: Any) -> Any:
+            gone = await kit.http.delete(f"/kit/v1/files/{made.id}", headers=kit.headers)
+            assert gone.status_code == 200
+            return await real(*args, **kwargs)
+
+        monkeypatch.setattr(kit_threads, "open_kit_thread", deleted_first)
+        answer = await kit.http.post(
+            "/kit/v1/responses",
+            headers=kit.headers,
+            json={"model": experience, "stream": True, "input": naming(made.id)},
+        )
+        assert answer.status_code == 404, answer.text
+        assert await admitted(kit) == before
+        async with kit.runtime.database.session() as session:
+            assert (await session.scalars(select(Thread))).all() == []
+
+    async def test_one_being_deleted_waits_for_the_request_that_names_it(
+        self, kit: Kit, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        made = await upload(kit)
+        real = kit_threads.ask
+        deleting: asyncio.Task[httpx2.Response] | None = None
+
+        async def deleted_meanwhile(*args: Any, **kwargs: Any) -> Any:
+            nonlocal deleting
+            asked = await real(*args, **kwargs)
+            deleting = asyncio.create_task(
+                kit.http.delete(f"/kit/v1/files/{made.id}", headers=kit.headers)
+            )
+            await asyncio.sleep(0.5)
+            assert not deleting.done()
+            return asked
+
+        monkeypatch.setattr(kit_threads, "ask", deleted_meanwhile)
+        script_council(kit, ANSWER)
+        answer = await kit.http.post(
+            "/kit/v1/responses",
+            headers=kit.headers,
+            json={"model": "eulen-council", "stream": True, "input": naming(made.id)},
+        )
+        assert "response.completed" in answer.text
+        assert deleting is not None
+        assert (await deleting).status_code == 200
         assert await self._stored(kit) == 0
 
 

@@ -75,8 +75,11 @@ IdempotencyKey = Annotated[str | None, Header(max_length=MAX_IDEMPOTENCY_KEY)]
 
 
 async def _read(request: Request, reader: Callable[[dict[str, Any]], Ask]) -> Ask:
+    """What was asked. Read beside everything else this process is doing: a request may hold
+    millions of characters, or files as base64."""
+    raw = await request.body()
     try:
-        return reader(await asks.read_json(request))
+        return await asyncio.to_thread(lambda: reader(asks.parsed(raw)))
     except RecursionError:
         raise RefusedError("The request body is nested too deeply to be read.") from None
 
@@ -158,7 +161,7 @@ async def message(
 async def count_tokens(request: Request, kit: KitPrincipalDep) -> dict[str, int]:
     """The text of the request, which is what `usage` counts as input. A file is not in it."""
     ask = await _read(request, messages.read)
-    return {"input_tokens": counting.sent(ask.sent)}
+    return {"input_tokens": await asyncio.to_thread(counting.sent, ask.sent)}
 
 
 @router.post("/responses", summary="Ask Eulen (Responses)")

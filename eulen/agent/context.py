@@ -42,6 +42,8 @@ sends exactly it.
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
+from decimal import Decimal
 from typing import Final
 
 from sqlalchemy import select
@@ -49,7 +51,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import catalogue
 from eulen.accounts.models import Language, User
-from eulen.chat import work
+from eulen.chat import kit_threads, work
 from eulen.chat.models import Message, Thread
 from eulen.chat.service import active_path, author_of, wire_history
 from eulen.inference import caller
@@ -68,8 +70,6 @@ async def conversation(
     *,
     user: User,
     limit: int,
-    material: str | None = None,
-    instructions: str | None = None,
 ) -> tuple[WireMessage, ...]:
     """The thread's most recent `limit` messages as region C, and its work record behind them where
     it keeps one, then who `user` is and the course it is about where the thread is private.
@@ -79,10 +79,6 @@ async def conversation(
     thread) and assistant turns, with deleted rows and empty answers dropped by
     `chat.service.wire_history`, exactly as an ordinary turn's history is. The current request is
     **not** part of this — the caller appends its own question after it.
-
-    `material` and `instructions` are those of a program asking through the Eulen Kit: the words of
-    the files it sent, which this conversation holds only by name, then its own instructions
-    (`inference.caller`), last, so they stand beside the question they are about.
     """
     thread = await session.get(Thread, thread_id)
     if thread is None:
@@ -91,23 +87,56 @@ async def conversation(
     window = path[-limit:]
     record = await work.for_agents(session, thread_id, path) if path else None
     trailing: tuple[WireMessage, ...] = (WireMessage.user(record),) if record is not None else ()
-    called = tuple(WireMessage.user(text) for text in (material, caller.told(instructions)) if text)
-    if thread.kit_key_id is not None and not thread.draws_on_its_owner:
-        # Who the work is for is the owner's to keep (§16.7), and the thread is one program's.
-        return (*wire_history(window), *trailing, *called)
     if thread.shared_thread_id is None:
         told = brief(await audience_of(session, user), await _course(session, thread, user))
         if told is not None:
             trailing = (*trailing, WireMessage.user(told))
         # A private thread: one author's own words, no attribution to add (`wire_history`'s
         # own rule for a thread with one writer).
-        return (*wire_history(window), *trailing, *called)
+        return (*wire_history(window), *trailing)
     names = await _display_names(session, thread, window)
 
     def label(row: Message) -> str:
         return names.get(author_of(row, thread)) or UNNAMED_PARTICIPANT
 
     return (*wire_history(window, label=label), *trailing)
+
+
+@dataclass(frozen=True, slots=True)
+class Prepared:
+    """What the Eulen Kit asks for (§16.7), read and sized before the transaction that admits it:
+    a program's conversation can take seconds to count, and that transaction holds its key."""
+
+    reader: User
+    """The owner as the work may know them (`kit_keys.stranger`)."""
+
+    context: tuple[WireMessage, ...]
+    dial: str
+    """The reasoning level: the one this request asked for, or the owner's."""
+
+    room: Decimal
+    """What the work needs under the ceiling, as `start` would have counted it."""
+
+
+async def brought(
+    session: AsyncSession,
+    opening: kit_threads.Opening,
+    *,
+    reader: User,
+    limit: int,
+    material: str | None,
+    instructions: str | None,
+) -> tuple[WireMessage, ...]:
+    """`conversation` for a request of the Eulen Kit, whose thread is not open yet: its last
+    `limit` messages, who the owner is where its key may know them, then the words of the files it
+    sent, which the conversation holds only by name, and last its own instructions
+    (`inference.caller`), so they stand beside the question they are about."""
+    window = (await kit_threads.before(session, opening))[-limit:]
+    known = brief(await audience_of(session, reader), ()) if opening.key.knows_me else None
+    return (
+        *wire_history(window),
+        *(WireMessage.user(text) for text in (known, material, caller.told(instructions)) if text),
+    )
 
 
 async def _course(session: AsyncSession, thread: Thread, user: User) -> tuple[str, ...]:
@@ -134,4 +163,4 @@ async def _display_names(
     return {user_id: name for user_id, name in found.all() if name is not None}
 
 
-__all__ = ["UNNAMED_PARTICIPANT", "conversation"]
+__all__ = ["UNNAMED_PARTICIPANT", "Prepared", "brought", "conversation"]

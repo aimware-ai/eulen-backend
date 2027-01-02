@@ -23,9 +23,11 @@ import httpx2
 import openai
 import pytest
 from fastapi import FastAPI
+from sqlalchemy import select
 
 from config.base import AppSettings
 from eulen.accounts.ledger import Purpose
+from eulen.accounts.metering import CreditLedgerEntry, LedgerStatus
 from eulen.accounts.subscriptions import Subscription, Tier
 from eulen.agent import jobs as agent_jobs
 from eulen.agent.jobs import RUN_COUNCIL, RUN_DEEP_RESEARCH
@@ -321,6 +323,18 @@ class Caller:
         self._left.set()
         await asyncio.wait({self._served}, timeout=20)
         assert self._served.done()
+
+
+async def admitted(kit: Kit) -> list[uuid.UUID]:
+    """The reservation of each action still counted as running."""
+    async with kit.runtime.database.session() as session:
+        return list(
+            await session.scalars(
+                select(CreditLedgerEntry.reservation_id).where(
+                    CreditLedgerEntry.status == LedgerStatus.RESERVED
+                )
+            )
+        )
 
 
 @pytest.fixture

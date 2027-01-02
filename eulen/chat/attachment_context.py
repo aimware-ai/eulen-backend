@@ -191,11 +191,9 @@ async def owned(
     session: AsyncSession,
     owner_user_id: uuid.UUID,
     attachment_ids: Sequence[uuid.UUID],
-    *,
-    kit_key_id: uuid.UUID | None = None,
 ) -> bool:
-    """Whether every one of these is an attachment this student uploaded in the app, or that the
-    one Eulen Kit key named brought (`Attachment.kit_key_id`)."""
+    """Whether every one of these is an attachment this student uploaded in the app. An Eulen Kit
+    key's are its own (`kit_threads.require_own`)."""
     wanted = set(attachment_ids)
     if not wanted:
         return True
@@ -203,7 +201,7 @@ async def owned(
         select(Attachment.id).where(
             Attachment.id.in_(wanted),
             Attachment.owner_user_id == owner_user_id,
-            Attachment.kit_key_id.is_not_distinct_from(kit_key_id),
+            Attachment.kit_key_id.is_(None),
         )
     )
     return set(found.scalars()) == wanted

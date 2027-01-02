@@ -140,7 +140,6 @@ from eulen.chat.streaming import (
 )
 from eulen.data.engine import Database
 from eulen.inference.admission import AdmissionController
-from eulen.inference.caller import MAX_CHARACTERS
 from eulen.inference.client import (
     CostCeilingReachedError,
     InferenceClient,
@@ -360,9 +359,7 @@ async def start(
     now: datetime | None = None,
     idempotency_key: str | None = None,
     skills: Sequence[Skill] = (),
-    material: str | None = None,
-    instructions: str | None = None,
-    level: str | None = None,
+    prepared: agent_context.Prepared | None = None,
 ) -> CouncilSession:
     """Admit and open one Council session in a thread (§13.2, §18.5).
 
@@ -383,10 +380,8 @@ async def start(
     has already proved the student may post in that thread (`chat.service.postable`), because the
     answer is delivered there: Council is a mode of Chat (founder, 2026-12-15).
 
-    `material`, `instructions` and `level` are what a caller of the Eulen Kit sent for this one
-    answer (§16.7): the words of its files and its own instructions, which travel in the context,
-    and a reasoning level in place of the student's. In a Kit thread whose key may not know its
-    owner, `user` is read as a stranger (`kit_threads.reader_of`) for everything but the charge.
+    `prepared` is what a caller of the Eulen Kit sent for this one answer (§16.7), with who its key
+    may say is asking: taken as it is in place of the thread's own.
 
     **A retried request with the same `idempotency_key` is the same session** (§26.3): the
     existing session is returned before anything is admitted, so a double-click convenes one
@@ -407,26 +402,13 @@ async def start(
         )
         if existing is not None:
             return existing
-    if instructions is not None and len(instructions) > MAX_CHARACTERS:
-        raise accounts_errors.context_too_large()
-    user = kit_threads.reader_of(await session.get(Thread, thread_id), user, question)
     moment = now if now is not None else datetime.now(UTC)
-    dial = client.levels.resolve(level or user.council_reasoning_default)
-    effort = effort_for(Purpose.COUNCIL_TAKE, dial, client.levels)
-    context = await agent_context.conversation(
-        session,
-        thread_id,
-        user=user,
-        limit=credit_service.settings.agent_context_max_messages,
-        material=material,
-        instructions=instructions,
-    )
-
-    admission = await credit_service.reserve(
-        subscription,
-        action=Action.COUNCIL_DELIBERATION,
-        now=moment,
-        room=reviews_bound(
+    if prepared is None:
+        dial = client.levels.resolve(user.council_reasoning_default)
+        context = await agent_context.conversation(
+            session, thread_id, user=user, limit=credit_service.settings.agent_context_max_messages
+        )
+        room = reviews_bound(
             credit_service,
             client,
             language=user.preferred_language,
@@ -435,7 +417,16 @@ async def start(
             at=moment,
             context=context,
             skills=skills,
-        ),
+        )
+    else:
+        dial, context, room = prepared.dial, prepared.context, prepared.room
+    effort = effort_for(Purpose.COUNCIL_TAKE, dial, client.levels)
+
+    admission = await credit_service.reserve(
+        subscription,
+        action=Action.COUNCIL_DELIBERATION,
+        now=moment,
+        room=room,
     )
     if admission.reservation is None:
         raise refusal_error(admission)

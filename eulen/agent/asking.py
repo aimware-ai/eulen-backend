@@ -11,19 +11,24 @@ opened here (`research_from_kit`, `council_from_kit`), in the transaction that a
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from eulen.accounts import errors
+from eulen.accounts.kit_keys import stranger
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Subscription
+from eulen.agent import context as agent_context
 from eulen.agent import council as council_work
 from eulen.agent import deep_research, runs
+from eulen.agent.context import Prepared
 from eulen.agent.jobs import RUN_COUNCIL, RUN_DEEP_RESEARCH
 from eulen.agent.models import (
     CouncilSession,
@@ -43,6 +48,9 @@ from eulen.chat.streaming import (
     error,
     stopped,
 )
+from eulen.inference import caller
+from eulen.inference import context as assembly
+from eulen.inference.wire import Message as WireMessage
 from eulen.services.skills import Skill
 
 logger = logging.getLogger(__name__)
@@ -72,11 +80,24 @@ async def research_from_kit(
     """`research` in a thread of its own, opened with the run and tied to the request that asked
     for it, or not at all. Its id.
 
-    The question is kept in the thread as its caller's message once the run has taken what was said
-    before it, so the run reads it once, as its question."""
-    async with runtime.database.session() as session:
-        thread = await kit_threads.open_kit_thread(session, asked.opening)
-        run = await deep_research.start(
+    The question is kept in the thread as its caller's message. The run reads it once, as its
+    question: what it was `prepared` with is what was said before."""
+
+    def room(reader: User, context: Sequence[WireMessage], dial: str) -> Decimal:
+        return deep_research.run_bound(
+            runtime.credits,
+            runtime.client,
+            language=reader.preferred_language,
+            query=asked.question,
+            dial=dial,
+            at=datetime.now(UTC),
+            context=context,
+        )
+
+    prepared = await _prepared(runtime, user, asked, default=user.reasoning_default, room=room)
+
+    async def open_run(session: AsyncSession, thread: Thread) -> DeepResearchRun:
+        return await deep_research.start(
             session,
             user=user,
             subscription=subscription,
@@ -87,13 +108,10 @@ async def research_from_kit(
             client=runtime.client,
             settings=runtime.settings,
             skills=asked.skills,
-            material=asked.material,
-            instructions=asked.instructions,
-            level=asked.level,
+            prepared=prepared,
         )
-        run_id = run.id
-        await kit_threads.ask(session, thread, asked.question, asked.attachment_ids)
-        await asked.linked(session, thread.id, run_id)
+
+    run_id = await _opened(runtime, subscription, asked, open_run)
     await _begin_research(runtime, run_id, subscription)
     return run_id
 
@@ -102,9 +120,25 @@ async def council_from_kit(
     runtime: AgentRuntime, *, user: User, subscription: Subscription, asked: FromKit
 ) -> uuid.UUID:
     """`research_from_kit`'s counterpart."""
-    async with runtime.database.session() as session:
-        thread = await kit_threads.open_kit_thread(session, asked.opening)
-        convened = await council_work.start(
+
+    def room(reader: User, context: Sequence[WireMessage], dial: str) -> Decimal:
+        return council_work.reviews_bound(
+            runtime.credits,
+            runtime.client,
+            language=reader.preferred_language,
+            question=asked.question,
+            dial=dial,
+            at=datetime.now(UTC),
+            context=context,
+            skills=asked.skills,
+        )
+
+    prepared = await _prepared(
+        runtime, user, asked, default=user.council_reasoning_default, room=room
+    )
+
+    async def convene(session: AsyncSession, thread: Thread) -> CouncilSession:
+        return await council_work.start(
             session,
             user=user,
             subscription=subscription,
@@ -113,15 +147,90 @@ async def council_from_kit(
             credit_service=runtime.credits,
             client=runtime.client,
             skills=asked.skills,
-            material=asked.material,
-            instructions=asked.instructions,
-            level=asked.level,
+            prepared=prepared,
         )
-        session_id = convened.id
-        await kit_threads.ask(session, thread, asked.question, asked.attachment_ids)
-        await asked.linked(session, thread.id, session_id)
+
+    session_id = await _opened(runtime, subscription, asked, convene)
     await _begin_council(runtime, session_id, subscription)
     return session_id
+
+
+async def _prepared(
+    runtime: AgentRuntime,
+    user: User,
+    asked: FromKit,
+    *,
+    default: str | None,
+    room: Callable[[User, Sequence[WireMessage], str], Decimal],
+) -> Prepared:
+    """What `asked` comes to, counted away from everything else this process is doing and before a
+    transaction is open.
+
+    Held first to the budget a chat turn's message is, and refused in the same words: the work
+    cannot leave any of it out, and would only fail at its first call, once it was admitted."""
+    if asked.instructions is not None and len(asked.instructions) > caller.MAX_CHARACTERS:
+        raise errors.context_too_large()
+    reader = (
+        user
+        if asked.opening.key.knows_me
+        else await asyncio.to_thread(stranger, user, asked.question)
+    )
+    async with runtime.database.session() as session:
+        context = await agent_context.brought(
+            session,
+            asked.opening,
+            reader=reader,
+            limit=runtime.settings.agent_context_max_messages,
+            material=asked.material,
+            instructions=asked.instructions,
+        )
+    dial = runtime.client.levels.resolve(asked.level or default)
+
+    def sized() -> Decimal:
+        assembly.ensure_floor_fits(
+            language=reader.preferred_language,
+            turn=assembly.Turn(
+                content="\n\n".join([*(said.content or "" for said in context), asked.question])
+            ),
+            budget=runtime.settings.context_budget_tokens,
+        )
+        return room(reader, context, dial)
+
+    try:
+        needed = await asyncio.to_thread(sized)
+    except assembly.ContextTooLargeError as too_large:
+        raise errors.context_too_large() from too_large
+    return Prepared(reader=reader, context=context, dial=dial, room=needed)
+
+
+async def _opened[Work: (DeepResearchRun, CouncilSession)](
+    runtime: AgentRuntime,
+    subscription: Subscription,
+    asked: FromKit,
+    start: Callable[[AsyncSession, Thread], Awaitable[Work]],
+) -> uuid.UUID:
+    """Open the thread, the work and the question in it as one, tied to the request. Its id.
+
+    The work is admitted in a transaction of its own, so where this one is not stored after all
+    its admission is given back."""
+    reservation_id: uuid.UUID | None = None
+    try:
+        async with runtime.database.session() as session:
+            thread = await kit_threads.open_kit_thread(session, asked.opening)
+            if thread.kit_knows_me is not asked.opening.key.knows_me:
+                # Prepared for someone the key may no longer know.
+                raise errors.provider_unavailable()
+            work = await start(session, thread)
+            work_id, reservation_id = work.id, work.reservation_id
+            await kit_threads.ask(session, thread, asked.question, asked.attachment_ids)
+            await asked.linked(session, thread.id, work_id)
+    except BaseException:
+        if reservation_id is not None:
+            await asyncio.shield(
+                runtime.credits.abandon(subscription, reservation_id, now=datetime.now(UTC))
+            )
+        raise
+    return work_id
 
 
 async def research(

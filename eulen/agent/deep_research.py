@@ -223,7 +223,6 @@ from eulen.chat.streaming import (
 )
 from eulen.data.engine import Database
 from eulen.inference.admission import AdmissionController
-from eulen.inference.caller import MAX_CHARACTERS
 from eulen.inference.client import InferenceClient, InferenceError, InferenceRequest, answer_of
 from eulen.inference.metered import (
     CostCeilingReachedError,
@@ -616,6 +615,22 @@ def report_bound(
     )
 
 
+def run_bound(
+    metering: CreditService,
+    client: InferenceClient,
+    *,
+    language: Language,
+    query: str,
+    dial: str,
+    at: datetime,
+    context: Sequence[WireMessage] = (),
+) -> Decimal:
+    """The room a run asks of the ceiling to start: one research call, which reads what the plan
+    reads, and the report."""
+    plan = _planning_request(language, query, dial, client.levels, context)
+    return request_bound(metering, client, plan, at) + report_bound(metering, client, dial, at)
+
+
 async def start(
     session: AsyncSession,
     *,
@@ -630,9 +645,7 @@ async def start(
     now: datetime | None = None,
     origin: dict[str, str] | None = None,
     skills: Sequence[Skill] = (),
-    material: str | None = None,
-    instructions: str | None = None,
-    level: str | None = None,
+    prepared: agent_context.Prepared | None = None,
     idempotency_key: str | None = None,
 ) -> DeepResearchRun:
     """§12.2's one entry point for both doors: refuse, admit, then open the run.
@@ -649,10 +662,8 @@ async def start(
     choice, already checked (§15.6): they shape the report the run writes and nothing the run
     searches for, and the plan and the research may add to them, never replace them.
 
-    `material`, `instructions` and `level` are what a caller of the Eulen Kit sent for this one
-    answer (§16.7): the words of its files and its own instructions, which travel in the context,
-    and a reasoning level in place of the student's. In a Kit thread whose key may not know its
-    owner, `user` is read as a stranger (`kit_threads.reader_of`) for everything but the charge.
+    `prepared` is what a caller of the Eulen Kit sent for this one answer (§16.7), with who its key
+    may say is asking: taken as it is in place of the thread's own.
 
     **A retried request with the same `idempotency_key` is the same run** (§26.3): a
     double-click, or a client that resends after a dropped response, finds the run it already
@@ -681,9 +692,6 @@ async def start(
         if existing is not None:
             return existing
 
-    if instructions is not None and len(instructions) > MAX_CHARACTERS:
-        raise errors.context_too_large()
-    user = kit_threads.reader_of(await session.get(Thread, thread_id), user, query)
     moment = now if now is not None else datetime.now(UTC)
     entitlements = entitlements_for(subscription)
     if not permits(entitlements, Action.DEEP_RESEARCH):
@@ -707,23 +715,29 @@ async def start(
     # and therefore of the room the run asks for (§12.2, `eulen/agent/context.py`). Read once,
     # here, and kept on the checkpoint, so what the run sends is what it was admitted with. The
     # caller has already proved the student may post in this thread.
-    context = await agent_context.conversation(
-        session,
-        thread_id,
-        user=user,
-        limit=settings.agent_context_max_messages,
-        material=material,
-        instructions=instructions,
-    )
-    dial = client.levels.resolve(level or user.reasoning_default)
-    plan = _planning_request(user.preferred_language, query, dial, client.levels, context)
+    if prepared is None:
+        reader = user
+        context = await agent_context.conversation(
+            session, thread_id, user=user, limit=settings.agent_context_max_messages
+        )
+        dial = client.levels.resolve(user.reasoning_default)
+        room = run_bound(
+            credit_service,
+            client,
+            language=user.preferred_language,
+            query=query,
+            dial=dial,
+            at=moment,
+            context=context,
+        )
+    else:
+        reader, context = prepared.reader, prepared.context
+        dial, room = prepared.dial, prepared.room
     admission = await credit_service.reserve(
         subscription,
         action=Action.DEEP_RESEARCH,
         now=moment,
-        # One research call, which reads what the plan reads, and the report.
-        room=request_bound(credit_service, client, plan, moment)
-        + report_bound(credit_service, client, dial, moment),
+        room=room,
     )
     if admission.reservation is None:
         raise refusal_error(admission)
@@ -737,7 +751,7 @@ async def start(
         reservation_id=admission.reservation.id,
         checkpoint=RunCheckpoint(
             dial=dial,
-            language=user.preferred_language.value,
+            language=reader.preferred_language.value,
             context=list(context),
             origin=origin,
             skills=skill_library.identifiers(skills),

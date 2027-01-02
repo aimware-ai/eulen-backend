@@ -1819,7 +1819,8 @@ class TurnRunner:
                     )
                     record.skills = skill_library.identifiers(applied)
                     prepared = replace(prepared, recalled=await self._recalled(prepared, decision))
-                    assembled = self.assemble(prepared, grounding, applied)
+                    # Off the event loop: a long conversation takes seconds to count.
+                    assembled = await asyncio.to_thread(self.assemble, prepared, grounding, applied)
                     await self._record_preflight(prepared, assembled, grounding, decision)
 
                     # Set once retrieval has run, because the passage count is not knowable

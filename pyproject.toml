@@ -1681,6 +1681,7 @@ ignore_imports = [
     "eulen.kit.** -> eulen.accounts.dependencies",
     "eulen.kit.** -> eulen.accounts.entitlements",
     "eulen.kit.** -> eulen.accounts.errors",
+    "eulen.agent.asking -> eulen.accounts.kit_keys",
     "eulen.chat.** -> eulen.accounts.kit_keys",
     "eulen.kit.** -> eulen.accounts.kit_keys",
     "eulen.kit.** -> eulen.accounts.metering",

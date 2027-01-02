@@ -623,28 +623,37 @@ async def submit_from_kit(
         raise errors.context_too_large()
     await require_fit(runtime, user, skills, caller.under(instructions, content))
     carried = tuple(dict.fromkeys(attachment_ids))
-    async with runtime.database.session() as session:
-        thread = await kit_threads.open_kit_thread(session, opening)
-        if not await attachment_context.owned(session, user.id, carried, kit_key_id=opening.key.id):
-            raise errors.not_found()
-        request = TurnRequest(
-            thread_id=thread.id,
-            author_user_id=user.id,
-            kind=TurnRequestKind.SEND,
-            mode=TurnRequestMode.QUEUE,
-            status=TurnRequestStatus.PENDING,
-            content=content,
-            skills=skill_library.identifiers(skills),
-            attachment_ids=[str(identifier) for identifier in carried] or None,
-            instructions=instructions,
-            reasoning_level=level,
-        )
-        session.add(request)
-        await session.flush()
-        started, refusals = await _advance(runtime, session, thread, submitted=request.id)
-        if started is None:
-            raise refusals[request.id]
-        await linked(session, thread.id, request.id)
+    admitted: tuple[Subscription, uuid.UUID] | None = None
+    try:
+        async with runtime.database.session() as session:
+            thread = await kit_threads.open_kit_thread(session, opening)
+            await kit_threads.require_own(session, thread, carried)
+            request = TurnRequest(
+                thread_id=thread.id,
+                author_user_id=user.id,
+                kind=TurnRequestKind.SEND,
+                mode=TurnRequestMode.QUEUE,
+                status=TurnRequestStatus.PENDING,
+                content=content,
+                skills=skill_library.identifiers(skills),
+                attachment_ids=[str(identifier) for identifier in carried] or None,
+                instructions=instructions,
+                reasoning_level=level,
+            )
+            session.add(request)
+            await session.flush()
+            started, refusals = await _advance(runtime, session, thread, submitted=request.id)
+            if started is None:
+                raise refusals[request.id]
+            generation = await session.get_one(Generation, started.generation_id)
+            assert generation.reservation_id is not None  # a started turn is an admitted one
+            admitted = await resolve_subscription(session, user.id), generation.reservation_id
+            await linked(session, thread.id, request.id)
+    except BaseException:
+        if admitted is not None:
+            # Admitted in a transaction of its own, for a turn that is not stored.
+            await asyncio.shield(runtime.metered.credits.abandon(*admitted, now=datetime.now(UTC)))
+        raise
     if not await _dispatch(runtime, started):
         await _close_failed(runtime, started.generation_id, errors.ErrorCode.PROVIDER_UNAVAILABLE)
         await conclude(runtime, started.generation_id, advance=False)

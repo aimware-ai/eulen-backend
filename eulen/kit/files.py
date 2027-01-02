@@ -25,7 +25,7 @@ import mimetypes
 import re
 import uuid
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from email.message import Message
@@ -45,7 +45,7 @@ from eulen.chat import attachment_context
 from eulen.chat.attachment_router import AttachmentRequest, AttachmentResponse, open_upload
 from eulen.chat.attachments import Attachment, IngestStatus, MessageAttachment
 from eulen.chat.runtime import runtime_of
-from eulen.data.objects import StoragePrefix
+from eulen.data.objects import ObjectStorage, StoragePrefix
 from eulen.kit import asks
 from eulen.kit.asks import File, Inline, Upload, file_id
 from eulen.kit.envelopes import RefusedError
@@ -237,17 +237,24 @@ async def store(
         raise RefusedError(
             "This filename cannot be used. Send a shorter one.", param=param
         ) from None
+    runtime = runtime_of(request)
     opened = await open_upload(request, kit.principal, wanted, kit_key_id=kit.key.id)
-    async with runtime_of(request).database.session() as session:
+    stored = (
+        await runtime.storage.put(StoragePrefix.ATTACHMENT, content, content_type=opened.mime)
+        if opened.upload is not None
+        else None
+    )
+    async with runtime.database.session() as session:
         key = await session.get_one(KitKey, kit.key.id)
     if key.revoked_at is not None:
-        # Ended while this arrived, and its files given up before this one was there (`free`).
+        # Ended while this arrived, and its files given up (`free`) before this one's row was
+        # there, or before its bytes were.
         await _erase(request, key.id, Attachment.id == opened.id)
+        async with runtime.database.session() as session:
+            left = stored is not None and not await still_named(session, stored)
+        if stored is not None and left:
+            await _discard(runtime.storage, [stored])
         raise errors.kit_key_invalid()
-    if opened.upload is not None:
-        await runtime_of(request).storage.put(
-            StoragePrefix.ATTACHMENT, content, content_type=opened.mime
-        )
     return opened
 
 
@@ -346,15 +353,18 @@ async def _erase(
             if not await still_named(session, row.storage_key):
                 orphaned.append(row.storage_key)
         # After the commit: a bucket cannot take a delete back.
-        for key in orphaned:
-            try:
-                if await lifecycle.wanted_until(runtime.storage, key) is None:
-                    await runtime.storage.delete(key)
-            except Exception:
-                logger.error(
-                    "A deleted Kit file's stored object could not be deleted", exc_info=True
-                )
+        await _discard(runtime.storage, orphaned)
     return found
+
+
+async def _discard(storage: ObjectStorage, keys: Iterable[str]) -> None:
+    """Delete stored objects that no row names."""
+    for key in keys:
+        try:
+            if await lifecycle.wanted_until(storage, key) is None:
+                await storage.delete(key)
+        except Exception:
+            logger.error("A deleted Kit file's stored object could not be deleted", exc_info=True)
 
 
 def require_few(files: Sequence[File]) -> None:

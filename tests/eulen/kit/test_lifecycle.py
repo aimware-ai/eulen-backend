@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import threading
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
@@ -28,12 +29,14 @@ from eulen.accounts.subscriptions import Tier
 from eulen.agent.models import CouncilSession, DeepResearchRun
 from eulen.chat import attachment_context, kit_threads, service
 from eulen.chat.models import Generation, GenerationStatus, Message, MessageRole, Thread
+from eulen.inference import tokens
 from eulen.kit import requests, runners
 from eulen.kit.models import KitRequestStatus
+from eulen.kit.responses import response_id
 from tests.conftest import bearer
 from tests.eulen.chat import windows
 from tests.eulen.chat.conftest import InlineQueue
-from tests.eulen.kit.conftest import TOKEN, Caller, Kit, add_paper
+from tests.eulen.kit.conftest import TOKEN, Caller, Kit, add_paper, admitted
 from tests.eulen.kit.test_answers import (
     CITED,
     LONG,
@@ -193,6 +196,71 @@ class TestAResend:
         )
         assert [found.choices[0].message.content for found in both] == [ANSWER] * 2
         assert len(kit.model.streamed) == len(await _rows(kit)) == 1
+
+    @pytest.mark.parametrize("stream", [False, True])
+    async def test_of_one_whose_caller_left_before_it_began_is_answered_afresh(
+        self, kit: Kit, monkeypatch: pytest.MonkeyPatch, stream: bool
+    ) -> None:
+        beginning = asyncio.Event()
+        real = runners._require_worth
+        left = False
+
+        async def slow(*args: Any, **kwargs: Any) -> None:
+            if not left:
+                beginning.set()
+                await asyncio.Event().wait()
+            await real(*args, **kwargs)
+
+        monkeypatch.setattr(runners, "_require_worth", slow)
+        first = Caller(kit, CHAT, asking(), idempotency_key="once")
+        await within(beginning.wait())
+        resent = asyncio.create_task(
+            kit.http.post(CHAT, headers=kit.headers | ONCE, json=asking(stream=stream))
+        )
+        await asyncio.sleep(0.3)
+        assert not resent.done()
+        left = True
+        await first.leave()
+        answer = await within(resent)
+        assert answer.status_code == 200
+        assert "two" in answer.text
+        assert sorted(row.status for row in await _rows(kit)) == ["cancelled", "succeeded"]
+        assert len(kit.model.streamed) == len(await charged(kit)) == 1
+
+    async def test_of_ones_that_keep_coming_to_nothing_is_told_to_ask_again(
+        self, kit: Kit, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def nothing(*_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        monkeypatch.setattr(runners, "_again", nothing)
+        await through_chat(kit, "eulen", QUESTION, extra_headers=ONCE)
+        answer = await kit.http.post(CHAT, headers=kit.headers | ONCE, json=asking())
+        assert answer.status_code == 409
+        assert answer.json()["error"]["code"] == "idempotency_key_in_use"
+
+    @pytest.mark.parametrize("stream", [False, True])
+    async def test_following_an_answer_that_is_stopped_is_not_given_half_of_it(
+        self, kit: Kit, stream: bool
+    ) -> None:
+        kit.model.gate = asyncio.Event()
+        body = {"model": "eulen", "input": QUESTION}
+        first = Caller(kit, RESPONSES, body | {"stream": True}, idempotency_key="once")
+        await _running(kit)
+        resent = asyncio.create_task(
+            kit.http.post(RESPONSES, headers=kit.headers | ONCE, json=body | {"stream": stream})
+        )
+        await asyncio.sleep(0.3)
+        [row] = await _rows(kit)
+        stopped = await kit.http.post(
+            f"{RESPONSES}/{response_id(row.id)}/cancel", headers=kit.headers
+        )
+        assert stopped.status_code == 200, stopped.text
+        answer = await within(resent)
+        assert answer.status_code == (200 if stream else 409)
+        assert "was stopped before it had finished" in answer.text
+        assert ("response.failed" in answer.text) is stream
+        await first.leave()
 
     async def test_with_another_question_is_refused(self, kit: Kit) -> None:
         await kit.openai.responses.create(model="eulen", input=QUESTION, extra_headers=ONCE)
@@ -425,6 +493,138 @@ class TestWhatIsKeptAndCharged:
         assert row.turn_request_id is not None
 
 
+class TestLeavingAsItIsStored:
+    """The connection's end is told to the work again at every step it takes. What is being stored
+    is stored whole, and its request says what became of it."""
+
+    @pytest.mark.parametrize("experience", list(LONG))
+    @pytest.mark.parametrize("once", [None, "once"])
+    async def test_while_long_work_opens(
+        self, kit: Kit, monkeypatch: pytest.MonkeyPatch, experience: str, once: str | None
+    ) -> None:
+        await add_paper(kit)
+        script_research(kit, CITED)
+        script_council(kit, ANSWER)
+        opening = self._slowly(monkeypatch, "ask")
+        caller = Caller(kit, CHAT, asking(experience, stream=True), idempotency_key=once)
+        await within(opening.wait())
+        await asyncio.sleep(0.1)
+        assert caller.sent[0]["status"] == 200
+        await caller.leave()
+        [row] = await _rows(kit)
+        work = CouncilSession if experience == "eulen-council" else DeepResearchRun
+        if once is None:
+            assert row.status == KitRequestStatus.CANCELLED
+            await InlineQueue.settle()
+            async with kit.runtime.database.session() as session:
+                assert [item.value for item in await session.scalars(select(work.status))] == [
+                    "cancelled"
+                ]
+            assert await admitted(kit) == []
+            return
+        assert row.status == KitRequestStatus.RUNNING
+        assert row.council_session_id or row.deep_research_run_id
+        await InlineQueue.settle()
+        again = await through_chat(kit, experience, QUESTION, extra_headers=ONCE)
+        assert again.choices[0].message.content
+        assert await count(kit, work) == len(await charged(kit)) == 1
+
+    @pytest.mark.parametrize("experience", ["eulen-writer", "eulen-flashcards"])
+    async def test_while_a_finished_draft_or_set_is_kept(
+        self, kit: Kit, monkeypatch: pytest.MonkeyPatch, experience: str
+    ) -> None:
+        script_draft(kit, "Cells", "They divide.")
+        if experience == "eulen-flashcards":
+            script_cards(kit, "flashcards")
+        keeping = self._slowly(monkeypatch, "open_kit_thread")
+        caller = Caller(kit, CHAT, asking(experience, stream=True), idempotency_key="once")
+        await within(keeping.wait())
+        await caller.leave()
+        [row] = await _rows(kit)
+        assert (row.status, row.idempotency_key) == (KitRequestStatus.SUCCEEDED, "once")
+        assert row.message_id is not None
+        assert len(await charged(kit)) == 1
+        await through_chat(kit, experience, QUESTION, extra_headers=ONCE)
+        assert len(await charged(kit)) == 1
+
+    @pytest.mark.parametrize("experience", ["eulen", *LONG])
+    async def test_a_request_that_has_ended_gets_no_work(
+        self, kit: Kit, monkeypatch: pytest.MonkeyPatch, experience: str
+    ) -> None:
+        real = kit_threads.open_kit_thread
+
+        async def ended_first(*args: Any, **kwargs: Any) -> Any:
+            [row] = await _rows(kit)
+            await runners._finish(kit.runtime.database, row.id, KitRequestStatus.CANCELLED)
+            return await real(*args, **kwargs)
+
+        monkeypatch.setattr(kit_threads, "open_kit_thread", ended_first)
+        answer = await kit.http.post(
+            CHAT, headers=kit.headers, json=asking(experience, stream=True)
+        )
+        assert answer.status_code == 503, answer.text
+        assert await admitted(kit) == await charged(kit) == []
+        for stored in (Thread, Generation, CouncilSession, DeepResearchRun):
+            assert await count(kit, stored) == 0
+
+    async def test_an_answer_that_ended_as_it_was_stopped_is_an_answer(
+        self, kit: Kit, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        kit.model.gate = asyncio.Event()
+        body = {"model": "eulen", "input": QUESTION, "background": True}
+        begun = await kit.http.post(RESPONSES, headers=kit.headers, json=body)
+        await _running(kit)
+        real = runners._stop
+
+        async def too_late(*args: Any) -> None:
+            assert kit.model.gate is not None
+            kit.model.gate.set()
+            await InlineQueue.settle()
+            await real(*args)
+
+        monkeypatch.setattr(runners, "_stop", too_late)
+        stopped = await kit.http.post(
+            f"{RESPONSES}/{begun.json()['id']}/cancel", headers=kit.headers
+        )
+        assert stopped.json()["status"] == "completed", stopped.text
+        [row] = await _rows(kit)
+        assert row.status == KitRequestStatus.SUCCEEDED
+
+    async def test_the_end_of_an_answer_is_recorded_though_its_caller_goes(
+        self, kit: Kit, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        ending = asyncio.Event()
+        real = requests.finished
+
+        async def slow(*args: Any, **kwargs: Any) -> Any:
+            ending.set()
+            await asyncio.sleep(0.3)
+            return await real(*args, **kwargs)
+
+        monkeypatch.setattr(requests, "finished", slow)
+        caller = Caller(kit, CHAT, asking(stream=True))
+        await within(ending.wait())
+        await caller.leave()
+        [row] = await _rows(kit)
+        assert row.status == KitRequestStatus.SUCCEEDED
+
+    @staticmethod
+    def _slowly(monkeypatch: pytest.MonkeyPatch, step: str) -> asyncio.Event:
+        """Hold `step` of storing the work for long enough to leave during it."""
+        there = asyncio.Event()
+        real = getattr(kit_threads, step)
+
+        async def slow(*args: Any, **kwargs: Any) -> Any:
+            found = await real(*args, **kwargs)
+            there.set()
+            await asyncio.sleep(0.4)
+            return found
+
+        monkeypatch.setattr(kit_threads, step, slow)
+        monkeypatch.setattr(runners, "KEEP_ALIVE_SECONDS", 0.02)
+        return there
+
+
 class TestBeginning:
     async def test_waiting_for_a_file_is_done_inside_the_stream(
         self, kit: Kit, monkeypatch: pytest.MonkeyPatch
@@ -531,6 +731,64 @@ class TestALongHistory:
         )
         assert answer.status_code == 429 or '"error"' in answer.text, answer.text
         assert await count(kit, Message) == await count(kit, Thread) == 0
+
+    @pytest.mark.parametrize("experience", [*LONG, "eulen-writer"])
+    async def test_that_the_work_cannot_read_is_refused_as_a_turns_question_is(
+        self, kit: Kit, experience: str
+    ) -> None:
+        """Deep Research and Council read what was said whole, so what is over the budget of one
+        answer is refused and never admitted to fail at its first call."""
+        said = [{"role": "user", "content": "x " * 900_000}, {"role": "assistant", "content": "a"}]
+        answer = await kit.http.post(
+            CHAT,
+            headers=kit.headers,
+            json={
+                "model": experience,
+                "stream": True,
+                "messages": [*said, asking()["messages"][0]],
+            },
+        )
+        assert answer.status_code == 413, answer.text
+        assert answer.json()["error"]["code"] == "context_too_large"
+        assert await count(kit, Thread) == 0
+        assert await charged(kit) == await admitted(kit) == []
+        if experience in LONG:
+            turn = await kit.http.post(
+                CHAT, headers=kit.headers, json=asking(question="x " * 900_000)
+            )
+            assert answer.json()["error"]["message"] == turn.json()["error"]["message"]
+
+    @pytest.mark.parametrize("experience", ["eulen", *LONG, "eulen-writer", "eulen-flashcards"])
+    async def test_is_never_counted_on_the_event_loop(
+        self, kit: Kit, monkeypatch: pytest.MonkeyPatch, experience: str
+    ) -> None:
+        counted: list[str] = []
+        real = tokens._tokenizer()
+
+        class Counting:
+            def encode_batch_fast(self, texts: list[str], **options: Any) -> Any:
+                if len(texts[0]) > 10_000:
+                    counted.append(threading.current_thread().name)
+                return real.encode_batch_fast(texts, **options)
+
+        monkeypatch.setattr(tokens, "_tokenizer", Counting)
+        script_council(kit, ANSWER)
+        said = [
+            {"role": "user", "content": "A cell divides. " * 3_000},
+            {"role": "assistant", "content": "It does."},
+        ]
+        await kit.http.post(
+            CHAT,
+            headers=kit.headers,
+            json={
+                "model": experience,
+                "stream": True,
+                "messages": [*said, asking()["messages"][0]],
+            },
+        )
+        await InlineQueue.settle()
+        assert counted
+        assert threading.main_thread().name not in counted
 
 
 class TestTurningKnowsMeOff:

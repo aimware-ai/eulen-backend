@@ -139,6 +139,13 @@ class Work:
 
     events: AsyncGenerator[Event] = field(init=False)
     ended: bool = False
+    """Whether how it ended is recorded."""
+
+    holding: bool = False
+    """Whether what is being done for it may no longer be stopped: a finished piece of work being
+    stored, which is the caller's from there on and is charged, or its ending being recorded."""
+
+    _doing: asyncio.Task[Any] | None = None
     first: list[Event] = field(default_factory=list)
 
     async def each(self) -> AsyncIterator[Event]:
@@ -162,8 +169,36 @@ class Work:
         self.first.append(found)
         return found
 
+    def do[T](self, doing: Coroutine[Any, Any, T]) -> asyncio.Task[T]:
+        """Carry out part of the work beside whoever listens. They may be cut off at any moment,
+        and at every step they then take; what is done here is only ever ended by `put_down`."""
+        self._doing = task = asyncio.create_task(doing)
+        return task
+
+    async def surely[T](self, doing: Coroutine[Any, Any, T]) -> T:
+        """`doing`, to its end, though whoever asks for it is cut off meanwhile: `close` waits."""
+        self.holding = True
+        task = self.do(doing)
+        await asyncio.wait({task})
+        return task.result()
+
+    async def put_down(self) -> None:
+        """End what is being done, or wait for it where it may no longer be stopped."""
+        task = self._doing
+        if task is None or task.done():
+            return
+        if not self.holding:
+            # Once: another would cut short what it puts in order as it ends.
+            self.holding = True
+            task.cancel()
+        await asyncio.wait({task})
+        if not task.cancelled() and (error := task.exception()) is not None:
+            _told_as(error)
+
     async def close(self) -> None:
-        """Let go of the answer, and of its work where it has not ended."""
+        """Let go of the answer, and of its work where it has not ended. Never cancelled
+        (`protocol_router._let_go`), so what it finds is what there is."""
+        await self.put_down()
         try:
             await self.events.aclose()
         except Exception:
@@ -186,31 +221,81 @@ async def begin(
     request before its work begins is recorded as how it ended, and raised. A caller who goes
     meanwhile (this is cancelled) leaves it as `_left` says.
     """
-    database = chat_runtime.runtime_of(request).database
     previous = await _previous(request, kit, ask)
-    async with database.session() as session:
-        row, new = await requests.opened(
-            session,
-            key=kit.key,
-            experience=ask.experience.value,
-            reference=current_correlation_id(),
-            background=ask.background,
-            idempotency_key=idempotency_key,
-            seal=kit.seal(ask.asked()) if idempotency_key else None,
-            sent_tokens=sent(ask.sent),
-            previous=previous,
-        )
-        await session.refresh(row)
-        session.expunge(row)
-    if not new:
-        return await _again(request, kit, row, ask)
+    measured = await asyncio.to_thread(_measured, kit, ask, idempotency_key)
+
+    async def opened() -> tuple[KitRequest, bool]:
+        async with chat_runtime.runtime_of(request).database.session() as session:
+            row, new = await requests.opened(
+                session,
+                key=kit.key,
+                experience=ask.experience.value,
+                reference=current_correlation_id(),
+                background=ask.background,
+                idempotency_key=idempotency_key,
+                seal=measured.seal,
+                sent_tokens=measured.sent,
+                previous=previous,
+            )
+            await session.refresh(row)
+            session.expunge(row)
+        return row, new
+
+    for _ in range(_ATTEMPTS):
+        opening = asyncio.ensure_future(opened())
+        try:
+            row, new = await _unbroken(opening)
+        except asyncio.CancelledError:
+            if opening.exception() is None and opening.result()[1]:
+                await _unbroken(_left(request, kit.principal, opening.result()[0], None))
+            raise
+        if new:
+            return await _afresh(request, kit, ask, row, previous, measured.language)
+        if (work := await _again(request, kit, row, ask, measured.language)) is not None:
+            return work
+    raise _in_use()
+
+
+_ATTEMPTS: Final = 3
+"""How often a resend finds that the request it waited for came to nothing, before it is told to
+ask again itself."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Measured:
+    """What has to be read of everything a caller sent, which may be millions of characters."""
+
+    sent: int
+    seal: bytes | None
+    language: Language
+
+
+def _measured(kit: KitPrincipal, ask: Ask, idempotency_key: str | None) -> _Measured:
+    return _Measured(
+        sent=sent(ask.sent),
+        seal=kit.seal(ask.asked()) if idempotency_key else None,
+        language=sources.language_of(ask.question),
+    )
+
+
+async def _afresh(
+    request: Request,
+    kit: KitPrincipal,
+    ask: Ask,
+    row: KitRequest,
+    previous: KitRequest | None,
+    language: Language,
+) -> Work:
+    """The work of a request just recorded."""
     try:
-        return await _run(request, kit, ask, row, previous)
+        return await _run(request, kit, ask, row, previous, language)
     except asyncio.CancelledError:
         await _unbroken(_left(request, kit.principal, row, None))
         raise
     except Exception as refusal:
-        await _finish(database, row.id, KitRequestStatus.FAILED, code=_told_as(refusal).code)
+        database = chat_runtime.runtime_of(request).database
+        code = _told_as(refusal).code
+        await _unbroken(_finish(database, row.id, KitRequestStatus.FAILED, code=code))
         raise
 
 
@@ -245,7 +330,12 @@ async def _previous(request: Request, kit: KitPrincipal, ask: Ask) -> KitRequest
 
 
 async def _run(
-    request: Request, kit: KitPrincipal, ask: Ask, row: KitRequest, previous: KitRequest | None
+    request: Request,
+    kit: KitPrincipal,
+    ask: Ask,
+    row: KitRequest,
+    previous: KitRequest | None,
+    language: Language,
 ) -> Work:
     capabilities = kit.principal.entitlements.capabilities
     catalogue.require(ask.experience, capabilities)
@@ -284,7 +374,7 @@ async def _run(
         skills=chosen,
         attachments=tuple(dict.fromkeys(taken[file] for file in ask.files)),
         files=tuple(taken[file] for file in ask.all_files),
-        language=sources.language_of(ask.question),
+        language=language,
     )
     match ask.experience:
         case Experience.EULEN:
@@ -345,29 +435,22 @@ class _Asked:
         return tie
 
 
-async def _unbroken[T](doing: Coroutine[Any, Any, T]) -> T:
-    """`doing`, to its end even where whoever waits for it is cancelled, and only then cancelled:
-    what it commits outside its own transaction (an admission) is never left without an owner."""
+async def _unbroken[T](doing: Coroutine[Any, Any, T] | asyncio.Future[T]) -> T:
+    """`doing`, to its end however often whoever waits for it is cancelled, and only then
+    cancelled: what it commits outside its own transaction (an admission) is never left without
+    an owner."""
     task = asyncio.ensure_future(doing)
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        await asyncio.wait({task})
-        raise
-
-
-async def _meanwhile(doing: asyncio.Future[Any]) -> AsyncGenerator[Quiet]:
-    """A `Quiet` for every `KEEP_ALIVE_SECONDS` that `doing` takes. Whoever stops listening stops
-    it."""
-    try:
-        while not doing.done():
-            await asyncio.wait({doing}, timeout=KEEP_ALIVE_SECONDS)
-            if not doing.done():
-                yield Quiet()
-    finally:
-        if not doing.done():
-            doing.cancel()
-            await asyncio.wait({doing})
+    cancelled: asyncio.CancelledError | None = None
+    while not task.done():
+        try:
+            await asyncio.wait({task})
+        except asyncio.CancelledError as told:
+            cancelled = told
+    if cancelled is not None:
+        if not task.cancelled():
+            task.exception()  # seen: nobody is left to be told
+        raise cancelled
+    return task.result()
 
 
 def _told_as(error: BaseException) -> Fault:
@@ -419,20 +502,25 @@ async def _long(asked: _Asked) -> Work:
 
 
 async def _long_events(asked: _Asked, work: Work) -> AsyncGenerator[Event]:
-    database = chat_runtime.runtime_of(asked.request).database
-    beginning = asyncio.ensure_future(_begin_long(asked))
-    async with contextlib.aclosing(_meanwhile(beginning)) as waiting:
-        async for quiet in waiting:
-            yield quiet
+    beginning = work.do(_begin_long(asked))
+    while not beginning.done():
+        await asyncio.wait({beginning}, timeout=KEEP_ALIVE_SECONDS)
+        if not beginning.done():
+            yield Quiet()
     if (refusal := beginning.exception()) is not None:
-        found = _told_as(refusal)
-        work.ended = True
-        await _finish(database, asked.row.id, KitRequestStatus.FAILED, code=found.code)
-        yield Failed(found)
+        yield await _came_to_nothing(asked, work, refusal)
         return
     async with contextlib.aclosing(_follow(asked, work, await _linked_row(asked))) as events:
         async for event in events:
             yield event
+
+
+async def _came_to_nothing(asked: _Asked, work: Work, refusal: BaseException) -> Failed:
+    found = _told_as(refusal)
+    database = chat_runtime.runtime_of(asked.request).database
+    await work.surely(_finish(database, asked.row.id, KitRequestStatus.FAILED, code=found.code))
+    work.ended = True
+    return Failed(found)
 
 
 async def _begin_long(asked: _Asked) -> None:
@@ -462,44 +550,30 @@ async def _begin_long(asked: _Asked) -> None:
 # ------------------------------------------------------- work the request itself carries out ---
 
 
-class _Keeping:
-    """Whether a finished piece of work is being stored. From there on it is the caller's, whether
-    they stay or not, and is charged: cancelling it then would leave one without the other."""
-
-    begun = False
-
-
-def _composed(asked: _Asked, write: Callable[[_Asked, _Keeping], Coroutine[Any, Any, str]]) -> Work:
+def _composed(asked: _Asked, write: Callable[[_Asked, Work], Coroutine[Any, Any, str]]) -> Work:
     return _asked_for(asked, lambda work: _composed_events(asked, work, write))
 
 
 async def _composed_events(
-    asked: _Asked, work: Work, write: Callable[[_Asked, _Keeping], Coroutine[Any, Any, str]]
+    asked: _Asked, work: Work, write: Callable[[_Asked, Work], Coroutine[Any, Any, str]]
 ) -> AsyncGenerator[Event]:
     database = chat_runtime.runtime_of(asked.request).database
-    keeping = _Keeping()
-    barred: ApiError | None = None
-    writing = asyncio.ensure_future(write(asked, keeping))
-    try:
-        while not writing.done():
-            await asyncio.wait({writing}, timeout=KEEP_ALIVE_SECONDS)
-            if writing.done():
-                break
-            if not keeping.begun and (barred := await _barred(database, asked.kit.key)) is not None:
-                break
-            yield Quiet()
-    finally:
-        if not writing.done():
-            if not keeping.begun:
-                writing.cancel()
-            await asyncio.wait({writing})
-    work.ended = True
-    refusal = barred or writing.exception()
-    if refusal is not None:
-        found = _told_as(refusal)
-        await _finish(database, asked.row.id, KitRequestStatus.FAILED, code=found.code)
-        yield Failed(found)
+    writing = work.do(write(asked, work))
+    while not writing.done():
+        await asyncio.wait({writing}, timeout=KEEP_ALIVE_SECONDS)
+        if writing.done():
+            break
+        barred = None if work.holding else await _barred(database, asked.kit.key)
+        # Asked again: it may have been finished, or have begun to be stored, during that look.
+        if barred is not None and not work.holding and not writing.done():
+            await work.put_down()
+            yield await _came_to_nothing(asked, work, barred)
+            return
+        yield Quiet()
+    if (refusal := writing.exception()) is not None:
+        yield await _came_to_nothing(asked, work, refusal)
         return
+    work.ended = True
     yield Passage(writing.result())
     yield Finished()
 
@@ -514,7 +588,7 @@ async def _barred(database: Database, key: KitKey) -> ApiError | None:
     return errors.provider_unavailable() if key.knows_me and not now.knows_me else None
 
 
-async def _draft(asked: _Asked, keeping: _Keeping) -> str:
+async def _draft(asked: _Asked, work: Work) -> str:
     runtime = workspace_runtime.runtime_of(asked.request)
     instruction = (await _said(asked)).everything
     if len(instruction) > drafting.WHOLE_DOCUMENT_CHARACTERS:
@@ -525,7 +599,7 @@ async def _draft(asked: _Asked, keeping: _Keeping) -> str:
             code=ErrorCode.CONTEXT_TOO_LARGE.value,
             status_code=413,
         )
-    reader = asked.kit.reader(asked.ask.question)
+    reader = await asyncio.to_thread(asked.kit.reader, asked.ask.question)
     async with runtime.database.session() as session:
         audience = await audience_of(session, reader)
 
@@ -534,7 +608,7 @@ async def _draft(asked: _Asked, keeping: _Keeping) -> str:
             EditorKind.DOC, drafted.content, diagram_max_characters=runtime.diagram_max_characters
         )
         assert isinstance(content, writer_content.DocContent)
-        return await _keep(asked, keeping, markdown.written(content), drafted.reservation_id)
+        return await _keep(asked, work, markdown.written(content), drafted.reservation_id)
 
     return await drafting.compose(
         metered=runtime.metered,
@@ -550,7 +624,7 @@ async def _draft(asked: _Asked, keeping: _Keeping) -> str:
     )
 
 
-async def _cards(asked: _Asked, keeping: _Keeping) -> str:
+async def _cards(asked: _Asked, work: Work) -> str:
     runtime = workspace_runtime.runtime_of(asked.request)
     said = await _said(asked)
     material = (
@@ -562,14 +636,14 @@ async def _cards(asked: _Asked, keeping: _Keeping) -> str:
         if said.files
         else card_material.whole(said.everything)
     )
-    reader = asked.kit.reader(asked.ask.question)
+    reader = await asyncio.to_thread(asked.kit.reader, asked.ask.question)
     async with runtime.database.session() as session:
         audience = await audience_of(session, reader)
     quiz = asked.ask.experience is Experience.QUIZ
 
     async def keep(composed: card_generation.Composed) -> str:
         answer = json.dumps(_card_set(composed), ensure_ascii=False, indent=2)
-        return await _keep(asked, keeping, answer, composed.reservation_id)
+        return await _keep(asked, work, answer, composed.reservation_id)
 
     return await card_generation.compose(
         metered=runtime.metered,
@@ -610,11 +684,11 @@ def _card_set(composed: card_generation.Composed) -> dict[str, Any]:
     }
 
 
-async def _keep(asked: _Asked, keeping: _Keeping, answer: str, reservation_id: uuid.UUID) -> str:
+async def _keep(asked: _Asked, work: Work, answer: str, reservation_id: uuid.UUID) -> str:
     """Store the finished work: the conversation, the question and the answer in the request's
     thread, and the request as answered. All of it or none, inside the metered action, so what
     could not be kept is not charged for."""
-    keeping.begun = True
+    work.holding = True
     async with chat_runtime.runtime_of(asked.request).database.session() as session:
         thread = await kit_threads.open_kit_thread(session, replace(asked.opening, begun=True))
         await kit_threads.ask(session, thread, asked.ask.question, asked.attachments)
@@ -740,13 +814,17 @@ async def _left(
         if row.background or row.idempotency_key is not None:
             return
         await _stop(request, principal, row)
-    await _finish(
-        database,
-        row.id,
-        KitRequestStatus.CANCELLED,
-        message_id=await _partial(database, row),
-        used=meter.usage if meter is not None else None,
-    )
+    await _stopped(database, row, meter.usage if meter is not None else None)
+
+
+async def _stopped(database: Database, row: KitRequest, used: Usage | None = None) -> None:
+    """Record a request as stopped, unless its work came to its own end before it noticed."""
+    message_id = await _partial(database, row)
+    async with database.session() as session:
+        await requests.settle(session, [await session.get_one(KitRequest, row.id)])
+        await requests.finished(
+            session, row.id, KitRequestStatus.CANCELLED, message_id=message_id, used=used
+        )
 
 
 def _has_work(row: KitRequest) -> bool:
@@ -802,13 +880,7 @@ async def cancel(request: Request, kit: KitPrincipal, row: KitRequest) -> None:
             status_code=409,
         )
     await _stop(request, kit.principal, row)
-    database = chat_runtime.runtime_of(request).database
-    await _finish(
-        database,
-        row.id,
-        KitRequestStatus.CANCELLED,
-        message_id=await _partial(database, row),
-    )
+    await _stopped(chat_runtime.runtime_of(request).database, row)
 
 
 async def stop_all(
@@ -922,20 +994,31 @@ async def _following(
     message_id: uuid.UUID | None = None
 
     async def ended(
-        status: KitRequestStatus, *, code: str | None = None, cut: bool = False
+        status: KitRequestStatus,
+        *,
+        code: str | None = None,
+        cut: bool = False,
+        going_on: bool = False,
     ) -> None:
+        """Record it, and then stop work that is `going_on`: its own ending must not read as a
+        stop."""
+
+        async def recorded() -> None:
+            await _finish(
+                database,
+                row.id,
+                status,
+                code=code,
+                message_id=message_id,
+                used=work.meter.usage,
+                cut_at=shown.length if cut else None,
+            )
+            if going_on:
+                await _stop(request, kit.principal, row)
+
+        if not work.replayed:
+            await work.surely(recorded())
         work.ended = True
-        if work.replayed:
-            return
-        await _finish(
-            database,
-            row.id,
-            status,
-            code=code,
-            message_id=message_id,
-            used=work.meter.usage,
-            cut_at=shown.length if cut else None,
-        )
 
     async with contextlib.aclosing(_published(request, row)) as published:
         async for event in published:
@@ -961,10 +1044,7 @@ async def _following(
                     if piece := shown.take(data["text"]):
                         yield Passage(piece)
                     if shown.full:
-                        # Recorded first: the stop's own ending must not read as a stop.
-                        await ended(KitRequestStatus.SUCCEEDED, cut=True)
-                        if not work.replayed:
-                            await _stop(request, kit.principal, row)
+                        await ended(KitRequestStatus.SUCCEEDED, cut=True, going_on=True)
                         yield Finished(Ending.CUT_SHORT)
                         return
                 case EventKind.DONE | EventKind.STOPPED | EventKind.ERROR if work.replayed:
@@ -972,6 +1052,10 @@ async def _following(
                         now = await requests.read(session, row.id, key=kit.key)
                         session.expunge(now)
                     answer = await read(request, now)
+                    if answer.ending is Ending.STOPPED:
+                        work.ended = True
+                        yield Failed(_FIRST_STOPPED)
+                        return
                     for last in shown.after(answer.passages):
                         yield last
                     work.ended = True
@@ -1100,19 +1184,37 @@ async def _finish(
 # ------------------------------------------------------------------- reading it again ---
 
 
-async def _again(request: Request, kit: KitPrincipal, row: KitRequest, ask: Ask) -> Work:
-    """A resend's answer: the first request's, as it ended or as it goes on."""
+_FIRST_STOPPED: Final = Fault(
+    409,
+    "first_request_stopped",
+    "The first request with this `Idempotency-Key` was stopped before it had finished. Send this "
+    "again, and it is answered afresh.",
+)
+"""What a resend is told that was following it: half an answer is not the answer."""
+
+
+def _in_use() -> RefusedError:
+    return RefusedError(
+        "The first request with this `Idempotency-Key` is still being answered. Try again "
+        "when it has finished.",
+        code="idempotency_key_in_use",
+        status_code=409,
+    )
+
+
+async def _again(
+    request: Request, kit: KitPrincipal, row: KitRequest, ask: Ask, language: Language
+) -> Work | None:
+    """A resend's answer: the first request's, as it ended or as it goes on. `None` where that one
+    came to nothing while it was waited for, which leaves this one to be asked afresh."""
     row = await _once_begun(chat_runtime.runtime_of(request).database, row)
+    if row.status in (KitRequestStatus.FAILED, KitRequestStatus.CANCELLED):
+        return None
     if row.status != KitRequestStatus.RUNNING:
         answer = await read(request, row)
         return _work(request, kit, row, meter_of(row), lambda _: _replayed(answer), replayed=True)
     if not _has_work(row):
-        raise RefusedError(
-            "The first request with this `Idempotency-Key` is still being answered. Try again "
-            "when it has finished.",
-            code="idempotency_key_in_use",
-            status_code=409,
-        )
+        raise _in_use()
     return _work(
         request,
         kit,
@@ -1123,7 +1225,7 @@ async def _again(request: Request, kit: KitPrincipal, row: KitRequest, ask: Ask)
             kit,
             row,
             work,
-            language=sources.language_of(ask.question),
+            language=language,
             limit=None if row.background else ask.limit,
         ),
         replayed=True,

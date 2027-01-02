@@ -105,8 +105,15 @@ async def attached(
     council_session_id: uuid.UUID | None = None,
     reservation_id: uuid.UUID | None = None,
 ) -> None:
-    """Record the thread and the work a request caused. What is not given is left as it was."""
-    request = await session.get_one(KitRequest, request_id)
+    """Record the thread and the work a request caused. What is not given is left as it was.
+
+    Refused where the request has ended meanwhile, which takes the work back with it: both are in
+    the caller's transaction, and work that nothing names could be neither found nor stopped."""
+    request = await session.get_one(
+        KitRequest, request_id, with_for_update=True, populate_existing=True
+    )
+    if request.status != KitRequestStatus.RUNNING:
+        raise errors.provider_unavailable()
     for column, value in (
         ("thread_id", thread_id),
         ("turn_request_id", turn_request_id),
@@ -131,7 +138,9 @@ async def finished(
 ) -> None:
     """Record how a request ended, and what its caller was told it used. The first ending stands;
     where that came from the work itself (`settle`), what the caller was told still joins it."""
-    request = await session.get_one(KitRequest, request_id, with_for_update=True)
+    request = await session.get_one(
+        KitRequest, request_id, with_for_update=True, populate_existing=True
+    )
     if request.status == KitRequestStatus.RUNNING:
         _close(request, status, error_code, message_id, datetime.now(UTC))
         request.cut_at = cut_at

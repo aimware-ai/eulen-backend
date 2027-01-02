@@ -29,15 +29,17 @@ from eulen.accounts.kit_keys import KitKey, KitKeyStatus, status_of, stranger
 from eulen.accounts.models import User
 from eulen.accounts.subscriptions import Subscription
 from eulen.chat import attachment_context, service
-from eulen.chat.attachments import MessageAttachment
+from eulen.chat.attachments import Attachment, MessageAttachment
 from eulen.chat.models import Message, MessageRole, Thread
+from eulen.chat.schemas import MAX_MESSAGE_CHARACTERS
 
 MAX_HISTORY_MESSAGES: Final = 1_000
 """The most earlier messages one request may bring or continue. More than any conversation a person
 has, and few enough to be stored in a moment."""
 
-MAX_HISTORY_CHARACTERS: Final = 4_000_000
-"""The most text those messages may hold in all: several times what the longest answer can read."""
+MAX_HISTORY_CHARACTERS: Final = MAX_MESSAGE_CHARACTERS
+"""The most text those messages may hold in all, and the question with them. The same bound as one
+message's, for the same reason: it is above anything an answer's budget of tokens can hold."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -140,7 +142,7 @@ async def ask(
     session: AsyncSession, thread: Thread, content: str, attachment_ids: Sequence[uuid.UUID]
 ) -> Message:
     """The caller's question, added to its thread with the files it came with."""
-    await _require_own(session, thread, attachment_ids)
+    await require_own(session, thread, attachment_ids)
     message = await service.extend(
         session, thread, role=MessageRole.USER, content=content, author=thread.user_id
     )
@@ -149,10 +151,8 @@ async def ask(
 
 
 async def _bring(session: AsyncSession, thread: Thread, history: Sequence[HistoryMessage]) -> None:
-    await _require_own(session, thread, [file for said in history for file in said.attachment_ids])
-    rows = _chain(
-        thread, [Message(id=uuid.uuid4(), role=said.role, content=said.content) for said in history]
-    )
+    await require_own(session, thread, [file for said in history for file in said.attachment_ids])
+    rows = _chain(thread, _unsaved(history))
     session.add_all(rows)
     await session.flush()
     session.add_all(
@@ -161,6 +161,18 @@ async def _bring(session: AsyncSession, thread: Thread, history: Sequence[Histor
         for file in dict.fromkeys(said.attachment_ids)
     )
     await session.flush()
+
+
+def _unsaved(history: Sequence[HistoryMessage]) -> list[Message]:
+    return [Message(id=uuid.uuid4(), role=said.role, content=said.content) for said in history]
+
+
+async def before(session: AsyncSession, opening: Opening) -> Sequence[Message]:
+    """The messages a thread opened with `opening` will begin with, for reading and not for
+    keeping: work is sized on them before its thread is opened."""
+    if opening.continues is not None:
+        return await earlier(session, opening.key, opening.continues)
+    return _unsaved(opening.history)
 
 
 async def _copy(session: AsyncSession, thread: Thread, path: Sequence[Message]) -> None:
@@ -185,8 +197,14 @@ async def _copy(session: AsyncSession, thread: Thread, path: Sequence[Message]) 
     session.add_all(rows)
     await session.flush()
     copies = {row.copied_from_message_id: row.id for row in rows}
+    # Held until this commits, and only those that are still there: one deleted meanwhile is left
+    # out of the copy, as it is out of the conversation.
     carried = await session.scalars(
-        select(MessageAttachment).where(MessageAttachment.message_id.in_(copies))
+        select(MessageAttachment)
+        .join(Attachment, Attachment.id == MessageAttachment.attachment_id)
+        .where(MessageAttachment.message_id.in_(copies))
+        .order_by(Attachment.id)
+        .with_for_update(read=True, key_share=True, of=Attachment)
     )
     session.add_all(
         [
@@ -209,12 +227,25 @@ def _chain(thread: Thread, rows: Sequence[Message]) -> Sequence[Message]:
     return rows
 
 
-async def _require_own(
+async def require_own(
     session: AsyncSession, thread: Thread, attachment_ids: Sequence[uuid.UUID]
 ) -> None:
-    if not await attachment_context.owned(
-        session, thread.user_id, attachment_ids, kit_key_id=thread.kit_key_id
-    ):
+    """Refuse files the thread's key did not bring, and hold those it did until the transaction
+    ends: deleting one waits until the message that carries it is there to be taken from."""
+    wanted = set(attachment_ids)
+    if not wanted:
+        return
+    held = await session.scalars(
+        select(Attachment.id)
+        .where(
+            Attachment.id.in_(wanted),
+            Attachment.owner_user_id == thread.user_id,
+            Attachment.kit_key_id == thread.kit_key_id,
+        )
+        .order_by(Attachment.id)
+        .with_for_update(read=True, key_share=True)
+    )
+    if set(held) != wanted:
         raise errors.not_found()
 
 
@@ -259,8 +290,10 @@ __all__ = [
     "Linked",
     "Opening",
     "ask",
+    "before",
     "earlier",
     "open_kit_thread",
     "reader_of",
     "refused",
+    "require_own",
 ]

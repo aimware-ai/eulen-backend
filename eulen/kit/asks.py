@@ -32,8 +32,6 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, Final, NoReturn
 
-from fastapi import Request
-
 from eulen.accounts.errors import ErrorCode
 from eulen.chat.kit_threads import MAX_HISTORY_CHARACTERS, MAX_HISTORY_MESSAGES
 from eulen.chat.schemas import MAX_MESSAGE_CHARACTERS
@@ -161,9 +159,8 @@ class Ask:
 # ------------------------------------------------------------------- reading fields ---
 
 
-async def read_json(request: Request) -> dict[str, Any]:
-    """The request's body as an object, or a refusal that says what was wrong with it."""
-    raw = await request.body()
+def parsed(raw: bytes) -> dict[str, Any]:
+    """A request's body as an object, or a refusal that says what was wrong with it."""
     try:
         found = json.loads(raw)
     except ValueError:
@@ -501,7 +498,7 @@ __all__ = [
     "no_tools",
     "object_of",
     "options_of",
-    "read_json",
+    "parsed",
     "refuse_if_set",
     "remote",
     "require_followable",

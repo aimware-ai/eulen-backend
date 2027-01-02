@@ -11,6 +11,8 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import threading
+import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -270,6 +272,19 @@ def test_a_level_not_yet_known_is_counted_at_the_largest_framing() -> None:
     payload = [{"role": "user", "content": "Hello!"}]
     largest = max(tokens.THINKING_FRAMING_TOKENS.values())
     assert count_prompt(payload, effort=None) == count_prompt(payload, effort="none") + largest
+
+
+def test_a_long_text_counted_on_a_thread_leaves_the_others_running() -> None:
+    """Counting gives up the interpreter's lock, or a worker thread would stop the event loop."""
+    count_text("warm")
+    counting = threading.Thread(target=count_text, args=("A cell divides in two. " * 40_000,))
+    began = time.perf_counter()
+    counting.start()
+    longest, at = 0.0, began
+    while counting.is_alive():
+        time.sleep(0.002)
+        longest, at = max(longest, time.perf_counter() - at), time.perf_counter()
+    assert longest < (at - began) / 2
 
 
 def test_the_packaged_tokenizer_is_the_published_file() -> None:
