@@ -20,9 +20,9 @@ import logging
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable, Coroutine
-from typing import Annotated, Any, Final, NoReturn
+from typing import Annotated, Any, Final, Literal, NoReturn
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 from starlette.types import Receive, Scope, Send
 
@@ -42,10 +42,11 @@ from eulen.kit import (
     requests,
     responses,
     runners,
+    sse,
 )
 from eulen.kit.asks import Ask
 from eulen.kit.envelopes import INTERNAL, Protocol, RefusedError, fault, protocol_of
-from eulen.kit.events import Answer, Event, Failed
+from eulen.kit.events import Answer, Event, Failed, Quiet
 from eulen.kit.models import Experience, KitRequest, KitRequestStatus
 from eulen.kit.responses import Status
 from eulen.observability.correlation import current_correlation_id
@@ -98,12 +99,15 @@ async def chat_completion(
 ) -> Any:
     ask = await _read(request, chat_completions.read)
     work = await _begun(request, kit, ask, idempotency_key)
-    identifier, created = f"chatcmpl-{work.row.id.hex}", _created(work.row)
     if not ask.stream:
         answer = await _whole(request, work)
         return JSONResponse(
             chat_completions.whole(
-                identifier, created, ask.experience.value, answer, work.meter.usage
+                f"chatcmpl-{work.row.id.hex}",
+                _created(work.row),
+                ask.experience.value,
+                answer,
+                work.meter.usage,
             )
         )
     return await _streamed(
@@ -111,8 +115,8 @@ async def chat_completion(
         work,
         lambda events: chat_completions.stream(
             events,
-            identifier=identifier,
-            created=created,
+            identifier=f"chatcmpl-{work.row.id.hex}",
+            created=_created(work.row),
             model=ask.experience.value,
             meter=work.meter,
             include_usage=ask.usage_in_stream,
@@ -128,13 +132,12 @@ async def message(
     ask = await _read(request, messages.read)
     asks.require_followable(ask, remedy="Send `stream: true`.")
     work = await _begun(request, kit, ask, idempotency_key)
-    identifier = f"msg_{work.row.id.hex}"
     documents = messages.documents_of(ask.all_files)
     if not ask.stream:
         answer = await _whole(request, work)
         return JSONResponse(
             messages.whole(
-                identifier,
+                f"msg_{work.row.id.hex}",
                 ask.experience.value,
                 answer,
                 work.meter.usage,
@@ -147,7 +150,7 @@ async def message(
         work,
         lambda events: messages.stream(
             events,
-            identifier=identifier,
+            identifier=f"msg_{work.row.id.hex}",
             model=ask.experience.value,
             meter=work.meter,
             show_thought=ask.show_thought,
@@ -170,20 +173,22 @@ async def response(
 ) -> Any:
     ask = await _read(request, responses.read)
     work = await _begun(request, kit, ask, idempotency_key)
-    header = _header(work.row, ask)
     if ask.stream:
         return await _streamed(
             request,
             work,
-            lambda events: responses.stream(events, header, meter=work.meter, clock=_now),
+            lambda events: responses.stream(
+                events, _header(work.row, ask), meter=work.meter, clock=_now
+            ),
         )
     if ask.background:
         await work.close()
+        header = _header(work.row, ask)
         if not work.replayed:
             return JSONResponse(responses.response(header, Status.QUEUED))
         return JSONResponse(await _as_it_stands(request, work.row, header))
     answer = await _whole(request, work)
-    return JSONResponse(responses.whole(header, answer, work.meter.usage, _now()))
+    return JSONResponse(responses.whole(_header(work.row, ask), answer, work.meter.usage, _now()))
 
 
 @router.get("/responses/{response_id}", summary="Read a response")
@@ -198,6 +203,34 @@ async def read_response(
         )
     row = await _row(request, kit, response_id)
     return JSONResponse(await _as_it_stands(request, row, _header(row, None)))
+
+
+@router.delete(
+    "/responses/{response_id}", summary="Not offered: deleting a response", response_model=None
+)
+async def delete_response(kit: KitPrincipalDep, response_id: str) -> NoReturn:
+    """Always refused: an answer is kept with its key owner's account."""
+    raise RefusedError(
+        "A response cannot be deleted with a key. It is kept with the key owner's account, and "
+        "deleted with it.",
+        param="response_id",
+        code="not_offered",
+    )
+
+
+@router.get(
+    "/responses/{response_id}/input_items",
+    summary="Not offered: what a response was sent",
+    response_model=None,
+)
+async def read_input_items(kit: KitPrincipalDep, response_id: str) -> NoReturn:
+    """Always refused: `GET /kit/v1/responses/{response_id}` reads the answer."""
+    raise RefusedError(
+        "What a response was sent cannot be read back. Keep it on your side. "
+        "`GET /kit/v1/responses/{id}` reads the answer.",
+        param="response_id",
+        code="not_offered",
+    )
 
 
 @router.post("/responses/{response_id}/cancel", summary="Stop a response")
@@ -299,7 +332,27 @@ async def _streamed(
     if isinstance(first, Failed):
         await _let_go(work)
         raise RefusedError.of(first.fault)
-    return _Stream(written(_told(work)), work)
+    return _Stream(_settled(work, written), work)
+
+
+async def _settled(
+    work: runners.Work, written: Callable[[AsyncIterator[Event]], AsyncIterator[str]]
+) -> AsyncIterator[str]:
+    """The stream, opened in its protocol once it is known which request's answer it is: it names
+    that request first of all. Until then it only says that the connection is alive."""
+    events = _told(work)
+    async for first in events:
+        if work.waiting and isinstance(first, Quiet):
+            yield sse.KEEP_ALIVE
+            continue
+
+        async def rest(first: Event = first) -> AsyncIterator[Event]:
+            yield first
+            async for event in events:
+                yield event
+
+        async for piece in written(rest()):
+            yield piece
 
 
 async def _told(work: runners.Work) -> AsyncIterator[Event]:
@@ -421,6 +474,8 @@ async def list_skills(
 
 @router.post("/files", summary="Upload a file")
 async def upload_file(request: Request, kit: KitPrincipalDep) -> dict[str, Any]:
+    """The same bytes are one file with one id, however often a key sends them. Uploaded again
+    under another name, that file takes the new name, and deleting it deletes it for every use."""
     form = await files.read_form(request, kit)
     opened = await files.store(
         request,
@@ -429,8 +484,100 @@ async def upload_file(request: Request, kit: KitPrincipalDep) -> dict[str, Any]:
         mime=form.mime,
         content=form.content,
         param="file",
+        renames=True,
     )
     return await _file(request, kit, opened.id, purpose=form.purpose)
+
+
+@router.get("/files", summary="The files a key has sent")
+async def list_files(
+    request: Request,
+    kit: KitPrincipalDep,
+    limit: int | None = None,
+    after: str | None = None,
+    order: Literal["asc", "desc"] = "desc",
+    purpose: str | None = None,
+    page: str | None = None,
+    after_id: str | None = None,
+    before_id: str | None = None,
+    ids: Annotated[list[str] | None, Query(alias="ids[]")] = None,
+) -> dict[str, Any]:
+    """The key's own files, newest first, those sent inside a request among them. In the Chat
+    Completions and Responses style: `after`, `limit` (10,000 at most), `order`, and `purpose`,
+    which can only be `user_data`. In the Messages style: `page`, `limit` (1,000 at most, 20 unless
+    given), `ids`, and the older `after_id` and `before_id`."""
+    if _protocol(request) is Protocol.ANTHROPIC:
+        return await _messages_files(request, kit, limit, page, after_id, before_id, ids)
+    if purpose not in (None, files.PURPOSE):
+        asks.unsupported("purpose", f"Every file is listed as `{files.PURPOSE}`. Leave this out.")
+    found, more = await files.listed(
+        request,
+        kit,
+        limit=_limited(limit, most=10_000, usual=10_000),
+        after=asks.upload(after, "after").id if after else None,
+        oldest_first=order == "asc",
+    )
+    return {"object": "list", "data": [file.openai() for file in found], **_ends(found, more)}
+
+
+async def _messages_files(
+    request: Request,
+    kit: KitPrincipalDep,
+    limit: int | None,
+    page: str | None,
+    after_id: str | None,
+    before_id: str | None,
+    ids: list[str] | None,
+) -> dict[str, Any]:
+    places = {"page": page, "after_id": after_id, "before_id": before_id, "ids": ids}
+    given = [name for name, value in places.items() if value]
+    if len(given) > 1:
+        raise RefusedError(f"Send `{given[0]}` or `{given[1]}`, not both.", param=given[1])
+    if ids is not None and len(ids) > _MOST_NAMED:
+        raise RefusedError(f"At most {_MOST_NAMED} ids at once.", param="ids")
+    place = (
+        files.Place.read(page, "page")
+        if page
+        else asks.upload(after_id or before_id, given[0]).id
+        if after_id or before_id
+        else None
+    )
+    found, more = await files.listed(
+        request,
+        kit,
+        limit=_limited(limit, most=1_000, usual=_MOST_NAMED if ids else 20),
+        after=place,
+        param=given[0] if given else "page",
+        # The page before a file is the nearest ones newer than it, and is read from there.
+        oldest_first=bool(before_id),
+        only=[asks.upload(named, "ids").id for named in ids] if ids else None,
+    )
+    if before_id:
+        found.reverse()
+    return {
+        "data": [file.anthropic() for file in found],
+        "next_page": str(files.Place(found[-1].created, found[-1].id))
+        if more and not before_id
+        else None,
+        **_ends(found, more),
+    }
+
+
+_MOST_NAMED: Final = 100
+
+
+def _limited(limit: int | None, *, most: int, usual: int) -> int:
+    if limit is not None and not 1 <= limit <= most:
+        raise RefusedError(f"Send a number from 1 to {most}.", param="limit")
+    return limit or usual
+
+
+def _ends(found: list[files.Stored], more: bool) -> dict[str, Any]:
+    return {
+        "has_more": more,
+        "first_id": asks.file_id(found[0].id) if found else None,
+        "last_id": asks.file_id(found[-1].id) if found else None,
+    }
 
 
 @router.get("/files/{identifier}", summary="One uploaded file")
@@ -440,7 +587,8 @@ async def read_file(request: Request, kit: KitPrincipalDep, identifier: str) -> 
 
 @router.delete("/files/{identifier}", summary="Delete an uploaded file")
 async def delete_file(request: Request, kit: KitPrincipalDep, identifier: str) -> dict[str, Any]:
-    """For good. What it was sent with keeps its words, and can no longer be continued with it."""
+    """For good, and for every use of the same bytes. What it was sent with keeps its words, and
+    can no longer be continued with it."""
     found = asks.upload(identifier, "file_id").id
     if not await files.remove(request, kit, found):
         _no_file()

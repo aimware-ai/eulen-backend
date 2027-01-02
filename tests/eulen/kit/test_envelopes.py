@@ -8,8 +8,11 @@ import re
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import replace
 from typing import Any, Final
+from unittest.mock import AsyncMock, patch
 
+import anthropic
 import httpx2
+import openai
 import pytest
 from fastapi import FastAPI
 from sqlalchemy import update
@@ -21,8 +24,8 @@ from eulen.accounts.models import Language, User
 from eulen.accounts.subscriptions import Tier
 from eulen.inference import client as inference
 from eulen.inference.client import InferenceError, failure_of
-from eulen.kit import chat_completions, messages, responses
-from eulen.kit.envelopes import MESSAGES, Protocol, body, fault, headers
+from eulen.kit import chat_completions, messages, responses, runners
+from eulen.kit.envelopes import MESSAGES, Fault, Protocol, body, fault, headers
 from eulen.kit.models import Experience
 from eulen.kit.progress import Narrator
 from eulen.kit.sources import titled
@@ -107,6 +110,60 @@ class TestNoFailureNamesAnything:
     def test_of_the_kits_own_words(self) -> None:
         for message in MESSAGES.values():
             assert_says_nothing(message)
+
+
+@pytest.mark.parametrize("code", list(ErrorCode))
+@pytest.mark.parametrize("status", [400, 403, 409, 429, 503])
+def test_what_says_to_come_back_never_says_not_to(code: ErrorCode, status: int) -> None:
+    """`retry-after` and `x-should-retry: false` go together only where the wait is long."""
+    sent = headers(fault(code.value, status_code=status))
+    if "retry-after" in sent and "x-should-retry" in sent:
+        assert code in (ErrorCode.WINDOW_EXHAUSTED, ErrorCode.COST_CEILING_REACHED)
+
+
+@pytest.mark.parametrize("found", [runners._FIRST_STOPPED, runners._in_use().fault])
+@pytest.mark.parametrize("client", [openai.AsyncOpenAI, anthropic.AsyncAnthropic])
+async def test_the_protocols_clients_send_a_resend_again(client: Any, found: Fault) -> None:
+    """Both retry a `409` unless they are told not to."""
+    answered = iter(
+        [
+            httpx2.Response(
+                found.status, json=body(Protocol.OPENAI, found, "r"), headers=headers(found)
+            ),
+            httpx2.Response(200, json={"data": []}),
+        ]
+    )
+    asked = client(
+        api_key="k",
+        base_url="http://kit",
+        http_client=httpx2.AsyncClient(
+            transport=httpx2.MockTransport(lambda _request: next(answered))
+        ),
+    )
+    with patch("asyncio.sleep", AsyncMock()), patch("anyio.sleep", AsyncMock()) as slept:
+        assert (await asked.models.list()).data == []
+    assert slept.await_args is not None
+    assert slept.await_args.args[0] >= (found.retry_after or 0) * 0.75
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("DELETE", "/kit/v1/responses/resp_1"),
+        ("GET", "/kit/v1/responses/resp_1/input_items"),
+        ("GET", "/kit/v1/responses/resp_1?stream=true"),
+    ],
+)
+@pytest.mark.parametrize("protocol", list(Protocol))
+async def test_what_is_not_offered_says_what_to_do(
+    kit: Kit, method: str, path: str, protocol: Protocol
+) -> None:
+    version = {"anthropic-version": "2023-06-01"} if protocol is Protocol.ANTHROPIC else {}
+    answer = await kit.http.request(method, path, headers=kit.headers | version)
+    error = _well_formed(answer, protocol)
+    assert answer.status_code == 400
+    assert error["code"] in ("not_offered", "unsupported_parameter")
+    assert len(error["message"]) > 40
 
 
 BAD: Final[dict[str, Any]] = {

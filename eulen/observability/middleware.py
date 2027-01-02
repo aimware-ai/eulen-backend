@@ -11,7 +11,8 @@ Binding happens around the whole call, so a log line emitted while the response 
 streaming carries the same id as the line that opened the request.
 
 A failure nothing handled is logged here for the same reason: the server logs it too, but only
-after the id is gone, and the id is all a student has to quote (§26.3).
+after the id is gone, and the id is all a student has to quote (§26.3). A caller who goes while
+their request is still arriving is no failure, and has nobody left to answer.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from __future__ import annotations
 import logging
 from typing import Final
 
+from starlette.requests import ClientDisconnect
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from eulen.observability.correlation import CORRELATION_ID_HEADER, correlation_scope
@@ -51,6 +53,8 @@ class CorrelationIdMiddleware:
 
             try:
                 await self.app(scope, receive, send_with_header)
+            except ClientDisconnect:
+                logger.info("The caller left before their whole request had arrived")
             except Exception:
                 logger.exception("A request failed")
                 raise

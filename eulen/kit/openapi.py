@@ -58,6 +58,14 @@ _ASKING: Final = frozenset(
 
 _MET_BY_BOTH: Final = (f"{PREFIX}/v1/models", f"{PREFIX}/v1/files", f"{PREFIX}/v1/skills")
 
+_NEVER_ANSWERED: Final = frozenset(
+    {
+        ("delete", f"{PREFIX}/v1/responses/{{response_id}}"),
+        ("get", f"{PREFIX}/v1/responses/{{response_id}}/input_items"),
+    }
+)
+"""What the protocols have and the Kit refuses, saying why."""
+
 _JSON_BODY: Final = {
     "required": True,
     "content": {"application/json": {"schema": {"type": "object", "additionalProperties": True}}},
@@ -86,6 +94,8 @@ def described(document: dict[str, Any]) -> dict[str, Any]:
             responses = operation["responses"]
             # The Kit answers a request it could not read with `400`, like any other refusal.
             responses.pop("422", None)
+            if (method, path) in _NEVER_ANSWERED:
+                responses.pop("200")
             responses["default"] = {
                 "description": "A refusal. `code` is stable; `message` says what to change.",
                 "content": {"application/json": {"schema": copy.deepcopy(_failure(path))}},

@@ -68,6 +68,7 @@ def test_exactly_the_routes_of_the_phases_so_far_are_mounted(client: TestClient)
         "/kit/v1/responses",
         "/kit/v1/responses/{response_id}",
         "/kit/v1/responses/{response_id}/cancel",
+        "/kit/v1/responses/{response_id}/input_items",
         "/kit/v1/skills",
         "/v1/kit/keys",
         "/v1/kit/keys/{key_id}",

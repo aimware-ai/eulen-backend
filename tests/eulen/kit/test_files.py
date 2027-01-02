@@ -8,6 +8,7 @@ too, by a parser of Eulen's own, which is held to the shape the protocols' clien
 from __future__ import annotations
 
 import asyncio
+import base64
 import time
 import uuid
 from typing import Any, Final
@@ -121,6 +122,96 @@ class TestWhose:
     async def test_one_key_sending_the_same_bytes_again_has_one_file(self, kit: Kit) -> None:
         first, again = await upload(kit), await upload(kit, "other-name.txt")
         assert again.id == first.id
+
+    async def test_an_upload_names_it_anew_and_an_inline_file_does_not(self, kit: Kit) -> None:
+        first = await upload(kit, "first.txt")
+        again = await upload(kit, "ثانٍ.txt")
+        assert (again.id, again.filename) == (first.id, "ثانٍ.txt")
+        data = base64.b64encode(NOTES).decode()
+        inline: Any = {
+            "type": "input_file",
+            "filename": "inline.txt",
+            "file_data": f"data:text/plain;base64,{data}",
+        }
+        asked = {"role": "user", "content": [inline, {"type": "input_text", "text": QUESTION}]}
+        body = {"model": "eulen", "input": [asked]}
+        sent = await kit.http.post("/kit/v1/responses", headers=kit.headers, json=body)
+        assert sent.status_code == 200, sent.text
+        assert (await kit.openai.files.retrieve(first.id)).filename == "ثانٍ.txt"
+        async with kit.runtime.database.session() as session:
+            assert await session.scalar(select(CorpusDocument.title)) == "ثانٍ.txt"
+
+
+class TestTheList:
+    """What a key has sent, so that it can be deleted, in both protocols' pages."""
+
+    async def _five(self, kit: Kit) -> list[str]:
+        return [(await upload(kit, f"{n}.txt", f"File {n}.".encode())).id for n in range(5)]
+
+    async def test_in_one_protocol(self, kit: Kit, api: httpx2.AsyncClient) -> None:
+        await in_the_app(kit, api, OWNERS_NAME, NOTES)
+        other = await another_key(kit, api)
+        made = await self._five(kit)
+        assert (await kit.http.get("/kit/v1/files", headers=other)).json()["data"] == []
+        found = [file async for file in kit.openai.files.list()]
+        assert [file.id for file in found] == made[::-1]
+        assert found[0].filename == "4.txt"
+        for order, expected in (("asc", made), ("desc", made[::-1])):
+            pages = kit.openai.files.list(limit=2, order=order)  # type: ignore[arg-type]
+            assert [file.id async for file in pages] == expected
+            page = await pages
+            assert page.has_more and len(page.data) == 2
+        after = await kit.openai.files.list(after=made[1])
+        assert [file.id for file in after.data] == [made[0]]
+        assert [file.id async for file in kit.openai.files.list(purpose="user_data")] == made[::-1]
+
+    async def test_in_the_other(self, kit: Kit) -> None:
+        made = await self._five(kit)
+        pages = kit.anthropic.files.list(limit=2)
+        assert [file.id async for file in pages] == made[::-1]
+        named = await kit.anthropic.files.list(ids=[made[3], made[0], asks.file_id(uuid.uuid4())])
+        assert [file.id for file in named.data] == [made[3], made[0]]
+        for cursor, expected in (("after_id", made[:2][::-1]), ("before_id", made[3:][::-1])):
+            older = await kit.http.get(
+                f"/kit/v1/files?{cursor}={made[2]}&limit=2", headers=self._messages(kit)
+            )
+            assert [file["id"] for file in older.json()["data"]] == expected
+            assert older.json()["first_id"] == expected[0]
+            assert older.json()["has_more"] is False
+
+    async def test_can_be_deleted_as_it_is_read(self, kit: Kit) -> None:
+        await self._five(kit)
+        async for file in kit.anthropic.files.list(limit=2):
+            await kit.anthropic.files.delete(file.id)
+        assert (await kit.anthropic.files.list()).data == []
+
+    @pytest.mark.parametrize(
+        ("query", "param", "messages"),
+        [
+            ("limit=0", "limit", False),
+            ("limit=10001", "limit", False),
+            ("after=file-none", "after", False),
+            (f"after=file-{'0' * 32}", "after", False),
+            ("purpose=assistants", "purpose", False),
+            ("order=newest", "order", False),
+            ("limit=1001", "limit", True),
+            ("page=elsewhere", "page", True),
+            (f"before_id=file-{'0' * 32}", "before_id", True),
+            ("page=page_1_2&after_id=x", "after_id", True),
+        ],
+    )
+    async def test_refuses_what_it_cannot_honour(
+        self, kit: Kit, query: str, param: str, messages: bool
+    ) -> None:
+        refused = await kit.http.get(
+            f"/kit/v1/files?{query}", headers=self._messages(kit) if messages else kit.headers
+        )
+        assert refused.status_code == 400, refused.text
+        error = refused.json()["error"]
+        assert error["message"].startswith(f"{param}:") if messages else error["param"] == param
+
+    def _messages(self, kit: Kit) -> dict[str, str]:
+        return kit.headers | {"anthropic-version": "2023-06-01"}
 
 
 class TestGivingUp:

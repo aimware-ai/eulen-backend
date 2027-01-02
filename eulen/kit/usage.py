@@ -21,13 +21,37 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import Date, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from eulen.accounts.errors import ErrorCode
 from eulen.accounts.metering import CreditLedgerEntry
 from eulen.agent.models import CouncilSession, DeepResearchRun
 from eulen.chat.models import Generation, TurnRequest
 from eulen.kit import requests
+from eulen.kit.envelopes import INTERNAL, fault
 from eulen.kit.models import KitRequest, KitRequestStatus
+from eulen.kit.runners import NOT_MADE
 
 FAILURES_SHOWN: Final = 10
+
+_BROKEN: Final = (
+    ErrorCode.PROVIDER_UNAVAILABLE.value,
+    fault(ErrorCode.PROVIDER_UNAVAILABLE.value).code,
+    ErrorCode.EMPTY_RESPONSE.value,
+    ErrorCode.OUTPUT_TRUNCATED.value,
+    INTERNAL,
+    NOT_MADE,
+)
+"""How work fails that had no row of its own to say that it had begun (a draft, a card set)."""
+
+_FAILED: Final = (KitRequest.status == KitRequestStatus.FAILED) & (
+    KitRequest.error_code.in_(_BROKEN)
+    | KitRequest.error_code.is_(None)
+    | KitRequest.turn_request_id.is_not(None)
+    | KitRequest.deep_research_run_id.is_not(None)
+    | KitRequest.council_session_id.is_not(None)
+)
+"""A failure: Eulen took the request on and did not answer it. One that was refused before any work
+began (wait, the allowance is used up, a value that cannot be honoured) is a request and not a
+failure. Its caller was told, and its row keeps the code under its reference."""
 
 _SETTLED_AT_ONCE: Final = 200
 """How many unfinished requests one read brings up to date. Far more than an account can have
@@ -101,7 +125,7 @@ async def used(
             KitRequest.experience,
             day,
             func.count(),
-            func.count().filter(KitRequest.status == KitRequestStatus.FAILED),
+            func.count().filter(_FAILED),
             func.coalesce(func.sum(CreditLedgerEntry.charged_credits), 0),
         )
         .outerjoin(TurnRequest, TurnRequest.id == KitRequest.turn_request_id)
@@ -131,7 +155,7 @@ async def used(
 
     failures = await session.scalars(
         select(KitRequest)
-        .where(*mine, KitRequest.status == KitRequestStatus.FAILED)
+        .where(*mine, _FAILED)
         .order_by(KitRequest.created_at.desc(), KitRequest.id.desc())
         .limit(FAILURES_SHOWN)
     )

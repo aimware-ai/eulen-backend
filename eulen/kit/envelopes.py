@@ -18,8 +18,9 @@ went wrong, and its reference (`X-Correlation-ID`, repeated under the two names 
 clients read) is what a developer quotes to support.
 
 **Whether to try again is said, not left to be guessed.** Both protocols' clients retry a `429` by
-themselves. An allowance that refills in days is not worth three tries in a second, so a refusal
-that waiting a moment cannot change carries `x-should-retry: false`.
+themselves, and a `409`. An allowance that refills in days is not worth three tries in a second, so
+a refusal that waiting a moment cannot change carries `x-should-retry: false`. One that says to
+send the request again never does: it says when, in `retry-after` (`headers`).
 """
 
 from __future__ import annotations
@@ -95,8 +96,11 @@ class RefusedError(Exception):
         param: str | None = None,
         code: str = "invalid_request",
         status_code: int = status.HTTP_400_BAD_REQUEST,
+        retry_after: int | None = None,
     ) -> None:
-        self.fault = Fault(status=status_code, code=code, message=message, param=param)
+        self.fault = Fault(
+            status=status_code, code=code, message=message, param=param, retry_after=retry_after
+        )
         super().__init__(message)
 
     @classmethod
@@ -172,8 +176,9 @@ MESSAGES: Final[Mapping[str, str]] = {
     ),
     ErrorCode.ATTACHMENT_TOO_LARGE.value: "This file is larger than the limit for its kind.",
     ErrorCode.STORAGE_FULL.value: (
-        "The key owner's storage is full. Delete files this key no longer needs with "
-        "`DELETE /kit/v1/files/{id}`, or make room in Eulen."
+        "The key owner's storage is full. Delete files this key no longer needs "
+        "(`GET /kit/v1/files` lists them, `DELETE /kit/v1/files/{id}` deletes one), or make room "
+        "in Eulen."
     ),
     ErrorCode.DEEP_RESEARCH_ALLOWANCE_EXHAUSTED.value: (
         "The key owner's Deep Research allowance is used up for now. It comes back on a rolling "
@@ -202,6 +207,10 @@ _FINAL: Final = frozenset(
     }
 )
 """`429`s that a client's own quick retries cannot get past."""
+
+_COME_BACK: Final[Mapping[str, int]] = {ErrorCode.TOO_MANY_ACTIONS.value: 10}
+"""When to try again, in seconds, where nothing says exactly. An answer in the app takes about as
+long as this, and a client that came back at once would only be refused again."""
 
 STREAM_STATUS: Final[Mapping[str, int]] = {
     ErrorCode.WINDOW_EXHAUSTED.value: status.HTTP_429_TOO_MANY_REQUESTS,
@@ -275,6 +284,8 @@ def fault(
         said = f"{MESSAGES[code]} Unknown: {names}."
     else:
         said = MESSAGES.get(code) or _unlisted(known)
+    if retry_after is None:
+        retry_after = _COME_BACK.get(code)
     return Fault(
         status=known,
         code=_CODES.get(code, code),
@@ -337,12 +348,13 @@ def body(protocol: Protocol, found: Fault, reference: str | None) -> dict[str, A
 
 
 def headers(found: Fault) -> dict[str, str]:
+    """When to come back, and whether not to. Only a failure of Eulen's own, a `429` and a refusal
+    that knows when it will be over are worth sending again as they are."""
     sent: dict[str, str] = {}
     if found.retry_after is not None:
         sent["retry-after"] = str(found.retry_after)
-    if found.status < 500 and (
-        found.code in _FINAL or found.status != status.HTTP_429_TOO_MANY_REQUESTS
-    ):
+    passing = found.status == status.HTTP_429_TOO_MANY_REQUESTS or found.retry_after is not None
+    if found.status < 500 and (found.code in _FINAL or not passing):
         sent[SHOULD_RETRY] = "false"
     return sent
 

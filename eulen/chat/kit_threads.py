@@ -18,6 +18,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import batched
 from typing import Final
 
 from sqlalchemy import select
@@ -152,9 +153,8 @@ async def ask(
 
 async def _bring(session: AsyncSession, thread: Thread, history: Sequence[HistoryMessage]) -> None:
     await require_own(session, thread, [file for said in history for file in said.attachment_ids])
-    rows = _chain(thread, _unsaved(history))
-    session.add_all(rows)
-    await session.flush()
+    rows = _unsaved(history)
+    await _write(session, thread, rows)
     session.add_all(
         MessageAttachment(message_id=row.id, attachment_id=file)
         for row, said in zip(rows, history, strict=True)
@@ -178,24 +178,20 @@ async def before(session: AsyncSession, opening: Opening) -> Sequence[Message]:
 async def _copy(session: AsyncSession, thread: Thread, path: Sequence[Message]) -> None:
     """`path` written again in `thread`: its words, what was behind them that a later answer reads
     (the reasoning, the skills) and its files, which are referenced and never copied (§4.3)."""
-    rows = _chain(
-        thread,
-        [
-            Message(
-                id=uuid.uuid4(),
-                role=message.role,
-                content=message.content,
-                skills=list(message.skills),
-                reasoning_content=message.reasoning_content,
-                detected_language=message.detected_language,
-                copied_from_message_id=message.id,
-                created_at=message.created_at,
-            )
-            for message in path
-        ],
-    )
-    session.add_all(rows)
-    await session.flush()
+    rows = [
+        Message(
+            id=uuid.uuid4(),
+            role=message.role,
+            content=message.content,
+            skills=list(message.skills),
+            reasoning_content=message.reasoning_content,
+            detected_language=message.detected_language,
+            copied_from_message_id=message.id,
+            created_at=message.created_at,
+        )
+        for message in path
+    ]
+    await _write(session, thread, rows)
     copies = {row.copied_from_message_id: row.id for row in rows}
     # Held until this commits, and only those that are still there: one deleted meanwhile is left
     # out of the copy, as it is out of the conversation.
@@ -215,16 +211,23 @@ async def _copy(session: AsyncSession, thread: Thread, path: Sequence[Message]) 
     await session.flush()
 
 
-def _chain(thread: Thread, rows: Sequence[Message]) -> Sequence[Message]:
-    """`rows` as one unbroken branch of `thread`, as `service.append` would have placed them one at
-    a time."""
+WRITTEN_AT_ONCE: Final = 50
+"""How many messages one statement writes. Building the statement holds the event loop, and for a
+thousand messages it did so for a third of a second."""
+
+
+async def _write(session: AsyncSession, thread: Thread, rows: Sequence[Message]) -> None:
+    """`rows` written as one unbroken branch of `thread`, as `service.append` would have placed
+    them one at a time."""
     for place, row in enumerate(rows):
         row.thread_id = thread.id
         row.author_user_id = thread.user_id
         row.parent_message_id = rows[place - 1].id if place else None
         row.sequence = place
         row.branch_root_id = rows[0].id
-    return rows
+    for some in batched(rows, WRITTEN_AT_ONCE, strict=False):
+        session.add_all(some)
+        await session.flush()
 
 
 async def require_own(

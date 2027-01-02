@@ -240,6 +240,101 @@ class TestAResend:
         assert answer.json()["error"]["code"] == "idempotency_key_in_use"
 
     @pytest.mark.parametrize("stream", [False, True])
+    @pytest.mark.parametrize("ends", ["written", "left"])
+    async def test_of_a_draft_still_being_written_waits_for_it(
+        self, kit: Kit, monkeypatch: pytest.MonkeyPatch, ends: str, stream: bool
+    ) -> None:
+        """As when a proxy holds the first connection open though its caller has gone."""
+        monkeypatch.setattr(runners, "_BEGUN_WITHIN", 0.2)
+        monkeypatch.setattr(runners, "KEEP_ALIVE_SECONDS", 0.2)
+        script_draft(kit, "Cells", "They divide.")
+        there, go_on = held_at(kit, Purpose.AGENT_TASK)
+        body = {"model": "eulen-writer", "input": QUESTION}
+        first = Caller(kit, RESPONSES, body, idempotency_key="once")
+        await within(there.wait())
+        resent = asyncio.create_task(
+            kit.http.post(RESPONSES, headers=kit.headers | ONCE, json=body | {"stream": stream})
+        )
+        await asyncio.sleep(1)
+        assert not resent.done()
+        if ends == "left":
+            await first.leave()
+        go_on.set()
+        answer = await within(resent)
+        assert answer.status_code == 200, answer.text
+        assert "They divide." in answer.text
+        assert len(await charged(kit)) == 1
+        rows = await _rows(kit)
+        assert len(rows) == (1 if ends == "written" else 2)
+        answered = next(row for row in rows if row.status == KitRequestStatus.SUCCEEDED)
+        assert response_id(answered.id) in answer.text, "it names the request it is the answer of"
+        assert all(response_id(row.id) not in answer.text for row in rows if row is not answered)
+        if stream:
+            assert answer.text.startswith(": ")
+        await first.leave()
+
+    async def test_that_leaves_while_it_waits_does_not_stop_a_draft(
+        self, kit: Kit, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(runners, "_BEGUN_WITHIN", 0.2)
+        script_draft(kit, "Cells", "They divide.")
+        there, go_on = held_at(kit, Purpose.AGENT_TASK)
+        first = asyncio.create_task(
+            kit.openai.chat.completions.create(**asking("eulen-writer"), extra_headers=ONCE)
+        )
+        await within(there.wait())
+        for stream in (False, True):
+            waiting = Caller(
+                kit, CHAT, asking("eulen-writer", stream=stream), idempotency_key="once"
+            )
+            await asyncio.sleep(0.6)
+            await waiting.leave()
+        go_on.set()
+        answer = await within(first)
+        assert answer.choices[0].message.content == "# Cells\n\nThey divide."
+        assert [row.status for row in await _rows(kit)] == [KitRequestStatus.SUCCEEDED]
+
+    async def test_that_leaves_once_it_is_asked_afresh_stops_its_own(
+        self, kit: Kit, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(runners, "_BEGUN_WITHIN", 0.2)
+        monkeypatch.setattr(runners, "KEEP_ALIVE_SECONDS", 0.2)
+        script_draft(kit, "Cells", "They divide.")
+        there, _ = held_at(kit, Purpose.AGENT_TASK)
+        body = asking("eulen-writer", stream=True)
+        first = Caller(kit, CHAT, body, idempotency_key="once")
+        await within(there.wait())
+        second = Caller(kit, CHAT, body, idempotency_key="once")
+        await asyncio.sleep(1)
+        afresh, _ = held_at(kit, Purpose.AGENT_TASK)
+        await first.leave()
+        await within(afresh.wait())
+        assert [row.status for row in await _rows(kit)] == ["cancelled", "running"]
+        await second.leave()
+        assert [row.status for row in await _rows(kit)] == ["cancelled", "cancelled"]
+        assert await admitted(kit) == await charged(kit) == []
+
+    async def test_that_waited_long_enough_is_told_when_to_come_back(
+        self, kit: Kit, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(runners, "_BEGUN_WITHIN", 0.2)
+        monkeypatch.setattr(runners, "KEEP_ALIVE_SECONDS", 0.2)
+        monkeypatch.setattr(runners, "_WAITED_FOR", 0.5)
+        script_draft(kit, "Cells", "They divide.")
+        there, go_on = held_at(kit, Purpose.AGENT_TASK)
+        first = Caller(kit, CHAT, asking("eulen-writer"), idempotency_key="once")
+        await within(there.wait())
+        answer = await within(
+            kit.http.post(CHAT, headers=kit.headers | ONCE, json=asking("eulen-writer"))
+        )
+        assert answer.status_code == 409
+        assert answer.json()["error"]["code"] == "idempotency_key_in_use"
+        assert "x-should-retry" not in answer.headers
+        assert int(answer.headers["retry-after"]) > 0
+        go_on.set()
+        await first.leave()
+
+    @pytest.mark.parametrize("stream", [False, True])
     async def test_following_an_answer_that_is_stopped_is_not_given_half_of_it(
         self, kit: Kit, stream: bool
     ) -> None:
@@ -790,6 +885,21 @@ class TestALongHistory:
         assert counted
         assert threading.main_thread().name not in counted
 
+    async def test_is_kept_whole_and_in_order_however_many_statements_write_it(
+        self, kit: Kit
+    ) -> None:
+        said = [
+            {"role": "assistant" if n % 2 else "user", "content": f"said {n}"}
+            for n in range(2 * kit_threads.WRITTEN_AT_ONCE + 2)
+        ]
+        body = {"model": "eulen", "input": [*said, {"role": "user", "content": QUESTION}]}
+        answer = await kit.http.post(RESPONSES, headers=kit.headers, json=body)
+        assert answer.status_code == 200, answer.text
+        async with kit.runtime.database.session() as session:
+            kept = (await session.scalars(select(Message).order_by(Message.sequence))).all()
+        assert [row.content for row in kept] == [*(s["content"] for s in said), QUESTION, ANSWER]
+        assert [row.parent_message_id for row in kept] == [None, *(row.id for row in kept[:-1])]
+
 
 class TestTurningKnowsMeOff:
     async def test_closes_what_was_answered_while_it_was_on(
@@ -854,6 +964,66 @@ class TestTurningKnowsMeOff:
 async def generations(kit: Kit) -> list[GenerationStatus]:
     async with kit.runtime.database.session() as session:
         return list(await session.scalars(select(Generation.status)))
+
+
+class TestAnAnswerItsOwnerEnds:
+    """Its caller is told that it was ended, and not that it reached its length."""
+
+    @pytest.mark.parametrize("stream", [False, True])
+    @pytest.mark.parametrize("path", [CHAT, RESPONSES, "/kit/v1/messages"])
+    @pytest.mark.parametrize("how", ["revoked", "forgotten"])
+    async def test_says_so(
+        self, kit_for: KitFor, api: httpx2.AsyncClient, how: str, path: str, stream: bool
+    ) -> None:
+        kit = await kit_for(knows_me=True)
+        kit.model.gate = asyncio.Event()
+        body = (
+            {"model": "eulen", "input": QUESTION}
+            if path == RESPONSES
+            else asking() | ({"max_tokens": 500} if "messages" in path else {})
+        )
+        asked = [
+            asyncio.create_task(
+                kit.http.post(path, headers=kit.headers | ONCE, json=body | {"stream": stream})
+            )
+        ]
+        await _running(kit)
+        # A resend that follows it is told the same.
+        asked.append(
+            asyncio.create_task(
+                kit.http.post(path, headers=kit.headers | ONCE, json=body | {"stream": stream})
+            )
+        )
+        await asyncio.sleep(0.5)
+        place = f"/v1/kit/keys/{kit.key_id}"
+        if how == "revoked":
+            done = await api.delete(place, headers=bearer(TOKEN))
+        else:
+            done = await api.patch(place, headers=bearer(TOKEN), json={"knows_me": False})
+        assert done.status_code == 200, done.text
+        said = "its owner has not ended it" if how == "revoked" else "could not finish this"
+        for answer in [await within(each) for each in asked]:
+            assert answer.status_code == (200 if stream else 401 if how == "revoked" else 503)
+            assert said in answer.text, answer.text
+            assert "Nothing was charged" not in answer.text
+            for length in ('"length"', 'incomplete_details":{', 'max_tokens"', "message_stop"):
+                assert length not in answer.text
+        assert [row.status for row in await _rows(kit)] == [KitRequestStatus.CANCELLED]
+        await InlineQueue.settle()
+        assert len(await charged(kit)) == 1
+
+    async def test_a_council_says_so_too(self, kit: Kit, api: httpx2.AsyncClient) -> None:
+        script_council(kit, ANSWER)
+        there, go_on = held_at(kit, Purpose.COUNCIL_REVIEW)
+        asked = asyncio.create_task(
+            kit.http.post(CHAT, headers=kit.headers, json=asking("eulen-council", stream=True))
+        )
+        await within(there.wait())
+        await api.delete(f"/v1/kit/keys/{kit.key_id}", headers=bearer(TOKEN))
+        go_on.set()
+        answer = await within(asked)
+        assert "kit_key_invalid" in answer.text
+        assert '"length"' not in answer.text
 
 
 class TestEndingAKey:

@@ -8,6 +8,7 @@ as it really looks: one Chinese word inside an Arabic sentence.
 
 from __future__ import annotations
 
+import random
 import time
 
 from eulen.accounts.ledger import Purpose
@@ -206,6 +207,39 @@ def test_a_languages_name_is_told_in_the_forms_people_type() -> None:
         "Write it in hanja",
     ):
         assert script_guard.belongs(words, ""), words
+
+
+def test_looking_only_where_a_name_can_be_finds_what_the_whole_pattern_finds() -> None:
+    pieces = (
+        *("Chinese", "JAPANESE", "cantonese", "Kanji", "hanziform", "pinyin", "nese", "the"),
+        *(
+            "الصينية",
+            "بالصيني",
+            "للصينيين",
+            "لغة الصين",
+            "لغة اليابان",
+            "ـالصينى",
+            "صينيًّا",
+            "يابانيتي",
+        ),
+        *("المتخصصين", "توصيني", "التحصينية", "كانجي", "ماندرين", "والماندارينية", "خلية", "صين"),
+    )
+    made = random.Random(7)
+    found = 0
+    for _ in range(4000):
+        text = made.choice(("", " ", "x", ". ")).join(made.choices(pieces, k=made.randint(1, 5)))
+        whole = script_guard._NAMES_THE_SCRIPT.search(text) is not None
+        assert script_guard._names_the_script(text) is whole, text
+        found += whole
+    assert 500 < found < 3500
+
+
+def test_a_very_long_conversation_is_looked_through_quickly() -> None:
+    """It is done on the event loop, where every other answer waits for it."""
+    text = "The cell divides by mitosis, and then each half grows again. " * 32_000
+    began = time.process_time()
+    assert not script_guard.belongs(text, text)
+    assert time.process_time() - began < 0.1
 
 
 def test_who_sent_a_message_in_a_shared_thread_is_not_something_they_wrote() -> None:

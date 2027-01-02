@@ -5,7 +5,8 @@ them straight to storage. So the upload passes through this process, and its siz
 `MAX_UPLOAD_BYTES` rather than by the app's larger bound for recordings. Everything after that is
 the attachment's: the types accepted, the storage allowance, what reading it costs, and one row for
 the same bytes however often a key sends them. That last is what lets a client that resends its
-whole conversation, images included, pay for reading each of them once.
+whole conversation, images included, pay for reading each of them once. An upload names that one
+file anew; the same bytes inside a request leave its name alone.
 
 **A file belongs to the key that brought it** (`Attachment.kit_key_id`). Whoever holds a key may not
 be its owner, so a key reads, names and deletes its own files and no others: not the ones its owner
@@ -27,7 +28,7 @@ import uuid
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from email.message import Message
 from email.parser import HeaderParser
 from email.utils import collapse_rfc2231_value
@@ -35,7 +36,7 @@ from typing import Any, Final
 
 from fastapi import Request, status
 from pydantic import ValidationError
-from sqlalchemy import ColumnElement, delete, select
+from sqlalchemy import ColumnElement, delete, literal, select, tuple_, update
 
 from eulen.accounts import errors
 from eulen.accounts.errors import ErrorCode
@@ -67,6 +68,37 @@ GENERIC: Final = frozenset({"application/octet-stream", ""})
 """Types that say nothing, which a client sends when it did not look."""
 
 
+PURPOSE: Final = "user_data"
+"""What every file is for. The purpose an upload names is repeated to it and not kept."""
+
+
+@dataclass(frozen=True, slots=True)
+class Place:
+    """Where a list goes on from. It holds though the file that was there is deleted meanwhile, as
+    it is by whoever goes through the list to make room."""
+
+    created: datetime
+    id: uuid.UUID
+
+    def __str__(self) -> str:
+        moment = (self.created - _EPOCH) // timedelta(microseconds=1)
+        return f"page_{moment:x}_{self.id.hex}"
+
+    @classmethod
+    def read(cls, sent: str, param: str) -> Place:
+        try:
+            _, moment, identifier = sent.split("_")
+            return cls(_EPOCH + timedelta(microseconds=int(moment, 16)), uuid.UUID(hex=identifier))
+        except (ValueError, OverflowError):
+            raise RefusedError(
+                "This is not a page of this list. Send the `next_page` of the page before it.",
+                param=param,
+            ) from None
+
+
+_EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
+
+
 @dataclass(frozen=True, slots=True)
 class Stored:
     """A file as either protocol describes it."""
@@ -77,7 +109,18 @@ class Stored:
     size: int
     created: datetime
     state: IngestStatus
-    purpose: str = "user_data"
+    purpose: str = PURPOSE
+
+    @classmethod
+    def of(cls, row: Attachment) -> Stored:
+        return cls(
+            id=row.id,
+            filename=row.filename,
+            mime=row.mime,
+            size=row.bytes,
+            created=row.created_at,
+            state=row.ingest_status,
+        )
 
     def openai(self) -> dict[str, Any]:
         states = {IngestStatus.READY: "processed", IngestStatus.FAILED: "error"}
@@ -167,7 +210,7 @@ def _filename(head: Message) -> str:
 
 
 def _form(raw: bytes, boundary: bytes) -> Form:
-    purpose = "user_data"
+    purpose = PURPOSE
     sent: tuple[Message, slice] | None = None
     for head, place in _parts(raw, boundary):
         name = head.get_param("name", header="content-disposition")
@@ -206,6 +249,7 @@ async def read_form(request: Request, kit: KitPrincipal) -> Form:
             f"This key is already sending {MAX_RECEIVING} files. Wait for one of them to finish.",
             code="too_many_uploads",
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            retry_after=5,
         )
     _receiving[kit.key.id] += 1
     try:
@@ -220,9 +264,17 @@ async def read_form(request: Request, kit: KitPrincipal) -> Form:
 
 
 async def store(
-    request: Request, kit: KitPrincipal, *, filename: str, mime: str, content: bytes, param: str
+    request: Request,
+    kit: KitPrincipal,
+    *,
+    filename: str,
+    mime: str,
+    content: bytes,
+    param: str,
+    renames: bool = False,
 ) -> AttachmentResponse:
-    """Keep one file for the key and start reading it, as the app does on an upload."""
+    """Keep one file for the key and start reading it, as the app does on an upload. `renames`:
+    where the key has these bytes already, whether that file takes the name sent now."""
     if len(content) > MAX_UPLOAD_BYTES:
         raise RefusedError(
             f"This file is larger than {MAX_UPLOAD_BYTES} bytes, the most this takes.",
@@ -245,6 +297,14 @@ async def store(
         else None
     )
     async with runtime.database.session() as session:
+        if renames and opened.filename != wanted.filename:
+            for holder, name in (
+                (Attachment, Attachment.filename),
+                (CorpusDocument, CorpusDocument.title),
+            ):
+                await session.execute(
+                    update(holder).where(holder.id == opened.id).values({name: wanted.filename})
+                )
         key = await session.get_one(KitKey, kit.key.id)
     if key.revoked_at is not None:
         # Ended while this arrived, and its files given up (`free`) before this one's row was
@@ -265,16 +325,46 @@ async def read(request: Request, kit: KitPrincipal, identifier: uuid.UUID) -> St
                 Attachment.id == identifier, Attachment.kit_key_id == kit.key.id
             )
         )
-        if row is None:
-            return None
-        return Stored(
-            id=row.id,
-            filename=row.filename,
-            mime=row.mime,
-            size=row.bytes,
-            created=row.created_at,
-            state=row.ingest_status,
-        )
+        return Stored.of(row) if row is not None else None
+
+
+_NEWNESS: Final = (Attachment.created_at, Attachment.id)
+"""What a list is in the order of: the id settles two files of one instant."""
+
+
+async def listed(
+    request: Request,
+    kit: KitPrincipal,
+    *,
+    limit: int,
+    after: Place | uuid.UUID | None = None,
+    param: str = "after",
+    oldest_first: bool = False,
+    only: Sequence[uuid.UUID] | None = None,
+) -> tuple[list[Stored], bool]:
+    """At most `limit` of the key's own files, and whether more follow. They start behind `after`:
+    a place in the list, or the file there, which the caller named in `param`."""
+    async with runtime_of(request).database.session() as session:
+        wanted = select(Attachment).where(Attachment.kit_key_id == kit.key.id)
+        if only is not None:
+            wanted = wanted.where(Attachment.id.in_(only))
+        if isinstance(after, uuid.UUID):
+            found = (
+                await session.execute(
+                    select(*_NEWNESS).where(
+                        Attachment.id == after, Attachment.kit_key_id == kit.key.id
+                    )
+                )
+            ).one_or_none()
+            if found is None:
+                raise RefusedError(NO_FILE, param=param)
+            after = Place(*found)
+        if after is not None:
+            here, there = tuple_(*_NEWNESS), tuple_(literal(after.created), literal(after.id))
+            wanted = wanted.where(here > there if oldest_first else here < there)
+        order = [column.asc() if oldest_first else column.desc() for column in _NEWNESS]
+        rows = (await session.scalars(wanted.order_by(*order).limit(limit + 1))).all()
+        return [Stored.of(row) for row in rows[:limit]], len(rows) > limit
 
 
 async def taken(
@@ -379,9 +469,12 @@ def require_few(files: Sequence[File]) -> None:
 __all__ = [
     "MAX_UPLOAD_BYTES",
     "NO_FILE",
+    "PURPOSE",
     "Form",
+    "Place",
     "Stored",
     "free",
+    "listed",
     "read",
     "read_form",
     "remove",

@@ -33,7 +33,9 @@ sources tie to (`sources.passages`).
 
 **Someone who leaves stops their answer, unless they said they may come back** (`_left`): by asking
 for it in the background, or by an `Idempotency-Key`. Coming back is a resend with the same key. It
-only reads (`Work.replayed`): the request's row and its work are its first caller's.
+only reads (`Work.replayed`): the request's row and its work are its first caller's. While that one
+has nothing to follow, being written by its own request or about to be given up, the resend waits
+for it (`_awaited`), and is asked afresh if it came to nothing.
 """
 
 from __future__ import annotations
@@ -127,7 +129,7 @@ class Work:
     """One request's answer, on its way."""
 
     row: KitRequest
-    """Detached: what it was when the work began."""
+    """Detached: what it was when the work began. While `waiting`, not yet settled."""
 
     meter: Meter
     leave: Callable[[], Awaitable[None]]
@@ -136,6 +138,14 @@ class Work:
     replayed: bool = False
     """Whether an earlier request with the same `Idempotency-Key` began it. That one's row and
     work are not this caller's to end, so this one only reads."""
+
+    waiting: bool = False
+    """Whether an earlier request is still being waited for, and with it which request this one's
+    answer is: `row` and `meter` may yet be another's."""
+
+    instead: Work | None = None
+    """What the wait led to: the earlier request's answer, or this one asked afresh. Let go of
+    with this."""
 
     events: AsyncGenerator[Event] = field(init=False)
     ended: bool = False
@@ -203,6 +213,8 @@ class Work:
             await self.events.aclose()
         except Exception:
             logger.exception("A Kit answer could not be let go of cleanly")
+        if self.instead is not None:
+            await self.instead.close()
         if self.ended or self.replayed:
             return
         self.ended = True
@@ -251,7 +263,8 @@ async def begin(
             raise
         if new:
             return await _afresh(request, kit, ask, row, previous, measured.language)
-        if (work := await _again(request, kit, row, ask, measured.language)) is not None:
+        work = await _again(request, kit, row, ask, measured.language, idempotency_key)
+        if work is not None:
             return work
     raise _in_use()
 
@@ -588,6 +601,22 @@ async def _barred(database: Database, key: KitKey) -> ApiError | None:
     return errors.provider_unavailable() if key.knows_me and not now.knows_me else None
 
 
+async def _ended_by_owner(database: Database, key: KitKey) -> Fault | None:
+    """What a caller is told whose answer its key's owner stopped (`stop_all`), and not they: what
+    they have is not an answer that reached its length."""
+    barred = await _barred(database, key)
+    if barred is None:
+        return None
+    told = _told_as(barred)
+    return told if told.status < 500 else replace(told, message=_PARTLY_WRITTEN)
+
+
+_PARTLY_WRITTEN: Final = (
+    "Eulen could not finish this. What was written before it stopped is charged. Try again."
+)
+"""In place of the sentence that says nothing was charged, which is true of a draft alone."""
+
+
 async def _draft(asked: _Asked, work: Work) -> str:
     runtime = workspace_runtime.runtime_of(asked.request)
     instruction = (await _said(asked)).everything
@@ -772,6 +801,13 @@ async def _read(asked: _Asked, wanted: Sequence[uuid.UUID]) -> tuple[WireAttachm
         runtime.database, wanted, byte_budget=runtime.settings.inference_attachment_byte_budget
     )
     for file in found:
+        if file.state is AttachmentState.PENDING:
+            raise RefusedError(
+                f"`{file.label}` is still being read. Try again in half a minute.",
+                code="file_not_read",
+                status_code=409,
+                retry_after=30,
+            )
         if not file.text.strip():
             raise RefusedError(
                 _UNREAD[file.state].replace("{name}", file.label),
@@ -787,7 +823,6 @@ _UNREAD: Final[dict[AttachmentState, str]] = {
     AttachmentState.INCLUDED: _NO_WORDS,
     AttachmentState.UNREADABLE: _NO_WORDS,
     AttachmentState.OVERSIZE: "`{name}` is too long to read whole. Send the part that matters.",
-    AttachmentState.PENDING: "`{name}` is still being read. Try again in a minute.",
 }
 
 
@@ -1054,7 +1089,7 @@ async def _following(
                     answer = await read(request, now)
                     if answer.ending is Ending.STOPPED:
                         work.ended = True
-                        yield Failed(_FIRST_STOPPED)
+                        yield Failed(await _ended_by_owner(database, kit.key) or _FIRST_STOPPED)
                         return
                     for last in shown.after(answer.passages):
                         yield last
@@ -1075,7 +1110,8 @@ async def _following(
                             yield last
                     if event.kind is EventKind.STOPPED:
                         await ended(KitRequestStatus.CANCELLED)
-                        yield Finished(Ending.STOPPED)
+                        told = await _ended_by_owner(database, kit.key)
+                        yield Finished(Ending.STOPPED) if told is None else Failed(told)
                         return
                     await ended(KitRequestStatus.SUCCEEDED, cut=shown.full)
                     cut = code is not None or shown.full
@@ -1189,6 +1225,7 @@ _FIRST_STOPPED: Final = Fault(
     "first_request_stopped",
     "The first request with this `Idempotency-Key` was stopped before it had finished. Send this "
     "again, and it is answered afresh.",
+    retry_after=1,
 )
 """What a resend is told that was following it: half an answer is not the answer."""
 
@@ -1199,27 +1236,44 @@ def _in_use() -> RefusedError:
         "when it has finished.",
         code="idempotency_key_in_use",
         status_code=409,
+        retry_after=5,
     )
 
 
 async def _again(
-    request: Request, kit: KitPrincipal, row: KitRequest, ask: Ask, language: Language
+    request: Request,
+    kit: KitPrincipal,
+    row: KitRequest,
+    ask: Ask,
+    language: Language,
+    idempotency_key: str | None,
 ) -> Work | None:
     """A resend's answer: the first request's, as it ended or as it goes on. `None` where that one
     came to nothing while it was waited for, which leaves this one to be asked afresh."""
-    row = await _once_begun(chat_runtime.runtime_of(request).database, row)
+    database = chat_runtime.runtime_of(request).database
+    row = await _once_begun(database, row, seconds=_BEGUN_WITHIN, every=0.1)
     if row.status in (KitRequestStatus.FAILED, KitRequestStatus.CANCELLED):
         return None
     if row.status != KitRequestStatus.RUNNING:
         answer = await read(request, row)
         return _work(request, kit, row, meter_of(row), lambda _: _replayed(answer), replayed=True)
+    meter = Meter(row.sent_tokens or 0, thought=ask.show_thought)
     if not _has_work(row):
-        raise _in_use()
+        waiting = _work(
+            request,
+            kit,
+            row,
+            meter,
+            lambda work: _awaited(request, kit, row, ask, work, idempotency_key),
+            replayed=True,
+        )
+        waiting.waiting = True
+        return waiting
     return _work(
         request,
         kit,
         row,
-        Meter(row.sent_tokens or 0, thought=ask.show_thought),
+        meter,
         lambda work: _following(
             request,
             kit,
@@ -1232,22 +1286,70 @@ async def _again(
     )
 
 
+_WAITED_FOR: Final = 300.0
+"""The longest a resend waits for a first request that no worker has, in seconds: longer than a
+draft or a card set takes."""
+
+
+async def _awaited(
+    request: Request,
+    kit: KitPrincipal,
+    row: KitRequest,
+    ask: Ask,
+    work: Work,
+    idempotency_key: str | None,
+) -> AsyncGenerator[Event]:
+    """What a resend is given whose first request goes on with nothing to follow: signs that the
+    connection is alive, and then that request's answer, or its own where that came to nothing."""
+    database = chat_runtime.runtime_of(request).database
+    deadline = asyncio.get_running_loop().time() + _WAITED_FOR
+    yield Quiet()
+    while row.status == KitRequestStatus.RUNNING and not _has_work(row):
+        if (barred := await _barred(database, kit.key)) is not None:
+            yield Failed(_told_as(barred))
+            return
+        if asyncio.get_running_loop().time() >= deadline:
+            yield Failed(_in_use().fault)
+            return
+        row = await _once_begun(database, row, seconds=KEEP_ALIVE_SECONDS, every=1.0)
+        yield Quiet()
+
+    async def asked_again() -> Work:
+        work.instead = await begin(request, kit, ask, idempotency_key=idempotency_key)
+        return work.instead
+
+    beginning = work.do(asked_again())
+    while not beginning.done():
+        await asyncio.wait({beginning}, timeout=KEEP_ALIVE_SECONDS)
+        if not beginning.done():
+            yield Quiet()
+    if (refusal := beginning.exception()) is not None:
+        yield Failed(_told_as(refusal))
+        return
+    found = beginning.result()
+    async with contextlib.aclosing(found.events) as events:
+        async for event in events:
+            work.row, work.meter, work.waiting = found.row, found.meter, found.waiting
+            yield event
+
+
 _BEGUN_WITHIN: Final = 10.0
-"""The longest a resend waits for the first request's work to begin, in seconds."""
+"""The longest a resend waits for the first request before anything is sent, in seconds: until then
+it can still be answered with a status."""
 
 
-async def _once_begun(database: Database, row: KitRequest) -> KitRequest:
+async def _once_begun(
+    database: Database, row: KitRequest, *, seconds: float, every: float
+) -> KitRequest:
     """`row`, once a worker has its work or it has ended: two that arrive together are answered
-    together. A draft and a card set have no worker, and nothing to wait for."""
-    if row.experience != Experience.EULEN and row.experience not in catalogue.LONG:
-        return row
-    deadline = asyncio.get_running_loop().time() + _BEGUN_WITHIN
+    together. A draft and a card set have no worker, and are waited for to their end."""
+    deadline = asyncio.get_running_loop().time() + seconds
     while (
         row.status == KitRequestStatus.RUNNING
         and not _has_work(row)
         and asyncio.get_running_loop().time() < deadline
     ):
-        await asyncio.sleep(0.1)
+        await asyncio.sleep(every)
         async with database.session() as session:
             row = await session.get_one(KitRequest, row.id)
             session.expunge(row)

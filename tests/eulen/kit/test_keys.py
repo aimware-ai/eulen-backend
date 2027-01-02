@@ -4,6 +4,7 @@ what its owner is shown about its use.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
@@ -17,6 +18,7 @@ from sqlalchemy import select, update
 
 from eulen.accounts import kit_keys
 from eulen.accounts.dependencies import STATE_ATTRIBUTE
+from eulen.accounts.ledger import Purpose
 from eulen.accounts.models import KitKey, User
 from eulen.accounts.subscriptions import SubscriptionStatus, Tier
 from eulen.analytics import account_export
@@ -25,8 +27,9 @@ from eulen.kit.models import KitRequest
 from eulen.observability.redaction import REDACTED
 from eulen.worker import ACCOUNT_ROWS
 from tests.conftest import StubIdentityProvider, bearer
-from tests.eulen.agent.conftest import signed_in_fresh
+from tests.eulen.agent.conftest import answer, signed_in_fresh
 from tests.eulen.analytics.test_account_export import entries, rows
+from tests.eulen.chat.conftest import InlineQueue
 from tests.eulen.kit.conftest import TOKEN, Kit, Subscribe
 from tests.eulen.kit.test_answers import QUESTIONS, script_cards, script_draft, through_chat
 
@@ -323,6 +326,38 @@ class TestUsage:
         assert failure["code"] == "provider_unavailable"
         assert failure["reference"]
         assert "Secretword" not in response.text
+
+    async def test_what_was_refused_before_it_began_is_no_failure(
+        self, kit: Kit, api: httpx2.AsyncClient
+    ) -> None:
+        async def refused(model: str, **extra: Any) -> httpx2.Response:
+            asked = [{"role": "user", "content": QUESTIONS["en"]}]
+            return await kit.http.post(
+                "/kit/v1/chat/completions",
+                json={"model": model, "messages": asked, **extra},
+                headers=kit.headers,
+            )
+
+        kit.model.gate = asyncio.Event()
+        for _ in range(3):
+            await kit.openai.responses.create(model="eulen", input=QUESTIONS["en"], background=True)
+        for model in ("eulen", "eulen-writer"):
+            waits = await refused(model)
+            assert waits.status_code == 429
+            assert waits.json()["error"]["code"] == "too_many_actions"
+            assert 0 < int(waits.headers["retry-after"]) <= 60
+            assert "x-should-retry" not in waits.headers
+        assert (await refused("eulen", reasoning_effort="medium")).status_code == 400
+        kit.model.gate.set()
+        await InlineQueue.settle()
+        kit.model.answers.clear()
+        kit.model.say(Purpose.AGENT_TASK.value, *[answer("not json")] * 9)
+        assert (await refused("eulen-quiz")).status_code >= 400
+
+        used = (await api.get("/v1/kit/usage", headers=OWNER)).json()
+        assert used["total"]["requests"] == 7
+        assert used["total"]["failures"] == len(used["latest_failures"]) == 1
+        assert used["latest_failures"][0]["experience"] == "eulen-quiz"
 
     async def test_one_key_at_a_time(self, kit: Kit, api: httpx2.AsyncClient) -> None:
         other = await created(api, name="Other")

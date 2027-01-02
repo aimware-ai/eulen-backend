@@ -143,6 +143,19 @@ and the common endings of its adjective as people type them (`بالصينيه`,
 is matched wherever it stands, as a subject too ("the Chinese economy"): leaving a rare slip
 in such a conversation is the smaller error than translating Chinese a person asked for."""
 
+_STEMS: Final = (
+    *("nese", "mandarin", "kanji", "hanzi", "hanja", "pinyin"),
+    *("صين", "يابان", "كانتون", "كانج", "ماندرين", "مندرين", "ماندارين"),
+)
+"""What every name `_NAMES_THE_SCRIPT` matches holds, in lower case."""
+
+_BEFORE_A_STEM: Final = 8
+_AFTER_A_STEM: Final = 64
+"""How far from a stem the whole of a name can lie."""
+
+_APART: Final = 32
+"""How far apart two stems are looked at. One nearer to the last was in what was looked at then."""
+
 _SENDER: Final = re.compile(r"\A\[from [^\n]*\]\n")
 """The mark a shared thread puts at the head of each member's message
 (`eulen.inference.context.attributed`): who sent it, which is not something they wrote."""
@@ -281,12 +294,30 @@ def asked(messages: Sequence[Message]) -> str:
     )
 
 
+def _names_the_script(text: str) -> bool:
+    """Whether `text` names a language written in these characters.
+
+    The pattern tries every position, which over a conversation of a million characters holds the
+    event loop for a tenth of a second, in a thread too: a pattern keeps the interpreter to itself.
+    So it is only asked about the places that hold a stem, which plain search finds at once."""
+    text = text.lower()
+    for stem in _STEMS:
+        at = text.find(stem)
+        while at != -1:
+            if _NAMES_THE_SCRIPT.search(text, max(0, at - _BEFORE_A_STEM), at + _AFTER_A_STEM):
+                return True
+            at = text.find(stem, at + _APART)
+    return False
+
+
 def belongs(person: str, material: str) -> bool:
     """Whether Chinese characters belong in work whose person wrote `person` and whose call was
     given `material`: the person writes them, names a language written in them, or the material
     is itself Chinese. Such work is not screened."""
-    if HAN.search(person) or _NAMES_THE_SCRIPT.search(person):
+    if (not person.isascii() and HAN.search(person)) or _names_the_script(person):
         return True
+    if material.isascii():
+        return False
     characters = 0
     for run in HAN.finditer(material):
         characters += len(run.group())

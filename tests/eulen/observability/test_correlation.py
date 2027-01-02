@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 
+import pytest
 from fastapi.testclient import TestClient
+from starlette.requests import Request
+from starlette.types import Message, Receive, Scope, Send
 
 from eulen.observability.correlation import (
     CORRELATION_ID_HEADER,
@@ -12,6 +16,7 @@ from eulen.observability.correlation import (
     current_correlation_id,
     new_correlation_id,
 )
+from eulen.observability.middleware import CorrelationIdMiddleware
 
 
 def test_no_id_is_bound_outside_a_scope() -> None:
@@ -63,6 +68,26 @@ async def test_the_id_survives_an_await() -> None:
 
 
 # ------------------------------------------------------------------ HTTP boundary ---
+
+
+async def test_a_caller_who_goes_while_sending_is_not_a_failure(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def reading(scope: Scope, receive: Receive, send: Send) -> None:
+        await Request(scope, receive).body()
+
+    async def gone() -> Message:
+        return {"type": "http.disconnect"}
+
+    async def nobody(message: Message) -> None:
+        raise AssertionError(message)
+
+    caplog.set_level(logging.INFO)
+    scope: Scope = {"type": "http", "method": "POST", "path": "/", "headers": []}
+    await CorrelationIdMiddleware(reading)(scope, gone, nobody)
+    [record] = caplog.records
+    assert record.levelno == logging.INFO
+    assert record.exc_info is None
 
 
 def test_every_response_carries_an_id(client: TestClient) -> None:
